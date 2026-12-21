@@ -16,7 +16,11 @@ A self-hosted software development factory: coding agents orchestrated on a dura
 
 ## Repository layout
 
-To be decided as the architecture settles.
+A pnpm + Turborepo monorepo: deployable apps in `apps/`, shared packages in `packages/`. The parts themselves are decided as the architecture settles.
+
+Develop with Node 26 (`.nvmrc`) and pnpm: `pnpm install`, then `pnpm run lint`, `pnpm run typecheck`, `pnpm run test`, `pnpm run build`.
+
+Skills and the tools they call live in [acharapakha/skills](https://github.com/acharapakha/skills).
 
 ## Contributing
 
