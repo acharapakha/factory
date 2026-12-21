@@ -98,3 +98,6 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
+
+# Local work-item handoffs (temporary until the factory tracks state)
+.work/
