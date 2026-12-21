@@ -1,0 +1,90 @@
+name: ci
+# One pipeline, drawn as a graph on the run page:
+#
+#   prepare ──┬── lint
+#             └── package / <each workspace package>: typecheck → test → build → smoke
+#   audit (lockfile only, runs at once)
+#                                          all of them ── ci-ok (the one required check)
+#
+# New packages join the graph on their own: prepare discovers them, and each runs
+# the same template (package.yml). Same template as acharapakha/skills.
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  TURBO_TELEMETRY_DISABLED: 1
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Frozen install once (every later job restores this exact node_modules), then
+    # list the workspace packages for the matrix below.
+    outputs:
+      packages: ${{ steps.discover.outputs.packages }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          mode: install
+      - id: discover
+        uses: ./.github/actions/discover
+
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Reads only the lockfile; any known vulnerability fails.
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          mode: none
+      - run: pnpm audit --audit-level low
+
+  lint:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          mode: restore
+      - run: pnpm run lint
+
+  package:
+    needs: prepare
+    if: needs.prepare.outputs.packages != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.prepare.outputs.packages) }}
+    name: package (${{ matrix.package.id }})
+    uses: ./.github/workflows/package.yml
+    with:
+      package: ${{ toJSON(matrix.package) }}
+
+  ci-ok:
+    # The single status to require on main. Skipped stages (no packages yet)
+    # pass; any failure or cancellation fails.
+    if: always()
+    needs: [prepare, audit, lint, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e '.prepare.result == "success" and all(.[]; .result == "success" or .result == "skipped")' > /dev/null
