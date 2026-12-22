@@ -9,17 +9,21 @@ import {
   workerRuntimeCases,
   workerRuntimeConformance,
 } from "@acharapakha/factory-ports/worker-runtime/conformance";
-import { type Fault, type Framing, openStandIn, type StandInValues } from "./fixtures/stand-in.ts";
+import { type Fault, type Framing, openStandIn, type StandInValues, type Trait } from "./fixtures/stand-in.ts";
 
 const FRAMINGS: readonly Framing[] = ["lines", "length-prefixed"];
 
 for (const framing of FRAMINGS) workerRuntimeConformance(`stand-in, ${framing}`, async () => openStandIn(framing));
+// Why: a provider may refuse for a limit before it opens the session, and a process may be slow to start.
+workerRuntimeConformance("stand-in, early limit and slow start", async () =>
+  openStandIn("lines", ["limits_before_start", "starts_slowly"]),
+);
 
 describe("the suite catches a runtime that lacks a check", () => {
   const open =
-    (framing: Framing, fault: Fault): OpenRuntime<StandInValues> =>
+    (framing: Framing, ...faults: (Fault | Trait)[]): OpenRuntime<StandInValues> =>
     async () =>
-      openStandIn(framing, [fault]);
+      openStandIn(framing, faults);
 
   // Why: a case that no faulty runtime fails proves nothing; each missing check must fail the case that guards it.
   const guards: readonly (readonly [Fault, string])[] = [
@@ -36,10 +40,34 @@ describe("the suite catches a runtime that lacks a check", () => {
     ["ignores_interrupt", "interrupting a running turn"],
     ["ignores_interrupt", "cancelling during launch"],
     ["launches_early", "start and resume launch nothing"],
+    ["silent_second_turn", "a second turn"],
+    ["relaunches_on_reuse", "a second turn"],
+    ["leaks_refusal_detail", "a second turn"],
+    ["leaks_refusal_detail", "a turn after close"],
+    ["turns_after_close", "a turn after close"],
+    ["leaks_launch_error", "cancelling during launch"],
+    ["throws_mid_stream", "interrupting a running turn"],
+    ["reports_every_tool_ok", "denied and failed tool calls"],
+    ["replaces_bad_bytes", "not UTF-8"],
+    ["ignores_exit_status", "exits with a failure"],
+    ["keeps_running_after_break", "breaking out"],
   ];
   for (const [fault, caseName] of guards)
     test(`${fault} fails the case on ${caseName}`, async () => {
       const found = workerRuntimeCases(open("lines", fault)).find((candidate) => candidate.name.includes(caseName));
+      assert.ok(found, `no case is named after ${caseName}`);
+      await assert.rejects(found.run());
+    });
+
+  // Why: an interrupt sent before the process is up tests the wrong state, so a case must wait for that state.
+  const slow: readonly (readonly [Fault, string])[] = [
+    ["ignores_interrupt_while_streaming", "interrupting a running turn"],
+    ["ignores_cancel_during_launch", "cancelling during launch"],
+  ];
+  for (const [fault, caseName] of slow)
+    test(`${fault}, starting slowly, fails the case on ${caseName}`, async () => {
+      const cases = workerRuntimeCases(open("lines", "starts_slowly", fault));
+      const found = cases.find((candidate) => candidate.name.includes(caseName));
       assert.ok(found, `no case is named after ${caseName}`);
       await assert.rejects(found.run());
     });
@@ -78,6 +106,10 @@ describe("orderProblem", () => {
     test(`rejects ${name}`, () => {
       assert.notEqual(orderProblem(events), undefined);
     });
+
+  test("accepts a limit refused before the session opens", () => {
+    assert.equal(orderProblem([{ type: "turn.limit", kind: "rate", resetsAt: null, detail: "cap" }]), undefined);
+  });
 
   test("accepts a whole turn, a refusal before the first frame, and an exact reset", () => {
     assert.equal(

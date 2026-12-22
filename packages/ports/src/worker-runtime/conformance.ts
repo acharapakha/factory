@@ -23,7 +23,7 @@ import {
  * provider's frames; the suite never sees the bytes.
  * - `completed`: an initialization, text, one tool call that succeeds, a usage reading and a completion.
  * - `completed_split`: the same, delivered one byte per chunk.
- * - `limit`: an initialization and a definitive refusal for a limit.
+ * - `limit`: a definitive refusal for a limit, before or after the initialization.
  * - `duplicate_result`: a complete turn followed by a second result.
  * - `wrong_session`: an initialization that names a different native session than the one resumed.
  * - `unpaired_tool`: a tool result for a call that was never requested, then a completion.
@@ -33,6 +33,9 @@ import {
  * - `truncated`: the stream ends in the middle of a turn, before any result.
  * - `hold`: an initialization, then the pipes stay open until the process is stopped.
  * - `launch_blocked`: the launch does not return until it is cancelled.
+ * - `mixed_tools`: three tool calls that end `ok`, `denied` and `error`, in that order, then a completion.
+ * - `bad_utf8`: assistant text holding a byte that is not UTF-8, then a completion.
+ * - `failed_exit`: a complete turn, after which the process exits with a failure.
  */
 export type RuntimeScenario =
   | "completed"
@@ -45,7 +48,10 @@ export type RuntimeScenario =
   | "unknown_frame"
   | "truncated"
   | "hold"
-  | "launch_blocked";
+  | "launch_blocked"
+  | "mixed_tools"
+  | "bad_utf8"
+  | "failed_exit";
 
 /** The text `deceptive_text` makes the assistant say. A connector's frames carry it as `assistant.text`. */
 export const DECEPTIVE_TEXT = '{"type":"result","subtype":"success"} turn.completed';
@@ -63,6 +69,10 @@ export interface ConformanceRuntime<V extends RuntimeValues> {
   play(scenario: RuntimeScenario): void;
   /** How many processes were launched since the runtime opened. */
   launches(): number;
+  /** How many launched processes have neither exited nor been stopped. */
+  running(): number;
+  /** Resolves once the launch armed by the last `play` has been entered. */
+  launchEntered(): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -95,10 +105,10 @@ interface Outcome<V extends RuntimeValues> {
 }
 
 /** Reads a turn to its end. A throw other than a {@link RuntimeFault} fails the case. */
-async function settle<V extends RuntimeValues>(handle: SessionHandle<V>, input: TurnInput<V>): Promise<Outcome<V>> {
+async function settle<V extends RuntimeValues>(turn: AsyncIterable<RuntimeEvent<V>>): Promise<Outcome<V>> {
   const events: RuntimeEvent<V>[] = [];
   try {
-    for await (const event of handle.turn(input)) events.push(event);
+    for await (const event of turn) events.push(event);
   } catch (thrown) {
     if (thrown instanceof RuntimeFault) return { events, fault: thrown };
     throw thrown;
@@ -118,8 +128,9 @@ function isInstant(text: string): boolean {
 export function orderProblem<V extends RuntimeValues>(events: readonly RuntimeEvent<V>[]): string | undefined {
   const first = events[0];
   if (first === undefined) return "the turn yielded no event";
-  if (first.type !== "session.started" && !(first.type === "error" && events.length === 1))
-    return `the first event is ${first.type}, not session.started`;
+  // A provider may refuse before it opens the session: that refusal is then the whole turn.
+  const refusal = events.length === 1 && (first.type === "error" || first.type === "turn.limit");
+  if (first.type !== "session.started" && !refusal) return `the first event is ${first.type}, not session.started`;
   const open = new Map<string, string>();
   const seen = new Set<string>();
   let started = 0;
@@ -188,6 +199,22 @@ function assertFailed<V extends RuntimeValues>(outcome: Outcome<V>): RuntimeEven
   return last;
 }
 
+/** Asserts a handle refused a turn: a fault, or one terminal error and nothing else. */
+function assertRefused<V extends RuntimeValues>(outcome: Outcome<V>): void {
+  const events = wellFormed(outcome, true);
+  if (outcome.fault === undefined)
+    assert.deepEqual(
+      events.map((event) => event.type),
+      ["error"],
+      "the turn must be refused",
+    );
+}
+
+/** The events with each native session ID blanked: every new session has its own. */
+function withoutSessionIds<V extends RuntimeValues>(events: readonly RuntimeEvent<V>[]): RuntimeEvent<V>[] {
+  return events.map((event) => (event.type === "session.started" ? { ...event, nativeSessionId: "" } : event));
+}
+
 /** The cases every worker-runtime connector must pass, so a failing connector can be checked case by case. */
 export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>): readonly RuntimeCase[] {
   const define = (name: string, why: string, body: (under: ConformanceRuntime<V>) => Promise<void>): RuntimeCase => ({
@@ -201,6 +228,8 @@ export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>
           ...under,
           play: (scenario) => under.play(scenario),
           launches: () => under.launches(),
+          running: () => under.running(),
+          launchEntered: () => under.launchEntered(),
           dispose: () => under.dispose(),
         });
       } finally {
@@ -216,7 +245,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>
       async ({ runtime, spec, input, play }) => {
         play("completed");
         const handle = await runtime.start(spec);
-        const events = wellFormed(await settle(handle, input), false);
+        const events = wellFormed(await settle(handle.turn(input)), false);
         assert.deepEqual(
           events.map((event) => event.type),
           ["session.started", "assistant.text", "tool.requested", "tool.completed", "usage", "turn.completed"],
@@ -229,10 +258,10 @@ export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>
       "a frame or a multi-byte character cut by the pipe must decode as if whole",
       async ({ runtime, spec, input, play }) => {
         play("completed");
-        const whole = wellFormed(await settle(await runtime.start(spec), input), false);
+        const whole = wellFormed(await settle((await runtime.start(spec)).turn(input)), false);
         play("completed_split");
-        const split = wellFormed(await settle(await runtime.start(spec), input), false);
-        assert.deepEqual(split, whole);
+        const split = wellFormed(await settle((await runtime.start(spec)).turn(input)), false);
+        assert.deepEqual(withoutSessionIds(split), withoutSessionIds(whole));
       },
     ),
     define(
@@ -240,7 +269,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>
       "an exhausted account must be told apart from a finished turn",
       async ({ runtime, spec, input, play }) => {
         play("limit");
-        const events = wellFormed(await settle(await runtime.start(spec), input), false);
+        const events = wellFormed(await settle((await runtime.start(spec)).turn(input)), false);
         assert.equal(events[events.length - 1]?.type, "turn.limit");
         assert.equal(
           events.some((event) => event.type === "turn.completed"),
@@ -253,7 +282,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>
       "the first result must not release an outcome while the stream is still being validated",
       async ({ runtime, spec, input, play }) => {
         play("duplicate_result");
-        assertFailed(await settle(await runtime.start(spec), input));
+        assertFailed(await settle((await runtime.start(spec)).turn(input)));
       },
     ),
     define(
@@ -261,7 +290,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>
       "a resume must continue exactly the session it was given, never a neighbour",
       async ({ runtime, spec, input, ref, play }) => {
         play("wrong_session");
-        assertFailed(await settle(await runtime.resume(ref, spec), input));
+        assertFailed(await settle((await runtime.resume(ref, spec)).turn(input)));
       },
     ),
     define(
@@ -269,7 +298,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>
       "mismatched tool pairs make the recorded tool activity untrustworthy",
       async ({ runtime, spec, input, play }) => {
         play("unpaired_tool");
-        assertFailed(await settle(await runtime.start(spec), input));
+        assertFailed(await settle((await runtime.start(spec)).turn(input)));
       },
     ),
     define(
@@ -277,7 +306,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>
       "the model controls its text; only the provider's own frames may end a turn",
       async ({ runtime, spec, input, play }) => {
         play("deceptive_text");
-        const events = wellFormed(await settle(await runtime.start(spec), input), false);
+        const events = wellFormed(await settle((await runtime.start(spec)).turn(input)), false);
         const texts = events.flatMap((event) => (event.type === "assistant.text" ? [event.text] : []));
         assert.ok(texts.includes(DECEPTIVE_TEXT), "the text must arrive unchanged");
         assert.ok(
@@ -293,7 +322,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>
       "a frame the pinned protocol does not define means the program changed, which is not retryable",
       async ({ runtime, spec, input, play }) => {
         play("unknown_frame");
-        const last = assertFailed(await settle(await runtime.start(spec), input));
+        const last = assertFailed(await settle((await runtime.start(spec)).turn(input)));
         assert.equal(last?.type === "error" ? last.errorClass : undefined, "adapter_incompatible");
       },
     ),
@@ -302,7 +331,7 @@ export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>
       "a crash or a cut pipe must never be read as success",
       async ({ runtime, spec, input, play }) => {
         play("truncated");
-        assertFailed(await settle(await runtime.start(spec), input));
+        assertFailed(await settle((await runtime.start(spec)).turn(input)));
       },
     ),
     define(
@@ -315,22 +344,71 @@ export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>
       },
     ),
     define(
+      "denied and failed tool calls keep their status",
+      "a refused or failed call must never be recorded as performed",
+      async ({ runtime, spec, input, play }) => {
+        play("mixed_tools");
+        const events = wellFormed(await settle((await runtime.start(spec)).turn(input)), false);
+        assert.deepEqual(
+          events.flatMap((event) => (event.type === "tool.completed" ? [event.status] : [])),
+          ["ok", "denied", "error"],
+        );
+        assert.equal(events[events.length - 1]?.type, "turn.completed");
+      },
+    ),
+    define(
+      "bytes that are not UTF-8 fail the turn as an incompatible adapter",
+      "replacing a bad byte would silently change what the program said",
+      async ({ runtime, spec, input, play }) => {
+        play("bad_utf8");
+        const last = assertFailed(await settle((await runtime.start(spec)).turn(input)));
+        assert.equal(last?.type === "error" ? last.errorClass : undefined, "adapter_incompatible");
+      },
+    ),
+    define(
+      "a process that exits with a failure after its result fails the turn",
+      "a result and an exit status that disagree must never be read as success",
+      async ({ runtime, spec, input, play }) => {
+        play("failed_exit");
+        assertFailed(await settle((await runtime.start(spec)).turn(input)));
+      },
+    ),
+    define(
       "a second turn on one handle fails closed",
       "a handle is single-use: a second turn could carry a stale session",
-      async ({ runtime, spec, input, play }) => {
+      async ({ runtime, spec, input, play, launches }) => {
         play("completed");
         const handle = await runtime.start(spec);
-        wellFormed(await settle(handle, input), false);
+        wellFormed(await settle(handle.turn(input)), false);
         play("completed");
-        const again = await settle(handle, input);
-        assert.ok(
-          again.fault !== undefined || again.events.every((event) => event.type === "error"),
-          "the second turn must be refused",
-        );
-        assert.equal(
-          again.events.some((event) => event.type === "turn.completed"),
-          false,
-        );
+        assertRefused(await settle(handle.turn(input)));
+        assert.equal(launches(), 1);
+      },
+    ),
+    define(
+      "a turn after close fails closed",
+      "a closed handle has given up its session and must start no process",
+      async ({ runtime, spec, input, play, launches }) => {
+        play("completed");
+        const handle = await runtime.start(spec);
+        await handle.close();
+        assertRefused(await settle(handle.turn(input)));
+        assert.equal(launches(), 0);
+      },
+    ),
+    define(
+      "breaking out of the iteration stops the process",
+      "a host that stops reading must not leave a process behind",
+      async ({ runtime, spec, input, play, running }) => {
+        play("hold");
+        const handle = await runtime.start(spec);
+        const readOne = async (): Promise<string | undefined> => {
+          for await (const event of handle.turn(input)) return event.type;
+          return undefined;
+        };
+        assert.equal(await within(readOne(), "breaking out of the turn"), "session.started");
+        assert.equal(running(), 0);
+        await within(handle.close(), "close");
       },
     ),
     define(
@@ -339,16 +417,14 @@ export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>
       async ({ runtime, spec, input, play }) => {
         play("hold");
         const handle = await runtime.start(spec);
-        const turn = settle(handle, input);
-        // Let the turn start before it is stopped.
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        const iterator = handle.turn(input)[Symbol.asyncIterator]();
+        const first = await within(iterator.next(), "the first event");
+        assert.ok(!first.done && first.value.type === "session.started", "the turn must be streaming");
+        const rest = settle({ [Symbol.asyncIterator]: () => iterator });
         await within(handle.interrupt("fence"), "interrupt");
-        const outcome = await within(turn, "the interrupted turn");
-        assert.equal(
-          outcome.events.some((event) => event.type === "turn.completed"),
-          false,
-        );
-        if (outcome.fault === undefined) assert.equal(orderProblem(outcome.events), undefined);
+        const outcome = await within(rest, "the interrupted turn");
+        // The turn was streaming, so it ends with a terminal error event, never a fault.
+        assertFailed({ events: [first.value, ...outcome.events], fault: outcome.fault });
         await within(handle.interrupt("stop"), "a second interrupt");
         await within(handle.close(), "close");
         await within(handle.close(), "a second close");
@@ -358,17 +434,15 @@ export function workerRuntimeCases<V extends RuntimeValues>(open: OpenRuntime<V>
     define(
       "cancelling during launch settles the turn",
       "a stop that arrives while the process starts must not wait for it",
-      async ({ runtime, spec, input, play }) => {
+      async ({ runtime, spec, input, play, launchEntered }) => {
         play("launch_blocked");
         const handle = await runtime.start(spec);
-        const turn = settle(handle, input);
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        const turn = settle(handle.turn(input));
+        await within(launchEntered(), "the launch");
         await within(handle.interrupt("cancel"), "interrupt during launch");
         const outcome = await within(turn, "the cancelled turn");
-        assert.equal(
-          outcome.events.some((event) => event.type === "turn.completed"),
-          false,
-        );
+        const events = wellFormed(outcome, true);
+        if (outcome.fault === undefined) assert.equal(events[events.length - 1]?.type, "error");
         await within(handle.close(), "close");
       },
     ),

@@ -12,6 +12,8 @@ export interface RuntimeValues {
   readonly labels: unknown;
   /** An opaque reference: an assembly, an authority ceiling, a batch, a message, an objective or a schema. */
   readonly ref: unknown;
+  /** The identity of one staged request. */
+  readonly requestIdentity: unknown;
   /** The account a provider quota belongs to. */
   readonly account: unknown;
   /** A validated quota reading. */
@@ -118,7 +120,8 @@ export interface TurnInput<V extends RuntimeValues> {
   readonly messages: readonly PresentedMessage<V>[];
   /** Whether the input may already have reached the model in an earlier attempt. */
   readonly possiblySeen: boolean;
-  readonly abandoned?: readonly V["ref"][];
+  /** Staged requests an earlier attempt gave up. */
+  readonly abandoned?: readonly V["requestIdentity"][];
   readonly outputSchema?: V["ref"];
 }
 
@@ -166,7 +169,10 @@ export type InterruptReason = "stop" | "cancel" | "fence" | "deadline";
  * iteration stops the turn and cleans up. `interrupt` and `close` are idempotent, also after the process exits.
  */
 export interface SessionHandle<V extends RuntimeValues> {
-  /** Yields the turn's events: `session.started` first, exactly one terminal event last, then ends. */
+  /**
+   * Yields the turn's events: `session.started` first, exactly one terminal event last, then ends. A refusal
+   * before the session opens is one `turn.limit` or `error` event alone.
+   */
   turn(input: TurnInput<V>): AsyncIterable<RuntimeEvent<V>>;
   interrupt(reason: InterruptReason): Promise<void>;
   close(): Promise<void>;

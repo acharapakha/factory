@@ -10,6 +10,7 @@ import {
   type Labels,
   type ProjectId,
   type QuotaObservation,
+  type RequestIdentity,
   validateLabels,
 } from "@acharapakha/factory-contracts";
 import type {
@@ -28,6 +29,7 @@ interface GeneratedValues extends RuntimeValues {
   readonly fence: Fence;
   readonly labels: Labels;
   readonly ref: Id;
+  readonly requestIdentity: RequestIdentity;
   readonly account: Id;
   readonly quota: QuotaObservation;
   readonly capabilities: { readonly transport: string };
@@ -62,6 +64,7 @@ test("a runtime over generated contract values takes a spec and a turn built fro
     objective: { ref: "objective-1", text: "work" },
     messages: [{ id: "message-1", labels, body: "hello" }],
     possiblySeen: false,
+    abandoned: [{ logicalTurn: turn, publicationSlot: 1 }],
   };
   const seen: Fence[] = [];
   const runtime: WorkerRuntime<GeneratedValues> = {
