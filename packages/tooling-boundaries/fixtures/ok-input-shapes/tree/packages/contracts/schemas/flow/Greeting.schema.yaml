@@ -1,0 +1,24 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:fixture:flow:Greeting:1
+title: Greeting
+type: object
+additionalProperties: false
+required: [name]
+properties:
+  name: { type: string }
+  tags:
+    type: array
+    items: { type: string, x-factory-note: free text }
+  labels:
+    type: object
+    x-factory-map: { key: string }
+    additionalProperties: { $ref: urn:fixture:flow:Nudge:1 }
+  maybe:
+    type: [object, "null"]
+    additionalProperties: false
+    properties:
+      level: { enum: [low, high] }
+  choice:
+    oneOf:
+      - { $ref: urn:fixture:flow:Nudge:1 }
+      - { const: none }

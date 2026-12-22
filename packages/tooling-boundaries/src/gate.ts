@@ -1,5 +1,8 @@
+import { checkApps } from "./apps.ts";
 import { checkBundles } from "./bundle.ts";
+import { checkCalls } from "./calls.ts";
 import { type CheckId, checkCharters, checkDevOnlyDependencies, type Finding } from "./checks.ts";
+import { checkContracts } from "./contracts.ts";
 import { checkImports } from "./imports.ts";
 import { checkParity } from "./parity.ts";
 import { checkProtectedOwners } from "./protected.ts";
@@ -24,7 +27,10 @@ const RUN: Record<CheckId, (root: string, units: readonly Unit[]) => readonly Fi
     C2: checkParity,
     C3: checkImports,
     C4: checkPurity,
+    C6: checkContracts,
+    C5: checkCalls,
     C7: checkBundles,
+    C8: checkApps,
     C9: checkDevOnlyDependencies,
     C10: checkProtectedOwners,
   };

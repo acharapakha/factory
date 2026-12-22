@@ -1,0 +1,12 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:fixture:flow:Greeting:1
+title: Greeting
+type: object
+additionalProperties: false
+required: [name]
+properties:
+  name: { type: string }
+  payload:
+    oneOf:
+      - { type: object }
+      - { type: string }

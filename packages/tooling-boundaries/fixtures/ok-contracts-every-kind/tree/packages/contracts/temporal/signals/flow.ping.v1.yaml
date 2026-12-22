@@ -1,0 +1,6 @@
+id: flow.ping.v1
+kind: signal
+owner: flow
+callers: [flow.FlowWorkflow]
+receivers: [flow.SubWorkflow]
+input: urn:fixture:flow:Nudge:1

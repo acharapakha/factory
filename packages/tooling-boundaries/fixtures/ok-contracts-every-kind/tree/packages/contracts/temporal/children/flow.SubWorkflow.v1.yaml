@@ -1,0 +1,6 @@
+id: flow.SubWorkflow.v1
+kind: child
+execution: workflow
+owner: flow
+callers: [flow.FlowWorkflow]
+input: urn:fixture:flow:Greeting:1

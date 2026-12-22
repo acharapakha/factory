@@ -16,7 +16,7 @@ export interface EffectDeclaration {
   };
   probe?: string;
   /**
-   * A Duration (the pattern of common Duration, repeated because the profile has no untagged union), or never when absence can never be established.
+   * A fixed-length duration (the pattern of common Duration without mo, since a month has no fixed length), or never when absence can never be established.
    */
   absenceAuthoritativeAfter: string;
   tier: "T0" | "T1" | "T2" | "T3";

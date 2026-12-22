@@ -137,30 +137,24 @@ const LABEL_PAIRS = [
   ["untrusted", "uSources"],
 ] as const;
 
-/** Every Labels object (`untrusted` and `sensitive` beside `uSources` and `sSources`) anywhere inside `value`. */
-function labelsWithin(value: unknown): Readonly<Record<string, unknown>>[] {
-  const out: Readonly<Record<string, unknown>>[] = [];
-  const visit = (node: unknown): void => {
-    if (Array.isArray(node)) {
-      for (const child of node) visit(child);
-      return;
-    }
-    if (!isRecord(node)) return;
-    const isLabels =
-      typeof node.untrusted === "boolean" &&
-      typeof node.sensitive === "boolean" &&
-      Array.isArray(node.uSources) &&
-      Array.isArray(node.sSources);
-    if (isLabels) out.push(node);
-    for (const child of Object.values(node)) visit(child);
-  };
-  visit(value);
-  return out;
+/**
+ * Every labels object inside a value, at any depth, with its JSON pointer from `path`. A labels object holds a
+ * flag beside its source list (`sensitive` and `sSources`, or `untrusted` and `uSources`): the one walker for
+ * every rule that checks an envelope keeps the labels it carries, so those rules cannot drift apart.
+ */
+function labelsWithin(value: unknown, path = ""): [string, Readonly<Record<string, unknown>>][] {
+  if (Array.isArray(value)) return value.flatMap((child, i) => labelsWithin(child, `${path}/${i}`));
+  if (!isRecord(value)) return [];
+  const isLabels = LABEL_PAIRS.some(
+    ([flag, sources]) => typeof value[flag] === "boolean" && Array.isArray(value[sources]),
+  );
+  const own: [string, Readonly<Record<string, unknown>>][] = isLabels ? [[path, value]] : [];
+  return [...own, ...Object.entries(value).flatMap(([k, child]) => labelsWithin(child, `${path}/${pointer(k)}`))];
 }
 
 /** What `outer` drops of every labels object in `inner`, deduplicated, in first-seen order. */
 function droppedFrom(outer: Readonly<Record<string, unknown>>, inner: unknown): string[] {
-  return [...new Set(labelsWithin(inner).flatMap((labels) => droppedLabels(outer, labels)))];
+  return [...new Set(labelsWithin(inner).flatMap(([, labels]) => droppedLabels(outer, labels)))];
 }
 
 /**
@@ -1022,15 +1016,6 @@ function eventVersion(node: Readonly<Record<string, unknown>>, path: string): Ru
   ];
 }
 
-/** Every labels object inside a value (`sensitive` beside `sSources`), at any depth, with its pointer. */
-function nestedLabels(value: unknown, path: string): [string, Readonly<Record<string, unknown>>][] {
-  if (Array.isArray(value)) return value.flatMap((child, i) => nestedLabels(child, `${path}/${i}`));
-  if (!isRecord(value)) return [];
-  const own: [string, Readonly<Record<string, unknown>>][] =
-    typeof value.sensitive === "boolean" && Array.isArray(value.sSources) ? [[path, value]] : [];
-  return [...own, ...Object.entries(value).flatMap(([k, child]) => nestedLabels(child, `${path}/${pointer(k)}`))];
-}
-
 /**
  * A project event (`eventId` beside `labels` and `data`) is labelled at least as the data it carries: every
  * label set anywhere in `data` (a content envelope, a reference, a nested record) is set on the envelope with
@@ -1040,7 +1025,7 @@ function eventLabels(node: Readonly<Record<string, unknown>>, path: string): Rul
   const { labels } = node;
   if (typeof node.eventId !== "string" || !isRecord(labels) || !("data" in node)) return [];
   const out: RuleViolation[] = [];
-  for (const [at, inner] of nestedLabels(node.data, `${path}/data`)) {
+  for (const [at, inner] of labelsWithin(node.data, `${path}/data`)) {
     const lost = droppedLabels(labels, inner);
     if (lost.length > 0) {
       out.push({ rule: "event-labels-retained", path, what: `the event's labels drop ${at}'s ${lost.join(", ")}` });

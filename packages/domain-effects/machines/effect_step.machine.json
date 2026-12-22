@@ -1,0 +1,167 @@
+{
+  "description": "Effect step reducer: the receipt of one external effect",
+  "initial": "proposed",
+  "states": [
+    "proposed",
+    "authorized",
+    "denied",
+    "dispatching",
+    "observed",
+    "needs_owner",
+    "uncertain",
+    "reconciling",
+    "verified",
+    "abandoned"
+  ],
+  "final": ["verified", "denied", "abandoned"],
+  "events": [
+    "final_check_allowed",
+    "final_check_reassessment_required",
+    "final_check_denied",
+    "dispatch_started",
+    "call_succeeded",
+    "call_failed_definitely",
+    "call_ambiguous",
+    "reconcile_started",
+    "probe_present_matching",
+    "probe_absent_authoritative",
+    "probe_absent_nonauth_or_unavailable",
+    "probe_present_conflicting",
+    "owner_adopt",
+    "owner_retry",
+    "owner_abandon",
+    "authorization_denied",
+    "final_check_condition_unmet",
+    "dispatch_ended_without_effect"
+  ],
+  "transitions": [
+    {
+      "from": "proposed",
+      "event": "final_check_allowed",
+      "to": "authorized"
+    },
+    {
+      "from": "proposed",
+      "event": "final_check_reassessment_required",
+      "to": "proposed"
+    },
+    {
+      "from": "proposed",
+      "event": "final_check_denied",
+      "to": "denied"
+    },
+    {
+      "from": "authorized",
+      "event": "dispatch_started",
+      "to": "dispatching"
+    },
+    {
+      "from": "dispatching",
+      "event": "call_succeeded",
+      "to": "observed"
+    },
+    {
+      "from": "dispatching",
+      "event": "call_failed_definitely",
+      "to": "proposed",
+      "guard": "within_retry_budget"
+    },
+    {
+      "from": "dispatching",
+      "event": "call_failed_definitely",
+      "to": "needs_owner"
+    },
+    {
+      "from": "dispatching",
+      "event": "call_ambiguous",
+      "to": "uncertain"
+    },
+    {
+      "from": "uncertain",
+      "event": "reconcile_started",
+      "to": "reconciling"
+    },
+    {
+      "from": "reconciling",
+      "event": "probe_present_matching",
+      "to": "verified"
+    },
+    {
+      "from": "observed",
+      "event": "probe_present_matching",
+      "to": "verified"
+    },
+    {
+      "from": "reconciling",
+      "event": "probe_absent_authoritative",
+      "to": "proposed",
+      "guard": "within_both_budgets"
+    },
+    {
+      "from": "reconciling",
+      "event": "probe_absent_authoritative",
+      "to": "needs_owner"
+    },
+    {
+      "from": "reconciling",
+      "event": "probe_absent_nonauth_or_unavailable",
+      "to": "reconciling",
+      "guard": "within_reconcile_budget"
+    },
+    {
+      "from": "reconciling",
+      "event": "probe_absent_nonauth_or_unavailable",
+      "to": "needs_owner"
+    },
+    {
+      "from": "reconciling",
+      "event": "probe_present_conflicting",
+      "to": "needs_owner"
+    },
+    {
+      "from": "observed",
+      "event": "probe_present_conflicting",
+      "to": "needs_owner"
+    },
+    {
+      "from": "needs_owner",
+      "event": "owner_adopt",
+      "to": "verified"
+    },
+    {
+      "from": "needs_owner",
+      "event": "owner_retry",
+      "to": "proposed"
+    },
+    {
+      "from": "needs_owner",
+      "event": "owner_abandon",
+      "to": "abandoned"
+    },
+    {
+      "from": "proposed",
+      "event": "authorization_denied",
+      "to": "denied"
+    },
+    {
+      "from": "observed",
+      "event": "probe_absent_authoritative",
+      "to": "reconciling"
+    },
+    {
+      "from": "observed",
+      "event": "probe_absent_nonauth_or_unavailable",
+      "to": "reconciling"
+    },
+    {
+      "from": "proposed",
+      "event": "final_check_condition_unmet",
+      "to": "denied"
+    },
+    {
+      "from": "authorized",
+      "event": "dispatch_ended_without_effect",
+      "to": "proposed"
+    }
+  ]
+}

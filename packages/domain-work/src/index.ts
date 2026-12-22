@@ -1,5 +1,5 @@
-// The work domain's entry: its machines' transition functions, their state and event types, and the
-// effects they ask for. Everything here is pure.
+// The work domain's entry: its machines' transition functions, their state and event types, the effects
+// they ask for, routing with its edge counters, lineage depth and the wait-for cycle check. All pure.
 
 export {
   type AdmissionRejection,
@@ -22,7 +22,33 @@ export type {
 export { type FollowUpEvent, type FollowUpState, followUpTransition, type SpawnRefusal } from "./follow-up.ts";
 export { type IntakeEvaluation, type IntakeEvent, type IntakeState, intakeTransition } from "./intake-record.ts";
 export { type ItemEvent, type ItemState, itemTransition, type WorkTypeRef } from "./item.ts";
+export {
+  addWaitForEdge,
+  childLineageDepth,
+  type DepthExceeded,
+  type WaitCycle,
+  type WaitForEdge,
+} from "./lineage.ts";
 export type { InvalidTransition } from "./machine.ts";
+export {
+  type ChosenBy,
+  candidateEdges,
+  type EdgeCounters,
+  type EdgeExtension,
+  type EdgeTaken,
+  type NoEdgeForSpawn,
+  type NotACandidate,
+  type RouteDecision,
+  type RouteInput,
+  route,
+  type SpawnDecision,
+  type SpawnInput,
+  type SpawnIntent,
+  type SpawnTaken,
+  type SpawnTarget,
+  spawnOnAsk,
+  type WorkEdge,
+} from "./routing.ts";
 export { type StageEvent, type StageState, stageTransition, type TraversalOutcome } from "./stage-traversal.ts";
 export { type TaskEvent, type TaskFailure, type TaskOutcome, type TaskState, taskTransition } from "./task.ts";
-export { type DefinitionError, type ValidWorkType, validateWorkType, type WorkTypeDefinition } from "./work-type.ts";
+export { type DeepReadonly, type DefinitionError, type ValidWorkType, validateWorkType } from "./work-type.ts";

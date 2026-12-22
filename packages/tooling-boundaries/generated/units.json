@@ -14,6 +14,30 @@
       "package": "@acharapakha/factory-contracts"
     },
     {
+      "dir": "packages/domain-effects",
+      "kind": "domain",
+      "name": "effects",
+      "package": "@acharapakha/factory-domain-effects"
+    },
+    {
+      "dir": "packages/domain-handover",
+      "kind": "domain",
+      "name": "handover",
+      "package": "@acharapakha/factory-domain-handover"
+    },
+    {
+      "dir": "packages/domain-policy",
+      "kind": "domain",
+      "name": "policy",
+      "package": "@acharapakha/factory-domain-policy"
+    },
+    {
+      "dir": "packages/domain-releases",
+      "kind": "domain",
+      "name": "releases",
+      "package": "@acharapakha/factory-domain-releases"
+    },
+    {
       "dir": "packages/domain-runs",
       "kind": "domain",
       "name": "runs",
@@ -36,6 +60,12 @@
       "kind": "platform",
       "name": "fault-hook",
       "package": "@acharapakha/factory-platform-fault-hook"
+    },
+    {
+      "dir": "packages/platform-scan",
+      "kind": "platform",
+      "name": "scan",
+      "package": "@acharapakha/factory-platform-scan"
     },
     {
       "dir": "packages/ports",
