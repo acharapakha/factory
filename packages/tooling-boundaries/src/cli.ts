@@ -7,6 +7,7 @@ import { FIXTURES_DIR, type FixtureMode, runFixtures } from "./fixtures.ts";
 import { formatRun, runGate } from "./gate.ts";
 import { writeGenerated } from "./generate.ts";
 import { protectedSummary } from "./protected.ts";
+import { scaffold } from "./scaffold.ts";
 import { discover } from "./workspace.ts";
 
 const USAGE = `Usage:
@@ -17,7 +18,10 @@ const USAGE = `Usage:
   boundaries fixtures [--isolated | --combined] [--dir <fixtures>]
       Proves every check still catches its fixtures. Both modes run unless one is named.
   boundaries protected --base <rev> [--root <dir>]
-      Prints, as Markdown, every protected path changed from <rev> to HEAD and the generated diff.`;
+      Prints, as Markdown, every protected path changed from <rev> to HEAD and the generated diff.
+  boundaries new <kind> <name> --purpose <text> [--entry <entry>]... [--root <dir>]
+      Creates a unit's package with a charter skeleton, then regenerates. --entry picks a
+      feature's zones (default: all four) or names each port of the ports unit.`;
 
 /** The nearest folder at or above `from` that holds pnpm-workspace.yaml, else `from`. */
 function workspaceRoot(from: string): string {
@@ -84,6 +88,33 @@ function main(argv: readonly string[]): number {
       return usage("--base needs a revision, such as HEAD^1");
     const root = values.root === undefined ? workspaceRoot(process.cwd()) : resolve(values.root);
     process.stdout.write(`${protectedSummary(root, values.base)}\n`);
+    return 0;
+  }
+  if (command === "new") {
+    const { values, positionals } = parseArgs({
+      args: [...rest],
+      allowPositionals: true,
+      options: { purpose: { type: "string" }, entry: { type: "string", multiple: true }, root: { type: "string" } },
+    });
+    const [kind, name, ...extra] = positionals;
+    if (kind === undefined || name === undefined || extra.length > 0) return usage("new takes <kind> <name>");
+    if (values.purpose === undefined) return usage("new needs --purpose <text>: one line on what the unit is for");
+    const root = values.root === undefined ? workspaceRoot(process.cwd()) : resolve(values.root);
+    const created = scaffold(root, { kind, name, purpose: values.purpose, entries: values.entry ?? [] });
+    if (!created.ok) {
+      process.stderr.write(`boundaries: ${created.error}\n`);
+      return 1;
+    }
+    process.stdout.write(`created ${created.value}\n`);
+    const units = discover(root);
+    if (!units.ok) {
+      process.stderr.write(`boundaries: ${units.error}; run boundaries generate once it is fixed\n`);
+      return 1;
+    }
+    for (const line of writeGenerated(root, units.value)) process.stdout.write(`${line}\n`);
+    process.stdout.write(
+      "Next: run pnpm install, then replace the charter's placeholder text with what the unit is.\n",
+    );
     return 0;
   }
   return usage(command === undefined ? "no command" : `unknown command ${command}`);

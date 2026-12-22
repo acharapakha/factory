@@ -270,7 +270,7 @@ test("generate refuses a generated folder that points outside the workspace", ()
       symlinkSync(outside, generated, "dir");
       const run = boundaries("generate", "--root", dir);
       assert.equal(run.status, 1);
-      assert.match(run.stderr, /leaves the workspace/);
+      assert.match(run.stderr, /is a symlink/);
       assert.deepEqual(readdirSync(outside), ["sentinel"]);
     });
   } finally {
