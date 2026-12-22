@@ -15,6 +15,7 @@
     "journalDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
     "wipCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "consumedDeliveryIds": ["dl-1"],
+    "failureObservations": [],
     "stagedRequests": [],
     "stopReason": "end",
     "turnOutcome": "continue",

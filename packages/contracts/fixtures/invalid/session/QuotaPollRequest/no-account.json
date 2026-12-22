@@ -1,6 +1,7 @@
 {
   "value": {
-    "provider": "provider-a"
+    "provider": "provider-a",
+    "projectId": "proj-1"
   },
   "rejectedBy": "schema"
 }

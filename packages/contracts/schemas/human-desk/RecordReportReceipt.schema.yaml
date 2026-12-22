@@ -1,0 +1,17 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:RecordReportReceipt:1
+title: RecordReportReceipt
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  The stored judgment. Allocate reportSeq consecutively from one in judgment order for this step.
+  A replay returns the original disposition and reportSeq. The workflow keeps the highest reportSeq
+  it has handled, also across runs. A higher one is new, even when an earlier answer was lost.
+  Any other is a redelivery and never starts a second verification. Only an accepted report
+  starts verification.
+type: object
+additionalProperties: false
+required: [disposition, reportSeq]
+properties:
+  disposition: { type: string, enum: [accepted, report_while_checking] }
+  reportSeq: { type: integer, minimum: 1, maximum: 9007199254740991 }

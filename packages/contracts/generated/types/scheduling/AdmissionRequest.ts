@@ -3,16 +3,15 @@ import type { Fence } from "../common/Fence.ts";
 import type { Id } from "../common/Id.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 import type { RunId } from "../common/RunId.ts";
-import type { QuotaState } from "../usage/QuotaState.ts";
 
 /**
- * The input of scheduling.admit.v1: admit a run to a slot under its fence, for a provider profile, with the quota state the run obtained just before.
+ * Queue or grant one admission per project and requestId. Recheck the assignment, profile, account quota, live fence and capacity atomically. For a provisioned run look up its host by project and runId and grant only on that host. Repeated polls use the same request. A changed request conflicts.
  */
 export interface AdmissionRequest {
   projectId: ProjectId;
+  requestId: Id;
   runId: RunId;
   assignmentId: AssignmentId;
   fence: Fence;
   profileId: Id;
-  quotaState: QuotaState;
 }

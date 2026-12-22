@@ -2,7 +2,7 @@ import type { Id } from "../common/Id.ts";
 import type { Instant } from "../common/Instant.ts";
 
 /**
- * The result of scheduling.admit.v1: the slot and account reservations granted, with their generation; no slot now; or the binding's quota exhausted, so the run waits for quota.
+ * A grant names the runner host for this slot. Once provisioned, every grant for the run must name the host holding its clone and home, even after slot release. If that host has no capacity, return unavailable. On binding_exhausted, hostId routes quota polls for the selected provider account without granting a slot or changing the provisioning host.
  */
 export type SlotDisposition =
   | {
@@ -12,6 +12,7 @@ export type SlotDisposition =
        */
       reservationIds: Id[];
       generation: number;
+      hostId: Id;
     }
   | {
       variant: "unavailable";
@@ -19,6 +20,7 @@ export type SlotDisposition =
     }
   | {
       variant: "binding_exhausted";
+      hostId: Id;
       providerAccountRef: Id;
       resetsAt?: Instant;
     };

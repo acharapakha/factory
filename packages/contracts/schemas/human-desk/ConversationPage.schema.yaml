@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:ConversationPage:1
+title: ConversationPage
+$comment: "lifecycle: draft."
+description: >-
+  One item or run thread in chronological order, including its target even on an empty page.
+type: object
+additionalProperties: false
+required: [itemId, snapshot, entries]
+properties:
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  snapshot: { $ref: "urn:factory:events:StreamSnapshot:1" }
+  entries: { type: array, maxItems: 100, items: { $ref: "urn:factory:human-desk:DeskEntry:1" } }
+  next: { type: string, pattern: "^[A-Za-z0-9_-]{1,512}$" }

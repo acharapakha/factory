@@ -1,0 +1,78 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:WaitDisposition:1
+title: WaitDisposition
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  The committed ask state and the references needed to observe or resume it.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, askId, target]
+    properties:
+      variant: { const: open }
+      askId: { $ref: "urn:factory:common:Id:1" }
+      target:
+        type: object
+        discriminator: { propertyName: variant }
+        oneOf:
+          - type: object
+            additionalProperties: false
+            required: [variant, deadline]
+            properties:
+              variant: { const: agent }
+              deadline: { $ref: "urn:factory:common:Instant:1" }
+              resolvedAssignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+              spawnIntent: { $ref: "urn:factory:pipeline:SpawnRequestedSignal:1" }
+          - type: object
+            additionalProperties: false
+            required: [variant, reminderRef]
+            properties:
+              variant: { const: human }
+              reminderRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, askId, target]
+    properties:
+      variant: { const: held }
+      askId: { $ref: "urn:factory:common:Id:1" }
+      target:
+        type: object
+        additionalProperties: false
+        required: [variant, deadline]
+        properties:
+          variant: { const: agent }
+          deadline: { $ref: "urn:factory:common:Instant:1" }
+          resolvedAssignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+          spawnIntent: { $ref: "urn:factory:pipeline:SpawnRequestedSignal:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, askId, answerMessageId]
+    properties:
+      variant: { const: answered }
+      askId: { $ref: "urn:factory:common:Id:1" }
+      answerMessageId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, askId, noAnswerMessageId, triggerId]
+    properties:
+      variant: { const: timed_out }
+      askId: { $ref: "urn:factory:common:Id:1" }
+      noAnswerMessageId: { $ref: "urn:factory:common:Id:1" }
+      triggerId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, askId, noticeMessageId]
+    properties:
+      variant: { const: bounced }
+      askId: { $ref: "urn:factory:common:Id:1" }
+      noticeMessageId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, askId, reason]
+    properties:
+      variant: { const: cancelled }
+      askId: { $ref: "urn:factory:common:Id:1" }
+      reason: { type: string, enum: [item_cancelled, assignment_cancelled, withdrawn_authority, failed_admission] }

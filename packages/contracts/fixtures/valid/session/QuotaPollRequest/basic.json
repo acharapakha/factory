@@ -1,6 +1,7 @@
 {
   "value": {
     "provider": "provider-a",
-    "providerAccountRef": "acct-1"
+    "providerAccountRef": "acct-1",
+    "projectId": "proj-1"
   }
 }

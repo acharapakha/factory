@@ -1,0 +1,10 @@
+{
+  "rejectedBy": "probe-outcome-consistent",
+  "value": {
+    "requestId": "probe-req-1",
+    "projectId": "proj-1",
+    "profileId": "profile-claude-default",
+    "probeGeneration": 1,
+    "outcome": "isolated"
+  }
+}

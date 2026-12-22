@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:DeskPage:1
+title: DeskPage
+$comment: "lifecycle: draft."
+description: >-
+  A snapshot of the inbox, newest updates first.
+type: object
+additionalProperties: false
+required: [snapshot, entries]
+properties:
+  snapshot: { $ref: "urn:factory:events:StreamSnapshot:1" }
+  entries: { type: array, maxItems: 100, items: { $ref: "urn:factory:human-desk:DeskEntry:1" } }
+  next: { type: string, pattern: "^[A-Za-z0-9_-]{1,512}$" }

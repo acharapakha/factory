@@ -1,0 +1,11 @@
+{
+  "value": {
+    "expectedDigest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+    "decision": "approve",
+    "response": {
+      "expectedDigest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+      "decision": "approve"
+    }
+  },
+  "rejectedBy": "schema"
+}

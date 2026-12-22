@@ -11,7 +11,7 @@ Run these from the repo root:
 | Command                                                                       | What it does                                                                                                                      |
 | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `pnpm run boundaries`                                                         | Runs every check except the bundle check (`boundaries check`).                                                                    |
-| `pnpm run boundaries:bundle`                                                  | Bundles each workflow zone and checks every module it holds (`boundaries bundle`).                                                |
+| `pnpm run boundaries:bundle`                                                  | Checks each workflow bundle and the exact third-party files in the contracts root (`boundaries bundle`).                          |
 | `pnpm run boundaries:fixtures`                                                | Proves each rule: every `fixtures/fx-*` tree must fail its own check alone, and the clean tree must pass (`boundaries fixtures`). |
 | `pnpm run boundaries:protected`                                               | Lists changed protected paths (`boundaries protected`).                                                                           |
 | `node packages/tooling-boundaries/src/cli.ts generate`                        | Rewrites the generated files from the charters. Never edit those files by hand.                                                   |

@@ -1,0 +1,11 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "stepId": "hs-1",
+    "reportId": "rep-1",
+    "outcome": "failed",
+    "messageId": "msg-1",
+    "commandKey": "018f0000-0000-7000-8000-0000000000a1"
+  },
+  "rejectedBy": "schema"
+}

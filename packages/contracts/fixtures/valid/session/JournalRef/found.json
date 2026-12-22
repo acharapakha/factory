@@ -1,7 +1,6 @@
 {
   "value": {
     "variant": "found",
-    "kind": "turn",
     "projectId": "proj-1",
     "runId": "run-1",
     "logicalTurn": {
@@ -10,6 +9,14 @@
       "logicalTurnSeq": 7
     },
     "journalId": "jr-1",
-    "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 3
+    },
+    "batchId": "batch-1",
+    "phase": "started",
+    "resumeRef": "native-1"
   }
 }

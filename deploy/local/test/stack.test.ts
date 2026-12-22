@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -12,7 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 function stack(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "stack-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const file of ["stack.sh", "check.sh"]) {
+  for (const file of ["stack.sh", "check.sh", "check-compose.ts"]) {
     copyFileSync(join(import.meta.dirname, "..", file), join(dir, file));
   }
   const path = (file: string) => join(dir, file);
@@ -105,9 +105,18 @@ test("up rejects host networking even without published ports", (t) => {
   assert.ok(!has("running"));
 });
 
+// Healthy containers prove nothing if the stack was rendered without its limits.
+test("check refuses a drifted config before it looks at containers", (t) => {
+  const { run } = stack(t);
+  const result = run("check");
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /FAIL {2}compose_config/);
+});
+
 // A missing inspection must not give the stack a clean bill of health.
 test("check stops when it cannot inspect a live port binding", (t) => {
-  const { render, run } = stack(t);
+  const { render, run, put } = stack(t);
+  put("check-compose.ts"); // the contract has its own tests
   const names =
     "postgres temporal temporal-ui nats jaeger trace-gate postgres-bootstrap temporal-schema temporal-namespace nats-bootstrap";
   render(Object.fromEntries(names.split(" ").map((service) => [service, {}])));
@@ -133,6 +142,29 @@ test("down preserves data and reset removes only the rendered project's state", 
   assert.ok(has("blue_db") && has(".runtime/blue"));
   assert.equal(run("reset").status, 0);
   assert.ok(!has("blue_db") && !has(".runtime/blue") && has(".runtime/sibling"));
+});
+
+// The smoke test wipes what it made. A variable in a developer's shell must not add a target.
+test("the smoke test only ever wipes projects it made itself", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "smoke-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "deploy/local/test"), { recursive: true });
+  const script = join(dir, "deploy/local/test/nats.test.sh");
+  copyFileSync(join(import.meta.dirname, "nats.test.sh"), script);
+  // Every command fails at once, so the run goes straight to its cleanup.
+  for (const tool of ["docker", "pnpm"]) {
+    const record = `#!/bin/sh\necho "\${COMPOSE_PROJECT_NAME-unset}" >> "$LOG"\nexit 1\n`;
+    writeFileSync(join(dir, tool), record, { mode: 0o755 });
+  }
+  const inherited = { second: "factory-local", stack_mode: "1", runtime: dir, COMPOSE_PROJECT_NAME: "factory-local" };
+  for (const args of [[], ["--stack"]]) {
+    const log = join(dir, `log${args.length}`);
+    const env = { ...process.env, ...inherited, PATH: `${dir}:${process.env.PATH}`, LOG: log };
+    assert.notEqual(spawnSync(script, args, { env, timeout: 5000 }).status, 0);
+    const targets = readFileSync(log, "utf8").trim().split("\n");
+    for (const target of targets) assert.match(target, /^nats-test-[0-9a-f]{16}$/, args.join());
+    assert.ok(existsSync(script), "the inherited runtime path was removed");
+  }
 });
 
 // A typo must never wipe the default checkout.

@@ -3584,6 +3584,7 @@ const schema54 = {
         "contained",
         "rotated_verified",
         "tombstoned",
+        "nothing_to_tombstone",
         "derived_rebuilt",
         "closed",
         "cleared_false_positive",
@@ -3774,6 +3775,7 @@ function validate29(
           data1 === "contained" ||
           data1 === "rotated_verified" ||
           data1 === "tombstoned" ||
+          data1 === "nothing_to_tombstone" ||
           data1 === "derived_rebuilt" ||
           data1 === "closed" ||
           data1 === "cleared_false_positive"

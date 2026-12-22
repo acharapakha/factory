@@ -1,0 +1,11 @@
+{
+  "value": {
+    "refused": true,
+    "errors": [
+      {
+        "variant": "provider_independence_unproven"
+      }
+    ]
+  },
+  "rejectedBy": "schema"
+}

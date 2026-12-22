@@ -1,0 +1,11 @@
+{
+  "value": {
+    "askId": "ask-1",
+    "replyTo": "msg-2",
+    "choice": {
+      "variant": "option",
+      "optionId": "o65"
+    }
+  },
+  "rejectedBy": "schema"
+}

@@ -1,0 +1,18 @@
+{
+  "value": {
+    "variant": "found",
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "journalId": "jr-1",
+    "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 3
+    },
+    "batchId": "batch-1",
+    "phase": "started",
+    "resumeRef": "native-1"
+  },
+  "rejectedBy": "schema"
+}

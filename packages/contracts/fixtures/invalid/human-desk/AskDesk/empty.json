@@ -1,0 +1,8 @@
+{
+  "value": {
+    "text": "",
+    "intent": "status",
+    "runId": "run-1"
+  },
+  "rejectedBy": "schema"
+}

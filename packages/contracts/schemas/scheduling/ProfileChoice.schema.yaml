@@ -1,14 +1,47 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:scheduling:ProfileChoice:1
 title: ProfileChoice
-$comment: >-
-  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+$comment: "lifecycle: draft."
 description: >-
-  Result of scheduling.chooseProfile.v1: the selected profile and provider account for the run.
+  The nextProfile choice or rejection. Preserve the skipped candidates in order. Only binding_exhausted
+  waits for a quota reset. It names the provider account and host for polling this binding before
+  any slot has been granted.
 type: object
-additionalProperties: false
-required: [profileId, provider, providerAccountRef]
-properties:
-  profileId: { $ref: "urn:factory:common:Id:1" }
-  provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
-  providerAccountRef: { $ref: "urn:factory:common:Id:1" }
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, profileId, provider, providerAccountRef, skipped]
+    properties:
+      variant: { const: selected }
+      profileId: { $ref: "urn:factory:common:Id:1" }
+      provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+      providerAccountRef: { $ref: "urn:factory:common:Id:1" }
+      skipped: { type: array, items: { $ref: "urn:factory:scheduling:SkippedProfile:1" } }
+  - type: object
+    additionalProperties: false
+    required: [variant, skipped, provider, providerAccountRef, hostId]
+    properties:
+      variant: { const: binding_exhausted }
+      provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+      providerAccountRef: { $ref: "urn:factory:common:Id:1" }
+      hostId: { $ref: "urn:factory:common:Id:1" }
+      resetsAt: { $ref: "urn:factory:common:Instant:1" }
+      skipped: { type: array, items: { $ref: "urn:factory:scheduling:SkippedProfile:1" } }
+  - type: object
+    additionalProperties: false
+    required: [variant, skipped]
+    properties:
+      variant: { const: no_eligible_profile }
+      skipped: { type: array, items: { $ref: "urn:factory:scheduling:SkippedProfile:1" } }
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: EMPTY_ACTIVE_BINDING }
+  - type: object
+    additionalProperties: false
+    required: [variant, reason]
+    properties:
+      variant: { const: invalid_input }
+      reason: { type: string, enum: [binding, profiles_or_candidates, clock, quotas, quota_account_key_mismatch] }

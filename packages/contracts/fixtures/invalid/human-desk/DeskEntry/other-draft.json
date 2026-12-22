@@ -1,0 +1,60 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "entryId": "entry-1",
+    "revision": "rev-1",
+    "createdAt": "2026-12-22T10:00:00.000Z",
+    "updatedAt": "2026-12-22T10:00:00.000Z",
+    "actor": {
+      "instanceId": "inst-1",
+      "actorId": "owner-1",
+      "kind": "human",
+      "via": "communicator-1"
+    },
+    "thread": {
+      "itemId": "item-1",
+      "runId": "run-1"
+    },
+    "correlationId": "corr-1",
+    "replyTo": "entry-0",
+    "body": {
+      "schemaId": "urn:factory:human-desk:DeskBody:1",
+      "value": {
+        "variant": "inline",
+        "data": {
+          "variant": "draft",
+          "draftId": "draft-1",
+          "state": "drafted",
+          "citationRef": "cite-1",
+          "interpretation": "Keep the public API unchanged.",
+          "baseRevision": "rev-3",
+          "reviewedThrough": 2,
+          "conflicts": [],
+          "target": {
+            "variant": "run",
+            "runId": "run-1"
+          }
+        }
+      },
+      "labels": {
+        "untrusted": false,
+        "sensitive": false,
+        "uSources": [],
+        "sSources": []
+      },
+      "provenanceRef": "prov-1",
+      "disclosureScopeRef": "ds-1"
+    },
+    "links": [],
+    "actions": [
+      {
+        "operationId": "DiscardDraft",
+        "stepUpRequired": false,
+        "expectedRevision": "rev-1",
+        "targetId": "other"
+      }
+    ],
+    "delivery": []
+  },
+  "rejectedBy": "desk-entry-bound"
+}

@@ -14,6 +14,7 @@
     "journalRef": "jr-1",
     "wipCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "consumedDeliveryIds": ["dl-1"],
+    "failureObservations": [],
     "stagedRequests": [],
     "stopReason": "end",
     "turnOutcome": "continue",

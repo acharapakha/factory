@@ -1,0 +1,11 @@
+{
+  "value": {
+    "refused": true,
+    "errors": [
+      {
+        "variant": "runtime_revoked"
+      }
+    ]
+  },
+  "rejectedBy": "schema"
+}

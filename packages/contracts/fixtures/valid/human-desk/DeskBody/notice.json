@@ -1,0 +1,9 @@
+{
+  "value": {
+    "variant": "notice",
+    "level": "badge",
+    "title": "Update",
+    "text": "Ready",
+    "causeRef": "event-1"
+  }
+}

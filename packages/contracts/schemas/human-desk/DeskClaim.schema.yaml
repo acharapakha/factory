@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:DeskClaim:1
+title: DeskClaim
+$comment: "lifecycle: draft."
+description: >-
+  A status claim with supporting references or a way to verify an unknown.
+type: object
+additionalProperties: false
+required: [text, status, sourceRefs]
+properties:
+  text: { type: string, minLength: 1, maxLength: 65536 }
+  status: { type: string, enum: [verified, user_confirmed, reported, unverified] }
+  sourceRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" } }
+  verifyBy: { type: string, minLength: 1, maxLength: 65536 }

@@ -1,0 +1,14 @@
+id: session.spawnResolved.v1
+kind: signal
+owner: session
+callers:
+  - pipeline.WorkItemWorkflow
+receivers:
+  - session.RunWorkflow
+input: urn:factory:session:SpawnResolvedSignal:1
+identity: none
+authority: workflowControl
+evidence: []
+failures: []
+lifecycle: draft
+version: 1.0.0

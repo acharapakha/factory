@@ -4,7 +4,12 @@
 
 import type { ErrorObject } from "ajv";
 import mcpCatalogue from "../documents/mcp-catalogue.v1.json" with { type: "json" };
-import { type RegisteredSchemaId, SCHEMA_VALIDATORS, type SchemaValidator } from "../documents/schema-validators.ts";
+import {
+  DECLARED_FIELD_NAMES,
+  type RegisteredSchemaId,
+  SCHEMA_VALIDATORS,
+  type SchemaValidator,
+} from "../documents/schema-validators.ts";
 import { checkRules, type RuleContext, type RuleViolation } from "./rules.ts";
 
 export type { RegisteredSchemaId } from "../documents/schema-validators.ts";
@@ -78,6 +83,53 @@ export function contractErrors(
     if (result.ok) return [];
     if (result.schemaErrors.length === 0) return result.violations.map((v) => `${v.rule}: ${v.what}`);
     errors.push(...result.schemaErrors);
+  }
+  return errors;
+}
+
+const ARRAY_INDEX = /^(0|[1-9][0-9]*)$/;
+
+function safeJsonPath(path: string): string {
+  if (path === "" || path === "/") return "/";
+  const segments = path.split("/").slice(1);
+  const safe = segments.map((raw) => {
+    const seg = raw.replace(/~1/g, "/").replace(/~0/g, "~");
+    return ARRAY_INDEX.test(seg) || DECLARED_FIELD_NAMES.has(seg) ? raw : "*";
+  });
+  return `/${safe.join("/")}`;
+}
+
+/**
+ * Validates an activity result against its declared output schema(s) and cross-field rules,
+ * reporting only schema keywords or rule names and paths made of declared field names and array
+ * indexes so no result value or unexpected property name is ever repeated.
+ */
+export function contractResultErrors(
+  schemaIds: readonly [RegisteredSchemaId, ...RegisteredSchemaId[]],
+  value: unknown,
+  context?: Omit<RuleContext, "schemaId">,
+): readonly string[] {
+  const errors: string[] = [];
+  for (const schemaId of schemaIds) {
+    const validator = lookupValidator(schemaId);
+    if (validator === undefined) {
+      errors.push("unknown-schema: /");
+      continue;
+    }
+    if (!validator(value)) {
+      const ajvErrors = validator.errors;
+      if (ajvErrors === undefined || ajvErrors === null || ajvErrors.length === 0) {
+        errors.push("/ schema");
+      } else {
+        for (const e of ajvErrors) {
+          errors.push(`${safeJsonPath(e.instancePath)} ${e.keyword}`);
+        }
+      }
+      continue;
+    }
+    const violations = checkRules(value, { ...context, schemaId });
+    if (violations.length === 0) return [];
+    return violations.map((v) => `${v.rule}: ${safeJsonPath(v.path)}`);
   }
   return errors;
 }

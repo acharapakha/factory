@@ -9,7 +9,9 @@ export COMPOSE_PROJECT_NAME NATS_PORT=0
 compose=(docker compose -f "$here/compose.yaml")
 runtime="$here/.runtime/$COMPOSE_PROJECT_NAME"
 
+# The cleanup reads these: none may come from the caller's environment.
 stack_mode=0
+second="" # set only once this run is about to create a second project
 # CI runs the stack smoke check once and reuses its accounts for recovery.
 if [[ ${1:-} == --stack ]]; then
   stack_mode=1
@@ -28,6 +30,7 @@ cleanup() {
   local result=$?
   if (( result != 0 )); then "${compose[@]}" logs --no-color --tail 100 >&2 || true; fi
   if (( stack_mode == 0 )); then rm -rf "$runtime"; fi
+  if [[ -n $second ]]; then COMPOSE_PROJECT_NAME="$second" pnpm stack:reset >/dev/null 2>&1 || true; fi
   "${wipe[@]}" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -53,7 +56,56 @@ broker="$("${compose[@]}" ps -q nats)"
 started="$(docker inspect -f '{{.State.StartedAt}}' "$broker")"
 [[ "$(docker inspect -f '{{if index .NetworkSettings.Ports "8222/tcp"}}yes{{else}}no{{end}}' "$broker")" == no ]] ||
   fail "published monitoring port"
-"${smoke[@]}"
+# Each container of a project, with its start time: a replaced or restarted one shows.
+containers() {
+  docker ps -aq --filter "label=com.docker.compose.project=$1" |
+    xargs docker inspect -f '{{.Id}} {{.State.StartedAt}}' | sort
+}
+# probe <from project> <to project>: which of the second one's internal listeners answer
+# a temporary container on the first one's internal networks.
+probe() {
+  local targets="" service port network id ip image
+  # The stack's own Node image, taken from the trace gate that runs it.
+  image="$(docker inspect -f '{{.Config.Image}}' "$COMPOSE_PROJECT_NAME-trace-gate-1")"
+  for service in postgres:5432:data nats:4222:data temporal:7233:orchestration jaeger:4318:telemetry; do
+    IFS=: read -r service port network <<<"$service"
+    id="$(docker ps -q --filter "label=com.docker.compose.project=$2" --filter "label=com.docker.compose.service=$service")"
+    ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$2_$network\").IPAddress}}" "$id")"
+    [[ -n "$ip" ]] || fail "no address for $service on $network"
+    targets+="${targets:+,}{\"kind\":\"tcp\",\"host\":\"$ip\",\"port\":$port}"
+  done
+  docker run --rm --cap-drop ALL --security-opt no-new-privileges:true \
+    --network "$1_data" --network "$1_orchestration" --network "$1_telemetry" \
+    -v "$here/check-peer.ts:/check-peer.ts:ro" "$image" node /check-peer.ts probe "[$targets]"
+}
+
+if (( stack_mode == 0 )); then
+  "${smoke[@]}"
+else
+  # Two checkouts run side by side: both pass the whole check at once, neither reaches
+  # the other, and wiping one leaves the other's containers and credentials alone.
+  before="$(containers "$COMPOSE_PROJECT_NAME")"
+  second="$COMPOSE_PROJECT_NAME-b"
+  COMPOSE_PROJECT_NAME="$second" pnpm stack:up
+  COMPOSE_PROJECT_NAME="$second" pnpm stack:check &
+  other=$!
+  status=0
+  "${smoke[@]}" || status=1
+  wait "$other" || status=1
+  (( status == 0 )) || fail "a stack failed its check next to a second one"
+  [[ -d "$runtime" && -d "$here/.runtime/$second" ]] || fail "the stacks do not have their own .runtime"
+  # The control: the same listeners answer from their own project. Both projects are one
+  # file, and each check compares its live memberships, so one direction is enough.
+  [[ "$(probe "$second" "$second")" == "[true,true,true,true]" ]] || fail "$second does not answer its own networks"
+  [[ "$(probe "$COMPOSE_PROJECT_NAME" "$second")" == "[false,false,false,false]" ]] ||
+    fail "$COMPOSE_PROJECT_NAME reaches $second"
+  COMPOSE_PROJECT_NAME="$second" pnpm stack:reset
+  removed="$second"
+  second="" # gone: the cleanup must not reset it again
+  [[ "$(containers "$COMPOSE_PROJECT_NAME")" == "$before" && -d "$runtime" && ! -e "$here/.runtime/$removed" ]] ||
+    fail "the second stack's run or reset touched the first"
+  echo "ok    stack: two checkouts pass side by side, stay apart and reset alone"
+fi
 [[ "$(docker inspect -f '{{.State.StartedAt}}' "$broker")" == "$started" ]] || fail "broker restarted during push"
 
 # No new claims or replacement keys should be needed after a recreate.
@@ -115,6 +167,7 @@ if (( stack_mode == 1 )); then
   sibling="$here/.runtime/sibling-${COMPOSE_PROJECT_NAME}"
   mkdir -p "$sibling"
   pnpm stack:reset || fail "stack:reset failed"
+  wipe=(true) # gone: the cleanup must not reset it again
   [[ ! -e "$runtime" ]] || fail "stack:reset left project .runtime directory"
   [[ -d "$sibling" ]] || fail "stack:reset touched sibling .runtime directory"
   rmdir "$sibling"

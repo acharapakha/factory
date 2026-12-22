@@ -1,0 +1,7 @@
+{
+  "value": {
+    "variant": "migration_required",
+    "evidenceRef": "ev-1"
+  },
+  "rejectedBy": "schema"
+}

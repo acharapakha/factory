@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, test as nodeTest } from "node:test";
 import { inspect } from "node:util";
+import { credentialEncodings } from "../conformance/credential-encodings.ts";
 import type { StepUp, StepUpError, StepUpResult } from "./index.ts";
 
 const DIGEST = "sha256:approval-1";
@@ -16,21 +17,6 @@ function failure<T>(result: StepUpResult<T>): StepUpError {
   return result.error;
 }
 
-function encodings(bytes: Uint8Array): string[] {
-  const data = Buffer.from(bytes);
-  return [
-    data.toString(),
-    data.toString("hex"),
-    data.toString("hex").toUpperCase(),
-    data.toString("base64"),
-    data.toString("base64url"),
-    data.join(","),
-    data.join(", "),
-    inspect(data),
-    JSON.stringify(new Uint8Array(data)),
-  ];
-}
-
 /** Supply two distinct usable answers at 1111111109 seconds after the epoch and the fixture seed. */
 export function stepUpConformance(
   label: string,
@@ -39,7 +25,7 @@ export function stepUpConformance(
 ): void {
   describe(`step-up conformance: ${label}`, () => {
     const { validCode, otherCode, seed } = credentials;
-    const secrets = [seed, Buffer.from(validCode), Buffer.from(otherCode)].flatMap(encodings).filter(Boolean);
+    const secrets = [seed, Buffer.from(validCode), Buffer.from(otherCode)].flatMap(credentialEncodings).filter(Boolean);
 
     function check<T>(value: T): T {
       const text = [

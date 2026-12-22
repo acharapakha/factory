@@ -7,12 +7,13 @@ callers:
   - session.RunWorkflow
 input: urn:factory:releases:ResolutionScope:1
 output: urn:factory:releases:RuntimeResolution:1
-identity: none
+identity: workflowEffectSeq
 authority: workflowControl
 evidence:
   - RuntimeResolved
 failures:
   - invalid_request
+  - IDEMPOTENCY_CONFLICT
   - runtime_revoked
   - MIGRATION_REQUIRED
   - AUTH_ISOLATION_UNSUPPORTED

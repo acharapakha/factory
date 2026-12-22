@@ -1,0 +1,19 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:PrepareCommitRequest:1
+title: PrepareCommitRequest
+$comment: "lifecycle: draft."
+description: >-
+  Verify the live reservation before replay. Return the first command on an identical retry under the
+  same logical turn and fence. Changed input for that pair conflicts. After adoption keep the turn and its
+  checkpoint ID, issue the command under the new fence and reject the old fence with attempt_superseded.
+  After ingestion verify the sealed completion, original batch, workspace, consumed deliveries, staged
+  requests and accepted evidence. Use journalRef as outcomeRef. Recheck the seal and authorization at commit.
+type: object
+additionalProperties: false
+required: [logicalTurn, fence, batchId, journalRef, journalDigest]
+properties:
+  logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+  fence: { $ref: "urn:factory:common:Fence:1" }
+  batchId: { $ref: "urn:factory:common:Id:1" }
+  journalRef: { $ref: "urn:factory:common:Id:1" }
+  journalDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }

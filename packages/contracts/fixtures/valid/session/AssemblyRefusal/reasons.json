@@ -1,0 +1,57 @@
+{
+  "value": {
+    "refused": true,
+    "errors": [
+      {
+        "variant": "invalid_input"
+      },
+      {
+        "variant": "invalid_manifest"
+      },
+      {
+        "variant": "invalid_assembly"
+      },
+      {
+        "variant": "ceiling_mismatch"
+      },
+      {
+        "variant": "tool_limit_exceeded"
+      },
+      {
+        "variant": "check_in_independence_unproven"
+      },
+      {
+        "variant": "auth_isolation_unsupported"
+      },
+      {
+        "variant": "missing_component",
+        "kind": "skill",
+        "name": "skill-a"
+      },
+      {
+        "variant": "missing_tool_entry",
+        "tool": "read"
+      },
+      {
+        "variant": "role_ceiling_exceeded",
+        "tool": "read"
+      },
+      {
+        "variant": "tool_audience_forbidden",
+        "tool": "read"
+      },
+      {
+        "variant": "revoked_component",
+        "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      {
+        "variant": "runtime_revoked",
+        "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      {
+        "variant": "provider_independence_unproven",
+        "role": "lead"
+      }
+    ]
+  }
+}

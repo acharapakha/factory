@@ -46,7 +46,14 @@ addr() {
 # True when a TCP connection to host:port opens (the ports clients will use).
 tcp() { (exec 3<>"/dev/tcp/${1%:*}/${1##*:}") 2>/dev/null; }
 
-# 1. stack.sh passes every active service from the rendered project.
+# 1. The rendered config keeps the isolation, hardening and limit rules. It holds
+# passwords: it goes straight into the checker and nowhere else. Compose's own errors can
+# quote a value, so they are dropped.
+reason="$(docker compose config --format json 2>/dev/null | node "$here/check-compose.ts" 2>&1)" ||
+  fail "compose_config: $reason"
+pass "compose_config: pinned images, hardening, loopback publishes, networks and limits"
+
+# 2. stack.sh passes every active service from the rendered project.
 for required in postgres temporal temporal-ui nats jaeger trace-gate postgres-bootstrap temporal-schema temporal-namespace nats-bootstrap; do
   [[ " $* " == *" $required "* ]] || fail "containers: missing required service '$required'"
 done
@@ -64,7 +71,7 @@ for svc in "$@"; do
 done
 pass "containers healthy, setup jobs exited 0"
 
-# 2. Live published ports: every published port must resolve to 127.0.0.1:<port> only.
+# 3. Live published ports: every published port must resolve to 127.0.0.1:<port> only.
 pg="$(addr postgres 5432)"
 grpc="$(addr temporal 7233)"
 ui="$(addr temporal-ui 8080)"
@@ -85,7 +92,7 @@ while IFS= read -r cid; do
 done <<<"$running_ids"
 pass "port_bindings: all published ports bind 127.0.0.1 only"
 
-# 3. Postgres answers a query, and Temporal's databases live in it.
+# 4. Postgres answers a query, and Temporal's databases live in it.
 tcp "$pg" || fail "postgres: no TCP connection on $pg"
 sql="select count(*) from pg_database where datname in ('temporal', 'temporal_visibility')"
 # shellcheck disable=SC2016 # the variables expand inside the container, on purpose
@@ -98,7 +105,7 @@ roles="$(docker compose --progress quiet run --rm --no-deps -T --entrypoint /bin
   fail "postgres roles: $roles"
 pass "postgres: roles are least-privilege, own what they should, and are refused elsewhere"
 
-# 4. Temporal server through the UI's API proxy: proves UI -> server -> Postgres.
+# 5. Temporal server through the UI's API proxy: proves UI -> server -> Postgres.
 # The namespace is the value compose resolved (shell env, then .env, then the default).
 ns="$(docker compose config temporal-namespace 2>/dev/null | sed -n 's/^ *TEMPORAL_NAMESPACE: //p')"
 [[ -n "$ns" ]] || fail "temporal: could not resolve TEMPORAL_NAMESPACE from docker compose config"
@@ -120,12 +127,12 @@ awk '$1 == "ProjectId" && $2 == "Keyword" && NF == 2 { found = 1 } END { exit !f
   fail "temporal: namespace 'factory' is missing ProjectId (Keyword)"
 pass "temporal: namespaces '$ns' and 'factory' registered, ProjectId is Keyword; client port $grpc; UI at http://$ui"
 
-# 5. NATS checks monitoring inside the broker and account isolation from a peer.
+# 6. NATS checks monitoring inside the broker and account isolation from a peer.
 tcp "$client" || fail "nats: no TCP connection on $client"
 "$here/nats/check.sh" push docker compose || fail "nats: account checks failed"
 pass "nats: JetStream enabled, accounts isolated; client port $client"
 
-# 6. Tracing: check trace-gate status, OTLP/gRPC, and send one span over OTLP/HTTP.
+# 7. Tracing: check trace-gate status, OTLP/gRPC, and send one span over OTLP/HTTP.
 gate_health="$(docker compose exec -T trace-gate wget -q -O - http://127.0.0.1:14319/healthz 2>/dev/null || true)"
 [[ -n "$gate_health" ]] || fail "jaeger: trace-gate /healthz did not answer"
 tcp "$otlp_grpc" || fail "jaeger: no TCP connection on OTLP/gRPC $otlp_grpc"
@@ -142,9 +149,13 @@ fi
 for _ in $(seq 1 20); do
   if has "$trace_id" "http://$jaeger/api/traces/$trace_id"; then
     pass "jaeger: trace-gate active, OTLP span stored and queryable; OTLP gRPC $otlp_grpc, HTTP $otlp; UI at http://$jaeger"
-    echo "All local stack services are healthy."
-    exit 0
+    break
   fi
   sleep 0.5
 done
-fail "jaeger: span $trace_id was not found through the query API"
+has "$trace_id" "http://$jaeger/api/traces/$trace_id" ||
+  fail "jaeger: span $trace_id was not found through the query API"
+
+# 8. Who can reach what: probed from temporary containers, which it removes again.
+node "$here/check-network.ts" || fail "networks: access rules are broken"
+echo "All local stack services are healthy."

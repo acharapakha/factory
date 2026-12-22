@@ -1,16 +1,31 @@
 // Generated from http/operations.yaml. Do not edit.
 import type {
+  AnswerAsk,
+  AskDesk,
   AttachClosePayload,
   AttachInstructionPayload,
   AttachInteractivePayload,
+  CancelWork,
+  ConversationInput,
+  DiscardDraft,
+  HumanReportRequest,
+  HumanStepListInput,
+  InboxInput,
+  IssueApprovalChallenge,
   LeaseAcquireInput,
   LeaseForceReleaseInput,
   LeaseListInput,
   LeaseReleaseInput,
   LeaseRenewInput,
+  PauseWork,
   ResourceRegisterInput,
   ResourceRetireInput,
+  ResumeWork,
   SpendRollup,
+  StopWork,
+  SubmitApprovalDecision,
+  SubmitSteer,
+  WithdrawApproval,
   WorkContext,
 } from "../generated/index.ts";
 import {
@@ -24,6 +39,26 @@ import { validateCommandReceipt, validateMachineCommandReceipt } from "../genera
 import { validateCommandId, validateId } from "../generated/validators/common.js";
 import { validateWorkContext } from "../generated/validators/evidence.js";
 import {
+  validateAnswerAsk,
+  validateApprovalChallenge,
+  validateApprovalView,
+  validateAskDesk,
+  validateConversationInput,
+  validateConversationPage,
+  validateDeskEntry,
+  validateDeskEvidence,
+  validateDeskPage,
+  validateDiscardDraft,
+  validateHumanReportRequest,
+  validateHumanStepList,
+  validateHumanStepListInput,
+  validateHumanStepView,
+  validateInboxInput,
+  validateIssueApprovalChallenge,
+  validateWithdrawApproval,
+} from "../generated/validators/human-desk.js";
+import { validateSubmitApprovalDecision } from "../generated/validators/security.js";
+import {
   validateLeaseAcquireInput,
   validateLeaseForceReleaseInput,
   validateLeaseListInput,
@@ -36,8 +71,22 @@ import {
   validateResourceRetireInput,
 } from "../generated/validators/tools.js";
 import { validateSpendRollup } from "../generated/validators/usage.js";
+import {
+  validateCancelWork,
+  validatePauseWork,
+  validateResumeWork,
+  validateStopWork,
+  validateSubmitSteer,
+} from "../generated/validators/work.js";
 import type { Command } from "../src/generics.ts";
-import { type CallOptions, type ClientOptions, poll, segment, transport } from "../src/http.ts";
+import {
+  type ApprovalDecisionOptions,
+  type CallOptions,
+  type ClientOptions,
+  poll,
+  segment,
+  transport,
+} from "../src/http.ts";
 import { checkRules } from "../src/rules.ts";
 
 export function createClient(options: ClientOptions) {
@@ -71,6 +120,481 @@ export function createClient(options: ClientOptions) {
         (result) => result.rootItemId === id && result.scope === scope,
       );
     },
+    async getInbox(filters: InboxInput = {}, call?: CallOptions) {
+      if (!validateInboxInput(filters)) throw new TypeError("Invalid request");
+      const query = new URLSearchParams();
+      for (const [name, value] of Object.entries(filters)) {
+        if (value !== undefined) query.set(name, String(value));
+      }
+      return request(
+        `/v1/projects/${segment(projectId)}/inbox${query.size ? `?${query.toString()}` : ""}`,
+        "GET",
+        200,
+        validateDeskPage,
+        call,
+      );
+    },
+    async getInboxEntry(entryId: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/inbox/${segment(entryId)}`,
+        "GET",
+        200,
+        validateDeskEntry,
+        call,
+        (result) => result.entryId === entryId && result.body.value.variant === "inline",
+      );
+    },
+    async getEntryEvidence(entryId: string, id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/inbox/${segment(entryId)}/evidence/${segment(id)}`,
+        "GET",
+        200,
+        validateDeskEvidence,
+        call,
+        (result) => result.entryId === entryId && result.memberId === id,
+        undefined,
+        { attachment: true },
+      );
+    },
+    async getConversation(id: string, filters: ConversationInput = {}, call?: CallOptions) {
+      if (!validateConversationInput(filters)) throw new TypeError("Invalid request");
+      const query = new URLSearchParams();
+      for (const [name, value] of Object.entries(filters)) {
+        if (value !== undefined) query.set(name, String(value));
+      }
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/conversation${query.size ? `?${query.toString()}` : ""}`,
+        "GET",
+        200,
+        validateConversationPage,
+        call,
+        (result) => result.itemId === id && result.runId === filters.runId,
+      );
+    },
+    async askDesk(id: string, body: Command<AskDesk, "urn:factory:human-desk:AskDesk:1">, call?: CallOptions) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:human-desk:AskDesk:1" ||
+        !validateAskDesk(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/conversation`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "AskDesk",
+        body,
+      );
+    },
+    async discardDraft(
+      id: string,
+      draftId: string,
+      body: Command<DiscardDraft, "urn:factory:human-desk:DiscardDraft:1"> & { expectedRevision: string },
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:human-desk:DiscardDraft:1" ||
+        !validateDiscardDraft(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        !validateId(body.expectedRevision) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/drafts/${segment(draftId)}/discard`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "DiscardDraft",
+        body,
+      );
+    },
+    async submitSteer(
+      id: string,
+      body: Command<SubmitSteer, "urn:factory:work:SubmitSteer:1"> & { expectedRevision: string },
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:work:SubmitSteer:1" ||
+        !validateSubmitSteer(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        !validateId(body.expectedRevision) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/commands/steer`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "SubmitSteer",
+        body,
+      );
+    },
+    async pauseWork(
+      id: string,
+      body: Command<PauseWork, "urn:factory:work:PauseWork:1"> & { expectedRevision: string },
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:work:PauseWork:1" ||
+        !validatePauseWork(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        !validateId(body.expectedRevision) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/commands/pause`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "PauseWork",
+        body,
+      );
+    },
+    async stopWork(id: string, body: Command<StopWork, "urn:factory:work:StopWork:1">, call?: CallOptions) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:work:StopWork:1" ||
+        !validateStopWork(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/commands/stop`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "StopWork",
+        body,
+      );
+    },
+    async resumeWork(
+      id: string,
+      body: Command<ResumeWork, "urn:factory:work:ResumeWork:1"> & { expectedRevision: string },
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:work:ResumeWork:1" ||
+        !validateResumeWork(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        !validateId(body.expectedRevision) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/commands/resume`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "ResumeWork",
+        body,
+      );
+    },
+    async cancelWork(
+      id: string,
+      body: Command<CancelWork, "urn:factory:work:CancelWork:1"> & { expectedRevision: string },
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:work:CancelWork:1" ||
+        !validateCancelWork(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        !validateId(body.expectedRevision) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/commands/cancel`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "CancelWork",
+        body,
+      );
+    },
+    async answerAsk(
+      id: string,
+      body: Command<AnswerAsk, "urn:factory:human-desk:AnswerAsk:1"> & { expectedRevision: string },
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:human-desk:AnswerAsk:1" ||
+        !validateAnswerAsk(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        !validateId(body.expectedRevision) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/pipelines/${segment(id)}/answers`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "AnswerAsk",
+        body,
+      );
+    },
+    async getApproval(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/approvals/${segment(id)}`,
+        "GET",
+        200,
+        validateApprovalView,
+        call,
+        (result) => result.scope.approvalId === id,
+      );
+    },
+    async issueApprovalChallenge(
+      id: string,
+      body: Command<IssueApprovalChallenge, "urn:factory:human-desk:IssueApprovalChallenge:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:human-desk:IssueApprovalChallenge:1" ||
+        !validateIssueApprovalChallenge(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/approvals/${segment(id)}/challenges`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "IssueApprovalChallenge",
+        body,
+      );
+    },
+    async getApprovalChallenge(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/approvals/${segment(id)}/challenge`,
+        "GET",
+        200,
+        validateApprovalChallenge,
+        call,
+        (result) => result.approvalId === id,
+      );
+    },
+    async submitApprovalDecision(
+      id: string,
+      body: Command<SubmitApprovalDecision, "urn:factory:security:SubmitApprovalDecision:1">,
+      call?: ApprovalDecisionOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:security:SubmitApprovalDecision:1" ||
+        !validateSubmitApprovalDecision(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length ||
+        (call?.stepUp !== undefined && body.payload.decision !== "approve")
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/approvals/${segment(id)}/responses`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "SubmitApprovalDecision",
+        body,
+        { stepUp: call?.stepUp },
+      );
+    },
+    async withdrawApproval(
+      id: string,
+      body: Command<WithdrawApproval, "urn:factory:human-desk:WithdrawApproval:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:human-desk:WithdrawApproval:1" ||
+        !validateWithdrawApproval(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/approvals/${segment(id)}/withdraw`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "WithdrawApproval",
+        body,
+      );
+    },
+    async listHumanSteps(filters: HumanStepListInput = {}, call?: CallOptions) {
+      if (!validateHumanStepListInput(filters)) throw new TypeError("Invalid request");
+      const query = new URLSearchParams();
+      for (const [name, value] of Object.entries(filters)) {
+        if (value !== undefined) query.set(name, String(value));
+      }
+      return request(
+        `/v1/projects/${segment(projectId)}/human-steps${query.size ? `?${query.toString()}` : ""}`,
+        "GET",
+        200,
+        validateHumanStepList,
+        call,
+      );
+    },
+    async getHumanStep(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/human-steps/${segment(id)}`,
+        "GET",
+        200,
+        validateHumanStepView,
+        call,
+        (result) => result.stepId === id,
+      );
+    },
+    async humanReport(
+      id: string,
+      body: Command<HumanReportRequest, "urn:factory:human-desk:HumanReportRequest:1"> & { expectedRevision: string },
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:human-desk:HumanReportRequest:1" ||
+        !validateHumanReportRequest(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        !validateId(body.expectedRevision) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        body.payload.commandId !== body.commandId ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/human-steps/${segment(id)}/reports`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "HumanReport",
+        body,
+      );
+    },
     async getAttachInstructions(id: string, call?: CallOptions) {
       return request(
         `/v1/projects/${segment(projectId)}/runs/${segment(id)}/attach`,
@@ -80,7 +604,7 @@ export function createClient(options: ClientOptions) {
         call,
         (result) => result.runId === id,
         undefined,
-        true,
+        { noStore: true },
       );
     },
     async requestInteractiveAttach(

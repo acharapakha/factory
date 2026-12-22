@@ -1,14 +1,37 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:session:TurnReservationRequest:1
 title: TurnReservationRequest
-$comment: >-
-  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+$comment: "lifecycle: draft."
 description: >-
-  The input of session.reserveTurn.v1: reserve the next logical turn of an assignment under the current fence.
+  RunWorkflow supplies a fresh requestId for each reservation or adoption. Replay the same turn for an
+  identical retry in this project. Changed input for that ID conflicts. A new request never returns an
+  abandoned turn, even under the same live fence. For adoption lock and verify the exact prior reservation,
+  a new attempt of the same run at a higher generation and the native continuity or sealed completion
+  evidence. Never allocate on failed adoption.
 type: object
 additionalProperties: false
-required: [projectId, assignmentId, fence]
+required: [projectId, requestId, assignmentId, fence]
 properties:
+  requestId: { $ref: "urn:factory:common:Id:1" }
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
   assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
   fence: { $ref: "urn:factory:common:Fence:1" }
+  adoption:
+    type: object
+    discriminator: { propertyName: variant }
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant, turn, priorFence]
+        properties:
+          variant: { const: adopt_native_resume }
+          turn: { $ref: "urn:factory:common:LogicalTurn:1" }
+          priorFence: { $ref: "urn:factory:common:Fence:1" }
+      - type: object
+        additionalProperties: false
+        required: [variant, turn, priorFence, journalDigest]
+        properties:
+          variant: { const: adopt_completed_journal }
+          turn: { $ref: "urn:factory:common:LogicalTurn:1" }
+          priorFence: { $ref: "urn:factory:common:Fence:1" }
+          journalDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }

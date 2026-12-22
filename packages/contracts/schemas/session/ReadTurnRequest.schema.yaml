@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:ReadTurnRequest:1
+title: ReadTurnRequest
+$comment: "lifecycle: draft."
+description: >-
+  Read the committed checkpoint for this logical turn. Never treat a staged request or host assertion as a
+  committed observation.
+type: object
+additionalProperties: false
+required: [logicalTurn, checkpointId]
+properties:
+  logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+  checkpointId: { $ref: "urn:factory:common:Id:1" }

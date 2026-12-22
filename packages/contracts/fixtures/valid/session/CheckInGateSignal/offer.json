@@ -1,0 +1,10 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "variant": "offer",
+    "assignmentId": "asg-1",
+    "triggerId": "trigger-1",
+    "offerRef": "offer-1",
+    "collectUntil": "2030-01-02T03:04:05.000Z"
+  }
+}

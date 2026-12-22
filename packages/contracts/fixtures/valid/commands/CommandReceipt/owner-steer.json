@@ -1,0 +1,37 @@
+{
+  "value": {
+    "instanceId": "inst-1",
+    "projectId": "proj-1",
+    "commandId": "cmd-1",
+    "principalScopeId": "owner-1",
+    "operationName": "SubmitSteer",
+    "normalizedInputDigest": "sha256:abababababababababababababababababababababababababababababababab",
+    "originalSchemaId": "urn:factory:work:SubmitSteer:1",
+    "actor": {
+      "instanceId": "inst-1",
+      "actorId": "owner-1",
+      "kind": "human"
+    },
+    "acceptedAt": "2026-12-22T10:00:00.000Z",
+    "disposition": "applied",
+    "resultingRef": {
+      "projectId": "proj-1",
+      "kind": "message",
+      "id": "msg-1",
+      "schemaId": "urn:factory:messaging:Message:1",
+      "labels": {
+        "untrusted": false,
+        "sensitive": false,
+        "uSources": [],
+        "sSources": []
+      },
+      "provenanceRef": "prov-1"
+    },
+    "causation": {
+      "variant": "request",
+      "requestId": "req-1",
+      "correlationId": "corr-1"
+    },
+    "servingBuild": "build-1"
+  }
+}

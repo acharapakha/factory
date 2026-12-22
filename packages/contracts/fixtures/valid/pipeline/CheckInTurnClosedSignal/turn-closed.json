@@ -1,0 +1,10 @@
+{
+  "value": {
+    "triggerId": "trigger-1",
+    "logicalTurn": {
+      "projectId": "proj-1",
+      "assignmentId": "asg-1",
+      "logicalTurnSeq": 7
+    }
+  }
+}

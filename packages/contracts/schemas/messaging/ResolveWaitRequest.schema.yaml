@@ -1,0 +1,43 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:ResolveWaitRequest:1
+title: ResolveWaitRequest
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Read or resolve a wait against committed facts. Cancel requires a stored authorization or
+  failed admission. The question message ID is the ask's identity.
+type: object
+additionalProperties: false
+required: [projectId, itemId, assignmentId, questionMessageId, operation]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  questionMessageId: { $ref: "urn:factory:common:Id:1" }
+  operation:
+    type: object
+    discriminator: { propertyName: variant }
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: observe }
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: deadline }
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: cancel }
+      - type: object
+        additionalProperties: false
+        required: [variant, ladderStep, decisionRef]
+        properties:
+          variant: { const: spawn_resolved }
+          ladderStep: { type: integer, enum: [0, 1, 2, 3] }
+          decisionRef: { $ref: "urn:factory:common:Id:1" }
+          assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }

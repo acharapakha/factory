@@ -1,0 +1,22 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "traversalId": "trav-1",
+    "assignmentId": "asg-1",
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 3
+    },
+    "runtimeManifestRef": "rm-1",
+    "selectionRevision": 1,
+    "sessionId": "sess-1",
+    "provider": "provider-a",
+    "profileId": "prof-1",
+    "roleMode": "default",
+    "purpose": "standard",
+    "authorityCeilingRef": "ceil-1"
+  },
+  "rejectedBy": "schema"
+}

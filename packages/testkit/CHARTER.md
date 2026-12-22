@@ -26,6 +26,7 @@ Test support for the run lifecycle: arming one fault point of `platform-fault-ho
   - `aProjectPair()` builds turns with matching local IDs, distinct project IDs, and distinct canaries for isolation tests.
   - `FakeResourceProvider` keeps test targets and live handles in memory. A test registers project targets, probes a live handle with `use()`, and can lose the reply to revocation or reset on either side of the effect.
 - `./isolation-manifest` exports `required`, the registered top-level PostgreSQL proof names, and `unverified`, the isolation cases still awaiting proof.
+  - `FakeClientAuth(login, now)` binds a synthetic login to a request. Pass `undefined` for a missing login, `revoked: true` on a revoked record or `"unavailable"` for a store outage. The fake validates the stored client principal, uses millisecond expiry and reports a throwing or non-finite clock as `unavailable`.
 
 ## State
 

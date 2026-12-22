@@ -1,0 +1,14 @@
+{
+  "value": {
+    "variant": "report",
+    "stepId": "hs-1",
+    "reportId": "rep-1",
+    "outcome": "unsure",
+    "disposition": "accepted",
+    "reportRef": {
+      "kind": "report",
+      "stepId": "hs-1",
+      "reportId": "rep-1"
+    }
+  }
+}

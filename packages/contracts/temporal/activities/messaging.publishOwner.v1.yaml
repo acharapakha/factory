@@ -1,0 +1,19 @@
+id: messaging.publishOwner.v1
+kind: activity
+execution: control
+owner: messaging
+callers:
+  - pipeline.WorkItemWorkflow
+  - humanDesk.HumanStepWorkflow
+input: urn:factory:messaging:PublishOwnerRequest:1
+output: urn:factory:messaging:PublishOwnerDisposition:1
+identity: commandKey
+authority: workflowControl
+evidence: []
+failures:
+  - invalid_request
+  - access_denied
+  - IDEMPOTENCY_CONFLICT
+  - POLICY_STORE_UNAVAILABLE
+lifecycle: draft
+version: 1.0.0

@@ -69,7 +69,7 @@ runs:
           # package.json, tsconfig.base.json, .nvmrc, turbo.json, CI, a folder under packages/
           # that is not a package) can change every package, so it keeps the full matrix.
           # No "|| true" here: if listing the changed files fails, the step fails.
-          changed="$(git diff --name-only "$SINCE" HEAD)"
+          changed="$(git diff --name-only --no-renames "$SINCE" HEAD)"
           global="$(
             jq -rn --argjson packages "$packages" --arg changed "$changed" '
               ($packages | map(.dir + "/")) as $dirs

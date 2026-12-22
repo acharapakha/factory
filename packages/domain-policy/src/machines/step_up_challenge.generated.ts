@@ -3,33 +3,33 @@
 export const STEP_UP_CHALLENGE_STATES = [
   "issued",
   "verified",
-  "locked",
   "expired",
   "cancelled",
 ] as const;
 export const STEP_UP_CHALLENGE_FINAL = [
   "verified",
-  "locked",
   "expired",
   "cancelled",
 ] as const;
 export const STEP_UP_CHALLENGE_EVENTS = [
-  "code_submitted",
+  "proof_received",
+  "verification_failed",
   "ttl_elapsed",
   "approval_closed",
 ] as const;
 export const STEP_UP_CHALLENGE_GUARDS = [
-  "code_valid_unused_digest_matches",
-  "attempts_left",
+  "proof_matches",
+  "owner_locked_or_challenge_closed",
+  "challenge_expired",
 ] as const;
 
 export type StepUpChallengeTag = (typeof STEP_UP_CHALLENGE_STATES)[number];
 export type StepUpChallengeEventType = (typeof STEP_UP_CHALLENGE_EVENTS)[number];
 export type StepUpChallengeGuard = (typeof STEP_UP_CHALLENGE_GUARDS)[number];
 export type StepUpChallengeTransitionId =
-  | "issued.code_submitted.verified"
-  | "issued.code_submitted.issued"
-  | "issued.code_submitted.locked"
+  | "issued.proof_received.verified"
+  | "issued.verification_failed.cancelled"
+  | "issued.verification_failed.expired"
   | "issued.ttl_elapsed.expired"
   | "issued.approval_closed.cancelled";
 
@@ -57,10 +57,14 @@ export function stepUpChallengeStep(
 ): { id: StepUpChallengeTransitionId; to: StepUpChallengeTag } | null {
   switch (tag) {
     case "issued":
-      if (type === "code_submitted") {
-        if (guard("code_valid_unused_digest_matches")) return { id: "issued.code_submitted.verified", to: "verified" };
-        if (guard("attempts_left")) return { id: "issued.code_submitted.issued", to: "issued" };
-        return { id: "issued.code_submitted.locked", to: "locked" };
+      if (type === "proof_received") {
+        if (guard("proof_matches")) return { id: "issued.proof_received.verified", to: "verified" };
+        return null;
+      }
+      if (type === "verification_failed") {
+        if (guard("owner_locked_or_challenge_closed")) return { id: "issued.verification_failed.cancelled", to: "cancelled" };
+        if (guard("challenge_expired")) return { id: "issued.verification_failed.expired", to: "expired" };
+        return null;
       }
       if (type === "ttl_elapsed") {
         return { id: "issued.ttl_elapsed.expired", to: "expired" };

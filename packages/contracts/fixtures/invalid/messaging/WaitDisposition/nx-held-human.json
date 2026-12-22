@@ -1,0 +1,11 @@
+{
+  "value": {
+    "variant": "held",
+    "askId": "ask-1",
+    "target": {
+      "variant": "human",
+      "reminderRef": "reminder-1"
+    }
+  },
+  "rejectedBy": "schema"
+}

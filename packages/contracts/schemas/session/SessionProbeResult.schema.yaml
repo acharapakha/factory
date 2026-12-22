@@ -1,0 +1,19 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:SessionProbeResult:1
+title: SessionProbeResult
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  The result of session.probe.v1 (host): the probe outcome bound to the request, profile and generation, with recorded credential-isolation evidence whenever isolation or compensated readability is claimed.
+type: object
+additionalProperties: false
+required: [requestId, projectId, profileId, probeGeneration, outcome]
+properties:
+  requestId: { $ref: "urn:factory:common:Id:1" }
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  profileId: { $ref: "urn:factory:common:Id:1" }
+  probeGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  outcome:
+    type: string
+    enum: [isolated, readable_compensated, failed, timeout, inconclusive]
+  evidence: { $ref: "urn:factory:session:CredentialIsolationEvidence:1" }

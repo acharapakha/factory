@@ -1,242 +1,139 @@
-// The step_up_challenge machine through the package entry: events in, states, effects and rejections out. The
-// sequences follow the step-up-challenge scenario and the limits the machine's rules name.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Instant } from "@acharapakha/factory-kernel";
 import {
-  challengeBlocked,
+  approval,
   issueChallenge,
-  STEP_UP_LOCK_MS,
-  STEP_UP_MAX_FAILURES,
+  openApproval,
   STEP_UP_TTL_MS,
   type StepUpEvent,
   type StepUpState,
   stepUpTransition,
 } from "../src/index.ts";
+import { approvalScope } from "./machine-fixtures.ts";
 
-/** An instant in whole milliseconds; the JSON route brands it as persistence does. */
 const at = (ms: number): Instant => JSON.parse(String(ms));
-const DIGEST = "sha256:approval-1";
-const issued = issueChallenge({ challengeId: "ch-1", approvalId: "ap-1", aggregateDigest: DIGEST, issuedAt: at(0) });
+const scope = approvalScope({ riskTier: "T3" });
+const binding = { challengeId: "ch-1", approvalId: scope.approvalId, aggregateDigest: scope.scopeDigest };
+const issued = issueChallenge({ ...binding, issuedAt: at(1000) });
+const proof = { ...binding, method: "recovery" } as const;
+const answer = { type: "proof_received", proof, at: at(1000) } as const;
 
-const code = (over: Partial<Extract<StepUpEvent, { type: "code_submitted" }>> = {}): StepUpEvent => ({
-  type: "code_submitted",
-  at: at(1000),
-  codeValid: true,
-  timeStep: 100,
-  timeStepUsed: false,
-  expectedDigest: DIGEST,
-  ...over,
-});
-
-function run(state: StepUpState, events: readonly StepUpEvent[]): StepUpState {
-  let current = state;
-  for (const event of events) {
-    const next = stepUpTransition(current, event);
-    assert.ok(next.ok, `${current.tag} refused ${event.type}`);
-    current = next.value.state;
-  }
-  return current;
+function advance(event: StepUpEvent) {
+  const next = stepUpTransition(issued, event);
+  assert.ok(next.ok);
+  assert.deepEqual(next.value.effects, []);
+  return next.value.state;
 }
 
-// Why: a code authorizes exactly one approval: only a valid code, in a time step never used before, for the digest
-// the owner is shown, verifies, records when it verified, and tells the caller which time step to mark used.
-test("a valid unused code for the approval's digest verifies and names its time step", () => {
-  assert.equal(issued.tag, "issued");
-  const next = stepUpTransition(issued, code());
-  assert.ok(next.ok);
-  assert.deepEqual(next.value.state, {
-    tag: "verified",
-    challenge: issued.challenge,
-    timeStep: 100,
-    verifiedAt: at(1000),
-  });
-  assert.deepEqual(next.value.effects, [
-    { kind: "step_up_verified", challengeId: "ch-1", approvalId: "ap-1", timeStep: 100 },
-  ]);
-});
+function refused(event: StepUpEvent, reason: string, state = issued) {
+  const next = stepUpTransition(state, event);
+  assert.ok(!next.ok);
+  assert.equal(next.error.rejected, reason);
+  assert.equal(next.error.state, state);
+}
 
-// Why: a replayed time step, a wrong code or a code bound to other content must never verify; each counts as a
-// failure instead.
-test("a used time step, an invalid code or another digest is a failure, not a verification", () => {
-  for (const bad of [
-    code({ timeStepUsed: true }),
-    code({ codeValid: false }),
-    code({ expectedDigest: "sha256:other" }),
-  ]) {
-    const next = stepUpTransition(issued, bad);
-    assert.ok(next.ok);
-    assert.deepEqual(next.value.state, { ...issued, failures: 1 });
-    assert.deepEqual(next.value.effects, []);
+// Why: the trusted caller supplies the same verified fact to a T3 approval for either method.
+test("a bound recovery or TOTP proof satisfies the approval's step-up requirement", () => {
+  for (const ref of [proof, { ...binding, method: "totp", timeStep: 0 }] as const) {
+    const verified = advance({ ...answer, proof: ref });
+    const approved = approval(openApproval(scope), {
+      type: "approve",
+      expectedDigest: scope.scopeDigest,
+      approver: { eligible: true, stepUpVerified: verified.tag === "verified" },
+    });
+    assert.ok(approved.ok && approved.value.state.tag === "approved");
   }
 });
 
-// Why: guessing is bounded: the fifth failure locks the challenge for the lock period and tells the owner once.
-test("the fifth failure locks the challenge and notifies the owner", () => {
-  const wrong = code({ codeValid: false, at: at(2000) });
-  const four = run(
-    issued,
-    Array.from({ length: STEP_UP_MAX_FAILURES - 1 }, () => wrong),
-  );
-  assert.deepEqual(four, { ...issued, failures: 4 });
-  const locked = stepUpTransition(four, wrong);
-  assert.ok(locked.ok);
-  assert.equal(locked.value.state.tag, "locked");
-  const lockedUntil = at(2000 + STEP_UP_LOCK_MS);
-  assert.deepEqual(locked.value.effects, [{ kind: "notify_owner_locked", challengeId: "ch-1", lockedUntil }]);
-  assert.equal(STEP_UP_MAX_FAILURES, 5);
-  assert.equal(STEP_UP_LOCK_MS, 15 * 60_000);
+// Why: even a committed proof for another challenge, approval or digest authorizes nothing here.
+test("every binding and the proof method must match before verification", () => {
+  for (const patch of [
+    { challengeId: "other" },
+    { approvalId: "other" },
+    { aggregateDigest: "other" },
+    { method: "unknown" },
+    { method: "totp" },
+    { method: "totp", timeStep: 1.5 },
+    { method: "totp", timeStep: -1 },
+    { method: "recovery", timeStep: 1 },
+  ])
+    refused({ ...answer, proof: JSON.parse(JSON.stringify({ ...proof, ...patch })) }, "invalid_input");
+  refused({ ...answer, proof: JSON.parse("null") }, "invalid_input");
 });
 
-// Why: a code that arrives after the challenge closed is evidence of a late answer, never a second verification.
-test("a code in any final state is rejected as challenge_closed", () => {
-  const closed: StepUpState[] = [
-    run(issued, [code()]),
-    run(issued, [{ type: "ttl_elapsed" }]),
-    run(issued, [{ type: "approval_closed" }]),
-    run(
-      issued,
-      Array.from({ length: STEP_UP_MAX_FAILURES }, () => code({ codeValid: false })),
-    ),
+// Why: retries, even across many failures, never spend a domain attempt or produce a lock notice.
+test("only terminal connector errors close the challenge", () => {
+  assert.deepEqual(issued, { tag: "issued", challenge: issued.challenge });
+  for (let i = 0; i < 6; i++)
+    refused({ type: "verification_failed", error: { kind: "invalid_code", attemptsLeft: 1 } }, "invalid_code");
+  for (const kind of ["unavailable", "invalid_input"] as const)
+    refused({ type: "verification_failed", error: { kind } }, kind);
+  assert.equal(advance({ type: "verification_failed", error: { kind: "challenge_expired" } }).tag, "expired");
+  assert.equal(advance({ type: "verification_failed", error: { kind: "challenge_closed" } }).tag, "cancelled");
+});
+
+// Why: a late answer cannot reopen a final challenge, even after an owner unlocks.
+test("final challenges refuse further answers", () => {
+  const locked = { kind: "locked", lockedUntil: 10000, notifyOwner: false } as const;
+  const closed = [
+    advance(answer),
+    advance({ type: "ttl_elapsed" }),
+    advance({ type: "approval_closed" }),
+    advance({ type: "verification_failed", error: locked }),
   ];
   assert.deepEqual(
     closed.map((s) => s.tag),
-    ["verified", "expired", "cancelled", "locked"],
+    ["verified", "expired", "cancelled", "cancelled"],
   );
-  for (const s of closed) {
-    const next = stepUpTransition(s, code());
-    assert.ok(!next.ok);
-    assert.equal(next.error.rejected, "challenge_closed");
-    const tick = stepUpTransition(s, { type: "ttl_elapsed" });
-    assert.ok(!tick.ok);
-    assert.equal(tick.error.rejected, "invalid_transition");
+  for (const state of closed) {
+    refused({ ...answer, at: at(11000) }, "challenge_closed", state);
+    refused({ type: "verification_failed", error: locked }, "challenge_closed", state);
+    refused({ type: "ttl_elapsed" }, "invalid_transition", state);
   }
 });
 
-// Why: the challenge lives five minutes; a valid code that arrives after that must not verify, even before the
-// expiry timer has fired, and must not cost an attempt either.
-test("a code at or after the expiry is rejected as challenge_expired", () => {
-  assert.equal(issued.tag === "issued" && issued.challenge.expiresAt, at(STEP_UP_TTL_MS));
-  const late = stepUpTransition(issued, code({ at: at(STEP_UP_TTL_MS) }));
-  assert.ok(!late.ok);
-  assert.equal(late.error.rejected, "challenge_expired");
-  assert.equal(STEP_UP_TTL_MS, 5 * 60_000);
-});
-
-// Why: a lock must hold: no new challenge for the owner until the lock period ends, so guessing cannot restart.
-test("a locked challenge blocks a new one until its lock ends", () => {
-  const locked = run(
-    issued,
-    Array.from({ length: STEP_UP_MAX_FAILURES }, () => code({ codeValid: false })),
-  );
-  assert.equal(locked.tag, "locked");
-  assert.equal(challengeBlocked(locked, at(1000 + STEP_UP_LOCK_MS - 1)), true);
-  assert.equal(challengeBlocked(locked, at(1000 + STEP_UP_LOCK_MS)), false);
-  assert.equal(challengeBlocked(issued, at(1000)), false);
-  assert.equal(challengeBlocked(undefined, at(1000)), false);
-});
-
-// Why: a time that cannot be a whole-millisecond instant must fail clearly, never round into a wrong expiry; and a
-// time step that is not a whole number never verifies.
-test("an expiry past the instant range throws; a non-integer time step does not verify", () => {
-  assert.throws(
-    () =>
-      issueChallenge({
-        challengeId: "c",
-        approvalId: "a",
-        aggregateDigest: DIGEST,
-        issuedAt: at(Number.MAX_SAFE_INTEGER),
-      }),
-    RangeError,
-  );
-  const next = stepUpTransition(issued, code({ timeStep: 1.5 }));
-  assert.ok(next.ok);
-  assert.equal(next.value.state.tag, "issued");
-});
-
-/** The issued state with some stored fields replaced by what `json` holds. */
-const stored = (json: string, failures: unknown = 0): StepUpState =>
-  JSON.parse(
-    JSON.stringify({ tag: "issued", challenge: { ...(issued.tag === "issued" && issued.challenge) }, failures }),
-    (key, value: unknown) =>
-      key === "challenge" && typeof value === "object" ? { ...value, ...JSON.parse(json) } : value,
-  );
-
-// Why: a comparison with NaN or a string is false or coerced, so a time the machine cannot order would slip past the
-// expiry; such a code, or one from before the challenge existed, decides nothing and costs no attempt.
-test("a code the challenge cannot be judged by is rejected as invalid_input", () => {
-  for (const t of [Number.NaN, Number.NEGATIVE_INFINITY, 1.5, "1000", null, -1]) {
-    const submitted = code({ at: t as Instant });
-    const next = stepUpTransition(issued, submitted);
-    assert.ok(!next.ok, `${t}`);
-    assert.equal(next.error.rejected, "invalid_input", `${t}`);
-    assert.equal(next.error.state, issued);
+// Why: unreadable or overlong stored challenges cannot establish a valid proof window.
+test("challenge identity and lifetime are checked on issue and on receipt", () => {
+  assert.equal(STEP_UP_TTL_MS, 300_000);
+  for (const patch of [
+    { challengeId: "" },
+    { approvalId: "" },
+    { aggregateDigest: "" },
+    { issuedAt: Number.NaN },
+    { issuedAt: Number.MAX_SAFE_INTEGER },
+  ]) {
+    assert.throws(
+      () => issueChallenge(JSON.parse(JSON.stringify({ ...binding, issuedAt: 1000, ...patch }))),
+      RangeError,
+    );
   }
-  assert.ok(stepUpTransition(stored("{}"), code()).ok, "a stored challenge that is whole");
-  const states: [string, StepUpState][] = [
-    ["no expiry", stored('{"expiresAt":null}')],
-    ["an expiry beyond the limit", stored(`{"expiresAt":${STEP_UP_TTL_MS + 1}}`)],
-    ["a string issue time", stored('{"issuedAt":"0"}')],
-    ["no digest", stored('{"aggregateDigest":""}')],
-    ["no challenge id", stored('{"challengeId":""}')],
-    ["no approval id", stored('{"approvalId":null}')],
-    ["a string count", stored("{}", "0")],
-    ["a negative count", stored("{}", -100)],
-    ["every attempt spent", stored("{}", STEP_UP_MAX_FAILURES)],
-  ];
-  for (const [what, s] of states) {
-    const next = stepUpTransition(s, code());
-    assert.ok(!next.ok, what);
-    assert.equal(next.error.rejected, "invalid_input", what);
+  for (const patch of [
+    { challengeId: "" },
+    { approvalId: "" },
+    { aggregateDigest: "" },
+    { issuedAt: "1000" },
+    { expiresAt: null },
+    { expiresAt: 301001 },
+  ]) {
+    const stored: StepUpState = JSON.parse(JSON.stringify({ ...issued, challenge: { ...issued.challenge, ...patch } }));
+    refused(answer, "invalid_input", stored);
   }
 });
 
-// Why: an unreadable clock or lock end must keep the lock, and a challenge bound to no digest would verify for any.
-test("a lock holds when its time cannot be read; a challenge needs a digest and an instant", () => {
-  const locked = run(
-    issued,
-    Array.from({ length: STEP_UP_MAX_FAILURES }, () => code({ codeValid: false })),
-  );
-  assert.equal(challengeBlocked(locked, Number.NaN as Instant), true);
-  assert.equal(challengeBlocked(JSON.parse('{"tag":"locked","lockedUntil":null}'), at(1000)), true);
-  const input = { challengeId: "c", approvalId: "a", aggregateDigest: DIGEST, issuedAt: at(0) };
-  assert.throws(() => issueChallenge({ ...input, issuedAt: Number.NaN as Instant }), RangeError);
-  for (const field of ["aggregateDigest", "challengeId", "approvalId"])
-    assert.throws(() => issueChallenge({ ...input, [field]: "" }), RangeError, field);
-});
-
-// Why: a live clock on `event.at` must be read once per decision, or separate reads can admit an out-of-window code or
-// record a verification time different from the instant checked.
-test("stepUpTransition reads the submission time once per decision", () => {
-  const from1000 = issueChallenge({
-    challengeId: "ch-2",
-    approvalId: "ap-1",
-    aggregateDigest: DIGEST,
-    issuedAt: at(1000),
+// Why: read a live clock once so the instant recorded is exactly the one checked.
+test("a proof verifies only from issue up to but excluding expiry", () => {
+  for (const t of [999, Number.NaN, Number.POSITIVE_INFINITY, 1000.5, "1000", null])
+    refused({ ...answer, at: t as Instant }, "invalid_input");
+  refused({ ...answer, at: issued.challenge.expiresAt }, "challenge_expired");
+  let reads = 0;
+  const state = advance({
+    ...answer,
+    get at() {
+      return ++reads === 1 ? at(300999) : at(301000);
+    },
   });
-  const timed = (readings: readonly Instant[]): StepUpEvent => {
-    let i = 0;
-    return {
-      type: "code_submitted",
-      get at(): Instant {
-        return readings[i++] ?? at(999);
-      },
-      codeValid: true,
-      timeStep: 100,
-      timeStepUsed: false,
-      expectedDigest: DIGEST,
-    };
-  };
-  const splitOut = stepUpTransition(from1000, timed([at(1000 + STEP_UP_TTL_MS), at(1000 + STEP_UP_TTL_MS), at(999)]));
-  assert.ok(!splitOut.ok);
-  assert.equal(splitOut.error.rejected, "challenge_expired");
-
-  const validThenExpired = stepUpTransition(from1000, timed([at(2000), at(1000 + STEP_UP_TTL_MS)]));
-  assert.ok(validThenExpired.ok);
-  assert.deepEqual(validThenExpired.value.state, {
-    tag: "verified",
-    challenge: from1000.challenge,
-    timeStep: 100,
-    verifiedAt: at(2000),
-  });
+  assert.equal(reads, 1);
+  assert.ok(state.tag === "verified");
+  assert.equal(state.verifiedAt, at(300999));
 });

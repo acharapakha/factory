@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:SpawnRequestedSignal:1
+title: SpawnRequestedSignal
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  The committed ask's spawn intent, keyed by its turn request identity and ladder step.
+type: object
+additionalProperties: false
+required: [requestIdentity, ladderStep, askId, stageId, targetRole]
+properties:
+  requestIdentity: { $ref: "urn:factory:common:RequestIdentity:1" }
+  ladderStep: { type: integer, enum: [0, 1, 2, 3] }
+  askId: { $ref: "urn:factory:common:Id:1" }
+  stageId: { $ref: "urn:factory:common:Id:1" }
+  targetRole: { $ref: "urn:factory:common:Id:1" }

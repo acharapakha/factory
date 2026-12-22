@@ -1,0 +1,21 @@
+{
+  "value": {
+    "logicalTurn": {
+      "projectId": "proj-1",
+      "assignmentId": "asg-1",
+      "logicalTurnSeq": 7
+    },
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-2",
+      "generation": 4
+    },
+    "batchId": "batch-1",
+    "journalRef": "jr-1",
+    "checkpointId": "cp-1",
+    "consumedDeliveryIds": ["dl-1"],
+    "stagedRequestIds": [],
+    "evidenceIds": ["ev-1"],
+    "outcomeRef": "jr-1"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "itemManifestRef": "im-1",
+    "workflowId": "wi/item-1",
+    "effectSeq": 2,
+    "traversalId": "trav-1",
+    "trigger": {
+      "variant": "runtime_revoked",
+      "revocationId": "rev-1",
+      "revokedDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    }
+  }
+}

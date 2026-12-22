@@ -1,0 +1,10 @@
+{
+  "value": {
+    "kind": "runtime_error",
+    "errorClass": "auth",
+    "submissionPhase": "before_input",
+    "reason": "inline error detail",
+    "journalId": "jr-1"
+  },
+  "rejectedBy": "schema"
+}

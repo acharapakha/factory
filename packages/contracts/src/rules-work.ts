@@ -13,6 +13,7 @@ export const WORK_RULES = [
   "component-kind",
   "version-set-changes",
   "compatibility-evidence",
+  "release-workflow-bound",
   "intake-source-bound",
   "intake-disposition",
   "work-refs-resolve",
@@ -902,6 +903,22 @@ function packPresetWidening(node: Node, path: string): Violation[] {
   ];
 }
 
+/** Release effects use the same item's workflow, except session provisioning uses a run workflow. */
+function releaseWorkflowBound(node: Node, path: string): Violation[] {
+  const { itemManifestRef, itemId, workflowId, trigger, checkKey } = node;
+  if (typeof itemManifestRef !== "string" || typeof itemId !== "string" || typeof workflowId !== "string") return [];
+  if (!isRecord(trigger) && !isRecord(checkKey)) return [];
+  const forSession = isRecord(trigger) && trigger.variant === "provision_session";
+  if (forSession ? workflowId.startsWith("run/") : workflowId === `wi/${itemId}`) return [];
+  return [
+    {
+      rule: "release-workflow-bound",
+      path: `${path}/workflowId`,
+      what: forSession ? "workflowId must name a run for session provisioning" : "workflowId must name this item",
+    },
+  ];
+}
+
 /** Every rule of this file, on one object; `meter` counts the graph rules' steps. */
 export function workRules(node: Node, path: string, meter: RuleMeter = { steps: 0 }): RuleViolation[] {
   return [
@@ -912,6 +929,7 @@ export function workRules(node: Node, path: string, meter: RuleMeter = { steps: 
     ...assemblyClosure(node, path),
     ...versionSetChanges(node, path),
     ...compatibilityEvidence(node, path),
+    ...releaseWorkflowBound(node, path),
     ...intakeSourceBound(node, path),
     ...intakeDisposition(node, path),
     ...workDefinition(node, path, meter),

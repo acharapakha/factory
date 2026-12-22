@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   existsSync,
   globSync,
@@ -7,12 +6,12 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
   symlinkSync,
 } from "node:fs";
+import { createRequire, findPackageJSON } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,14 +26,24 @@ import { packagesOf, type Unit, unitAt } from "./workspace.ts";
 /**
  * C7: the real workflow bundle. Each feature's workflow zone is bundled with Temporal's own
  * bundler, and every module webpack put in the bundle must be on the feature's allowlist:
- * its own workflow files, the units its charter's `workflow.imports` names, and the
- * `@temporalio/workflow` closure. The bundler's own guard only names the Node built-ins a
- * package pulls in, misses a pure-JavaScript client, and `ignoreModules` turns it off; so C7
- * also fails on any file that names `ignoreModules`.
+ * its own workflow files, the units its charter's `workflow.imports` names, the
+ * `@temporalio/workflow` closure, and exact runtime files if it imports contracts.
+ * The contracts root must use exactly its runtime files. Its ./temporal export may use none.
+ * The bundler's own guard only names the Node built-ins a package pulls in, misses a
+ * pure-JavaScript client, and `ignoreModules` turns it off; so C7 also fails on any
+ * file that names `ignoreModules`.
  */
 
-/** The packages a workflow bundle may hold besides workspace units: `@temporalio/workflow` and its dependencies. */
+/** The SDK packages allowed in a workflow from the workspace or this tool. */
 export const SDK_CLOSURE: readonly string[] = ["@temporalio/workflow", "@temporalio/common", "nexus-rpc", "ms", "long"];
+
+/** The third-party files webpack reaches from the contracts root. */
+const CONTRACTS_RUNTIME_FILES: readonly string[] = [
+  "ajv/dist/runtime/equal.js",
+  "ajv/dist/runtime/ucs2length.js",
+  "canonicalize/lib/canonicalize.js",
+  "fast-deep-equal/index.js",
+];
 
 /** Where the allowlists are generated, from the workspace root. */
 export const ALLOWLISTS_DIR = "packages/tooling-boundaries/generated/allowlists";
@@ -44,6 +53,8 @@ export interface Allowlist {
   /** Path prefixes from the workspace root: the zone itself, then each imported unit. */
   readonly workspace: readonly string[];
   readonly packages: readonly string[];
+  /** Names for the exact files resolved from contracts and its dependencies. */
+  readonly files: readonly string[];
 }
 
 const zoneDir = (unit: Unit): string => `${unit.dir}/src/workflows/`;
@@ -68,16 +79,19 @@ function declaredImports(
   });
 }
 
-/** The allowlist of a feature: its zone, the kernel, contracts and domains its charter's `workflow.imports` names, and the SDK closure. */
+/** The feature's workflow zone, declared imports and third-party allowances. */
 export function allowlistFor(
   feature: Unit,
   charter: CharterFrontMatter | undefined,
   units: readonly Unit[],
 ): Allowlist {
-  const dirs = declaredImports(feature, charter, units).flatMap(({ unit, allowed }) =>
-    allowed && unit !== undefined ? [`${unit.dir}/`] : [],
-  );
-  return { workspace: [zoneDir(feature), ...new Set(dirs)].sort(), packages: [...SDK_CLOSURE].sort() };
+  const imports = declaredImports(feature, charter, units).filter(({ allowed }) => allowed);
+  const dirs = imports.flatMap(({ unit }) => (unit === undefined ? [] : [`${unit.dir}/`]));
+  return {
+    workspace: [zoneDir(feature), ...new Set(dirs)].sort(),
+    packages: [...SDK_CLOSURE].sort(),
+    files: imports.some(({ name }) => name === "contracts") ? CONTRACTS_RUNTIME_FILES : [],
+  };
 }
 
 const isFeature = (unit: Unit): boolean => unit.placement.ok && unit.placement.kind === "feature";
@@ -520,17 +534,57 @@ function ignoreModulesFindings(root: string): Finding[] {
   );
 }
 
-/** The package a resolved file belongs to, from its last `node_modules/` segment. */
-function packageOf(path: string): string | undefined {
-  const at = path.lastIndexOf("/node_modules/");
-  if (at < 0) return undefined;
-  const [first, second] = path.slice(at + "/node_modules/".length).split("/");
-  return first?.startsWith("@") === true && second !== undefined ? `${first}/${second}` : first;
+/** Resolve from the consumer of each dependency. Ajv owns the fast-deep-equal dependency. */
+function contractsRuntime(top: string, contracts: Unit): Map<string, string> {
+  const fromContracts = createRequire(join(top, contracts.dir, "package.json"));
+  const files = new Map<string, string>();
+  for (const file of CONTRACTS_RUNTIME_FILES) {
+    try {
+      const resolved =
+        file === "fast-deep-equal/index.js"
+          ? createRequire(fromContracts.resolve("ajv/package.json")).resolve("fast-deep-equal")
+          : fromContracts.resolve(file === "canonicalize/lib/canonicalize.js" ? "canonicalize" : file);
+      files.set(realpathSync(resolved), file);
+    } catch (error) {
+      // An absent dependency is a missing file in the contracts bundle.
+      if (field(error, "code") !== "MODULE_NOT_FOUND") throw error;
+    }
+  }
+  return files;
 }
 
 const WORKER = fileURLToPath(new URL("./bundle-worker.ts", import.meta.url));
-/** Packages this tool resolves for a tree without its own install (a fixture copy): the SDK closure. */
-const OWN_MODULES = fileURLToPath(new URL("../node_modules", import.meta.url));
+
+function packageManifest(name: string, from: string): string {
+  const manifest = findPackageJSON(name, from);
+  if (!manifest) throw new Error(`cannot resolve the workflow SDK dependency ${name}`);
+  return realpathSync(manifest);
+}
+
+/** Resolve from the workflow entry, falling back to the same SDK link as the bundler. */
+function sdkRoots(entry: string): string[] {
+  let installed: string;
+  try {
+    installed = packageManifest("@temporalio/workflow", entry);
+  } catch (error) {
+    if (field(error, "code") !== "ERR_MODULE_NOT_FOUND") throw error;
+    installed = packageManifest("@temporalio/workflow", import.meta.url);
+  }
+  // Resolve the exported manifest from the current real directory. The fixture
+  // stub forwards it to the same SDK that webpack loads.
+  const workflow = createRequire(installed).resolve("@temporalio/workflow/package.json");
+  const common = packageManifest("@temporalio/common", workflow);
+  return SDK_CLOSURE.map((name) => {
+    if (name === "@temporalio/workflow") return dirname(workflow);
+    if (name === "@temporalio/common") return dirname(common);
+    return dirname(packageManifest(name, name === "ms" ? common : workflow));
+  });
+}
+
+/** A nested install is not part of its parent package. */
+function inSdk(path: string, roots: readonly string[]): boolean {
+  return roots.some((root) => path.startsWith(root + sep) && !relative(root, path).split(sep).includes("node_modules"));
+}
 
 function parseResults(data: unknown): BundleResult[] {
   if (!Array.isArray(data)) throw new Error("the bundle worker printed no result list");
@@ -569,9 +623,10 @@ export function matchResults(
 /** An npm package name: `name` or `@scope/name`, lower case, no traversal. */
 const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
 
-/** One zone entry to bundle: the feature and the file its `./workflows` export points to. */
+/** A workflow or contracts export. */
 interface Entry {
-  readonly feature: Unit;
+  readonly subpath: "./workflows" | "." | "./temporal";
+  readonly unit: Unit;
   /** From the workspace root. */
   readonly file: string;
 }
@@ -649,9 +704,13 @@ async function bundleEntries(
       if (existsSync(link)) throw new Error(`two packages are named ${name}`);
       symlinkSync(join(top, dir), link, "dir");
     }
+    // Temporal generates imports of its workflow package. Never expose the tool's other dependencies.
+    const sdk = join(modules, "@temporalio/workflow");
+    mkdirSync(dirname(sdk), { recursive: true });
+    symlinkSync(dirname(createRequire(import.meta.url).resolve("@temporalio/workflow/package.json")), sdk, "dir");
     const request: BundleRequest = {
-      zones: entries.map(({ feature, file }) => ({ zone: feature.dir, entry: join(top, file) })),
-      modules: [modules, OWN_MODULES],
+      zones: entries.map(({ unit, file }) => ({ zone: unit.dir, entry: join(top, file) })),
+      modules: [modules],
     };
     return matchResults(request.zones, await sendBundleRequest(request));
   } finally {
@@ -667,39 +726,40 @@ function targetsOf(value: unknown): string[] {
   return Object.entries(value).flatMap(([condition, target]) => (condition === "types" ? [] : targetsOf(target)));
 }
 
-/** Every file a package.json exports as a workflows entry, by subpath: `./workflows`, or `./<unit>/workflows` in a shared package. */
-function workflowTargets(path: string): ReadonlyMap<string, readonly string[]> {
+/** The runtime files one export of a package.json points to. */
+function exportTargets(path: string, entry: string): string[] {
   const manifest: unknown = JSON.parse(readFileSync(path, "utf8"));
   const exports = field(manifest, "exports");
-  if (typeof exports !== "object" || exports === null) return new Map();
-  return new Map(
-    Object.entries(exports)
-      .filter(([key]) => /^\.\/(?:[^/]+\/)?workflows$/.test(key))
-      .map(([key, value]) => [key, [...new Set(targetsOf(value))]]),
-  );
+  const subpaths =
+    typeof exports === "object" && exports !== null && Object.keys(exports).some((key) => key.startsWith("."));
+  const target = entry === "." && !subpaths ? exports : field(exports, entry);
+  return [...new Set(targetsOf(target))];
 }
 
 /** Upper bound before a fixture is materialized. Replaced or removed targets only add slack. */
 export function countWorkflowTargets(root: string): number {
   if (!existsSync(root)) return 0;
-  return globSync(["*/feature-*/package.json", "*/features/package.json"], { cwd: root }).reduce(
-    (count, path) => count + [...workflowTargets(join(root, path)).values()].flat().length,
-    0,
-  );
+  return globSync(["*/feature-*/package.json", "*/features/package.json"], { cwd: root }).reduce((count, path) => {
+    const exports = field(JSON.parse(readFileSync(join(root, path), "utf8")), "exports");
+    const zones = Object.keys(Object(exports)).filter((key) => /^\.\/(?:[^/]+\/)?workflows$/.test(key));
+    return count + zones.flatMap((key) => exportTargets(join(root, path), key)).length;
+  }, 0);
 }
 
-/** The files a feature's `./workflows` export points to, from the root; or why there are none. */
-function workflowEntries(root: string, unit: Unit): { files: string[] } | { problem: string } {
+/** All runtime targets of one of a unit's exports, relative to the workspace root. */
+function exportEntries(root: string, unit: Unit, entry: string): { files: string[] } | { problem: string } {
   const inner = unit.dir.slice(unit.pkg.dir.length);
-  const targets = workflowTargets(join(root, unit.pkg.dir, "package.json")).get(`.${inner}/workflows`) ?? [];
-  if (targets.length === 0) return { problem: `package.json exports no .${inner}/workflows target` };
+  // In a shared package the unit's exports are under its folder's name.
+  const key = inner === "" ? entry : `.${inner}${entry.slice(1)}`;
+  const targets = exportTargets(join(root, unit.pkg.dir, "package.json"), key);
+  if (targets.length === 0) return { problem: `package.json exports no ${key} target` };
   const files: string[] = [];
   for (const target of targets) {
     const file = posix.normalize(posix.join(unit.pkg.dir, target));
     if (!target.startsWith("./") || !file.startsWith(`${unit.dir}/`))
-      return { problem: `the ./workflows export target ${target} is outside the unit` };
+      return { problem: `the ${entry} export target ${target} is outside the unit` };
     if (!existsSync(join(root, file)) || !statSync(join(root, file)).isFile())
-      return { problem: `the ./workflows export target ${target} does not exist` };
+      return { problem: `the ${entry} export target ${target} does not exist` };
     files.push(file);
   }
   return { files };
@@ -708,39 +768,17 @@ function workflowEntries(root: string, unit: Unit): { files: string[] } | { prob
 /** Modules with no file the workflow SDK itself leaves out of every bundle. */
 const SDK_IGNORED = ["__temporal_custom_failure_converter", "__temporal_custom_payload_converter"];
 
-/** C7 outcomes by the content of the tree they read: the fixture runs check one tree more than once. */
-const outcomes = new Map<string, Finding[]>();
-
-/** A digest of every file under the root but installs and git's own, links by their target. */
-function treeDigest(root: string): string {
-  const hash = createHash("sha256");
-  const walk = (path: string, rel: string): void => {
-    const stat = lstatSync(path);
-    if (stat.isSymbolicLink()) hash.update(`L ${rel} ${readlinkSync(path)}\0`);
-    else if (stat.isDirectory()) {
-      for (const entry of readdirSync(path).sort())
-        if (entry !== "node_modules" && entry !== ".git") walk(join(path, entry), `${rel}/${entry}`);
-    } else {
-      hash.update(`F ${rel}\0`);
-      hash.update(readFileSync(path));
-      hash.update("\0");
-    }
-  };
-  walk(root, "");
-  return hash.digest("hex");
-}
-
 /** C7: no source names `ignoreModules`, and every workflow bundle holds only allowlisted modules. */
 export async function checkBundles(root: string, units: readonly Unit[]): Promise<Finding[]> {
-  const digest = treeDigest(root);
-  const cached = outcomes.get(digest);
-  if (cached !== undefined) return cached;
-  const findings = await bundleFindings(root, units);
-  outcomes.set(digest, findings);
-  return findings;
+  const contracts = units.find((unit) => unit.placement.ok && unit.placement.kind === "contracts");
+  const sourceOnly =
+    contracts?.manifest.name === "@fixture/contracts" &&
+    contracts.manifest.sourceOnlyFixture &&
+    lstatSync(join(root, contracts.dir, "documents"), { throwIfNoEntry: false }) === undefined;
+  return bundleFindings(root, units, sourceOnly ? undefined : contracts);
 }
 
-async function bundleFindings(root: string, units: readonly Unit[]): Promise<Finding[]> {
+async function bundleFindings(root: string, units: readonly Unit[], contracts?: Unit): Promise<Finding[]> {
   const findings = ignoreModulesFindings(root);
   const charters = validCharters(root, units);
   for (const { dir, manifest } of packagesOf(units)) {
@@ -775,7 +813,7 @@ async function bundleFindings(root: string, units: readonly Unit[]): Promise<Fin
         detail: `workflow.imports names ${name}, which is not the kernel, contracts or a domain, so its code may do I/O. Reach it through an activity and remove it from workflow.imports`,
       });
     }
-    const found = workflowEntries(root, unit);
+    const found = exportEntries(root, unit, "./workflows");
     if ("problem" in found) {
       findings.push({
         check: "C7",
@@ -785,37 +823,58 @@ async function bundleFindings(root: string, units: readonly Unit[]): Promise<Fin
       });
       continue;
     }
-    for (const file of found.files) entries.push({ feature: unit, file });
+    for (const file of found.files) entries.push({ unit, file, subpath: "./workflows" });
+  }
+  if (contracts) {
+    for (const subpath of [".", "./temporal"] as const) {
+      const found = exportEntries(root, contracts, subpath);
+      if ("problem" in found) throw new Error(`${contracts.dir}: ${found.problem}`);
+      for (const file of found.files) entries.push({ unit: contracts, file, subpath });
+    }
   }
   if (entries.length === 0) return findings;
 
   const top = realpathSync(root);
+  const runtime = contracts ? contractsRuntime(top, contracts) : new Map<string, string>();
+  const kernel = units.find((unit) => unit.placement.ok && unit.placement.kind === "kernel");
   const results = await bundleEntries(root, units, entries);
   for (const [index, result] of results.entries()) {
     const entry = entries[index];
     if (entry === undefined) throw new Error("the bundle worker reported more results than entries");
-    const { feature, file } = entry;
-    const allow = allowlistFor(feature, charters.get(feature.dir), units);
+    const { unit, file, subpath } = entry;
+    const checkingContracts = subpath !== "./workflows";
+    const sdk = checkingContracts ? [] : sdkRoots(result.entry);
+    const allow = checkingContracts
+      ? {
+          workspace: [`${unit.dir}/`, ...(kernel === undefined ? [] : [`${kernel.dir}/`])],
+          files: subpath === "." ? CONTRACTS_RUNTIME_FILES : [],
+        }
+      : allowlistFor(unit, charters.get(unit.dir), units);
     const outside = new Set<string>();
+    const missing = new Set(checkingContracts ? allow.files : []);
+    const { dir, name } = posix.parse(file);
+    const generated = join(top, dir, `${name}-autogenerated-entrypoint.cjs`);
     for (const module of result.modules) {
-      const rel = relative(top, module).split(sep).join("/");
-      // A package is a file in the root's install or outside the tree (this tool's own install,
-      // for a fixture copy). A node_modules folder inside a unit is judged as workspace code.
-      const name =
-        rel.startsWith("node_modules/") || rel.startsWith("../") ? packageOf(module.split(sep).join("/")) : undefined;
-      if (name !== undefined) {
-        if (!allow.packages.includes(name)) outside.add(`package ${name}`);
+      // A webpack resource includes its query and fragment. Never normalize these as path segments.
+      if (module.includes("?") || module.includes("#")) {
+        outside.add(module);
         continue;
       }
-      // The bundler writes its entry point next to the workflows file.
-      if (rel.startsWith(`${posix.dirname(file)}/`) && rel.endsWith("-autogenerated-entrypoint.cjs")) continue;
+      if (!checkingContracts && module === generated) continue;
+      const path = realpathSync(module);
+      const helper = runtime.get(path);
+      if (helper !== undefined && allow.files.includes(helper)) {
+        missing.delete(helper);
+        continue;
+      }
+      if (inSdk(path, sdk)) continue;
+      const rel = relative(top, path).split(sep).join("/");
       // By the unit that owns the file too: the kernel's folder is inside contracts'.
       const owner = unitAt(units, rel);
       if (
-        rel.startsWith("../") ||
         rel.includes("/node_modules/") ||
         !allow.workspace.some((prefix) => rel.startsWith(prefix)) ||
-        (owner !== undefined && owner !== feature && !allow.workspace.includes(`${owner.dir}/`))
+        (owner !== undefined && owner !== unit && !allow.workspace.includes(`${owner.dir}/`))
       )
         outside.add(rel);
     }
@@ -826,8 +885,7 @@ async function bundleFindings(root: string, units: readonly Unit[]): Promise<Fin
       const identifier = rest.join(" ");
       if (kind === "RawModule" && identifier.startsWith("ignored|")) {
         const [, context = "", request = ""] = identifier.split("|");
-        const sdk = packageOf(context.split(sep).join("/"));
-        if (sdk !== undefined && allow.packages.includes(sdk) && SDK_IGNORED.includes(request)) continue;
+        if (!checkingContracts && SDK_IGNORED.includes(request) && inSdk(realpathSync(context), sdk)) continue;
         outside.add(`the ignored module ${request}`);
         continue;
       }
@@ -841,16 +899,26 @@ async function bundleFindings(root: string, units: readonly Unit[]): Promise<Fin
       }
       outside.add(`a ${kind} module ${identifier}`);
     }
+    for (const helper of missing) {
+      findings.push({
+        check: "C7",
+        rule: "module-not-allowed",
+        file,
+        detail: `the contracts bundle is missing ${helper}. Check the dependency and update the runtime file list if intended`,
+      });
+    }
     for (const module of [...outside].sort()) {
       findings.push({
         check: "C7",
         rule: "module-not-allowed",
         file,
-        detail: `the workflow bundle holds ${module}, which the feature's allowlist (its charter's workflow imports and the @temporalio/workflow closure) does not hold. Reach it through an activity, or declare the unit in the charter's workflow imports`,
+        detail: checkingContracts
+          ? `the contracts bundle added ${module}. Remove the dependency or review the runtime file list`
+          : `the workflow bundle holds ${module}, which the feature's allowlist (its charter's workflow imports and the @temporalio/workflow closure) does not hold. Reach it through an activity, or declare the unit in the charter's workflow imports`,
       });
     }
     // A failed bundle with nothing outside the allowlist cannot be checked: never a pass.
-    if (result.error !== undefined && outside.size === 0)
+    if (result.error !== undefined && outside.size === 0 && missing.size === 0)
       throw new Error(`${file} does not bundle: ${result.error.split("\n")[0]}`);
     // A bundle that does not hold its own entry did not bundle what production loads.
     if (result.error === undefined && !result.modules.includes(join(top, file)))

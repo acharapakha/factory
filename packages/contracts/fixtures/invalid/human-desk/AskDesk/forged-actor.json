@@ -1,0 +1,14 @@
+{
+  "value": {
+    "text": "  Ready? 🕓\n",
+    "intent": "status",
+    "runId": "run-1",
+    "actor": {
+      "instanceId": "inst-1",
+      "actorId": "owner-1",
+      "kind": "human",
+      "via": "communicator-1"
+    }
+  },
+  "rejectedBy": "schema"
+}

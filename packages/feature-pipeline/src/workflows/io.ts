@@ -1,0 +1,80 @@
+// The declared calls with their contract types, each counted in `effectSeq`. The activity side validates every
+// request and answer (`implementActivity`), so the one cast per call names a type that was checked there.
+
+import type { AllActivities } from "@acharapakha/factory-contracts/temporal";
+import { ActivityFailure, type ActivityOptions } from "@temporalio/workflow";
+import { type ActivityName, callActivity } from "./generated/calls.ts";
+
+type Activity<N extends ActivityName> = AllActivities[N];
+
+/** Answers that another attempt cannot change. */
+const FINAL = [
+  "invalid_request",
+  "contract_violation",
+  "IDEMPOTENCY_CONFLICT",
+  "access_denied",
+  "attempt_superseded",
+  "project_required",
+  "unroutable",
+  "runtime_revoked",
+  "MIGRATION_REQUIRED",
+  "AUTH_ISOLATION_UNSUPPORTED",
+  "EMPTY_ACTIVE_BINDING",
+];
+const CONTROL: ActivityOptions = {
+  startToCloseTimeout: "1m",
+  retry: { maximumInterval: "1m", nonRetryableErrorTypes: FINAL },
+};
+/** One attempt: a dispatch whose answer is lost is probed, never repeated. */
+const DISPATCH: ActivityOptions = { startToCloseTimeout: "1m", retry: { maximumAttempts: 1 } };
+
+/** The call's answer, or null when it failed for good and the caller has a safe way on without it. */
+export async function orNull<T>(call: Promise<T>): Promise<T | null> {
+  try {
+    return await call;
+  } catch (error) {
+    if (error instanceof ActivityFailure) return null;
+    throw error;
+  }
+}
+
+/** `count` counts a call and returns its place in the workflow's sequence. */
+export function declaredCalls(workflowId: string, count: () => number) {
+  const counted = <F extends (input: never) => Promise<unknown>>(call: F): F =>
+    ((input: never) => {
+      count();
+      return call(input);
+    }) as F;
+  /** A call stored under the workflow and its place in the sequence, so its retries read the first answer. */
+  const sequenced =
+    <I extends { readonly workflowId: string; readonly effectSeq: number }, O>(call: (input: I) => Promise<O>) =>
+    (input: Omit<I, "workflowId" | "effectSeq">): Promise<O> =>
+      call({ ...input, workflowId, effectSeq: count() } as I);
+  return {
+    prepareAdmission: counted(((i) =>
+      callActivity("intake.prepareAdmission.v1", CONTROL, i)) as Activity<"intake.prepareAdmission.v1">),
+    assessCheckIn: counted(((i) => callActivity("checkIn.assess.v1", CONTROL, i)) as Activity<"checkIn.assess.v1">),
+    resolveManifest: counted(((i) =>
+      callActivity("releases.resolveItemManifest.v1", CONTROL, i)) as Activity<"releases.resolveItemManifest.v1">),
+    resolveRuntime: sequenced(((i) =>
+      callActivity("releases.resolveRuntime.v1", CONTROL, i)) as Activity<"releases.resolveRuntime.v1">),
+    checkMigration: sequenced(((i) =>
+      callActivity("releases.checkMigration.v1", CONTROL, i)) as Activity<"releases.checkMigration.v1">),
+    snapshotSettings: counted(((i) =>
+      callActivity("settings.snapshot.v1", CONTROL, i)) as Activity<"settings.snapshot.v1">),
+    recordTransition: counted(((i) =>
+      callActivity("pipeline.recordTransition.v1", CONTROL, i)) as Activity<"pipeline.recordTransition.v1">),
+    releaseLeases: counted(((i) => callActivity("lease.release.v1", CONTROL, i)) as Activity<"lease.release.v1">),
+    requestHumanStep: counted(((i) =>
+      callActivity("humanDesk.requestStep.v1", CONTROL, i)) as Activity<"humanDesk.requestStep.v1">),
+    proposeEffect: counted(((i) => callActivity("effect.propose.v1", CONTROL, i)) as Activity<"effect.propose.v1">),
+    dispatchStep: counted(((i) => callActivity("effect.dispatch.v1", DISPATCH, i)) as Activity<"effect.dispatch.v1">),
+    probeStep: counted(((i) => callActivity("effect.probe.v1", CONTROL, i)) as Activity<"effect.probe.v1">),
+    reconcileStep: counted(((i) => callActivity("effect.reconcile.v1", CONTROL, i)) as Activity<"effect.reconcile.v1">),
+    assessGate: counted(((i) => callActivity("gate.assess.v1", CONTROL, i)) as Activity<"gate.assess.v1">),
+    requestApproval: counted(((i) =>
+      callActivity("approval.request.v1", CONTROL, i)) as Activity<"approval.request.v1">),
+    recordAccepted: counted(((i) =>
+      callActivity("gate.recordAccepted.v1", CONTROL, i)) as Activity<"gate.recordAccepted.v1">),
+  };
+}

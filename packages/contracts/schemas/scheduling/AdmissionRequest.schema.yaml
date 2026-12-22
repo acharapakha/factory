@@ -1,17 +1,18 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:scheduling:AdmissionRequest:1
 title: AdmissionRequest
-$comment: >-
-  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+$comment: "lifecycle: draft."
 description: >-
-  The input of scheduling.admit.v1: admit a run to a slot under its fence, for a provider profile, with the quota state the run obtained just before.
+  Queue or grant one admission per project and requestId. Recheck the assignment, profile, account quota,
+  live fence and capacity atomically. For a provisioned run look up its host by project and runId
+  and grant only on that host. Repeated polls use the same request. A changed request conflicts.
 type: object
 additionalProperties: false
-required: [projectId, runId, assignmentId, fence, profileId, quotaState]
+required: [projectId, requestId, runId, assignmentId, fence, profileId]
 properties:
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  requestId: { $ref: "urn:factory:common:Id:1" }
   runId: { $ref: "urn:factory:common:RunId:1" }
   assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
   fence: { $ref: "urn:factory:common:Fence:1" }
   profileId: { $ref: "urn:factory:common:Id:1" }
-  quotaState: { $ref: "urn:factory:usage:QuotaState:1" }
