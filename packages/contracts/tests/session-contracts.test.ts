@@ -26,16 +26,25 @@ test("content fetched outside history must match the launch and the exact presen
   const receipt = fixture("session/AssemblyReceipt/basic");
   const launch = fixture("session/LaunchContent/clone");
   assert.ok(validateAssemblyReceipt(receipt));
-  assert.ok(verifyLaunchContent(receipt, launch));
-  assert.equal(verifyLaunchContent(receipt, { ...launch, rules: "replaced" }), false);
+  const verifiedLaunch = verifyLaunchContent(receipt, new Proxy(launch, { get: () => "tampered" }));
+  assert.deepEqual(verifiedLaunch, launch);
+  assert.notEqual(verifiedLaunch?.workspace, launch.workspace);
+  assert.equal(verifyLaunchContent(receipt, { ...launch, workspace: undefined }), undefined);
+  assert.equal(verifyLaunchContent(receipt, { ...launch, rules: "replaced" }), undefined);
 
   const execution = fixture("session/TurnExecution/basic");
   const content = fixture("session/TurnContent/mail");
   assert.ok(validateTurnExecution(execution));
-  assert.ok(verifyTurnContent(execution, content));
-  assert.equal(verifyTurnContent(execution, { ...content, objective: "replaced" }), false);
-  assert.equal(verifyTurnContent({ ...execution, deliveryIds: execution.deliveryIds.toReversed() }, content), false);
-  assert.equal(verifyTurnContent({ ...execution, deliveryIds: [] }, content), false);
+  const verifiedTurn = verifyTurnContent(execution, new Proxy(content, { get: () => "tampered" }));
+  assert.deepEqual(verifiedTurn, content);
+  assert.notEqual(verifiedTurn?.messages, content.messages);
+  assert.equal(verifyTurnContent(execution, { ...content, objective: undefined }), undefined);
+  assert.equal(verifyTurnContent(execution, { ...content, objective: "replaced" }), undefined);
+  assert.equal(
+    verifyTurnContent({ ...execution, deliveryIds: execution.deliveryIds.toReversed() }, content),
+    undefined,
+  );
+  assert.equal(verifyTurnContent({ ...execution, deliveryIds: [] }, content), undefined);
 });
 
 test("only a committed approval request identifies the approval the run awaits", () => {

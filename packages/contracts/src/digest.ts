@@ -60,26 +60,34 @@ export function digest(value: JsonValue): Digest {
   return digestBytes(Buffer.from(canonicalJson(value), "utf8"));
 }
 
-/** Check fetched launch data against the authenticated receipt before preparing the workspace. */
-export function verifyLaunchContent(receipt: AssemblyReceipt, content: unknown): content is LaunchContent {
-  const snapshot = plainJson(content);
-  return (
-    validateLaunchContent(snapshot) &&
+function contentSnapshot(content: unknown): JsonValue | undefined {
+  try {
+    return plainJson(content);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Return only the copy verified against the authenticated receipt. */
+export function verifyLaunchContent(receipt: AssemblyReceipt, content: unknown): LaunchContent | undefined {
+  const snapshot = contentSnapshot(content);
+  return validateLaunchContent(snapshot) &&
     checkRules(snapshot, { schemaId: "urn:factory:session:LaunchContent:1" }).length === 0 &&
     digest(snapshot) === receipt.launchContentDigest
-  );
+    ? snapshot
+    : undefined;
 }
 
 /** Check the final presentation, including message order, before passing text to the runtime. */
-export function verifyTurnContent(execution: TurnExecution, content: unknown): content is TurnContent {
-  const snapshot = plainJson(content);
-  return (
-    validateTurnContent(snapshot) &&
+export function verifyTurnContent(execution: TurnExecution, content: unknown): TurnContent | undefined {
+  const snapshot = contentSnapshot(content);
+  return validateTurnContent(snapshot) &&
     checkRules(snapshot, { schemaId: "urn:factory:session:TurnContent:1" }).length === 0 &&
     snapshot.messages.length === execution.deliveryIds.length &&
     snapshot.messages.every((message, index) => message.deliveryId === execution.deliveryIds[index]) &&
     digest(snapshot) === execution.turnContentDigest
-  );
+    ? snapshot
+    : undefined;
 }
 
 // --- stepScopeDigest: the one implementation of the approval step-scope digest rule ---------

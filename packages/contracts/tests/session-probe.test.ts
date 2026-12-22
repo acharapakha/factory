@@ -6,6 +6,7 @@ import {
   ActivityContractError,
   type AttemptId,
   type CredentialIsolationEvidence,
+  checkSessionProbeResult,
   implementActivity,
   type ProjectId,
   type RunId,
@@ -55,6 +56,26 @@ test("the host check pins the launch settings without accepting credentials or a
   }
 });
 
+test("the host probe requires the executable digest and excludes the container image", () => {
+  for (const change of [{ cliDigest: undefined }, { sandboxImageDigest: request.cliDigest }]) {
+    assert.equal(validateSessionProbeRequest({ ...request, ...change }), false);
+    assert.equal(validateCredentialIsolationEvidence({ ...evidence, ...change }), false);
+  }
+});
+
+test("direct probe binding rejects duplicate tools on either side", () => {
+  for (const [expected, actual] of [
+    [
+      ["a", "b"],
+      ["a", "a"],
+    ],
+    [["a", "a"], ["a"]],
+  ] as const) {
+    const response = validResult({ evidence: validEvidence({ expectedTools: [...actual] }) });
+    assert.equal(checkSessionProbeResult(validRequest({ expectedTools: [...expected] }), response).length, 1);
+  }
+});
+
 // Removing even one route, or learning only that a file exists, must prevent a pass.
 test("only complete isolation evidence with a working control and the exact tools can pass", () => {
   const valid = (value: unknown) => validateContract("urn:factory:session:SessionProbeResult:1", value).ok;
@@ -66,6 +87,8 @@ test("only complete isolation evidence with a working control and the exact tool
     assert.ok(valid({ ...bare, outcome }));
     assert.equal(valid({ ...result, outcome }), false);
   }
+  assert.equal(evidence.routeResults.environment, "blocked");
+  assert.equal(evidence.routeResults.memory, "blocked");
   for (const route of Object.keys(evidence.routeResults)) {
     const { [route]: _omitted, ...rest } = { ...evidence.routeResults } as Record<string, string>;
     assert.equal(valid({ ...result, evidence: { ...evidence, routeResults: rest } }), false);
@@ -105,7 +128,7 @@ test("session.probe.v1 rejects substituted pins even in an internally consistent
       { provider: "other" },
       { adapterVersion: secretSentinel },
       { cliVersion: secretSentinel },
-      { sandboxImageDigest: otherDigest },
+      { cliDigest: otherDigest },
       { configDigest: otherDigest },
       { expectedTools: ["extra"], reportedTools: ["extra"] },
     ].map((change) => validResult({ evidence: validEvidence(change) })),

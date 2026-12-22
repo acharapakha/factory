@@ -35,7 +35,9 @@ test("check passes on this package with no findings, in text and in JSON", () =>
       .every((line) => line.startsWith("http pending http/operations.yaml: ")),
   );
 
-  const json = run(["check", "--json"]);
+  // Exercise clean JSON and pending notices without running the entire gate twice.
+  const json = run(["check", "--only", "http", "--json"]);
+  assert.equal(json.err, text.out);
   assert.equal(json.code, 0);
   assert.deepEqual(JSON.parse(json.out), { findings: [] });
 });

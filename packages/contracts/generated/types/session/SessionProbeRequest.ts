@@ -3,7 +3,7 @@ import type { Id } from "../common/Id.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 
 /**
- * Check the host CLI against the tool set and start settings selected for this profile. configDigest pins the host CLI start settings.
+ * Check the host CLI against the tool set and start settings selected for this profile. cliDigest pins the host executable. configDigest pins the host CLI start settings.
  */
 export interface SessionProbeRequest {
   requestId: Id;
@@ -12,7 +12,7 @@ export interface SessionProbeRequest {
   provider: string;
   adapterVersion: Id;
   cliVersion: Id;
-  sandboxImageDigest: Digest;
+  cliDigest: Digest;
   configDigest: Digest;
   /**
    * @minItems 1

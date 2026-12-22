@@ -56,8 +56,9 @@ test("a runtime over generated contract values takes a spec and a turn built fro
     workspaceToolsUrl: "http://127.0.0.1:8081/mcp",
     profile: { model: "model-a", effort: "medium" },
     ceiling: "ceiling-1",
-    labels,
   };
+  // @ts-expect-error only individual messages carry labels
+  ({ ...spec, labels }) satisfies SessionSpec<GeneratedValues>;
   // A container home cannot substitute for the private host directory.
   const { runDir: _runDir, ...withoutRunDir } = spec;
   const legacy = { ...withoutRunDir, harnessHome: "/home/agent" };
