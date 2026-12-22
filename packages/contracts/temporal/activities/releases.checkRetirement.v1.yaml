@@ -1,0 +1,16 @@
+id: releases.checkRetirement.v1
+kind: activity
+execution: control
+owner: promotion
+callers:
+  - promotion.PromotionWorkflow
+input: urn:factory:releases:CheckRetirementRequest:1
+output: urn:factory:releases:RetirementCheck:1
+identity: none
+authority: workflowControl
+evidence:
+  - RetirementChecked
+failures:
+  - invalid_request
+lifecycle: draft
+version: 1.0.0

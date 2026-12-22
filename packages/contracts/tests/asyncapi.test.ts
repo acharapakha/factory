@@ -22,7 +22,7 @@ function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
 /** A copy of what the events check reads, to break without touching the real tree. */
 function copyOfPackage(): string {
   const dir = mkdtempSync(join(tmpdir(), "contracts-events-"));
-  for (const part of ["package.json", "schemas", "settings", "generated", "events", "mcp", "documents"]) {
+  for (const part of ["package.json", "schemas", "settings", "generated", "events", "mcp", "temporal", "documents"]) {
     cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
   }
   return dir;
@@ -104,7 +104,10 @@ test("deleting events.yaml fails the gate, with or without the document", () => 
   try {
     rmSync(join(dir, EVENTS));
     assert.deepEqual(findings(dir).found, ["missing events/events.yaml"]);
-    assert.deepEqual(findings(dir, "freshness").found, ["extra documents/asyncapi.v1.json"]);
+    assert.deepEqual(findings(dir, "freshness").found, [
+      "stale documents/catalogue.json",
+      "extra documents/asyncapi.v1.json",
+    ]);
     rmSync(join(dir, DOCUMENT));
     const r = findings(dir);
     assert.equal(r.code, 1);

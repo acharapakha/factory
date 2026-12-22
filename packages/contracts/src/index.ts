@@ -5,6 +5,14 @@ import { dateTime } from "./formats.ts";
 
 export * from "../generated/index.ts";
 export * from "../generated/settings/keys.ts";
+export {
+  ActivityContractError,
+  type ActivityContractErrorCode,
+  type ActivityHandler,
+  type ImplementedActivity,
+  implementActivity,
+  registerActivities,
+} from "./activity.ts";
 export { default as formats } from "./formats.ts";
 export type { Command, Content, FactEvent, MachineCommand, MachineFactEvent } from "./generics.ts";
 export { decodeProblemCore, HTTP_STATUS, type KnownProblemCode, problemType } from "./problems.ts";

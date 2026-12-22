@@ -4,7 +4,103 @@
 
 import type { Id, RequestIdentity } from "@acharapakha/factory-contracts";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
+import type { StageState } from "./stage-traversal.ts";
 import type { ValidWorkType } from "./work-type.ts";
+
+const findingDispositions = [
+  "not_ready",
+  "local_fix",
+  "systemic_redesign",
+  "rejected",
+  "ship_condition_unmet",
+  "still_active",
+  "cleared_false_positive",
+] as const;
+
+export type FindingDisposition = (typeof findingDispositions)[number];
+
+export type ShipOperationDisposition = "complete" | "superseded_by_route" | "refused" | "abandoned" | "needs_owner";
+export type RemediationDisposition = "closed" | "cleared_false_positive" | "still_active";
+
+export interface TraversalSignals {
+  readonly findings: readonly { readonly findingId: Id; readonly kind: FindingDisposition }[];
+  readonly shipOperation?: ShipOperationDisposition;
+  readonly remediation?: RemediationDisposition;
+}
+
+export type RoutingOutcome = FindingDisposition | "passed" | "escalated";
+
+export interface ResolvedRoutingOutcome {
+  readonly outcome: RoutingOutcome;
+  readonly reason: string;
+}
+
+function conflictingFindings(): ResolvedRoutingOutcome {
+  return { outcome: "escalated", reason: "conflicting_findings" };
+}
+
+/** Resolves verdicts before route selects an edge. Incomplete or contradictory evidence escalates. */
+export function resolveRoutingOutcome(
+  exited: Extract<StageState, { tag: "exited" }>,
+  signals: TraversalSignals,
+): ResolvedRoutingOutcome {
+  const byFinding = new Map<Id, FindingDisposition>();
+  const kinds = new Set<FindingDisposition>();
+  for (const { findingId, kind } of signals.findings) {
+    if (!findingDispositions.includes(kind)) {
+      return { outcome: "escalated", reason: "unclassified_finding" };
+    }
+    const previous = byFinding.get(findingId);
+    if (previous !== undefined && previous !== kind) return conflictingFindings();
+    byFinding.set(findingId, kind);
+    kinds.add(kind);
+  }
+  if (exited.findings.some((id) => !byFinding.has(id))) {
+    return { outcome: "escalated", reason: "unclassified_finding" };
+  }
+
+  if (exited.outcome.variant === "failed") {
+    const { reason } = exited.outcome;
+    return {
+      outcome: "escalated",
+      reason: reason === "task_failed_after_retries" ? reason : `plan_rejected_${reason}`,
+    };
+  }
+
+  switch (signals.shipOperation) {
+    case "complete":
+      return kinds.size > 0 ? conflictingFindings() : { outcome: "passed", reason: "ship_verified" };
+    case "superseded_by_route":
+      return { outcome: "ship_condition_unmet", reason: "ship_condition_unmet" };
+    case "refused":
+      return { outcome: "rejected", reason: "ship_refused" };
+    case undefined:
+      break;
+    default:
+      return { outcome: "escalated", reason: "ship_unresolved" };
+  }
+
+  switch (signals.remediation) {
+    case "still_active":
+      return { outcome: "still_active", reason: "still_active" };
+    case "closed":
+      return kinds.size > 0 ? conflictingFindings() : { outcome: "passed", reason: "remediation_closed" };
+    case "cleared_false_positive":
+      if (signals.findings.some(({ kind }) => kind !== "cleared_false_positive")) return conflictingFindings();
+      return { outcome: "cleared_false_positive", reason: "cleared_false_positive" };
+    case undefined:
+      break;
+    default:
+      return { outcome: "escalated", reason: "remediation_unresolved" };
+  }
+
+  if (kinds.size === 2 && kinds.has("local_fix") && kinds.has("systemic_redesign")) {
+    return { outcome: "systemic_redesign", reason: "systemic_redesign" };
+  }
+  if (kinds.size > 1) return conflictingFindings();
+  for (const kind of kinds) return { outcome: kind, reason: kind };
+  return { outcome: "passed", reason: "clean_pass" };
+}
 
 /** An edge of a work definition: a route out of a stage on an exit outcome. */
 export type WorkEdge = ValidWorkType["definition"]["edges"][number];
@@ -164,7 +260,7 @@ function take(
     const next = input.def.definition.edges.find((e) => e.edgeId === at.onCap);
     if (next === undefined || capped.includes(next.edgeId)) {
       throw new Error(
-        `edge ${at.edgeId} is at its cap and its on-cap chain is invalid; the pack validator rejects this`,
+        `edge ${at.edgeId} is at its cap and its on-cap chain is invalid; work-type validation rejects this`,
       );
     }
     at = next;
