@@ -1,0 +1,10 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:StagedMessage:1
+title: StagedMessage
+description: Receipt for a message staged under a turn's request identity and posted only on turn commit.
+type: object
+additionalProperties: false
+required: [requestIdentity, disposition]
+properties:
+  requestIdentity: { $ref: "urn:factory:common:RequestIdentity:1" }
+  disposition: { const: staged }
