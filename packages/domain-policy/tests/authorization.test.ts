@@ -68,13 +68,13 @@ const STATES = {
   received: { tag: "received", step },
   rejected: { tag: "rejected", step, reason: "unauthenticated" },
   identified: { tag: "identified", step },
-  evaluated: { tag: "evaluated", step, policyRevision: REV },
-  det_checking: { tag: "det_checking", step, policyRevision: REV },
-  approval_pending: { tag: "approval_pending", step, policyRevision: REV },
-  allowed: { tag: "allowed", step, policyRevision: REV, invocation: INV },
-  rechecking: { tag: "rechecking", step, policyRevision: REV, invocation: INV },
-  authorized: { tag: "authorized", step, policyRevision: REV, invocation: INV },
-  consumed: { tag: "consumed", step, policyRevision: REV, invocation: INV },
+  evaluated: { tag: "evaluated", step, evidenceRefs: [], policyRevision: REV },
+  det_checking: { tag: "det_checking", step, evidenceRefs: [], policyRevision: REV },
+  approval_pending: { tag: "approval_pending", step, evidenceRefs: [], policyRevision: REV },
+  allowed: { tag: "allowed", step, evidenceRefs: [], policyRevision: REV, invocation: INV },
+  rechecking: { tag: "rechecking", step, evidenceRefs: ["ev-1"], policyRevision: REV, invocation: INV },
+  authorized: { tag: "authorized", step, evidenceRefs: ["ev-1"], policyRevision: REV, invocation: INV },
+  consumed: { tag: "consumed", step, evidenceRefs: ["ev-1"], policyRevision: REV, invocation: INV },
   denied: { tag: "denied", step, denial: { reason: "approval_denied" } },
 } as const satisfies { readonly [T in AuthorizationState["tag"]]: Extract<AuthorizationState, { tag: T }> };
 
@@ -101,7 +101,7 @@ const EVENTS = {
   approval_denied: { type: "approval_denied" },
   approval_expired: { type: "approval_expired" },
   approval_voided: { type: "approval_voided" },
-  dispatch_requested: { type: "dispatch_requested" },
+  dispatch_requested: { type: "dispatch_requested", evidenceRef: "ev-1" },
   final_check_allowed: { type: "final_check_allowed", check: bound() },
   final_check_reassessment_required: {
     type: "final_check_reassessment_required",
@@ -127,7 +127,7 @@ const denied = (denial: Extract<AuthorizationState, { tag: "denied" }>["denial"]
   to: { tag: "denied", step, denial },
   effects: [{ kind: "denied", denial }],
 });
-const NO_INV = { step, policyRevision: REV } as const;
+const NO_INV = { step, evidenceRefs: [], policyRevision: REV } as const;
 
 /** Every transition of the machine file, keyed `from.event.to`. Expected values are the design table's. */
 const ROWS: Readonly<Record<string, Row>> = {
@@ -216,11 +216,16 @@ const ROWS: Readonly<Record<string, Row>> = {
     event: EVENTS.approval_voided,
     ...denied({ reason: "approval_voided" }),
   },
+  "allowed.dispatch_requested.denied": {
+    from: { ...STATES.allowed, evidenceRefs: ["ev-1"] },
+    event: EVENTS.dispatch_requested,
+    ...denied({ reason: "invalid_dispatch" }),
+  },
   "allowed.dispatch_requested.rechecking": {
     from: STATES.allowed,
     event: EVENTS.dispatch_requested,
     to: STATES.rechecking,
-    effects: [{ kind: "run_final_check" }],
+    effects: [{ kind: "run_final_check", evidenceRef: "ev-1" }],
   },
   "rechecking.final_check_allowed.authorized": {
     from: STATES.rechecking,
@@ -231,7 +236,7 @@ const ROWS: Readonly<Record<string, Row>> = {
   "rechecking.final_check_reassessment_required.evaluated": {
     from: STATES.rechecking,
     event: EVENTS.final_check_reassessment_required,
-    to: { ...STATES.evaluated, policyRevision: "policy-2" },
+    to: { ...STATES.evaluated, evidenceRefs: ["ev-1"], policyRevision: "policy-2" },
     effects: [{ kind: "void_approval", approvalId: "apr-1" }],
   },
   "rechecking.final_check_denied.denied": {
@@ -242,7 +247,7 @@ const ROWS: Readonly<Record<string, Row>> = {
   "authorized.dispatch_ended_without_effect.allowed": {
     from: STATES.authorized,
     event: EVENTS.dispatch_ended_without_effect,
-    to: STATES.allowed,
+    to: { ...STATES.allowed, evidenceRefs: ["ev-1"] },
     effects: [{ kind: "release_invocation", invocation: INV }],
   },
   "approval_pending.approved.denied": {
@@ -312,6 +317,7 @@ test("evaluate: only an allow is evaluated, under the revision it names", () => 
   assert.deepEqual(next(STATES.identified, { type: "evaluate", access: "allow", policyRevision: "policy-9" }).state, {
     tag: "evaluated",
     step,
+    evidenceRefs: [],
     policyRevision: "policy-9",
   });
   for (const access of ["hard_deny", "acl_deny"] as const) {
@@ -401,7 +407,10 @@ test("dispatch_ended_without_effect releases an invocation only when one was res
   assert.deepEqual(next(free, EVENTS.effect_observed).effects, [], "nothing to consume without an approval");
   const reassess = unapproved({ result: "reassessment_required" });
   assert.deepEqual(
-    next({ tag: "rechecking", ...NO_INV }, { type: "final_check_reassessment_required", check: reassess }).effects,
+    next(
+      { tag: "rechecking", ...NO_INV, evidenceRefs: ["ev-1"] },
+      { type: "final_check_reassessment_required", check: reassess },
+    ).effects,
     [],
   );
 });
@@ -450,7 +459,12 @@ test("finalCheckEvent: one event per check; condition_unmet only when conditions
 test("finalCheckEvent: a check under another policy revision is a reassessment, never allowed", () => {
   const newer = finalCheckEvent(STATES.rechecking, bound({ policyRevision: "policy-5" }));
   assert.equal(newer.type, "final_check_reassessment_required");
-  assert.deepEqual(next(STATES.rechecking, newer).state, { tag: "evaluated", step, policyRevision: "policy-5" });
+  assert.deepEqual(next(STATES.rechecking, newer).state, {
+    tag: "evaluated",
+    step,
+    evidenceRefs: ["ev-1"],
+    policyRevision: "policy-5",
+  });
   const stale = authorize(STATES.rechecking, {
     type: "final_check_allowed",
     check: bound({ policyRevision: "policy-5" }),
@@ -503,11 +517,15 @@ test("final-check events are accepted only with this request's check, and only a
     "final_check_not_bound",
   );
   const allowed = (check: FinalCheck): AuthorizationEvent => ({ type: "final_check_allowed", check });
+  assert.equal(refused(allowed(bound({ operationId: "op-2" }))), "final_check_not_bound");
   assert.equal(refused(allowed(bound({ stepId: "merge" }))), "final_check_not_bound");
   assert.equal(refused(allowed(bound({ operationKey: "op-head-2" }))), "final_check_not_bound");
   assert.equal(refused(allowed(bound({ approvalId: "apr-9" }))), "final_check_not_bound");
   assert.equal(refused(allowed(unapproved())), "final_check_not_bound", "a check without the approval");
-  assert.equal(refused(allowed(bound()), { tag: "rechecking", ...NO_INV }), "final_check_not_bound");
+  assert.equal(
+    refused(allowed(bound()), { tag: "rechecking", ...NO_INV, evidenceRefs: ["ev-1"] }),
+    "final_check_not_bound",
+  );
   assert.equal(refused(allowed(bound({ result: "denied" }))), "final_check_mismatch");
   assert.equal(refused(allowed(bound({ digestMatches: false }))), "final_check_mismatch");
   assert.equal(
@@ -576,4 +594,44 @@ test("decide: a missing or malformed floor counts as a floor; a missing approver
 // Why: the entry point builds the only legal start, so no caller can open an authorization mid-way.
 test("receiveRequest starts at received with the step it was given", () => {
   assert.deepEqual(receiveRequest(OPEN_PR), { tag: "received", step: OPEN_PR });
+});
+
+test("a retry cannot hand the same final check to receipt twice", () => {
+  const first = next(STATES.allowed, EVENTS.dispatch_requested).state;
+  const sent = next(first, EVENTS.final_check_allowed);
+  assert.equal(sent.effects[0]?.kind, "hand_to_receipt");
+  const retry = next(sent.state, EVENTS.dispatch_ended_without_effect).state;
+  assert.deepEqual(next(retry, EVENTS.dispatch_requested).state, denied({ reason: "invalid_dispatch" }).to);
+  const second = next(retry, { type: "dispatch_requested", evidenceRef: "ev-2" }).state;
+  const replay = authorize(second, EVENTS.final_check_allowed);
+  assert.equal(replay.ok ? "accepted" : replay.error.rejected, "final_check_not_bound");
+  assert.equal(
+    next(second, { type: "final_check_allowed", check: bound({ evidenceRef: "ev-2" }) }).state.tag,
+    "authorized",
+  );
+});
+
+test("reassessment keeps previous attempt references even after another dispatch", () => {
+  const reassessed = next(STATES.rechecking, EVENTS.final_check_reassessment_required).state;
+  const allowed = next(reassessed, need("none")).state;
+  const second = next(allowed, { type: "dispatch_requested", evidenceRef: "ev-2" }).state;
+  const check = unapproved({ evidenceRef: "ev-2", policyRevision: "policy-2" });
+  const sent = next(second, { type: "final_check_allowed", check }).state;
+  const retry = next(sent, EVENTS.dispatch_ended_without_effect).state;
+  for (const evidenceRef of ["ev-1", "ev-2", " ", undefined]) {
+    const event = untrusted<AuthorizationEvent>({ type: "dispatch_requested", evidenceRef });
+    assert.deepEqual(next(retry, event).state, denied({ reason: "invalid_dispatch" }).to);
+  }
+});
+
+test("a legacy raw approval scope or malformed live state gets a typed denial", () => {
+  for (const approval of [
+    approvalScope(),
+    null,
+    { tag: "approved" },
+    { ...LIVE, scope: { ...LIVE.scope, steps: [null] } },
+  ]) {
+    const event = untrusted<AuthorizationEvent>({ type: "approved", approval, rows: [] });
+    assert.deepEqual(next(STATES.approval_pending, event).state, denied({ reason: "approval_not_live" }).to);
+  }
 });

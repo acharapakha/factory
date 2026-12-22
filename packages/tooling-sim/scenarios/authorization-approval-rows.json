@@ -212,6 +212,13 @@
       "expect": "voided"
     },
     {
+      "i": "aDetPass",
+      "e": "dispatch_requested",
+      "g": { "fresh_dispatch": false },
+      "expect": "denied",
+      "note": "The broker cannot start another attempt with a previously allocated check reference"
+    },
+    {
       "i": "pDeny",
       "e": "approve",
       "reject": true,

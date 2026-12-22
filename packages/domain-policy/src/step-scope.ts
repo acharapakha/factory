@@ -6,6 +6,7 @@ import { err, ok, type Result } from "@acharapakha/factory-kernel";
 
 /** What one proposed step does: the fields a step scope is matched on. */
 export interface StepFacts {
+  readonly operationId: string;
   readonly operationKey: string;
   readonly stepId: string;
   readonly action: string;

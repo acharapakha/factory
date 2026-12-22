@@ -5,6 +5,7 @@ const d = (c: string): Digest => `sha256:${c.repeat(64)}`;
 
 /** The three steps of a ship gate, each with its own scope digest. Digests are fixed literals here. */
 export const PUSH: StepFacts = {
+  operationId: "op-1",
   operationKey: "op-head-1",
   stepId: "push",
   action: "push",
@@ -12,6 +13,7 @@ export const PUSH: StepFacts = {
   finalRepresentationDigest: d("1"),
 };
 export const OPEN_PR: StepFacts = {
+  operationId: "op-1",
   operationKey: "op-head-1",
   stepId: "open_pr",
   action: "open_pr",
@@ -19,6 +21,7 @@ export const OPEN_PR: StepFacts = {
   finalRepresentationDigest: d("2"),
 };
 export const MERGE: StepFacts = {
+  operationId: "op-1",
   operationKey: "op-head-1",
   stepId: "merge",
   action: "merge",

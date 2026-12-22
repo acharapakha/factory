@@ -36,6 +36,7 @@ export type RejectionReason = "unauthenticated" | "attempt_superseded";
  * - `approval_not_live`: the approval presented is not in `approved` (revoked, voided, consumed, pending);
  * - `policy_changed`: the approval was opened under another policy revision than this request's;
  * - `approval_denied`, `approval_expired`, `approval_voided`: the approval closed without consent;
+ * - `invalid_dispatch`: the attempt reference is missing, blank or already allocated;
  * - `final_check_denied`: any failed final check except an unmet condition alone;
  * - `condition_unmet`: only a declared condition of the step scope failed; the approval stands.
  */
@@ -44,9 +45,11 @@ export type DenialReason =
   | { readonly reason: "check_failed"; readonly check: string }
   | { readonly reason: "digest_changed" | "scope_mismatch" | "at_limit" | "approval_not_live" | "policy_changed" }
   | { readonly reason: "approval_denied" | "approval_expired" | "approval_voided" }
-  | { readonly reason: "final_check_denied" | "condition_unmet" };
+  | { readonly reason: "invalid_dispatch" | "final_check_denied" | "condition_unmet" };
 
 interface Evaluated {
+  /** Attempt IDs in dispatch order, retained across reassessment. */
+  readonly evidenceRefs: readonly string[];
   readonly step: StepFacts;
   /** The policy revision the request was evaluated against: the current one at `evaluate`. */
   readonly policyRevision: string;
@@ -100,10 +103,10 @@ export type AuthorizationEvent =
   | { readonly type: "approval_denied" }
   | { readonly type: "approval_expired" }
   | { readonly type: "approval_voided" }
-  | { readonly type: "dispatch_requested" }
+  | { readonly type: "dispatch_requested"; readonly evidenceRef: string }
   /**
    * The final-check events each carry the whole check. `authorize` accepts one only when the check is bound to
-   * this request (operation, step, approval) and the event is the one `finalCheckEvent` derives from it.
+   * this attempt (evidence reference, operation ID and key, step, approval) and the event is the one `finalCheckEvent` derives from it.
    */
   | { readonly type: "final_check_allowed"; readonly check: FinalCheck }
   | { readonly type: "final_check_reassessment_required"; readonly check: FinalCheck }
@@ -126,7 +129,7 @@ export type AuthorizationEffect =
   | { readonly kind: "record_decision"; readonly decision: "allowed" }
   | { readonly kind: "run_deterministic_checks" }
   | { readonly kind: "open_approval" }
-  | { readonly kind: "run_final_check" }
+  | { readonly kind: "run_final_check"; readonly evidenceRef: string }
   | { readonly kind: "hand_to_receipt" }
   | { readonly kind: "void_approval"; readonly approvalId: string }
   | { readonly kind: "release_invocation"; readonly invocation: InvocationKey }
@@ -135,7 +138,7 @@ export type AuthorizationEffect =
 /**
  * Why an event was refused:
  * - `invalid_transition`: the state does not accept the event; every final state accepts none;
- * - `final_check_not_bound`: the check is for another operation, step or approval;
+ * - `final_check_not_bound`: the check is for another attempt, operation, step or approval;
  * - `final_check_mismatch`: the event is not the one the check derives (`finalCheckEvent`).
  */
 export type AuthorizationRejection = "invalid_transition" | "final_check_not_bound" | "final_check_mismatch";
@@ -157,7 +160,11 @@ const deny = (step: StepFacts, denial: DenialReason) => ({
   effects: [{ kind: "denied", denial }] as const,
 });
 
-const evaluated = (s: Evaluated): Evaluated => ({ step: s.step, policyRevision: s.policyRevision });
+const evaluated = (s: Evaluated): Evaluated => ({
+  step: s.step,
+  policyRevision: s.policyRevision,
+  evidenceRefs: s.evidenceRefs,
+});
 
 const cleared = (s: Cleared): Cleared =>
   s.invocation === undefined ? evaluated(s) : { ...evaluated(s), invocation: s.invocation };
@@ -167,7 +174,21 @@ function covering(
   s: StateAt<"approval_pending">,
   e: Ev<"approved">,
 ): Result<ApprovalStepScope, StepScopeRefusal | "approval_not_live" | "policy_changed"> {
-  if (e.approval.tag !== "approved") return err("approval_not_live");
+  if (e.approval?.tag !== "approved") return err("approval_not_live");
+  const scope = e.approval.scope;
+  if (
+    typeof scope?.approvalId !== "string" ||
+    !scope.approvalId ||
+    !Array.isArray(scope.steps) ||
+    !scope.steps.every(
+      (entry) =>
+        entry?.targetRef != null &&
+        typeof entry.stepScopeDigest === "string" &&
+        Number.isSafeInteger(entry.maximumInvocations) &&
+        entry.maximumInvocations > 0,
+    )
+  )
+    return err("approval_not_live");
   if (e.approval.scope.policyRevision !== s.policyRevision) return err("policy_changed");
   return matchStepScope(e.approval.scope, s.step, e.rows);
 }
@@ -185,6 +206,13 @@ const guards: Readonly<Record<AuthorizationGuard, (state: AuthorizationState, ev
     floor_no_approver: (_, e) => e.type === "decide" && e.floor !== false && e.approverConfigured !== true,
     approval_needed: (_, e) =>
       e.type === "decide" && (e.need === "approval" || e.floor !== false) && e.approverConfigured === true,
+    fresh_dispatch: (s, e) =>
+      s.tag === "allowed" &&
+      e.type === "dispatch_requested" &&
+      typeof e.evidenceRef === "string" &&
+      e.evidenceRef.trim().length > 0 &&
+      Array.isArray(s.evidenceRefs) &&
+      !s.evidenceRefs.includes(e.evidenceRef),
     digest_unchanged: (s, e) => s.tag === "approval_pending" && e.type === "approved" && covering(s, e).ok,
   };
 
@@ -197,7 +225,7 @@ const build: { readonly [K in Id]: Build<K> } = {
   "identified.evaluate.denied": ({ step }, { access }) =>
     deny(step, { reason: access === "hard_deny" ? "hard_deny" : "acl_deny" }),
   "identified.evaluate.evaluated": ({ step }, { policyRevision }) => ({
-    state: { tag: "evaluated", step, policyRevision },
+    state: { tag: "evaluated", step, policyRevision, evidenceRefs: [] },
     effects: [],
   }),
   "evaluated.decide.allowed": (s) => ({
@@ -237,26 +265,26 @@ const build: { readonly [K in Id]: Build<K> } = {
   },
   "approval_pending.approved.denied": (s, e) => {
     const hit = covering(s, e);
+    if (!hit.ok && hit.error !== "scope_mismatch") return deny(s.step, { reason: hit.error });
     const sameStepOtherDigest = e.approval.scope.steps.some((entry) =>
       isScopeOf({ ...entry, finalRepresentationDigest: s.step.finalRepresentationDigest }, s.step),
     );
-    const why = hit.ok ? "scope_mismatch" : hit.error;
-    const reason = why === "scope_mismatch" && sameStepOtherDigest ? "digest_changed" : why;
-    return deny(s.step, { reason });
+    return deny(s.step, { reason: sameStepOtherDigest ? "digest_changed" : "scope_mismatch" });
   },
   "approval_pending.approval_denied.denied": ({ step }) => deny(step, { reason: "approval_denied" }),
   "approval_pending.approval_expired.denied": ({ step }) => deny(step, { reason: "approval_expired" }),
   "approval_pending.approval_voided.denied": ({ step }) => deny(step, { reason: "approval_voided" }),
-  "allowed.dispatch_requested.rechecking": (s) => ({
-    state: { tag: "rechecking", ...cleared(s) },
-    effects: [{ kind: "run_final_check" }],
+  "allowed.dispatch_requested.denied": ({ step }) => deny(step, { reason: "invalid_dispatch" }),
+  "allowed.dispatch_requested.rechecking": (s, { evidenceRef }) => ({
+    state: { tag: "rechecking", ...cleared(s), evidenceRefs: [...s.evidenceRefs, evidenceRef] },
+    effects: [{ kind: "run_final_check", evidenceRef }],
   }),
   "rechecking.final_check_allowed.authorized": (s) => ({
     state: { tag: "authorized", ...cleared(s) },
     effects: [{ kind: "hand_to_receipt" }],
   }),
   "rechecking.final_check_reassessment_required.evaluated": (s, { check }) => ({
-    state: { tag: "evaluated", step: s.step, policyRevision: check.policyRevision },
+    state: { tag: "evaluated", ...evaluated(s), policyRevision: check.policyRevision },
     effects: s.invocation === undefined ? [] : [{ kind: "void_approval", approvalId: s.invocation.approvalId }],
   }),
   "rechecking.final_check_denied.denied": ({ step }) => deny(step, { reason: "final_check_denied" }),
@@ -307,9 +335,16 @@ const FINAL_CHECK_EVENTS: ReadonlySet<string> = new Set<FinalCheckEventType>([
 
 const isFinalCheck = (event: AuthorizationEvent): event is FinalCheckEvent => FINAL_CHECK_EVENTS.has(event.type);
 
-/** True when the check was run for this request: its operation, its step and the approval it draws on. */
+/** True when the check was run for the current attempt of this request. */
 function boundTo(state: StateAt<"rechecking">, check: FinalCheck): boolean {
   return (
+    typeof check.operationId === "string" &&
+    check.operationId.trim().length > 0 &&
+    check.operationId === state.step.operationId &&
+    typeof check.evidenceRef === "string" &&
+    check.evidenceRef.trim().length > 0 &&
+    Array.isArray(state.evidenceRefs) &&
+    check.evidenceRef === state.evidenceRefs.at(-1) &&
     check.operationKey === state.step.operationKey &&
     check.stepId === state.step.stepId &&
     check.approvalId === state.invocation?.approvalId

@@ -128,6 +128,7 @@
     {
       "i": "aPush",
       "e": "dispatch_requested",
+      "g": { "fresh_dispatch": true },
       "expect": "rechecking"
     },
     {
@@ -201,6 +202,7 @@
     {
       "i": "aPR",
       "e": "dispatch_requested",
+      "g": { "fresh_dispatch": true },
       "expect": "rechecking"
     },
     {
@@ -277,6 +279,7 @@
     {
       "i": "aMerge",
       "e": "dispatch_requested",
+      "g": { "fresh_dispatch": true },
       "expect": "rechecking"
     },
     {

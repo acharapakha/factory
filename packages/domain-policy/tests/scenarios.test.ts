@@ -27,6 +27,7 @@ const OWNER = { eligible: true, stepUpVerified: false };
 
 /** The broker's view: invocation rows keyed (approvalId, stepScopeDigest). */
 class Broker {
+  attempt = 0;
   rows: InvocationRow[] = [];
 
   set(approvalId: string, digest: InvocationRow["stepScopeDigest"], state: InvocationRow["state"]): void {
@@ -83,7 +84,7 @@ function check(
   const step = state.step;
   const base: FinalCheck = {
     ...(state.invocation === undefined ? {} : { approvalId: state.invocation.approvalId }),
-    operationId: "op-1",
+    operationId: step.operationId,
     operationKey: step.operationKey,
     stepId: step.stepId,
     generationValid: true,
@@ -105,7 +106,7 @@ function check(
       checkedAt: "2026-12-22T00:00:00Z",
     },
     result: "allowed",
-    evidenceRef: "ev-1",
+    evidenceRef: `check-${broker.attempt}`,
     ...overrides,
   };
   const ok = [
@@ -122,7 +123,7 @@ function check(
 
 /** dispatch_requested → final check → (if authorized) dispatch.started reserves → observed consumes. */
 function dispatch(a: AuthorizationState, approvalState: ApprovalState, broker: Broker) {
-  let s = auth(a, { type: "dispatch_requested" }, broker);
+  let s = auth(a, { type: "dispatch_requested", evidenceRef: `check-${++broker.attempt}` }, broker);
   s = auth(s, check(s, approvalState, broker), broker);
   if (s.tag !== "authorized") return s;
   if (s.invocation !== undefined) broker.set(s.invocation.approvalId, s.invocation.stepScopeDigest, "reserved");
@@ -162,6 +163,7 @@ test("retry-after-reauthorization: a reauthorized step keeps its consumed row; t
   // A replay of push under the first approval, from an allowed authorization, is denied at its final check.
   const replay: AuthorizationState = {
     tag: "allowed",
+    evidenceRefs: [],
     step: PUSH,
     policyRevision: "policy-1",
     invocation: { approvalId: "apr-1", stepScopeDigest: PUSH_ENTRY.stepScopeDigest },
@@ -181,7 +183,7 @@ test("absence-after-observed: a release only before observation; a consumed invo
   const broker = new Broker();
   const first = gate("apr-1", [PUSH_ENTRY]);
   let push = onApproved(pending(PUSH, broker), first, broker);
-  push = auth(push, { type: "dispatch_requested" }, broker);
+  push = auth(push, { type: "dispatch_requested", evidenceRef: `check-${++broker.attempt}` }, broker);
   push = auth(push, check(push, first, broker), broker);
   broker.set("apr-1", PUSH_ENTRY.stepScopeDigest, "reserved");
   push = auth(push, { type: "dispatch_ended_without_effect", reserved: true }, broker);
@@ -191,7 +193,12 @@ test("absence-after-observed: a release only before observation; a consumed invo
   assert.equal(push.tag, "consumed");
   assert.equal(broker.state("apr-1", PUSH_ENTRY.stepScopeDigest), "consumed");
   for (const type of ["dispatch_ended_without_effect", "dispatch_requested", "effect_observed"] as const) {
-    const event: AuthorizationEvent = type === "dispatch_ended_without_effect" ? { type, reserved: true } : { type };
+    const event: AuthorizationEvent =
+      type === "dispatch_ended_without_effect"
+        ? { type, reserved: true }
+        : type === "dispatch_requested"
+          ? { type, evidenceRef: "unused" }
+          : { type };
     assert.ok(!authorize(push, event).ok, type);
   }
   assert.equal(apr(first, { type: "step_consumed", rows: broker.rows }).tag, "consumed");
@@ -202,7 +209,11 @@ test("absence-after-observed: a release only before observation; a consumed invo
 test("final-check-denial-reason: an unmet condition keeps the approval; any other failure is a denial", () => {
   const broker = new Broker();
   let gateApproval = gate("apr-1", [MERGE_ENTRY]);
-  const merge = auth(onApproved(pending(MERGE, broker), gateApproval, broker), { type: "dispatch_requested" }, broker);
+  const merge = auth(
+    onApproved(pending(MERGE, broker), gateApproval, broker),
+    { type: "dispatch_requested", evidenceRef: `check-${++broker.attempt}` },
+    broker,
+  );
 
   const red = authorize(merge, check(merge, gateApproval, broker, { conditionsSatisfied: false }));
   assert.ok(red.ok);
