@@ -1,0 +1,10 @@
+{
+  "value": {
+    "runId": "run-1",
+    "auditId": "audit-1",
+    "mode": "interactive",
+    "runState": "in_turn",
+    "pendingBoundary": true,
+    "occurredAt": "2026-01-02T03:04:05.000Z"
+  }
+}

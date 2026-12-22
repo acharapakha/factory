@@ -5,6 +5,8 @@
 import { type RegisteredSchemaId, SCHEMA_VALIDATORS } from "../documents/schema-validators.ts";
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
+import { validateAttachViewResponse } from "../generated/validators/attach.js";
+import { buildAttachCommand } from "./attach.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
 import { checkAcceptedRevisionLabels, checkGateVerdict, SHIP_RULES, shipRules } from "./rules-ship.ts";
 import { WORK_RULES, workRules } from "./rules-work.ts";
@@ -78,9 +80,13 @@ export const RULES = [
   "assignment-consistent",
   "human-step-size",
   "human-step-view",
+  "attach-display-command",
   "quarantine-targets",
   "remediation-disposition",
   "summary-run-bound",
+  "run-transition-bound",
+  "signal-identity",
+  "migration-plan-pair",
   ...WORK_RULES,
 ] as const;
 export type RuleName = (typeof RULES)[number];
@@ -1853,10 +1859,13 @@ function historyFault(fences: readonly unknown[]): string | undefined {
 }
 
 /**
- * A staged request (`originatingFence` beside `adoptedFences`) has a valid adoption history. A stale attempt or a
+ * A fence belongs to the named run. A staged request has a valid adoption history. A stale attempt or a
  * superseded run that adopted the row could publish under a fence that is no longer current.
  */
-function stagedFence(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+function fenceRules(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (typeof node.runId === "string" && isRecord(node.fence) && node.fence.runId !== node.runId) {
+    return [{ rule: "fence-advances", path: `${path}/fence/runId`, what: "fence must belong to the named run" }];
+  }
   if (!Array.isArray(node.adoptedFences) || node.originatingFence === undefined) return [];
   const what = historyFault([node.originatingFence, ...node.adoptedFences]);
   return what === undefined ? [] : [{ rule: "fence-advances", path, what: `adoptedFences: ${what}` }];
@@ -2540,6 +2549,18 @@ function humanStepView(node: Readonly<Record<string, unknown>>, path: string): R
   return out;
 }
 
+function attachDisplayCommand(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.displayCommand !== "string" ||
+    !validateAttachViewResponse(node) ||
+    node.displayCommand === buildAttachCommand(node).join(" ")
+  )
+    return [];
+  return [
+    { rule: "attach-display-command", path: `${path}/displayCommand`, what: "does not match the grant and target" },
+  ];
+}
+
 /** Every `projectId` string in a value, in document order, with its pointer. */
 function projectIds(value: unknown): [string, string][] {
   return fieldValues(value, "projectId");
@@ -2671,6 +2692,37 @@ function summaryRunBound(node: Readonly<Record<string, unknown>>, path: string):
   ];
 }
 
+/** The schema checks the workflow ID format. Its local part must name this run's retry sequence. */
+function runTransitionBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.runId !== "string" ||
+    typeof node.effectSeq !== "number" ||
+    typeof node.workflowId !== "string" ||
+    !node.workflowId.startsWith("run/") ||
+    node.workflowId === `run/${node.runId}`
+  ) {
+    return [];
+  }
+  return [{ rule: "run-transition-bound", path: `${path}/workflowId`, what: "workflowId must name this run" }];
+}
+
+/** Both signal identities can be absent at the schema level, so use the declared signal to check the pair. */
+function signalRules(node: Readonly<Record<string, unknown>>, schemaId: string | undefined): RuleViolation[] {
+  const run = schemaId === "urn:factory:session:RunCommandSignal:1";
+  if (!run && schemaId !== "urn:factory:pipeline:MigrationRequiredSignal:1") return [];
+  const ref = run ? "causeRef" : "triggerRef";
+  const out: RuleViolation[] = [];
+  if ((node.commandKey === undefined) === (node[ref] === undefined)) {
+    out.push({ rule: "signal-identity", path: "", what: `exactly one of commandKey or ${ref} is required` });
+  } else if (run && node.kind !== "cancel" && node.causeRef !== undefined) {
+    out.push({ rule: "signal-identity", path: "/causeRef", what: "only cancel may carry a causeRef" });
+  }
+  if (!run && (node.targetManifestRef === undefined) !== (node.planRef === undefined)) {
+    out.push({ rule: "migration-plan-pair", path: "", what: "targetManifestRef and planRef must occur together" });
+  }
+  return out;
+}
+
 function pointer(key: string): string {
   return key.replaceAll("~", "~0").replaceAll("/", "~1");
 }
@@ -2714,7 +2766,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...approvalKind(node, path),
       ...stepTargetBound(node, path),
       ...problemRules(node, path),
-      ...stagedFence(node, path),
+      ...fenceRules(node, path),
       ...stagedInTurn(node, path),
       ...messageIdentity(node, path),
       ...messageBodyKind(node, path),
@@ -2754,6 +2806,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...assignmentConsistent(node, path),
       ...humanStepSize(node, path),
       ...humanStepView(node, path),
+      ...attachDisplayCommand(node, path),
       ...leaseWaitCycleDenial(node, path),
       ...leaseGenerationAdvances(node, path),
       ...leaseReleaseInput(node, path),
@@ -2764,12 +2817,14 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...quarantineTargets(node, path),
       ...remediationDisposition(node, path),
       ...summaryRunBound(node, path),
+      ...runTransitionBound(node, path),
       ...workRules(node, path, context.meter),
     ]) {
       out.push(violation);
     }
     for (const [key, child] of Object.entries(node)) visit(child, `${path}/${pointer(key)}`);
   };
+  if (isRecord(value)) out.push(...signalRules(value, context.schemaId));
   visit(value, "");
   const ids = projectIds(value).filter(([path]) => !instanceCitations.has(path));
   const [first] = ids;

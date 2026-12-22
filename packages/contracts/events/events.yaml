@@ -149,3 +149,10 @@ events:
     aggregate: remediation
     producer: remediation
     consumers: [human-desk]
+  - type: factory.run.attach_changed.v1
+    version: 1.0.0
+    summary: A run's attach mode or pending turn-boundary state changed.
+    data: urn:factory:attach:AttachChangedEvent:1
+    aggregate: run
+    producer: session
+    consumers: [human-desk]

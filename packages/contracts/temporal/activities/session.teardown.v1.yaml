@@ -1,0 +1,15 @@
+id: session.teardown.v1
+kind: activity
+execution: host
+owner: session
+callers:
+  - session.RunWorkflow
+input: urn:factory:session:TeardownRequest:1
+output: urn:factory:session:TeardownResult:1
+identity: none
+authority: workflowControl
+evidence: []
+failures:
+  - invalid_request
+lifecycle: draft
+version: 1.0.0
