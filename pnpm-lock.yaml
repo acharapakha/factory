@@ -259,6 +259,15 @@ importers:
         specifier: workspace:*
         version: link:../kernel
 
+  packages/domain-runs:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@acharapakha/factory-kernel':
+        specifier: workspace:*
+        version: link:../kernel
+
   packages/domain-work:
     dependencies:
       '@acharapakha/factory-contracts':

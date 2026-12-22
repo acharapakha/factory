@@ -205,6 +205,7 @@
       "i": "turn",
       "e": "attempt_replaced",
       "g": {
+        "journal_completed": false,
         "adopted_staged_or_rehydrated": true
       },
       "expect": "binding_batch"
