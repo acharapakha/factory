@@ -68,17 +68,25 @@ async function login(
   }, timeout);
   try {
     const result = await Promise.race([bind(credential, controller.signal).authenticate(), expired.promise]);
-    if (
-      result === "login_unavailable" ||
-      performance.now() >= deadline ||
-      (!result.ok && result.error === "unavailable")
-    )
-      return "login_unavailable";
-    if (!result.ok || !validateClientPrincipal(result.value)) return "unauthenticated";
+    if (result === "login_unavailable" || performance.now() >= deadline) return "login_unavailable";
+    // Only the store's own "unauthenticated" says the login is bad; any other failure says nothing about it.
+    if (result.ok !== true) return result.error === "unauthenticated" ? "unauthenticated" : "login_unavailable";
+    if (!validateClientPrincipal(result.value)) return "unauthenticated";
     const principal = structuredClone(result.value);
     if (!validateClientPrincipal(principal)) return "unauthenticated";
-    const members = [...Object.values(principal), ...Object.values(principal.actor)];
-    if (members.includes(credential)) return "unauthenticated";
+    // The credential must not travel on inside an identity, not even as a part of one.
+    const { actor } = principal;
+    const identities = [
+      principal.principalScopeId,
+      principal.sessionId,
+      principal.accountId,
+      principal.clientId,
+      actor.instanceId,
+      actor.actorId,
+      actor.onBehalfOf,
+      actor.via,
+    ];
+    if (identities.some((id) => id?.includes(credential))) return "unauthenticated";
     return principal;
   } catch {
     return "login_unavailable";
