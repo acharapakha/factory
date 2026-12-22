@@ -94,6 +94,13 @@ function analyse(app: string, rel: string, body: readonly unknown[]): Finding[] 
       );
       return;
     }
+    if (specifier.startsWith("/") || (specifier.includes(":") && !specifier.startsWith("node:"))) {
+      add(
+        "app-extra-module",
+        `imports ${specifier}, an absolute path or URL, which can be any code. Import src/bindings/*.ts by relative path`,
+      );
+      return;
+    }
     if (!specifier.startsWith(".")) return;
     const target = posix.normalize(posix.join(posix.dirname(rel), specifier));
     if (!isCode(target))
@@ -110,6 +117,30 @@ function analyse(app: string, rel: string, body: readonly unknown[]): Finding[] 
     const source = stringValue(field(node, "source"));
     if (source !== undefined) fromSrc(source);
   }
+  // Names bound to a module loader: `require` itself, or what `createRequire` returns.
+  const loaders = new Set(["require"]);
+  const isCreateRequire = (node: unknown): boolean => {
+    const callee = unwrap(field(unwrap(node), "callee"));
+    return (
+      typeOf(unwrap(node)) === "CallExpression" &&
+      (identifierName(callee) === "createRequire" || identifierName(field(callee, "property")) === "createRequire")
+    );
+  };
+  const collect = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) collect(item);
+      return;
+    }
+    if (typeof node !== "object" || node === null) return;
+    if (typeOf(node) === "VariableDeclarator") {
+      const name = identifierName(field(node, "id"));
+      const init = field(node, "init");
+      if (name !== undefined && (isCreateRequire(init) || loaders.has(identifierName(unwrap(init)) ?? "")))
+        loaders.add(name);
+    }
+    for (const value of Object.values(node)) collect(value);
+  };
+  collect(body);
   const visit = (node: unknown): void => {
     if (Array.isArray(node)) {
       for (const item of node) visit(item);
@@ -123,7 +154,21 @@ function analyse(app: string, rel: string, body: readonly unknown[]): Finding[] 
       const callee = unwrap(field(node, "callee"));
       const args = field(node, "arguments");
       const first = Array.isArray(args) ? stringValue(field(args[0], "expression")) : undefined;
-      if (typeOf(callee) === "Import" || identifierName(callee) === "require") {
+      if (
+        rel === MAIN &&
+        Array.isArray(args) &&
+        args.some((arg) => {
+          const value = unwrap(field(arg, "expression"));
+          return (
+            identifierName(value) === "exports" || (typeOf(value) === "MemberExpression" && isCommonJsExport(value))
+          );
+        })
+      )
+        add(
+          "app-exports",
+          "hands module.exports or exports to a call, which can export from it. A server app exports nothing",
+        );
+      if (typeOf(callee) === "Import" || loaders.has(identifierName(callee) ?? "") || isCreateRequire(callee)) {
         if (first !== undefined) fromSrc(first);
         else
           add(
@@ -142,12 +187,58 @@ function analyse(app: string, rel: string, body: readonly unknown[]): Finding[] 
   return findings;
 }
 
+/** A code file named on a command line: a path with a script extension, quotes stripped. */
+const CODE_ARGUMENT = /\.[cm]?[jt]sx?$/;
+
+/**
+ * Why a package.json script may run code beyond src/main.ts, or undefined. Each command may run
+ * src/main.ts, or tests through `node --test`; a preload flag, NODE_OPTIONS, inline code and any
+ * other code file are refused, and a script that is not a string cannot be read.
+ */
+function scriptProblem(script: unknown): { rule: Rule; detail: string } | undefined {
+  if (typeof script !== "string") return { rule: "app-unanalysable", detail: "is not a string. Fix it" };
+  if (/NODE_OPTIONS/.test(script))
+    return {
+      rule: "app-unanalysable",
+      detail: "sets NODE_OPTIONS, which can load any module. Start from src/main.ts alone",
+    };
+  if (/(^|\s)(--import|--require|--loader|--experimental-loader|-r)(=|\s)/.test(script))
+    return {
+      rule: "app-extra-module",
+      detail: "preloads a module, so the process runs code beyond src/main.ts. Start from src/main.ts alone",
+    };
+  for (const command of script.split(/&&|\|\||;|\|/)) {
+    const words = command
+      .trim()
+      .split(/\s+/)
+      .map((word) => word.replace(/^['"]|['"]$/g, ""));
+    const testing = words[0] === "node" && words.includes("--test");
+    if (words[0] === "node" && words.some((word) => /^(-e|-p|--eval|--print)(=|$)/.test(word)))
+      return { rule: "app-unanalysable", detail: "runs inline code. Start from src/main.ts alone" };
+    for (const word of words) {
+      if (!CODE_ARGUMENT.test(word) && !word.includes("*")) continue;
+      const path = posix.normalize(word);
+      if (path === MAIN || (testing && path.startsWith("tests/"))) continue;
+      return {
+        rule: "app-extra-module",
+        detail: `runs ${word}, which is not src/main.ts. Start from src/main.ts alone`,
+      };
+    }
+  }
+  return undefined;
+}
+
 /** The command names a manifest's `bin` ships, sorted; a string `bin` ships the package's own name. */
-function shippedCommands(manifest: unknown): string[] {
+function shippedCommands(manifest: unknown, valid: (target: string) => boolean): string[] {
   const bin = field(manifest, "bin");
   const name = field(manifest, "name");
-  if (typeof bin === "string" && typeof name === "string") return [name.replace(/^@[^/]+\//, "")];
-  return typeof bin === "object" && bin !== null ? Object.keys(bin).sort() : [];
+  if (typeof bin === "string" && typeof name === "string") return valid(bin) ? [name.replace(/^@[^/]+\//, "")] : [];
+  if (typeof bin !== "object" || bin === null) return [];
+  // A target that is not a file of the app ships nothing, so it grants no exemption.
+  const entries = Object.entries(bin);
+  return entries.every(([, target]) => typeof target === "string" && valid(target))
+    ? entries.map(([command]) => command).sort()
+    : [];
 }
 
 /** C8 over every server app: its file tree, its exports and its package manifest. */
@@ -172,7 +263,17 @@ export function checkApps(root: string, units: readonly Unit[]): Finding[] {
     // A client app lists in its charter exactly the commands its package.json ships. An app whose
     // charter C1 rejects, or whose two lists differ, counts as a server app.
     const declared = [...(charters.get(unit.dir)?.bin ?? [])].sort();
-    if (declared.length > 0 && JSON.stringify(declared) === JSON.stringify(shippedCommands(manifest))) continue;
+    if (
+      declared.length > 0 &&
+      JSON.stringify(declared) ===
+        JSON.stringify(
+          shippedCommands(manifest, (target) => {
+            const path = posix.normalize(target);
+            return !path.startsWith("../") && !posix.isAbsolute(path) && files.some((f) => f.rel === path && !f.link);
+          }),
+        )
+    )
+      continue;
     if (!files.some((f) => f.rel === MAIN && !f.link))
       add("app-no-main", `${unit.dir}/${MAIN}`, "a server app starts from src/main.ts, and there is none. Add it");
     for (const { rel, link } of files) {
@@ -214,16 +315,10 @@ export function checkApps(root: string, units: readonly Unit[]): Finding[] {
     }
     const scripts = field(manifest, "scripts");
     if (typeof scripts === "object" && scripts !== null)
-      for (const [name, script] of Object.entries(scripts))
-        if (
-          typeof script !== "string" ||
-          /(^|\s)(--import|--require|--loader|--experimental-loader|-r)(=|\s)/.test(script)
-        )
-          add(
-            "app-extra-module",
-            manifestPath,
-            `script ${name} preloads a module, so the process runs code beyond src/main.ts. Start from src/main.ts alone`,
-          );
+      for (const [name, script] of Object.entries(scripts)) {
+        const why = scriptProblem(script);
+        if (why !== undefined) add(why.rule, manifestPath, `script ${name} ${why.detail}`);
+      }
   }
   return findings;
 }
