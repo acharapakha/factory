@@ -1,0 +1,6 @@
+$ pnpm audit --audit-level low
+No known vulnerabilities found
+exit=0
+$ pnpm outdated
+
+exit=0

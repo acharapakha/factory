@@ -1,0 +1,11 @@
+{
+  "name": "@acharapakha/factory-feature-x",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./workflows": "./src/workflows/index.ts",
+    "./activities": "./src/activities/index.ts"
+  },
+  "dependencies": { "@acharapakha/factory-domain-a": "workspace:*", "pg": "8.23.1", "@temporalio/workflow": "1.28.0" },
+  "devDependencies": { "@types/pg": "8.23.1" }
+}

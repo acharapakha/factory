@@ -1,0 +1,6 @@
+packages:
+  - packages/*
+# @swc/core ships its binary as an optional dependency; protobufjs only prints a version check.
+allowBuilds:
+  "@swc/core": false
+  protobufjs: false

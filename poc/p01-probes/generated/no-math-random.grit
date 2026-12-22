@@ -1,0 +1,5 @@
+language js
+
+`Math.random` as $m where {
+  register_diagnostic(span=$m, message="domain: use Random, not Math.random", severity="error")
+}

@@ -1,0 +1,18 @@
+$ pnpm exec biome lint packages/domain-a/src/fx-purity.ts 2>&1 | grep -E "^packages|×"   # without the GritQL plugin
+packages/domain-a/src/fx-purity.ts:2:30 lint/style/noRestrictedImports ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  × domain: no Node built-ins
+packages/domain-a/src/fx-purity.ts:3:23 lint/style/noRestrictedImports ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  × domain: no Temporal
+packages/domain-a/src/fx-purity.ts:4:33 lint/style/noRestrictedImports ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  × domain: no I/O packages
+packages/domain-a/src/fx-purity.ts:5:20 lint/style/noRestrictedGlobals ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  × Do not use the global variable Date.
+packages/domain-a/src/fx-purity.ts:7:20 lint/style/noRestrictedGlobals ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  × Do not use the global variable process.
+packages/domain-a/src/fx-purity.ts:8:18 lint/style/noRestrictedGlobals ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  × Do not use the global variable globalThis.
+packages/domain-a/src/fx-purity.ts:9:18 lint/style/noRestrictedGlobals ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  × Do not use the global variable fetch.
+packages/domain-a/src/fx-purity.ts:10:1 lint/style/noRestrictedGlobals ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  × Do not use the global variable console.
+  × Some errors were emitted while running checks.

@@ -1,0 +1,18 @@
+$ pnpm stack:up && pnpm stack:check
+ Container factory-local-temporal-ui-1 Healthy 
+ Container factory-local-jaeger-1 Healthy 
+ Container factory-local-postgres-1 Healthy 
+$ deploy/local/check.sh
+ok    containers healthy, setup jobs exited 0
+ok    postgres: query ok, Temporal databases present; client port 127.0.0.1:5432
+ok    temporal: namespace 'default' registered; client port 127.0.0.1:7233; UI at http://127.0.0.1:8080
+ok    nats: JetStream enabled; client port 127.0.0.1:4222
+ok    jaeger: OTLP span stored and queryable; OTLP gRPC 127.0.0.1:4317, HTTP 127.0.0.1:4318; UI at http://127.0.0.1:16686
+All local stack services are healthy.
+$ pnpm stack:down
+ Container factory-local-postgres-1 Removing 
+ Container factory-local-postgres-1 Removed 
+ Network factory-local_default Removing 
+ Network factory-local_default Removed 
+$ docker ps --filter name=factory-local
+(none listed above = down)

@@ -1,0 +1,81 @@
+$ node src/sandbox/run.ts live
+sink values (isReplaying=false): {"d1":1797912367454,"d2":1797912367454,"iso1":"2026-12-22T04:06:07.454Z","r1":0.07808293541893363,"r2":0.46515885135158896,"d3":1797912369010,"r3":0.6301458680536598,"branch1":"heads","branch2":"heads","d3MinusD1":1556}
+workflowId=p01-t03-mxy6lozv history events=22
+{
+  "viaGlobalThis": {
+    "process": "undefined",
+    "fetch": "undefined",
+    "XMLHttpRequest": "undefined",
+    "WebSocket": "undefined",
+    "require": "undefined",
+    "Buffer": "undefined",
+    "crypto": "undefined",
+    "performance": "undefined",
+    "setTimeout": "function",
+    "setInterval": "undefined",
+    "setImmediate": "undefined",
+    "queueMicrotask": "undefined",
+    "Date": "function",
+    "Math": "object",
+    "globalThis": "object",
+    "eval": "function",
+    "Function": "function",
+    "WeakRef": "function",
+    "FinalizationRegistry": "function",
+    "SharedArrayBuffer": "function",
+    "Atomics": "object",
+    "console": "object",
+    "Temporal": "object",
+    "structuredClone": "undefined",
+    "navigator": "undefined",
+    "AbortController": "function"
+  },
+  "bare": {
+    "process": "undefined",
+    "fetch": "undefined",
+    "XMLHttpRequest": "undefined",
+    "WebSocket": "undefined",
+    "require": "function",
+    "Buffer": "undefined",
+    "crypto": "undefined",
+    "performance": "undefined",
+    "setTimeout": "function",
+    "setInterval": "undefined",
+    "setImmediate": "undefined",
+    "queueMicrotask": "undefined",
+    "Date": "function",
+    "Math.random": "function",
+    "globalThis": "object",
+    "eval": "function",
+    "Function": "function",
+    "WeakRef": "function",
+    "FinalizationRegistry": "function",
+    "SharedArrayBuffer": "function",
+    "Atomics": "object",
+    "console": "object"
+  },
+  "behaviour": {
+    "new WeakRef({})": "throws:DeterminismViolationError: WeakRef cannot be used in Workflows because v8 GC is non-deterministic",
+    "new FinalizationRegistry(()=>{})": "throws:DeterminismViolationError: FinalizationRegistry cannot be used in Workflows because v8 GC is non-deterministic",
+    "performance.now()": "ok:undefined",
+    "crypto.getRandomValues": "ok:undefined",
+    "crypto.randomUUID()": "ok:undefined",
+    "Temporal.Now.instant()": "ok:2026-12-22T04:06:07.454Z",
+    "eval('1+1')": "ok:2",
+    "new Function('return 2')()": "ok:2",
+    "process.env": "ok:undefined"
+  },
+  "values": {
+    "d1": 1797912367454,
+    "d2": 1797912367454,
+    "iso1": "2026-12-22T04:06:07.454Z",
+    "r1": 0.07808293541893363,
+    "r2": 0.46515885135158896,
+    "d3": 1797912369010,
+    "r3": 0.6301458680536598,
+    "branch1": "heads",
+    "branch2": "heads",
+    "d3MinusD1": 1556
+  }
+}
+exit=0

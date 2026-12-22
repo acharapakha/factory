@@ -1,0 +1,7 @@
+$ node src/sandbox/run.ts replay   # fresh process, history from out/t03-history.bin
+sink values (isReplaying=true): {"d1":1797912367454,"d2":1797912367454,"iso1":"2026-12-22T04:06:07.454Z","r1":0.07808293541893363,"r2":0.46515885135158896,"d3":1797912369010,"r3":0.6301458680536598,"branch1":"heads","branch2":"heads","d3MinusD1":1556}
+replay at 2026-12-22T04:06:14.268Z: OK (no DeterminismViolationError)
+live values   : {"d1":1797912367454,"d2":1797912367454,"iso1":"2026-12-22T04:06:07.454Z","r1":0.07808293541893363,"r2":0.46515885135158896,"d3":1797912369010,"r3":0.6301458680536598,"branch1":"heads","branch2":"heads","d3MinusD1":1556}
+replay values : {"d1":1797912367454,"d2":1797912367454,"iso1":"2026-12-22T04:06:07.454Z","r1":0.07808293541893363,"r2":0.46515885135158896,"d3":1797912369010,"r3":0.6301458680536598,"branch1":"heads","branch2":"heads","d3MinusD1":1556}
+identical: true
+exit=0

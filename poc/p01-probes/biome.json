@@ -1,0 +1,8 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "root": true,
+  "extends": ["./generated/biome.purity.json"],
+  "files": { "includes": ["packages/*/src/**"] },
+  "formatter": { "enabled": false },
+  "linter": { "rules": { "preset": "recommended" } }
+}

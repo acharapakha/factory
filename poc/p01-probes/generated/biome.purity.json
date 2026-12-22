@@ -1,0 +1,107 @@
+{
+  "$schema": "../node_modules/@biomejs/biome/configuration_schema.json",
+  "overrides": [
+    {
+      "includes": [
+        "packages/domain-*/src/**"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "process": "domain: no process",
+                  "fetch": "domain: no I/O",
+                  "Date": "domain: use Clock",
+                  "Math.random": "domain: use Random (member form)",
+                  "globalThis": "domain: no globalThis",
+                  "setTimeout": "domain: no timers",
+                  "console": "domain: no console",
+                  "require": "domain: no require",
+                  "eval": "domain: no eval"
+                }
+              }
+            },
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "node:*"
+                    ],
+                    "message": "domain: no Node built-ins"
+                  },
+                  {
+                    "group": [
+                      "@temporalio/*"
+                    ],
+                    "message": "domain: no Temporal"
+                  },
+                  {
+                    "group": [
+                      "pg",
+                      "kysely",
+                      "nats",
+                      "@opentelemetry/*"
+                    ],
+                    "message": "domain: no I/O packages"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "plugins": [
+        "./generated/no-math-random.grit"
+      ]
+    },
+    {
+      "includes": [
+        "packages/feature-*/src/workflows/**"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "process": "workflow: no process",
+                  "fetch": "workflow: no I/O",
+                  "globalThis": "workflow: no globalThis",
+                  "setTimeout": "workflow: use sleep",
+                  "console": "workflow: use the workflow logger",
+                  "require": "workflow: no require",
+                  "eval": "workflow: no eval"
+                }
+              }
+            },
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "pg": "workflow: no persistence",
+                  "@temporalio/activity": "workflow: no activity SDK",
+                  "@temporalio/client": "workflow: no client SDK",
+                  "@temporalio/worker": "workflow: no worker SDK"
+                },
+                "patterns": [
+                  {
+                    "group": [
+                      "node:*"
+                    ],
+                    "message": "workflow: no Node built-ins"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

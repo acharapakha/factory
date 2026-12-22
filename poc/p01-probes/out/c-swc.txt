@@ -1,0 +1,10 @@
+$ node src/swc/probe.ts
+swc parseSync: 9 top-level items, 1.3 ms
+  import typeOnly=true from @acharapakha/factory-domain-a [Order]
+  import typeOnly=false from @acharapakha/factory-domain-a [O2(type), total]
+  ExportAllDeclaration typeOnly=true from @acharapakha/factory-domain-a
+  ExportNamedDeclaration typeOnly=true from @acharapakha/factory-domain-a
+  import typeOnly=false from ./data.json [json] with{...}
+  constructs seen: satisfies, const type parameter, accessor (AutoAccessor), await using, dynamic import()
+typescript/sync createSourceFile: 9 statements, 7.5 ms incl. process start
+exit=0

@@ -1,0 +1,270 @@
+$ pnpm exec biome --version
+Version: 2.6.11
+
+$ pnpm exec biome lint --max-diagnostics=100 packages   # biome.json extends generated/biome.purity.json (+ generated/no-math-random.grit plugin in the domain override)
+packages/domain-b/src/inline-type.ts:1:8 lint/style/useImportType  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! All these imports are only used as types.
+  
+  > 1 │ import { type Order } from "@acharapakha/factory-domain-a";
+      │        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    2 │ export const inlineType = (o: Order): string => o.id;
+    3 │ 
+  
+  i Importing the types with import type ensures that they are removed by the compilers and avoids loading unnecessary modules.
+  
+  i Safe fix: Use import type.
+  
+    1   │ - import·{·type·Order·}·from·"@acharapakha/factory-domain-a";
+      1 │ + import·type·{·Order·}·from·"@acharapakha/factory-domain-a";
+    2 2 │   export const inlineType = (o: Order): string => o.id;
+    3 3 │   
+  
+
+packages/domain-a/src/fx-purity.ts:2:30 lint/style/noRestrictedImports ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × domain: no Node built-ins
+  
+    1 │ // Probe (b) fixture: every line below should be flagged in a domain zone.
+  > 2 │ import { readFileSync } from "node:fs";
+      │                              ^^^^^^^^^
+    3 │ import { sleep } from "@temporalio/workflow";
+    4 │ import type { PoolConfig } from "pg";
+  
+  i This import is restricted by the paths or patterns options in your configuration. Use an allowed import, or update the configuration if this import should be allowed.
+  
+
+packages/domain-a/src/fx-purity.ts:3:23 lint/style/noRestrictedImports ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × domain: no Temporal
+  
+    1 │ // Probe (b) fixture: every line below should be flagged in a domain zone.
+    2 │ import { readFileSync } from "node:fs";
+  > 3 │ import { sleep } from "@temporalio/workflow";
+      │                       ^^^^^^^^^^^^^^^^^^^^^^
+    4 │ import type { PoolConfig } from "pg";
+    5 │ export const now = Date.now();
+  
+  i This import is restricted by the paths or patterns options in your configuration. Use an allowed import, or update the configuration if this import should be allowed.
+  
+
+packages/domain-a/src/fx-purity.ts:4:33 lint/style/noRestrictedImports ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × domain: no I/O packages
+  
+    2 │ import { readFileSync } from "node:fs";
+    3 │ import { sleep } from "@temporalio/workflow";
+  > 4 │ import type { PoolConfig } from "pg";
+      │                                 ^^^^
+    5 │ export const now = Date.now();
+    6 │ export const rnd = Math.random();
+  
+  i This import is restricted by the paths or patterns options in your configuration. Use an allowed import, or update the configuration if this import should be allowed.
+  
+
+packages/domain-a/src/fx-purity.ts:6:20 plugin ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × domain: use Random, not Math.random
+  
+    4 │ import type { PoolConfig } from "pg";
+    5 │ export const now = Date.now();
+  > 6 │ export const rnd = Math.random();
+      │                    ^^^^^^^^^^^
+    7 │ export const env = process.env.HOME;
+    8 │ export const g = globalThis.fetch;
+  
+
+packages/domain-a/src/fx-purity.ts:5:20 lint/style/noRestrictedGlobals ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Do not use the global variable Date.
+  
+    3 │ import { sleep } from "@temporalio/workflow";
+    4 │ import type { PoolConfig } from "pg";
+  > 5 │ export const now = Date.now();
+      │                    ^^^^
+    6 │ export const rnd = Math.random();
+    7 │ export const env = process.env.HOME;
+  
+  i This global variable is listed in the deniedGlobals option.
+  
+  i domain: use Clock
+  
+
+packages/domain-a/src/fx-purity.ts:7:20 lint/style/noRestrictedGlobals ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Do not use the global variable process.
+  
+    5 │ export const now = Date.now();
+    6 │ export const rnd = Math.random();
+  > 7 │ export const env = process.env.HOME;
+      │                    ^^^^^^^
+    8 │ export const g = globalThis.fetch;
+    9 │ export const f = fetch("x");
+  
+  i This global variable is listed in the deniedGlobals option.
+  
+  i domain: no process
+  
+
+packages/domain-a/src/fx-purity.ts:8:18 lint/style/noRestrictedGlobals ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Do not use the global variable globalThis.
+  
+     6 │ export const rnd = Math.random();
+     7 │ export const env = process.env.HOME;
+   > 8 │ export const g = globalThis.fetch;
+       │                  ^^^^^^^^^^
+     9 │ export const f = fetch("x");
+    10 │ console.log(readFileSync, sleep);
+  
+  i This global variable is listed in the deniedGlobals option.
+  
+  i domain: no globalThis
+  
+
+packages/domain-a/src/fx-purity.ts:9:18 lint/style/noRestrictedGlobals ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Do not use the global variable fetch.
+  
+     7 │ export const env = process.env.HOME;
+     8 │ export const g = globalThis.fetch;
+   > 9 │ export const f = fetch("x");
+       │                  ^^^^^
+    10 │ console.log(readFileSync, sleep);
+    11 │ export const c = (x: PoolConfig): PoolConfig => x;
+  
+  i This global variable is listed in the deniedGlobals option.
+  
+  i domain: no I/O
+  
+
+packages/domain-a/src/fx-purity.ts:10:1 lint/style/noRestrictedGlobals ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Do not use the global variable console.
+  
+     8 │ export const g = globalThis.fetch;
+     9 │ export const f = fetch("x");
+  > 10 │ console.log(readFileSync, sleep);
+       │ ^^^^^^^
+    11 │ export const c = (x: PoolConfig): PoolConfig => x;
+    12 │ 
+  
+  i This global variable is listed in the deniedGlobals option.
+  
+  i domain: no console
+  
+
+packages/feature-x/src/workflows/fx-purity.ts:2:33 lint/style/noRestrictedImports ━━━━━━━━━━━━━━━━━━
+
+  × workflow: no persistence
+  
+    1 │ // Probe (b) fixture for the workflow zone: Date and Math.random allowed; the rest flagged.
+  > 2 │ import type { PoolConfig } from "pg";
+      │                                 ^^^^
+    3 │ import pg from "pg";
+    4 │ import { Context } from "@temporalio/activity";
+  
+  i This import is restricted by the paths or patterns options in your configuration. Use an allowed import, or update the configuration if this import should be allowed.
+  
+
+packages/feature-x/src/workflows/fx-purity.ts:3:16 lint/style/noRestrictedImports ━━━━━━━━━━━━━━━━━━
+
+  × workflow: no persistence
+  
+    1 │ // Probe (b) fixture for the workflow zone: Date and Math.random allowed; the rest flagged.
+    2 │ import type { PoolConfig } from "pg";
+  > 3 │ import pg from "pg";
+      │                ^^^^
+    4 │ import { Context } from "@temporalio/activity";
+    5 │ import { sleep } from "@temporalio/workflow";
+  
+  i This import is restricted by the paths or patterns options in your configuration. Use an allowed import, or update the configuration if this import should be allowed.
+  
+
+packages/feature-x/src/workflows/fx-purity.ts:4:25 lint/style/noRestrictedImports ━━━━━━━━━━━━━━━━━━
+
+  × workflow: no activity SDK
+  
+    2 │ import type { PoolConfig } from "pg";
+    3 │ import pg from "pg";
+  > 4 │ import { Context } from "@temporalio/activity";
+      │                         ^^^^^^^^^^^^^^^^^^^^^^
+    5 │ import { sleep } from "@temporalio/workflow";
+    6 │ export const now = Date.now();
+  
+  i This import is restricted by the paths or patterns options in your configuration. Use an allowed import, or update the configuration if this import should be allowed.
+  
+
+packages/feature-x/src/workflows/fx-purity.ts:8:20 lint/style/noRestrictedGlobals ━━━━━━━━━━━━━━━━━━
+
+  × Do not use the global variable process.
+  
+     6 │ export const now = Date.now();
+     7 │ export const rnd = Math.random();
+   > 8 │ export const env = process.env.HOME;
+       │                    ^^^^^^^
+     9 │ export const f = fetch("x");
+    10 │ setTimeout(() => {}, 1);
+  
+  i This global variable is listed in the deniedGlobals option.
+  
+  i workflow: no process
+  
+
+packages/feature-x/src/workflows/fx-purity.ts:9:18 lint/style/noRestrictedGlobals ━━━━━━━━━━━━━━━━━━
+
+  × Do not use the global variable fetch.
+  
+     7 │ export const rnd = Math.random();
+     8 │ export const env = process.env.HOME;
+   > 9 │ export const f = fetch("x");
+       │                  ^^^^^
+    10 │ setTimeout(() => {}, 1);
+    11 │ console.log(pg, Context, sleep);
+  
+  i This global variable is listed in the deniedGlobals option.
+  
+  i workflow: no I/O
+  
+
+packages/feature-x/src/workflows/fx-purity.ts:10:1 lint/style/noRestrictedGlobals ━━━━━━━━━━━━━━━━━━
+
+  × Do not use the global variable setTimeout.
+  
+     8 │ export const env = process.env.HOME;
+     9 │ export const f = fetch("x");
+  > 10 │ setTimeout(() => {}, 1);
+       │ ^^^^^^^^^^
+    11 │ console.log(pg, Context, sleep);
+    12 │ export const c = (x: PoolConfig): PoolConfig => x;
+  
+  i This global variable is listed in the deniedGlobals option.
+  
+  i workflow: use sleep
+  
+
+packages/feature-x/src/workflows/fx-purity.ts:11:1 lint/style/noRestrictedGlobals ━━━━━━━━━━━━━━━━━━
+
+  × Do not use the global variable console.
+  
+     9 │ export const f = fetch("x");
+    10 │ setTimeout(() => {}, 1);
+  > 11 │ console.log(pg, Context, sleep);
+       │ ^^^^^^^
+    12 │ export const c = (x: PoolConfig): PoolConfig => x;
+    13 │ 
+  
+  i This global variable is listed in the deniedGlobals option.
+  
+  i workflow: use the workflow logger
+  
+
+Checked 14 files in 2ms. No fixes applied.
+Found 16 errors.
+Found 1 warning.
+lint ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Some errors were emitted while running checks.
+  
+
+exit=1

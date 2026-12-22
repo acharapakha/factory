@@ -1,0 +1,45 @@
+$ node -v
+v26.15.1
+$ pnpm exec depcruise --info | grep -E "node version found|✔ typescript|✔ swc"
+    node version found     : v26.15.1
+    ✔ swc                    >=1.0.0 <2.0.0                 @swc/core@1.16.32
+    ✔ typescript             >=2.0.0 <7.0.0||>=7.1.0 <8.0.0 typescript@7.1.2
+$ pnpm exec depcruise packages --output-type err-long
+
+  error unresolvable: packages/domain-b/src/deep.ts → @acharapakha/factory-domain-a/src/internal.ts
+    -
+
+  error no-domain-to-domain: packages/domain-b/src/type-only.ts → packages/domain-a/src/index.ts
+    -
+
+  error no-domain-to-domain: packages/domain-b/src/runtime-static.ts → packages/domain-a/src/index.ts
+    -
+
+  error no-domain-to-domain: packages/domain-b/src/reexport.ts → packages/domain-a/src/index.ts
+    -
+
+  error no-domain-to-domain: packages/domain-b/src/inline-type.ts → packages/domain-a/src/index.ts
+    -
+
+  error no-domain-to-domain: packages/domain-b/src/dynamic.ts → packages/domain-a/src/index.ts
+    -
+
+
+x 6 dependency violations (6 errors, 0 warnings). 12 modules, 8 dependencies cruised.
+
+exit=6
+$ pnpm exec depcruise packages -T json | (module -> resolved [dependencyTypes])
+packages/domain-b/src/deep.ts -> @acharapakha/factory-domain-a/src/internal.ts ["unknown"] UNRESOLVED
+packages/domain-b/src/dynamic.ts -> packages/domain-a/src/index.ts ["undetermined","dynamic-import"] 
+packages/domain-b/src/index.ts -> packages/domain-b/src/runtime-static.ts ["local","export"] 
+packages/domain-b/src/runtime-static.ts -> packages/domain-a/src/index.ts ["undetermined","import"] 
+packages/domain-b/src/inline-type.ts -> packages/domain-a/src/index.ts ["undetermined","type-only","import"] 
+packages/domain-b/src/reexport.ts -> packages/domain-a/src/index.ts ["undetermined","export"] 
+packages/domain-b/src/type-only.ts -> packages/domain-a/src/index.ts ["undetermined","type-only","import"] 
+packages/feature-x/src/workflows/index.ts -> packages/domain-a/src/index.ts ["undetermined","import"] 
+summary: {"totalCruised":12,"totalDependenciesCruised":8,"error":6}
+$ pnpm exec tsc -p .   # deep.ts carries @ts-expect-error on the deep import
+exit=0
+$ pnpm exec depcruise packages/feature-x -T json | (edges)   # node_modules no longer excluded, only doNotFollow
+packages/feature-x/src/activities/index.ts -> node_modules/.pnpm/pg@8.23.1/node_modules/pg/esm/index.mjs ["npm","import"]
+packages/feature-x/src/workflows/index.ts -> packages/domain-a/src/index.ts ["undetermined","import"]
