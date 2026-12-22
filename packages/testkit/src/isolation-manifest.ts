@@ -37,3 +37,12 @@ export const unverified = [
   "Scoped search and resource leasing, telemetry canaries and secret scanning",
   "Quarantine and rebuild visibility, remediation and restore before admission",
 ];
+
+required.push(
+  "approval waiters and successors stay with one item and project",
+  "one owner session may spend a matching approval proof once before expiry",
+  "privileged grants require the cited local owner text and bound command",
+  "step-up survives restart and refuses a regressing database clock",
+  "step-up conformance: PostgreSQL",
+  "approval reservations serialize per step and settle only on definite results",
+);

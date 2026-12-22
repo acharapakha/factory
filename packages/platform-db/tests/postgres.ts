@@ -2040,3 +2040,665 @@ test("owner citations require the authenticated channel and list only local rows
   t.after(() => app.end());
   await assert.rejects(app.query("select count(*) from public.citations"), { code: "42501" });
 });
+
+// Approvals and effects
+import { after } from "node:test";
+import { isDeepStrictEqual } from "node:util";
+import * as C from "@acharapakha/factory-contracts";
+import { approvalScopeDigest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { approvalPolicy, effectMachines, localProof, postgresStepUpConformance } from "@acharapakha/factory-testkit";
+import {
+  effectTransaction,
+  readApproval,
+  readEffect,
+  readReleaseReceipt,
+  recordApproval,
+  stepUpStore,
+} from "../src/index.ts";
+
+const proofChannels = (name: string, sessionId = "session") =>
+  ({
+    kind: "client",
+    actor: { instanceId: "local", actorId: name, kind: "human" },
+    origin: "human",
+    verifiedOwnerChannel: true,
+    channel: "cli",
+    principalScopeId: name,
+    accountId: "account",
+    sessionId,
+    clientId: "cli",
+  }) as const;
+async function desk(t: TestContext, name: string) {
+  const { db, owner } = await repositories(t);
+  const client = proofChannels(name);
+  await enrol(owner, client.actor, [
+    [p1, "owner"],
+    [p2, "owner"],
+    [instance, "owner"],
+  ]);
+  async function context(project: string, principal = client) {
+    const scope = await db.resolveScope(principal, project);
+    assert.ok(scope.ok);
+    return scope.value;
+  }
+  return { owner, client, context };
+}
+function command(value: string) {
+  assert.ok(C.validateCommandId(value));
+  return value;
+}
+type Write = Parameters<typeof recordApproval>[3];
+function deskWrite(ctx: ProjectContext, client: C.ClientPrincipal) {
+  let seq = 0;
+  return (write: Write, principal = client) =>
+    recordApproval(
+      ctx,
+      {
+        ...identity(`desk-${client.principalScopeId}-${client.sessionId}`, ++seq),
+        operation: "approval",
+        input: seq,
+      },
+      approvalPolicy,
+      write,
+      principal,
+    );
+}
+const itemWait = { kind: "item", itemId: "ticket" } as const;
+const bindingDigest = digest("binding");
+const operationKey = "publish";
+const destination = {
+  effectClass: "pr_comment",
+  targetRef: "target",
+  audience: digest("readers"),
+  reach: "outside",
+  shipping: true,
+  triggersExecutor: "no",
+  factsRevision: "revision",
+  checkedAt: now,
+} as const;
+function gateScope(approvalId: string) {
+  const evidenceDigest = digest("evidence");
+  const steps = ["first", "second"].map((stepId) => {
+    const step = {
+      operationKey,
+      stepId,
+      action: "post",
+      targetRef: { system: "host", object: stepId },
+      audience: destination.audience,
+      artifactRevision: "revision",
+      finalRepresentationDigest: digest(stepId),
+      evidenceDigest,
+      conditions: [],
+      maximumInvocations: 1 as const,
+    };
+    return { ...step, stepScopeDigest: stepScopeDigest(step) };
+  });
+  const scope = {
+    approvalId,
+    kind: "gate" as const,
+    actorRef: worker,
+    approverEligibilityRef: "owners",
+    policyRevision: "revision",
+    riskTier: "T3" as const,
+    evidenceRefs: ["review"],
+    evidenceDigest,
+    steps,
+  };
+  return { ...scope, scopeDigest: approvalScopeDigest(scope) };
+}
+function proofFor(scope: C.ApprovalScope) {
+  const { approvalId, scopeDigest: expectedDigest } = scope;
+  const challengeId = `challenge-${approvalId}`;
+  const subject = { variant: "approval", approvalId, expectedDigest } as const;
+  const proof = { challengeId, approvalId, aggregateDigest: expectedDigest, method: "recovery" } as const;
+  const response = {
+    commandId: command(`approve-${approvalId}`),
+    approvalId,
+    decision: "approve",
+    expectedDigest,
+    stepUpEvidenceRef: challengeId,
+  } as const;
+  const issue: Write = async ({ area }) => ({ result: await area.issue(challengeId, subject) });
+  const approve: Write = async ({ area }) => ({ result: await area.decide(response, true, proof) });
+  return { issue, approve, proof, response, subject };
+}
+
+// Waiters survive replacement. A second successor, wrong item, altered scope and changed receipt must all fail.
+test("approval waiters and successors stay with one item and project", async (t) => {
+  const { client, context } = await desk(t, "waiter");
+  const ctx = await context(p1);
+  const write = deskWrite(ctx, client);
+  const scope = gateScope("old");
+  const run = { kind: "run", itemId: "ticket", runId: "run", assignmentId: "assignment" } as const;
+  const open = (
+    value: C.ApprovalScope,
+    waiter: { kind: "run"; itemId: string; runId: string; assignmentId: string } | { kind: "item"; itemId: string },
+    previousApprovalId?: string,
+  ) =>
+    write(async ({ area }) => {
+      await area.open({ scope: value, waiter, bindingDigest, ...(previousApprovalId ? { previousApprovalId } : {}) });
+      return { result: true };
+    });
+  const altered = structuredClone(scope);
+  Reflect.set(altered.steps[0] ?? {}, "maximumInvocations", 2);
+  await assert.rejects(
+    write(async ({ area }) => {
+      await area.open({ scope, waiter: run, bindingDigest, bundle: { operationKey, items: [], labels: clear } });
+      return { result: true };
+    }),
+    /Invalid approval/,
+  );
+  await assert.rejects(open(altered, run), /invalid ApprovalScope/);
+  await assert.rejects(open({ ...scope, scopeDigest: digest("substitution") }, run), /Invalid approval/);
+  await assert.rejects(open(scope, { ...run, assignmentId: "" }), /Invalid approval waiter/);
+  await open(scope, run);
+  assert.equal(await readApproval(await context(p2), "old"), null);
+  assert.deepEqual((await readApproval(ctx, "old"))?.waiter, run);
+  await assert.rejects(open(gateScope("new"), itemWait, "old"), /Invalid predecessor/);
+  await write(async ({ area }) => ({ result: await area.close("old", "digest_changed") }));
+  await assert.rejects(open(gateScope("new"), { ...itemWait, itemId: "other" }, "old"), /Invalid predecessor/);
+  await open(gateScope("new"), itemWait, "old");
+  await assert.rejects(open(gateScope("fork"), itemWait, "old"), /Invalid predecessor/);
+  assert.equal((await readApproval(ctx, "old"))?.successorApprovalId, "new");
+  assert.equal((await readApproval(ctx, "new"))?.previousApprovalId, "old");
+  const receipt = {
+    destination,
+    audience: destination.audience,
+    sourceLabels: marked,
+    payloadDigest: digest("copy"),
+    approver: client.actor,
+    policyRevision: "revision",
+  };
+  const release = (body: C.ReleaseReceipt) =>
+    write(async ({ area }) => {
+      await area.release("copy", body);
+      return { result: true };
+    });
+  await assert.rejects(release({ ...receipt, audience: digest("other") }), /Invalid release receipt/);
+  await release(receipt);
+  await assert.rejects(release({ ...receipt, sourceLabels: clear }), TransactionError);
+  assert.deepEqual(await readReleaseReceipt(ctx, "copy"), receipt);
+  assert.equal(await readReleaseReceipt(await context(p2), "copy"), null);
+});
+
+// Only a matching answer before expiry can win, including while another answer or withdrawal is in flight.
+test("one owner session may spend a matching approval proof once before expiry", async (t) => {
+  const { client, owner, context } = await desk(t, "proof-owner");
+  const ctx = await context(p1);
+  const write = deskWrite(ctx, client);
+  const scope = gateScope("consent");
+  const { issue, approve, proof, response, subject } = proofFor(scope);
+  const open = (scope: C.ApprovalScope) =>
+    write(async ({ area }) => {
+      await area.open({ scope, waiter: itemWait, bindingDigest });
+      return { result: true };
+    });
+  await open(scope);
+  await assert.rejects(
+    write(async ({ area }) => ({ result: await area.issue("bad", { ...subject, expectedDigest: digest("wrong") }) })),
+    /Invalid challenge subject/,
+  );
+  await write(issue);
+  const other = proofChannels("different-owner");
+  await enrol(owner, other.actor, [[p1, "owner"]]);
+  await assert.rejects(deskWrite(await context(p1, other), other)(approve), /challenge_closed/);
+  const secondSession = proofChannels("proof-owner", "second-session");
+  await assert.rejects(deskWrite(await context(p1, secondSession), secondSession)(approve), /challenge_closed/);
+  await assert.rejects(write(approve, secondSession), /challenge_closed/);
+  const { stepUpEvidenceRef, ...plain } = response;
+  assert.equal(stepUpEvidenceRef, proof.challengeId);
+  await assert.rejects(
+    write(async ({ area }) => ({ result: await area.decide(plain, true) })),
+    /step_up_required/,
+  );
+  await assert.rejects(
+    write(async ({ area }) => ({
+      result: await area.decide(response, true, { ...proof, aggregateDigest: digest("other") }),
+    })),
+    /invalid_input/,
+  );
+  await assert.rejects(
+    write(async ({ area }) => ({ result: await area.decide(response, false, proof) })),
+    /ineligible_approver/,
+  );
+  const race = await Promise.allSettled([write(approve), write(approve)]);
+  assert.equal(race.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal((await readApproval(ctx, "consent"))?.state.tag, "approved");
+  await assert.rejects(write(approve), /challenge_closed/);
+  const late = gateScope("late");
+  await open(late);
+  await write(proofFor(late).issue);
+  await owner.query("begin");
+  await owner.query(`set local app.project_id='${p1}'`);
+  await owner.query(
+    "update public.step_up_challenges set issued_at=issued_at-300000,expires_at=expires_at-300000 where challenge_id='challenge-late'",
+  );
+  await owner.query("commit");
+  await assert.rejects(write(proofFor(late).approve), /challenge_expired/);
+  await write(async ({ area }) => ({ result: await area.close("late", "revoked") }));
+  await assert.rejects(write(proofFor(late).approve), /challenge_closed/);
+  assert.equal((await readApproval(ctx, "late"))?.state.tag, "voided");
+});
+
+// Identical citation IDs in another tenant, third-party quotes and a changed setting cannot support this grant.
+test("privileged grants require the cited local owner text and bound command", async (t) => {
+  const { client, context } = await desk(t, "grant-owner");
+  const citations: C.Citation[] = [];
+  for (const projectId of [p1, p2, "_instance"]) {
+    const ctx = await context(projectId);
+    const write = deskWrite(ctx, client);
+    const cite = async (citationId: string, kind: C.Citation["kind"], labels: C.Labels) => {
+      const text = `${projectId}:${citationId}`;
+      const c: C.Citation = {
+        projectId,
+        citationId,
+        kind,
+        actor: client.actor,
+        channel: "cli",
+        text,
+        textDigest: digestBytes(Buffer.from(text)),
+        receivedAt: now,
+        labels,
+        provenanceRef: `cite-${citationId}`,
+      };
+      await recordCitation(ctx, identity(`record-${citationId}`), c, {
+        ...observation.provenance,
+        producer: client.actor,
+        sourceKind: "owner",
+        provenanceId: c.provenanceRef,
+        labels,
+      });
+      return c;
+    };
+    const local = await cite("grant-cite", "owner_verbatim", clear);
+    const quoted = await cite("grant-quote", "quoted_third_party", marked);
+    for (const c of [quoted, local]) {
+      const challengeId = `grant-${c.citationId}`;
+      const targetCommandId = command(`write-${c.citationId}`);
+      const subject = {
+        variant: "privileged_grant",
+        operation: projectId === "_instance" ? "UpdateUserSettings" : "UpdateProjectSettings",
+        targetCommandId,
+        expectedDigest: digest([projectId, c.citationId]),
+        citationRef: c.citationId,
+        keyId: "observability.capture_content",
+        valueDigest: digest(true),
+      } as const;
+      const proof = {
+        challengeId,
+        approvalId: targetCommandId,
+        aggregateDigest: subject.expectedDigest,
+        method: "recovery",
+      } as const;
+      await write(async ({ area }) => ({ result: await area.issue(challengeId, subject) }));
+      const grant = (citation: C.Citation, valueDigest = subject.valueDigest) =>
+        write(async ({ area }) => {
+          await area.grant("privilege", { ...subject, valueDigest }, citation, proof);
+          return { result: true };
+        });
+      if (c === quoted) {
+        await assert.rejects(grant(c), /Invalid grant citation/);
+        continue;
+      }
+      for (const foreign of citations) await assert.rejects(grant(foreign), /Invalid grant citation/);
+      await assert.rejects(grant(c, digest(false)), /challenge_closed/);
+      await grant(c);
+      await assert.rejects(grant(c), /challenge_closed/);
+      citations.push(c);
+    }
+  }
+});
+
+// Fresh pools and connector instances must share the same replay set, attempt budget and lock deadline.
+test("step-up survives restart and refuses a regressing database clock", async (t) => {
+  const { owner, client, context } = await desk(t, "restart");
+  const project = await context(p1);
+  assert.throws(() => stepUpStore(project), /Invalid step-up owner/);
+  const restart = async () => {
+    const db = openRepositories({ ...appConfig, max: 2, ready: { open: true } });
+    const scope = await db.resolveScope(client, "_instance");
+    assert.ok(scope.ok);
+    const options = stepUpStore(scope.value);
+    return { port: localProof(options), options, close: db.close };
+  };
+  // Fix both connector clocks at a published test vector. The store still checks database time on every call.
+  let vectorTime = 1_111_111_109_000;
+  const vectorClock = () => vectorTime;
+  const before = await restart();
+  const firstPort = localProof({ store: before.options.store, now: vectorClock, monotonicNow: vectorClock });
+  const firstCode = await firstPort.challenge("vector", "review");
+  assert.ok(firstCode.ok);
+  assert.ok((await firstPort.verify(firstCode.value, "081804", "review")).ok);
+  const pending = await firstPort.challenge("other", "review");
+  assert.ok(pending.ok);
+  await before.close();
+  const fresh = await restart();
+  const nextPort = localProof({ store: fresh.options.store, now: vectorClock, monotonicNow: vectorClock });
+  assert.deepEqual(await nextPort.verify(pending.value, "081804", "review"), {
+    ok: false,
+    error: { kind: "invalid_code", attemptsLeft: 4 },
+  });
+  vectorTime += 300_000;
+  assert.deepEqual(await nextPort.verify(pending.value, "fixture-recovery-one", "review"), {
+    ok: false,
+    error: { kind: "challenge_expired" },
+  });
+  await fresh.close();
+  const one = await restart();
+  const issued = await one.port.challenge("first", "review");
+  assert.ok(issued.ok);
+  await one.close();
+  const two = await restart();
+  const answer = await two.port.verify(issued.value, "fixture-recovery-one", "review");
+  assert.ok(answer.ok);
+  const other = await two.port.challenge("second", "review");
+  assert.ok(other.ok);
+  assert.deepEqual(await two.port.verify(other.value, "", "review"), {
+    ok: false,
+    error: { kind: "invalid_code", attemptsLeft: 4 },
+  });
+  await two.close();
+  const three = await restart();
+  assert.deepEqual(await three.port.verify(other.value, "fixture-recovery-one", "review"), {
+    ok: false,
+    error: { kind: "invalid_code", attemptsLeft: 3 },
+  });
+  await assert.rejects(
+    three.options.store.transact((state) => {
+      state.failures = 0;
+      throw new Error("interrupt");
+    }),
+    /interrupt/,
+  );
+  for (const attemptsLeft of [2, 1])
+    assert.deepEqual(await three.port.verify(other.value, "", "review"), {
+      ok: false,
+      error: { kind: "invalid_code", attemptsLeft },
+    });
+  const locked = await three.port.verify(other.value, "", "review");
+  assert.ok(!locked.ok && locked.error.kind === "locked" && locked.error.notifyOwner);
+  await three.close();
+  const four = await restart();
+  t.after(() => four.close());
+  assert.deepEqual(await four.port.challenge("third", "review"), {
+    ok: false,
+    error: { ...locked.error, notifyOwner: false },
+  });
+  await owner.query("begin");
+  await owner.query(`set local app.project_id='${instance}'`);
+  await owner.query("update public.step_up_store set high_water=high_water+3600000 where owner_id=decode($1,'hex')", [
+    key(client.actor),
+  ]);
+  await owner.query("commit");
+  assert.equal((await four.port.health()).status, "unavailable");
+  assert.deepEqual(await four.port.challenge("third", "review"), { ok: false, error: { kind: "unavailable" } });
+  assert.deepEqual(await four.port.verify(other.value, "", "review"), { ok: false, error: { kind: "unavailable" } });
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await assert.rejects(app.query("select snapshot from public.step_up_store"), { code: "42501" });
+});
+
+// The suite supplies its own deterministic clocks while all credential state goes through PostgreSQL.
+let conformanceOwner = 0;
+let conformanceDb: ReturnType<typeof openRepositories> | undefined;
+after(() => conformanceDb?.close());
+postgresStepUpConformance(async () => {
+  const who = actor(`conformance-${++conformanceOwner}`);
+  const admin = await login("factory_migrator");
+  try {
+    await enrol(admin, who, [[instance, "owner"]]);
+  } finally {
+    await admin.end();
+  }
+  conformanceDb ??= openRepositories({ ...appConfig, max: 6, ready: { open: true } });
+  const scope = await conformanceDb.resolveScope(who, "_instance");
+  assert.ok(scope.ok);
+  return stepUpStore(scope.value).store;
+});
+
+type ProofPlan = Parameters<typeof effectMachines.applyStepEvent>[0];
+type ProofEvent = Parameters<typeof effectMachines.applyStepEvent>[2];
+interface ProofOperation {
+  operationId: string;
+  proposal: C.EffectProposal;
+  bindingDigest: C.Digest;
+  plan: ProofPlan;
+  steps: { facts: C.StepScopeFacts }[];
+  attempts: { request: C.StepDispatchRequest; check: C.FinalCheck }[];
+  approvalId?: string;
+}
+function proposed(projectId: C.ProjectId, scope: C.ApprovalScope): ProofOperation {
+  const itemId = itemWait.itemId;
+  assert.ok(validateItemId(itemId));
+  const proposal: C.EffectProposal = {
+    operationKey,
+    scope: { projectId, itemId },
+    commandId: command("publish"),
+    inputDigest: digest(projectId),
+    effectClass: "pr_comment",
+    onPartial: "complete_forward",
+    steps: scope.steps.map(({ stepId }) => ({
+      stepId,
+      dependsOn: [],
+      targetRef: destination.targetRef,
+      expectedTargetState: "none",
+      inputDigest: digest(stepId),
+      destination,
+      probeContract: "probe",
+      actionContract: "post",
+      completionContract: "complete",
+    })),
+  };
+  const result = effectMachines.planOperation(
+    { ...proposal, steps: proposal.steps.map((s) => ({ stepKey: s.stepId, dependsOn: s.dependsOn })) },
+    null,
+  );
+  assert.ok(result.ok);
+  const steps = scope.steps.map(({ stepScopeDigest, maximumInvocations, evidenceDigest, ...step }) => ({
+    facts: { ...step, artifactRevision: "revision", observedAt: now },
+  }));
+  return { operationId: "operation", proposal, bindingDigest, steps, plan: result.value, attempts: [] };
+}
+function moveProof(op: ProofOperation, stepId: string, event: ProofEvent) {
+  const next = effectMachines.applyStepEvent(op.plan, stepId, event);
+  assert.ok(next.ok);
+  op.plan = next.value.plan;
+}
+
+// Independent connections contend for one step, release on definite failure and retain uncertain calls.
+test("approval reservations serialize per step and settle only on definite results", async (t) => {
+  const { client, context } = await desk(t, "broker-owner");
+  const ctx = await context(p1);
+  const foreign = await context(p2);
+  const write = deskWrite(ctx, client);
+  const scope = gateScope("dispatch");
+  const { approvalId } = scope;
+  const { issue, approve } = proofFor(scope);
+  // Accept only exact round trips of drafts the test broker has emitted.
+  const known: ProofOperation[] = [];
+  function decode(body: unknown) {
+    const saved = known.find((op) => isDeepStrictEqual(op, body));
+    assert.ok(saved);
+    return structuredClone(saved);
+  }
+  const start = (project: ProjectContext, op: ProofOperation) =>
+    effectTransaction(project, op.operationId, decode, async (tx) => {
+      await tx.claim(op.proposal);
+      tx.operation = op;
+      known.push(structuredClone(op));
+    });
+  const local = proposed(p1, scope);
+  await start(ctx, local);
+  await start(foreign, proposed(p2, scope));
+  assert.equal((await readEffect(foreign, "operation"))?.proposal.inputDigest, digest(p2));
+  const changed = proposed(p1, scope);
+  changed.proposal.inputDigest = digest("different");
+  changed.plan = { ...changed.plan, inputDigest: changed.proposal.inputDigest };
+  await assert.rejects(start(ctx, changed), /idempotency_conflict/);
+  const newCommand = proposed(p1, scope);
+  newCommand.proposal.commandId = command("new-command");
+  await start(ctx, newCommand);
+  const conflict = proposed(p1, scope);
+  conflict.operationId = "other";
+  conflict.proposal.operationKey = "other";
+  conflict.plan = { ...conflict.plan, operationKey: "other" };
+  for (const step of conflict.steps) step.facts.operationKey = "other";
+  await assert.rejects(start(ctx, conflict), /idempotency_conflict/);
+  assert.equal(await readEffect(ctx, "other"), null);
+  const refresh = proposed(p1, scope);
+  for (const step of refresh.steps) step.facts.headIncludesBase = true;
+  await start(ctx, refresh);
+  assert.deepEqual(
+    (await readEffect(ctx, "operation"))?.steps,
+    refresh.steps.map((s) => s.facts),
+  );
+  await write(async ({ area }) => {
+    await area.open({ scope, waiter: itemWait, bindingDigest });
+    return { result: true };
+  });
+  const at = await write(issue);
+  assert.ok(typeof at === "number");
+  function dispatchTime(n: number): n is import("@acharapakha/factory-contracts/kernel").Instant {
+    return Number.isSafeInteger(n);
+  }
+  assert.ok(dispatchTime(at));
+  type Draft = Parameters<typeof effectTransaction<ProofOperation, void>>[3];
+  type Locked = NonNullable<Awaited<ReturnType<Parameters<Draft>[0]["lockApproval"]>>>;
+  const change = (work: (op: ProofOperation, grant: Locked) => void, project = ctx) =>
+    effectTransaction(project, "operation", decode, async (tx) => {
+      const grant = await tx.lockApproval(approvalId);
+      assert.ok(tx.operation && grant);
+      work(tx.operation, grant);
+      known.push(structuredClone(tx.operation));
+    });
+  let attempt = 0;
+  const reserve = (stepId: string, substitute = false, project = ctx) =>
+    change((op, grant) => {
+      const step = scope.steps.find((s) => s.stepId === stepId);
+      assert.ok(step);
+      const match = approvalPolicy.matchStepScope(scope, { ...step, operationId: op.operationId }, grant.rows);
+      if (!match.ok) throw new Error(match.error);
+      const key = { approvalId, stepScopeDigest: substitute ? scope.scopeDigest : step.stepScopeDigest };
+      const dispatchAttemptId = `attempt-${++attempt}`;
+      const request = {
+        operationId: op.operationId,
+        operationKey,
+        stepId,
+        scope: op.proposal.scope,
+        dispatchAttemptId,
+        approval: key,
+      };
+      const check: C.FinalCheck = {
+        operationId: op.operationId,
+        operationKey,
+        stepId,
+        approvalId,
+        generationValid: true,
+        policyRevision: "revision",
+        targetPreconditionsMatch: true,
+        digestMatches: true,
+        audienceMatches: true,
+        conditionsSatisfied: true,
+        revocationClear: true,
+        approvalValid: true,
+        destination,
+        result: "allowed",
+        evidenceRef: dispatchAttemptId,
+      };
+      moveProof(op, stepId, { type: "final_check_allowed" });
+      moveProof(op, stepId, { type: "dispatch_started", at });
+      op.approvalId = approvalId;
+      op.attempts.push({ request, check });
+      grant.rows = grant.rows.filter((r) => r.stepScopeDigest !== key.stepScopeDigest);
+      grant.rows.push({ ...key, state: "reserved" });
+    }, project);
+  const settle = (stepId: string, used: boolean) =>
+    change((op, grant) => {
+      const entry = scope.steps.find((s) => s.stepId === stepId);
+      const row = grant.rows.find((r) => r.stepScopeDigest === entry?.stepScopeDigest);
+      assert.ok(row);
+      row.state = used ? "consumed" : "released";
+      moveProof(op, stepId, used ? { type: "call_succeeded" } : { type: "call_failed_definitely" });
+      if (used) {
+        const result = approvalPolicy.approval(grant.state, { type: "step_consumed", rows: grant.rows });
+        assert.ok(result.ok);
+        grant.state = result.value.state;
+      }
+    });
+  await assert.rejects(reserve("first"), /Invocation conflict/);
+  await write(approve);
+  await assert.rejects(reserve("first", true), /Missing fresh reservation/);
+  const race = await Promise.allSettled([reserve("first"), reserve("first")]);
+  assert.equal(race.filter((r) => r.status === "fulfilled").length, 1);
+  assert.ok(race.some((r) => r.status === "rejected" && r.reason.message === "at_limit"));
+  await assert.rejects(
+    change((op) => {
+      op.bindingDigest = digest("stale");
+    }),
+    /already started/,
+  );
+  await settle("first", false);
+  await Promise.all([reserve("first"), reserve("second")]);
+  await assert.rejects(
+    change((_, grant) => {
+      grant.state = { tag: "consumed", scope };
+    }),
+    /Incomplete approval/,
+  );
+  await settle("first", true);
+  assert.equal((await readApproval(ctx, approvalId))?.state.tag, "approved");
+  await assert.rejects(reserve("first"), /at_limit/);
+  await assert.rejects(
+    change((_, grant) => {
+      for (const r of grant.rows) if (r.state === "consumed") r.state = "released";
+    }),
+    /Invocation conflict/,
+  );
+  await change((op) => moveProof(op, "second", { type: "call_ambiguous" }));
+  await assert.rejects(
+    change((_, grant) => {
+      for (const r of grant.rows) if (r.state === "reserved") r.state = "released";
+    }),
+    /Invocation conflict/,
+  );
+  await assert.rejects(reserve("second"), /at_limit/);
+  await change((op, grant) => {
+    moveProof(op, "second", { type: "reconcile_started" });
+    moveProof(op, "second", { type: "probe_present_matching" });
+    for (const r of grant.rows) r.state = "consumed";
+    const consumed = approvalPolicy.approval(grant.state, { type: "step_consumed", rows: grant.rows });
+    assert.ok(consumed.ok);
+    grant.state = consumed.value.state;
+  });
+  assert.equal((await readApproval(ctx, approvalId))?.state.tag, "consumed");
+  await assert.rejects(reserve("second"), /at_limit/);
+  // The broker can record definite failure and deny the next dispatch in the same commit.
+  const secondDesk = deskWrite(foreign, client);
+  await secondDesk(async ({ area }) => {
+    await area.open({ scope, waiter: itemWait, bindingDigest });
+    return { result: true };
+  });
+  await secondDesk(issue);
+  await secondDesk(approve);
+  await reserve("first", false, foreign);
+  await change((op, grant) => {
+    moveProof(op, "first", { type: "call_failed_definitely" });
+    moveProof(op, "first", { type: "authorization_denied" });
+    const [row] = grant.rows;
+    assert.ok(row);
+    row.state = "released";
+  }, foreign);
+  await change(
+    (_, grant) =>
+      assert.deepEqual(
+        grant.rows.map((r) => r.state),
+        ["released"],
+      ),
+    foreign,
+  );
+  assert.equal((await readEffect(foreign, { operationKey }))?.state, "refused");
+  assert.equal(await readEffect(ctx, { operationKey: "missing" }), null);
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await assert.rejects(app.query("update public.step_invocations set state='released'"), { code: "42501" });
+});

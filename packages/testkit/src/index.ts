@@ -1,3 +1,4 @@
+export { approvalPolicy, effectMachines, localProof, postgresStepUpConformance } from "./approval-proofs.ts";
 export {
   aFence,
   aHookSpec,

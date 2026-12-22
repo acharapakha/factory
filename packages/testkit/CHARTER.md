@@ -2,7 +2,17 @@
 kind: testkit
 name: testkit
 purpose: "Test support: named fault points for crash fixtures and builders for lifecycle values."
-imports: [contracts, domain-releases, domain-settings, platform-fault-hook, ports]
+imports:
+  [
+    contracts,
+    domain-releases,
+    domain-settings,
+    platform-fault-hook,
+    ports,
+    connector-stepup-local,
+    domain-policy,
+    domain-effects,
+  ]
 external: []
 entries: [".", "./isolation-manifest"]
 ---
@@ -32,3 +42,7 @@ Test support for the run lifecycle: arming one fault point of `platform-fault-ho
 ## State
 
 Whether `startFaults` has run, and whether its point is still armed, in module memory.
+
+### Approval and effect storage proofs
+
+The PostgreSQL tests use the local step-up connector with its port conformance suite and the policy and effects machines through the testkit entry. The fixture accepts the store from the test. It owns no database access.
