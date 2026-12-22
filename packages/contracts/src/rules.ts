@@ -37,6 +37,8 @@ export const RULES = [
   "event-labels-retained",
   "retirement-decision",
   "retirement-consumers-bound",
+  "retirement-representations-bound",
+  "live-consumer-state",
   "consumers-distinct",
 ] as const;
 export type RuleName = (typeof RULES)[number];
@@ -598,7 +600,7 @@ function supersedesOther(node: Readonly<Record<string, unknown>>, path: string):
 
 /**
  * A command receipt (`disposition` beside `normalizedInputDigest`) records a decline exactly when it is
- * declined, and a declined command has no resulting operation.
+ * declined, a declined command has no resulting operation, and an applied one names it.
  */
 function receiptDisposition(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   const { disposition } = node;
@@ -608,6 +610,9 @@ function receiptDisposition(node: Readonly<Record<string, unknown>>, path: strin
   if (declined && node.decline === undefined) return violation("a declined receipt does not record its decline");
   if (!declined && node.decline !== undefined) return violation(`a ${disposition} receipt records a decline`);
   if (declined && node.resultingRef !== undefined) return violation("a declined receipt names a resultingRef");
+  if (disposition === "applied" && node.resultingRef === undefined) {
+    return violation("an applied receipt does not name its resulting operation or workflow (resultingRef)");
+  }
   return [];
 }
 
@@ -729,6 +734,39 @@ function retirementConsumers(node: Readonly<Record<string, unknown>>, path: stri
   return out;
 }
 
+/**
+ * The retained representations of a retirement report are schemas of its family and major: readers of
+ * another major cannot stand in for the one being retired.
+ */
+function retirementRepresentations(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { family, major, historicalRepresentations } = node;
+  if (node.decision === undefined || typeof family !== "string" || !Array.isArray(historicalRepresentations)) {
+    return [];
+  }
+  const out: RuleViolation[] = [];
+  historicalRepresentations.forEach((r: unknown, i) => {
+    if (!isRecord(r) || typeof r.schemaId !== "string") return;
+    const m = /^urn:factory:([a-z][a-z0-9-]*):[A-Z][A-Za-z0-9]*:([1-9][0-9]*)$/.exec(r.schemaId);
+    if (m?.[1] === family && Number(m[2]) === major) return;
+    out.push({
+      rule: "retirement-representations-bound",
+      path: `${path}/historicalRepresentations/${i}`,
+      what: `${r.schemaId} is not a schema of the report's ${family} v${String(major)}`,
+    });
+  });
+  return out;
+}
+
+/** States in which a contract major has no live consumer left, by the lifecycle's own conditions. */
+const DRAINED_STATES: ReadonlySet<string> = new Set(["historical_only", "retired"]);
+
+/** A live contract consumer (`consumerKind` beside `lifecycleState`) consumes a major that still has live consumers. */
+function liveConsumerState(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const state = node.lifecycleState;
+  if (typeof node.consumerKind !== "string" || typeof state !== "string" || !DRAINED_STATES.has(state)) return [];
+  return [{ rule: "live-consumer-state", path, what: `a live consumer of a major in state ${state}, which has none` }];
+}
+
 /** Every `projectId` string in a value, in document order, with its pointer. */
 function projectIds(value: unknown): [string, string][] {
   return fieldValues(value, "projectId");
@@ -803,6 +841,8 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...eventLabels(node, path),
       ...retirementDecision(node, path),
       ...retirementConsumers(node, path),
+      ...retirementRepresentations(node, path),
+      ...liveConsumerState(node, path),
     );
     for (const [key, child] of Object.entries(node)) visit(child, `${path}/${pointer(key)}`);
   };

@@ -181,7 +181,7 @@ test("commandKey matches the command-key vectors and refuses a partial or foreig
   );
   const dir = join(FIXTURES, "command-key");
   const files = readdirSync(dir).sort();
-  assert.equal(files.length, 9);
+  assert.equal(files.length, 11);
   const keys = new Set<string>();
   for (const file of files) {
     const vector: KeyVector = JSON.parse(readFileSync(join(dir, file), "utf8"));
@@ -193,5 +193,5 @@ test("commandKey matches the command-key vectors and refuses a partial or foreig
     assert.equal(commandKey(vector.input), vector.commandKey, file);
     keys.add(vector.commandKey);
   }
-  assert.equal(keys.size, 5, "v01 and v05 share a key; every other vector has its own");
+  assert.equal(keys.size, 7, "v01 and v05 share a key; every other vector has its own");
 });

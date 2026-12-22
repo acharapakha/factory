@@ -28,7 +28,8 @@ properties:
   principalScopeId: { $ref: "urn:factory:common:Id:1" }
   operationName: { type: string, pattern: "^[A-Za-z][A-Za-z0-9._-]{0,127}$" }
   normalizedInputDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
-  originalSchemaId: { type: string, pattern: "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" }
+  originalSchemaId:
+    { type: string, pattern: "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$" }
   actorRef: { $ref: "urn:factory:common:ActorRef:1" }
   acceptedAt: { $ref: "urn:factory:common:Instant:1" }
   disposition: { $ref: "urn:factory:commands:CommandDisposition:1" }

@@ -23,7 +23,10 @@
     "servingBuild": "build-1",
     "decline": {
       "code": "stale_revision",
-      "recoveryRef": "recovery-1"
+      "recovery": {
+        "variant": "ref",
+        "recoveryRef": "recovery-1"
+      }
     }
   }
 }

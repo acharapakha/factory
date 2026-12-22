@@ -5,5 +5,5 @@ type: object
 additionalProperties: false
 required: [eventId, data]
 properties:
-  eventId: { type: string, pattern: "^[a-z]{1,8}$" }
+  eventId: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" }
   data: { x-factory-param: true }

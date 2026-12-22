@@ -12,18 +12,18 @@ oneOf:
     required: [variant, schemaId, readerRef]
     properties:
       variant: { const: reader }
-      schemaId: { type: string, pattern: "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" }
+      schemaId: { type: string, pattern: "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$" }
       readerRef: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false
     required: [variant, schemaId, conversionRef]
     properties:
       variant: { const: conversion }
-      schemaId: { type: string, pattern: "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" }
+      schemaId: { type: string, pattern: "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$" }
       conversionRef: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false
     required: [variant, schemaId]
     properties:
       variant: { const: unread }
-      schemaId: { type: string, pattern: "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" }
+      schemaId: { type: string, pattern: "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$" }

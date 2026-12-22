@@ -23,20 +23,22 @@ function genericOf(node: JsonObject): { readonly of: string; readonly arg: strin
 }
 
 /**
- * Strings a pattern must refuse to count as content-free: text with a space, a line break, and a token
- * longer than an identifier (an unbounded token can encode any text). A heuristic, not a proof: a
- * pattern that passes still gets review.
+ * The only string patterns a machine shape may use: bounded identifiers, digests, instants and versions.
+ * Each admits a fixed, short alphabet and length, so no text fits; a pattern outside this list (however
+ * narrow it looks) is a finding, because a regular expression cannot be proved free of text in general.
+ * Map keys use the same list.
  */
-const TEXT_PROBES = ["free text", "line\nbreak", "x".repeat(257)];
-
-function admitsText(pattern: string): boolean {
-  try {
-    const re = new RegExp(pattern, "u");
-    return TEXT_PROBES.some((probe) => re.test(probe));
-  } catch {
-    return true;
-  }
-}
+const BOUNDED_PATTERNS: ReadonlySet<string> = new Set([
+  "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+  "^sha256:[0-9a-f]{64}$",
+  "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+  "^[a-z][a-z0-9_]{0,63}$",
+  "^[a-z][a-z0-9-]{0,63}$",
+  "^[A-Za-z][A-Za-z0-9._-]{0,127}$",
+  "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$",
+  "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$",
+  "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$",
+]);
 
 /** Keywords that give a node a definite shape; a node with none of them accepts any JSON value. */
 const SHAPING = ["type", "$ref", "const", "enum", "oneOf", "x-factory-generic", "x-factory-param"] as const;
@@ -45,20 +47,21 @@ const SHAPING = ["type", "$ref", "const", "enum", "oneOf", "x-factory-generic", 
 function freeText(node: JsonObject): string | undefined {
   if (SHAPING.every((k) => node[k] === undefined)) return "has no type, so it accepts any JSON value";
   const map = node["x-factory-map"];
-  if (isObject(map) && typeof map.key === "string" && admitsText(map.key)) {
-    return "has map keys whose pattern admits free text or an unbounded token";
+  if (isObject(map) && typeof map.key === "string" && !BOUNDED_PATTERNS.has(map.key)) {
+    return `has map keys with the pattern ${map.key}, which is not a bounded identifier pattern`;
   }
   const types = Array.isArray(node.type) ? node.type : [node.type];
+  if (types.includes("array") && node.items === undefined) return "is an array with no item schema";
   if (!types.includes("string")) return undefined;
   if (node["x-factory-open"] === true) return "is an open enum, which accepts any string on the wire";
   if (node.const !== undefined || node.enum !== undefined) return undefined;
-  if (node.format === "uri") return "is a URI, which can carry percent-encoded text";
   if (typeof node.pattern === "string") {
-    return admitsText(node.pattern) ? "has a pattern that admits free text or an unbounded token" : undefined;
+    return BOUNDED_PATTERNS.has(node.pattern)
+      ? undefined
+      : `has the pattern ${node.pattern}, which is not a bounded identifier pattern`;
   }
-  return node.format === undefined
-    ? "is a string with no pattern, enum, const or format, so it can carry any text"
-    : undefined;
+  if (node.format === "uuid") return undefined;
+  return "is a string with no bounded identifier pattern, enum, const or uuid format, so it can carry text";
 }
 
 /** What makes a node carry content, or undefined. */

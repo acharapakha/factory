@@ -24,7 +24,10 @@
     "servingBuild": "build-1",
     "decline": {
       "code": "workflow_closed",
-      "recoveryRef": "recovery-1"
+      "recovery": {
+        "variant": "ref",
+        "recoveryRef": "recovery-1"
+      }
     }
   }
 }

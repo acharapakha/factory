@@ -19,7 +19,10 @@
     },
     "servingBuild": "build-1",
     "decline": {
-      "code": "MIGRATION_REQUIRED"
+      "code": "MIGRATION_REQUIRED",
+      "recovery": {
+        "variant": "none"
+      }
     }
   }
 }

@@ -36,7 +36,11 @@
     },
     "servingBuild": "build-1",
     "decline": {
-      "code": "stale_revision"
+      "code": "stale_revision",
+      "recovery": {
+        "variant": "ref",
+        "recoveryRef": "recovery-1"
+      }
     }
   }
 }

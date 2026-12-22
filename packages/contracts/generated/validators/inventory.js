@@ -17,7 +17,7 @@ const schema31 = {
   additionalProperties: false,
   required: ["family", "major", "consumerKind", "consumerRef", "lifecycleState", "lastVerifiedAt"],
   properties: {
-    family: { type: "string", pattern: "^[a-z][a-z0-9-]*$" },
+    family: { type: "string", pattern: "^[a-z][a-z0-9-]{0,63}$" },
     major: { type: "integer", minimum: 1, maximum: 9007199254740991 },
     representationVersion: {
       type: "string",
@@ -77,7 +77,7 @@ const schema35 = {
   pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
 };
 const func1 = Object.prototype.hasOwnProperty;
-const pattern4 = new RegExp("^[a-z][a-z0-9-]*$", "u");
+const pattern4 = new RegExp("^[a-z][a-z0-9-]{0,63}$", "u");
 const pattern5 = new RegExp("^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "u");
 const pattern6 = new RegExp("^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$", "u");
 const pattern8 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
@@ -212,8 +212,8 @@ function validate20(
             instancePath: instancePath + "/family",
             schemaPath: "#/properties/family/pattern",
             keyword: "pattern",
-            params: { pattern: "^[a-z][a-z0-9-]*$" },
-            message: 'must match pattern "' + "^[a-z][a-z0-9-]*$" + '"',
+            params: { pattern: "^[a-z][a-z0-9-]{0,63}$" },
+            message: 'must match pattern "' + "^[a-z][a-z0-9-]{0,63}$" + '"',
           };
           if (vErrors === null) {
             vErrors = [err7];
@@ -739,7 +739,10 @@ const schema40 = {
       required: ["variant", "schemaId", "readerRef"],
       properties: {
         variant: { const: "reader" },
-        schemaId: { type: "string", pattern: "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" },
+        schemaId: {
+          type: "string",
+          pattern: "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$",
+        },
         readerRef: { $ref: "urn:factory:common:Id:1" },
       },
     },
@@ -749,7 +752,10 @@ const schema40 = {
       required: ["variant", "schemaId", "conversionRef"],
       properties: {
         variant: { const: "conversion" },
-        schemaId: { type: "string", pattern: "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" },
+        schemaId: {
+          type: "string",
+          pattern: "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$",
+        },
         conversionRef: { $ref: "urn:factory:common:Id:1" },
       },
     },
@@ -759,12 +765,15 @@ const schema40 = {
       required: ["variant", "schemaId"],
       properties: {
         variant: { const: "unread" },
-        schemaId: { type: "string", pattern: "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" },
+        schemaId: {
+          type: "string",
+          pattern: "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$",
+        },
       },
     },
   ],
 };
-const pattern12 = new RegExp("^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$", "u");
+const pattern12 = new RegExp("^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$", "u");
 function validate22(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -871,8 +880,11 @@ function validate22(
                   instancePath: instancePath + "/schemaId",
                   schemaPath: "#/oneOf/0/properties/schemaId/pattern",
                   keyword: "pattern",
-                  params: { pattern: "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" },
-                  message: 'must match pattern "' + "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" + '"',
+                  params: { pattern: "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$" },
+                  message:
+                    'must match pattern "' +
+                    "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$" +
+                    '"',
                 };
                 if (vErrors === null) {
                   vErrors = [err5];
@@ -1036,8 +1048,11 @@ function validate22(
                   instancePath: instancePath + "/schemaId",
                   schemaPath: "#/oneOf/1/properties/schemaId/pattern",
                   keyword: "pattern",
-                  params: { pattern: "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" },
-                  message: 'must match pattern "' + "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" + '"',
+                  params: { pattern: "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$" },
+                  message:
+                    'must match pattern "' +
+                    "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$" +
+                    '"',
                 };
                 if (vErrors === null) {
                   vErrors = [err15];
@@ -1188,8 +1203,11 @@ function validate22(
                   instancePath: instancePath + "/schemaId",
                   schemaPath: "#/oneOf/2/properties/schemaId/pattern",
                   keyword: "pattern",
-                  params: { pattern: "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" },
-                  message: 'must match pattern "' + "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" + '"',
+                  params: { pattern: "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$" },
+                  message:
+                    'must match pattern "' +
+                    "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$" +
+                    '"',
                 };
                 if (vErrors === null) {
                   vErrors = [err24];
@@ -1303,7 +1321,7 @@ const schema43 = {
     "decision",
   ],
   properties: {
-    family: { type: "string", pattern: "^[a-z][a-z0-9-]*$" },
+    family: { type: "string", pattern: "^[a-z][a-z0-9-]{0,63}$" },
     major: { type: "integer", minimum: 1, maximum: 9007199254740991 },
     candidateRelease: { $ref: "urn:factory:common:Id:1" },
     publicWindowCheck: { type: "string", enum: ["passed", "failed"] },
@@ -1500,8 +1518,8 @@ function validate23(
             instancePath: instancePath + "/family",
             schemaPath: "#/properties/family/pattern",
             keyword: "pattern",
-            params: { pattern: "^[a-z][a-z0-9-]*$" },
-            message: 'must match pattern "' + "^[a-z][a-z0-9-]*$" + '"',
+            params: { pattern: "^[a-z][a-z0-9-]{0,63}$" },
+            message: 'must match pattern "' + "^[a-z][a-z0-9-]{0,63}$" + '"',
           };
           if (vErrors === null) {
             vErrors = [err10];
