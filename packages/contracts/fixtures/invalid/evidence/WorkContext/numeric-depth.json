@@ -1,0 +1,33 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemRef": "item-1",
+    "asOfRevision": "rev-5",
+    "depth": 1,
+    "status": "in_progress",
+    "entries": [],
+    "approvals": [],
+    "omitted": [],
+    "summaryRefs": [],
+    "timelineRefs": [],
+    "decisions": [],
+    "artifactRefs": [],
+    "sessionRefs": [],
+    "pullRequestRefs": [],
+    "checkIns": [],
+    "adrRefs": [],
+    "knowledgeRefs": [],
+    "openThreads": [],
+    "openSteers": [],
+    "humanSteps": [],
+    "linkedItems": [],
+    "transcriptAvailability": [],
+    "labels": {
+      "untrusted": false,
+      "sensitive": false,
+      "uSources": [],
+      "sSources": []
+    }
+  },
+  "rejectedBy": "schema"
+}

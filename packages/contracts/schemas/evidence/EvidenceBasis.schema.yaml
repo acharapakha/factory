@@ -1,0 +1,33 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:evidence:EvidenceBasis:1
+title: EvidenceBasis
+description: >-
+  The basis a stored ledger entry was recorded on: unverified (naming what would verify it), reported (backed
+  by supporting evidence items), verified (naming an observed check in the project), or owner (naming an
+  authenticated owner_verbatim citation).
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, verifyBy]
+    properties:
+      variant: { const: unverified }
+      verifyBy: { type: string, minLength: 1, maxLength: 4000, pattern: "\\S" }
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: reported }
+  - type: object
+    additionalProperties: false
+    required: [variant, checkId]
+    properties:
+      variant: { const: verified }
+      checkId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, citationId]
+    properties:
+      variant: { const: owner }
+      citationId: { $ref: "urn:factory:common:Id:1" }

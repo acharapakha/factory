@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:evidence:EvidenceFollows:1
+title: EvidenceFollows
+description: >-
+  A link from a follow-up ledger entry to the earlier entry it confirms, refutes or replaces.
+type: object
+additionalProperties: false
+required: [entryId, relation]
+properties:
+  entryId: { $ref: "urn:factory:common:Id:1" }
+  relation: { type: string, enum: [confirms, refutes, replaces] }
