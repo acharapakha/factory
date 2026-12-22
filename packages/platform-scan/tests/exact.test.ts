@@ -51,6 +51,9 @@ const longValue = `FAKE-long-held-value-${filler(15, 80)}`;
 
 describe("normalised forms of a held value are found alone", () => {
   const cases: [string, string, Encoding, string][] = [
+    ["eight-byte base64", Buffer.from("FAKE1234").toString("base64"), "base64", "FAKE1234"],
+    ["plus-only form", "FAKE+held", "url", "FAKE held"],
+    ["apostrophe with percent escape", "FAKE's%3Fvalue", "url", "FAKE's?value"],
     ["mixed-case hex", mixedCase(Buffer.from(VALUE).toString("hex")), "hex", VALUE],
     [
       "percent escapes in mixed case",
@@ -92,6 +95,14 @@ describe("normalised forms of a held value are found alone", () => {
 });
 
 describe("scanExact", () => {
+  test("nested base64 after an unrelated line retains its offset", () => {
+    const inner = Buffer.from(VALUE).toString("base64");
+    const outer = Buffer.from(inner).toString("base64");
+    assert.deepEqual(exact(`${"A".repeat(80)}\n${outer}`), [
+      { kind: "exact", value: 0, encoding: "base64", offset: 81 },
+    ]);
+  });
+
   test("reports the value's index and byte offset", () => {
     assert.deepEqual(exact(`é ${OTHER} ${VALUE}`, [VALUE, OTHER]), [
       { kind: "exact", value: 1, encoding: "raw", offset: 3 },

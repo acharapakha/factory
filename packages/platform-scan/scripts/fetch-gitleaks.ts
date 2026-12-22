@@ -19,7 +19,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, sep } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { GITLEAKS, gitleaksTarget } from "../src/pin.ts";
 
@@ -71,16 +71,23 @@ async function main(): Promise<void> {
   const pin = GITLEAKS.targets[target];
   const cache = process.env.PLATFORM_SCAN_CACHE ?? join(import.meta.dirname, "..", ".cache");
   if (!isAbsolute(cache)) throw new Error("PLATFORM_SCAN_CACHE must be absolute");
+  let ancestor: string = sep;
+  for (const component of cache.split(sep).slice(1, -1)) {
+    if (!component || component === ".") continue;
+    ancestor = join(ancestor, component);
+    if (!existsNoLink(ancestor, "folder")) throw new Error(`missing cache ancestor: ${ancestor}`);
+  }
   const folder = join(cache, `gitleaks-${GITLEAKS.version}`);
   const binary = join(folder, "gitleaks");
   const archivePath = join(folder, pin.archive);
   for (const path of [cache, folder]) if (!existsNoLink(path, "folder")) mkdirSync(path, { mode: 0o700 });
 
+  const hasArchive = existsNoLink(archivePath, "file");
   if (existsNoLink(binary, "file") && sha256(readNoLink(binary)) === pin.binarySha256) {
     process.stdout.write(`${binary}\n`);
     return;
   }
-  let archive = existsNoLink(archivePath, "file") ? readNoLink(archivePath) : undefined;
+  let archive = hasArchive ? readNoLink(archivePath) : undefined;
   if (archive === undefined || sha256(archive) !== pin.archiveSha256) {
     const url = `https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS.version}/${pin.archive}`;
     const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });

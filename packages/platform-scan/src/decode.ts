@@ -29,8 +29,8 @@ export interface View {
 
 export type DecodeError = { readonly kind: "decode-budget-exceeded"; readonly limit: number };
 
-/** Base64 runs of at least this many characters (line breaks excluded) are decoded: 9 bytes. */
-const MIN_BASE64_CHARS = 12;
+/** Base64 runs of at least this many characters (line breaks excluded) are decoded: 8 bytes. */
+const MIN_BASE64_CHARS = 11;
 /** Hex runs of at least this many digits are decoded: 8 bytes. */
 const MIN_HEX_DIGITS = 16;
 const SEPARATOR = "\0";
@@ -41,7 +41,7 @@ type Mapping =
   | { readonly kind: "hex"; readonly start: number }
   | { readonly kind: "table"; readonly offsets: Uint32Array };
 
-type Emit = (layer: Layer, text: string, map: Mapping) => void;
+type Emit = (layer: Layer, text: string, map: Mapping, recurse?: boolean) => void;
 
 interface Source {
   readonly text: string;
@@ -136,13 +136,13 @@ export function decodeViews(input: string, maxDepth: number, budget: number): Re
         }
         return merged;
       };
-      const emit: Emit = (found, text, map) => {
+      const emit: Emit = (found, text, map, recurse = true) => {
         spent += text.length;
         if (spent > budget) return;
         const layer = parent.layer ?? found;
         into(all, layer).add(text, map);
         if (isPrintable(text)) {
-          into(kept, layer).add(text, map);
+          if (recurse) into(kept, layer).add(text, map);
           counts.set(layer, (counts.get(layer) ?? 0) + 1);
         }
       };
@@ -187,14 +187,26 @@ function base64Runs(text: string, emit: Emit): void {
     }
     while (text.charCodeAt(i) === 0x3d) i += 1; // padding
     if (joinedLength < MIN_BASE64_CHARS) continue;
-    const joined = pieces.join("");
-    const layer: Layer = joined.includes("-") || joined.includes("_") ? "base64url" : "base64";
-    const standard = joined.replaceAll("-", "+").replaceAll("_", "/");
-    // A value can start at any of the four character positions of a base64 group. A trailing
-    // partial group still yields its whole bytes.
-    for (let shift = 0; shift < 4 && standard.length - shift >= 4; shift += 1) {
-      emit(layer, Buffer.from(standard.slice(shift), "base64").toString("latin1"), { kind: "lines", lines, shift });
+    decodeBase64(pieces.join(""), lines, emit);
+    // An unrelated neighbour can make the joined bytes non-printable and stop recursion.
+    if (pieces.length > 1) {
+      for (const [index, piece] of pieces.entries()) {
+        const line = lines[index];
+        if (line && piece.length >= MIN_BASE64_CHARS) {
+          decodeBase64(piece, [{ joinedAt: 0, textAt: line.textAt }], emit);
+        }
+      }
     }
+  }
+}
+
+function decodeBase64(joined: string, lines: readonly { joinedAt: number; textAt: number }[], emit: Emit): void {
+  const layer: Layer = joined.includes("-") || joined.includes("_") ? "base64url" : "base64";
+  const standard = joined.replaceAll("-", "+").replaceAll("_", "/");
+  // A value can start at any of the four character positions of a base64 group. A trailing
+  // partial group still yields its whole bytes.
+  for (let shift = 0; shift < 4 && standard.length - shift >= 4; shift += 1) {
+    emit(layer, Buffer.from(standard.slice(shift), "base64").toString("latin1"), { kind: "lines", lines, shift });
   }
 }
 
@@ -216,8 +228,7 @@ function hexRuns(text: string, emit: Emit): void {
 }
 
 /**
- * Each run of URL characters holding a `%XX` escape (any case), decoded: once with `+` kept,
- * and once more with `+` as a space when it has one. Text around the runs is not repeated.
+ * Decode percent escapes and form spaces. Skip the unchanged view for plus-only runs.
  */
 function percentRuns(text: string, emit: Emit): void {
   for (let i = 0; i < text.length; ) {
@@ -234,8 +245,9 @@ function percentRuns(text: string, emit: Emit): void {
       if (code === 0x2b) plus = true;
       i += 1;
     }
-    if (!escaped) continue;
-    for (const plusAsSpace of plus ? [false, true] : [false]) {
+    if (!escaped && !plus) continue;
+    for (const plusAsSpace of [false, true]) {
+      if (plusAsSpace ? !plus : !escaped) continue;
       const bytes = Buffer.alloc(i - start);
       const offsets = new Uint32Array(i - start);
       let length = 0;
@@ -250,7 +262,9 @@ function percentRuns(text: string, emit: Emit): void {
         }
         length += 1;
       }
-      emit("url", bytes.toString("latin1", 0, length), { kind: "table", offsets: offsets.slice(0, length) });
+      // Replacing only pluses with spaces splits runs already searched at every alignment.
+      // Keep that view for exact matches without charging the same nested runs twice.
+      emit("url", bytes.toString("latin1", 0, length), { kind: "table", offsets: offsets.slice(0, length) }, escaped);
     }
   }
 }
@@ -272,8 +286,8 @@ function isHex(code: number): boolean {
 }
 
 function isUrlChar(code: number): boolean {
-  // Anything but whitespace, controls (NUL separates segments), quotes and backticks.
-  return code > 0x20 && code !== 0x22 && code !== 0x27 && code !== 0x60 && code !== 0x7f;
+  // Anything but whitespace, controls (NUL separates segments), double quotes and backticks.
+  return code > 0x20 && code !== 0x22 && code !== 0x60 && code !== 0x7f;
 }
 
 function isPrintable(text: string): boolean {

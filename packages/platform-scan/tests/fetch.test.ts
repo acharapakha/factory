@@ -71,3 +71,24 @@ test("the archive is unpacked in-process: a tar on PATH is never run", () => {
   const binary = readFileSync(join(cache, sub, "gitleaks"));
   assert.equal(createHash("sha256").update(binary).digest("hex"), pin.binarySha256);
 });
+
+test("a linked ancestor of an otherwise valid cache is refused", () => {
+  const parent = join(dir, "parent");
+  const link = join(dir, "linked-parent");
+  mkdirSync(join(parent, "cache", sub), { recursive: true });
+  copyFileSync(binaryPath, join(parent, "cache", sub, "gitleaks"));
+  symlinkSync(parent, link);
+  const result = fetchInto(join(link, "cache"));
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /refusing a link/);
+});
+
+test("a linked archive in the cache is refused", () => {
+  const cache = join(dir, "linked-archive");
+  mkdirSync(join(cache, sub), { recursive: true });
+  copyFileSync(binaryPath, join(cache, sub, "gitleaks"));
+  symlinkSync(realArchive, join(cache, sub, pin.archive));
+  const result = fetchInto(cache);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /refusing a link/);
+});

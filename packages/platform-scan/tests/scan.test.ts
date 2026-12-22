@@ -118,6 +118,10 @@ describe("bounds", () => {
       ok: false,
       error: { kind: "decode-depth-exceeded", limit: 1 },
     });
+    assert.deepEqual(await atDepth(2, `${"A".repeat(80)}\n${wrap(wrap(wrap(token)))}`), {
+      ok: false,
+      error: { kind: "decode-depth-exceeded", limit: 2 },
+    });
     const within = await atDepth(1, wrap(token));
     assert.ok(within.ok);
     assert.deepEqual(
