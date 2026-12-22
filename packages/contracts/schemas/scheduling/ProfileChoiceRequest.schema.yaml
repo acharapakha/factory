@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:scheduling:ProfileChoiceRequest:1
+title: ProfileChoiceRequest
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Input to scheduling.chooseProfile.v1: choose a provider profile for a run role given current quota state.
+type: object
+additionalProperties: false
+required: [scope, role, quotaState]
+properties:
+  scope: { $ref: "urn:factory:common:Scope:1" }
+  role: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  quotaState: { $ref: "urn:factory:usage:QuotaState:1" }

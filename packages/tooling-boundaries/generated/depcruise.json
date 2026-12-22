@@ -464,7 +464,9 @@
           "^packages/ports/src/step-up/index\\.ts$",
           "^packages/ports/src/step-up/conformance\\.ts$",
           "^packages/ports/src/secret-store/index\\.ts$",
-          "^packages/ports/src/secret-store/conformance\\.ts$"
+          "^packages/ports/src/secret-store/conformance\\.ts$",
+          "^packages/ports/src/worker-runtime/index\\.ts$",
+          "^packages/ports/src/worker-runtime/conformance\\.ts$"
         ]
       }
     },

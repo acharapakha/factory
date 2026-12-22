@@ -1,0 +1,14 @@
+{
+  "value": {
+    "schemaVersion": 1,
+    "packId": "review",
+    "version": "1.0.0",
+    "kind": "work_type",
+    "description": "Review a change.",
+    "requiresCorePack": "^1.0.0",
+    "contents": {
+      "workTypes": ["../review.yaml"]
+    }
+  },
+  "rejectedBy": "schema"
+}

@@ -1,0 +1,15 @@
+id: releases.revoked.v1
+kind: signal
+owner: promotion
+callers:
+  - promotion.dispatcher
+receivers:
+  - promotion.PromotionWorkflow
+input: urn:factory:releases:ReleaseRevoked:1
+identity: commandId
+authority: authenticatedDispatcher
+evidence:
+  - ReleaseRevoked
+failures: []
+lifecycle: draft
+version: 1.0.0
