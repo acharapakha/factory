@@ -127,13 +127,19 @@ export function commandRunner({ runtime, containerId, scope }: Sandbox) {
     const drain = async (stream: AsyncIterable<Uint8Array>) => {
       for await (const chunk of stream) if (!early && !kept.add(chunk)) stop("output_limit");
     };
-    const drained = Promise.all([drain(stdout), drain(stderr)]);
-    await Promise.race([drained, stopped]);
+    // If the engine's stream breaks, nobody can tell how the command goes on.
+    const drained = Promise.all([drain(stdout), drain(stderr)]).then(
+      () => true,
+      () => false,
+    );
+    const broken = (await Promise.race([drained, stopped])) === false;
     clearTimeout(timer);
     cancel.removeEventListener("abort", onCancel);
-    if ((early || program === "agent") && !(await endAll())) lost = true;
-    await drained;
-    if (lost) return { kind: "container_lost" };
+    if ((broken || early || program === "agent") && !(await endAll())) lost = true;
+    if (lost || !(await drained)) {
+      lost = true;
+      return { kind: "container_lost" };
+    }
     const output = kept.output();
     if (early) return { kind: early, output };
     // The factory's own program says in its output how it went. Its exit code adds half a second and nothing else.

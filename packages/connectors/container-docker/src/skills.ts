@@ -17,6 +17,8 @@ async function skillDigest(root: string): Promise<string | undefined> {
     const { mode } = await lstat(file);
     if (!entry.isFile() || (mode & 0o222) !== 0) return undefined;
     const path = file.slice(root.length + 1);
+    // Such a name could pass for another file's line.
+    if (path.includes("\n")) return undefined;
     const content = createHash("sha256")
       .update(await readFile(file))
       .digest("hex");

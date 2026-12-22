@@ -218,6 +218,24 @@ test("a command that can't be ended ends the container, and no tool works afterw
   assert.equal(log.length, 5);
 });
 
+// Why: the engine can lose the connection while the command goes on, beside the next one.
+test("a command that can't be followed any more is ended", async (t) => {
+  const { call, log } = await serve(t, { output: () => Promise.reject(new Error("connection lost")) });
+  assert.match(await call("run", { command: "one" }), /container is stopped/);
+  assert.deepEqual(log, ["one", "sweep"]);
+});
+
+test("a search is scanned before its long lines are cut", async (t) => {
+  const line = `./a:1:${"x".repeat(480)}protected-0123456789\n`;
+  const output = () => JSON.stringify({ ok: true, text: line, cut: false });
+  const plain = await serve(t, { output });
+  assert.match(await plain.call("search", { pattern: "x" }), /protected-\d* \[line cut\]/);
+  const scanned = await serve(t, { output }, async (bytes) =>
+    Buffer.from(bytes).includes("protected-0123456789") ? "exact_match" : undefined,
+  );
+  assert.match(await scanned.call("search", { pattern: "x" }), /withheld/);
+});
+
 test("a reply from the container that isn't one of the known shapes is a failure", async (t) => {
   for (const reply of ["", "null", '{"ok":true}', '{"ok":false,"problem":"constructor"}', "{"]) {
     const { call } = await serve(t, { output: () => reply });

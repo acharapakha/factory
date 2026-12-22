@@ -199,7 +199,7 @@ export function workspaceTools({ scan, ...sandbox }: ToolOptions) {
       time_limit: `stopped at the time limit of ${limitMs / 1000} seconds, with every process it started`,
       output_limit: "stopped because it wrote too much output, with every process it started",
       cancelled: "cancelled, with every process it started",
-      container_lost: "the run's container is stopped, no tool works any more in this run",
+      container_lost: "the run's container is stopped or can't be reached, no tool works any more in this run",
     })[end.kind];
 
   async function fileCall(request: FileRequest, cancel: AbortSignal): Promise<FileReply | ToolAnswer> {
@@ -246,8 +246,10 @@ export function workspaceTools({ scan, ...sandbox }: ToolOptions) {
   }
 
   function showSearch(found: string, cut: boolean) {
-    if (found === "") return { text: "No line matches.", isError: false };
-    const bytes = Buffer.from(found);
+    if (found === "" && !cut) return { text: "No line matches.", isError: false };
+    // One line of a generated file could fill the whole answer.
+    const lines = found.split("\n").map((line) => (line.length > 500 ? `${line.slice(0, 500)} [line cut]` : line));
+    const bytes = Buffer.from(lines.join("\n"));
     const more = cut || bytes.length > shownBytes;
     const note = more ? "CUT: there are more matches than are shown. Narrow the search." : "All matches.";
     return answer(note, [found], firstBytes(bytes, shownBytes), false);

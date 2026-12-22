@@ -115,10 +115,11 @@ export async function fileTool(): Promise<void> {
     const only = files === undefined ? [] : [`--include=${files}`];
     const found = grep(["-rnIs", ...skipped, ...only, "-e", pattern, "--", "."]);
     if (found.error && codeOf(found.error) !== "ENOBUFS") return refuse("failed");
-    // One line of a generated file could fill the whole answer.
-    const lines = found.stdout.toString().split("\n");
-    const text = lines.map((line) => (line.length > 500 ? `${line.slice(0, 500)} [line cut]` : line)).join("\n");
-    return { ok: true, text, cut: found.error !== undefined };
+    const text = found.stdout.toString();
+    // Half a line could hold half of a protected value, which the host's scan would not know.
+    return found.error
+      ? { ok: true, text: text.slice(0, text.lastIndexOf("\n") + 1), cut: true }
+      : { ok: true, text, cut: false };
   }
 
   function answer(): FileReply {
