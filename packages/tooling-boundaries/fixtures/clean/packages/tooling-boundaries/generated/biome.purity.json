@@ -2,7 +2,8 @@
   "overrides": [
     {
       "includes": [
-        "packages/domain-*/src/**"
+        "packages/domain-*/src/**",
+        "packages/kernel/src/**"
       ],
       "plugins": [
         "./packages/tooling-boundaries/generated/no-math-random.grit"

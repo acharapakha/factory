@@ -2,16 +2,18 @@
 // machines/intake_record.machine.json; the transition table is generated from it.
 
 import type { Id } from "@acharapakha/factory-contracts";
-import type { ItemId, Transition } from "@acharapakha/factory-kernel";
-import type { HoldReason, IntakeRecordRef, WorkEffect } from "./effects.ts";
-import { type Builder, type InvalidTransition, machine } from "./machine.ts";
 import {
-  type EventOf,
-  type FromOf,
+  type Builders,
+  type InvalidTransition,
+  type ItemId,
+  machine,
+  type Transition,
+} from "@acharapakha/factory-kernel";
+import type { HoldReason, IntakeRecordRef, WorkEffect } from "./effects.ts";
+import {
   type IntakeRecordGuard,
   type IntakeRecordTransitionId,
   intakeRecordStep,
-  type ToOf,
 } from "./machines/intake_record.generated.ts";
 
 export type IntakeState =
@@ -73,15 +75,6 @@ const guards: Record<IntakeRecordGuard, (s: IntakeState, e: IntakeEvent) => bool
   guards_pass: (_, e) => e.type === "intake_evaluated" && holdReason(e) === null && !depthExceeded(e),
 };
 
-type Build<K extends IntakeRecordTransitionId> = Builder<
-  IntakeState,
-  IntakeEvent,
-  WorkEffect,
-  FromOf<K>,
-  EventOf<K>,
-  ToOf<K>
->;
-
 function dismissed(record: IntakeRecordRef, reason: "source_not_in_trigger" | "source_withdrawn") {
   return {
     state: { tag: "dismissed", record },
@@ -101,7 +94,7 @@ function admitting(record: IntakeRecordRef) {
   return { state: { tag: "admitting", record }, effects: [{ kind: "select_admission", record }] } as const;
 }
 
-const build: { [K in IntakeRecordTransitionId]: Build<K> } = {
+const build: Builders<IntakeState, IntakeEvent, WorkEffect, IntakeRecordTransitionId> = {
   "observed.intake_evaluated.dismissed": (s) => dismissed(s.record, "source_not_in_trigger"),
   "observed.intake_evaluated.held": (s, e) => {
     const reason = holdReason(e);
