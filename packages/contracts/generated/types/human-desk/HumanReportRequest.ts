@@ -1,7 +1,7 @@
 import type { CommandId } from "../common/CommandId.ts";
 
 /**
- * Request body for POST /v1/projects/{projectId}/human-steps/{id}/reports: the assignee's typed report with optional pasted output and a scoped commandId.
+ * The project and step come from the request path. The route checks the authenticated principal against the stored assignee even after closure. Under the step row lock shared with recordStep, the route commits the report and its publication intent together. Every report is posted exactly once. For an open step the route signals reportReceived and the workflow posts each report it judges. For a report arriving after close the route stores late_report evidence and enqueues the post in its own transaction without signalling the workflow. Repeating the scoped command returns the original receipt.
  */
 export interface HumanReportRequest {
   commandId: CommandId;

@@ -6,7 +6,7 @@ callers:
 receivers:
   - pipeline.WorkItemWorkflow
 input: urn:factory:human-desk:HumanStepRequestedSignal:1
-identity: stepKey
+identity: stepAssignmentId
 authority: authenticatedDispatcher
 evidence:
   - HumanStepRequested

@@ -22,11 +22,13 @@ human-desk:
     - humanDesk.notifyStep.v1
     - humanDesk.observeStep.v1
     - humanDesk.openStep.v1
+    - humanDesk.recordReport.v1
     - humanDesk.recordStep.v1
     - humanDesk.reportReceived.v1
     - humanDesk.requestStep.v1
     - humanDesk.stepCancelled.v1
     - humanDesk.stepWithdrawn.v1
+    - humanDesk.withdrawWaiter.v1
   caller:
     - effect.dispatch.v1
     - effect.propose.v1
@@ -34,9 +36,11 @@ human-desk:
     - humanDesk.notifyStep.v1
     - humanDesk.observeStep.v1
     - humanDesk.openStep.v1
+    - humanDesk.recordReport.v1
     - humanDesk.recordStep.v1
     - humanDesk.reportReceived.v1
     - humanDesk.stepCancelled.v1
+    - humanDesk.withdrawWaiter.v1
     - pipeline.approvalResolved.v1
     - pipeline.humanStepClosed.v1
     - pipeline.humanStepRequested.v1

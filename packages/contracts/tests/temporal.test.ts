@@ -230,6 +230,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "stepKey",
   },
   {
+    id: "humanDesk.recordReport.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["humanDesk.HumanStepWorkflow"],
+    identity: "reportId",
+  },
+  {
     id: "humanDesk.recordStep.v1",
     kind: "activity",
     execution: "control",
@@ -240,7 +247,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     id: "humanDesk.reportReceived.v1",
     kind: "signal",
     callers: ["humanDesk.dispatcher"],
-    identity: "stepKey",
+    identity: "reportId",
   },
   {
     id: "humanDesk.requestStep.v1",
@@ -259,7 +266,14 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     id: "humanDesk.stepWithdrawn.v1",
     kind: "signal",
     callers: ["pipeline.WorkItemWorkflow"],
-    identity: "stepKey",
+    identity: "stepAssignmentId",
+  },
+  {
+    id: "humanDesk.withdrawWaiter.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["humanDesk.HumanStepWorkflow"],
+    identity: "stepAssignmentId",
   },
   {
     id: "intake.admitLinked.v1",
@@ -334,13 +348,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     id: "pipeline.humanStepClosed.v1",
     kind: "signal",
     callers: ["humanDesk.dispatcher"],
-    identity: "stepKey",
+    identity: "stepAssignmentId",
   },
   {
     id: "pipeline.humanStepRequested.v1",
     kind: "signal",
     callers: ["humanDesk.dispatcher"],
-    identity: "stepKey",
+    identity: "stepAssignmentId",
   },
   {
     id: "pipeline.intakeReceived.v1",

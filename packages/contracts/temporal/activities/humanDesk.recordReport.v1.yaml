@@ -1,0 +1,18 @@
+id: humanDesk.recordReport.v1
+kind: activity
+execution: control
+owner: human-desk
+callers:
+  - humanDesk.HumanStepWorkflow
+input: urn:factory:human-desk:RecordReportRequest:1
+output: urn:factory:human-desk:RecordReportReceipt:1
+identity: reportId
+authority: workflowControl
+evidence:
+  - HumanReportJudged
+failures:
+  - invalid_request
+  - access_denied
+  - IDEMPOTENCY_CONFLICT
+lifecycle: draft
+version: 1.0.0

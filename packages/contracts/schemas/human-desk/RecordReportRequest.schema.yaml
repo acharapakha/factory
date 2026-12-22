@@ -1,0 +1,19 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:RecordReportRequest:1
+title: RecordReportRequest
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Under the step row lock, store the proposed disposition on the first judgment of a report.
+  For a repeated reportId in the same project and step, return the stored disposition and
+  reportSeq, regardless of the proposed disposition.
+  Return IDEMPOTENCY_CONFLICT only if the reportId belongs to another project or step.
+  Only the report route and recordStep mark late reports.
+type: object
+additionalProperties: false
+required: [projectId, stepId, reportId, disposition]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  reportId: { $ref: "urn:factory:common:Id:1" }
+  disposition: { type: string, enum: [accepted, report_while_checking] }

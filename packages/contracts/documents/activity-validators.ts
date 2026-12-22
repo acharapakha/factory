@@ -59,6 +59,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:human-desk:OpenStepRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:human-desk:OpenStepResult:1"], v),
   },
+  "humanDesk.recordReport.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:human-desk:RecordReportRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:human-desk:RecordReportReceipt:1"], v),
+  },
   "humanDesk.recordStep.v1": {
     validateInput: (v) => contractErrors(["urn:factory:human-desk:RecordStepRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:human-desk:RecordStepReceipt:1"], v),
@@ -67,6 +71,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:human-desk:HumanStepRequest:1"], v),
     validateOutput: (v) =>
       contractErrors(["urn:factory:tools:HumanStepRef:1", "urn:factory:human-desk:HumanStepRefusal:1"], v),
+  },
+  "humanDesk.withdrawWaiter.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:human-desk:HumanStepWithdrawnSignal:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:human-desk:WithdrawWaiterResult:1"], v),
   },
   "intake.admitLinked.v1": {
     validateInput: (v) => contractErrors(["urn:factory:intake:LinkedIntakeRequest:1"], v),

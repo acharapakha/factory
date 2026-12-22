@@ -5,8 +5,8 @@ $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
   Reference to a stored external-system observation for a human step, carrying its step identity,
-  observation evidence ID, outcome and observation time. Structurally distinct from StepReportRef;
-  only a stored "met" observation belonging to the step may close it as done.
+  observation evidence ID, outcome and observation time. Only a stored "met" observation
+  belonging to the step may close it as done. A human report cannot verify completion.
 type: object
 additionalProperties: false
 required: [kind, stepId, evidenceRef, result, observedAt]
