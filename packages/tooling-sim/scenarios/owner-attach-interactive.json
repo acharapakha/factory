@@ -65,6 +65,9 @@
     {
       "i": "run",
       "e": "turn_reserved",
+      "g": {
+        "reservation_matches": true
+      },
       "expect": "in_turn",
       "note": "the steer enters at a turn boundary, in an admitted turn"
     },

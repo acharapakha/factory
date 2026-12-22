@@ -60,8 +60,12 @@ export const RUN_GUARDS = [
   "attach_active",
   "provider_eligible",
   "is_stop",
+  "retained_turn",
+  "needs_provisioning",
   "input_available_not_paused",
+  "reservation_matches",
   "owner_input",
+  "journal_limit_confirmed",
 ] as const;
 
 export type RunTag = (typeof RUN_STATES)[number];
@@ -91,6 +95,8 @@ export type RunTransitionId =
   | "awaiting_approval.approval_expired.idle"
   | "awaiting_input.input_available.idle"
   | "awaiting_input.ask_no_answer.idle"
+  | "suspended.quota_reset.admitting"
+  | "suspended.quota_reset.requested"
   | "suspended.quota_reset.idle"
   | "suspended.failover_decided.superseded"
   | "idle.attach_interactive.attached"
@@ -141,7 +147,12 @@ export type RunTransitionId =
   | "stopped.successor_started.superseded"
   | "stopping.stop_authorized.stopping"
   | "stopping.run_cancelled.stopping"
-  | "stopping.run_fenced.stopping";
+  | "stopping.run_fenced.stopping"
+  | "admitting.attach_released.admitting"
+  | "in_turn.attach_released.in_turn"
+  | "recovering.attach_released.recovering"
+  | "idle.binding_exhausted.suspended"
+  | "recovering.turn_limit.suspended";
 
 export const RUN_INITIAL = "requested" satisfies RunTag;
 
@@ -233,6 +244,9 @@ export function runStep(
       if (type === "run_fenced") {
         return { id: "in_turn.run_fenced.stopping", to: "stopping" };
       }
+      if (type === "attach_released") {
+        return { id: "in_turn.attach_released.in_turn", to: "in_turn" };
+      }
       return null;
     case "recovering":
       if (type === "attempt_started") {
@@ -253,6 +267,13 @@ export function runStep(
       }
       if (type === "run_fenced") {
         return { id: "recovering.run_fenced.stopped", to: "stopped" };
+      }
+      if (type === "attach_released") {
+        return { id: "recovering.attach_released.recovering", to: "recovering" };
+      }
+      if (type === "turn_limit") {
+        if (guard("journal_limit_confirmed")) return { id: "recovering.turn_limit.suspended", to: "suspended" };
+        return null;
       }
       return null;
     case "stopping":
@@ -327,6 +348,8 @@ export function runStep(
       return null;
     case "suspended":
       if (type === "quota_reset") {
+        if (guard("retained_turn")) return { id: "suspended.quota_reset.admitting", to: "admitting" };
+        if (guard("needs_provisioning")) return { id: "suspended.quota_reset.requested", to: "requested" };
         return { id: "suspended.quota_reset.idle", to: "idle" };
       }
       if (type === "failover_decided") {
@@ -365,6 +388,9 @@ export function runStep(
       if (type === "run_fenced") {
         return { id: "idle.run_fenced.stopped", to: "stopped" };
       }
+      if (type === "binding_exhausted") {
+        return { id: "idle.binding_exhausted.suspended", to: "suspended" };
+      }
       return null;
     case "attached":
       if (type === "attach_released") {
@@ -386,7 +412,8 @@ export function runStep(
       return null;
     case "admitting":
       if (type === "turn_reserved") {
-        return { id: "admitting.turn_reserved.in_turn", to: "in_turn" };
+        if (guard("reservation_matches")) return { id: "admitting.turn_reserved.in_turn", to: "in_turn" };
+        return null;
       }
       if (type === "binding_exhausted") {
         return { id: "admitting.binding_exhausted.suspended", to: "suspended" };
@@ -399,6 +426,9 @@ export function runStep(
       }
       if (type === "run_fenced") {
         return { id: "admitting.run_fenced.stopped", to: "stopped" };
+      }
+      if (type === "attach_released") {
+        return { id: "admitting.attach_released.admitting", to: "admitting" };
       }
       return null;
     default:
