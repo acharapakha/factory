@@ -96,14 +96,8 @@ jobs:
       # No tracked text may cite the owner's private design documents (scripts/public-text.ts).
       - run: pnpm run public-text
       - run: pnpm exec tsc -p scripts
-<<<<<<< HEAD
-      - run: node --test scripts/public-text.test.ts scripts/step-up.test.ts
-||||||| 5820c5dc
-      - run: node --test scripts/public-text.test.ts
-=======
       - run: pnpm exec tsc -p deploy/local
-      - run: node --test scripts/public-text.test.ts
->>>>>>> origin/main
+      - run: node --test scripts/public-text.test.ts scripts/step-up.test.ts
 
   boundaries:
     # Every unit's charter and the boundaries it declares; no path filter, since every
