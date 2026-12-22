@@ -26,11 +26,15 @@ Develop with Node 26 (`.nvmrc`) and pnpm: `pnpm install`, then `pnpm run lint`, 
 
 - `pnpm stack:up` starts them and waits until each is healthy.
 - `pnpm stack:check` proves each one works.
-- `pnpm stack:down` stops them; add `--volumes` to delete the local data too.
+- `pnpm stack:logs` tails or prints container logs (pass a service name to filter).
+- `pnpm stack:down` stops and removes containers and networks while keeping data volumes.
+- `pnpm stack:reset` stops and removes the project's containers, networks, volumes and `deploy/local/.runtime/<project>/`.
 
 The defaults need no setup. Once it is up: Temporal UI at <http://localhost:8080>, Jaeger at <http://localhost:16686>, OTLP at `localhost:4317` (gRPC) and `localhost:4318` (HTTP).
 
 - **Settings:** to change ports or the dev-only credentials, copy `deploy/local/.env.example` to `deploy/local/.env`. Shell variables override it.
+- **Overlays.** All five commands run Compose from `deploy/local`. Set `COMPOSE_FILE=compose.yaml:overlay.yaml` in that directory's `.env` to include both files. Bind every published port to `127.0.0.1`.
+- **Reset.** Keep Compose's default `<project>_<volume>` names for managed volumes. Declare shared volumes as external. Reset refuses to remove a managed volume with a different name or a missing or mismatched project label.
 - **Several checkouts:** give each its own `COMPOSE_PROJECT_NAME` and ports. Otherwise they share one set of containers and volumes.
 - **Postgres roles:** each service has its own least-privilege role. An existing volume moves to them, with its data, on the next `pnpm stack:up`.
 - **Jaeger tracing:** uses ephemeral Badger storage on a 1 GiB `/tmp` tmpfs with a 7-day (`168h`) per-span API visibility TTL and a shared `trace-gate` admission limit (20,000 spans / 32 MiB across OTLP gRPC and HTTP, 1 MiB per request). TTL expiry hides spans from queries, while residual bytes can remain in Badger's active tmpfs file until restart. Jaeger has no delete-by-trace-ID API; to erase traces or reset an exhausted budget, run `deploy/local/jaeger/purge.sh` (stops admission, restarts Jaeger to wipe `/tmp`, verifies the empty store, resets the budget, and restarts `trace-gate`).

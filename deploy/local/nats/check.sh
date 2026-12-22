@@ -22,11 +22,13 @@ mounts="$(docker inspect -f '{{range .Mounts}}{{.Destination}} {{.Type}} {{if eq
 /etc/nats/nats.conf bind $here/nats.conf false
 /resolver volume ${project}_nats-resolver false" ]] || fail "unexpected broker mounts"
 
-# Send a tar stream from the offline bootstrap to a temporary network peer.
+# Send a tar stream from the offline bootstrap to a temporary network peer on the internal data network.
 peer() {
   local image network
   image="$("${compose[@]}" config --images nats-bootstrap)"
-  network="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$id")"
+  network="${project}_data"
+  [[ "$(docker inspect -f "{{if index .NetworkSettings.Networks \"$network\"}}yes{{else}}no{{end}}" "$id")" == yes ]] ||
+    fail "nats is not attached to $network"
   docker run --rm -i --network "$network" --cap-drop ALL --security-opt no-new-privileges:true \
     -v "$here/check-accounts.sh:/check-accounts.sh:ro" --entrypoint sh "$image" /check-accounts.sh "$mode"
 }
