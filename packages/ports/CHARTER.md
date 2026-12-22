@@ -8,6 +8,7 @@ external: []
 entries:
   - ./secret-store
   - ./secret-store/conformance
+  - ./container-runtime
 ---
 
 # ports (module)
@@ -32,6 +33,12 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - A `Secret` gives its value only through `reveal()` (bytes) and `revealText()`; `String()`, template literals and `util.inspect` print exactly `SECRET_PLACEHOLDER`, and `JSON.stringify` prints it as a JSON string.
   - The result type repeats kernel's `Result` shape, since ports have no runtime dependencies; a shared port result type is a later change.
 - `./secret-store/conformance`: `secretStoreConformance(label, open)` registers the suite every secret-store connector must pass, given a factory for a fresh, empty store. It covers round trips, replacement, `not_found`, sorted name-only listing, the name grammar (including NUL, backslash and over-long names), racing puts, a get racing puts, exact placeholders, capabilities, health, and that no value leaks as text, hex, base64 or bytes into output, results or errors.
+- `./container-runtime`: the `ContainerRuntime` port for isolated agent sandboxes and project-scoped resource containers, plus pure lifecycle machines.
+  - `capabilities()` declares the port, connector, isolation model (`oci_container` or `microvm`) and supported security controls (`isolatedGateway`, `selectivePathUnmask`, `seccomp`, `appArmor`, `exec`, `resourceContainers`); `health()` reports live engine and security readiness or `unavailable`.
+  - Scoped operations require full `OwnershipScope` (`ContainerScope` for sandboxes and resources; `NetworkScope` for sandbox and resource networks) and safe identifiers (`SAFE_ID`), with operation-ID reconciliation (`reconcileNetwork`, `reconcileContainer`) and authoritative orphan cleanup (`listManaged`, `reapOrphans`).
+  - `ContainerRuntime` covers image inspection, isolated network lifecycle (`createNetwork`, `inspectNetwork`, `connectNetwork`, `disconnectNetwork`, `removeNetwork`), separate `createSandbox` and `createResource` methods, `start`, streaming `exec` (with `OutputScanner` for exact secret blocking and confirmed `cancel`), `wait`, `stop`, `remove`, `inspect` and resource-only `logs`.
+  - Every fallible call returns `ContainerRuntimeResult<T>` over the closed `ContainerRuntimeError` union; `ContainerExit` reports exit codes and sticky `oomKillSeen` without signal names.
+  - `transitionNetwork(state, event)` and `transitionContainer(state, event)` are pure state-transition functions for `NetworkState` and `ContainerState`, failing closed with `invalid_state`, `invalid_spec`, `policy_violation` or `not_found`.
 - Other ports join as entries when the parts that need them land.
 
 ## State

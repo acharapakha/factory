@@ -432,7 +432,8 @@
         "path": "^packages/ports/src/",
         "pathNot": [
           "^packages/ports/src/secret-store/index\\.ts$",
-          "^packages/ports/src/secret-store/conformance\\.ts$"
+          "^packages/ports/src/secret-store/conformance\\.ts$",
+          "^packages/ports/src/container-runtime/index\\.ts$"
         ]
       }
     },
