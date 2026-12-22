@@ -179,6 +179,9 @@ openArr.RunView_v1.properties.state["x-extensible-enum"] = openArr.RunView_v1.pr
 delete openArr.RunView_v1.properties.state.enum;
 write("http.open-array-base.json", http(openArr));
 const openArrRev = clone(openArr);
-openArrRev.RunView_v1.properties.state["x-extensible-enum"] = [...openArr.RunView_v1.properties.state["x-extensible-enum"], "paused"];
+openArrRev.RunView_v1.properties.state["x-extensible-enum"] = [
+  ...openArr.RunView_v1.properties.state["x-extensible-enum"],
+  "paused",
+];
 write("http.open-array-enum-addition.json", http(openArrRev));
 console.log(Object.keys(changes).length, "changes written");
