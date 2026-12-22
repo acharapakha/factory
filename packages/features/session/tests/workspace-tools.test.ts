@@ -220,9 +220,14 @@ test("a command that can't be ended ends the container, and no tool works afterw
 
 // Why: the engine can lose the connection while the command goes on, beside the next one.
 test("a command that can't be followed any more is ended", async (t) => {
-  const { call, log } = await serve(t, { output: () => Promise.reject(new Error("connection lost")) });
-  assert.match(await call("run", { command: "one" }), /container is stopped/);
-  assert.deepEqual(log, ["one", "sweep"]);
+  for (const [name, args, started] of [
+    ["run", { command: "one" }, "one"],
+    ["read_file", { path: "a" }, "file"],
+  ] as const) {
+    const { call, log } = await serve(t, { output: () => Promise.reject(new Error("connection lost")) });
+    assert.match(await call(name, args), /container is stopped/);
+    assert.deepEqual(log, [started, "sweep"]);
+  }
 });
 
 test("a search is scanned before its long lines are cut", async (t) => {
