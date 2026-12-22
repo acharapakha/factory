@@ -263,6 +263,12 @@ importers:
 
   packages/platform-fault-hook: {}
 
+  packages/platform-scan:
+    dependencies:
+      '@acharapakha/factory-kernel':
+        specifier: workspace:*
+        version: link:../kernel
+
   packages/ports: {}
 
   packages/testkit:
