@@ -760,67 +760,60 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
+const ABORT_SIGNAL_ABORTED_GETTER = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")?.get;
+
 function snapshotOpaqueField(
   kind: "scanner" | "stdin" | "signal",
   value: unknown,
   path: string,
 ): ContainerRuntimeResult<unknown> {
-  try {
-    if (kind === "scanner") {
-      if (typeof value !== "object" || value === null || Array.isArray(value)) {
-        return failError(invalidSpec(path, "must be an OutputScanner object"));
-      }
-      const ownKeys = Reflect.ownKeys(value);
-      for (const key of ownKeys) {
-        if (typeof key !== "string") {
-          return failError(invalidSpec(path, "symbol properties are not allowed"));
-        }
-        const desc = Object.getOwnPropertyDescriptor(value, key);
-        if (desc === undefined || !desc.enumerable || !("value" in desc)) {
-          return failError(invalidSpec(`${path}.${key}`, "must be an own enumerable data property"));
-        }
-        if (!OUTPUT_SCANNER_KEYS.has(key)) {
-          return failError(invalidSpec(`${path}.${key}`, "unknown field is not allowed"));
-        }
-      }
-      const candidate = value as {
-        readonly overlapBytes?: unknown;
-        readonly scan?: unknown;
-        readonly onMatch?: unknown;
-      };
-      const overlapErr = checkPositiveInt(candidate.overlapBytes, `${path}.overlapBytes`);
-      if (overlapErr !== null) return failError(overlapErr);
-      if (typeof candidate.scan !== "function") {
-        return failError(invalidSpec(`${path}.scan`, "must be a function"));
-      }
-      if (candidate.onMatch !== undefined && typeof candidate.onMatch !== "function") {
-        return failError(invalidSpec(`${path}.onMatch`, "must be a function when provided"));
-      }
-      return okState({ overlapBytes: candidate.overlapBytes as number });
+  if (kind === "scanner") {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      return failError(invalidSpec(path, "must be an OutputScanner object"));
     }
-    if (kind === "stdin") {
-      const isUint8 = value instanceof Uint8Array;
-      const isAsyncIterable =
-        typeof value === "object" &&
-        value !== null &&
-        typeof (value as { readonly [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === "function";
-      if (!isUint8 && !isAsyncIterable) {
-        return failError(invalidSpec(path, "must be a Uint8Array or AsyncIterable<Uint8Array>"));
+    const ownKeys = Reflect.ownKeys(value);
+    for (const key of ownKeys) {
+      if (typeof key !== "string") {
+        return failError(invalidSpec(path, "symbol properties are not allowed"));
       }
-      return okState({ kind: "stdin" });
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (desc === undefined || !desc.enumerable || !("value" in desc)) {
+        return failError(invalidSpec(`${path}.${key}`, "must be an own enumerable data property"));
+      }
+      if (!OUTPUT_SCANNER_KEYS.has(key)) {
+        return failError(invalidSpec(`${path}.${key}`, "unknown field is not allowed"));
+      }
     }
-    const isSignal =
-      value instanceof AbortSignal ||
-      (typeof value === "object" &&
-        value !== null &&
-        typeof (value as { readonly aborted?: unknown }).aborted === "boolean");
-    if (!isSignal) {
-      return failError(invalidSpec(path, "must be an AbortSignal"));
+    const candidate = value as {
+      readonly overlapBytes?: unknown;
+      readonly scan?: unknown;
+      readonly onMatch?: unknown;
+    };
+    const overlapErr = checkPositiveInt(candidate.overlapBytes, `${path}.overlapBytes`);
+    if (overlapErr !== null) return failError(overlapErr);
+    if (typeof candidate.scan !== "function") {
+      return failError(invalidSpec(`${path}.scan`, "must be a function"));
     }
-    return okState({ kind: "signal" });
-  } catch {
-    return failError(invalidSpec(path, "unreadable value"));
+    if (candidate.onMatch !== undefined && typeof candidate.onMatch !== "function") {
+      return failError(invalidSpec(`${path}.onMatch`, "must be a function when provided"));
+    }
+    return okState({ overlapBytes: candidate.overlapBytes as number });
   }
+  if (kind === "stdin") {
+    const isUint8 = value instanceof Uint8Array;
+    const isAsyncIterable =
+      typeof value === "object" &&
+      value !== null &&
+      typeof (value as { readonly [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === "function";
+    if (!isUint8 && !isAsyncIterable) {
+      return failError(invalidSpec(path, "must be a Uint8Array or AsyncIterable<Uint8Array>"));
+    }
+    return okState({ kind: "stdin" });
+  }
+  if (!(value instanceof AbortSignal) || typeof ABORT_SIGNAL_ABORTED_GETTER?.call(value) !== "boolean") {
+    return failError(invalidSpec(path, "must be an AbortSignal"));
+  }
+  return okState({ kind: "signal" });
 }
 
 /**
@@ -834,8 +827,10 @@ function snapshotInput<T>(
   opaqueFields?: Readonly<Record<string, "scanner" | "stdin" | "signal">>,
 ): ContainerRuntimeResult<T> {
   const seen = new Set<object>();
+  let activePath = rootPath;
 
   function copyValue(current: unknown, path: string, depth: number): ContainerRuntimeResult<unknown> {
+    activePath = path;
     if (depth > MAX_SNAPSHOT_DEPTH) {
       return failError(invalidSpec(path, "maximum nesting depth exceeded"));
     }
@@ -860,14 +855,8 @@ function snapshotInput<T>(
       return failError(invalidSpec(path, "cyclic structure is not allowed"));
     }
 
-    let proto: unknown;
-    let ownKeys: (string | symbol)[];
-    try {
-      proto = Object.getPrototypeOf(current);
-      ownKeys = Reflect.ownKeys(current);
-    } catch {
-      return failError(invalidSpec(path, "unreadable object"));
-    }
+    const proto = Object.getPrototypeOf(current);
+    const ownKeys = Reflect.ownKeys(current);
 
     seen.add(current);
     try {
@@ -875,22 +864,41 @@ function snapshotInput<T>(
         if (proto !== Array.prototype) {
           return failError(invalidSpec(path, "must be a plain array"));
         }
-        const len = current.length;
+        activePath = `${path}.length`;
+        const lengthDesc = Object.getOwnPropertyDescriptor(current, "length");
+        if (
+          lengthDesc === undefined ||
+          lengthDesc.enumerable ||
+          lengthDesc.configurable ||
+          !("value" in lengthDesc) ||
+          typeof lengthDesc.value !== "number" ||
+          !Number.isSafeInteger(lengthDesc.value) ||
+          lengthDesc.value < 0
+        ) {
+          return failError(invalidSpec(`${path}.length`, "must be a valid array length data property"));
+        }
+        const len = lengthDesc.value;
+        activePath = path;
         if (ownKeys.length !== len + 1) {
+          return failError(invalidSpec(path, "sparse arrays and extra array properties are not allowed"));
+        }
+        const keySet = new Set<string | symbol>(ownKeys);
+        if (!keySet.has("length")) {
           return failError(invalidSpec(path, "sparse arrays and extra array properties are not allowed"));
         }
         const out: unknown[] = [];
         for (let i = 0; i < len; i++) {
-          let desc: PropertyDescriptor | undefined;
-          try {
-            desc = Object.getOwnPropertyDescriptor(current, String(i));
-          } catch {
-            return failError(invalidSpec(`${path}[${i}]`, "unreadable array element"));
+          const indexKey = String(i);
+          const elemPath = `${path}[${i}]`;
+          activePath = elemPath;
+          if (!keySet.has(indexKey)) {
+            return failError(invalidSpec(elemPath, "sparse arrays and extra array properties are not allowed"));
           }
+          const desc = Object.getOwnPropertyDescriptor(current, indexKey);
           if (desc === undefined || !desc.enumerable || !("value" in desc)) {
-            return failError(invalidSpec(`${path}[${i}]`, "must be an own enumerable data element"));
+            return failError(invalidSpec(elemPath, "must be an own enumerable data element"));
           }
-          const copied = copyValue(desc.value, `${path}[${i}]`, depth + 1);
+          const copied = copyValue(desc.value, elemPath, depth + 1);
           if (!copied.ok) return copied;
           out.push(copied.value);
         }
@@ -906,12 +914,8 @@ function snapshotInput<T>(
           return failError(invalidSpec(path, "symbol properties are not allowed"));
         }
         const childPath = `${path}.${key}`;
-        let desc: PropertyDescriptor | undefined;
-        try {
-          desc = Object.getOwnPropertyDescriptor(current, key);
-        } catch {
-          return failError(invalidSpec(childPath, "unreadable property"));
-        }
+        activePath = childPath;
+        const desc = Object.getOwnPropertyDescriptor(current, key);
         if (desc === undefined || !desc.enumerable || !("value" in desc)) {
           return failError(invalidSpec(childPath, "must be an own enumerable data property"));
         }
@@ -930,7 +934,11 @@ function snapshotInput<T>(
     }
   }
 
-  return copyValue(value, rootPath, 0) as ContainerRuntimeResult<T>;
+  try {
+    return copyValue(value, rootPath, 0) as ContainerRuntimeResult<T>;
+  } catch {
+    return failError(invalidSpec(activePath, "unreadable value"));
+  }
 }
 
 function checkClosedKeys(
@@ -1783,16 +1791,21 @@ function checkSandboxImage(
       "imagePolicy.approvedDigests",
     );
     if (digestsClosedErr !== null) return digestsClosedErr;
-    const approved = Object.hasOwn(imagePolicy.approvedDigests, profileClass)
-      ? imagePolicy.approvedDigests[profileClass]
-      : undefined;
-    if (!Array.isArray(approved)) {
-      return invalidSpec(`imagePolicy.approvedDigests.${profileClass}`, "must be an array of pinned image digests");
-    }
-    for (const ref of approved) {
-      if (typeof ref !== "string" || !PINNED_IMAGE_REF.test(ref)) {
-        return invalidSpec(`imagePolicy.approvedDigests.${profileClass}`, "entries must be @sha256 pinned image refs");
+    for (const [cls, candidate] of Object.entries(imagePolicy.approvedDigests)) {
+      if (!Array.isArray(candidate)) {
+        return invalidSpec(`imagePolicy.approvedDigests.${cls}`, "must be an array of pinned image digests");
       }
+      for (const ref of candidate) {
+        if (typeof ref !== "string" || !PINNED_IMAGE_REF.test(ref)) {
+          return invalidSpec(`imagePolicy.approvedDigests.${cls}`, "entries must be @sha256 pinned image refs");
+        }
+      }
+    }
+    const approved = Object.hasOwn(imagePolicy.approvedDigests, profileClass)
+      ? (imagePolicy.approvedDigests[profileClass] as readonly string[])
+      : undefined;
+    if (approved === undefined) {
+      return invalidSpec(`imagePolicy.approvedDigests.${profileClass}`, "must be an array of pinned image digests");
     }
     if (!PINNED_IMAGE_REF.test(image) || !approved.includes(image)) {
       return policyViolation("image_trust", `image is not approved for ${profileClass} in manifest policy`);
@@ -1811,28 +1824,29 @@ function checkSandboxImage(
       "imagePolicy.localTrustedImages",
     );
     if (mapClosedErr !== null) return mapClosedErr;
-    const entry = Object.hasOwn(imagePolicy.localTrustedImages, profileClass)
-      ? imagePolicy.localTrustedImages[profileClass]
-      : undefined;
-    if (!isPlainObject(entry)) {
-      return policyViolation("image_trust", `no local_dev image entry configured for ${profileClass}`);
+    for (const [cls, candidate] of Object.entries(imagePolicy.localTrustedImages)) {
+      if (!isPlainObject(candidate)) {
+        return invalidSpec(`imagePolicy.localTrustedImages.${cls}`, "must be an object");
+      }
+      const entryClosedErr = checkClosedKeys(candidate, LOCAL_DEV_ENTRY_KEYS, `imagePolicy.localTrustedImages.${cls}`);
+      if (entryClosedErr !== null) return entryClosedErr;
+      const tagErr = checkOpaqueId(candidate.tag, `imagePolicy.localTrustedImages.${cls}.tag`);
+      if (tagErr !== null) return tagErr;
+      if (
+        candidate.expectedImageId !== undefined &&
+        (typeof candidate.expectedImageId !== "string" || !SHA256_IMAGE_ID.test(candidate.expectedImageId))
+      ) {
+        return invalidSpec(
+          `imagePolicy.localTrustedImages.${cls}.expectedImageId`,
+          "must be a sha256 image digest when provided",
+        );
+      }
     }
-    const entryClosedErr = checkClosedKeys(
-      entry,
-      LOCAL_DEV_ENTRY_KEYS,
-      `imagePolicy.localTrustedImages.${profileClass}`,
-    );
-    if (entryClosedErr !== null) return entryClosedErr;
-    const tagErr = checkOpaqueId(entry.tag, `imagePolicy.localTrustedImages.${profileClass}.tag`);
-    if (tagErr !== null) return tagErr;
-    if (
-      entry.expectedImageId !== undefined &&
-      (typeof entry.expectedImageId !== "string" || !SHA256_IMAGE_ID.test(entry.expectedImageId))
-    ) {
-      return invalidSpec(
-        `imagePolicy.localTrustedImages.${profileClass}.expectedImageId`,
-        "must be a sha256 image digest when provided",
-      );
+    const entry = Object.hasOwn(imagePolicy.localTrustedImages, profileClass)
+      ? (imagePolicy.localTrustedImages[profileClass] as { readonly tag: string; readonly expectedImageId?: string })
+      : undefined;
+    if (entry === undefined) {
+      return policyViolation("image_trust", `no local_dev image entry configured for ${profileClass}`);
     }
     if (image !== entry.tag) {
       return policyViolation("image_trust", `image does not match local_dev trusted tag for ${profileClass}`);
@@ -1840,9 +1854,9 @@ function checkSandboxImage(
     if (profileClass === "sandbox-agy" && typeof entry.expectedImageId === "string") {
       for (const strictClass of STRICT_SANDBOX_CLASSES) {
         const strictEntry = Object.hasOwn(imagePolicy.localTrustedImages, strictClass)
-          ? imagePolicy.localTrustedImages[strictClass]
+          ? (imagePolicy.localTrustedImages[strictClass] as { readonly expectedImageId?: string })
           : undefined;
-        if (isPlainObject(strictEntry) && strictEntry.expectedImageId === entry.expectedImageId) {
+        if (strictEntry !== undefined && strictEntry.expectedImageId === entry.expectedImageId) {
           return policyViolation(
             "image_trust",
             "sandbox-agy expectedImageId must differ from every strict sandbox image class",
