@@ -209,6 +209,10 @@ const TYPE_OPTIONS = {
 async function prepareMaps(node: JsonObject): Promise<void> {
   for (const [, child] of subschemas(node, "")) await prepareMaps(child);
   if (!node["x-factory-map"] || !isObject(node.additionalProperties)) return;
+  if (Object.keys(node.additionalProperties).length === 0) {
+    Object.assign(node, { tsType: "Readonly<Record<string, unknown>>" });
+    return;
+  }
   const declaration = await compile({ oneOf: [node.additionalProperties] }, "Value", TYPE_OPTIONS);
   const prefix = "export type Value = ";
   if (!declaration.startsWith(prefix)) throw new GenerationError("Expected a map value type alias");

@@ -195,7 +195,24 @@ function lintNode(
     }
   }
 
-  if (type === "integer" || (Array.isArray(type) && type[0] === "integer")) {
+  const literals: readonly unknown[] = [
+    ...(node.const !== undefined ? [node.const] : []),
+    ...(Array.isArray(node.enum) ? node.enum : []),
+  ];
+  const unsafeLiteral = literals.some((v) => typeof v === "number" && Number.isInteger(v) && !Number.isSafeInteger(v));
+  const isInteger = type === "integer" || (Array.isArray(type) && type[0] === "integer");
+  // A const, or a non-empty enum, that lists only safe integers (and null when nullable) is its own range.
+  const pinned =
+    literals.length > 0 &&
+    (node.const !== undefined || (Array.isArray(node.enum) && node.enum.length > 0)) &&
+    literals.every((v) => (typeof v === "number" && Number.isSafeInteger(v)) || (v === null && Array.isArray(type)));
+  if (unsafeLiteral) {
+    report(
+      "integer-bounds",
+      `${where} lists an integer outside ±(2^53−1)`,
+      `Keep every const and enum integer within [${-MAX_SAFE}, ${MAX_SAFE}]`,
+    );
+  } else if (isInteger && !pinned) {
     const { minimum, maximum } = node;
     if (
       typeof minimum !== "number" ||
