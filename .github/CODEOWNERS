@@ -3,7 +3,7 @@
 # boundaries` fails if one is missing or loses its owner. Add other owners above these lines.
 /scripts/isolation.ts @acharapakha
 /scripts/isolation-reporter.ts @acharapakha
-/packages/testkit/isolation-manifest.ts @acharapakha
+/packages/testkit/src/isolation-manifest.ts @acharapakha
 /packages/platform-db/tests/postgres.sh @acharapakha
 /packages/platform-db/tests/postgres.ts @acharapakha
 **/CHARTER.md @acharapakha

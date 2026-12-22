@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { required } from "@acharapakha/factory-testkit/isolation-manifest";
 
 const cli = (...args: string[]) => spawnSync(process.execPath, ["scripts/isolation.ts", ...args], { encoding: "utf8" });
 
@@ -44,38 +45,46 @@ test("accepts a required success or an explicitly approved skip", () => {
 
 // Why: a successful Node process can have omitted or skipped a required proof.
 test("requires every registered PostgreSQL proof to pass", async (t) => {
-  const { required } = await import("../packages/testkit/isolation-manifest.ts");
-  assert.ok(required.length > 0);
+  const [first, ...remaining] = required;
+  assert.ok(first);
+  const label = JSON.stringify(first);
+  const otherProofs = remaining.map((name) => `test(${JSON.stringify(name)}, () => {});`).join("\n");
   const dir = mkdtempSync(join(tmpdir(), "isolation-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "proofs.mjs");
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
   delete env.GITHUB_STEP_SUMMARY;
-  for (const [mode, status, outcome] of [
-    ["pass", 0, "PASSED"],
-    ["missing", 1, "MISSING"],
-    ["skip", 1, "SKIPPED"],
-    ["fail", 1, "FAILED"],
+  for (const [mode, proof, status, outcome] of [
+    ["pass", `test(${label}, async (t) => { await t.test("child", () => {}); });`, 0, "PASSED"],
+    ["missing", "", 1, "MISSING"],
+    ["skip", `test.skip(${label}, () => {});`, 1, "SKIPPED"],
+    ["empty skip reason", `test(${label}, (t) => t.skip(""));`, 1, "SKIPPED"],
+    ["empty todo reason", `test(${label}, (t) => t.todo(""));`, 1, "SKIPPED"],
+    [
+      "skipped subtest",
+      `test(${label}, async (t) => { await t.test("child", (c) => c.skip("skipped")); });`,
+      1,
+      "INCOMPLETE",
+    ],
+    [
+      "todo subtest",
+      `test(${label}, async (t) => {
+        await t.test("child", { todo: "later" }, () => { throw Error("failed"); });
+      });`,
+      1,
+      "INCOMPLETE",
+    ],
+    ["fail", `test(${label}, () => { throw Error("failed"); });`, 1, "FAILED"],
   ] as const) {
-    const source = required
-      .map((name, index) => {
-        if (index !== 0 || mode === "pass") return `test(${JSON.stringify(name)}, () => {});`;
-        if (mode === "skip") return `test.skip(${JSON.stringify(name)}, () => {});`;
-        if (mode === "fail") return `test(${JSON.stringify(name)}, () => { throw Error("failed"); });`;
-        return "";
-      })
-      .join("\n");
-    writeFileSync(
-      file,
-      `import { test } from "node:test";
-${source}`,
-    );
-    const result = spawnSync(process.execPath, ["--test", "--test-reporter=./scripts/isolation-reporter.ts", file], {
-      encoding: "utf8",
-      env,
+    await t.test(mode, () => {
+      writeFileSync(file, `import { test } from "node:test";\n${proof}\n${otherProofs}`);
+      const result = spawnSync(process.execPath, ["--test", "--test-reporter=./scripts/isolation-reporter.ts", file], {
+        encoding: "utf8",
+        env,
+      });
+      assert.equal(result.status, status, result.stdout || result.stderr);
+      assert.ok(result.stdout.includes(`Isolation proof: ${outcome} — ${first}`), result.stdout || result.stderr);
     });
-    assert.match(result.stdout, new RegExp(`Isolation proof: ${outcome}`), result.stderr);
-    assert.equal(result.status, status);
   }
 });

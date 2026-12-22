@@ -185,6 +185,9 @@ importers:
 
   .:
     devDependencies:
+      '@acharapakha/factory-testkit':
+        specifier: workspace:*
+        version: link:packages/testkit
       '@biomejs/biome':
         specifier: ^2.6.11
         version: 2.6.11

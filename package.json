@@ -26,6 +26,7 @@
     "stack:check": "deploy/local/check.sh"
   },
   "devDependencies": {
+    "@acharapakha/factory-testkit": "workspace:*",
     "@biomejs/biome": "^2.6.11",
     "@types/node": "^26.6.12",
     "ajv": "8.20.0",
