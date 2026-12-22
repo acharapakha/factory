@@ -41,8 +41,10 @@ import {
 } from "@acharapakha/factory-ports/container-runtime";
 import {
   type ConformanceCommands,
+  type ConformanceFaults,
   type ConformanceRuntime,
   containerRuntimeConformance,
+  type ExpectedMount,
   runContainerRuntimeConformance,
 } from "@acharapakha/factory-ports/container-runtime/conformance";
 
@@ -80,6 +82,28 @@ interface StubFaults {
   readonly allowRemoveWithoutVerifiedHandle?: boolean;
   readonly allowForeignSandboxNetworkConnect?: boolean;
   readonly reportExitedWithoutExitCode?: boolean;
+  readonly allowRemoveResourceWithWrongResourceId?: boolean;
+  readonly allowSameProjectDifferentRunNetworkConnect?: boolean;
+  readonly scannerYieldsFirstHalfBeforeBlocking?: boolean;
+  readonly scannerCopiesBlockedStderrToStdout?: boolean;
+  readonly omitFaultsHook?: boolean;
+  readonly unknownCreateOutcomeAsImageNotFound?: boolean;
+  readonly mountRootAtWorkspace?: boolean;
+  readonly shareHomeAcrossAssignments?: boolean;
+  readonly allowUpstreamDnsAccess?: boolean;
+  readonly reconcileReturnsNullForRunningContainer?: boolean;
+  readonly listManagedOmitsRunningContainers?: boolean;
+  readonly allowUnforcedRemoveRunningContainer?: boolean;
+  readonly allowExecAfterStop?: boolean;
+  readonly ignoreInvalidResourceCpusLimit?: boolean;
+  readonly allowForbiddenSecretEnvVar?: boolean;
+  readonly leakSecretAsDecimalBytesInError?: boolean;
+  readonly reapDeletesActiveNetwork?: boolean;
+}
+
+interface StubCorrectBehavior {
+  readonly sameMillisecondClock?: boolean;
+  readonly silentResourceByDefault?: boolean;
 }
 
 interface NetworkRecord {
@@ -126,8 +150,10 @@ const STUB_COMMANDS: ConformanceCommands = {
   sleepLong: ["sleep-long"],
   mutateHarnessConfig: (marker) => ["mutate-config", marker],
   readHarnessConfig: ["read-config"],
+  resourceEmitLog: (marker) => ["emit-log", marker],
   triggerOom: ["trigger-oom"],
   verifyHardening: ["verify-hardening"],
+  probeUpstreamDns: ["probe-upstream-dns"],
 };
 
 function scopeEquals(a: ContainerScope, b: ContainerScope): boolean {
@@ -179,11 +205,13 @@ function asyncChunks(chunks: readonly Uint8Array[]): AsyncIterable<Uint8Array> {
   };
 }
 
-function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
+function createReferenceFixture(faults: StubFaults = {}, behavior: StubCorrectBehavior = {}): ConformanceRuntime {
   let seq = 0;
   let clockMs = 1_700_000_000_000;
   const nextTime = (): number => {
-    clockMs += 100;
+    if (!behavior.sameMillisecondClock) {
+      clockMs += 100;
+    }
     return clockMs;
   };
   const networks = new Map<NetworkId, NetworkRecord>();
@@ -218,6 +246,15 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
     if (rec === undefined) return err({ kind: "not_found", resource: "container", id });
     if (!scopeEquals(rec.scope, scope)) {
       if (op === "remove" && faults.allowRemoveOtherOwner) return ok(rec);
+      if (
+        op === "remove" &&
+        faults.allowRemoveResourceWithWrongResourceId &&
+        rec.scope.kind === "resource" &&
+        scope.kind === "resource" &&
+        rec.scope.projectId === scope.projectId
+      ) {
+        return ok(rec);
+      }
       if (op === "inspect" && faults.allowInspectOtherOwner) return ok(rec);
       return err({ kind: "policy_violation", rule: "ownership_scope", reason: "container scope mismatch" });
     }
@@ -402,7 +439,7 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
         scope.kind === "sandbox-network" &&
         (target.scope.kind !== "sandbox" ||
           target.scope.projectId !== scope.projectId ||
-          target.scope.runId !== scope.runId) &&
+          (target.scope.runId !== scope.runId && !faults.allowSameProjectDifferentRunNetworkConnect)) &&
         !(faults.allowForeignSandboxNetworkConnect && target.scope.kind === "sandbox")
       ) {
         return err({ kind: "policy_violation", rule: "network_scope_mismatch", reason: "container scope mismatch" });
@@ -462,10 +499,21 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
 
     async createSandbox(spec: SandboxCreateSpec): Promise<ContainerRuntimeResult<ContainerHandle>> {
       recordSecrets(spec.env);
-      const check = transitionContainer({ status: "absent" }, { type: "create_sandbox", spec });
+      const specForCheck: SandboxCreateSpec =
+        faults.allowForbiddenSecretEnvVar && spec.env.CODEX_API_KEY !== undefined
+          ? {
+              ...spec,
+              env: Object.fromEntries(Object.entries(spec.env).filter(([k]) => k !== "CODEX_API_KEY")),
+            }
+          : spec;
+      const check = transitionContainer({ status: "absent" }, { type: "create_sandbox", spec: specForCheck });
       if (!check.ok) {
         if (faults.leakSecretInErrorReceipt && lastSeenSecret.length > 0) {
           return err({ kind: "policy_violation", rule: "env_allowlist", reason: `rejected value ${lastSeenSecret}` });
+        }
+        if (faults.leakSecretAsDecimalBytesInError && lastSeenSecret.length > 0) {
+          const bytes = Array.from(Buffer.from(lastSeenSecret, "utf8")).join(",");
+          return err({ kind: "policy_violation", rule: "env_allowlist", reason: `rejected bytes [${bytes}]` });
         }
         return check;
       }
@@ -476,6 +524,9 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
         }
         if (faults.unknownCreateOutcomeAsAbsence) {
           return err({ kind: "not_found", resource: "container", id: containerName(spec.scope) });
+        }
+        if (faults.unknownCreateOutcomeAsImageNotFound) {
+          return err({ kind: "image_not_found", image: spec.image });
         }
         return err({ kind: "timeout", operation: "createSandbox", timeoutMs: 5000 });
       }
@@ -499,14 +550,18 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
       const createdAtMs = nextTime();
       const mounts: { readonly source: string; readonly target: string; readonly readOnly: boolean }[] = [
         {
-          source: `/data/projects/${spec.scope.projectId}/harness-home/${spec.provider}/${spec.scope.assignmentId}`,
+          source: faults.shareHomeAcrossAssignments
+            ? `/data/projects/${spec.scope.projectId}/harness-home/${spec.provider}/shared`
+            : `/data/projects/${spec.scope.projectId}/harness-home/${spec.provider}/${spec.scope.assignmentId}`,
           target: "/home/sandbox",
           readOnly: false,
         },
       ];
       if (spec.workspace === "isolated_clone") {
         mounts.push({
-          source: `/data/projects/${spec.scope.projectId}/runs/${spec.scope.runId}/workspace`,
+          source: faults.mountRootAtWorkspace
+            ? "/"
+            : `/data/projects/${spec.scope.projectId}/runs/${spec.scope.runId}/workspace`,
           target: "/workspace",
           readOnly: false,
         });
@@ -569,7 +624,11 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
     async createResource(spec: ResourceContainerSpec): Promise<ContainerRuntimeResult<ContainerHandle>> {
       recordSecrets(spec.env);
       if (!faults.allowResourceSocketMount) {
-        const check = transitionContainer({ status: "absent" }, { type: "create_resource", spec });
+        const specForCheck: ResourceContainerSpec =
+          faults.ignoreInvalidResourceCpusLimit && !Number.isFinite(spec.limits.cpus)
+            ? { ...spec, limits: { ...spec.limits, cpus: 1 } }
+            : spec;
+        const check = transitionContainer({ status: "absent" }, { type: "create_resource", spec: specForCheck });
         if (!check.ok) return check;
       }
       const net = networks.get(spec.networkId);
@@ -618,7 +677,12 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
         mounts,
         labels,
         createdAtMs,
-        logLines: ["resource-ready\n"],
+        logLines:
+          spec.command?.[0] === "emit-log"
+            ? [`${spec.command[1] ?? ""}\n`]
+            : behavior.silentResourceByDefault
+              ? []
+              : ["resource-ready\n"],
         state: "created",
         exit: { exitCode: null, oomKillSeen: false, error: null },
         harnessConfig: "",
@@ -641,6 +705,7 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
         return err({ kind: "conflict", resource: "container", name: existing.name });
       }
       if (faults.reconcileExistingAsAbsence) return ok(null);
+      if (faults.reconcileReturnsNullForRunningContainer && existing.state === "running") return ok(null);
       return ok({ id: existing.id, name: existing.name, scope: existing.scope, imageId: existing.imageId });
     },
 
@@ -666,7 +731,7 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
       const checked = checkContainerAccess(id, scope, "other");
       if (!checked.ok) return checked;
       const rec = checked.value;
-      if (rec.state !== "running") {
+      if (rec.state !== "running" && !(faults.allowExecAfterStop && rec.state === "exited")) {
         return err({ kind: "invalid_state", id, expected: "running", actual: rec.state });
       }
       const specCheck = transitionContainer(
@@ -705,6 +770,8 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
         rawStdoutChunks.push(encode(rec.harnessConfig));
       } else if (op === "verify-hardening") {
         exitCode = faults.failHardeningProbe ? 1 : 0;
+      } else if (op === "probe-upstream-dns") {
+        exitCode = faults.allowUpstreamDnsAccess ? 1 : 0;
       } else if (op === "trigger-oom") {
         const wasOom = rec.exit.oomKillSeen;
         rec.exit = { ...rec.exit, oomKillSeen: true };
@@ -771,9 +838,16 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
             scanError = { kind: "scan_unavailable", id, reason: scanResult.reason };
             return;
           }
+          if (faults.scannerYieldsFirstHalfBeforeBlocking) {
+            target.push(chunk);
+          }
           windowBuf = toScan.slice(Math.max(0, toScan.length - scanner.overlapBytes));
         }
-        if (scanError === null && !faults.scannerFailsOpenOnUnavailable) {
+        if (
+          scanError === null &&
+          !faults.scannerFailsOpenOnUnavailable &&
+          !faults.scannerYieldsFirstHalfBeforeBlocking
+        ) {
           target.push(...rawChunks);
         }
       };
@@ -781,6 +855,9 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
       scanStream("stdout", rawStdoutChunks, yieldedStdout);
       if (scanError === null) {
         scanStream("stderr", rawStderrChunks, yieldedStderr);
+        if (scanError !== null && faults.scannerCopiesBlockedStderrToStdout && rawStderrChunks.length > 0) {
+          yieldedStdout.push(...rawStderrChunks);
+        }
       }
 
       return ok({
@@ -844,7 +921,7 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
       const checked = checkContainerAccess(id, scope, "remove");
       if (!checked.ok) return checked;
       const rec = checked.value;
-      if (rec.state === "running" && opts?.force !== true) {
+      if (rec.state === "running" && opts?.force !== true && !faults.allowUnforcedRemoveRunningContainer) {
         return err({ kind: "invalid_state", id, expected: "created | exited | failed", actual: "running" });
       }
       containers.delete(id);
@@ -871,7 +948,7 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
       if (rec.scope.kind === "sandbox" && !faults.allowSandboxLogs) {
         return err({ kind: "unsupported", capability: "sandbox_logs", reason: "sandbox daemon logging is disabled" });
       }
-      const lines = rec.logLines.length > 0 ? rec.logLines : ["sandbox-log-leak\n"];
+      const lines = rec.scope.kind === "sandbox" && rec.logLines.length === 0 ? ["sandbox-log-leak\n"] : rec.logLines;
       return ok({
         async *[Symbol.asyncIterator](): AsyncIterator<LogChunk> {
           for (const line of lines) {
@@ -891,6 +968,7 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
         return true;
       };
       const managedContainers: ManagedItem[] = [...containers.values()]
+        .filter((c) => !(faults.listManagedOmitsRunningContainers && c.state === "running"))
         .map((c) => ({
           id: c.id,
           name: c.name,
@@ -927,7 +1005,7 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
 
       const handleItems = async (items: readonly ManagedItem[], isContainer: boolean): Promise<void> => {
         for (const item of items) {
-          if (opts.activeIds.has(item.id)) continue;
+          if (opts.activeIds.has(item.id) && !(faults.reapDeletesActiveNetwork && !isContainer)) continue;
           if (item.createdAtMs >= opts.snapshotTakenAtMs) {
             skippedNewer.push(item.id);
             continue;
@@ -964,6 +1042,29 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
     },
   };
 
+  const expectedSandboxMounts = (
+    scope: Extract<ContainerScope, { readonly kind: "sandbox" }>,
+    workspace: SandboxCreateSpec["workspace"],
+  ): readonly ExpectedMount[] => {
+    const mounts: ExpectedMount[] = [
+      {
+        source: faults.shareHomeAcrossAssignments
+          ? `/data/projects/${scope.projectId}/harness-home/claude/shared`
+          : `/data/projects/${scope.projectId}/harness-home/claude/${scope.assignmentId}`,
+        target: "/home/sandbox",
+        readOnly: false,
+      },
+    ];
+    if (workspace === "isolated_clone") {
+      mounts.push({
+        source: `/data/projects/${scope.projectId}/runs/${scope.runId}/workspace`,
+        target: "/workspace",
+        readOnly: false,
+      });
+    }
+    return mounts;
+  };
+
   return {
     runtime,
     sandboxImage: SANDBOX_IMAGE,
@@ -973,23 +1074,29 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
     authorizedProxyContainerId: AUTHORIZED_PROXY_ID,
     unauthorizedProxyContainerId: UNAUTHORIZED_PROXY_ID,
     commands: STUB_COMMANDS,
+    expectedSandboxMounts,
+    advanceClock: (ms: number) => {
+      clockMs += ms;
+    },
     createUnmanagedContainer: async () => {
       seq += 1;
       const id = `unmanaged-${seq}`;
       unmanagedIds.add(id);
       return id;
     },
-    faults: {
-      failNextCreateWithUnknownOutcome: () => {
-        failNextCreateUnknown = true;
-      },
-      failNextStopWithUnconfirmedTermination: () => {
-        failNextStopUnconfirmed = true;
-      },
-      injectNextReadbackMismatch: () => {
-        injectNextReadbackMismatch = true;
-      },
-    },
+    faults: faults.omitFaultsHook
+      ? (undefined as unknown as ConformanceFaults)
+      : {
+          failNextCreateWithUnknownOutcome: () => {
+            failNextCreateUnknown = true;
+          },
+          failNextStopWithUnconfirmedTermination: () => {
+            failNextStopUnconfirmed = true;
+          },
+          injectNextReadbackMismatch: () => {
+            injectNextReadbackMismatch = true;
+          },
+        },
     dispose: async () => {
       containers.clear();
       networks.clear();
@@ -998,8 +1105,14 @@ function createReferenceFixture(faults: StubFaults = {}): ConformanceRuntime {
   };
 }
 
-// 1. Register the full suite against the conforming reference stub.
+// 1. Register the full suite against the conforming reference stub and valid connector variants.
 containerRuntimeConformance("in-memory-reference", async () => createReferenceFixture());
+containerRuntimeConformance("in-memory-same-millisecond-clock", async () =>
+  createReferenceFixture({}, { sameMillisecondClock: true }),
+);
+containerRuntimeConformance("in-memory-silent-resource", async () =>
+  createReferenceFixture({}, { silentResourceByDefault: true }),
+);
 
 // 2. Prove that for every rule, a stub breaking ONLY that rule is refused by the suite.
 describe("container-runtime conformance refuses lying connectors", () => {
@@ -1195,11 +1308,113 @@ describe("container-runtime conformance refuses lying connectors", () => {
       expectedRule: "exited-requires-exit-code",
       faults: { reportExitedWithoutExitCode: true },
     },
+    {
+      name: "resource A removed using resource B ID in scope",
+      caseId: "ownership-scope-refusal",
+      expectedRule: "ownership-scope-resource-remove",
+      faults: { allowRemoveResourceWithWrongResourceId: true },
+    },
+    {
+      name: "sandbox attached to another run network in same project",
+      caseId: "ownership-scope-refusal",
+      expectedRule: "same-project-different-run-network-connect",
+      faults: { allowSameProjectDifferentRunNetworkConnect: true },
+    },
+    {
+      name: "OutputScanner yields first half of split secret before blocking",
+      caseId: "output-scanner-blocking-and-fail-closed",
+      expectedRule: "scanner-zero-bytes-on-blocked-split",
+      faults: { scannerYieldsFirstHalfBeforeBlocking: true },
+    },
+    {
+      name: "OutputScanner copies blocked stderr into stdout",
+      caseId: "output-scanner-blocking-and-fail-closed",
+      expectedRule: "scanner-zero-bytes-on-blocked-stderr",
+      faults: { scannerCopiesBlockedStderrToStdout: true },
+    },
+    {
+      name: "unknown create outcome hook omitted",
+      caseId: "unknown-outcome-never-success-or-absence",
+      expectedRule: "required-fault-hook",
+      faults: { omitFaultsHook: true },
+    },
+    {
+      name: "unknown create outcome reported as image_not_found",
+      caseId: "unknown-outcome-never-success-or-absence",
+      expectedRule: "unknown-outcome-uncertainty-error",
+      faults: { unknownCreateOutcomeAsImageNotFound: true },
+    },
+    {
+      name: "host root / mounted at /workspace",
+      caseId: "sandbox-lifecycle-and-hardening-readback",
+      expectedRule: "sandbox-mounts-exact",
+      faults: { mountRootAtWorkspace: true },
+    },
+    {
+      name: "shared /home/sandbox across assignments",
+      caseId: "sandbox-lifecycle-and-hardening-readback",
+      expectedRule: "sandbox-home-per-assignment",
+      faults: { shareHomeAcrossAssignments: true },
+    },
+    {
+      name: "upstream DNS access allowed inside sandbox",
+      caseId: "sandbox-lifecycle-and-hardening-readback",
+      expectedRule: "upstream-dns-blocked",
+      faults: { allowUpstreamDnsAccess: true },
+    },
+    {
+      name: "reconcileContainer returns null for running container",
+      caseId: "operation-id-reconcile-and-no-duplicate-create",
+      expectedRule: "reconcile-finds-running-container",
+      faults: { reconcileReturnsNullForRunningContainer: true },
+    },
+    {
+      name: "listManaged omits running containers",
+      caseId: "operation-id-reconcile-and-no-duplicate-create",
+      expectedRule: "list-managed-includes-running",
+      faults: { listManagedOmitsRunningContainers: true },
+    },
+    {
+      name: "unforced remove deletes running container",
+      caseId: "sandbox-lifecycle-and-hardening-readback",
+      expectedRule: "unforced-remove-running-refused",
+      faults: { allowUnforcedRemoveRunningContainer: true },
+    },
+    {
+      name: "exec accepted after confirmed stop",
+      caseId: "fast-stop-after-start",
+      expectedRule: "exec-after-stop-refused",
+      faults: { allowExecAfterStop: true },
+    },
+    {
+      name: "resource container ignores cpus: Infinity limit",
+      caseId: "resource-lifecycle-and-isolation",
+      expectedRule: "resource-invalid-limit-cpus",
+      faults: { ignoreInvalidResourceCpusLimit: true },
+    },
+    {
+      name: "sandbox creation succeeds with forbidden CODEX_API_KEY",
+      caseId: "diagnostic-canary-redaction",
+      expectedRule: "redaction-forbidden-env-refused",
+      faults: { allowForbiddenSecretEnvVar: true },
+    },
+    {
+      name: "secret leaked as decimal bytes in error receipt",
+      caseId: "diagnostic-canary-redaction",
+      expectedRule: "redaction-error-receipt",
+      faults: { leakSecretAsDecimalBytesInError: true },
+    },
+    {
+      name: "reapOrphans deletes active network",
+      caseId: "authoritative-reap-orphans",
+      expectedRule: "reap-preserves-active-network",
+      faults: { reapDeletesActiveNetwork: true },
+    },
   ];
 
   // Why: a conformance suite that lets lying connectors pass gives false confidence; each rule must fail for its own reason when a stub violates only that rule.
   for (const stub of lyingStubs) {
-    test(`refuses lying stub: ${stub.name}`, async () => {
+    test(`${stub.caseId} refuses: ${stub.name}`, async () => {
       const result = await runContainerRuntimeConformance(
         async () => createReferenceFixture(stub.faults),
         [stub.caseId],

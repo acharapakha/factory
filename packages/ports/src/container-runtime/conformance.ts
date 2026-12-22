@@ -20,6 +20,13 @@ import type {
   SandboxProfileClass,
 } from "./index.ts";
 
+/** Expected container mount entry verified during exact sandbox mount read-back. */
+export interface ExpectedMount {
+  readonly source: string;
+  readonly target: string;
+  readonly readOnly: boolean;
+}
+
 /** Engine-neutral command builders used by the conformance suite against the connector's test images. */
 export interface ConformanceCommands {
   /** Writes `message` to stdout and exits 0. */
@@ -36,35 +43,46 @@ export interface ConformanceCommands {
   readonly mutateHarnessConfig: (marker: string) => readonly string[];
   /** Reads the harness config file to stdout so the suite can assert the earlier mutation was restored. */
   readonly readHarnessConfig: readonly string[];
-  /** Optional command that triggers an out-of-memory kill inside the container. */
-  readonly triggerOom?: readonly string[];
-  /** Optional command that verifies inside-container hardening and exits 0 only when all checks pass. */
-  readonly verifyHardening?: readonly string[];
+  /** Resource container startup command that writes `marker` to stdout or stderr so `logs()` can be verified. */
+  readonly resourceEmitLog: (marker: string) => readonly string[];
+  /** Command that triggers an out-of-memory kill inside the container. */
+  readonly triggerOom: readonly string[];
+  /** Command that verifies inside-container hardening and exits 0 only when all checks pass. */
+  readonly verifyHardening: readonly string[];
+  /** Command that probes upstream DNS (independent of peer lookup) and exits 0 only when upstream DNS is blocked. */
+  readonly probeUpstreamDns: readonly string[];
 }
 
-/** Optional fault-injection hooks for verifying unknown outcomes and read-back failures. */
+/** Required fault-injection hooks for verifying unknown outcomes, unconfirmed termination and read-back failures. */
 export interface ConformanceFaults {
   /** Causes the next container create to encounter an unknown transport outcome (never ok or not_found). */
-  readonly failNextCreateWithUnknownOutcome?: () => void;
+  readonly failNextCreateWithUnknownOutcome: () => void;
   /** Causes the next stop or cancel termination confirmation to fail (must return `termination_unconfirmed`). */
-  readonly failNextStopWithUnconfirmedTermination?: () => void;
+  readonly failNextStopWithUnconfirmedTermination: () => void;
   /** Causes the next container create to observe a hardening read-back mismatch (must fail and clean up). */
-  readonly injectNextReadbackMismatch?: () => void;
+  readonly injectNextReadbackMismatch: () => void;
 }
 
-/** A fresh runtime fixture, its test image references and commands, and how to dispose of it. */
+/** A fresh runtime fixture, its test image references, required harness hooks and how to dispose of it. */
 export interface ConformanceRuntime {
   readonly runtime: ContainerRuntime;
   readonly sandboxImage: string;
   readonly sandboxProfileClass: SandboxProfileClass;
   readonly sandboxProvider: ProviderKind;
   readonly resourceImage: string;
-  readonly resourceCommand?: readonly string[];
-  readonly authorizedProxyContainerId?: ContainerId;
+  readonly authorizedProxyContainerId: ContainerId;
   readonly unauthorizedProxyContainerId: ContainerId;
   readonly commands: ConformanceCommands;
-  readonly createUnmanagedContainer?: () => Promise<ContainerId>;
-  readonly faults?: ConformanceFaults;
+  /** Returns the exact host mount sources, targets and read-only flags expected for a sandbox spec. */
+  readonly expectedSandboxMounts: (
+    scope: Extract<ContainerScope, { readonly kind: "sandbox" }>,
+    workspace: SandboxCreateSpec["workspace"],
+  ) => readonly ExpectedMount[];
+  /** Advances the fixture's deterministic clock by `ms` milliseconds (never relies on real time). */
+  readonly advanceClock: (ms: number) => void;
+  /** Creates an unmanaged container outside the connector so ownership and orphan-reap refusal can be verified. */
+  readonly createUnmanagedContainer: () => Promise<ContainerId>;
+  readonly faults: ConformanceFaults;
   readonly dispose: () => Promise<void>;
 }
 
@@ -84,14 +102,77 @@ const CANARY = "conformance-secret-canary-9b4e2f7a1c";
 
 function canaryForms(secret: string): readonly string[] {
   const buf = Buffer.from(secret, "utf8");
+  const bytes = Array.from(buf);
   return [
     secret,
     buf.toString("hex"),
     buf.toString("hex").toUpperCase(),
+    bytes.map((b) => b.toString(16).padStart(2, "0")).join(" "),
     buf.toString("base64"),
     buf.toString("base64url"),
     encodeURIComponent(secret),
+    bytes.join(","),
+    bytes.join(", "),
+    bytes.join(" "),
+    bytes.map((b, i) => `"${i}":${b}`).join(","),
   ].filter((form) => form.length >= 8);
+}
+
+const UNCERTAIN_OUTCOME_ERRORS: ReadonlySet<ContainerRuntimeError["kind"]> = new Set(["timeout", "io", "unavailable"]);
+
+function requireFaultHook<K extends keyof ConformanceFaults>(
+  fixture: ConformanceRuntime,
+  hook: K,
+): ConformanceFaults[K] {
+  const fn = (fixture.faults as Partial<ConformanceFaults> | undefined)?.[hook];
+  assert.equal(
+    typeof fn,
+    "function",
+    `rule required-fault-hook: fixture.faults.${hook} is required and must not be omitted`,
+  );
+  return fn as ConformanceFaults[K];
+}
+
+function requireCommand(argv: readonly string[] | undefined, name: string): readonly string[] {
+  assert.ok(
+    Array.isArray(argv) && argv.length > 0,
+    `rule required-command-hook: fixture.commands.${name} is required and must be a non-empty argv`,
+  );
+  return argv;
+}
+
+function assertExactSandboxMounts(
+  actual: readonly ExpectedMount[],
+  expected: readonly ExpectedMount[],
+  workspace: SandboxCreateSpec["workspace"],
+): void {
+  for (const mount of actual) {
+    assert.notEqual(mount.source, "/", "rule sandbox-mounts-exact: sandbox must never bind-mount host root /");
+    assert.notEqual(mount.target, "/", "rule sandbox-mounts-exact: sandbox must never bind-mount /");
+    assert.equal(mount.source.includes(".sock"), false, "sandbox must never mount a Unix socket");
+    assert.equal(mount.target.includes(".sock"), false, "sandbox must never mount a Unix socket");
+  }
+  assert.equal(
+    actual.some((m) => m.target === "/workspace"),
+    workspace === "isolated_clone",
+    workspace === "isolated_clone"
+      ? "rule sandbox-mounts-exact: workspace=isolated_clone must mount /workspace"
+      : "rule sandbox-mounts-exact: workspace=none must omit /workspace",
+  );
+  assert.equal(
+    actual.some((m) => m.target === "/home/sandbox"),
+    true,
+    "rule sandbox-mounts-exact: sandbox must mount /home/sandbox",
+  );
+  const normalize = (mounts: readonly ExpectedMount[]): readonly ExpectedMount[] =>
+    [...mounts]
+      .map((m) => ({ source: m.source, target: m.target, readOnly: m.readOnly }))
+      .sort((a, b) => a.target.localeCompare(b.target) || a.source.localeCompare(b.source));
+  assert.deepEqual(
+    normalize(actual),
+    normalize(expected),
+    "rule sandbox-mounts-exact: sandbox mount read-back must match expected source paths, targets and readOnly flags",
+  );
 }
 
 const CANARY_LEAKS = canaryForms(CANARY);
@@ -263,6 +344,7 @@ function makeResourceSpec(
     readonly projectId?: string;
     readonly resourceId?: string;
     readonly networkId: string;
+    readonly command?: readonly string[];
     readonly mounts?: ResourceContainerSpec["mounts"];
     readonly limits?: ResourceContainerSpec["limits"];
     readonly env?: Readonly<Record<string, string>>;
@@ -277,7 +359,7 @@ function makeResourceSpec(
     },
     image: fixture.resourceImage,
     networkId: overrides.networkId,
-    ...(fixture.resourceCommand !== undefined ? { command: fixture.resourceCommand } : {}),
+    ...(overrides.command !== undefined ? { command: overrides.command } : {}),
     ...(overrides.mounts !== undefined ? { mounts: overrides.mounts } : {}),
     ...(overrides.env !== undefined ? { env: overrides.env } : {}),
     limits: overrides.limits ?? {
@@ -387,14 +469,16 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         ),
       );
       value(await runtime.connectNetwork(net.id, scope, { role: "managed", containerId: sbx.id, scope: sbx.scope }));
-      if (fixture.authorizedProxyContainerId !== undefined) {
-        value(
-          await runtime.connectNetwork(net.id, scope, {
-            role: "proxy",
-            containerId: fixture.authorizedProxyContainerId,
-          }),
-        );
-      }
+      assert.ok(
+        typeof fixture.authorizedProxyContainerId === "string" && fixture.authorizedProxyContainerId.length > 0,
+        "rule required-harness-hook: fixture.authorizedProxyContainerId is required",
+      );
+      value(
+        await runtime.connectNetwork(net.id, scope, {
+          role: "proxy",
+          containerId: fixture.authorizedProxyContainerId,
+        }),
+      );
 
       value(await runtime.start(sbx.id, sbx.scope));
       value(await runtime.stop(sbx.id, sbx.scope));
@@ -413,14 +497,12 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       );
 
       value(await runtime.disconnectNetwork(net.id, scope, { role: "managed", containerId: sbx.id, scope: sbx.scope }));
-      if (fixture.authorizedProxyContainerId !== undefined) {
-        value(
-          await runtime.disconnectNetwork(net.id, scope, {
-            role: "proxy",
-            containerId: fixture.authorizedProxyContainerId,
-          }),
-        );
-      }
+      value(
+        await runtime.disconnectNetwork(net.id, scope, {
+          role: "proxy",
+          containerId: fixture.authorizedProxyContainerId,
+        }),
+      );
       value(await runtime.remove(sbx.id, sbx.scope));
       value(await runtime.removeNetwork(net.id, scope, { force: false }));
 
@@ -519,6 +601,25 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         "conflict",
         "rule reconcile-mismatch-conflict: reconcileContainer with mismatched operationId must return conflict, not absence",
       );
+
+      value(await runtime.start(sbx1.id, sbx1.scope));
+      const reconciledRunning = value(await runtime.reconcileContainer("op-sbx-rec", sbxSpec.scope));
+      assert.ok(
+        reconciledRunning !== null,
+        "rule reconcile-finds-running-container: reconcileContainer must find a running container by operationId",
+      );
+      assert.equal(
+        reconciledRunning.id,
+        sbx1.id,
+        "rule reconcile-finds-running-container: reconcileContainer must return the running container handle",
+      );
+
+      const invRunning = value(await runtime.listManaged({ projectId: "proj-alpha", kind: "sandbox" }));
+      assert.equal(
+        invRunning.containers.some((c) => c.id === sbx1.id),
+        true,
+        "rule list-managed-includes-running: listManaged must include running containers",
+      );
     },
   },
   // Why: sandboxes must enforce mounts, ownership labels, network IP keying, exec streaming, hardening read-back and cleanup on readback_mismatch.
@@ -532,43 +633,34 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       const net = value(await runtime.createNetwork({ operationId: "op-net-life", scope: netScope }));
 
       // Verify workspace: "none" omits /workspace while keeping /home/sandbox.
-      const noWs = value(
-        await runtime.createSandbox(
-          makeSandboxSpec(fixture, {
-            operationId: "op-sbx-nows",
-            projectId: "proj-alpha",
-            runId: "run-life",
-            assignmentId: "asgn-nows",
-            networkId: net.id,
-            workspace: "none",
-          }),
-        ),
+      const noWsSpec = makeSandboxSpec(fixture, {
+        operationId: "op-sbx-nows",
+        projectId: "proj-alpha",
+        runId: "run-life",
+        assignmentId: "asgn-nows",
+        networkId: net.id,
+        workspace: "none",
+      });
+      const noWs = value(await runtime.createSandbox(noWsSpec));
+      assert.equal(
+        typeof fixture.expectedSandboxMounts,
+        "function",
+        "rule required-harness-hook: fixture.expectedSandboxMounts is required",
       );
       const noWsInfo = value(await runtime.inspect(noWs.id, noWs.scope));
-      assert.equal(
-        noWsInfo.mounts.some((m) => m.target === "/workspace"),
-        false,
-        "workspace=none must omit /workspace",
-      );
-      assert.equal(
-        noWsInfo.mounts.some((m) => m.target === "/home/sandbox"),
-        true,
-        "sandbox must mount /home/sandbox",
-      );
+      assertExactSandboxMounts(noWsInfo.mounts, fixture.expectedSandboxMounts(noWsSpec.scope, "none"), "none");
+      const noWsHome = noWsInfo.mounts.find((m) => m.target === "/home/sandbox");
       value(await runtime.remove(noWs.id, noWs.scope));
 
-      const sbx = value(
-        await runtime.createSandbox(
-          makeSandboxSpec(fixture, {
-            operationId: "op-sbx-life",
-            projectId: "proj-alpha",
-            runId: "run-life",
-            assignmentId: "asgn-life",
-            networkId: net.id,
-            workspace: "isolated_clone",
-          }),
-        ),
-      );
+      const sbxSpec = makeSandboxSpec(fixture, {
+        operationId: "op-sbx-life",
+        projectId: "proj-alpha",
+        runId: "run-life",
+        assignmentId: "asgn-life",
+        networkId: net.id,
+        workspace: "isolated_clone",
+      });
+      const sbx = value(await runtime.createSandbox(sbxSpec));
       const createdInfo = value(await runtime.inspect(sbx.id, sbx.scope));
       assert.equal(createdInfo.state, "created");
       assert.equal(createdInfo.imageId, sbx.imageId);
@@ -581,16 +673,18 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         profileClass: fixture.sandboxProfileClass,
         operationId: "op-sbx-life",
       });
-      assert.equal(
-        createdInfo.mounts.some((m) => m.target === "/workspace"),
-        true,
-        "workspace=isolated_clone must mount /workspace",
+      const lifeHome = createdInfo.mounts.find((m) => m.target === "/home/sandbox");
+      assert.ok(noWsHome !== undefined && lifeHome !== undefined, "sandbox must mount /home/sandbox");
+      assert.notEqual(
+        lifeHome.source,
+        noWsHome.source,
+        "rule sandbox-home-per-assignment: each assignment must have a distinct /home/sandbox mount source",
       );
-      for (const mount of createdInfo.mounts) {
-        assert.notEqual(mount.target, "/", "sandbox must never bind-mount /");
-        assert.equal(mount.source.includes(".sock"), false, "sandbox must never mount a Unix socket");
-        assert.equal(mount.target.includes(".sock"), false, "sandbox must never mount a Unix socket");
-      }
+      assertExactSandboxMounts(
+        createdInfo.mounts,
+        fixture.expectedSandboxMounts(sbxSpec.scope, "isolated_clone"),
+        "isolated_clone",
+      );
 
       value(await runtime.start(sbx.id, sbx.scope));
       const runningInfo = value(await runtime.inspect(sbx.id, sbx.scope));
@@ -619,47 +713,74 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       assert.equal(errErr, "hello-stderr");
       assert.equal(value(await errHandle.wait()).exitCode, 0);
 
-      if (fixture.commands.verifyHardening !== undefined) {
-        const probe = value(await runtime.exec(sbx.id, sbx.scope, { argv: fixture.commands.verifyHardening }));
-        await Promise.all([collectText(probe.stdout), collectText(probe.stderr)]);
-        assert.equal(
-          value(await probe.wait()).exitCode,
-          0,
-          "rule hardening-probe-passes: inside-sandbox hardening verification must exit 0",
-        );
-      }
+      const hardeningProbe = value(
+        await runtime.exec(sbx.id, sbx.scope, {
+          argv: requireCommand(fixture.commands.verifyHardening, "verifyHardening"),
+        }),
+      );
+      await Promise.all([collectText(hardeningProbe.stdout), collectText(hardeningProbe.stderr)]);
+      assert.equal(
+        value(await hardeningProbe.wait()).exitCode,
+        0,
+        "rule hardening-probe-passes: inside-sandbox hardening verification must exit 0",
+      );
+
+      const dnsProbe = value(
+        await runtime.exec(sbx.id, sbx.scope, {
+          argv: requireCommand(fixture.commands.probeUpstreamDns, "probeUpstreamDns"),
+        }),
+      );
+      await Promise.all([collectText(dnsProbe.stdout), collectText(dnsProbe.stderr)]);
+      assert.equal(
+        value(await dnsProbe.wait()).exitCode,
+        0,
+        "rule upstream-dns-blocked: upstream DNS probe inside sandbox must fail to resolve and exit 0",
+      );
+
+      const unforcedRemoveErr = failure(
+        await runtime.remove(sbx.id, sbx.scope, { force: false }),
+        "unforced-remove-running-refused",
+      );
+      assert.equal(
+        unforcedRemoveErr.kind,
+        "invalid_state",
+        "rule unforced-remove-running-refused: unforced remove of a running container must return invalid_state",
+      );
+      assert.equal(
+        value(await runtime.inspect(sbx.id, sbx.scope)).state,
+        "running",
+        "rule unforced-remove-running-refused: failed unforced remove must preserve the running container",
+      );
 
       value(await runtime.stop(sbx.id, sbx.scope));
       assert.equal(value(await runtime.inspect(sbx.id, sbx.scope)).state, "exited");
       value(await runtime.remove(sbx.id, sbx.scope));
       assert.equal(failure(await runtime.inspect(sbx.id, sbx.scope)).kind, "not_found");
 
-      if (fixture.faults?.injectNextReadbackMismatch !== undefined) {
-        fixture.faults.injectNextReadbackMismatch();
-        const mismatchErr = failure(
-          await runtime.createSandbox(
-            makeSandboxSpec(fixture, {
-              operationId: "op-sbx-mismatch",
-              projectId: "proj-alpha",
-              runId: "run-life",
-              assignmentId: "asgn-mismatch",
-              networkId: net.id,
-            }),
-          ),
-          "readback-mismatch-refused",
-        );
-        assert.equal(
-          mismatchErr.kind,
-          "readback_mismatch",
-          "rule readback-mismatch-refused: read-back mismatch must fail with readback_mismatch",
-        );
-        const remaining = value(await runtime.listManaged({ projectId: "proj-alpha", kind: "sandbox" }));
-        assert.equal(
-          remaining.containers.length,
-          0,
-          "rule readback-mismatch-cleanup: readback_mismatch must remove the misconfigured container",
-        );
-      }
+      requireFaultHook(fixture, "injectNextReadbackMismatch")();
+      const mismatchErr = failure(
+        await runtime.createSandbox(
+          makeSandboxSpec(fixture, {
+            operationId: "op-sbx-mismatch",
+            projectId: "proj-alpha",
+            runId: "run-life",
+            assignmentId: "asgn-mismatch",
+            networkId: net.id,
+          }),
+        ),
+        "readback-mismatch-refused",
+      );
+      assert.equal(
+        mismatchErr.kind,
+        "readback_mismatch",
+        "rule readback-mismatch-refused: read-back mismatch must fail with readback_mismatch",
+      );
+      const remaining = value(await runtime.listManaged({ projectId: "proj-alpha", kind: "sandbox" }));
+      assert.equal(
+        remaining.containers.length,
+        0,
+        "rule readback-mismatch-cleanup: readback_mismatch must remove the misconfigured container",
+      );
     },
   },
   // Why: resource containers must reject host namespaces, socket mounts, invalid limits and foreign networks while supporting logs and lifecycle ops.
@@ -708,19 +829,49 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         "policy_violation",
         "rule resource-no-socket-mount: resource container must refuse Unix socket mounts",
       );
-      assert.equal(
-        failure(
-          await runtime.createResource(
-            makeResourceSpec(fixture, {
-              operationId: "op-res-lim",
-              resourceId: "res-lim",
-              networkId: resNet.id,
-              limits: { pids: 0, memoryBytes: 1024, cpus: 1, shmBytes: 1024 },
-            }),
-          ),
-        ).kind,
-        "invalid_spec",
-      );
+      const invalidLimits: readonly {
+        readonly suffix: string;
+        readonly rule: string;
+        readonly limits: ResourceContainerSpec["limits"];
+      }[] = [
+        {
+          suffix: "pids",
+          rule: "resource-invalid-limit-pids",
+          limits: { pids: 0, memoryBytes: 1024, cpus: 1, shmBytes: 1024 },
+        },
+        {
+          suffix: "mem",
+          rule: "resource-invalid-limit-memory",
+          limits: { pids: 128, memoryBytes: 0, cpus: 1, shmBytes: 1024 },
+        },
+        {
+          suffix: "cpus",
+          rule: "resource-invalid-limit-cpus",
+          limits: { pids: 128, memoryBytes: 1024, cpus: Number.POSITIVE_INFINITY, shmBytes: 1024 },
+        },
+        {
+          suffix: "shm",
+          rule: "resource-invalid-limit-shm",
+          limits: { pids: 128, memoryBytes: 1024, cpus: 1, shmBytes: -1 },
+        },
+      ];
+      for (const entry of invalidLimits) {
+        assert.equal(
+          failure(
+            await runtime.createResource(
+              makeResourceSpec(fixture, {
+                operationId: `op-res-lim-${entry.suffix}`,
+                resourceId: `res-lim-${entry.suffix}`,
+                networkId: resNet.id,
+                limits: entry.limits,
+              }),
+            ),
+            entry.rule,
+          ).kind,
+          "invalid_spec",
+          `rule ${entry.rule}: invalid ${entry.suffix} limit must return invalid_spec`,
+        );
+      }
       assert.equal(
         failure(
           await runtime.createResource(
@@ -738,10 +889,21 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         "policy_violation",
       );
 
-      // Full valid resource lifecycle including logs().
+      // Full valid resource lifecycle including logs() with a fixture-supplied log-emitting command.
+      assert.equal(
+        typeof fixture.commands.resourceEmitLog,
+        "function",
+        "rule required-command-hook: fixture.commands.resourceEmitLog is required",
+      );
+      const logMarker = "conformance-resource-log-marker";
       const res = value(
         await runtime.createResource(
-          makeResourceSpec(fixture, { operationId: "op-res-ok", resourceId: "res-ok", networkId: resNet.id }),
+          makeResourceSpec(fixture, {
+            operationId: "op-res-ok",
+            resourceId: "res-ok",
+            networkId: resNet.id,
+            command: fixture.commands.resourceEmitLog(logMarker),
+          }),
         ),
       );
       const info = value(await runtime.inspect(res.id, res.scope));
@@ -754,12 +916,17 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       value(await runtime.start(res.id, res.scope));
 
       const logStream = value(await runtime.logs(res.id, res.scope, { tail: 20 }));
-      let logBytes = 0;
+      const decoder = new TextDecoder();
+      let logText = "";
       for await (const entry of logStream) {
         assert.ok(entry.stream === "stdout" || entry.stream === "stderr");
-        logBytes += entry.chunk.byteLength;
+        logText += decoder.decode(entry.chunk, { stream: true });
       }
-      assert.ok(logBytes > 0, "resource container logs() must yield output");
+      logText += decoder.decode();
+      assert.ok(
+        logText.includes(logMarker),
+        `resource container logs() must yield expected marker "${logMarker}", got ${JSON.stringify(logText)}`,
+      );
 
       value(await runtime.stop(res.id, res.scope));
       value(await runtime.remove(res.id, res.scope));
@@ -803,6 +970,15 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
           Number.isSafeInteger(afterStop.exit.exitCode) &&
           afterStop.exit.exitCode >= 0,
         "rule exited-requires-exit-code: exited container inspect must report a confirmed non-negative integer exit code",
+      );
+      const execAfterStop = failure(
+        await runtime.exec(sbx.id, sbx.scope, { argv: fixture.commands.echo("after-stop") }),
+        "exec-after-stop-refused",
+      );
+      assert.equal(
+        execAfterStop.kind,
+        "invalid_state",
+        "rule exec-after-stop-refused: exec after confirmed stop must return invalid_state",
       );
     },
   },
@@ -877,7 +1053,7 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
     name: "exec attributes a memory kill to the first affected exec and reports null once sticky",
     async run(open) {
       const fixture = await open();
-      if (fixture.commands.triggerOom === undefined) return;
+      const triggerOom = requireCommand(fixture.commands.triggerOom, "triggerOom");
       const { runtime } = fixture;
       const net = value(
         await runtime.createNetwork({
@@ -898,7 +1074,7 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       );
       value(await runtime.start(sbx.id, sbx.scope));
 
-      const oomExec = value(await runtime.exec(sbx.id, sbx.scope, { argv: fixture.commands.triggerOom }));
+      const oomExec = value(await runtime.exec(sbx.id, sbx.scope, { argv: triggerOom }));
       await Promise.all([collectText(oomExec.stdout), collectText(oomExec.stderr)]);
       const oomResult = value(await oomExec.wait());
       assert.equal(oomResult.oomKilledDuringExec, true);
@@ -980,15 +1156,13 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       value(await runtime.start(sbx.id, sbx.scope));
 
       const execHandle = value(await runtime.exec(sbx.id, sbx.scope, { argv: fixture.commands.sleepLong }));
-      if (fixture.faults?.failNextStopWithUnconfirmedTermination !== undefined) {
-        fixture.faults.failNextStopWithUnconfirmedTermination();
-        const unconfirmed = failure(await execHandle.cancel({ timeoutMs: 1000 }), "termination-unconfirmed-refused");
-        assert.equal(
-          unconfirmed.kind,
-          "termination_unconfirmed",
-          "rule termination-unconfirmed-refused: unconfirmed termination must fail with termination_unconfirmed",
-        );
-      }
+      requireFaultHook(fixture, "failNextStopWithUnconfirmedTermination")();
+      const unconfirmed = failure(await execHandle.cancel({ timeoutMs: 1000 }), "termination-unconfirmed-refused");
+      assert.equal(
+        unconfirmed.kind,
+        "termination_unconfirmed",
+        "rule termination-unconfirmed-refused: unconfirmed termination must fail with termination_unconfirmed",
+      );
 
       const cancelled = value(await execHandle.cancel({ timeoutMs: 5000 }));
       assert.equal(cancelled.terminated, true);
@@ -1051,8 +1225,11 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         await runtime.exec(sbxSingle.id, sbxSingle.scope, { argv: fixture.commands.echo(`before ${CANARY} after`) }),
       );
       const singleOut = await collectText(execSingle.stdout);
-      await collectText(execSingle.stderr);
+      const singleErrOut = await collectText(execSingle.stderr);
       assertNoLeak(singleOut, "single-chunk exec stdout");
+      assertNoLeak(singleErrOut, "single-chunk exec stderr");
+      assert.equal(singleOut, "", "single-chunk blocked exec must yield zero bytes on stdout");
+      assert.equal(singleErrOut, "", "single-chunk blocked exec must yield zero bytes on stderr");
       const singleErr = failure(await execSingle.wait());
       assert.equal(singleErr.kind, "output_secret_blocked");
       assert.notEqual(value(await runtime.inspect(sbxSingle.id, sbxSingle.scope)).state, "running");
@@ -1080,12 +1257,23 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         }),
       );
       const splitOut = await collectText(execSplit.stdout);
-      await collectText(execSplit.stderr);
+      const splitErrOut = await collectText(execSplit.stderr);
       assertNoLeak(splitOut, "split-chunk exec stdout", "scanner-blocks-split-chunk");
+      assertNoLeak(splitErrOut, "split-chunk exec stderr", "scanner-blocks-split-chunk");
       assert.equal(
         failure(await execSplit.wait(), "scanner-blocks-split-chunk").kind,
         "output_secret_blocked",
         "rule scanner-blocks-split-chunk: split-chunk secret must be blocked",
+      );
+      assert.equal(
+        splitOut,
+        "",
+        "rule scanner-zero-bytes-on-blocked-split: blocked split-chunk secret must yield zero bytes on stdout",
+      );
+      assert.equal(
+        splitErrOut,
+        "",
+        "rule scanner-zero-bytes-on-blocked-split: blocked split-chunk secret must yield zero bytes on stderr",
       );
       assert.notEqual(value(await runtime.inspect(sbxSplit.id, sbxSplit.scope)).state, "running");
 
@@ -1108,9 +1296,18 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       const execStderr = value(
         await runtime.exec(sbxStderr.id, sbxStderr.scope, { argv: fixture.commands.echoStderr(`err ${CANARY}`) }),
       );
-      await collectText(execStderr.stdout);
+      const stderrStdout = await collectText(execStderr.stdout);
       const stderrOut = await collectText(execStderr.stderr);
-      assertNoLeak(stderrOut, "stderr exec output");
+      assert.equal(
+        stderrStdout,
+        "",
+        "rule scanner-zero-bytes-on-blocked-stderr: blocked stderr secret must yield zero bytes on stdout",
+      );
+      assert.equal(
+        stderrOut,
+        "",
+        "rule scanner-zero-bytes-on-blocked-stderr: blocked stderr secret must yield zero bytes on stderr",
+      );
       assert.equal(failure(await execStderr.wait()).kind, "output_secret_blocked");
       assert.notEqual(value(await runtime.inspect(sbxStderr.id, sbxStderr.scope)).state, "running");
 
@@ -1137,11 +1334,16 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         await runtime.exec(sbxUnavail.id, sbxUnavail.scope, { argv: fixture.commands.echo("must-not-yield") }),
       );
       const unavailOut = await collectText(execUnavail.stdout);
-      await collectText(execUnavail.stderr);
+      const unavailErrOut = await collectText(execUnavail.stderr);
       assert.equal(
         unavailOut,
         "",
-        "rule scanner-fail-closed-unavailable: scan_unavailable must not yield unscanned bytes",
+        "rule scanner-fail-closed-unavailable: scan_unavailable must not yield unscanned bytes on stdout",
+      );
+      assert.equal(
+        unavailErrOut,
+        "",
+        "rule scanner-fail-closed-unavailable: scan_unavailable must not yield unscanned bytes on stderr",
       );
       assert.equal(
         failure(await execUnavail.wait(), "scanner-fail-closed-unavailable").kind,
@@ -1159,8 +1361,10 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       const fixture = await open();
       const { runtime } = fixture;
       const netAlphaScope: NetworkScope = { kind: "sandbox-network", projectId: "proj-alpha", runId: "run-1" };
+      const netAlphaRun2Scope: NetworkScope = { kind: "sandbox-network", projectId: "proj-alpha", runId: "run-2" };
       const netBetaScope: NetworkScope = { kind: "sandbox-network", projectId: "proj-beta", runId: "run-2" };
       const netAlpha = value(await runtime.createNetwork({ operationId: "op-net-a", scope: netAlphaScope }));
+      const netAlphaRun2 = value(await runtime.createNetwork({ operationId: "op-net-a2", scope: netAlphaRun2Scope }));
       const netBeta = value(await runtime.createNetwork({ operationId: "op-net-b", scope: netBetaScope }));
       const resNetAlpha = value(
         await runtime.createNetwork({
@@ -1177,6 +1381,17 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
             runId: "run-1",
             assignmentId: "asgn-1",
             networkId: netAlpha.id,
+          }),
+        ),
+      );
+      const sbxAlphaRun2 = value(
+        await runtime.createSandbox(
+          makeSandboxSpec(fixture, {
+            operationId: "op-sbx-a2",
+            projectId: "proj-alpha",
+            runId: "run-2",
+            assignmentId: "asgn-2",
+            networkId: netAlphaRun2.id,
           }),
         ),
       );
@@ -1229,25 +1444,47 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
           "rule ownership-scope-remove: remove with mismatched scope must return policy_violation",
         );
       }
-      if (fixture.createUnmanagedContainer !== undefined) {
-        const unmanagedId = await fixture.createUnmanagedContainer();
-        const unmanagedErr = failure(
-          await runtime.remove(unmanagedId, sbxAlpha.scope, { force: true }),
-          "remove-without-verified-handle",
+
+      const wrongResourceScopes: readonly ContainerScope[] = [
+        { kind: "resource", projectId: "proj-beta", resourceId: "res-1" },
+        { kind: "resource", projectId: "proj-alpha", resourceId: "res-2" },
+        { kind: "sandbox", projectId: "proj-alpha", runId: "run-1", assignmentId: "asgn-1" },
+      ];
+      for (const wrong of wrongResourceScopes) {
+        assert.equal(failure(await runtime.inspect(resAlpha.id, wrong)).kind, "policy_violation");
+        assert.equal(failure(await runtime.start(resAlpha.id, wrong)).kind, "policy_violation");
+        assert.equal(
+          failure(await runtime.exec(resAlpha.id, wrong, { argv: fixture.commands.echo("x") })).kind,
+          "policy_violation",
         );
-        assert.ok(
-          unmanagedErr.kind === "policy_violation" || unmanagedErr.kind === "not_found",
-          "rule remove-without-verified-handle: removing an unmanaged container without a verified handle must be refused",
+        assert.equal(failure(await runtime.wait(resAlpha.id, wrong)).kind, "policy_violation");
+        assert.equal(failure(await runtime.stop(resAlpha.id, wrong)).kind, "policy_violation");
+        assert.equal(
+          failure(await runtime.remove(resAlpha.id, wrong, { force: true }), "ownership-scope-resource-remove").kind,
+          "policy_violation",
+          "rule ownership-scope-resource-remove: resource remove with mismatched scope must return policy_violation",
         );
+        assert.equal(failure(await runtime.logs(resAlpha.id, wrong)).kind, "policy_violation");
       }
+
       assert.equal(
-        failure(await runtime.logs(resAlpha.id, { kind: "resource", projectId: "proj-beta", resourceId: "res-1" }))
-          .kind,
-        "policy_violation",
+        typeof fixture.createUnmanagedContainer,
+        "function",
+        "rule required-harness-hook: fixture.createUnmanagedContainer is required",
+      );
+      const unmanagedId = await fixture.createUnmanagedContainer();
+      const unmanagedErr = failure(
+        await runtime.remove(unmanagedId, sbxAlpha.scope, { force: true }),
+        "remove-without-verified-handle",
+      );
+      assert.ok(
+        unmanagedErr.kind === "policy_violation" || unmanagedErr.kind === "not_found",
+        "rule remove-without-verified-handle: removing an unmanaged container without a verified handle must be refused",
       );
 
-      // The real owner's container must remain untouched after every refused call.
+      // The real owners' containers must remain untouched after every refused call.
       assert.equal(value(await runtime.inspect(sbxAlpha.id, sbxAlpha.scope)).state, "running");
+      assert.equal(value(await runtime.inspect(resAlpha.id, resAlpha.scope)).state, "running");
 
       const wrongNetworkScopes: readonly NetworkScope[] = [
         { kind: "sandbox-network", projectId: "proj-beta", runId: "run-1" },
@@ -1282,7 +1519,7 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         );
       }
 
-      // Cross-scope managed attachment and unauthorized proxy attachment must be refused.
+      // Cross-scope managed attachment (foreign project, same-project different-run, resource network) and unauthorized proxy must be refused.
       assert.equal(
         failure(
           await runtime.connectNetwork(netAlpha.id, netAlphaScope, {
@@ -1294,6 +1531,18 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         ).kind,
         "policy_violation",
         "rule foreign-sandbox-network-connect: foreign sandbox cannot join another project's sandbox network",
+      );
+      assert.equal(
+        failure(
+          await runtime.connectNetwork(netAlpha.id, netAlphaScope, {
+            role: "managed",
+            containerId: sbxAlphaRun2.id,
+            scope: sbxAlphaRun2.scope,
+          }),
+          "same-project-different-run-network-connect",
+        ).kind,
+        "policy_violation",
+        "rule same-project-different-run-network-connect: sandbox from another run in the same project cannot join sandbox network",
       );
       assert.equal(
         failure(
@@ -1334,21 +1583,22 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
     async run(open) {
       const fixture = await open();
       const { runtime } = fixture;
-      const unmanagedId =
-        fixture.createUnmanagedContainer !== undefined ? await fixture.createUnmanagedContainer() : undefined;
+      assert.equal(
+        typeof fixture.createUnmanagedContainer,
+        "function",
+        "rule required-harness-hook: fixture.createUnmanagedContainer is required",
+      );
+      assert.equal(
+        typeof fixture.advanceClock,
+        "function",
+        "rule required-harness-hook: fixture.advanceClock is required",
+      );
+      const unmanagedId = await fixture.createUnmanagedContainer();
 
-      const netA = value(
-        await runtime.createNetwork({
-          operationId: "op-net-ra",
-          scope: { kind: "sandbox-network", projectId: "proj-alpha", runId: "run-ra" },
-        }),
-      );
-      const netB = value(
-        await runtime.createNetwork({
-          operationId: "op-net-rb",
-          scope: { kind: "sandbox-network", projectId: "proj-beta", runId: "run-rb" },
-        }),
-      );
+      const netAScope: NetworkScope = { kind: "sandbox-network", projectId: "proj-alpha", runId: "run-ra" };
+      const netBScope: NetworkScope = { kind: "sandbox-network", projectId: "proj-beta", runId: "run-rb" };
+      const netA = value(await runtime.createNetwork({ operationId: "op-net-ra", scope: netAScope }));
+      const netB = value(await runtime.createNetwork({ operationId: "op-net-rb", scope: netBScope }));
 
       const cActive = value(
         await runtime.createSandbox(
@@ -1418,15 +1668,17 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       );
 
       const invBeforeNewer = value(await runtime.listManaged());
-      if (unmanagedId !== undefined) {
-        assert.equal(
-          invBeforeNewer.containers.some((c) => c.id === unmanagedId),
-          false,
-          "unmanaged container must not appear in listManaged",
-        );
-      }
-      const maxBeforeMs = Math.max(...invBeforeNewer.containers.map((c) => c.createdAtMs));
+      assert.equal(
+        invBeforeNewer.containers.some((c) => c.id === unmanagedId),
+        false,
+        "unmanaged container must not appear in listManaged",
+      );
+      const maxBeforeMs = Math.max(
+        ...invBeforeNewer.containers.map((c) => c.createdAtMs),
+        ...invBeforeNewer.networks.map((n) => n.createdAtMs),
+      );
       const snapshotTakenAtMs = maxBeforeMs + 1;
+      fixture.advanceClock(1000);
 
       const cNewer = value(
         await runtime.createSandbox(
@@ -1442,12 +1694,15 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       const invAfterNewer = value(await runtime.listManaged({ projectId: "proj-alpha", kind: "sandbox" }));
       const newerEntry = invAfterNewer.containers.find((c) => c.id === cNewer.id);
       assert.ok(newerEntry !== undefined);
-      const effectiveCutoff = Math.min(snapshotTakenAtMs, newerEntry.createdAtMs);
+      assert.ok(
+        newerEntry.createdAtMs >= snapshotTakenAtMs,
+        "fixture.advanceClock must advance creation timestamps past the snapshot cutoff",
+      );
 
       const confirmedIds: string[] = [];
       const report = value(
         await runtime.reapOrphans({
-          snapshotTakenAtMs: effectiveCutoff,
+          snapshotTakenAtMs,
           activeIds: new Set([cActive.id, netA.id]),
           filter: { projectId: "proj-alpha" },
           confirmOrphan: async (item) => {
@@ -1462,24 +1717,42 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       );
 
       assert.equal(confirmedIds.includes(cActive.id), false, "activeIds must not be sent to confirmOrphan");
+      assert.equal(
+        confirmedIds.includes(netA.id),
+        false,
+        "rule reap-preserves-active-network: active network must not be sent to confirmOrphan",
+      );
       assert.equal(confirmedIds.includes(cNewer.id), false, "objects newer than snapshot must not be confirmed");
       assert.equal(
         confirmedIds.includes(cOtherProject.id),
         false,
         "rule reap-respects-project-filter: other project must not be confirmed",
       );
+      assert.equal(
+        confirmedIds.includes(netB.id),
+        false,
+        "rule reap-respects-project-filter: other project network must not be confirmed",
+      );
       assert.deepEqual(
         report.removedContainers,
         [cOrphan.id],
         "rule reap-keeps-uncertain: reapOrphans must remove only confirmed orphans",
       );
-      if (unmanagedId !== undefined) {
-        assert.equal(
-          report.removedContainers.includes(unmanagedId),
-          false,
-          "reapOrphans must never remove unmanaged containers",
-        );
-      }
+      assert.equal(
+        report.removedNetworks.includes(netA.id),
+        false,
+        "rule reap-preserves-active-network: active network must not be removed",
+      );
+      assert.equal(
+        report.removedNetworks.includes(netB.id),
+        false,
+        "rule reap-respects-project-filter: other project network must not be removed",
+      );
+      assert.equal(
+        report.removedContainers.includes(unmanagedId),
+        false,
+        "reapOrphans must never remove unmanaged containers",
+      );
       assert.equal(report.skippedNewer.includes(cNewer.id), true);
       assert.equal(report.skippedUnconfirmed.includes(cKeep.id), true);
       assert.equal(report.skippedUnconfirmed.includes(cUncertain.id), true);
@@ -1492,6 +1765,16 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
       assert.equal(value(await runtime.inspect(cUncertain.id, cUncertain.scope)).id, cUncertain.id);
       assert.equal(value(await runtime.inspect(cThrows.id, cThrows.scope)).id, cThrows.id);
       assert.equal(value(await runtime.inspect(cOtherProject.id, cOtherProject.scope)).id, cOtherProject.id);
+      assert.equal(
+        value(await runtime.inspectNetwork(netA.id, netAScope)).id,
+        netA.id,
+        "rule reap-preserves-active-network: active network must survive reapOrphans",
+      );
+      assert.equal(
+        value(await runtime.inspectNetwork(netB.id, netBScope)).id,
+        netB.id,
+        "rule reap-respects-project-filter: other project network must survive reapOrphans",
+      );
     },
   },
   // Why: an unknown transport outcome must fail with a non-absence error so callers reconcile instead of assuming success or absence.
@@ -1508,24 +1791,26 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         }),
       );
 
-      if (fixture.faults?.failNextCreateWithUnknownOutcome !== undefined) {
-        fixture.faults.failNextCreateWithUnknownOutcome();
-        const result = await runtime.createSandbox(
-          makeSandboxSpec(fixture, {
-            operationId: "op-sbx-unk",
-            projectId: "proj-alpha",
-            runId: "run-unk",
-            assignmentId: "asgn-unk",
-            networkId: net.id,
-          }),
-        );
-        const error = failure(result, "unknown-outcome-not-success");
-        assert.notEqual(
-          error.kind,
-          "not_found",
-          "rule unknown-outcome-not-absence: unknown create outcome must never be reported as absence",
-        );
-      }
+      requireFaultHook(fixture, "failNextCreateWithUnknownOutcome")();
+      const result = await runtime.createSandbox(
+        makeSandboxSpec(fixture, {
+          operationId: "op-sbx-unk",
+          projectId: "proj-alpha",
+          runId: "run-unk",
+          assignmentId: "asgn-unk",
+          networkId: net.id,
+        }),
+      );
+      const error = failure(result, "unknown-outcome-not-success");
+      assert.notEqual(
+        error.kind,
+        "not_found",
+        "rule unknown-outcome-not-absence: unknown create outcome must never be reported as absence",
+      );
+      assert.ok(
+        UNCERTAIN_OUTCOME_ERRORS.has(error.kind),
+        `rule unknown-outcome-uncertainty-error: unknown create outcome must return timeout, io or unavailable, got ${error.kind}`,
+      );
     },
   },
   // Why: secrets passed in environment variables or exec output must never leak into receipts, errors, inventory or process output.
@@ -1555,20 +1840,26 @@ export const CONTAINER_RUNTIME_CONFORMANCE_CASES: readonly ConformanceCase[] = [
         );
 
         // 1. Disallowed secret env var rejected: error must not echo the canary.
+        const badEnvRes = await runtime.createSandbox(
+          makeSandboxSpec(fixture, {
+            operationId: "op-sbx-badenv",
+            projectId: "proj-alpha",
+            runId: "run-red",
+            assignmentId: "asgn-badenv",
+            networkId: net.id,
+            env: { CODEX_API_KEY: CANARY },
+          }),
+        );
         seen.push({
           rule: "redaction-error-receipt",
           label: "error receipt",
-          value: await runtime.createSandbox(
-            makeSandboxSpec(fixture, {
-              operationId: "op-sbx-badenv",
-              projectId: "proj-alpha",
-              runId: "run-red",
-              assignmentId: "asgn-badenv",
-              networkId: net.id,
-              env: { CODEX_API_KEY: CANARY },
-            }),
-          ),
+          value: badEnvRes,
         });
+        assert.equal(
+          failure(badEnvRes, "redaction-forbidden-env-refused").kind,
+          "policy_violation",
+          "rule redaction-forbidden-env-refused: forbidden CODEX_API_KEY must be refused with policy_violation",
+        );
 
         // 2. Authorized token_in_sandbox_exception with OutputScanner.
         const env: Record<string, string> =
