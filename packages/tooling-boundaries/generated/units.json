@@ -26,6 +26,12 @@
       "package": "@acharapakha/factory-ports"
     },
     {
+      "dir": "packages/testkit",
+      "kind": "testkit",
+      "name": "testkit",
+      "package": "@acharapakha/factory-testkit"
+    },
+    {
       "dir": "packages/tooling-boundaries",
       "kind": "tooling",
       "name": "boundaries",

@@ -233,6 +233,8 @@ importers:
 
   packages/ports: {}
 
+  packages/testkit: {}
+
   packages/tooling-boundaries:
     dependencies:
       '@acharapakha/factory-kernel':
