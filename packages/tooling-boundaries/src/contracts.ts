@@ -7,7 +7,7 @@ import type { Unit } from "./workspace.ts";
 
 /**
  * C6: contract integrity. Every Temporal contract a charter names is declared in
- * `contracts` (`temporal/{activities,children,signals,updates}/<id>.yaml`) with the kind
+ * `contracts` (`documents/catalogue.json`) with the kind
  * the charter uses it as; each has one implementer, the feature its declaration names;
  * callers and receivers agree both ways between declarations and charters; and every
  * input is a closed shape, never a generic envelope.
@@ -74,8 +74,7 @@ function readYaml(root: string, rel: string): unknown {
 }
 
 /** One declaration file, its fields checked for the shape C6 reads. */
-function readDeclaration(root: string, rel: string, kind: Kind): Declaration {
-  const data = readYaml(root, rel);
+function readDeclaration(data: unknown, rel: string, folderKind?: Kind): Declaration {
   if (typeof data !== "object" || data === null || Array.isArray(data)) throw new Unreadable(rel, "is not a mapping");
   const get = (key: string): unknown => Reflect.get(data, key);
   const id = get("id");
@@ -83,8 +82,12 @@ function readDeclaration(root: string, rel: string, kind: Kind): Declaration {
     throw new Unreadable(rel, why);
   };
   if (typeof id !== "string" || !CONTRACT.test(id)) fail("has no id of the form <family>.<operation>.v<major>");
-  if (`${String(id)}.yaml` !== rel.split("/").at(-1)) fail(`declares ${String(id)} but is not named after it`);
-  if (get("kind") !== kind) fail(`declares kind ${JSON.stringify(get("kind"))} in the ${kind} folder`);
+  if (folderKind !== undefined && `${String(id)}.yaml` !== rel.split("/").at(-1))
+    fail(`declares ${String(id)} but is not named after it`);
+  const kind = get("kind");
+  if (kind !== "activity" && kind !== "child" && kind !== "signal" && kind !== "update")
+    throw new Unreadable(rel, "has an unknown declaration kind");
+  if (folderKind !== undefined && kind !== folderKind) fail(`declares kind ${kind} in the ${folderKind} folder`);
   const execution = get("execution");
   const expected: readonly unknown[] =
     kind === "activity" ? ["control", "host"] : kind === "child" ? ["workflow"] : [undefined];
@@ -97,7 +100,8 @@ function readDeclaration(root: string, rel: string, kind: Kind): Declaration {
   const callers = get("callers");
   if (!isStrings(callers) || callers.length === 0 || !callers.every((c) => PARTY.test(c)))
     fail("lists no callers, or one that is not <family>.<WorkflowType> or <family>.dispatcher");
-  const receivers = get("receivers") ?? [];
+  const rawReceivers = get("receivers");
+  const receivers = rawReceivers === undefined ? [] : rawReceivers;
   const receiving = kind === "signal" || kind === "update";
   if (!isStrings(receivers) || !receivers.every((r) => PARTY.test(r) && !r.endsWith(".dispatcher")))
     fail("has a receiver that is not <family>.<WorkflowType>");
@@ -130,10 +134,36 @@ function filesUnder(root: string, dir: string): string[] {
   return files;
 }
 
+function readJson(root: string, file: string): unknown {
+  if (!lstatSync(join(root, file), { throwIfNoEntry: false })?.isFile())
+    throw new Unreadable(file, "is missing or not a regular file");
+  try {
+    return JSON.parse(readFileSync(join(root, file), "utf8"));
+  } catch {
+    throw new Unreadable(file, "cannot be read as JSON");
+  }
+}
+
+function catalogue(root: string, file: string): Map<string, Declaration> {
+  const data = readJson(root, file);
+  if (typeof data !== "object" || data === null || Reflect.get(data, "version") !== 1)
+    throw new Unreadable(file, "is not a version 1 catalogue");
+  const entries: unknown = Reflect.get(data, "declarations");
+  if (!Array.isArray(entries) || entries.length === 0) throw new Unreadable(file, "holds no declarations");
+  const declarations = new Map<string, Declaration>();
+  for (const entry of entries) {
+    const declaration = readDeclaration(entry, file);
+    if (declarations.has(declaration.id)) throw new Unreadable(file, `declares ${declaration.id} again`);
+    declarations.set(declaration.id, declaration);
+  }
+  return declarations;
+}
+
 /** The declarations of the contracts unit, by id. A folder that exists but holds none is unreadable. */
 function readDeclarations(root: string, contracts: Unit | undefined): Map<string, Declaration> {
   const declarations = new Map<string, Declaration>();
   if (contracts === undefined) return declarations;
+  // Source-only workspaces exercise declaration layout before a catalogue is published.
   const dir = `${contracts.dir}/${TEMPORAL_DIR}`;
   if (lstatSync(join(root, dir), { throwIfNoEntry: false }) === undefined) return declarations;
   for (const file of filesUnder(root, dir)) {
@@ -141,7 +171,7 @@ function readDeclarations(root: string, contracts: Unit | undefined): Map<string
     const kind = folder === undefined ? undefined : FOLDERS[folder];
     if (kind === undefined || rest.length !== 1 || extname(file) !== ".yaml")
       throw new Unreadable(file, `is not ${dir}/{activities,children,signals,updates}/<id>.yaml`);
-    const declaration = readDeclaration(root, file, kind);
+    const declaration = readDeclaration(readYaml(root, file), file, kind);
     const twin = declarations.get(declaration.id);
     if (twin !== undefined) throw new Unreadable(file, `declares ${declaration.id} again (also ${twin.file})`);
     declarations.set(declaration.id, declaration);
@@ -153,22 +183,25 @@ function readDeclarations(root: string, contracts: Unit | undefined): Map<string
 /** Every schema of the contracts unit, by `$id`. */
 function readSchemas(root: string, contracts: Unit): Map<string, unknown> {
   const schemas = new Map<string, unknown>();
-  const dir = `${contracts.dir}/${SCHEMAS_DIR}`;
-  if (lstatSync(join(root, dir), { throwIfNoEntry: false }) === undefined) return schemas;
-  for (const file of filesUnder(root, dir)) {
-    if (!file.endsWith(".schema.yaml")) throw new Unreadable(file, "is not a .schema.yaml file");
-    const schema = readYaml(root, file);
-    const id = typeof schema === "object" && schema !== null ? Reflect.get(schema, "$id") : undefined;
-    if (typeof id !== "string") throw new Unreadable(file, "has no string $id");
-    if (schemas.has(id)) throw new Unreadable(file, `repeats the schema id ${id}`);
-    schemas.set(id, schema);
-  }
-  if (lstatSync(join(root, `${contracts.dir}/settings/keys.yaml`), { throwIfNoEntry: false }) !== undefined) {
-    for (const name of ["SettingsKey", "SettingsLayer", "SettingsApplyPoint"]) {
-      const id = `urn:factory:settings:${name}:1`;
-      if (!schemas.has(id)) schemas.set(id, { $id: id, type: "string" });
+  const load = (path: string, suffix: string, read: (root: string, file: string) => unknown): void => {
+    let dir = contracts.dir;
+    for (const segment of path.split("/")) {
+      dir += `/${segment}`;
+      const stat = lstatSync(join(root, dir), { throwIfNoEntry: false });
+      if (stat === undefined) return;
+      if (!stat.isDirectory()) throw new Unreadable(dir, "is not a real directory");
     }
-  }
+    for (const file of filesUnder(root, dir)) {
+      if (!file.endsWith(suffix)) throw new Unreadable(file, `is not a ${suffix} file`);
+      const schema = read(root, file);
+      const id: unknown = typeof schema === "object" && schema !== null ? Reflect.get(schema, "$id") : undefined;
+      if (typeof id !== "string" || !id) throw new Unreadable(file, "has no string $id");
+      if (schemas.has(id)) throw new Unreadable(file, `repeats the schema id ${id}`);
+      schemas.set(id, schema);
+    }
+  };
+  load(SCHEMAS_DIR, ".schema.yaml", readYaml);
+  load("generated/schemas/settings", ".schema.json", readJson);
   return schemas;
 }
 
@@ -345,23 +378,52 @@ function zone<T>(value: T | "none" | undefined): T | undefined {
 /** The workflow types a charter's zone defines. */
 const typesOf = (charter: CharterFrontMatter): readonly string[] => zone(charter.workflow)?.types ?? [];
 
+const PENDING = [
+  "lease.granted",
+  "pipeline.projectStatus",
+  "recovery.rebuildProjection",
+  "releases.selfTest",
+  "session.probe",
+  "usage.recordSpend",
+];
+
+export interface Conformance {
+  readonly features: readonly { readonly name: string; readonly rules: readonly Rule[] }[];
+  readonly pending: readonly string[];
+}
+
 /** The C6 findings for the workspace. */
-export function checkContracts(root: string, units: readonly Unit[]): Finding[] {
+export function checkContracts(
+  root: string,
+  units: readonly Unit[],
+): { findings: Finding[]; conformance?: Conformance } {
   const findings: Finding[] = [];
-  const add = (rule: Rule, file: string, detail: string): void => {
+  const failures = new Map<string, Set<Rule>>();
+  const add = (rule: Rule, file: string, detail: string, affected: readonly string[] = [file]): void => {
+    for (const key of affected) failures.get(key)?.add(rule);
     findings.push({ check: "C6", rule, file, detail });
   };
   const charters = validCharters(root, units);
   const contracts = units.find((unit) => unit.placement.ok && unit.placement.kind === "contracts");
   let declarations: Map<string, Declaration>;
+  let published = false;
   let schemas: Map<string, unknown> = new Map();
   try {
-    declarations = readDeclarations(root, contracts);
+    if (contracts !== undefined && lstatSync(join(root, contracts.dir, "documents"), { throwIfNoEntry: false })) {
+      const documents = `${contracts.dir}/documents`;
+      refuseLink(root, documents);
+      declarations = catalogue(root, `${documents}/catalogue.json`);
+      published = true;
+    } else {
+      if (contracts !== undefined && lstatSync(join(root, contracts.dir, "scripts"), { throwIfNoEntry: false }))
+        throw new Unreadable(`${contracts.dir}/documents`, "is missing the Temporal catalogue");
+      declarations = readDeclarations(root, contracts);
+    }
     if (contracts !== undefined && declarations.size > 0) schemas = readSchemas(root, contracts);
   } catch (error) {
     if (!(error instanceof Unreadable)) throw error;
     add("contracts-unreadable", error.file, `${error.message}, so C6 cannot check the contracts. Fix it`);
-    return findings;
+    return { findings };
   }
 
   const features = units.flatMap((unit) => {
@@ -370,6 +432,7 @@ export function checkContracts(root: string, units: readonly Unit[]): Finding[] 
       ? [{ unit, charter, name: unit.placement.name, family: familyOf(unit.placement.name) }]
       : [];
   });
+  for (const feature of features) failures.set(`${feature.unit.dir}/CHARTER.md`, new Set());
   const byFamily = new Map(features.map((f) => [f.family, f] as const));
   for (const feature of features) {
     const holder = byFamily.get(feature.family);
@@ -381,6 +444,11 @@ export function checkContracts(root: string, units: readonly Unit[]): Finding[] 
       );
   }
   const byName = new Map(features.map((f) => [f.name, f] as const));
+  const partyFiles = (...names: string[]): string[] =>
+    names.flatMap((name) => {
+      const feature = byName.get(name);
+      return feature === undefined ? [] : [`${feature.unit.dir}/CHARTER.md`];
+    });
   // Owners may be features or domains that exist, built or not yet implementing anything.
   const owners = new Set(
     units.flatMap((unit) =>
@@ -463,24 +531,28 @@ export function checkContracts(root: string, units: readonly Unit[]): Finding[] 
         "two-implementers",
         file,
         `${id} is implemented by ${claimed.join(" and ")}. Keep it in ${declaration.owner} only`,
+        partyFiles(...claimed, declaration.owner),
       );
     else if (features.length > 0 && !owners.has(declaration.owner))
       add(
         "wrong-implementer",
         file,
         `${id} is declared for ${declaration.owner}, which is no feature or domain of the workspace. Fix the owner, or add the unit first`,
+        partyFiles(...claimed),
       );
     else if (claimed.length === 1 && claimed[0] !== declaration.owner)
       add(
         "wrong-implementer",
         file,
         `${id} is implemented by ${claimed[0]} but declared for ${declaration.owner}. Move the implementation, or fix the owner`,
+        partyFiles(...claimed, declaration.owner),
       );
     else if (claimed.length === 0 && byName.has(declaration.owner))
       add(
         "wrong-implementer",
         file,
         `${id} is declared for ${declaration.owner}, whose charter does not ${declaration.kind === "activity" ? `implement it in ${declaration.execution === "host" ? "host_activities" : "activities"}.implements` : declaration.kind === "child" ? `define ${id.split(".").at(-2)} in workflow.types` : "receive it in workflow.receives"}. Declare it there, or fix the owner`,
+        partyFiles(declaration.owner),
       );
 
     for (const caller of declaration.callers) {
@@ -503,6 +575,7 @@ export function checkContracts(root: string, units: readonly Unit[]): Finding[] 
           "undeclared-caller",
           file,
           `${id} lists the caller ${caller}, but ${feature.unit.dir}/CHARTER.md does not declare that call (${party === "dispatcher" ? "api.dispatches" : declaration.kind === "update" ? "only a dispatcher sends an Update: api.dispatches" : `workflow.types and workflow.calls`}). Declare it there, or drop the caller`,
+          partyFiles(feature.name),
         );
     }
     for (const receiver of declaration.receivers) {
@@ -516,6 +589,7 @@ export function checkContracts(root: string, units: readonly Unit[]): Finding[] 
           "receiver-mismatch",
           file,
           `${id} lists the receiver ${receiver}, but ${feature.unit.dir}/CHARTER.md does not receive it (workflow.types and workflow.receives). Declare it there, or drop the receiver`,
+          partyFiles(feature.name),
         );
     }
 
@@ -529,7 +603,18 @@ export function checkContracts(root: string, units: readonly Unit[]): Finding[] 
         "open-input",
         file,
         `the input of ${id} ${schema === undefined ? open : `(${declaration.input}) ${open}`}. Give it a closed object: additionalProperties: false and a schema for every property`,
+        partyFiles(declaration.owner),
       );
   }
-  return findings;
+  if (!published) return { findings };
+  return {
+    findings,
+    conformance: {
+      features: features.map(({ unit, name }) => ({
+        name,
+        rules: [...(failures.get(`${unit.dir}/CHARTER.md`) ?? [])].sort(),
+      })),
+      pending: PENDING.filter((name) => ![...declarations.keys()].some((id) => id.replace(/\.v\d+$/, "") === name)),
+    },
+  };
 }
