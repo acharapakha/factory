@@ -1,11 +1,12 @@
 import type { Id } from "../common/Id.ts";
-import type { Instant } from "../common/Instant.ts";
 
 /**
- * Result of lease.release.v1: whether the lease was released, reset is pending, or the generation was stale.
+ * Result of lease.release.v1: the sets of leases released, already released, transferred into verification holds, queued requests cancelled and resources quarantined during release.
  */
 export interface LeaseReleaseDisposition {
-  leaseId: Id;
-  state: "released" | "reset_pending" | "already_released" | "stale_generation";
-  releasedAt?: Instant;
+  releasedLeaseIds: Id[];
+  alreadyReleasedLeaseIds: Id[];
+  heldForVerificationLeaseIds: Id[];
+  cancelledRequestIds: Id[];
+  quarantinedResourceIds: Id[];
 }

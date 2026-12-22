@@ -168,8 +168,31 @@ export type { RebuildDerivedRequest } from "./types/remediation/RebuildDerivedRe
 export type { RemediationDisposition } from "./types/remediation/RemediationDisposition.ts";
 export type { RotationVerificationRequest } from "./types/remediation/RotationVerificationRequest.ts";
 export type { TombstoneRequest } from "./types/remediation/TombstoneRequest.ts";
+export type { HookSpec } from "./types/resources/HookSpec.ts";
+export type { LeaseDeniedEvent } from "./types/resources/LeaseDeniedEvent.ts";
+export type { LeaseDeniedSignal } from "./types/resources/LeaseDeniedSignal.ts";
+export type { LeaseExpiredEvent } from "./types/resources/LeaseExpiredEvent.ts";
+export type { LeaseForceReleasedEvent } from "./types/resources/LeaseForceReleasedEvent.ts";
+export type { LeaseGrantedEvent } from "./types/resources/LeaseGrantedEvent.ts";
+export type { LeaseGrantedSignal } from "./types/resources/LeaseGrantedSignal.ts";
+export type { LeaseHolderFencedEvent } from "./types/resources/LeaseHolderFencedEvent.ts";
+export type { LeaseQuarantinedEvent } from "./types/resources/LeaseQuarantinedEvent.ts";
+export type { LeaseQueueCancelledEvent } from "./types/resources/LeaseQueueCancelledEvent.ts";
+export type { LeaseQueuedEvent } from "./types/resources/LeaseQueuedEvent.ts";
+export type { LeaseReleaseActivityInput } from "./types/resources/LeaseReleaseActivityInput.ts";
 export type { LeaseReleaseDisposition } from "./types/resources/LeaseReleaseDisposition.ts";
+export type { LeaseReleasePendingEvent } from "./types/resources/LeaseReleasePendingEvent.ts";
 export type { LeaseReleaseRequest } from "./types/resources/LeaseReleaseRequest.ts";
+export type { LeaseRenewedEvent } from "./types/resources/LeaseRenewedEvent.ts";
+export type { LeaseResetVerifiedEvent } from "./types/resources/LeaseResetVerifiedEvent.ts";
+export type { LeaseVerificationHoldExpiredEvent } from "./types/resources/LeaseVerificationHoldExpiredEvent.ts";
+export type { LeaseVerificationHoldExtendedEvent } from "./types/resources/LeaseVerificationHoldExtendedEvent.ts";
+export type { LeaseVerificationHoldStartedEvent } from "./types/resources/LeaseVerificationHoldStartedEvent.ts";
+export type { ResourceDrainingEvent } from "./types/resources/ResourceDrainingEvent.ts";
+export type { ResourceHealthChangedEvent } from "./types/resources/ResourceHealthChangedEvent.ts";
+export type { ResourceRegisteredEvent } from "./types/resources/ResourceRegisteredEvent.ts";
+export type { ResourceRegistrationFailedEvent } from "./types/resources/ResourceRegistrationFailedEvent.ts";
+export type { ResourceRetiredEvent } from "./types/resources/ResourceRetiredEvent.ts";
 export type { AdmissionRequest } from "./types/scheduling/AdmissionRequest.ts";
 export type { ProfileChoice } from "./types/scheduling/ProfileChoice.ts";
 export type { ProfileChoiceRequest } from "./types/scheduling/ProfileChoiceRequest.ts";
@@ -233,9 +256,22 @@ export type { GateAssessmentInput } from "./types/ship/GateAssessmentInput.ts";
 export type { GateVerdict } from "./types/ship/GateVerdict.ts";
 export type { AssessmentOutcome } from "./types/tools/AssessmentOutcome.ts";
 export type { CheckInReport } from "./types/tools/CheckInReport.ts";
+export type { LeaseAcquireInput } from "./types/tools/LeaseAcquireInput.ts";
 export type { LeaseDisposition } from "./types/tools/LeaseDisposition.ts";
+export type { LeaseForceReleaseInput } from "./types/tools/LeaseForceReleaseInput.ts";
+export type { LeaseListInput } from "./types/tools/LeaseListInput.ts";
+export type { LeasePage } from "./types/tools/LeasePage.ts";
+export type { LeaseQueuePositionInput } from "./types/tools/LeaseQueuePositionInput.ts";
+export type { LeaseReleaseInput } from "./types/tools/LeaseReleaseInput.ts";
+export type { LeaseRenewInput } from "./types/tools/LeaseRenewInput.ts";
 export type { LeaseRequest } from "./types/tools/LeaseRequest.ts";
+export type { LeaseStatus } from "./types/tools/LeaseStatus.ts";
 export type { ProposalReceipt } from "./types/tools/ProposalReceipt.ts";
+export type { QueuePosition } from "./types/tools/QueuePosition.ts";
+export type { ResourceRef } from "./types/tools/ResourceRef.ts";
+export type { ResourceRegisterInput } from "./types/tools/ResourceRegisterInput.ts";
+export type { ResourceRetireInput } from "./types/tools/ResourceRetireInput.ts";
+export type { ResourceStatus } from "./types/tools/ResourceStatus.ts";
 export type { StagedReportReceipt } from "./types/tools/StagedReportReceipt.ts";
 export type { ToolCatalogueEntry } from "./types/tools/ToolCatalogueEntry.ts";
 export type { MeasurementQuality } from "./types/usage/MeasurementQuality.ts";
@@ -454,7 +490,33 @@ export {
   validateRotationVerificationRequest,
   validateTombstoneRequest,
 } from "./validators/remediation.js";
-export { validateLeaseReleaseDisposition, validateLeaseReleaseRequest } from "./validators/resources.js";
+export {
+  validateHookSpec,
+  validateLeaseDeniedEvent,
+  validateLeaseDeniedSignal,
+  validateLeaseExpiredEvent,
+  validateLeaseForceReleasedEvent,
+  validateLeaseGrantedEvent,
+  validateLeaseGrantedSignal,
+  validateLeaseHolderFencedEvent,
+  validateLeaseQuarantinedEvent,
+  validateLeaseQueueCancelledEvent,
+  validateLeaseQueuedEvent,
+  validateLeaseReleaseActivityInput,
+  validateLeaseReleaseDisposition,
+  validateLeaseReleasePendingEvent,
+  validateLeaseReleaseRequest,
+  validateLeaseRenewedEvent,
+  validateLeaseResetVerifiedEvent,
+  validateLeaseVerificationHoldExpiredEvent,
+  validateLeaseVerificationHoldExtendedEvent,
+  validateLeaseVerificationHoldStartedEvent,
+  validateResourceDrainingEvent,
+  validateResourceHealthChangedEvent,
+  validateResourceRegisteredEvent,
+  validateResourceRegistrationFailedEvent,
+  validateResourceRetiredEvent,
+} from "./validators/resources.js";
 export {
   validateAdmissionRequest,
   validateProfileChoice,
@@ -528,9 +590,22 @@ export { validateGateAssessmentInput, validateGateVerdict } from "./validators/s
 export {
   validateAssessmentOutcome,
   validateCheckInReport,
+  validateLeaseAcquireInput,
   validateLeaseDisposition,
+  validateLeaseForceReleaseInput,
+  validateLeaseListInput,
+  validateLeasePage,
+  validateLeaseQueuePositionInput,
+  validateLeaseReleaseInput,
+  validateLeaseRenewInput,
   validateLeaseRequest,
+  validateLeaseStatus,
   validateProposalReceipt,
+  validateQueuePosition,
+  validateResourceRef,
+  validateResourceRegisterInput,
+  validateResourceRetireInput,
+  validateResourceStatus,
   validateStagedReportReceipt,
   validateToolCatalogueEntry,
 } from "./validators/tools.js";

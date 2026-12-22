@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:LeaseQueuePositionInput:1
+title: LeaseQueuePositionInput
+description: >-
+  Input to the lease_queue_position MCP tool: inspect the current queue or disposition state of a lease
+  request by its requestId.
+type: object
+additionalProperties: false
+required: [requestId]
+properties:
+  requestId: { $ref: "urn:factory:common:Id:1" }

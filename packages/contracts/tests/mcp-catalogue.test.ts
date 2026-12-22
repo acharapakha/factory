@@ -79,8 +79,8 @@ test("a human tool in the run audience fails the tools check", () => {
   assert.deepEqual(privileged.found, ["tool-privileged mcp/tools.yaml"]);
 
   const renamedForRun = withTools(
-    "  - name: lease_force_release\n    pending: true\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:LeaseForceReleaseInput:1\n    outputSchemaId: urn:factory:tools:LeaseStatus:1\n    owner: resources\n    requiredScope: lease.force_release\n    actors: [human]\n    audience: human\n",
-    "  - name: force_release\n    pending: true\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:LeaseForceReleaseInput:1\n    outputSchemaId: urn:factory:tools:LeaseStatus:1\n    owner: resources\n    requiredScope: lease.force_release\n    actors: [run]\n    audience: run\n",
+    "  - name: lease_force_release\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:LeaseForceReleaseInput:1\n    outputSchemaId: urn:factory:tools:LeaseStatus:1\n    owner: resources\n    requiredScope: lease.force_release\n    actors: [human]\n    audience: human\n",
+    "  - name: force_release\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:LeaseForceReleaseInput:1\n    outputSchemaId: urn:factory:tools:LeaseStatus:1\n    owner: resources\n    requiredScope: lease.force_release\n    actors: [run]\n    audience: run\n",
   );
   assert.equal(renamedForRun.code, 1);
   assert.deepEqual(renamedForRun.found, ["tool-privileged mcp/tools.yaml"]);
@@ -188,7 +188,10 @@ test("deleting tools.yaml fails the gate, with or without the generated catalogu
   try {
     rmSync(join(dir, TOOLS));
     assert.deepEqual(findings(dir).found, ["missing mcp/tools.yaml"]);
-    assert.deepEqual(findings(dir, "freshness").found, ["extra documents/mcp-catalogue.v1.json"]);
+    assert.deepEqual(findings(dir, "freshness").found, [
+      "stale documents/catalogue.json",
+      "extra documents/mcp-catalogue.v1.json",
+    ]);
     rmSync(join(dir, CATALOGUE));
     const r = findings(dir);
     assert.equal(r.code, 1);

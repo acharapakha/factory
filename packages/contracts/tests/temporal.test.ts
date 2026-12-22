@@ -229,14 +229,14 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     id: "lease.acquire.v1",
     kind: "activity",
     execution: "control",
-    callers: ["session.RunWorkflow", "humanDesk.HumanStepWorkflow"],
+    callers: ["pipeline.WorkItemWorkflow"],
     identity: "requestIdentity",
   },
   {
     id: "lease.release.v1",
     kind: "activity",
     execution: "control",
-    callers: ["session.RunWorkflow", "humanDesk.HumanStepWorkflow"],
+    callers: ["pipeline.WorkItemWorkflow"],
     identity: "none",
   },
   {
@@ -278,6 +278,18 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "signal",
     callers: ["intake.dispatcher"],
     identity: "commandId",
+  },
+  {
+    id: "pipeline.leaseDenied.v1",
+    kind: "signal",
+    callers: ["resources.dispatcher"],
+    identity: "requestIdentity",
+  },
+  {
+    id: "pipeline.leaseGranted.v1",
+    kind: "signal",
+    callers: ["resources.dispatcher"],
+    identity: "requestIdentity",
   },
   {
     id: "pipeline.linkedOutcome.v1",

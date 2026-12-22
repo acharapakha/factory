@@ -1,0 +1,9 @@
+{
+  "value": {
+    "requestId": "req-1",
+    "resourceIds": ["res-1"],
+    "priority": 50,
+    "ttlMs": 60000,
+    "waitMode": "wait"
+  }
+}

@@ -651,12 +651,14 @@ function toolAudience(node: Readonly<Record<string, unknown>>, path: string): Ru
 const PRIVILEGED: ReadonlyMap<unknown, string> = new Map([
   ["lease_force_release", "human"],
   ["resource_register", "administrator"],
+  ["resource_retire", "administrator"],
 ]);
 
 /** The scopes of those tools: a tool that requires one is privileged whatever it is called. */
 const PRIVILEGED_SCOPES: ReadonlyMap<unknown, string> = new Map([
   ["lease.force_release", "human"],
   ["resource.register", "administrator"],
+  ["resource.retire", "administrator"],
 ]);
 
 /**

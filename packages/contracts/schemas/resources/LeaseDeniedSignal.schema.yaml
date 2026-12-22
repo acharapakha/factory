@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:resources:LeaseDeniedSignal:1
+title: LeaseDeniedSignal
+description: >-
+  Payload of pipeline.leaseDenied.v1: notifies WorkItemWorkflow that a queued lease request was denied on
+  resource retirement, policy revocation or wait-cycle rejection.
+type: object
+additionalProperties: false
+required: [requestId, assignmentId, runId, reasonCode]
+properties:
+  requestId: { $ref: "urn:factory:common:Id:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  reasonCode: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }

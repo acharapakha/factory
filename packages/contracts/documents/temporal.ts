@@ -91,8 +91,10 @@ import type { RebuildDerivedRequest } from "../generated/types/remediation/Rebui
 import type { RemediationDisposition } from "../generated/types/remediation/RemediationDisposition.ts";
 import type { RotationVerificationRequest } from "../generated/types/remediation/RotationVerificationRequest.ts";
 import type { TombstoneRequest } from "../generated/types/remediation/TombstoneRequest.ts";
+import type { LeaseDeniedSignal } from "../generated/types/resources/LeaseDeniedSignal.ts";
+import type { LeaseGrantedSignal } from "../generated/types/resources/LeaseGrantedSignal.ts";
+import type { LeaseReleaseActivityInput } from "../generated/types/resources/LeaseReleaseActivityInput.ts";
 import type { LeaseReleaseDisposition } from "../generated/types/resources/LeaseReleaseDisposition.ts";
-import type { LeaseReleaseRequest } from "../generated/types/resources/LeaseReleaseRequest.ts";
 import type { AdmissionRequest } from "../generated/types/scheduling/AdmissionRequest.ts";
 import type { ProfileChoice } from "../generated/types/scheduling/ProfileChoice.ts";
 import type { ProfileChoiceRequest } from "../generated/types/scheduling/ProfileChoiceRequest.ts";
@@ -349,7 +351,7 @@ export interface AllActivities {
   readonly "intake.prepareAdmission.v1": (input: IntakeRef) => Promise<AdmissionAssessment>;
   readonly "knowledge.recordAdr.v1": (input: OutcomeInputs) => Promise<ArchitectureOutcomeRef>;
   readonly "lease.acquire.v1": (input: LeaseRequest) => Promise<LeaseDisposition>;
-  readonly "lease.release.v1": (input: LeaseReleaseRequest) => Promise<LeaseReleaseDisposition>;
+  readonly "lease.release.v1": (input: LeaseReleaseActivityInput) => Promise<LeaseReleaseDisposition>;
   readonly "messaging.bindBatch.v1": (input: BatchRequest) => Promise<BoundBatch>;
   readonly "messaging.present.v1": (input: PresentationRequest) => Promise<PresentationDisposition>;
   readonly "messaging.redirect.v1": (input: RedirectRequest) => Promise<DeliveryDisposition>;
@@ -432,6 +434,8 @@ export const signalNames = [
   "humanDesk.reportReceived.v1",
   "pipeline.approvalResolved.v1",
   "pipeline.intakeReceived.v1",
+  "pipeline.leaseDenied.v1",
+  "pipeline.leaseGranted.v1",
   "pipeline.linkedOutcome.v1",
   "pipeline.runtimeRevoked.v1",
   "pipeline.snapshotActivated.v1",
@@ -460,6 +464,8 @@ export interface AllSignals {
   readonly "humanDesk.reportReceived.v1": HumanReportRef;
   readonly "pipeline.approvalResolved.v1": ApprovalResolved;
   readonly "pipeline.intakeReceived.v1": BoundIntakeSignal;
+  readonly "pipeline.leaseDenied.v1": LeaseDeniedSignal;
+  readonly "pipeline.leaseGranted.v1": LeaseGrantedSignal;
   readonly "pipeline.linkedOutcome.v1": LinkedOutcome;
   readonly "pipeline.runtimeRevoked.v1": ReleaseRevoked;
   readonly "pipeline.snapshotActivated.v1": SettingsSnapshotActivatedEvent;
@@ -488,6 +494,14 @@ export const signals = {
   "pipeline.intakeReceived.v1": { kind: "signal", name: "pipeline.intakeReceived.v1" } as SignalDefinition<
     "pipeline.intakeReceived.v1",
     BoundIntakeSignal
+  >,
+  "pipeline.leaseDenied.v1": { kind: "signal", name: "pipeline.leaseDenied.v1" } as SignalDefinition<
+    "pipeline.leaseDenied.v1",
+    LeaseDeniedSignal
+  >,
+  "pipeline.leaseGranted.v1": { kind: "signal", name: "pipeline.leaseGranted.v1" } as SignalDefinition<
+    "pipeline.leaseGranted.v1",
+    LeaseGrantedSignal
   >,
   "pipeline.linkedOutcome.v1": { kind: "signal", name: "pipeline.linkedOutcome.v1" } as SignalDefinition<
     "pipeline.linkedOutcome.v1",

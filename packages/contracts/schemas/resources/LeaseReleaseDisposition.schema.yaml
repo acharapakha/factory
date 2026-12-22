@@ -1,14 +1,40 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:resources:LeaseReleaseDisposition:1
 title: LeaseReleaseDisposition
-$comment: >-
-  lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
-  Result of lease.release.v1: whether the lease was released, reset is pending, or the generation was stale.
+  Result of lease.release.v1: the sets of leases released, already released, transferred into verification
+  holds, queued requests cancelled and resources quarantined during release.
 type: object
 additionalProperties: false
-required: [leaseId, state]
+required:
+  - releasedLeaseIds
+  - alreadyReleasedLeaseIds
+  - heldForVerificationLeaseIds
+  - cancelledRequestIds
+  - quarantinedResourceIds
 properties:
-  leaseId: { $ref: "urn:factory:common:Id:1" }
-  state: { type: string, enum: [released, reset_pending, already_released, stale_generation] }
-  releasedAt: { $ref: "urn:factory:common:Instant:1" }
+  releasedLeaseIds:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }
+  alreadyReleasedLeaseIds:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }
+  heldForVerificationLeaseIds:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }
+  cancelledRequestIds:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }
+  quarantinedResourceIds:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }

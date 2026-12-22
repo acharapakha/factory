@@ -1,0 +1,20 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:resources:LeaseQuarantinedEvent:1
+title: LeaseQuarantinedEvent
+description: >-
+  Payload of factory.lease.quarantined.v1: a lease slot moved fail-closed to quarantined after revocation
+  failure, reset failure, authorization denial or ambiguous reset claim expiry.
+type: object
+additionalProperties: false
+required: [leaseId, resourceIds, leaseGeneration, failureReason, quarantinedAt]
+properties:
+  leaseId: { $ref: "urn:factory:common:Id:1" }
+  resourceIds:
+    type: array
+    minItems: 1
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }
+  leaseGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  failureReason: { type: string, minLength: 1, maxLength: 256 }
+  quarantinedAt: { $ref: "urn:factory:common:Instant:1" }
