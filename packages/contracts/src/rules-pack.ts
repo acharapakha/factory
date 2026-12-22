@@ -87,8 +87,9 @@ export function checkPackNumber(value: number, source: string | undefined, line:
 }
 
 const metadata = new Set(["CHARTER.md", "package.json", "README.md", "LICENSE"]);
+const turboLog = /^\.turbo\/turbo-[A-Za-z0-9][A-Za-z0-9_-]*\.log$/;
 export function checkPackPath(path: string, regular: boolean, declared: ReadonlySet<string>, report: Report) {
-  if (!regular || (!path.endsWith(".yaml") && !metadata.has(path)))
+  if (!regular || (!path.endsWith(".yaml") && !metadata.has(path) && !turboLog.test(path)))
     report("pack-data-only", "/", "not a regular pack data or metadata file", "Remove the file or link");
   else if (path.endsWith(".yaml") && path !== "pack.yaml" && !declared.has(path))
     report("pack-unlisted-file", "/", "file is absent from the manifest", "List the file in pack.yaml or remove it");
@@ -367,8 +368,13 @@ export function checkPackRules(
       const path = `/stageBindings/${i}`;
       const effects = stage.permittedEffectClasses;
       checkEffects(effects, path, report);
-      if (effects.includes("merge") && !stage.gates.includes("ship_gate"))
-        report("pack-merge-effects", `${path}/gates`, "merge requires a ship gate on this stage", "Add ship_gate");
+      if ((effects.includes("merge") || effects.includes("deploy")) && !stage.gates.includes("ship_gate"))
+        report(
+          "pack-merge-effects",
+          `${path}/gates`,
+          `stage ${stage.stageId} permits merge or deploy without a ship gate`,
+          "Add the ship gate to this stage or remove its merge and deploy permissions",
+        );
       checkTools(stage.tools, `${path}/tools`, report);
       const primary = roleAt(stage.primaryRole, `${path}/primaryRole`);
       if (primary) {

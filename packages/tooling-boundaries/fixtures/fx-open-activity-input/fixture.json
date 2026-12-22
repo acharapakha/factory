@@ -1,1 +1,1 @@
-{ "check": "C6", "rule": "open-input" }
+{ "check": "C6", "rule": "open-input", "remove": ["packages/feature-session"] }

@@ -1,0 +1,12 @@
+{
+  "value": {
+    "variant": "claim",
+    "statement": "Approved by owner.",
+    "basis": {
+      "variant": "owner",
+      "citationId": "cite-1"
+    },
+    "evidence": []
+  },
+  "rejectedBy": "schema"
+}

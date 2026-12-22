@@ -1,0 +1,20 @@
+{
+  "value": {
+    "summaryId": "sum-1",
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "runId": "run-1",
+    "role": "lead",
+    "origin": "run_result",
+    "text": "Completed the contracts update and added frozen digest vectors.",
+    "coversThrough": 18,
+    "createdAt": "2026-12-22T10:15:00.000Z",
+    "labels": {
+      "untrusted": false,
+      "sensitive": false,
+      "uSources": [],
+      "sSources": []
+    },
+    "provenanceRef": "prov-1"
+  }
+}

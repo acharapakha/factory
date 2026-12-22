@@ -56,6 +56,7 @@ export const RULES = {
   ],
   C6: [
     "contracts-unreadable",
+    "stale-obligation",
     "provisional-name",
     "contract-kind-mismatch",
     "two-implementers",
