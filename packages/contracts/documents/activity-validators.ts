@@ -17,7 +17,13 @@ import {
   validateApprovalRef,
   validateExternalObservation,
   validateHumanStepObservationRequest,
+  validateHumanStepRefusal,
+  validateHumanStepRequest,
+  validateOpenStepRequest,
+  validateOpenStepResult,
   validatePolicyApprovalRequest,
+  validateRecordStepReceipt,
+  validateRecordStepRequest,
   validateStepNotificationReceipt,
   validateStepNotificationRequest,
 } from "../generated/validators/human-desk.js";
@@ -125,6 +131,7 @@ import {
 import { validateGateAssessmentInput, validateGateVerdict } from "../generated/validators/ship.js";
 import {
   validateAssessmentOutcome,
+  validateHumanStepRef,
   validateLeaseDisposition,
   validateLeaseRequest,
   validateProposalReceipt,
@@ -199,6 +206,18 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "humanDesk.observeStep.v1": {
     validateInput: (v) => checkOne(validateHumanStepObservationRequest, v),
     validateOutput: (v) => checkOne(validateExternalObservation, v),
+  },
+  "humanDesk.openStep.v1": {
+    validateInput: (v) => checkOne(validateOpenStepRequest, v),
+    validateOutput: (v) => checkOne(validateOpenStepResult, v),
+  },
+  "humanDesk.recordStep.v1": {
+    validateInput: (v) => checkOne(validateRecordStepRequest, v),
+    validateOutput: (v) => checkOne(validateRecordStepReceipt, v),
+  },
+  "humanDesk.requestStep.v1": {
+    validateInput: (v) => checkOne(validateHumanStepRequest, v),
+    validateOutput: (v) => checkAny([validateHumanStepRef, validateHumanStepRefusal], v),
   },
   "intake.admitLinked.v1": {
     validateInput: (v) => checkOne(validateLinkedIntakeRequest, v),

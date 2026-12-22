@@ -1,0 +1,29 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:HumanStepPreparation:1
+title: HumanStepPreparation
+$comment: >-
+  lifecycle: draft. The prepared[] items use an inline caller-supplied reference shape matching the
+  project-scoped input reference contract until a shared common InputRef schema lands.
+description: >-
+  What an agent supplies when requesting a human step: the closed recipe, why the work needs it now,
+  references to what was already prepared, and optional plain-text notes. Has no field for commands,
+  links, checks, targets or assignees.
+type: object
+additionalProperties: false
+required: [recipe, reason, prepared]
+properties:
+  recipe: { $ref: "urn:factory:human-desk:HumanStepRecipe:1" }
+  reason: { type: string, minLength: 1, maxLength: 500 }
+  prepared:
+    type: array
+    maxItems: 32
+    items:
+      type: object
+      additionalProperties: false
+      required: [kind, id]
+      properties:
+        kind: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+        id: { $ref: "urn:factory:common:Id:1" }
+        revision: { $ref: "urn:factory:common:Id:1" }
+        digest: { $ref: "urn:factory:common:Digest:1" }
+  notes: { type: string, minLength: 1, maxLength: 8192 }

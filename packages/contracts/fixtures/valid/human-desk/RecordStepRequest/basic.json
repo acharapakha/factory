@@ -1,0 +1,15 @@
+{
+  "value": {
+    "workflowId": "hs/hs-1",
+    "effectSeq": 1,
+    "stepId": "hs-1",
+    "scope": { "projectId": "proj-1" },
+    "outcome": {
+      "variant": "done",
+      "stepId": "hs-1",
+      "verificationEvidenceRef": "ev-1",
+      "observationRefs": ["obs-1"],
+      "reportRefs": []
+    }
+  }
+}

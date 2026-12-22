@@ -1,0 +1,8 @@
+{
+  "value": {
+    "refused": false,
+    "reason": "unsupported_step",
+    "message": "No setup guide is registered."
+  },
+  "rejectedBy": "schema"
+}

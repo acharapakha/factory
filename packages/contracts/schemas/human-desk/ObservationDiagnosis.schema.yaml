@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:ObservationDiagnosis:1
+title: ObservationDiagnosis
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  One structured finding from checking an external system for a human step. Carries only closed codes,
+  bounded messages and validated identifiers; raw external responses are never stored.
+type: object
+additionalProperties: false
+required: [code, message]
+properties:
+  code: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  message: { type: string, minLength: 1, maxLength: 500 }
+  target: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$" }

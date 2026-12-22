@@ -1,0 +1,17 @@
+id: humanDesk.recordStep.v1
+kind: activity
+execution: control
+owner: human-desk
+callers:
+  - humanDesk.HumanStepWorkflow
+input: urn:factory:human-desk:RecordStepRequest:1
+output: urn:factory:human-desk:RecordStepReceipt:1
+identity: stepKey
+authority: workflowControl
+evidence:
+  - HumanStepRecorded
+failures:
+  - invalid_request
+  - access_denied
+lifecycle: draft
+version: 1.0.0

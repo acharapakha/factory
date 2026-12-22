@@ -1,0 +1,12 @@
+{
+  "value": {
+    "assignmentId": "asgn-1",
+    "outcome": {
+      "variant": "done",
+      "stepId": "hs-1",
+      "verificationEvidenceRef": "ev-1",
+      "observationRefs": ["obs-1"],
+      "reportRefs": ["rep-1"]
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "value": {
+    "stepId": "hs-1",
+    "projectId": "proj-1",
+    "state": "with_human",
+    "recipe": {
+      "variant": "connector_setup",
+      "bindingRef": "bind-gh-1"
+    },
+    "reports": [],
+    "waiters": [],
+    "createdAt": "2026-12-22T10:00:00.000Z"
+  },
+  "rejectedBy": "schema"
+}

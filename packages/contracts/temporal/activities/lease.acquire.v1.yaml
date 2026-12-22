@@ -4,7 +4,6 @@ execution: control
 owner: resources
 callers:
   - session.RunWorkflow
-  - humanDesk.HumanStepWorkflow
 input: urn:factory:tools:LeaseRequest:1
 output: urn:factory:tools:LeaseDisposition:1
 identity: requestIdentity

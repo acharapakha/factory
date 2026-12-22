@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:HumanStepCancelledSignal:1
+title: HumanStepCancelledSignal
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Input to humanDesk.stepCancelled.v1: notifies HumanStepWorkflow that the owner declined the step.
+type: object
+additionalProperties: false
+required: [stepId, reason]
+properties:
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  reason: { type: string, minLength: 1, maxLength: 500 }

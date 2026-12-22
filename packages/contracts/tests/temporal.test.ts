@@ -143,12 +143,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     id: "effect.probe.v1",
     kind: "activity",
     execution: "control",
-    callers: [
-      "pipeline.WorkItemWorkflow",
-      "humanDesk.HumanStepWorkflow",
-      "promotion.PromotionWorkflow",
-      "recovery.ReconcileWorkflow",
-    ],
+    callers: ["pipeline.WorkItemWorkflow", "promotion.PromotionWorkflow", "recovery.ReconcileWorkflow"],
     identity: "stepKey",
   },
   {
@@ -199,9 +194,42 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "stepKey",
   },
   {
+    id: "humanDesk.openStep.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["humanDesk.HumanStepWorkflow"],
+    identity: "stepKey",
+  },
+  {
+    id: "humanDesk.recordStep.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["humanDesk.HumanStepWorkflow"],
+    identity: "stepKey",
+  },
+  {
     id: "humanDesk.reportReceived.v1",
     kind: "signal",
     callers: ["humanDesk.dispatcher"],
+    identity: "stepKey",
+  },
+  {
+    id: "humanDesk.requestStep.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "commandId",
+  },
+  {
+    id: "humanDesk.stepCancelled.v1",
+    kind: "signal",
+    callers: ["humanDesk.dispatcher"],
+    identity: "stepKey",
+  },
+  {
+    id: "humanDesk.stepWithdrawn.v1",
+    kind: "signal",
+    callers: ["pipeline.WorkItemWorkflow"],
     identity: "stepKey",
   },
   {
@@ -229,7 +257,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     id: "lease.acquire.v1",
     kind: "activity",
     execution: "control",
-    callers: ["session.RunWorkflow", "humanDesk.HumanStepWorkflow"],
+    callers: ["session.RunWorkflow"],
     identity: "requestIdentity",
   },
   {
@@ -272,6 +300,18 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "signal",
     callers: ["humanDesk.dispatcher"],
     identity: "operationKey",
+  },
+  {
+    id: "pipeline.humanStepClosed.v1",
+    kind: "signal",
+    callers: ["humanDesk.dispatcher"],
+    identity: "stepKey",
+  },
+  {
+    id: "pipeline.humanStepRequested.v1",
+    kind: "signal",
+    callers: ["humanDesk.dispatcher"],
+    identity: "stepKey",
   },
   {
     id: "pipeline.intakeReceived.v1",

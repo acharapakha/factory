@@ -1,0 +1,7 @@
+{
+  "value": {
+    "code": "BadCode",
+    "message": "Grant pull_requests read/write permission on the app."
+  },
+  "rejectedBy": "schema"
+}

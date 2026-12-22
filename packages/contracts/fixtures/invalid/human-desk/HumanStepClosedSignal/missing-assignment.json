@@ -1,0 +1,10 @@
+{
+  "value": {
+    "outcome": {
+      "variant": "cancelled",
+      "stepId": "hs-1",
+      "reason": "owner_cancelled"
+    }
+  },
+  "rejectedBy": "schema"
+}

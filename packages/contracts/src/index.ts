@@ -13,6 +13,12 @@ export {
 } from "./activity.ts";
 export { default as formats } from "./formats.ts";
 export type { Command, Content, FactEvent, MachineCommand, MachineFactEvent } from "./generics.ts";
+export {
+  HUMAN_STEP_RECIPES,
+  type HumanStepRecipeMeta,
+  type HumanStepRecipeName,
+  type SetupGuide,
+} from "./human-desk.ts";
 export { decodeProblemCore, HTTP_STATUS, type KnownProblemCode, problemType } from "./problems.ts";
 export {
   checkRules,

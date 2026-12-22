@@ -188,7 +188,10 @@ test("deleting tools.yaml fails the gate, with or without the generated catalogu
   try {
     rmSync(join(dir, TOOLS));
     assert.deepEqual(findings(dir).found, ["missing mcp/tools.yaml"]);
-    assert.deepEqual(findings(dir, "freshness").found, ["extra documents/mcp-catalogue.v1.json"]);
+    assert.deepEqual(findings(dir, "freshness").found, [
+      "stale documents/catalogue.json",
+      "extra documents/mcp-catalogue.v1.json",
+    ]);
     rmSync(join(dir, CATALOGUE));
     const r = findings(dir);
     assert.equal(r.code, 1);
