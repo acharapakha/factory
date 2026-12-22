@@ -1,0 +1,188 @@
+{
+  "urn:factory:tools:AssessmentOutcome:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:tools:AssessmentOutcome:1",
+    "title": "AssessmentOutcome",
+    "description": "What a check-in assessment decides; it can be reached with an absent report.",
+    "type": "string",
+    "enum": ["continue", "nudge", "switch_approach", "escalate", "stop"]
+  },
+  "urn:factory:tools:LeaseDisposition:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:tools:LeaseDisposition:1",
+    "title": "LeaseDisposition",
+    "description": "The answer to a lease request. A held lease carries the generation that fences every later renew and release.",
+    "type": "object",
+    "discriminator": { "propertyName": "variant" },
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "requestId", "position"],
+        "properties": {
+          "variant": { "const": "queued" },
+          "requestId": { "$ref": "urn:factory:common:Id:1" },
+          "position": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "leaseId", "generation", "expiresAt"],
+        "properties": {
+          "variant": { "const": "held" },
+          "leaseId": { "$ref": "urn:factory:common:Id:1" },
+          "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "expiresAt": { "$ref": "urn:factory:common:Instant:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "reasonCode"],
+        "properties": {
+          "variant": { "const": "denied" },
+          "reasonCode": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "resourceRef"],
+        "properties": { "variant": { "const": "quarantined" }, "resourceRef": { "$ref": "urn:factory:common:Id:1" } }
+      }
+    ]
+  },
+  "urn:factory:tools:LeaseRequest:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:tools:LeaseRequest:1",
+    "title": "LeaseRequest",
+    "description": "A run's request to hold resources. The lease owner is a run; requestId keeps a repeated acquisition one request.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["requestId", "runId", "resourceIds", "priority", "ttlMs", "waitMode"],
+    "properties": {
+      "requestId": { "$ref": "urn:factory:common:Id:1" },
+      "runId": { "$ref": "urn:factory:common:RunId:1" },
+      "resourceIds": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "priority": { "type": "integer", "minimum": 0, "maximum": 1000 },
+      "ttlMs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "waitMode": { "type": "string", "enum": ["wait", "no_wait"] }
+    }
+  },
+  "urn:factory:tools:ProposalReceipt:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:tools:ProposalReceipt:1",
+    "title": "ProposalReceipt",
+    "description": "The receipt for an effect or publication proposal: its identity, where authorization left it and what may follow. A proposal records an intent; trusted activities execute it. approvalRef is present while the proposal waits for an approval, may remain once it decided the proposal, and is absent on a rejected proposal (rule proposal-approval).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["proposalId", "disposition", "permittedNextSteps"],
+    "properties": {
+      "proposalId": { "$ref": "urn:factory:common:Id:1" },
+      "operationId": { "$ref": "urn:factory:common:Id:1" },
+      "disposition": { "type": "string", "enum": ["rejected", "denied", "allowed", "approval_pending"] },
+      "approvalRef": { "$ref": "urn:factory:common:Id:1" },
+      "permittedNextSteps": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+      }
+    }
+  },
+  "urn:factory:tools:StagedReportReceipt:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:tools:StagedReportReceipt:1",
+    "title": "StagedReportReceipt",
+    "description": "The receipt for a staged check-in report: one report per trigger and revision, staged under the turn's request identity and published only by the turn's commit.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["requestIdentity", "triggerId", "revision", "disposition"],
+    "properties": {
+      "requestIdentity": { "$ref": "urn:factory:common:RequestIdentity:1" },
+      "triggerId": { "$ref": "urn:factory:common:Id:1" },
+      "revision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+      "disposition": { "const": "staged" }
+    }
+  },
+  "urn:factory:tools:ToolCatalogueEntry:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:tools:ToolCatalogueEntry:1",
+    "title": "ToolCatalogueEntry",
+    "description": "One MCP tool as the catalogue declares it. Idempotency letters: R repeatable read, T turn-staged under a request identity, C scoped command and receipt, O logical operation key and step receipts, H host-allocated evidence identity and digest. Label letters: L inherited labels, D presentation check on stored data, F final destination rendering, reach check and approval. outageSafe admits the tool while the policy store is unreachable, so it requires a name on the closed outage list (record_evidence alone in this major), local reach only, no approval or rendering (no F), no stored content (no D), no staging, command or operation (only R or H) and no effect class, for a run audience (rule tool-outage-safe). A run tool is for runs alone, and a human or administrator tool is for humans alone (rule tool-audience); lease_force_release keeps the human audience and resource_register the administrator audience (rule tool-privileged).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "name",
+      "version",
+      "inputSchemaId",
+      "outputSchemaId",
+      "owner",
+      "requiredScope",
+      "actors",
+      "audience",
+      "idempotency",
+      "labels",
+      "reach",
+      "effects",
+      "failures",
+      "outageSafe"
+    ],
+    "properties": {
+      "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+      "version": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})$" },
+      "inputSchemaId": { "type": "string", "pattern": "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" },
+      "outputSchemaId": { "type": "string", "pattern": "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" },
+      "owner": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+      "requiredScope": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}(\\.[a-z][a-z0-9_]{0,63}){1,3}$" },
+      "actors": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "enum": ["human", "client", "run", "connector", "service", "instance"] }
+      },
+      "audience": { "type": "string", "enum": ["run", "human", "administrator"] },
+      "idempotency": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "enum": ["R", "T", "C", "O", "H"] }
+      },
+      "labels": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "enum": ["L", "D", "F"] }
+      },
+      "reach": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "enum": ["local", "project_inert", "project_active", "outside"] }
+      },
+      "effects": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+      },
+      "failures": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:ProblemCode:1" }
+      },
+      "outageSafe": { "type": "boolean" }
+    }
+  }
+}

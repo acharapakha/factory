@@ -1,0 +1,24 @@
+{
+  "urn:factory:demo:Item:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:demo:Item:1",
+    "title": "Item",
+    "description": "Demo item shape.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id", "status"],
+    "properties": {
+      "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+      "status": { "$ref": "urn:factory:demo:Status:1" },
+      "note": { "type": "string", "maxLength": 100 }
+    }
+  },
+  "urn:factory:demo:Status:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:demo:Status:1",
+    "title": "Status",
+    "description": "Closed status enum.",
+    "type": "string",
+    "enum": ["open", "closed"]
+  }
+}

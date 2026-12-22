@@ -9,6 +9,7 @@ import { fixtures } from "./fixtures.ts";
 import { frozen } from "./frozen.ts";
 import { freshness, settingsCheck } from "./generate.ts";
 import { HTTP_DOCUMENTS, httpCheck } from "./http.ts";
+import { machinesCheck } from "./machines.ts";
 import { profile } from "./profile.ts";
 import { TEMPORAL_DOCUMENTS, temporalCheck } from "./temporal.ts";
 import { TOOLS_DOCUMENTS, toolsCheck } from "./tools.ts";
@@ -83,6 +84,7 @@ export const CHECKS: ReadonlyMap<string, Check> = new Map<string, Check>([
   ["tools", toolsCheck],
   ["http", httpCheck],
   ["temporal", temporalCheck],
+  ["machines", machinesCheck],
 ]);
 
 /** Runs the named check, or every check, in order. The caller rejects unknown names first. */

@@ -1,0 +1,24 @@
+{
+  "family": "inventory",
+  "major": 1,
+  "lifecycle": "published",
+  "schemas": {
+    "urn:factory:inventory:ContractConsumer:1": {
+      "name": "ContractConsumer",
+      "digest": "sha256:f0ddcec7ca73ee5127112d1ff509cc3566179728b151e096e2307feedd29941e"
+    },
+    "urn:factory:inventory:ContractLifecycleState:1": {
+      "name": "ContractLifecycleState",
+      "digest": "sha256:ea3e26f53226c09ccd33fbc15974e084eca06d2c1168a5ebe09b154ce9447e68"
+    },
+    "urn:factory:inventory:HistoricalRepresentation:1": {
+      "name": "HistoricalRepresentation",
+      "digest": "sha256:0649a221a34bfed90997e5b5928d0ef7a688d3975b45bc393a3b36bfca465496"
+    },
+    "urn:factory:inventory:RetirementReport:1": {
+      "name": "RetirementReport",
+      "digest": "sha256:09f9c1f382d931a86ce48ae98e20bb875dba2487cdb0495c1451aa988fa002a0"
+    }
+  },
+  "declarations": {}
+}

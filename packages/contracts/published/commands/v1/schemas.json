@@ -1,0 +1,153 @@
+{
+  "urn:factory:commands:CommandDecline:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:commands:CommandDecline:1",
+    "title": "CommandDecline",
+    "description": "Why the consumer of an accepted command declined it (a stale precondition, an invalid transition or a closed target), and the recovery it permits: a reference to it, or explicitly none. Content-free, so a machine receipt carries it too.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["code", "recovery"],
+    "properties": {
+      "code": { "$ref": "urn:factory:common:ProblemCode:1" },
+      "recovery": {
+        "type": "object",
+        "discriminator": { "propertyName": "variant" },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "recoveryRef"],
+            "properties": { "variant": { "const": "ref" }, "recoveryRef": { "$ref": "urn:factory:common:Id:1" } }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant"],
+            "properties": { "variant": { "const": "none" } }
+          }
+        ]
+      }
+    }
+  },
+  "urn:factory:commands:CommandDisposition:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:commands:CommandDisposition:1",
+    "title": "CommandDisposition",
+    "description": "The disposition a stored command receipt holds: the states of the command receipt machine that a durably accepted command can be in. The other states (received, checking, rejected, conflict, replayed) are outcomes of one request and are never stored on a receipt; a matching retry returns the stored receipt.",
+    "type": "string",
+    "enum": ["accepted", "applied", "declined"]
+  },
+  "urn:factory:commands:CommandReceipt:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:commands:CommandReceipt:1",
+    "title": "CommandReceipt",
+    "description": "The stored disposition of an accepted project command, read with GET /commands/{commandId} or followed on the event stream. Its key is (instanceId, projectId, principalScopeId, commandId); the commandKey derived from that whole key (./digest commandKey) is the command's delivery identity, never the bare commandId. normalizedInputDigest is over { operationName, target, preconditions, payload } after defaults, without transport details, credentials, trace headers or retry counters. A declined receipt records why and the permitted recovery in decline, and only a declined one does; it has no resultingRef (rule receipt-disposition).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "instanceId",
+      "projectId",
+      "commandId",
+      "principalScopeId",
+      "operationName",
+      "normalizedInputDigest",
+      "originalSchemaId",
+      "actor",
+      "acceptedAt",
+      "disposition",
+      "causation",
+      "servingBuild"
+    ],
+    "properties": {
+      "instanceId": { "$ref": "urn:factory:common:Id:1" },
+      "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+      "commandId": { "$ref": "urn:factory:common:CommandId:1" },
+      "principalScopeId": { "$ref": "urn:factory:common:Id:1" },
+      "operationName": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,127}$" },
+      "normalizedInputDigest": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
+      "originalSchemaId": {
+        "type": "string",
+        "pattern": "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$"
+      },
+      "actor": { "$ref": "urn:factory:common:ActorRef:1" },
+      "acceptedAt": { "$ref": "urn:factory:common:Instant:1" },
+      "disposition": { "$ref": "urn:factory:commands:CommandDisposition:1" },
+      "decline": { "$ref": "urn:factory:commands:CommandDecline:1" },
+      "resultingRef": { "$ref": "urn:factory:common:Ref:1" },
+      "causation": { "$ref": "urn:factory:common:Causation:1" },
+      "servingBuild": { "$ref": "urn:factory:common:Id:1" }
+    }
+  },
+  "urn:factory:commands:CommandReceiptKey:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:commands:CommandReceiptKey:1",
+    "title": "CommandReceiptKey",
+    "description": "The whole key of a command receipt: project (instanceId, projectId, principalScopeId, commandId) or machine (instanceId, principalScopeId, commandId). commandKey in ./digest is a UUIDv5 over its canonical form, variant included, so two principals, two projects or the two namespaces never share a key.",
+    "type": "object",
+    "discriminator": { "propertyName": "variant" },
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "instanceId", "projectId", "principalScopeId", "commandId"],
+        "properties": {
+          "variant": { "const": "project" },
+          "instanceId": { "$ref": "urn:factory:common:Id:1" },
+          "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+          "principalScopeId": { "$ref": "urn:factory:common:Id:1" },
+          "commandId": { "$ref": "urn:factory:common:CommandId:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "instanceId", "principalScopeId", "commandId"],
+        "properties": {
+          "variant": { "const": "machine" },
+          "instanceId": { "$ref": "urn:factory:common:Id:1" },
+          "principalScopeId": { "$ref": "urn:factory:common:Id:1" },
+          "commandId": { "$ref": "urn:factory:common:CommandId:1" }
+        }
+      }
+    ]
+  },
+  "urn:factory:commands:MachineCommandReceipt:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:commands:MachineCommandReceipt:1",
+    "title": "MachineCommandReceipt",
+    "description": "The stored disposition of an accepted machine command, in a global namespace separate from project receipts. Its key is (instanceId, principalScopeId, commandId); the target machine is part of the normalized input digest, so reusing the key for another target conflicts. Content-free (lint content-free-machine): the request body and any citation are referenced from an authorized tenant, and resultingRef is the resulting operation or workflow as an identifier. A declined receipt records why and the permitted recovery in decline, and only a declined one does; it has no resultingRef (rule receipt-disposition).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "instanceId",
+      "commandId",
+      "principalScopeId",
+      "operationName",
+      "normalizedInputDigest",
+      "originalSchemaId",
+      "actorRef",
+      "acceptedAt",
+      "disposition",
+      "causationRef",
+      "servingBuild"
+    ],
+    "properties": {
+      "instanceId": { "$ref": "urn:factory:common:Id:1" },
+      "commandId": { "$ref": "urn:factory:common:CommandId:1" },
+      "principalScopeId": { "$ref": "urn:factory:common:Id:1" },
+      "operationName": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,127}$" },
+      "normalizedInputDigest": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
+      "originalSchemaId": {
+        "type": "string",
+        "pattern": "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$"
+      },
+      "actorRef": { "$ref": "urn:factory:common:ActorRef:1" },
+      "acceptedAt": { "$ref": "urn:factory:common:Instant:1" },
+      "disposition": { "$ref": "urn:factory:commands:CommandDisposition:1" },
+      "decline": { "$ref": "urn:factory:commands:CommandDecline:1" },
+      "resultingRef": { "$ref": "urn:factory:common:Id:1" },
+      "causationRef": { "$ref": "urn:factory:common:Causation:1" },
+      "servingBuild": { "$ref": "urn:factory:common:Id:1" }
+    }
+  }
+}

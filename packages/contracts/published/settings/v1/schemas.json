@@ -1,0 +1,3134 @@
+{
+  "urn:factory:settings:PolicyWidenDelta:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:PolicyWidenDelta:1",
+    "title": "PolicyWidenDelta",
+    "description": "An explicit project widening of one policy key relative to the pack preset baseline; never above a stricter user value.",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+        "properties": {
+          "widen": { "const": true },
+          "targetKey": { "const": "policy.preset" },
+          "fromBaseline": { "type": "string", "enum": ["observe", "restricted", "supervised", "standard"] },
+          "toValue": { "type": "string", "enum": ["observe", "restricted", "supervised", "standard"] },
+          "reason": { "type": "string", "minLength": 1 },
+          "citationRef": { "$ref": "urn:factory:common:Id:1" },
+          "expiresAt": { "$ref": "urn:factory:common:Instant:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+        "properties": {
+          "widen": { "const": true },
+          "targetKey": { "const": "policy.approval.t2_quorum_allowed" },
+          "fromBaseline": { "type": "boolean" },
+          "toValue": { "type": "boolean" },
+          "reason": { "type": "string", "minLength": 1 },
+          "citationRef": { "$ref": "urn:factory:common:Id:1" },
+          "expiresAt": { "$ref": "urn:factory:common:Instant:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+        "properties": {
+          "widen": { "const": true },
+          "targetKey": { "const": "approvals.approver" },
+          "fromBaseline": { "type": "string", "enum": ["owner", "delegated_role"] },
+          "toValue": { "type": "string", "enum": ["owner", "delegated_role"] },
+          "reason": { "type": "string", "minLength": 1 },
+          "citationRef": { "$ref": "urn:factory:common:Id:1" },
+          "expiresAt": { "$ref": "urn:factory:common:Instant:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+        "properties": {
+          "widen": { "const": true },
+          "targetKey": { "const": "project.ship_gate.policy" },
+          "fromBaseline": { "type": "string", "enum": ["always_ask", "two_way_auto"] },
+          "toValue": { "type": "string", "enum": ["always_ask", "two_way_auto"] },
+          "reason": { "type": "string", "minLength": 1 },
+          "citationRef": { "$ref": "urn:factory:common:Id:1" },
+          "expiresAt": { "$ref": "urn:factory:common:Instant:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+        "properties": {
+          "widen": { "const": true },
+          "targetKey": { "const": "project.boundary" },
+          "fromBaseline": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "urn:factory:common:Id:1" }
+          },
+          "toValue": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "urn:factory:common:Id:1" }
+          },
+          "reason": { "type": "string", "minLength": 1 },
+          "citationRef": { "$ref": "urn:factory:common:Id:1" },
+          "expiresAt": { "$ref": "urn:factory:common:Instant:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+        "properties": {
+          "widen": { "const": true },
+          "targetKey": { "const": "project.trust.sources" },
+          "fromBaseline": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "urn:factory:common:Id:1" }
+          },
+          "toValue": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "urn:factory:common:Id:1" }
+          },
+          "reason": { "type": "string", "minLength": 1 },
+          "citationRef": { "$ref": "urn:factory:common:Id:1" },
+          "expiresAt": { "$ref": "urn:factory:common:Instant:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+        "properties": {
+          "widen": { "const": true },
+          "targetKey": { "const": "taint.pinned_dependencies" },
+          "fromBaseline": { "type": "string", "enum": ["untrusted", "trusted"] },
+          "toValue": { "type": "string", "enum": ["untrusted", "trusted"] },
+          "reason": { "type": "string", "minLength": 1 },
+          "citationRef": { "$ref": "urn:factory:common:Id:1" },
+          "expiresAt": { "$ref": "urn:factory:common:Instant:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+        "properties": {
+          "widen": { "const": true },
+          "targetKey": { "const": "ci.tainted_mode" },
+          "fromBaseline": { "type": "string", "enum": ["deny", "after_approval", "restricted_runner"] },
+          "toValue": { "type": "string", "enum": ["deny", "after_approval", "restricted_runner"] },
+          "reason": { "type": "string", "minLength": 1 },
+          "citationRef": { "$ref": "urn:factory:common:Id:1" },
+          "expiresAt": { "$ref": "urn:factory:common:Instant:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+        "properties": {
+          "widen": { "const": true },
+          "targetKey": { "const": "project.ci.runners" },
+          "fromBaseline": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "urn:factory:common:Id:1" }
+          },
+          "toValue": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "urn:factory:common:Id:1" }
+          },
+          "reason": { "type": "string", "minLength": 1 },
+          "citationRef": { "$ref": "urn:factory:common:Id:1" },
+          "expiresAt": { "$ref": "urn:factory:common:Instant:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+        "properties": {
+          "widen": { "const": true },
+          "targetKey": { "const": "research.sensitive_web" },
+          "fromBaseline": { "type": "string", "enum": ["deny", "release", "trusted_origins", "deterministic_release"] },
+          "toValue": { "type": "string", "enum": ["deny", "release", "trusted_origins", "deterministic_release"] },
+          "reason": { "type": "string", "minLength": 1 },
+          "citationRef": { "$ref": "urn:factory:common:Id:1" },
+          "expiresAt": { "$ref": "urn:factory:common:Instant:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+        "properties": {
+          "widen": { "const": true },
+          "targetKey": { "const": "research.release.max_bytes" },
+          "fromBaseline": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "toValue": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "reason": { "type": "string", "minLength": 1 },
+          "citationRef": { "$ref": "urn:factory:common:Id:1" },
+          "expiresAt": { "$ref": "urn:factory:common:Instant:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+        "properties": {
+          "widen": { "const": true },
+          "targetKey": { "const": "research.trusted_origins" },
+          "fromBaseline": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "string", "pattern": "^https://[A-Za-z0-9*.-]+(:[0-9]{1,5})?$" }
+          },
+          "toValue": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "string", "pattern": "^https://[A-Za-z0-9*.-]+(:[0-9]{1,5})?$" }
+          },
+          "reason": { "type": "string", "minLength": 1 },
+          "citationRef": { "$ref": "urn:factory:common:Id:1" },
+          "expiresAt": { "$ref": "urn:factory:common:Instant:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+        "properties": {
+          "widen": { "const": true },
+          "targetKey": { "const": "policy.research.mode" },
+          "fromBaseline": { "type": "string", "enum": ["code_only", "code_first", "web_only"] },
+          "toValue": { "type": "string", "enum": ["code_only", "code_first", "web_only"] },
+          "reason": { "type": "string", "minLength": 1 },
+          "citationRef": { "$ref": "urn:factory:common:Id:1" },
+          "expiresAt": { "$ref": "urn:factory:common:Instant:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+        "properties": {
+          "widen": { "const": true },
+          "targetKey": { "const": "project.knowledge.shared_scopes" },
+          "fromBaseline": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "urn:factory:common:Id:1" }
+          },
+          "toValue": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "urn:factory:common:Id:1" }
+          },
+          "reason": { "type": "string", "minLength": 1 },
+          "citationRef": { "$ref": "urn:factory:common:Id:1" },
+          "expiresAt": { "$ref": "urn:factory:common:Instant:1" }
+        }
+      }
+    ],
+    "discriminator": { "propertyName": "targetKey" }
+  },
+  "urn:factory:settings:SettingsApplyPoint:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsApplyPoint:1",
+    "title": "SettingsApplyPoint",
+    "description": "When a changed settings value takes effect.",
+    "type": "string",
+    "enum": [
+      "immediate",
+      "next_tool_call",
+      "next_egress",
+      "next_dispatch",
+      "next_turn",
+      "next_session",
+      "next_stage",
+      "new_items"
+    ]
+  },
+  "urn:factory:settings:SettingsKey:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsKey:1",
+    "title": "SettingsKey",
+    "description": "A key of the settings catalogue; a template key names the whole map.",
+    "type": "string",
+    "enum": [
+      "project.skills.follow",
+      "project.skills.source",
+      "runtime.resolve_at",
+      "project.work_types.{id}.pack_version",
+      "pack.work_type.{id}.migrate_in_flight",
+      "promotion.strategy.{kind}",
+      "machine.release.channel",
+      "project.release.allow_canary",
+      "user.release.canary_scope",
+      "user.release.promote_after",
+      "user.release.rollback_on",
+      "user.release.auto_rollback",
+      "user.release.max_live_builds",
+      "user.evals.schedule",
+      "providers.cli_update_cadence",
+      "contracts.supported_majors",
+      "machine.parallelism.max_sessions",
+      "machine.parallelism.provider.claude",
+      "machine.parallelism.provider.codex",
+      "machine.parallelism.provider.agy",
+      "machine.concurrency.communicator_reserve",
+      "user.parallelism.global_max",
+      "project.parallelism.max_sessions",
+      "project.parallelism.per_item",
+      "leases.max_wait_hold",
+      "items.max_lineage_depth",
+      "work_type.{id}.loop_caps.{edge}",
+      "limits.max_transitions",
+      "poc.box_action",
+      "poc.time_box",
+      "bug.needs_info.auto_close_after",
+      "intake.self_improvement.enabled",
+      "project.intake.untrusted_comments",
+      "project.missing_credential.route",
+      "project.release.on_partial",
+      "project.incident.auto_rollback",
+      "run.turns_per_history",
+      "run.idle_sandbox_ttl",
+      "run.max_recoveries",
+      "run.on_backbone_unavailable",
+      "item.history_soft_limit",
+      "pack.runs.resume_policy",
+      "channel.delivery",
+      "redirect_on_dead_addressee",
+      "channel.ask_deadline",
+      "channel.spawn_on_ask",
+      "project.channel.steer_from_roles",
+      "project.steer.verify",
+      "project.steer.on_violation",
+      "user.attach.default_mode",
+      "project.attach.interactive_allowed",
+      "machine.attach.transport",
+      "user.communication.steer_confirm",
+      "communicator.live_checkin",
+      "spend.warn_thresholds",
+      "spend.hard_cap",
+      "session.skills",
+      "session.tools",
+      "check_in.triggers",
+      "human_step.remind_schedule",
+      "machine.providers.claude.cli_version",
+      "machine.providers.codex.cli_version",
+      "machine.providers.agy.cli_version",
+      "machine.providers.claude.self_test",
+      "machine.providers.codex.self_test",
+      "machine.providers.agy.self_test",
+      "machine.providers.claude",
+      "machine.providers.codex",
+      "machine.providers.agy",
+      "machine.capabilities",
+      "user.model_profiles.{id}",
+      "project.bindings.{role}",
+      "project.bindings.removal_mode",
+      "failover.wait_under",
+      "failover.on_exhausted",
+      "project.placement",
+      "policy.preset",
+      "policy.hard_deny",
+      "policy.protected_paths",
+      "policy.approval.action_ttl",
+      "policy.cache_max_age",
+      "policy.approval.t2_quorum_allowed",
+      "approvals.approver",
+      "approvals.structured_facts_model",
+      "project.ship_gate.policy",
+      "project.boundary",
+      "project.trust.sources",
+      "taint.pinned_dependencies",
+      "ci.tainted_mode",
+      "project.ci.runners",
+      "research.sensitive_web",
+      "research.release.max_bytes",
+      "research.trusted_origins",
+      "policy.research.mode",
+      "secrets.on_detect",
+      "project.knowledge.shared_scopes",
+      "temporal.namespace_mode",
+      "evidence.commit_timeout",
+      "evidence.journal.max_bytes",
+      "evidence.journal.ingest_interval",
+      "reconcile.interval",
+      "recovery.boot_deadline",
+      "outbox.relay_interval",
+      "outbox.stale_after",
+      "outbox.retention",
+      "retention.transcripts",
+      "retention.summaries",
+      "observability.capture_content",
+      "observability.trace_retention",
+      "usage.quota.stale_after",
+      "ledger.chain",
+      "artifacts.root",
+      "decide.local.endpoint",
+      "decide.local.model",
+      "decide.chains.{kind}",
+      "decide.thresholds.{kind}",
+      "decide.ship_gate.quorum_voters",
+      "auth.allow_token_in_sandbox.claude",
+      "auth.allow_token_in_sandbox.codex",
+      "auth.allow_token_in_sandbox.agy",
+      "decide.hosted.enabled",
+      "policy.widen.{ruleId}"
+    ]
+  },
+  "urn:factory:settings:SettingsKeyProvenance:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsKeyProvenance:1",
+    "title": "SettingsKeyProvenance",
+    "description": "Where one resolved settings value came from.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["layer", "revision", "mergeRule", "widenGate"],
+    "properties": {
+      "layer": { "$ref": "urn:factory:settings:SettingsLayer:1" },
+      "revision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+      "mergeRule": { "type": "string", "enum": ["override", "min", "restrict", "union_deny", "set_union_minus_deny"] },
+      "widenGate": { "type": "string", "enum": ["none", "t3", "t3_citation"] },
+      "presetOrigin": { "$ref": "urn:factory:common:Id:1" },
+      "grantRef": { "$ref": "urn:factory:common:Id:1" }
+    }
+  },
+  "urn:factory:settings:SettingsLayer:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsLayer:1",
+    "title": "SettingsLayer",
+    "description": "A settings layer, lowest first; defaults is written only by release promotion.",
+    "type": "string",
+    "enum": ["defaults", "machine", "user", "project", "work_type", "role", "stage", "session"]
+  },
+  "urn:factory:settings:SettingsPatch:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsPatch:1",
+    "title": "SettingsPatch",
+    "description": "A change to settings at any layer: each key optional, null unsets it at that layer. On the wire a patch is always one layer's: SettingsPatchFor<L>.",
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "project.skills.follow": { "type": ["string", "null"], "enum": ["promoted", "pinned", null] },
+      "project.skills.source": { "oneOf": [{ "$ref": "urn:factory:common:Id:1" }, { "type": "null" }] },
+      "runtime.resolve_at": { "type": ["string", "null"], "enum": ["stage", "session", null] },
+      "project.work_types.{id}.pack_version": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "type": ["string", "null"],
+            "pattern": "^(latest-promoted|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?)$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "pack.work_type.{id}.migrate_in_flight": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "type": ["string", "null"],
+            "enum": ["never", "eligible_boundary", null]
+          }
+        },
+        "additionalProperties": false
+      },
+      "promotion.strategy.{kind}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "type": ["string", "null"],
+            "enum": ["all_at_once", "canary", null]
+          }
+        },
+        "additionalProperties": false
+      },
+      "machine.release.channel": { "type": ["string", "null"], "enum": ["stable", "candidate", null] },
+      "project.release.allow_canary": { "type": ["boolean", "null"] },
+      "user.release.canary_scope": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "required": ["work_types", "share", "soak_runs", "reversible_only"],
+        "properties": {
+          "work_types": { "type": "array", "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" } },
+          "share": { "type": "number", "minimum": 0, "maximum": 1 },
+          "soak_runs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "reversible_only": { "type": "boolean" }
+        }
+      },
+      "user.release.promote_after": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "required": ["exposed_items", "max_failures", "required_capabilities_exercised"],
+        "properties": {
+          "exposed_items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "max_failures": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "required_capabilities_exercised": { "type": "boolean" }
+        }
+      },
+      "user.release.rollback_on": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "required": ["same_signature_occurrences"],
+        "properties": { "same_signature_occurrences": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }
+      },
+      "user.release.auto_rollback": { "type": ["boolean", "null"] },
+      "user.release.max_live_builds": { "type": ["integer", "null"], "minimum": 1, "maximum": 2 },
+      "user.evals.schedule": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "required": ["nightly", "on_candidate_change"],
+        "properties": { "nightly": { "type": "boolean" }, "on_candidate_change": { "type": "boolean" } }
+      },
+      "providers.cli_update_cadence": { "oneOf": [{ "$ref": "urn:factory:common:Duration:1" }, { "type": "null" }] },
+      "contracts.supported_majors": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+      "machine.parallelism.max_sessions": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+      "machine.parallelism.provider.claude": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+      "machine.parallelism.provider.codex": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+      "machine.parallelism.provider.agy": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+      "machine.concurrency.communicator_reserve": {
+        "type": ["integer", "null"],
+        "minimum": 1,
+        "maximum": 9007199254740991
+      },
+      "user.parallelism.global_max": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+      "project.parallelism.max_sessions": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+      "project.parallelism.per_item": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+      "leases.max_wait_hold": { "oneOf": [{ "$ref": "urn:factory:common:Duration:1" }, { "type": "null" }] },
+      "items.max_lineage_depth": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+      "work_type.{id}.loop_caps.{edge}": {
+        "type": "object",
+        "x-factory-map": {
+          "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+        },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "additionalProperties": false
+      },
+      "limits.max_transitions": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+      "poc.box_action": { "type": ["string", "null"], "enum": ["checkin", "stop", "warn", null] },
+      "poc.time_box": { "oneOf": [{ "$ref": "urn:factory:common:Duration:1" }, { "type": "null" }] },
+      "bug.needs_info.auto_close_after": { "type": ["string", "null"], "pattern": "^(off|[0-9]+(ms|s|m|h|d|mo))$" },
+      "intake.self_improvement.enabled": { "type": ["boolean", "null"] },
+      "project.intake.untrusted_comments": { "type": ["string", "null"], "enum": ["quote_as_data", "ignore", null] },
+      "project.missing_credential.route": {
+        "type": ["string", "null"],
+        "enum": ["human_step", "request_credential", null]
+      },
+      "project.release.on_partial": { "type": ["string", "null"], "enum": ["complete_forward", "compensate", null] },
+      "project.incident.auto_rollback": { "type": ["boolean", "null"] },
+      "run.turns_per_history": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+      "run.idle_sandbox_ttl": { "oneOf": [{ "$ref": "urn:factory:common:Duration:1" }, { "type": "null" }] },
+      "run.max_recoveries": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+      "run.on_backbone_unavailable": { "type": ["string", "null"], "enum": ["continue_turn", "pause_turn", null] },
+      "item.history_soft_limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+      "pack.runs.resume_policy": {
+        "type": ["string", "null"],
+        "enum": ["resume_same_session", "fresh_from_ledger", null]
+      },
+      "channel.delivery": { "type": ["string", "null"], "enum": ["turn_boundary", null] },
+      "redirect_on_dead_addressee": { "type": ["string", "null"], "enum": ["role", "hold", "bounce", null] },
+      "channel.ask_deadline": { "oneOf": [{ "$ref": "urn:factory:common:Duration:1" }, { "type": "null" }] },
+      "channel.spawn_on_ask": {
+        "type": ["array", "null"],
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+      },
+      "project.channel.steer_from_roles": {
+        "type": ["array", "null"],
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+      },
+      "project.steer.verify": { "type": ["string", "null"], "enum": ["off", "on", null] },
+      "project.steer.on_violation": { "type": ["string", "null"], "enum": ["pause_and_ask", "urgent_stop", null] },
+      "user.attach.default_mode": { "type": ["string", "null"], "enum": ["read_only", "interactive", null] },
+      "project.attach.interactive_allowed": { "type": ["boolean", "null"] },
+      "machine.attach.transport": { "type": ["string", "null"], "enum": ["local", "ssh_tailscale", null] },
+      "user.communication.steer_confirm": { "type": ["string", "null"], "enum": ["always", "if_ambiguous", null] },
+      "communicator.live_checkin": { "type": ["string", "null"], "enum": ["on", "off", null] },
+      "spend.warn_thresholds": { "type": ["array", "null"], "items": { "type": "number", "minimum": 0 } },
+      "spend.hard_cap": {
+        "oneOf": [
+          {
+            "type": "object",
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant"],
+                "properties": { "variant": { "const": "off" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "limit"],
+                "properties": { "variant": { "const": "money" }, "limit": { "$ref": "urn:factory:common:Money:1" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "limit"],
+                "properties": {
+                  "variant": { "const": "tokens" },
+                  "limit": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                }
+              }
+            ],
+            "discriminator": { "propertyName": "variant" }
+          },
+          { "type": "null" }
+        ]
+      },
+      "session.skills": {
+        "type": ["array", "null"],
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "session.tools": {
+        "type": ["array", "null"],
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+      },
+      "check_in.triggers": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "required": ["every_turns", "every_minutes", "same_failure_repeats", "spend_fraction"],
+        "properties": {
+          "every_turns": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "every_minutes": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "same_failure_repeats": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "spend_fraction": { "type": "number", "minimum": 0 }
+        }
+      },
+      "human_step.remind_schedule": { "type": ["array", "null"], "items": { "$ref": "urn:factory:common:Duration:1" } },
+      "machine.providers.claude.cli_version": {
+        "type": ["string", "null"],
+        "pattern": "^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$"
+      },
+      "machine.providers.codex.cli_version": {
+        "type": ["string", "null"],
+        "pattern": "^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$"
+      },
+      "machine.providers.agy.cli_version": {
+        "type": ["string", "null"],
+        "pattern": "^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$"
+      },
+      "machine.providers.claude.self_test": {
+        "type": ["string", "null"],
+        "enum": ["on_start", "on_version_change", null]
+      },
+      "machine.providers.codex.self_test": {
+        "type": ["string", "null"],
+        "enum": ["on_start", "on_version_change", null]
+      },
+      "machine.providers.agy.self_test": {
+        "type": ["string", "null"],
+        "enum": ["on_start", "on_version_change", null]
+      },
+      "machine.providers.claude": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "required": ["adapter", "image"],
+        "properties": {
+          "adapter": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+          "image": { "type": "string", "minLength": 1 }
+        }
+      },
+      "machine.providers.codex": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "required": ["adapter", "image"],
+        "properties": {
+          "adapter": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+          "image": { "type": "string", "minLength": 1 }
+        }
+      },
+      "machine.providers.agy": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "required": ["adapter", "image"],
+        "properties": {
+          "adapter": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+          "image": { "type": "string", "minLength": 1 }
+        }
+      },
+      "machine.capabilities": {
+        "type": ["array", "null"],
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+      },
+      "user.model_profiles.{id}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["provider", "model", "effort", "modelClass"],
+            "properties": {
+              "provider": { "type": "string", "enum": ["claude", "codex", "agy"] },
+              "model": { "type": "string", "minLength": 1 },
+              "effort": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+              "modelClass": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "project.bindings.{role}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["chain"],
+            "properties": {
+              "chain": { "type": "array", "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" } },
+              "distinct_provider_from": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "project.bindings.removal_mode": { "type": ["string", "null"], "enum": ["drain", "stop_now", null] },
+      "failover.wait_under": { "oneOf": [{ "$ref": "urn:factory:common:Duration:1" }, { "type": "null" }] },
+      "failover.on_exhausted": { "type": ["string", "null"], "enum": ["wait", "ask", null] },
+      "project.placement": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "properties": {
+          "prefer": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+          "require": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+          }
+        }
+      },
+      "policy.preset": {
+        "type": ["string", "null"],
+        "enum": ["observe", "restricted", "supervised", "standard", null]
+      },
+      "policy.hard_deny": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "policy.protected_paths": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "minLength": 1 }
+      },
+      "policy.approval.action_ttl": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "required": ["t2", "t3"],
+        "properties": {
+          "t2": { "$ref": "urn:factory:common:Duration:1" },
+          "t3": { "$ref": "urn:factory:common:Duration:1" }
+        }
+      },
+      "policy.cache_max_age": { "oneOf": [{ "$ref": "urn:factory:common:Duration:1" }, { "type": "null" }] },
+      "policy.approval.t2_quorum_allowed": { "type": ["boolean", "null"] },
+      "approvals.approver": { "type": ["string", "null"], "enum": ["owner", "delegated_role", null] },
+      "approvals.structured_facts_model": { "type": ["string", "null"], "enum": ["off", "local", null] },
+      "project.ship_gate.policy": { "type": ["string", "null"], "enum": ["always_ask", "two_way_auto", null] },
+      "project.boundary": {
+        "type": ["array", "null"],
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "project.trust.sources": {
+        "type": ["array", "null"],
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "taint.pinned_dependencies": { "type": ["string", "null"], "enum": ["untrusted", "trusted", null] },
+      "ci.tainted_mode": { "type": ["string", "null"], "enum": ["deny", "after_approval", "restricted_runner", null] },
+      "project.ci.runners": {
+        "type": ["array", "null"],
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "research.sensitive_web": {
+        "type": ["string", "null"],
+        "enum": ["deny", "release", "trusted_origins", "deterministic_release", null]
+      },
+      "research.release.max_bytes": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+      "research.trusted_origins": {
+        "type": ["array", "null"],
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^https://[A-Za-z0-9*.-]+(:[0-9]{1,5})?$" }
+      },
+      "policy.research.mode": { "type": ["string", "null"], "enum": ["code_only", "code_first", "web_only", null] },
+      "secrets.on_detect": { "type": ["string", "null"], "enum": ["quarantine", null] },
+      "project.knowledge.shared_scopes": {
+        "type": ["array", "null"],
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "temporal.namespace_mode": { "type": ["string", "null"], "enum": ["per_project", "shared", null] },
+      "evidence.commit_timeout": { "oneOf": [{ "$ref": "urn:factory:common:Duration:1" }, { "type": "null" }] },
+      "evidence.journal.max_bytes": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+      "evidence.journal.ingest_interval": {
+        "oneOf": [{ "$ref": "urn:factory:common:Duration:1" }, { "type": "null" }]
+      },
+      "reconcile.interval": { "oneOf": [{ "$ref": "urn:factory:common:Duration:1" }, { "type": "null" }] },
+      "recovery.boot_deadline": { "oneOf": [{ "$ref": "urn:factory:common:Duration:1" }, { "type": "null" }] },
+      "outbox.relay_interval": { "oneOf": [{ "$ref": "urn:factory:common:Duration:1" }, { "type": "null" }] },
+      "outbox.stale_after": { "oneOf": [{ "$ref": "urn:factory:common:Duration:1" }, { "type": "null" }] },
+      "outbox.retention": { "oneOf": [{ "$ref": "urn:factory:common:Duration:1" }, { "type": "null" }] },
+      "retention.transcripts": { "oneOf": [{ "$ref": "urn:factory:common:Duration:1" }, { "type": "null" }] },
+      "retention.summaries": { "type": ["string", "null"], "pattern": "^(forever|[0-9]+(ms|s|m|h|d|mo))$" },
+      "observability.capture_content": { "type": ["boolean", "null"] },
+      "observability.trace_retention": { "oneOf": [{ "$ref": "urn:factory:common:Duration:1" }, { "type": "null" }] },
+      "usage.quota.stale_after": { "oneOf": [{ "$ref": "urn:factory:common:Duration:1" }, { "type": "null" }] },
+      "ledger.chain": { "type": ["string", "null"], "enum": ["off", "on", null] },
+      "artifacts.root": { "type": ["string", "null"], "minLength": 1 },
+      "decide.local.endpoint": { "type": ["string", "null"], "pattern": "^https?://[^\\s]+$" },
+      "decide.local.model": { "type": ["string", "null"], "minLength": 1 },
+      "decide.chains.{kind}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "type": ["array", "null"],
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+          }
+        },
+        "additionalProperties": false
+      },
+      "decide.thresholds.{kind}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "type": ["number", "null"],
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "decide.ship_gate.quorum_voters": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+      "auth.allow_token_in_sandbox.claude": { "type": ["boolean", "null"] },
+      "auth.allow_token_in_sandbox.codex": { "type": ["boolean", "null"] },
+      "auth.allow_token_in_sandbox.agy": { "type": ["boolean", "null"] },
+      "decide.hosted.enabled": { "type": ["boolean", "null"] },
+      "policy.widen.{ruleId}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "oneOf": [{ "$ref": "urn:factory:settings:PolicyWidenDelta:1" }, { "type": "null" }]
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "urn:factory:settings:SettingsPatchForMachine:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsPatchForMachine:1",
+    "title": "SettingsPatchForMachine",
+    "description": "A change to the machine layer: only keys whose max_layer is machine or above (and min_layer, if set, at or below), and no policy key; null unsets a key.",
+    "type": "object",
+    "$ref": "urn:factory:settings:SettingsPatch:1",
+    "propertyNames": {
+      "enum": [
+        "project.skills.follow",
+        "project.skills.source",
+        "runtime.resolve_at",
+        "project.work_types.{id}.pack_version",
+        "pack.work_type.{id}.migrate_in_flight",
+        "promotion.strategy.{kind}",
+        "machine.release.channel",
+        "project.release.allow_canary",
+        "user.release.canary_scope",
+        "user.release.promote_after",
+        "user.release.rollback_on",
+        "user.release.auto_rollback",
+        "user.release.max_live_builds",
+        "user.evals.schedule",
+        "providers.cli_update_cadence",
+        "contracts.supported_majors",
+        "machine.parallelism.max_sessions",
+        "machine.parallelism.provider.claude",
+        "machine.parallelism.provider.codex",
+        "machine.parallelism.provider.agy",
+        "machine.concurrency.communicator_reserve",
+        "user.parallelism.global_max",
+        "project.parallelism.max_sessions",
+        "project.parallelism.per_item",
+        "leases.max_wait_hold",
+        "items.max_lineage_depth",
+        "work_type.{id}.loop_caps.{edge}",
+        "limits.max_transitions",
+        "poc.box_action",
+        "poc.time_box",
+        "bug.needs_info.auto_close_after",
+        "intake.self_improvement.enabled",
+        "project.intake.untrusted_comments",
+        "project.missing_credential.route",
+        "project.release.on_partial",
+        "project.incident.auto_rollback",
+        "run.turns_per_history",
+        "run.idle_sandbox_ttl",
+        "run.max_recoveries",
+        "run.on_backbone_unavailable",
+        "item.history_soft_limit",
+        "pack.runs.resume_policy",
+        "channel.delivery",
+        "redirect_on_dead_addressee",
+        "channel.ask_deadline",
+        "channel.spawn_on_ask",
+        "project.channel.steer_from_roles",
+        "project.steer.verify",
+        "project.steer.on_violation",
+        "user.attach.default_mode",
+        "project.attach.interactive_allowed",
+        "machine.attach.transport",
+        "user.communication.steer_confirm",
+        "communicator.live_checkin",
+        "spend.warn_thresholds",
+        "spend.hard_cap",
+        "session.skills",
+        "check_in.triggers",
+        "human_step.remind_schedule",
+        "machine.providers.claude.cli_version",
+        "machine.providers.codex.cli_version",
+        "machine.providers.agy.cli_version",
+        "machine.providers.claude.self_test",
+        "machine.providers.codex.self_test",
+        "machine.providers.agy.self_test",
+        "machine.providers.claude",
+        "machine.providers.codex",
+        "machine.providers.agy",
+        "machine.capabilities",
+        "user.model_profiles.{id}",
+        "project.bindings.{role}",
+        "project.bindings.removal_mode",
+        "failover.wait_under",
+        "failover.on_exhausted",
+        "project.placement",
+        "temporal.namespace_mode",
+        "evidence.commit_timeout",
+        "evidence.journal.max_bytes",
+        "evidence.journal.ingest_interval",
+        "reconcile.interval",
+        "recovery.boot_deadline",
+        "outbox.relay_interval",
+        "outbox.stale_after",
+        "outbox.retention",
+        "retention.transcripts",
+        "retention.summaries",
+        "observability.capture_content",
+        "observability.trace_retention",
+        "usage.quota.stale_after",
+        "ledger.chain",
+        "artifacts.root",
+        "decide.local.endpoint",
+        "decide.local.model",
+        "decide.chains.{kind}",
+        "decide.thresholds.{kind}",
+        "decide.ship_gate.quorum_voters",
+        "auth.allow_token_in_sandbox.claude",
+        "auth.allow_token_in_sandbox.codex",
+        "auth.allow_token_in_sandbox.agy",
+        "decide.hosted.enabled"
+      ]
+    }
+  },
+  "urn:factory:settings:SettingsPatchForProject:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsPatchForProject:1",
+    "title": "SettingsPatchForProject",
+    "description": "A change to the project layer: only keys whose max_layer is project or above (and min_layer, if set, at or below); null unsets a key.",
+    "type": "object",
+    "$ref": "urn:factory:settings:SettingsPatch:1",
+    "propertyNames": {
+      "enum": [
+        "project.skills.follow",
+        "project.skills.source",
+        "runtime.resolve_at",
+        "project.work_types.{id}.pack_version",
+        "pack.work_type.{id}.migrate_in_flight",
+        "project.release.allow_canary",
+        "user.release.canary_scope",
+        "project.parallelism.max_sessions",
+        "project.parallelism.per_item",
+        "leases.max_wait_hold",
+        "items.max_lineage_depth",
+        "work_type.{id}.loop_caps.{edge}",
+        "limits.max_transitions",
+        "poc.box_action",
+        "poc.time_box",
+        "bug.needs_info.auto_close_after",
+        "project.intake.untrusted_comments",
+        "project.missing_credential.route",
+        "project.release.on_partial",
+        "project.incident.auto_rollback",
+        "run.turns_per_history",
+        "run.idle_sandbox_ttl",
+        "run.max_recoveries",
+        "run.on_backbone_unavailable",
+        "pack.runs.resume_policy",
+        "channel.delivery",
+        "redirect_on_dead_addressee",
+        "channel.ask_deadline",
+        "channel.spawn_on_ask",
+        "project.channel.steer_from_roles",
+        "project.steer.verify",
+        "project.steer.on_violation",
+        "project.attach.interactive_allowed",
+        "communicator.live_checkin",
+        "spend.warn_thresholds",
+        "spend.hard_cap",
+        "session.skills",
+        "session.tools",
+        "check_in.triggers",
+        "human_step.remind_schedule",
+        "project.bindings.{role}",
+        "project.bindings.removal_mode",
+        "failover.wait_under",
+        "failover.on_exhausted",
+        "project.placement",
+        "policy.preset",
+        "policy.hard_deny",
+        "policy.protected_paths",
+        "policy.approval.action_ttl",
+        "policy.approval.t2_quorum_allowed",
+        "approvals.approver",
+        "project.ship_gate.policy",
+        "project.boundary",
+        "project.trust.sources",
+        "taint.pinned_dependencies",
+        "ci.tainted_mode",
+        "project.ci.runners",
+        "research.sensitive_web",
+        "research.release.max_bytes",
+        "research.trusted_origins",
+        "policy.research.mode",
+        "secrets.on_detect",
+        "project.knowledge.shared_scopes",
+        "retention.transcripts",
+        "retention.summaries",
+        "decide.chains.{kind}",
+        "decide.thresholds.{kind}",
+        "decide.ship_gate.quorum_voters",
+        "policy.widen.{ruleId}"
+      ]
+    }
+  },
+  "urn:factory:settings:SettingsPatchForRole:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsPatchForRole:1",
+    "title": "SettingsPatchForRole",
+    "description": "A change to the role layer: only keys whose max_layer is role or above (and min_layer, if set, at or below); null unsets a key.",
+    "type": "object",
+    "$ref": "urn:factory:settings:SettingsPatch:1",
+    "propertyNames": {
+      "enum": [
+        "leases.max_wait_hold",
+        "poc.time_box",
+        "channel.ask_deadline",
+        "session.skills",
+        "session.tools",
+        "check_in.triggers",
+        "project.bindings.{role}",
+        "policy.hard_deny"
+      ]
+    }
+  },
+  "urn:factory:settings:SettingsPatchForSession:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsPatchForSession:1",
+    "title": "SettingsPatchForSession",
+    "description": "A change to the session layer: only keys whose max_layer is session or above (and min_layer, if set, at or below); null unsets a key.",
+    "type": "object",
+    "$ref": "urn:factory:settings:SettingsPatch:1",
+    "propertyNames": { "enum": ["poc.time_box", "project.bindings.{role}", "policy.hard_deny"] }
+  },
+  "urn:factory:settings:SettingsPatchForStage:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsPatchForStage:1",
+    "title": "SettingsPatchForStage",
+    "description": "A change to the stage layer: only keys whose max_layer is stage or above (and min_layer, if set, at or below); null unsets a key.",
+    "type": "object",
+    "$ref": "urn:factory:settings:SettingsPatch:1",
+    "propertyNames": {
+      "enum": [
+        "leases.max_wait_hold",
+        "poc.time_box",
+        "channel.ask_deadline",
+        "session.skills",
+        "session.tools",
+        "check_in.triggers",
+        "project.bindings.{role}",
+        "policy.hard_deny"
+      ]
+    }
+  },
+  "urn:factory:settings:SettingsPatchForUser:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsPatchForUser:1",
+    "title": "SettingsPatchForUser",
+    "description": "A change to the user layer: only keys whose max_layer is user or above (and min_layer, if set, at or below); null unsets a key.",
+    "type": "object",
+    "$ref": "urn:factory:settings:SettingsPatch:1",
+    "propertyNames": {
+      "enum": [
+        "project.skills.follow",
+        "project.skills.source",
+        "runtime.resolve_at",
+        "project.work_types.{id}.pack_version",
+        "pack.work_type.{id}.migrate_in_flight",
+        "promotion.strategy.{kind}",
+        "project.release.allow_canary",
+        "user.release.canary_scope",
+        "user.release.promote_after",
+        "user.release.rollback_on",
+        "user.release.auto_rollback",
+        "user.release.max_live_builds",
+        "user.evals.schedule",
+        "user.parallelism.global_max",
+        "project.parallelism.max_sessions",
+        "project.parallelism.per_item",
+        "leases.max_wait_hold",
+        "items.max_lineage_depth",
+        "work_type.{id}.loop_caps.{edge}",
+        "limits.max_transitions",
+        "poc.box_action",
+        "poc.time_box",
+        "bug.needs_info.auto_close_after",
+        "intake.self_improvement.enabled",
+        "project.intake.untrusted_comments",
+        "project.missing_credential.route",
+        "project.release.on_partial",
+        "project.incident.auto_rollback",
+        "run.turns_per_history",
+        "run.idle_sandbox_ttl",
+        "run.max_recoveries",
+        "run.on_backbone_unavailable",
+        "pack.runs.resume_policy",
+        "channel.delivery",
+        "redirect_on_dead_addressee",
+        "channel.ask_deadline",
+        "channel.spawn_on_ask",
+        "project.channel.steer_from_roles",
+        "project.steer.verify",
+        "project.steer.on_violation",
+        "user.attach.default_mode",
+        "project.attach.interactive_allowed",
+        "user.communication.steer_confirm",
+        "communicator.live_checkin",
+        "spend.warn_thresholds",
+        "spend.hard_cap",
+        "session.skills",
+        "session.tools",
+        "check_in.triggers",
+        "human_step.remind_schedule",
+        "user.model_profiles.{id}",
+        "project.bindings.{role}",
+        "project.bindings.removal_mode",
+        "failover.wait_under",
+        "failover.on_exhausted",
+        "project.placement",
+        "policy.preset",
+        "policy.hard_deny",
+        "policy.protected_paths",
+        "policy.approval.action_ttl",
+        "policy.cache_max_age",
+        "policy.approval.t2_quorum_allowed",
+        "approvals.approver",
+        "approvals.structured_facts_model",
+        "project.ship_gate.policy",
+        "project.boundary",
+        "project.trust.sources",
+        "taint.pinned_dependencies",
+        "ci.tainted_mode",
+        "project.ci.runners",
+        "research.sensitive_web",
+        "research.release.max_bytes",
+        "research.trusted_origins",
+        "policy.research.mode",
+        "secrets.on_detect",
+        "project.knowledge.shared_scopes",
+        "retention.transcripts",
+        "retention.summaries",
+        "decide.chains.{kind}",
+        "decide.thresholds.{kind}",
+        "decide.ship_gate.quorum_voters",
+        "auth.allow_token_in_sandbox.claude",
+        "auth.allow_token_in_sandbox.codex",
+        "auth.allow_token_in_sandbox.agy",
+        "decide.hosted.enabled"
+      ]
+    }
+  },
+  "urn:factory:settings:SettingsPatchForWorkType:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsPatchForWorkType:1",
+    "title": "SettingsPatchForWorkType",
+    "description": "A change to the work_type layer: only keys whose max_layer is work_type or above (and min_layer, if set, at or below); null unsets a key.",
+    "type": "object",
+    "$ref": "urn:factory:settings:SettingsPatch:1",
+    "propertyNames": {
+      "enum": [
+        "leases.max_wait_hold",
+        "poc.time_box",
+        "channel.ask_deadline",
+        "session.skills",
+        "session.tools",
+        "check_in.triggers",
+        "project.bindings.{role}",
+        "policy.hard_deny"
+      ]
+    }
+  },
+  "urn:factory:settings:SettingsProvenance:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsProvenance:1",
+    "title": "SettingsProvenance",
+    "description": "The provenance of every resolved settings value, keyed as SettingsValues is.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "project.skills.follow",
+      "project.skills.source",
+      "runtime.resolve_at",
+      "project.work_types.{id}.pack_version",
+      "pack.work_type.{id}.migrate_in_flight",
+      "promotion.strategy.{kind}",
+      "machine.release.channel",
+      "project.release.allow_canary",
+      "user.release.canary_scope",
+      "user.release.promote_after",
+      "user.release.rollback_on",
+      "user.release.auto_rollback",
+      "user.release.max_live_builds",
+      "user.evals.schedule",
+      "providers.cli_update_cadence",
+      "contracts.supported_majors",
+      "machine.parallelism.max_sessions",
+      "machine.parallelism.provider.claude",
+      "machine.parallelism.provider.codex",
+      "machine.parallelism.provider.agy",
+      "machine.concurrency.communicator_reserve",
+      "user.parallelism.global_max",
+      "project.parallelism.max_sessions",
+      "project.parallelism.per_item",
+      "leases.max_wait_hold",
+      "items.max_lineage_depth",
+      "work_type.{id}.loop_caps.{edge}",
+      "limits.max_transitions",
+      "poc.box_action",
+      "poc.time_box",
+      "bug.needs_info.auto_close_after",
+      "intake.self_improvement.enabled",
+      "project.intake.untrusted_comments",
+      "project.missing_credential.route",
+      "project.release.on_partial",
+      "project.incident.auto_rollback",
+      "run.turns_per_history",
+      "run.idle_sandbox_ttl",
+      "run.max_recoveries",
+      "run.on_backbone_unavailable",
+      "item.history_soft_limit",
+      "pack.runs.resume_policy",
+      "channel.delivery",
+      "redirect_on_dead_addressee",
+      "channel.ask_deadline",
+      "channel.spawn_on_ask",
+      "project.channel.steer_from_roles",
+      "project.steer.verify",
+      "project.steer.on_violation",
+      "user.attach.default_mode",
+      "project.attach.interactive_allowed",
+      "machine.attach.transport",
+      "user.communication.steer_confirm",
+      "communicator.live_checkin",
+      "spend.warn_thresholds",
+      "spend.hard_cap",
+      "session.skills",
+      "session.tools",
+      "check_in.triggers",
+      "human_step.remind_schedule",
+      "machine.providers.claude.cli_version",
+      "machine.providers.codex.cli_version",
+      "machine.providers.agy.cli_version",
+      "machine.providers.claude.self_test",
+      "machine.providers.codex.self_test",
+      "machine.providers.agy.self_test",
+      "machine.providers.claude",
+      "machine.providers.codex",
+      "machine.providers.agy",
+      "machine.capabilities",
+      "user.model_profiles.{id}",
+      "project.bindings.{role}",
+      "project.bindings.removal_mode",
+      "failover.wait_under",
+      "failover.on_exhausted",
+      "project.placement",
+      "policy.preset",
+      "policy.hard_deny",
+      "policy.protected_paths",
+      "policy.approval.action_ttl",
+      "policy.cache_max_age",
+      "policy.approval.t2_quorum_allowed",
+      "approvals.approver",
+      "approvals.structured_facts_model",
+      "project.ship_gate.policy",
+      "project.boundary",
+      "project.trust.sources",
+      "taint.pinned_dependencies",
+      "ci.tainted_mode",
+      "project.ci.runners",
+      "research.sensitive_web",
+      "research.release.max_bytes",
+      "research.trusted_origins",
+      "policy.research.mode",
+      "secrets.on_detect",
+      "project.knowledge.shared_scopes",
+      "temporal.namespace_mode",
+      "evidence.commit_timeout",
+      "evidence.journal.max_bytes",
+      "evidence.journal.ingest_interval",
+      "reconcile.interval",
+      "recovery.boot_deadline",
+      "outbox.relay_interval",
+      "outbox.stale_after",
+      "outbox.retention",
+      "retention.transcripts",
+      "retention.summaries",
+      "observability.capture_content",
+      "observability.trace_retention",
+      "usage.quota.stale_after",
+      "ledger.chain",
+      "artifacts.root",
+      "decide.local.endpoint",
+      "decide.local.model",
+      "decide.chains.{kind}",
+      "decide.thresholds.{kind}",
+      "decide.ship_gate.quorum_voters",
+      "auth.allow_token_in_sandbox.claude",
+      "auth.allow_token_in_sandbox.codex",
+      "auth.allow_token_in_sandbox.agy",
+      "decide.hosted.enabled",
+      "policy.widen.{ruleId}"
+    ],
+    "properties": {
+      "project.skills.follow": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.skills.source": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "runtime.resolve_at": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.work_types.{id}.pack_version": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "$ref": "urn:factory:settings:SettingsKeyProvenance:1"
+          }
+        },
+        "additionalProperties": false
+      },
+      "pack.work_type.{id}.migrate_in_flight": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "$ref": "urn:factory:settings:SettingsKeyProvenance:1"
+          }
+        },
+        "additionalProperties": false
+      },
+      "promotion.strategy.{kind}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "$ref": "urn:factory:settings:SettingsKeyProvenance:1"
+          }
+        },
+        "additionalProperties": false
+      },
+      "machine.release.channel": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.release.allow_canary": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "user.release.canary_scope": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "user.release.promote_after": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "user.release.rollback_on": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "user.release.auto_rollback": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "user.release.max_live_builds": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "user.evals.schedule": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "providers.cli_update_cadence": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "contracts.supported_majors": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "machine.parallelism.max_sessions": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "machine.parallelism.provider.claude": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "machine.parallelism.provider.codex": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "machine.parallelism.provider.agy": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "machine.concurrency.communicator_reserve": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "user.parallelism.global_max": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.parallelism.max_sessions": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.parallelism.per_item": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "leases.max_wait_hold": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "items.max_lineage_depth": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "work_type.{id}.loop_caps.{edge}": {
+        "type": "object",
+        "x-factory-map": {
+          "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+        },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "$ref": "urn:factory:settings:SettingsKeyProvenance:1"
+          }
+        },
+        "additionalProperties": false
+      },
+      "limits.max_transitions": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "poc.box_action": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "poc.time_box": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "bug.needs_info.auto_close_after": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "intake.self_improvement.enabled": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.intake.untrusted_comments": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.missing_credential.route": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.release.on_partial": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.incident.auto_rollback": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "run.turns_per_history": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "run.idle_sandbox_ttl": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "run.max_recoveries": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "run.on_backbone_unavailable": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "item.history_soft_limit": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "pack.runs.resume_policy": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "channel.delivery": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "redirect_on_dead_addressee": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "channel.ask_deadline": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "channel.spawn_on_ask": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.channel.steer_from_roles": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.steer.verify": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.steer.on_violation": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "user.attach.default_mode": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.attach.interactive_allowed": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "machine.attach.transport": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "user.communication.steer_confirm": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "communicator.live_checkin": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "spend.warn_thresholds": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "spend.hard_cap": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "session.skills": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "session.tools": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "check_in.triggers": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "human_step.remind_schedule": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "machine.providers.claude.cli_version": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "machine.providers.codex.cli_version": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "machine.providers.agy.cli_version": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "machine.providers.claude.self_test": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "machine.providers.codex.self_test": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "machine.providers.agy.self_test": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "machine.providers.claude": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "machine.providers.codex": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "machine.providers.agy": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "machine.capabilities": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "user.model_profiles.{id}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "$ref": "urn:factory:settings:SettingsKeyProvenance:1"
+          }
+        },
+        "additionalProperties": false
+      },
+      "project.bindings.{role}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "$ref": "urn:factory:settings:SettingsKeyProvenance:1"
+          }
+        },
+        "additionalProperties": false
+      },
+      "project.bindings.removal_mode": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "failover.wait_under": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "failover.on_exhausted": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.placement": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "policy.preset": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "policy.hard_deny": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "policy.protected_paths": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "policy.approval.action_ttl": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "policy.cache_max_age": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "policy.approval.t2_quorum_allowed": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "approvals.approver": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "approvals.structured_facts_model": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.ship_gate.policy": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.boundary": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.trust.sources": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "taint.pinned_dependencies": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "ci.tainted_mode": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.ci.runners": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "research.sensitive_web": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "research.release.max_bytes": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "research.trusted_origins": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "policy.research.mode": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "secrets.on_detect": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "project.knowledge.shared_scopes": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "temporal.namespace_mode": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "evidence.commit_timeout": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "evidence.journal.max_bytes": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "evidence.journal.ingest_interval": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "reconcile.interval": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "recovery.boot_deadline": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "outbox.relay_interval": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "outbox.stale_after": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "outbox.retention": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "retention.transcripts": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "retention.summaries": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "observability.capture_content": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "observability.trace_retention": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "usage.quota.stale_after": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "ledger.chain": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "artifacts.root": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "decide.local.endpoint": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "decide.local.model": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "decide.chains.{kind}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "$ref": "urn:factory:settings:SettingsKeyProvenance:1"
+          }
+        },
+        "additionalProperties": false
+      },
+      "decide.thresholds.{kind}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "$ref": "urn:factory:settings:SettingsKeyProvenance:1"
+          }
+        },
+        "additionalProperties": false
+      },
+      "decide.ship_gate.quorum_voters": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "auth.allow_token_in_sandbox.claude": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "auth.allow_token_in_sandbox.codex": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "auth.allow_token_in_sandbox.agy": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "decide.hosted.enabled": { "$ref": "urn:factory:settings:SettingsKeyProvenance:1" },
+      "policy.widen.{ruleId}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "$ref": "urn:factory:settings:SettingsKeyProvenance:1"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "urn:factory:settings:SettingsSnapshot:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsSnapshot:1",
+    "title": "SettingsSnapshot",
+    "description": "An immutable resolved settings snapshot, keyed (projectId, machineId, revision); revision is monotonic per (projectId, machineId). policyVersion and policyHash are machine-independent: policy keys are never set at the machine layer.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "snapshotHash",
+      "policyHash",
+      "policyVersion",
+      "projectId",
+      "machineId",
+      "revision",
+      "resolvedAt",
+      "values",
+      "provenance"
+    ],
+    "properties": {
+      "snapshotHash": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
+      "policyHash": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
+      "policyVersion": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+      "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+      "machineId": { "$ref": "urn:factory:common:Id:1" },
+      "revision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+      "resolvedAt": { "$ref": "urn:factory:common:Instant:1" },
+      "values": { "$ref": "urn:factory:settings:SettingsValues:1" },
+      "provenance": { "$ref": "urn:factory:settings:SettingsProvenance:1" }
+    }
+  },
+  "urn:factory:settings:SettingsSnapshotActivatedEvent:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsSnapshotActivatedEvent:1",
+    "title": "SettingsSnapshotActivatedEvent",
+    "description": "The payload of the settings.snapshot_activated.v1 event: a committed settings revision, with the keys it tightened (live at the next check), loosened (at their declared apply point) and applied immediately, and any binding removals.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "eventId",
+      "projectId",
+      "prevSnapshotHash",
+      "nextSnapshotHash",
+      "policyHash",
+      "policyVersion",
+      "tightenedKeys",
+      "loosenedKeys",
+      "immediateKeys",
+      "bindingRemovals"
+    ],
+    "properties": {
+      "eventId": { "$ref": "urn:factory:common:Id:1" },
+      "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+      "machineId": { "$ref": "urn:factory:common:Id:1" },
+      "prevSnapshotHash": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
+      "nextSnapshotHash": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
+      "policyHash": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
+      "policyVersion": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+      "tightenedKeys": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:settings:SettingsKey:1" }
+      },
+      "loosenedKeys": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:settings:SettingsKey:1" }
+      },
+      "immediateKeys": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:settings:SettingsKey:1" }
+      },
+      "bindingRemovals": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["role", "removedProviders", "mode"],
+          "properties": {
+            "role": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+            "removedProviders": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+            },
+            "mode": { "type": "string", "enum": ["drain", "stop_now"] }
+          }
+        }
+      }
+    }
+  },
+  "urn:factory:settings:SettingsSnapshotRequest:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsSnapshotRequest:1",
+    "title": "SettingsSnapshotRequest",
+    "description": "The input of settings.snapshot.v1: resolve the settings in force for a scope at an apply point. A machine ID asks for machine-specific resolution; an expected snapshot reference lets the caller detect a change.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["scope", "applyPoint"],
+    "properties": {
+      "scope": { "$ref": "urn:factory:common:Scope:1" },
+      "machineId": { "$ref": "urn:factory:common:Id:1" },
+      "packRef": { "$ref": "urn:factory:common:Ref:1" },
+      "applyPoint": { "$ref": "urn:factory:settings:SettingsApplyPoint:1" },
+      "expectedSnapshotRef": { "$ref": "urn:factory:common:Ref:1" }
+    }
+  },
+  "urn:factory:settings:SettingsSnapshotResult:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsSnapshotResult:1",
+    "title": "SettingsSnapshotResult",
+    "description": "The result of settings.snapshot.v1: the immutable snapshot a workflow records, with the layer revisions it was resolved from and the effective scope (with the machine whenever machine-specific resolution applied). A recorded snapshot never exempts a live call from current policy.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "snapshotRef",
+      "snapshotHash",
+      "policyVersion",
+      "layerRevisionRefs",
+      "effectiveScope",
+      "values",
+      "provenance"
+    ],
+    "properties": {
+      "snapshotRef": { "$ref": "urn:factory:common:Ref:1" },
+      "snapshotHash": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
+      "policyVersion": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+      "layerRevisionRefs": { "type": "array", "items": { "$ref": "urn:factory:common:Ref:1" } },
+      "effectiveScope": {
+        "description": "The scope the values were resolved for; machineId is present when machine-specific keys were resolved.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId"],
+        "properties": {
+          "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+          "machineId": { "$ref": "urn:factory:common:Id:1" }
+        }
+      },
+      "values": { "$ref": "urn:factory:settings:SettingsValues:1" },
+      "provenance": { "$ref": "urn:factory:settings:SettingsProvenance:1" }
+    }
+  },
+  "urn:factory:settings:SettingsValues:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsValues:1",
+    "title": "SettingsValues",
+    "description": "Every resolved settings value: each fixed key, and each template key as a map from its parameters.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "project.skills.follow",
+      "project.skills.source",
+      "runtime.resolve_at",
+      "project.work_types.{id}.pack_version",
+      "pack.work_type.{id}.migrate_in_flight",
+      "promotion.strategy.{kind}",
+      "machine.release.channel",
+      "project.release.allow_canary",
+      "user.release.canary_scope",
+      "user.release.promote_after",
+      "user.release.rollback_on",
+      "user.release.auto_rollback",
+      "user.release.max_live_builds",
+      "user.evals.schedule",
+      "providers.cli_update_cadence",
+      "contracts.supported_majors",
+      "machine.parallelism.max_sessions",
+      "machine.parallelism.provider.claude",
+      "machine.parallelism.provider.codex",
+      "machine.parallelism.provider.agy",
+      "machine.concurrency.communicator_reserve",
+      "user.parallelism.global_max",
+      "project.parallelism.max_sessions",
+      "project.parallelism.per_item",
+      "leases.max_wait_hold",
+      "items.max_lineage_depth",
+      "work_type.{id}.loop_caps.{edge}",
+      "limits.max_transitions",
+      "poc.box_action",
+      "poc.time_box",
+      "bug.needs_info.auto_close_after",
+      "intake.self_improvement.enabled",
+      "project.intake.untrusted_comments",
+      "project.missing_credential.route",
+      "project.release.on_partial",
+      "project.incident.auto_rollback",
+      "run.turns_per_history",
+      "run.idle_sandbox_ttl",
+      "run.max_recoveries",
+      "run.on_backbone_unavailable",
+      "item.history_soft_limit",
+      "pack.runs.resume_policy",
+      "channel.delivery",
+      "redirect_on_dead_addressee",
+      "channel.ask_deadline",
+      "channel.spawn_on_ask",
+      "project.channel.steer_from_roles",
+      "project.steer.verify",
+      "project.steer.on_violation",
+      "user.attach.default_mode",
+      "project.attach.interactive_allowed",
+      "machine.attach.transport",
+      "user.communication.steer_confirm",
+      "communicator.live_checkin",
+      "spend.warn_thresholds",
+      "spend.hard_cap",
+      "session.skills",
+      "session.tools",
+      "check_in.triggers",
+      "human_step.remind_schedule",
+      "machine.providers.claude.cli_version",
+      "machine.providers.codex.cli_version",
+      "machine.providers.agy.cli_version",
+      "machine.providers.claude.self_test",
+      "machine.providers.codex.self_test",
+      "machine.providers.agy.self_test",
+      "machine.providers.claude",
+      "machine.providers.codex",
+      "machine.providers.agy",
+      "machine.capabilities",
+      "user.model_profiles.{id}",
+      "project.bindings.{role}",
+      "project.bindings.removal_mode",
+      "failover.wait_under",
+      "failover.on_exhausted",
+      "project.placement",
+      "policy.preset",
+      "policy.hard_deny",
+      "policy.protected_paths",
+      "policy.approval.action_ttl",
+      "policy.cache_max_age",
+      "policy.approval.t2_quorum_allowed",
+      "approvals.approver",
+      "approvals.structured_facts_model",
+      "project.ship_gate.policy",
+      "project.boundary",
+      "project.trust.sources",
+      "taint.pinned_dependencies",
+      "ci.tainted_mode",
+      "project.ci.runners",
+      "research.sensitive_web",
+      "research.release.max_bytes",
+      "research.trusted_origins",
+      "policy.research.mode",
+      "secrets.on_detect",
+      "project.knowledge.shared_scopes",
+      "temporal.namespace_mode",
+      "evidence.commit_timeout",
+      "evidence.journal.max_bytes",
+      "evidence.journal.ingest_interval",
+      "reconcile.interval",
+      "recovery.boot_deadline",
+      "outbox.relay_interval",
+      "outbox.stale_after",
+      "outbox.retention",
+      "retention.transcripts",
+      "retention.summaries",
+      "observability.capture_content",
+      "observability.trace_retention",
+      "usage.quota.stale_after",
+      "ledger.chain",
+      "artifacts.root",
+      "decide.local.endpoint",
+      "decide.local.model",
+      "decide.chains.{kind}",
+      "decide.thresholds.{kind}",
+      "decide.ship_gate.quorum_voters",
+      "auth.allow_token_in_sandbox.claude",
+      "auth.allow_token_in_sandbox.codex",
+      "auth.allow_token_in_sandbox.agy",
+      "decide.hosted.enabled",
+      "policy.widen.{ruleId}"
+    ],
+    "properties": {
+      "project.skills.follow": { "type": "string", "enum": ["promoted", "pinned"] },
+      "project.skills.source": { "$ref": "urn:factory:common:Id:1" },
+      "runtime.resolve_at": { "type": "string", "enum": ["stage", "session"] },
+      "project.work_types.{id}.pack_version": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "type": "string",
+            "pattern": "^(latest-promoted|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?)$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "pack.work_type.{id}.migrate_in_flight": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "type": "string",
+            "enum": ["never", "eligible_boundary"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "promotion.strategy.{kind}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "type": "string",
+            "enum": ["all_at_once", "canary"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "machine.release.channel": { "type": "string", "enum": ["stable", "candidate"] },
+      "project.release.allow_canary": { "type": "boolean" },
+      "user.release.canary_scope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["work_types", "share", "soak_runs", "reversible_only"],
+        "properties": {
+          "work_types": { "type": "array", "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" } },
+          "share": { "type": "number", "minimum": 0, "maximum": 1 },
+          "soak_runs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "reversible_only": { "type": "boolean" }
+        }
+      },
+      "user.release.promote_after": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["exposed_items", "max_failures", "required_capabilities_exercised"],
+        "properties": {
+          "exposed_items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "max_failures": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "required_capabilities_exercised": { "type": "boolean" }
+        }
+      },
+      "user.release.rollback_on": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["same_signature_occurrences"],
+        "properties": { "same_signature_occurrences": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }
+      },
+      "user.release.auto_rollback": { "type": "boolean" },
+      "user.release.max_live_builds": { "type": "integer", "minimum": 1, "maximum": 2 },
+      "user.evals.schedule": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["nightly", "on_candidate_change"],
+        "properties": { "nightly": { "type": "boolean" }, "on_candidate_change": { "type": "boolean" } }
+      },
+      "providers.cli_update_cadence": { "$ref": "urn:factory:common:Duration:1" },
+      "contracts.supported_majors": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "machine.parallelism.max_sessions": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "machine.parallelism.provider.claude": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "machine.parallelism.provider.codex": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "machine.parallelism.provider.agy": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "machine.concurrency.communicator_reserve": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "user.parallelism.global_max": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "project.parallelism.max_sessions": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "project.parallelism.per_item": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "leases.max_wait_hold": { "$ref": "urn:factory:common:Duration:1" },
+      "items.max_lineage_depth": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "work_type.{id}.loop_caps.{edge}": {
+        "type": "object",
+        "x-factory-map": {
+          "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+        },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "additionalProperties": false
+      },
+      "limits.max_transitions": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "poc.box_action": { "type": "string", "enum": ["checkin", "stop", "warn"] },
+      "poc.time_box": { "$ref": "urn:factory:common:Duration:1" },
+      "bug.needs_info.auto_close_after": { "type": "string", "pattern": "^(off|[0-9]+(ms|s|m|h|d|mo))$" },
+      "intake.self_improvement.enabled": { "type": "boolean" },
+      "project.intake.untrusted_comments": { "type": "string", "enum": ["quote_as_data", "ignore"] },
+      "project.missing_credential.route": { "type": "string", "enum": ["human_step", "request_credential"] },
+      "project.release.on_partial": { "type": "string", "enum": ["complete_forward", "compensate"] },
+      "project.incident.auto_rollback": { "type": "boolean" },
+      "run.turns_per_history": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "run.idle_sandbox_ttl": { "$ref": "urn:factory:common:Duration:1" },
+      "run.max_recoveries": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+      "run.on_backbone_unavailable": { "type": "string", "enum": ["continue_turn", "pause_turn"] },
+      "item.history_soft_limit": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "pack.runs.resume_policy": { "type": "string", "enum": ["resume_same_session", "fresh_from_ledger"] },
+      "channel.delivery": { "type": "string", "enum": ["turn_boundary"] },
+      "redirect_on_dead_addressee": { "type": "string", "enum": ["role", "hold", "bounce"] },
+      "channel.ask_deadline": { "$ref": "urn:factory:common:Duration:1" },
+      "channel.spawn_on_ask": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+      },
+      "project.channel.steer_from_roles": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+      },
+      "project.steer.verify": { "type": "string", "enum": ["off", "on"] },
+      "project.steer.on_violation": { "type": "string", "enum": ["pause_and_ask", "urgent_stop"] },
+      "user.attach.default_mode": { "type": "string", "enum": ["read_only", "interactive"] },
+      "project.attach.interactive_allowed": { "type": "boolean" },
+      "machine.attach.transport": { "type": "string", "enum": ["local", "ssh_tailscale"] },
+      "user.communication.steer_confirm": { "type": "string", "enum": ["always", "if_ambiguous"] },
+      "communicator.live_checkin": { "type": "string", "enum": ["on", "off"] },
+      "spend.warn_thresholds": { "type": "array", "items": { "type": "number", "minimum": 0 } },
+      "spend.hard_cap": {
+        "type": "object",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant"],
+            "properties": { "variant": { "const": "off" } }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "limit"],
+            "properties": { "variant": { "const": "money" }, "limit": { "$ref": "urn:factory:common:Money:1" } }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "limit"],
+            "properties": {
+              "variant": { "const": "tokens" },
+              "limit": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          }
+        ],
+        "discriminator": { "propertyName": "variant" }
+      },
+      "session.skills": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "session.tools": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+      },
+      "check_in.triggers": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["every_turns", "every_minutes", "same_failure_repeats", "spend_fraction"],
+        "properties": {
+          "every_turns": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "every_minutes": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "same_failure_repeats": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "spend_fraction": { "type": "number", "minimum": 0 }
+        }
+      },
+      "human_step.remind_schedule": { "type": "array", "items": { "$ref": "urn:factory:common:Duration:1" } },
+      "machine.providers.claude.cli_version": {
+        "type": "string",
+        "pattern": "^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$"
+      },
+      "machine.providers.codex.cli_version": {
+        "type": "string",
+        "pattern": "^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$"
+      },
+      "machine.providers.agy.cli_version": {
+        "type": "string",
+        "pattern": "^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$"
+      },
+      "machine.providers.claude.self_test": { "type": "string", "enum": ["on_start", "on_version_change"] },
+      "machine.providers.codex.self_test": { "type": "string", "enum": ["on_start", "on_version_change"] },
+      "machine.providers.agy.self_test": { "type": "string", "enum": ["on_start", "on_version_change"] },
+      "machine.providers.claude": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["adapter", "image"],
+        "properties": {
+          "adapter": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+          "image": { "type": "string", "minLength": 1 }
+        }
+      },
+      "machine.providers.codex": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["adapter", "image"],
+        "properties": {
+          "adapter": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+          "image": { "type": "string", "minLength": 1 }
+        }
+      },
+      "machine.providers.agy": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["adapter", "image"],
+        "properties": {
+          "adapter": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+          "image": { "type": "string", "minLength": 1 }
+        }
+      },
+      "machine.capabilities": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+      },
+      "user.model_profiles.{id}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["provider", "model", "effort", "modelClass"],
+            "properties": {
+              "provider": { "type": "string", "enum": ["claude", "codex", "agy"] },
+              "model": { "type": "string", "minLength": 1 },
+              "effort": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+              "modelClass": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "project.bindings.{role}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["chain"],
+            "properties": {
+              "chain": { "type": "array", "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" } },
+              "distinct_provider_from": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "project.bindings.removal_mode": { "type": "string", "enum": ["drain", "stop_now"] },
+      "failover.wait_under": { "$ref": "urn:factory:common:Duration:1" },
+      "failover.on_exhausted": { "type": "string", "enum": ["wait", "ask"] },
+      "project.placement": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "prefer": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+          "require": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+          }
+        }
+      },
+      "policy.preset": { "type": "string", "enum": ["observe", "restricted", "supervised", "standard"] },
+      "policy.hard_deny": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "policy.protected_paths": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "minLength": 1 }
+      },
+      "policy.approval.action_ttl": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["t2", "t3"],
+        "properties": {
+          "t2": { "$ref": "urn:factory:common:Duration:1" },
+          "t3": { "$ref": "urn:factory:common:Duration:1" }
+        }
+      },
+      "policy.cache_max_age": { "$ref": "urn:factory:common:Duration:1" },
+      "policy.approval.t2_quorum_allowed": { "type": "boolean" },
+      "approvals.approver": { "type": "string", "enum": ["owner", "delegated_role"] },
+      "approvals.structured_facts_model": { "type": "string", "enum": ["off", "local"] },
+      "project.ship_gate.policy": { "type": "string", "enum": ["always_ask", "two_way_auto"] },
+      "project.boundary": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "project.trust.sources": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "taint.pinned_dependencies": { "type": "string", "enum": ["untrusted", "trusted"] },
+      "ci.tainted_mode": { "type": "string", "enum": ["deny", "after_approval", "restricted_runner"] },
+      "project.ci.runners": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "research.sensitive_web": {
+        "type": "string",
+        "enum": ["deny", "release", "trusted_origins", "deterministic_release"]
+      },
+      "research.release.max_bytes": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "research.trusted_origins": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^https://[A-Za-z0-9*.-]+(:[0-9]{1,5})?$" }
+      },
+      "policy.research.mode": { "type": "string", "enum": ["code_only", "code_first", "web_only"] },
+      "secrets.on_detect": { "type": "string", "enum": ["quarantine"] },
+      "project.knowledge.shared_scopes": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "temporal.namespace_mode": { "type": "string", "enum": ["per_project", "shared"] },
+      "evidence.commit_timeout": { "$ref": "urn:factory:common:Duration:1" },
+      "evidence.journal.max_bytes": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "evidence.journal.ingest_interval": { "$ref": "urn:factory:common:Duration:1" },
+      "reconcile.interval": { "$ref": "urn:factory:common:Duration:1" },
+      "recovery.boot_deadline": { "$ref": "urn:factory:common:Duration:1" },
+      "outbox.relay_interval": { "$ref": "urn:factory:common:Duration:1" },
+      "outbox.stale_after": { "$ref": "urn:factory:common:Duration:1" },
+      "outbox.retention": { "$ref": "urn:factory:common:Duration:1" },
+      "retention.transcripts": { "$ref": "urn:factory:common:Duration:1" },
+      "retention.summaries": { "type": "string", "pattern": "^(forever|[0-9]+(ms|s|m|h|d|mo))$" },
+      "observability.capture_content": { "type": "boolean" },
+      "observability.trace_retention": { "$ref": "urn:factory:common:Duration:1" },
+      "usage.quota.stale_after": { "$ref": "urn:factory:common:Duration:1" },
+      "ledger.chain": { "type": "string", "enum": ["off", "on"] },
+      "artifacts.root": { "type": "string", "minLength": 1 },
+      "decide.local.endpoint": { "type": "string", "pattern": "^https?://[^\\s]+$" },
+      "decide.local.model": { "type": "string", "minLength": 1 },
+      "decide.chains.{kind}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+          }
+        },
+        "additionalProperties": false
+      },
+      "decide.thresholds.{kind}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "decide.ship_gate.quorum_voters": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "auth.allow_token_in_sandbox.claude": { "type": "boolean" },
+      "auth.allow_token_in_sandbox.codex": { "type": "boolean" },
+      "auth.allow_token_in_sandbox.agy": { "type": "boolean" },
+      "decide.hosted.enabled": { "type": "boolean" },
+      "policy.widen.{ruleId}": {
+        "type": "object",
+        "x-factory-map": { "key": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$" },
+        "patternProperties": {
+          "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+            "$ref": "urn:factory:settings:PolicyWidenDelta:1"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "urn:factory:settings:SettingsWriteCommand:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:settings:SettingsWriteCommand:1",
+    "title": "SettingsWriteCommand",
+    "description": "A write of one settings layer (settings.write.v1); the patch type follows the layer. Human and client identities only. stepUpProof is required when the patch touches a key with widen gate t3 or t3_citation, privilegedGrantRef when it touches a t3_citation key.",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "layer", "scopeId", "expectedRevision", "patch"],
+        "properties": {
+          "commandId": { "$ref": "urn:factory:common:CommandId:1" },
+          "layer": { "const": "machine" },
+          "scopeId": { "$ref": "urn:factory:common:Id:1" },
+          "expectedRevision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "patch": { "$ref": "urn:factory:settings:SettingsPatchForMachine:1" },
+          "privilegedGrantRef": { "$ref": "urn:factory:common:Id:1" },
+          "stepUpProof": { "$ref": "urn:factory:common:Id:1" }
+        },
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "not": {
+                  "type": "object",
+                  "required": ["patch"],
+                  "properties": {
+                    "patch": {
+                      "type": "object",
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": { "project.skills.source": true },
+                          "required": ["project.skills.source"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "pack.work_type.{id}.migrate_in_flight": true },
+                          "required": ["pack.work_type.{id}.migrate_in_flight"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "user.release.canary_scope": true },
+                          "required": ["user.release.canary_scope"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "user.release.promote_after": true },
+                          "required": ["user.release.promote_after"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "user.release.auto_rollback": true },
+                          "required": ["user.release.auto_rollback"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "intake.self_improvement.enabled": true },
+                          "required": ["intake.self_improvement.enabled"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.intake.untrusted_comments": true },
+                          "required": ["project.intake.untrusted_comments"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.release.on_partial": true },
+                          "required": ["project.release.on_partial"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.incident.auto_rollback": true },
+                          "required": ["project.incident.auto_rollback"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "channel.spawn_on_ask": true },
+                          "required": ["channel.spawn_on_ask"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.channel.steer_from_roles": true },
+                          "required": ["project.channel.steer_from_roles"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "user.attach.default_mode": true },
+                          "required": ["user.attach.default_mode"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.attach.interactive_allowed": true },
+                          "required": ["project.attach.interactive_allowed"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "temporal.namespace_mode": true },
+                          "required": ["temporal.namespace_mode"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "observability.capture_content": true },
+                          "required": ["observability.capture_content"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.thresholds.{kind}": true },
+                          "required": ["decide.thresholds.{kind}"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.ship_gate.quorum_voters": true },
+                          "required": ["decide.ship_gate.quorum_voters"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.claude": true },
+                          "required": ["auth.allow_token_in_sandbox.claude"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.codex": true },
+                          "required": ["auth.allow_token_in_sandbox.codex"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.agy": true },
+                          "required": ["auth.allow_token_in_sandbox.agy"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.hosted.enabled": true },
+                          "required": ["decide.hosted.enabled"]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              { "type": "object", "properties": { "stepUpProof": true }, "required": ["stepUpProof"] }
+            ]
+          },
+          {
+            "anyOf": [
+              {
+                "not": {
+                  "type": "object",
+                  "required": ["patch"],
+                  "properties": {
+                    "patch": {
+                      "type": "object",
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": { "observability.capture_content": true },
+                          "required": ["observability.capture_content"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.ship_gate.quorum_voters": true },
+                          "required": ["decide.ship_gate.quorum_voters"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.claude": true },
+                          "required": ["auth.allow_token_in_sandbox.claude"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.codex": true },
+                          "required": ["auth.allow_token_in_sandbox.codex"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.agy": true },
+                          "required": ["auth.allow_token_in_sandbox.agy"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.hosted.enabled": true },
+                          "required": ["decide.hosted.enabled"]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              { "type": "object", "properties": { "privilegedGrantRef": true }, "required": ["privilegedGrantRef"] }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "layer", "scopeId", "expectedRevision", "patch"],
+        "properties": {
+          "commandId": { "$ref": "urn:factory:common:CommandId:1" },
+          "layer": { "const": "user" },
+          "scopeId": { "const": "_instance" },
+          "expectedRevision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "patch": { "$ref": "urn:factory:settings:SettingsPatchForUser:1" },
+          "privilegedGrantRef": { "$ref": "urn:factory:common:Id:1" },
+          "stepUpProof": { "$ref": "urn:factory:common:Id:1" }
+        },
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "not": {
+                  "type": "object",
+                  "required": ["patch"],
+                  "properties": {
+                    "patch": {
+                      "type": "object",
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": { "project.skills.source": true },
+                          "required": ["project.skills.source"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "pack.work_type.{id}.migrate_in_flight": true },
+                          "required": ["pack.work_type.{id}.migrate_in_flight"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "user.release.canary_scope": true },
+                          "required": ["user.release.canary_scope"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "user.release.promote_after": true },
+                          "required": ["user.release.promote_after"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "user.release.auto_rollback": true },
+                          "required": ["user.release.auto_rollback"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "intake.self_improvement.enabled": true },
+                          "required": ["intake.self_improvement.enabled"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.intake.untrusted_comments": true },
+                          "required": ["project.intake.untrusted_comments"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.release.on_partial": true },
+                          "required": ["project.release.on_partial"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.incident.auto_rollback": true },
+                          "required": ["project.incident.auto_rollback"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "channel.spawn_on_ask": true },
+                          "required": ["channel.spawn_on_ask"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.channel.steer_from_roles": true },
+                          "required": ["project.channel.steer_from_roles"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "user.attach.default_mode": true },
+                          "required": ["user.attach.default_mode"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.attach.interactive_allowed": true },
+                          "required": ["project.attach.interactive_allowed"]
+                        },
+                        { "type": "object", "properties": { "session.tools": true }, "required": ["session.tools"] },
+                        { "type": "object", "properties": { "policy.preset": true }, "required": ["policy.preset"] },
+                        {
+                          "type": "object",
+                          "properties": { "policy.hard_deny": true },
+                          "required": ["policy.hard_deny"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "policy.protected_paths": true },
+                          "required": ["policy.protected_paths"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "policy.approval.action_ttl": true },
+                          "required": ["policy.approval.action_ttl"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "policy.cache_max_age": true },
+                          "required": ["policy.cache_max_age"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "policy.approval.t2_quorum_allowed": true },
+                          "required": ["policy.approval.t2_quorum_allowed"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "approvals.approver": true },
+                          "required": ["approvals.approver"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "approvals.structured_facts_model": true },
+                          "required": ["approvals.structured_facts_model"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.ship_gate.policy": true },
+                          "required": ["project.ship_gate.policy"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.boundary": true },
+                          "required": ["project.boundary"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.trust.sources": true },
+                          "required": ["project.trust.sources"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "taint.pinned_dependencies": true },
+                          "required": ["taint.pinned_dependencies"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "ci.tainted_mode": true },
+                          "required": ["ci.tainted_mode"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.ci.runners": true },
+                          "required": ["project.ci.runners"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "research.sensitive_web": true },
+                          "required": ["research.sensitive_web"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "research.release.max_bytes": true },
+                          "required": ["research.release.max_bytes"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "research.trusted_origins": true },
+                          "required": ["research.trusted_origins"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "policy.research.mode": true },
+                          "required": ["policy.research.mode"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "secrets.on_detect": true },
+                          "required": ["secrets.on_detect"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.knowledge.shared_scopes": true },
+                          "required": ["project.knowledge.shared_scopes"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.thresholds.{kind}": true },
+                          "required": ["decide.thresholds.{kind}"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.ship_gate.quorum_voters": true },
+                          "required": ["decide.ship_gate.quorum_voters"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.claude": true },
+                          "required": ["auth.allow_token_in_sandbox.claude"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.codex": true },
+                          "required": ["auth.allow_token_in_sandbox.codex"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.agy": true },
+                          "required": ["auth.allow_token_in_sandbox.agy"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.hosted.enabled": true },
+                          "required": ["decide.hosted.enabled"]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              { "type": "object", "properties": { "stepUpProof": true }, "required": ["stepUpProof"] }
+            ]
+          },
+          {
+            "anyOf": [
+              {
+                "not": {
+                  "type": "object",
+                  "required": ["patch"],
+                  "properties": {
+                    "patch": {
+                      "type": "object",
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": { "policy.approval.t2_quorum_allowed": true },
+                          "required": ["policy.approval.t2_quorum_allowed"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "approvals.structured_facts_model": true },
+                          "required": ["approvals.structured_facts_model"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.ship_gate.policy": true },
+                          "required": ["project.ship_gate.policy"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "secrets.on_detect": true },
+                          "required": ["secrets.on_detect"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.ship_gate.quorum_voters": true },
+                          "required": ["decide.ship_gate.quorum_voters"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.claude": true },
+                          "required": ["auth.allow_token_in_sandbox.claude"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.codex": true },
+                          "required": ["auth.allow_token_in_sandbox.codex"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.agy": true },
+                          "required": ["auth.allow_token_in_sandbox.agy"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.hosted.enabled": true },
+                          "required": ["decide.hosted.enabled"]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              { "type": "object", "properties": { "privilegedGrantRef": true }, "required": ["privilegedGrantRef"] }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "layer", "scopeId", "expectedRevision", "patch"],
+        "properties": {
+          "commandId": { "$ref": "urn:factory:common:CommandId:1" },
+          "layer": { "const": "project" },
+          "scopeId": { "$ref": "urn:factory:common:Id:1" },
+          "expectedRevision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "patch": { "$ref": "urn:factory:settings:SettingsPatchForProject:1" },
+          "privilegedGrantRef": { "$ref": "urn:factory:common:Id:1" },
+          "stepUpProof": { "$ref": "urn:factory:common:Id:1" }
+        },
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "not": {
+                  "type": "object",
+                  "required": ["patch"],
+                  "properties": {
+                    "patch": {
+                      "type": "object",
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": { "project.skills.source": true },
+                          "required": ["project.skills.source"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "pack.work_type.{id}.migrate_in_flight": true },
+                          "required": ["pack.work_type.{id}.migrate_in_flight"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "user.release.canary_scope": true },
+                          "required": ["user.release.canary_scope"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.intake.untrusted_comments": true },
+                          "required": ["project.intake.untrusted_comments"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.release.on_partial": true },
+                          "required": ["project.release.on_partial"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.incident.auto_rollback": true },
+                          "required": ["project.incident.auto_rollback"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "channel.spawn_on_ask": true },
+                          "required": ["channel.spawn_on_ask"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.channel.steer_from_roles": true },
+                          "required": ["project.channel.steer_from_roles"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.attach.interactive_allowed": true },
+                          "required": ["project.attach.interactive_allowed"]
+                        },
+                        { "type": "object", "properties": { "session.tools": true }, "required": ["session.tools"] },
+                        { "type": "object", "properties": { "policy.preset": true }, "required": ["policy.preset"] },
+                        {
+                          "type": "object",
+                          "properties": { "policy.hard_deny": true },
+                          "required": ["policy.hard_deny"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "policy.protected_paths": true },
+                          "required": ["policy.protected_paths"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "policy.approval.action_ttl": true },
+                          "required": ["policy.approval.action_ttl"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "policy.approval.t2_quorum_allowed": true },
+                          "required": ["policy.approval.t2_quorum_allowed"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "approvals.approver": true },
+                          "required": ["approvals.approver"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.ship_gate.policy": true },
+                          "required": ["project.ship_gate.policy"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.boundary": true },
+                          "required": ["project.boundary"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.trust.sources": true },
+                          "required": ["project.trust.sources"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "taint.pinned_dependencies": true },
+                          "required": ["taint.pinned_dependencies"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "ci.tainted_mode": true },
+                          "required": ["ci.tainted_mode"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.ci.runners": true },
+                          "required": ["project.ci.runners"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "research.sensitive_web": true },
+                          "required": ["research.sensitive_web"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "research.release.max_bytes": true },
+                          "required": ["research.release.max_bytes"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "research.trusted_origins": true },
+                          "required": ["research.trusted_origins"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "policy.research.mode": true },
+                          "required": ["policy.research.mode"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "secrets.on_detect": true },
+                          "required": ["secrets.on_detect"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.knowledge.shared_scopes": true },
+                          "required": ["project.knowledge.shared_scopes"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.thresholds.{kind}": true },
+                          "required": ["decide.thresholds.{kind}"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.ship_gate.quorum_voters": true },
+                          "required": ["decide.ship_gate.quorum_voters"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "policy.widen.{ruleId}": true },
+                          "required": ["policy.widen.{ruleId}"]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              { "type": "object", "properties": { "stepUpProof": true }, "required": ["stepUpProof"] }
+            ]
+          },
+          {
+            "anyOf": [
+              {
+                "not": {
+                  "type": "object",
+                  "required": ["patch"],
+                  "properties": {
+                    "patch": {
+                      "type": "object",
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": { "policy.approval.t2_quorum_allowed": true },
+                          "required": ["policy.approval.t2_quorum_allowed"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.ship_gate.policy": true },
+                          "required": ["project.ship_gate.policy"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "secrets.on_detect": true },
+                          "required": ["secrets.on_detect"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.ship_gate.quorum_voters": true },
+                          "required": ["decide.ship_gate.quorum_voters"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "policy.widen.{ruleId}": true },
+                          "required": ["policy.widen.{ruleId}"]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              { "type": "object", "properties": { "privilegedGrantRef": true }, "required": ["privilegedGrantRef"] }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "layer", "scopeId", "expectedRevision", "patch"],
+        "properties": {
+          "commandId": { "$ref": "urn:factory:common:CommandId:1" },
+          "layer": { "const": "work_type" },
+          "scopeId": { "$ref": "urn:factory:common:Id:1" },
+          "expectedRevision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "patch": { "$ref": "urn:factory:settings:SettingsPatchForWorkType:1" },
+          "privilegedGrantRef": { "$ref": "urn:factory:common:Id:1" },
+          "stepUpProof": { "$ref": "urn:factory:common:Id:1" }
+        },
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "not": {
+                  "type": "object",
+                  "required": ["patch"],
+                  "properties": {
+                    "patch": {
+                      "type": "object",
+                      "anyOf": [
+                        { "type": "object", "properties": { "session.tools": true }, "required": ["session.tools"] },
+                        {
+                          "type": "object",
+                          "properties": { "policy.hard_deny": true },
+                          "required": ["policy.hard_deny"]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              { "type": "object", "properties": { "stepUpProof": true }, "required": ["stepUpProof"] }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "layer", "scopeId", "expectedRevision", "patch"],
+        "properties": {
+          "commandId": { "$ref": "urn:factory:common:CommandId:1" },
+          "layer": { "const": "role" },
+          "scopeId": { "$ref": "urn:factory:common:Id:1" },
+          "expectedRevision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "patch": { "$ref": "urn:factory:settings:SettingsPatchForRole:1" },
+          "privilegedGrantRef": { "$ref": "urn:factory:common:Id:1" },
+          "stepUpProof": { "$ref": "urn:factory:common:Id:1" }
+        },
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "not": {
+                  "type": "object",
+                  "required": ["patch"],
+                  "properties": {
+                    "patch": {
+                      "type": "object",
+                      "anyOf": [
+                        { "type": "object", "properties": { "session.tools": true }, "required": ["session.tools"] },
+                        {
+                          "type": "object",
+                          "properties": { "policy.hard_deny": true },
+                          "required": ["policy.hard_deny"]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              { "type": "object", "properties": { "stepUpProof": true }, "required": ["stepUpProof"] }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "layer", "scopeId", "expectedRevision", "patch"],
+        "properties": {
+          "commandId": { "$ref": "urn:factory:common:CommandId:1" },
+          "layer": { "const": "stage" },
+          "scopeId": { "$ref": "urn:factory:common:Id:1" },
+          "expectedRevision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "patch": { "$ref": "urn:factory:settings:SettingsPatchForStage:1" },
+          "privilegedGrantRef": { "$ref": "urn:factory:common:Id:1" },
+          "stepUpProof": { "$ref": "urn:factory:common:Id:1" }
+        },
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "not": {
+                  "type": "object",
+                  "required": ["patch"],
+                  "properties": {
+                    "patch": {
+                      "type": "object",
+                      "anyOf": [
+                        { "type": "object", "properties": { "session.tools": true }, "required": ["session.tools"] },
+                        {
+                          "type": "object",
+                          "properties": { "policy.hard_deny": true },
+                          "required": ["policy.hard_deny"]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              { "type": "object", "properties": { "stepUpProof": true }, "required": ["stepUpProof"] }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "layer", "scopeId", "expectedRevision", "patch"],
+        "properties": {
+          "commandId": { "$ref": "urn:factory:common:CommandId:1" },
+          "layer": { "const": "session" },
+          "scopeId": { "$ref": "urn:factory:common:Id:1" },
+          "expectedRevision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "patch": { "$ref": "urn:factory:settings:SettingsPatchForSession:1" },
+          "privilegedGrantRef": { "$ref": "urn:factory:common:Id:1" },
+          "stepUpProof": { "$ref": "urn:factory:common:Id:1" }
+        },
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "not": {
+                  "type": "object",
+                  "required": ["patch"],
+                  "properties": {
+                    "patch": {
+                      "type": "object",
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": { "policy.hard_deny": true },
+                          "required": ["policy.hard_deny"]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              { "type": "object", "properties": { "stepUpProof": true }, "required": ["stepUpProof"] }
+            ]
+          }
+        ]
+      }
+    ],
+    "discriminator": { "propertyName": "layer" }
+  }
+}

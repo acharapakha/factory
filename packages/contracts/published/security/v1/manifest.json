@@ -1,0 +1,56 @@
+{
+  "family": "security",
+  "major": 1,
+  "lifecycle": "published",
+  "schemas": {
+    "urn:factory:security:AcceptedRevision:1": {
+      "name": "AcceptedRevision",
+      "digest": "sha256:4436f0a2f5429ff5ea3db8316584a5264984ae0209f7aee07a30eee0e1e25330"
+    },
+    "urn:factory:security:ApprovalEvidenceBundle:1": {
+      "name": "ApprovalEvidenceBundle",
+      "digest": "sha256:6b8cc4f07ef350fdd68e01536ed3fc57158d7fac2f470130e7f39466b67d04f7"
+    },
+    "urn:factory:security:ApprovalResponse:1": {
+      "name": "ApprovalResponse",
+      "digest": "sha256:343ac7744878417eb984aeb9053a3df1c1fc2b7db432ca215a052728aaf6e047"
+    },
+    "urn:factory:security:ApprovalScope:1": {
+      "name": "ApprovalScope",
+      "digest": "sha256:48c428964096b46aec53af8e7d6abfc096edd0ab7d41fdc76b53223128ee67d6"
+    },
+    "urn:factory:security:ApprovalStepScope:1": {
+      "name": "ApprovalStepScope",
+      "digest": "sha256:3ecf0e1d31e5f6545baf327088321553551cc27478b1d274934eba0d4db526f9"
+    },
+    "urn:factory:security:AuthState:1": {
+      "name": "AuthState",
+      "digest": "sha256:0c1e96326464864a3442a90846fe7b1a84cd3ba4c3e47e0af63e0d6c87519151"
+    },
+    "urn:factory:security:AuthorityContext:1": {
+      "name": "AuthorityContext",
+      "digest": "sha256:51746c11cdf6683d5f42a6220d09933fe4cb1fe78438ec9abdc6263916041fa6"
+    },
+    "urn:factory:security:DeterministicCondition:1": {
+      "name": "DeterministicCondition",
+      "digest": "sha256:62d73e415a51af1322f8c2c2762018347aecfe672055eca5781c702416541e5c"
+    },
+    "urn:factory:security:EffectDeclaration:1": {
+      "name": "EffectDeclaration",
+      "digest": "sha256:dbfc492537dbb566cb690be7dc414040fb4c75918981d8d84c77c558c98722e3"
+    },
+    "urn:factory:security:FinalCheck:1": {
+      "name": "FinalCheck",
+      "digest": "sha256:33ff9c8bf5e7a2a01ee2a6949aa5e988f24462b09bb447d2d076feada3f599f0"
+    },
+    "urn:factory:security:ReleaseReceipt:1": {
+      "name": "ReleaseReceipt",
+      "digest": "sha256:cb36eba660deaf38bcf5d2abd81d39e5d9deecf82abd2a47eff56a69f5c5789f"
+    },
+    "urn:factory:security:StepTarget:1": {
+      "name": "StepTarget",
+      "digest": "sha256:3c0604b0a72500c36c51314cb507f6e12ee412ba92a3bba9a9c504fc0981bf7c"
+    }
+  },
+  "declarations": {}
+}

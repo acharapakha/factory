@@ -1,0 +1,40 @@
+{
+  "family": "tools",
+  "major": 1,
+  "lifecycle": "published",
+  "schemas": {
+    "urn:factory:tools:AssessmentOutcome:1": {
+      "name": "AssessmentOutcome",
+      "digest": "sha256:a1ce78c8918bd0b3f51a45ecdf728ededfa88eac70704b86d7e847b67768a813"
+    },
+    "urn:factory:tools:LeaseDisposition:1": {
+      "name": "LeaseDisposition",
+      "digest": "sha256:a91404afa64962b622dec76ba23f7d47dbe99f5f849e71e6b7d116927e24c79f"
+    },
+    "urn:factory:tools:LeaseRequest:1": {
+      "name": "LeaseRequest",
+      "digest": "sha256:ba3ea5a542665022f540a0f180fd251404b069e978ead558ee5938727ae12955"
+    },
+    "urn:factory:tools:ProposalReceipt:1": {
+      "name": "ProposalReceipt",
+      "digest": "sha256:48febd2acb7588e884fd2dd2006300b29f928e79f9b125cae1e0fa1bd491bbc6"
+    },
+    "urn:factory:tools:StagedReportReceipt:1": {
+      "name": "StagedReportReceipt",
+      "digest": "sha256:6a24ef9a2770e568ca838ab067b68dd2ed9d596943f100487adb31d30c10ecc4"
+    },
+    "urn:factory:tools:ToolCatalogueEntry:1": {
+      "name": "ToolCatalogueEntry",
+      "digest": "sha256:62b311ab5b4dfe2da0099e2045c2c023d760d8d2e6cd22ee5f470f1ad890d0d6"
+    }
+  },
+  "declarations": {
+    "lease.acquire.v1": {
+      "id": "lease.acquire.v1",
+      "version": "1.0.0",
+      "lifecycle": "published",
+      "input": "urn:factory:tools:LeaseRequest:1",
+      "output": ["urn:factory:tools:LeaseDisposition:1"]
+    }
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "family": "usage",
+  "major": 1,
+  "lifecycle": "published",
+  "schemas": {
+    "urn:factory:usage:MeasurementQuality:1": {
+      "name": "MeasurementQuality",
+      "digest": "sha256:f70dbc49fc36f55b2b8d60bde5aae89509362cc92d2ed48577f6160cdcb37fd7"
+    },
+    "urn:factory:usage:QuotaState:1": {
+      "name": "QuotaState",
+      "digest": "sha256:d967b0f3ceb95b0e198fdb68c82efdcc9c33d16ab36061bdcefbee54413f80c9"
+    },
+    "urn:factory:usage:QuotaWindow:1": {
+      "name": "QuotaWindow",
+      "digest": "sha256:d07255fea960f8d8422c9641dd0a62ab3d518a4786c313995364ad9f28e8f04e"
+    },
+    "urn:factory:usage:SpendRollup:1": {
+      "name": "SpendRollup",
+      "digest": "sha256:d91c8cedfcf4cc5bf012ec11ac2a805c29983301524c5b09022e4dafca305ee2"
+    },
+    "urn:factory:usage:SpendTotal:1": {
+      "name": "SpendTotal",
+      "digest": "sha256:7cdcd0d13a1b2a32566e3354ec44cfa3ddce0644b67cf734359869ddfea56e09"
+    },
+    "urn:factory:usage:UsageEntry:1": {
+      "name": "UsageEntry",
+      "digest": "sha256:aacfc8237b58a66fa0cdd9e8afbcb6433c815fd388fa1ffc8b3fa13a3f867cb9"
+    },
+    "urn:factory:usage:UsageQuantity:1": {
+      "name": "UsageQuantity",
+      "digest": "sha256:a64bae291ea48eb483b3a658aca533216f9193c16788bf50eeceaa402da52a6c"
+    }
+  },
+  "declarations": {
+    "usage.quotaState.v1": {
+      "id": "usage.quotaState.v1",
+      "version": "1.0.0",
+      "lifecycle": "published",
+      "input": "urn:factory:usage:QuotaQuery:1",
+      "output": ["urn:factory:usage:QuotaState:1"]
+    }
+  }
+}

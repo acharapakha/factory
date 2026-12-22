@@ -1,0 +1,128 @@
+{
+  "family": "common",
+  "major": 1,
+  "lifecycle": "published",
+  "schemas": {
+    "urn:factory:common:ActorRef:1": {
+      "name": "ActorRef",
+      "digest": "sha256:adf841704391a6cab76f46a0ee3fa766ac9114b03677bf2d47d83cbe2da9ce35"
+    },
+    "urn:factory:common:AssignmentId:1": {
+      "name": "AssignmentId",
+      "digest": "sha256:c2379bd604c13b309fdd0156494dc6b165c633259ef440134c46abe93ee82291"
+    },
+    "urn:factory:common:AttemptId:1": {
+      "name": "AttemptId",
+      "digest": "sha256:abe74660e185c06894e2ee38f0dc4c75882a62ef1c8061ca21760c0955bd75cb"
+    },
+    "urn:factory:common:Causation:1": {
+      "name": "Causation",
+      "digest": "sha256:23aca7172725a198e47e30a7e9a1dc4ba003dedfc3e4b9f67ede321423ad76b0"
+    },
+    "urn:factory:common:CommandId:1": {
+      "name": "CommandId",
+      "digest": "sha256:b8efb628470bb0c6166b7aa6b5acc7b4cf80be9ac6333b4117fa0c3f6fd37c15"
+    },
+    "urn:factory:common:ContentOfEvidenceBody:1": {
+      "name": "ContentOfEvidenceBody",
+      "digest": "sha256:856394125e860126f7712665b02ecfbb216e1378d877b9f815e24118b1cc554b"
+    },
+    "urn:factory:common:ContentOfText:1": {
+      "name": "ContentOfText",
+      "digest": "sha256:66d79f12f3ffa51a96459e994941a47cc1c665d2fef6e1d57d5f8f99a402b0f2"
+    },
+    "urn:factory:common:ContentOfTypedMessageBody:1": {
+      "name": "ContentOfTypedMessageBody",
+      "digest": "sha256:91a633030a0248351fe752e0d8c35efda4def59c2d21be4dd85bd00ec6ac7bc2"
+    },
+    "urn:factory:common:Destination:1": {
+      "name": "Destination",
+      "digest": "sha256:1193c72c31ae8b27ecbe22de599bf8743f10d24333a66ff71d11d72d6ca9ae01"
+    },
+    "urn:factory:common:Digest:1": {
+      "name": "Digest",
+      "digest": "sha256:380cae7f23b7979ed4052e105e8c553bb4f284fab526a7aa3a9d5a2c255f17ee"
+    },
+    "urn:factory:common:Duration:1": {
+      "name": "Duration",
+      "digest": "sha256:22489eb8b1825702d4930e00e7e7a65a104d0e48b67c139aa19ed561cf34f936"
+    },
+    "urn:factory:common:Fence:1": {
+      "name": "Fence",
+      "digest": "sha256:6702868f9d89fc11726ec269e3bfc5ade0ca836e32e9d75800b63acbe65f9c27"
+    },
+    "urn:factory:common:Id:1": {
+      "name": "Id",
+      "digest": "sha256:c0fcf9a8d38a54873519015d3d6b901101e28dd812012ad573134b8b990c87a8"
+    },
+    "urn:factory:common:InputRef:1": {
+      "name": "InputRef",
+      "digest": "sha256:546b32b937ff64a960aeaf00756c5f625bdbb63f60ee56a3f69ab0180ebcc7ea"
+    },
+    "urn:factory:common:Instant:1": {
+      "name": "Instant",
+      "digest": "sha256:94ae89c704d80275c1c205fe5ff60617e1651dd0d5c55b3e8fe50edf5e047e8f"
+    },
+    "urn:factory:common:ItemId:1": {
+      "name": "ItemId",
+      "digest": "sha256:50c793ac68d9f6b4a5d4c0294ae0fe24e89307ea6631e7b415f6d951cb94a480"
+    },
+    "urn:factory:common:Labels:1": {
+      "name": "Labels",
+      "digest": "sha256:c0514b6cd99b9f0a6c56431344116e1fed285ebe86abd605c2e0e7afad81b359"
+    },
+    "urn:factory:common:LogicalTurn:1": {
+      "name": "LogicalTurn",
+      "digest": "sha256:e73d28ec5104eeadfe637bce3b8b67a4bd186b0fef7f90ed89aaf95cf9fcf7c8"
+    },
+    "urn:factory:common:MachineScope:1": {
+      "name": "MachineScope",
+      "digest": "sha256:cd3648be962122a52b00db4128d7cf27095d5ec45555a3d1df910ae5a26caaaa"
+    },
+    "urn:factory:common:Money:1": {
+      "name": "Money",
+      "digest": "sha256:5fba74144e6e8a2ad61e6e3c8496474f518254f49c51c557e4bd38ba572a72d9"
+    },
+    "urn:factory:common:Problem:1": {
+      "name": "Problem",
+      "digest": "sha256:1ccb388a75fc1635c88791234ad25924cca488c0c6fce217333b8bb06645716a"
+    },
+    "urn:factory:common:ProblemCode:1": {
+      "name": "ProblemCode",
+      "digest": "sha256:c9b86d25d64b2faaaa036eefa3e0b4db80313186064aff2e73ac72d9cb66630c"
+    },
+    "urn:factory:common:ProjectId:1": {
+      "name": "ProjectId",
+      "digest": "sha256:fc5343dd1cfac9c1bf444469682d45ca45a38ced3d0dc96869524d87ffdac654"
+    },
+    "urn:factory:common:Provenance:1": {
+      "name": "Provenance",
+      "digest": "sha256:142565354eb3e13e9566968c74e1bb8e04d0371ee41efc9b08cb80fd0023f28f"
+    },
+    "urn:factory:common:Ref:1": {
+      "name": "Ref",
+      "digest": "sha256:d62527bbccc0dd7e59ddca97bec7895109a5ba2ff0d5c23756e6643cb8f73592"
+    },
+    "urn:factory:common:RequestIdentity:1": {
+      "name": "RequestIdentity",
+      "digest": "sha256:c44ebaa0a0021ea85e51182a56cb50cf944605036374c0bcd66712de99070499"
+    },
+    "urn:factory:common:RunId:1": {
+      "name": "RunId",
+      "digest": "sha256:1d626ca892dfb7cbc3734234493dfb0b7f055225798c2d5e44fab6e73026cf6f"
+    },
+    "urn:factory:common:Scope:1": {
+      "name": "Scope",
+      "digest": "sha256:c81d03b20e50cd32053d97c7f81ee0ca1c5c68709ae58fef89beb04a1e419040"
+    },
+    "urn:factory:common:Text:1": {
+      "name": "Text",
+      "digest": "sha256:8f23d8342b44228776f783353504c7e46a6eb2967c0f620bdcb28815f0095a5a"
+    },
+    "urn:factory:common:TurnSeq:1": {
+      "name": "TurnSeq",
+      "digest": "sha256:45f6c4085d82f82b4874ff51fb391299585700afb0de6e47a80a4839c7be4c32"
+    }
+  },
+  "declarations": {}
+}

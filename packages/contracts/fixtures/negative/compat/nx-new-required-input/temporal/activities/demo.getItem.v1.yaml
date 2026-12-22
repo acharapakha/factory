@@ -1,0 +1,14 @@
+id: demo.getItem.v1
+kind: activity
+execution: control
+owner: demo
+callers: [demo.Worker]
+input: urn:factory:demo:Item:1
+output: urn:factory:demo:Status:1
+identity: none
+authority: none
+evidence: []
+failures: []
+lifecycle: published
+version: 1.0.0
+semantics: "open means active; closed means finished"

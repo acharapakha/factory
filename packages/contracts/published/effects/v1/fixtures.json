@@ -1,0 +1,180 @@
+{
+  "urn:factory:effects:EffectOperation:1": [
+    {
+      "name": "needs-owner-with-partial",
+      "value": {
+        "operationId": "op-1",
+        "projectId": "proj-1",
+        "operationKey": "ship-abc",
+        "effectClass": "git_push",
+        "inputDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "proposalRef": "prop-1",
+        "onPartial": "complete_forward",
+        "operationState": "needs_owner",
+        "steps": [
+          {
+            "stepId": "push",
+            "dependsOn": [],
+            "targetRef": "repo-1",
+            "expectedTargetState": "ref-at-abc",
+            "inputDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "destination": {
+              "effectClass": "git_push",
+              "targetRef": "repo-1",
+              "audience": "aud-1",
+              "reach": "project_inert",
+              "shipping": false,
+              "triggersExecutor": "no",
+              "factsRevision": "facts-1",
+              "checkedAt": "2026-12-22T10:00:00.000Z"
+            },
+            "probeContract": "vcs.ref_equals_sha",
+            "actionContract": "vcs.push",
+            "completionContract": "vcs.ref_equals_sha",
+            "receiptState": "proposed",
+            "observations": []
+          },
+          {
+            "stepId": "merge",
+            "dependsOn": ["push"],
+            "targetRef": "repo-1",
+            "expectedTargetState": "ref-at-abc",
+            "inputDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "destination": {
+              "effectClass": "git_push",
+              "targetRef": "repo-1",
+              "audience": "aud-1",
+              "reach": "project_inert",
+              "shipping": false,
+              "triggersExecutor": "no",
+              "factsRevision": "facts-1",
+              "checkedAt": "2026-12-22T10:00:00.000Z"
+            },
+            "probeContract": "vcs.ref_equals_sha",
+            "actionContract": "vcs.merge",
+            "completionContract": "vcs.ref_equals_sha",
+            "receiptState": "proposed",
+            "observations": []
+          }
+        ],
+        "itemId": "item-1",
+        "authorityRef": "auth-1",
+        "partialDisposition": {
+          "appliedStepIds": ["push"],
+          "notAppliedStepIds": ["merge"],
+          "unresolvedStepIds": [],
+          "cause": "step.condition_unmet",
+          "evidenceRefs": ["ev-1"]
+        }
+      }
+    },
+    {
+      "name": "planned",
+      "value": {
+        "operationId": "op-1",
+        "projectId": "proj-1",
+        "operationKey": "ship-abc",
+        "effectClass": "git_push",
+        "inputDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "proposalRef": "prop-1",
+        "onPartial": "complete_forward",
+        "operationState": "planned",
+        "steps": [
+          {
+            "stepId": "push",
+            "dependsOn": [],
+            "targetRef": "repo-1",
+            "expectedTargetState": "ref-at-abc",
+            "inputDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "destination": {
+              "effectClass": "git_push",
+              "targetRef": "repo-1",
+              "audience": "aud-1",
+              "reach": "project_inert",
+              "shipping": false,
+              "triggersExecutor": "no",
+              "factsRevision": "facts-1",
+              "checkedAt": "2026-12-22T10:00:00.000Z"
+            },
+            "probeContract": "vcs.ref_equals_sha",
+            "actionContract": "vcs.push",
+            "completionContract": "vcs.ref_equals_sha",
+            "receiptState": "proposed",
+            "observations": []
+          }
+        ]
+      }
+    }
+  ],
+  "urn:factory:effects:EffectStep:1": [
+    {
+      "name": "push",
+      "value": {
+        "stepId": "push",
+        "dependsOn": [],
+        "targetRef": "repo-1",
+        "expectedTargetState": "ref-at-abc",
+        "inputDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "destination": {
+          "effectClass": "git_push",
+          "targetRef": "repo-1",
+          "audience": "aud-1",
+          "reach": "project_inert",
+          "shipping": false,
+          "triggersExecutor": "no",
+          "factsRevision": "facts-1",
+          "checkedAt": "2026-12-22T10:00:00.000Z"
+        },
+        "probeContract": "vcs.ref_equals_sha",
+        "actionContract": "vcs.push",
+        "completionContract": "vcs.ref_equals_sha",
+        "receiptState": "proposed",
+        "observations": []
+      }
+    }
+  ],
+  "urn:factory:effects:OperationState:1": [{ "name": "superseded-by-route", "value": "superseded_by_route" }],
+  "urn:factory:effects:PartialDisposition:1": [
+    {
+      "name": "split",
+      "value": {
+        "appliedStepIds": ["push"],
+        "notAppliedStepIds": ["merge"],
+        "unresolvedStepIds": [],
+        "cause": "step.condition_unmet",
+        "evidenceRefs": ["ev-1"]
+      }
+    }
+  ],
+  "urn:factory:effects:ProbeFailure:1": [
+    { "name": "timeout", "value": { "code": "probe_timeout", "retryable": true, "observationRef": "obs-1" } }
+  ],
+  "urn:factory:effects:ProbeResult:1": [
+    {
+      "name": "absent-authoritative",
+      "value": {
+        "variant": "absent",
+        "authoritative": true,
+        "observedAt": "2026-12-22T10:05:00.000Z",
+        "evidenceRef": "ev-3"
+      }
+    },
+    {
+      "name": "present-conflicting",
+      "value": { "variant": "present_conflicting", "targetRef": "repo-1", "differenceRef": "diff-2" }
+    }
+  ],
+  "urn:factory:effects:ReceiptState:1": [{ "name": "reconciling", "value": "reconciling" }],
+  "urn:factory:effects:StepDisposition:1": [
+    {
+      "name": "verified",
+      "value": {
+        "operationId": "op-1",
+        "stepId": "push",
+        "receiptState": "verified",
+        "observationRefs": ["obs-1"],
+        "completionEvidenceRef": "ev-4"
+      }
+    }
+  ]
+}

@@ -1,0 +1,451 @@
+{
+  "urn:factory:messaging:Delivery:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:messaging:Delivery:1",
+    "title": "Delivery",
+    "description": "One recipient's delivery of a message. A presented or acknowledged delivery is bound to a batch under a fence of its resolved run; an acknowledged one has the fenced checkpoint's acknowledgement, and only it does; a redirected, held or bounced one records the matching redirect disposition (rule delivery-state in src/rules.ts). possibly_seen survives re-presentation.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "projectId",
+      "deliveryId",
+      "messageId",
+      "recipientAssignmentId",
+      "successorChain",
+      "state",
+      "possibly_seen"
+    ],
+    "properties": {
+      "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+      "deliveryId": { "$ref": "urn:factory:common:Id:1" },
+      "messageId": { "$ref": "urn:factory:common:Id:1" },
+      "recipientAssignmentId": { "$ref": "urn:factory:common:AssignmentId:1" },
+      "resolvedRunId": { "$ref": "urn:factory:common:RunId:1" },
+      "successorChain": {
+        "description": "The runs the delivery followed through recorded successor links, oldest first.",
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:RunId:1" },
+        "uniqueItems": true
+      },
+      "state": { "$ref": "urn:factory:messaging:DeliveryState:1" },
+      "batchId": { "$ref": "urn:factory:common:Id:1" },
+      "possibly_seen": { "type": "boolean" },
+      "presentedFence": { "$ref": "urn:factory:common:Fence:1" },
+      "acknowledgementRef": { "$ref": "urn:factory:common:Id:1" },
+      "redirectDisposition": { "$ref": "urn:factory:messaging:RedirectDisposition:1" },
+      "resolutionRef": { "$ref": "urn:factory:common:Id:1" }
+    }
+  },
+  "urn:factory:messaging:DeliveryState:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:messaging:DeliveryState:1",
+    "title": "DeliveryState",
+    "description": "The state of one delivery, exactly the states of the delivery machine. acknowledged, redirected, bounced, refused and timed_out are final.",
+    "type": "string",
+    "enum": ["posted", "pending", "presented", "refused", "acknowledged", "redirected", "held", "bounced", "timed_out"]
+  },
+  "urn:factory:messaging:Message:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:messaging:Message:1",
+    "title": "Message",
+    "description": "A posted message. Its kind and sender match its identity (a run speaks only through a turn identity, the owner from a human or client session, and only the platform sends a system kind, whose cause is the body's ask or delivery; a steer or human step report comes only under an owner identity, and a relay is only from.via: rule message-identity) and its body (rule message-body-kind). Its body's labels keep the labels and sources of every artifact it references (rule message-labels-retained). An agent-addressed question has an absolute ask deadline, and only a question has one (rule ask-deadline). The whole message, including every reference, belongs to its project (rule ref-in-project).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "projectId",
+      "messageId",
+      "identity",
+      "pipelineId",
+      "sequence",
+      "from",
+      "address",
+      "resolvedAssignmentIds",
+      "kind",
+      "body",
+      "correlationId",
+      "artifactRefs",
+      "createdAt"
+    ],
+    "properties": {
+      "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+      "messageId": { "$ref": "urn:factory:common:Id:1" },
+      "identity": { "$ref": "urn:factory:messaging:MessageIdentity:1" },
+      "pipelineId": { "$ref": "urn:factory:common:Id:1" },
+      "sequence": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+      "from": { "$ref": "urn:factory:common:ActorRef:1" },
+      "address": { "type": "string", "enum": ["role", "run", "pipeline", "human"] },
+      "targetRef": { "$ref": "urn:factory:common:Id:1" },
+      "resolvedAssignmentIds": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:AssignmentId:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "kind": { "$ref": "urn:factory:messaging:MessageKind:1" },
+      "body": { "$ref": "urn:factory:common:ContentOfTypedMessageBody:1" },
+      "correlationId": { "$ref": "urn:factory:common:Id:1" },
+      "replyTo": { "$ref": "urn:factory:common:Id:1" },
+      "ask_deadline": { "$ref": "urn:factory:common:Instant:1" },
+      "artifactRefs": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Ref:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "independenceScope": { "$ref": "urn:factory:common:Id:1" },
+      "createdAt": { "$ref": "urn:factory:common:Instant:1" }
+    }
+  },
+  "urn:factory:messaging:MessageIdentity:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:messaging:MessageIdentity:1",
+    "title": "MessageIdentity",
+    "description": "The logical identity of a message, independent of the run that presents it. A turn message is identified by its request (assignment-scoped, never run-scoped), a turnless owner submission by its principal scope and command, and a system message by its durable cause (the ask of a no_answer, the delivery of a redirect_notice) and kind, with a recipient scope where one cause can produce several notices. A repeated identity with a different input digest is an IDEMPOTENCY_CONFLICT.",
+    "type": "object",
+    "discriminator": { "propertyName": "variant" },
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "requestIdentity"],
+        "properties": {
+          "variant": { "const": "turn" },
+          "requestIdentity": { "$ref": "urn:factory:common:RequestIdentity:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "principalScope", "commandId"],
+        "properties": {
+          "variant": { "const": "owner" },
+          "principalScope": { "$ref": "urn:factory:common:Id:1" },
+          "commandId": { "$ref": "urn:factory:common:CommandId:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "causeRef", "kind"],
+        "properties": {
+          "variant": { "const": "system" },
+          "causeRef": { "$ref": "urn:factory:common:Id:1" },
+          "kind": { "$ref": "urn:factory:messaging:SystemMessageKind:1" },
+          "recipientScope": { "$ref": "urn:factory:common:Id:1" }
+        }
+      }
+    ]
+  },
+  "urn:factory:messaging:MessageKind:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:messaging:MessageKind:1",
+    "title": "MessageKind",
+    "description": "The closed message vocabulary: twelve user kinds (question to ack) and the two system kinds (no_answer, redirect_notice), which only a system identity may carry (rule message-identity in src/rules.ts). ack is a communication body and never stands in for the fenced delivery acknowledgement.",
+    "type": "string",
+    "enum": [
+      "question",
+      "answer",
+      "status_request",
+      "status",
+      "steer",
+      "decision",
+      "handoff",
+      "blocker",
+      "check_in",
+      "finding",
+      "human_step_report",
+      "ack",
+      "no_answer",
+      "redirect_notice"
+    ]
+  },
+  "urn:factory:messaging:RedirectDisposition:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:messaging:RedirectDisposition:1",
+    "title": "RedirectDisposition",
+    "description": "What happens to a delivery whose addressee is dead: redirect to the role's eligible successor, hold it, or bounce it to the sender. A stopped addressee is held.",
+    "type": "string",
+    "enum": ["role", "hold", "bounce"]
+  },
+  "urn:factory:messaging:StagedRequest:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:messaging:StagedRequest:1",
+    "title": "StagedRequest",
+    "description": "A request a turn has staged but not yet published. Its identity, input digest, proposal and originating fence never change. adoptedFences is the append-only history of the fences that adopted it, oldest first, the last one current: each adoption is by another attempt than every earlier fence, never by a run the row has left, and within the current run by a higher generation (rule fence-advances in src/rules.ts; checkStagedAdoption compares a stored row with its adopted form). Posting or abandonment keeps the row for the retry horizon.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["requestIdentity", "inputDigest", "proposalRef", "state", "originatingFence", "adoptedFences"],
+    "properties": {
+      "requestIdentity": { "$ref": "urn:factory:common:RequestIdentity:1" },
+      "inputDigest": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
+      "proposalRef": { "$ref": "urn:factory:common:Id:1" },
+      "state": { "type": "string", "enum": ["staged", "posted", "abandoned"] },
+      "originatingFence": { "$ref": "urn:factory:common:Fence:1" },
+      "adoptedFences": { "type": "array", "items": { "$ref": "urn:factory:common:Fence:1" }, "uniqueItems": true },
+      "dispositionRef": { "$ref": "urn:factory:common:Id:1" }
+    }
+  },
+  "urn:factory:messaging:SteerResolution:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:messaging:SteerResolution:1",
+    "title": "SteerResolution",
+    "description": "How an open steer is resolved, each by an explicit substantive disposition with evidence. A disputed steer records the observed conflict or violation and stays visible to assessment and shipping.",
+    "type": "string",
+    "enum": ["satisfied", "superseded", "disputed"]
+  },
+  "urn:factory:messaging:SystemMessageKind:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:messaging:SystemMessageKind:1",
+    "title": "SystemMessageKind",
+    "description": "The message kinds the system generates; no participant can send them.",
+    "type": "string",
+    "enum": ["no_answer", "redirect_notice"]
+  },
+  "urn:factory:messaging:TurnCommit:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:messaging:TurnCommit:1",
+    "title": "TurnCommit",
+    "description": "The checkpoint command of one logical turn, under the current fence. It lists the consumed deliveries and the adopted staged requests explicitly (stagedRequestIds is required, empty when the turn staged nothing); every listed request belongs to this logical turn (rule staged-in-turn in src/rules.ts). Unlisted staged rows of the turn are abandoned by the same transaction.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "logicalTurn",
+      "fence",
+      "checkpointId",
+      "consumedDeliveryIds",
+      "stagedRequestIds",
+      "journalRef",
+      "evidenceIds",
+      "outcomeRef"
+    ],
+    "properties": {
+      "logicalTurn": { "$ref": "urn:factory:common:LogicalTurn:1" },
+      "fence": { "$ref": "urn:factory:common:Fence:1" },
+      "checkpointId": { "$ref": "urn:factory:common:Id:1" },
+      "batchId": { "$ref": "urn:factory:common:Id:1" },
+      "consumedDeliveryIds": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "stagedRequestIds": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:RequestIdentity:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "journalRef": { "$ref": "urn:factory:common:Id:1" },
+      "evidenceIds": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "outcomeRef": { "$ref": "urn:factory:common:Id:1" }
+    }
+  },
+  "urn:factory:messaging:TurnDisposition:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:messaging:TurnDisposition:1",
+    "title": "TurnDisposition",
+    "description": "The stored result of a committed turn, returned unchanged to a duplicate commit. labels is the snapshot of the authoritative context labels and sources that stamped the turn's outbound messages; it is never cleared.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "logicalTurn",
+      "checkpointId",
+      "committedFence",
+      "consumedDeliveryIds",
+      "postedMessageIds",
+      "evidenceIds",
+      "labels",
+      "outcomeRef",
+      "committedAt"
+    ],
+    "properties": {
+      "logicalTurn": { "$ref": "urn:factory:common:LogicalTurn:1" },
+      "checkpointId": { "$ref": "urn:factory:common:Id:1" },
+      "committedFence": { "$ref": "urn:factory:common:Fence:1" },
+      "consumedDeliveryIds": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "postedMessageIds": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "evidenceIds": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "labels": { "$ref": "urn:factory:common:Labels:1" },
+      "outcomeRef": { "$ref": "urn:factory:common:Id:1" },
+      "committedAt": { "$ref": "urn:factory:common:Instant:1" }
+    }
+  },
+  "urn:factory:messaging:TurnState:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:messaging:TurnState:1",
+    "title": "TurnState",
+    "description": "The state of a logical turn, exactly the states of the logical_turn machine. reserved moves to committed only in the fenced turn commit and to abandoned only before the next reservation; committed and abandoned are final.",
+    "type": "string",
+    "enum": ["reserved", "committed", "abandoned"]
+  },
+  "urn:factory:messaging:TypedMessageBody:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:messaging:TypedMessageBody:1",
+    "title": "TypedMessageBody",
+    "description": "The body of a message, tagged with its kind; the tag equals the message's kind (rule message-body-kind in src/rules.ts). Supporting, searched and output references travel as the message's artifactRefs, never inside the body. A steer names the revision it was written against, so a stale relay is flagged before posting, and the steer it supersedes; both are kept. Only a confirmed steer is posted. Only the fields the design names are here; the channel parts add the rest as new versions.",
+    "type": "object",
+    "discriminator": { "propertyName": "variant" },
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "text", "options"],
+        "properties": {
+          "variant": { "const": "question" },
+          "text": { "type": "string", "minLength": 1, "maxLength": 65536 },
+          "options": {
+            "description": "The choices offered; empty for an open question.",
+            "type": "array",
+            "maxItems": 64,
+            "items": { "type": "string", "minLength": 1, "maxLength": 4096 }
+          },
+          "proposedDefault": {
+            "description": "The default a human escalation proposes.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "text"],
+        "properties": {
+          "variant": { "const": "answer" },
+          "text": { "type": "string", "minLength": 1, "maxLength": 65536 }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "text"],
+        "properties": {
+          "variant": { "const": "status_request" },
+          "text": { "type": "string", "minLength": 1, "maxLength": 65536 }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "text"],
+        "properties": {
+          "variant": { "const": "status" },
+          "text": { "type": "string", "minLength": 1, "maxLength": 65536 }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "text"],
+        "properties": {
+          "variant": { "const": "decision" },
+          "text": { "type": "string", "minLength": 1, "maxLength": 65536 }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "text"],
+        "properties": {
+          "variant": { "const": "handoff" },
+          "text": { "type": "string", "minLength": 1, "maxLength": 65536 }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "text"],
+        "properties": {
+          "variant": { "const": "blocker" },
+          "text": { "type": "string", "minLength": 1, "maxLength": 65536 }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "text"],
+        "properties": {
+          "variant": { "const": "check_in" },
+          "text": { "type": "string", "minLength": 1, "maxLength": 65536 }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "text"],
+        "properties": {
+          "variant": { "const": "finding" },
+          "text": { "type": "string", "minLength": 1, "maxLength": 65536 }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "text"],
+        "properties": {
+          "variant": { "const": "ack" },
+          "text": { "type": "string", "minLength": 1, "maxLength": 65536 }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "text", "baseRevision", "confirmed"],
+        "properties": {
+          "variant": { "const": "steer" },
+          "text": { "type": "string", "minLength": 1, "maxLength": 65536 },
+          "baseRevision": { "$ref": "urn:factory:common:Id:1" },
+          "confirmed": { "const": true },
+          "supersedes": { "$ref": "urn:factory:common:Id:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "outcome", "text"],
+        "properties": {
+          "variant": { "const": "human_step_report" },
+          "outcome": { "type": "string", "enum": ["done", "failed", "unsure"] },
+          "text": { "type": "string", "minLength": 1, "maxLength": 65536 }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "askId"],
+        "properties": { "variant": { "const": "no_answer" }, "askId": { "$ref": "urn:factory:common:Id:1" } }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "deliveryId", "disposition"],
+        "properties": {
+          "variant": { "const": "redirect_notice" },
+          "deliveryId": { "$ref": "urn:factory:common:Id:1" },
+          "disposition": { "$ref": "urn:factory:messaging:RedirectDisposition:1" }
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,4 @@
+{
+  "urn:factory:demo:Item:1": [{ "name": "base", "value": { "id": "item-1", "status": "open", "note": "hello" } }],
+  "urn:factory:demo:Status:1": [{ "name": "open", "value": "open" }]
+}

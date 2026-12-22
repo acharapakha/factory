@@ -1,0 +1,68 @@
+{
+  "family": "messaging",
+  "major": 1,
+  "lifecycle": "published",
+  "schemas": {
+    "urn:factory:messaging:Delivery:1": {
+      "name": "Delivery",
+      "digest": "sha256:e4cb18f5413f25395d2e0adbf0f005c4b24b8cf54c50277d995f71fb7ad16752"
+    },
+    "urn:factory:messaging:DeliveryState:1": {
+      "name": "DeliveryState",
+      "digest": "sha256:188c3be247a48b7e5fe7fb61bdbd3dab9359e34790bf18af22b8fd6ca2684e9d"
+    },
+    "urn:factory:messaging:Message:1": {
+      "name": "Message",
+      "digest": "sha256:79610f9446a51e20df79be80f4ee91eebd774a57bc3735a55dd2f37348d73048"
+    },
+    "urn:factory:messaging:MessageIdentity:1": {
+      "name": "MessageIdentity",
+      "digest": "sha256:e1f7dc6726495ab7936fc1c1768fde1f2a7f2cfed02069e12926cfc06f007ad0"
+    },
+    "urn:factory:messaging:MessageKind:1": {
+      "name": "MessageKind",
+      "digest": "sha256:adf33a53bccb578c5b32d434002f2212acbdc0adc871a015bd621fc8b42a9d02"
+    },
+    "urn:factory:messaging:RedirectDisposition:1": {
+      "name": "RedirectDisposition",
+      "digest": "sha256:db7000f0c0e7a55ccf2a3c54146c882b7f0b84d5431a73eaa3ca363c69d556f8"
+    },
+    "urn:factory:messaging:StagedRequest:1": {
+      "name": "StagedRequest",
+      "digest": "sha256:17032795fcc4137dfc6e81e17b202123eb113ca0a03df068fb5bd9e2d995c47d"
+    },
+    "urn:factory:messaging:SteerResolution:1": {
+      "name": "SteerResolution",
+      "digest": "sha256:aeb0b686b601dde9f76bcad93c6721cee37724c9057822ab7aab2aae433b015a"
+    },
+    "urn:factory:messaging:SystemMessageKind:1": {
+      "name": "SystemMessageKind",
+      "digest": "sha256:25b936497154f8cfa9f571d0168041dfc68d35c447ed278ea433dffbeb351206"
+    },
+    "urn:factory:messaging:TurnCommit:1": {
+      "name": "TurnCommit",
+      "digest": "sha256:85efc380fa86ac0de2d5edf5a7fcfba7137cb8329c5b5d5375dc27c558679ae9"
+    },
+    "urn:factory:messaging:TurnDisposition:1": {
+      "name": "TurnDisposition",
+      "digest": "sha256:f6cd9fedc273fe0e0e9bb6f64ef18a1bd5be5a464f74e9842eec130565203d12"
+    },
+    "urn:factory:messaging:TurnState:1": {
+      "name": "TurnState",
+      "digest": "sha256:35093945155d49653a32f26742542d40d904eb000f2830bc5b29e48ff6eb1807"
+    },
+    "urn:factory:messaging:TypedMessageBody:1": {
+      "name": "TypedMessageBody",
+      "digest": "sha256:514160edd8e3d3786a4b3791128598c84204f5eb85a2d83444b66a6c6edb5740"
+    }
+  },
+  "declarations": {
+    "session.commitTurn.v1": {
+      "id": "session.commitTurn.v1",
+      "version": "1.0.0",
+      "lifecycle": "published",
+      "input": "urn:factory:messaging:TurnCommit:1",
+      "output": ["urn:factory:messaging:TurnDisposition:1"]
+    }
+  }
+}

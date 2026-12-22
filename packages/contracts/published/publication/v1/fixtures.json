@@ -1,0 +1,202 @@
+{
+  "urn:factory:publication:Publication:1": [
+    {
+      "name": "partly-verified",
+      "value": {
+        "publicationId": "pub-1",
+        "planId": "plan-1",
+        "reviewedRevision": "plan-rev-2",
+        "targetRef": "tracker-1",
+        "operationId": "op-publish-1",
+        "nodeMappings": [
+          {
+            "projectId": "proj-1",
+            "targetRef": "tracker-1",
+            "planId": "plan-1",
+            "nodeId": "node-a",
+            "externalId": "ext-101",
+            "verifiedDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          {
+            "projectId": "proj-1",
+            "targetRef": "tracker-1",
+            "planId": "plan-1",
+            "nodeId": "node-b",
+            "externalId": "ext-102",
+            "verifiedDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+          },
+          {
+            "projectId": "proj-1",
+            "targetRef": "tracker-1",
+            "planId": "plan-1",
+            "nodeId": "node-c",
+            "externalId": "ext-103"
+          }
+        ],
+        "edgeMappings": [
+          {
+            "projectId": "proj-1",
+            "targetRef": "tracker-1",
+            "planId": "plan-1",
+            "edgeId": "e-ab",
+            "externalId": "rel-1"
+          }
+        ],
+        "readinessByNode": [
+          { "nodeId": "node-a", "readiness": "verified" },
+          { "nodeId": "node-b", "readiness": "verified" },
+          { "nodeId": "node-c", "readiness": "unverified" }
+        ]
+      }
+    },
+    {
+      "name": "reconciled",
+      "value": {
+        "publicationId": "pub-1",
+        "planId": "plan-1",
+        "reviewedRevision": "plan-rev-2",
+        "targetRef": "tracker-1",
+        "operationId": "op-publish-1",
+        "nodeMappings": [
+          {
+            "projectId": "proj-1",
+            "targetRef": "tracker-1",
+            "planId": "plan-1",
+            "nodeId": "node-a",
+            "externalId": "ext-101",
+            "verifiedDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          {
+            "projectId": "proj-1",
+            "targetRef": "tracker-1",
+            "planId": "plan-1",
+            "nodeId": "node-b",
+            "externalId": "ext-102",
+            "verifiedDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+          },
+          {
+            "projectId": "proj-1",
+            "targetRef": "tracker-1",
+            "planId": "plan-1",
+            "nodeId": "node-c",
+            "externalId": "ext-103"
+          }
+        ],
+        "edgeMappings": [
+          {
+            "projectId": "proj-1",
+            "targetRef": "tracker-1",
+            "planId": "plan-1",
+            "edgeId": "e-ab",
+            "externalId": "rel-1"
+          }
+        ],
+        "readinessByNode": [
+          { "nodeId": "node-a", "readiness": "verified" },
+          { "nodeId": "node-b", "readiness": "verified" },
+          { "nodeId": "node-c", "readiness": "unverified" }
+        ],
+        "reconciliationEvidenceRef": "recon-1"
+      }
+    }
+  ],
+  "urn:factory:publication:ReviewedPlan:1": [
+    {
+      "name": "three-tickets",
+      "value": {
+        "planId": "plan-1",
+        "revision": "plan-rev-2",
+        "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "ownerReviewRef": "review-1",
+        "targetRef": "tracker-1",
+        "milestones": ["m1"],
+        "nodes": [
+          {
+            "nodeId": "node-a",
+            "acceptanceCriteriaRef": "ac-node-a",
+            "requirementRefs": ["req-1"],
+            "adrRefs": [],
+            "knowledgeRefs": [],
+            "size": "s",
+            "resourceRefs": [],
+            "payloadDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          {
+            "nodeId": "node-b",
+            "acceptanceCriteriaRef": "ac-node-b",
+            "requirementRefs": ["req-1"],
+            "adrRefs": [],
+            "knowledgeRefs": [],
+            "size": "s",
+            "resourceRefs": [],
+            "payloadDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+          },
+          {
+            "nodeId": "node-c",
+            "acceptanceCriteriaRef": "ac-node-c",
+            "requirementRefs": ["req-1"],
+            "adrRefs": [],
+            "knowledgeRefs": [],
+            "size": "s",
+            "resourceRefs": [],
+            "payloadDigest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+          }
+        ],
+        "edges": [
+          { "edgeId": "e-ab", "fromNodeId": "node-a", "toNodeId": "node-b", "kind": "blocks" },
+          { "edgeId": "e-bc", "fromNodeId": "node-b", "toNodeId": "node-c", "kind": "blocks" }
+        ],
+        "lineageGrant": {
+          "planRevision": "plan-rev-2",
+          "permittedChildren": ["node-a", "node-b"],
+          "maximumDepth": 4,
+          "citationRef": "cite-7"
+        }
+      }
+    },
+    {
+      "name": "without-grant",
+      "value": {
+        "planId": "plan-1",
+        "revision": "plan-rev-2",
+        "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "ownerReviewRef": "review-1",
+        "targetRef": "tracker-1",
+        "milestones": ["m1"],
+        "nodes": [
+          {
+            "nodeId": "node-a",
+            "acceptanceCriteriaRef": "ac-node-a",
+            "requirementRefs": ["req-1"],
+            "adrRefs": [],
+            "knowledgeRefs": [],
+            "size": "s",
+            "resourceRefs": [],
+            "payloadDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          {
+            "nodeId": "node-b",
+            "acceptanceCriteriaRef": "ac-node-b",
+            "requirementRefs": ["req-1"],
+            "adrRefs": [],
+            "knowledgeRefs": [],
+            "size": "s",
+            "resourceRefs": [],
+            "payloadDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+          },
+          {
+            "nodeId": "node-c",
+            "acceptanceCriteriaRef": "ac-node-c",
+            "requirementRefs": ["req-1"],
+            "adrRefs": [],
+            "knowledgeRefs": [],
+            "size": "s",
+            "resourceRefs": [],
+            "payloadDigest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+          }
+        ],
+        "edges": []
+      }
+    }
+  ]
+}

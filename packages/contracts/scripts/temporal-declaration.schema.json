@@ -105,6 +105,10 @@
       "type": "string",
       "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
     },
+    "semantics": {
+      "type": "string",
+      "minLength": 1
+    },
     "co_writes": {
       "type": "object",
       "additionalProperties": false,

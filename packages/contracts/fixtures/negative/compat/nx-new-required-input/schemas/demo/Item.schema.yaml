@@ -1,0 +1,12 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:demo:Item:1
+title: Item
+description: Demo item shape with a new required field.
+type: object
+additionalProperties: false
+required: [id, status, owner]
+properties:
+  id: { type: string, pattern: "^[a-z0-9-]+$" }
+  status: { $ref: "urn:factory:demo:Status:1" }
+  note: { type: string, maxLength: 100 }
+  owner: { type: string, minLength: 1 }

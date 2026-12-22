@@ -1,0 +1,455 @@
+{
+  "urn:factory:messaging:Delivery:1": [
+    {
+      "name": "acknowledged",
+      "value": {
+        "projectId": "proj-1",
+        "deliveryId": "del-1",
+        "messageId": "msg-1",
+        "recipientAssignmentId": "asg-2",
+        "resolvedRunId": "run-2",
+        "successorChain": [],
+        "state": "acknowledged",
+        "batchId": "batch-1",
+        "possibly_seen": true,
+        "presentedFence": { "runId": "run-2", "attemptId": "att-4", "generation": 2 },
+        "acknowledgementRef": "cp-2"
+      }
+    },
+    {
+      "name": "held",
+      "value": {
+        "projectId": "proj-1",
+        "deliveryId": "del-1",
+        "messageId": "msg-1",
+        "recipientAssignmentId": "asg-2",
+        "resolvedRunId": "run-2",
+        "successorChain": [],
+        "state": "held",
+        "possibly_seen": false,
+        "redirectDisposition": "hold"
+      }
+    },
+    {
+      "name": "pending-after-interruption",
+      "value": {
+        "projectId": "proj-1",
+        "deliveryId": "del-1",
+        "messageId": "msg-1",
+        "recipientAssignmentId": "asg-2",
+        "resolvedRunId": "run-2",
+        "successorChain": ["run-1", "run-2"],
+        "state": "pending",
+        "possibly_seen": true,
+        "presentedFence": { "runId": "run-2", "attemptId": "att-4", "generation": 2 }
+      }
+    },
+    {
+      "name": "presented",
+      "value": {
+        "projectId": "proj-1",
+        "deliveryId": "del-1",
+        "messageId": "msg-1",
+        "recipientAssignmentId": "asg-2",
+        "resolvedRunId": "run-2",
+        "successorChain": [],
+        "state": "presented",
+        "batchId": "batch-1",
+        "possibly_seen": false,
+        "presentedFence": { "runId": "run-2", "attemptId": "att-4", "generation": 2 }
+      }
+    }
+  ],
+  "urn:factory:messaging:DeliveryState:1": [{ "name": "held", "value": "held" }],
+  "urn:factory:messaging:Message:1": [
+    {
+      "name": "agent-question",
+      "value": {
+        "projectId": "proj-1",
+        "messageId": "msg-1",
+        "identity": {
+          "variant": "turn",
+          "requestIdentity": {
+            "logicalTurn": { "projectId": "proj-1", "assignmentId": "asg-1", "logicalTurnSeq": 7 },
+            "publicationSlot": 0
+          }
+        },
+        "pipelineId": "pipe-1",
+        "sequence": 3,
+        "from": { "instanceId": "inst-1", "actorId": "run-1", "kind": "run" },
+        "address": "role",
+        "targetRef": "role-architect",
+        "resolvedAssignmentIds": ["asg-2"],
+        "kind": "question",
+        "body": {
+          "schemaId": "urn:factory:messaging:TypedMessageBody:1",
+          "value": {
+            "variant": "inline",
+            "data": {
+              "variant": "question",
+              "text": "Which schema version should the importer target?",
+              "options": ["v1", "v2"]
+            }
+          },
+          "labels": { "untrusted": true, "sensitive": true, "uSources": ["prov-1"], "sSources": ["src-1"] },
+          "provenanceRef": "prov-1",
+          "disclosureScopeRef": "ds-1"
+        },
+        "correlationId": "corr-1",
+        "ask_deadline": "2026-12-23T10:00:00.000Z",
+        "artifactRefs": [
+          {
+            "projectId": "proj-1",
+            "kind": "artifact",
+            "id": "art-1",
+            "schemaId": "urn:factory:work:Artifact:1",
+            "labels": { "untrusted": true, "sensitive": true, "uSources": ["prov-1"], "sSources": ["src-1"] },
+            "provenanceRef": "prov-1"
+          }
+        ],
+        "createdAt": "2026-12-22T10:00:00.000Z"
+      }
+    },
+    {
+      "name": "body-by-ref",
+      "value": {
+        "projectId": "proj-1",
+        "messageId": "msg-1",
+        "identity": {
+          "variant": "turn",
+          "requestIdentity": {
+            "logicalTurn": { "projectId": "proj-1", "assignmentId": "asg-1", "logicalTurnSeq": 7 },
+            "publicationSlot": 0
+          }
+        },
+        "pipelineId": "pipe-1",
+        "sequence": 3,
+        "from": { "instanceId": "inst-1", "actorId": "run-1", "kind": "run" },
+        "address": "role",
+        "targetRef": "role-architect",
+        "resolvedAssignmentIds": ["asg-2"],
+        "kind": "question",
+        "body": {
+          "schemaId": "urn:factory:messaging:TypedMessageBody:1",
+          "value": {
+            "variant": "ref",
+            "ref": {
+              "projectId": "proj-1",
+              "kind": "artifact",
+              "id": "body-1",
+              "schemaId": "urn:factory:messaging:TypedMessageBody:1",
+              "labels": { "untrusted": true, "sensitive": true, "uSources": ["prov-1"], "sSources": ["src-1"] },
+              "provenanceRef": "prov-1"
+            }
+          },
+          "labels": { "untrusted": true, "sensitive": true, "uSources": ["prov-1"], "sSources": ["src-1"] },
+          "provenanceRef": "prov-1",
+          "disclosureScopeRef": "ds-1"
+        },
+        "correlationId": "corr-1",
+        "ask_deadline": "2026-12-23T10:00:00.000Z",
+        "artifactRefs": [
+          {
+            "projectId": "proj-1",
+            "kind": "artifact",
+            "id": "art-1",
+            "schemaId": "urn:factory:work:Artifact:1",
+            "labels": { "untrusted": true, "sensitive": true, "uSources": ["prov-1"], "sSources": ["src-1"] },
+            "provenanceRef": "prov-1"
+          }
+        ],
+        "createdAt": "2026-12-22T10:00:00.000Z"
+      }
+    },
+    {
+      "name": "human-question",
+      "value": {
+        "projectId": "proj-1",
+        "messageId": "msg-1",
+        "identity": {
+          "variant": "turn",
+          "requestIdentity": {
+            "logicalTurn": { "projectId": "proj-1", "assignmentId": "asg-1", "logicalTurnSeq": 7 },
+            "publicationSlot": 0
+          }
+        },
+        "pipelineId": "pipe-1",
+        "sequence": 3,
+        "from": { "instanceId": "inst-1", "actorId": "run-1", "kind": "run" },
+        "address": "human",
+        "resolvedAssignmentIds": ["asg-2"],
+        "kind": "question",
+        "body": {
+          "schemaId": "urn:factory:messaging:TypedMessageBody:1",
+          "value": {
+            "variant": "inline",
+            "data": {
+              "variant": "question",
+              "text": "Which schema version should the importer target?",
+              "options": ["v1", "v2"]
+            }
+          },
+          "labels": { "untrusted": true, "sensitive": true, "uSources": ["prov-1"], "sSources": ["src-1"] },
+          "provenanceRef": "prov-1",
+          "disclosureScopeRef": "ds-1"
+        },
+        "correlationId": "corr-1",
+        "artifactRefs": [
+          {
+            "projectId": "proj-1",
+            "kind": "artifact",
+            "id": "art-1",
+            "schemaId": "urn:factory:work:Artifact:1",
+            "labels": { "untrusted": true, "sensitive": true, "uSources": ["prov-1"], "sSources": ["src-1"] },
+            "provenanceRef": "prov-1"
+          }
+        ],
+        "createdAt": "2026-12-22T10:00:00.000Z"
+      }
+    },
+    {
+      "name": "owner-steer",
+      "value": {
+        "projectId": "proj-1",
+        "messageId": "msg-1",
+        "identity": { "variant": "owner", "principalScope": "owner-1", "commandId": "cmd-1" },
+        "pipelineId": "pipe-1",
+        "sequence": 3,
+        "from": { "instanceId": "inst-1", "actorId": "owner-1", "kind": "human" },
+        "address": "role",
+        "targetRef": "role-architect",
+        "resolvedAssignmentIds": ["asg-2"],
+        "kind": "steer",
+        "body": {
+          "schemaId": "urn:factory:messaging:TypedMessageBody:1",
+          "value": {
+            "variant": "inline",
+            "data": {
+              "variant": "steer",
+              "text": "Keep the public API unchanged.",
+              "baseRevision": "rev-3",
+              "confirmed": true
+            }
+          },
+          "labels": { "untrusted": false, "sensitive": false, "uSources": [], "sSources": [] },
+          "provenanceRef": "prov-1",
+          "disclosureScopeRef": "ds-1"
+        },
+        "correlationId": "corr-1",
+        "artifactRefs": [],
+        "createdAt": "2026-12-22T10:00:00.000Z"
+      }
+    },
+    {
+      "name": "system-no-answer",
+      "value": {
+        "projectId": "proj-1",
+        "messageId": "msg-1",
+        "identity": { "variant": "system", "causeRef": "ask-1", "kind": "no_answer" },
+        "pipelineId": "pipe-1",
+        "sequence": 3,
+        "from": { "instanceId": "inst-1", "actorId": "svc-messaging", "kind": "service" },
+        "address": "role",
+        "targetRef": "role-architect",
+        "resolvedAssignmentIds": ["asg-2"],
+        "kind": "no_answer",
+        "body": {
+          "schemaId": "urn:factory:messaging:TypedMessageBody:1",
+          "value": { "variant": "inline", "data": { "variant": "no_answer", "askId": "ask-1" } },
+          "labels": { "untrusted": false, "sensitive": false, "uSources": [], "sSources": [] },
+          "provenanceRef": "prov-1",
+          "disclosureScopeRef": "ds-1"
+        },
+        "correlationId": "corr-1",
+        "artifactRefs": [],
+        "createdAt": "2026-12-22T10:00:00.000Z",
+        "replyTo": "msg-1"
+      }
+    }
+  ],
+  "urn:factory:messaging:MessageIdentity:1": [
+    { "name": "owner", "value": { "variant": "owner", "principalScope": "owner-1", "commandId": "cmd-1" } },
+    {
+      "name": "system",
+      "value": { "variant": "system", "causeRef": "del-1", "kind": "redirect_notice", "recipientScope": "asg-3" }
+    },
+    {
+      "name": "turn",
+      "value": {
+        "variant": "turn",
+        "requestIdentity": {
+          "logicalTurn": { "projectId": "proj-1", "assignmentId": "asg-1", "logicalTurnSeq": 7 },
+          "publicationSlot": 0
+        }
+      }
+    }
+  ],
+  "urn:factory:messaging:MessageKind:1": [{ "name": "redirect-notice", "value": "redirect_notice" }],
+  "urn:factory:messaging:RedirectDisposition:1": [{ "name": "hold", "value": "hold" }],
+  "urn:factory:messaging:StagedRequest:1": [
+    {
+      "name": "adopted-by-new-attempt",
+      "value": {
+        "requestIdentity": {
+          "logicalTurn": { "projectId": "proj-1", "assignmentId": "asg-1", "logicalTurnSeq": 7 },
+          "publicationSlot": 0
+        },
+        "inputDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "proposalRef": "prop-1",
+        "state": "staged",
+        "originatingFence": { "runId": "run-1", "attemptId": "att-1", "generation": 0 },
+        "adoptedFences": [{ "runId": "run-1", "attemptId": "att-2", "generation": 1 }]
+      }
+    },
+    {
+      "name": "adopted-by-successor-run",
+      "value": {
+        "requestIdentity": {
+          "logicalTurn": { "projectId": "proj-1", "assignmentId": "asg-1", "logicalTurnSeq": 7 },
+          "publicationSlot": 0
+        },
+        "inputDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "proposalRef": "prop-1",
+        "state": "staged",
+        "originatingFence": { "runId": "run-1", "attemptId": "att-1", "generation": 0 },
+        "adoptedFences": [{ "runId": "run-2", "attemptId": "att-5", "generation": 0 }]
+      }
+    },
+    {
+      "name": "posted",
+      "value": {
+        "requestIdentity": {
+          "logicalTurn": { "projectId": "proj-1", "assignmentId": "asg-1", "logicalTurnSeq": 7 },
+          "publicationSlot": 0
+        },
+        "inputDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "proposalRef": "prop-1",
+        "state": "posted",
+        "originatingFence": { "runId": "run-1", "attemptId": "att-1", "generation": 0 },
+        "adoptedFences": [],
+        "dispositionRef": "cp-1"
+      }
+    },
+    {
+      "name": "staged",
+      "value": {
+        "requestIdentity": {
+          "logicalTurn": { "projectId": "proj-1", "assignmentId": "asg-1", "logicalTurnSeq": 7 },
+          "publicationSlot": 0
+        },
+        "inputDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "proposalRef": "prop-1",
+        "state": "staged",
+        "originatingFence": { "runId": "run-1", "attemptId": "att-1", "generation": 0 },
+        "adoptedFences": []
+      }
+    },
+    {
+      "name": "three-runs",
+      "value": {
+        "requestIdentity": {
+          "logicalTurn": { "projectId": "proj-1", "assignmentId": "asg-1", "logicalTurnSeq": 7 },
+          "publicationSlot": 0
+        },
+        "inputDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "proposalRef": "prop-1",
+        "state": "staged",
+        "originatingFence": { "runId": "run-1", "attemptId": "att-1", "generation": 0 },
+        "adoptedFences": [
+          { "runId": "run-2", "attemptId": "att-5", "generation": 0 },
+          { "runId": "run-3", "attemptId": "att-7", "generation": 0 }
+        ]
+      }
+    }
+  ],
+  "urn:factory:messaging:SteerResolution:1": [{ "name": "disputed", "value": "disputed" }],
+  "urn:factory:messaging:SystemMessageKind:1": [{ "name": "no-answer", "value": "no_answer" }],
+  "urn:factory:messaging:TurnCommit:1": [
+    {
+      "name": "nothing-staged",
+      "value": {
+        "logicalTurn": { "projectId": "proj-1", "assignmentId": "asg-1", "logicalTurnSeq": 7 },
+        "fence": { "runId": "run-1", "attemptId": "att-2", "generation": 1 },
+        "checkpointId": "cp-1",
+        "consumedDeliveryIds": [],
+        "stagedRequestIds": [],
+        "journalRef": "jr-1",
+        "evidenceIds": ["ev-1"],
+        "outcomeRef": "out-1"
+      }
+    },
+    {
+      "name": "two-staged",
+      "value": {
+        "logicalTurn": { "projectId": "proj-1", "assignmentId": "asg-1", "logicalTurnSeq": 7 },
+        "fence": { "runId": "run-1", "attemptId": "att-2", "generation": 1 },
+        "checkpointId": "cp-1",
+        "batchId": "batch-1",
+        "consumedDeliveryIds": ["del-1"],
+        "stagedRequestIds": [
+          {
+            "logicalTurn": { "projectId": "proj-1", "assignmentId": "asg-1", "logicalTurnSeq": 7 },
+            "publicationSlot": 0
+          },
+          {
+            "logicalTurn": { "projectId": "proj-1", "assignmentId": "asg-1", "logicalTurnSeq": 7 },
+            "publicationSlot": 1
+          }
+        ],
+        "journalRef": "jr-1",
+        "evidenceIds": ["ev-1"],
+        "outcomeRef": "out-1"
+      }
+    }
+  ],
+  "urn:factory:messaging:TurnDisposition:1": [
+    {
+      "name": "committed",
+      "value": {
+        "logicalTurn": { "projectId": "proj-1", "assignmentId": "asg-1", "logicalTurnSeq": 7 },
+        "checkpointId": "cp-1",
+        "committedFence": { "runId": "run-1", "attemptId": "att-2", "generation": 1 },
+        "consumedDeliveryIds": ["del-1"],
+        "postedMessageIds": ["msg-1"],
+        "evidenceIds": ["ev-1"],
+        "labels": { "untrusted": true, "sensitive": true, "uSources": ["prov-1"], "sSources": ["src-1"] },
+        "outcomeRef": "out-1",
+        "committedAt": "2026-12-22T10:05:00.000Z"
+      }
+    }
+  ],
+  "urn:factory:messaging:TurnState:1": [{ "name": "committed", "value": "committed" }],
+  "urn:factory:messaging:TypedMessageBody:1": [
+    {
+      "name": "human-step-report",
+      "value": {
+        "variant": "human_step_report",
+        "outcome": "unsure",
+        "text": "The DNS record is set; propagation is not confirmed."
+      }
+    },
+    {
+      "name": "question",
+      "value": {
+        "variant": "question",
+        "text": "Which schema version should the importer target?",
+        "options": ["v1", "v2"],
+        "proposedDefault": "v2"
+      }
+    },
+    {
+      "name": "redirect-notice",
+      "value": { "variant": "redirect_notice", "deliveryId": "del-1", "disposition": "role" }
+    },
+    {
+      "name": "steer",
+      "value": {
+        "variant": "steer",
+        "text": "Keep the public API unchanged.",
+        "baseRevision": "rev-3",
+        "confirmed": true,
+        "supersedes": "msg-0"
+      }
+    }
+  ]
+}

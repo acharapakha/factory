@@ -1,0 +1,503 @@
+{
+  "urn:factory:work:ArchitectureOutcome:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:work:ArchitectureOutcome:1",
+    "title": "ArchitectureOutcome",
+    "description": "The durable final artifact of an architecture item, which preserves the actual disagreement: the quorum with every dissent, the owner's cited decision, and a complete manifest of the records it rests on. A quorum with dissent is never unanimous, and a result that is not unanimous records its dissent; each dissent is by a quorum member about a listed candidate and listed scenarios, once per member and candidate; mixedProvider says whether the provider set has more than one provider (rule quorum-consistent in src/rules-work.ts).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "outcomeId",
+      "itemId",
+      "revision",
+      "framingRef",
+      "scenarioRefs",
+      "candidateRefs",
+      "phaseCheckpoints",
+      "quorum",
+      "comparisonRef",
+      "ownerDecision",
+      "designRefs",
+      "diagramSourceRefs",
+      "ledgerRefs",
+      "decisionRefs",
+      "adrVersions",
+      "contractVersions",
+      "validationEvidenceRefs",
+      "knowledgeRefs",
+      "manifestDigest"
+    ],
+    "properties": {
+      "outcomeId": { "$ref": "urn:factory:common:Id:1" },
+      "itemId": { "$ref": "urn:factory:common:ItemId:1" },
+      "revision": { "$ref": "urn:factory:common:Id:1" },
+      "framingRef": { "$ref": "urn:factory:common:Id:1" },
+      "scenarioRefs": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "candidateRefs": {
+        "type": "array",
+        "minItems": 1,
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "phaseCheckpoints": { "type": "array", "items": { "$ref": "urn:factory:common:Id:1" }, "uniqueItems": true },
+      "quorum": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "strategy",
+          "memberRefs",
+          "providerSet",
+          "mixedProvider",
+          "ballotSetRef",
+          "aggregateResult",
+          "dissent"
+        ],
+        "properties": {
+          "strategy": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+          "memberRefs": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "urn:factory:common:Id:1" },
+            "uniqueItems": true,
+            "x-factory-set": true
+          },
+          "providerSet": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "urn:factory:common:Id:1" },
+            "uniqueItems": true,
+            "x-factory-set": true
+          },
+          "mixedProvider": { "type": "boolean" },
+          "ballotSetRef": { "$ref": "urn:factory:common:Id:1" },
+          "aggregateResult": { "type": "string", "enum": ["unanimous", "majority", "split"] },
+          "dissent": { "type": "array", "items": { "$ref": "urn:factory:work:Dissent:1" } }
+        }
+      },
+      "comparisonRef": { "$ref": "urn:factory:common:Id:1" },
+      "ownerDecision": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["citationRef", "selectedParts", "rationaleRef"],
+        "properties": {
+          "citationRef": { "$ref": "urn:factory:common:Id:1" },
+          "selectedParts": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "urn:factory:common:Id:1" },
+            "uniqueItems": true,
+            "x-factory-set": true
+          },
+          "rationaleRef": { "$ref": "urn:factory:common:Id:1" }
+        }
+      },
+      "designRefs": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "diagramSourceRefs": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "ledgerRefs": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "decisionRefs": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "adrVersions": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "contractVersions": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "validationEvidenceRefs": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "knowledgeRefs": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "planningHandoffRef": { "$ref": "urn:factory:common:Id:1" },
+      "manifestDigest": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" }
+    }
+  },
+  "urn:factory:work:Dissent:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:work:Dissent:1",
+    "title": "Dissent",
+    "description": "One quorum member's recorded disagreement, kept in the final artifact with how it was treated. The disposition is closed.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["memberRef", "scenarioRefs", "positionRef", "strongestArgumentRef", "disposition"],
+    "properties": {
+      "memberRef": { "$ref": "urn:factory:common:Id:1" },
+      "candidateRef": { "$ref": "urn:factory:common:Id:1" },
+      "scenarioRefs": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "positionRef": { "$ref": "urn:factory:common:Id:1" },
+      "strongestArgumentRef": { "$ref": "urn:factory:common:Id:1" },
+      "disposition": { "type": "string", "enum": ["retained", "incorporated", "overruled", "unresolved"] },
+      "responseRef": { "$ref": "urn:factory:common:Id:1" }
+    }
+  },
+  "urn:factory:work:ItemLink:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:work:ItemLink:1",
+    "title": "ItemLink",
+    "description": "A typed link between two items of one project; an item never links to itself (rule link-not-self in src/rules-work.ts). Only spawned consumes lineage depth.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["projectId", "sourceItemId", "targetItemId", "kind", "evidenceRef"],
+    "properties": {
+      "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+      "sourceItemId": { "$ref": "urn:factory:common:ItemId:1" },
+      "targetItemId": { "$ref": "urn:factory:common:ItemId:1" },
+      "kind": { "type": "string", "enum": ["spawned", "blocks", "informs", "revisits", "relates"] },
+      "evidenceRef": { "$ref": "urn:factory:common:Id:1" }
+    }
+  },
+  "urn:factory:work:LineageGrant:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:work:LineageGrant:1",
+    "title": "LineageGrant",
+    "description": "A bounded lineage extension, approved with a plan review: it covers only the reviewed children named here, up to maximumDepth, and never resets ancestry or counts or authorizes grandchildren. In a reviewed plan it is bound to the plan's revision and nodes (rule lineage-grant-bound in src/rules-work.ts).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["planRevision", "permittedChildren", "maximumDepth", "citationRef"],
+    "properties": {
+      "planRevision": { "$ref": "urn:factory:common:Id:1" },
+      "permittedChildren": {
+        "type": "array",
+        "minItems": 1,
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "maximumDepth": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "citationRef": { "$ref": "urn:factory:common:Id:1" }
+    }
+  },
+  "urn:factory:work:LinkedOutcome:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:work:LinkedOutcome:1",
+    "title": "LinkedOutcome",
+    "description": "A linked item's terminal outcome, with one typed disposition per waiting item: resume with updated criteria and inputs, or superseded by other items. Each waiter appears once (rule ids-distinct), is not the source item and is not superseded by itself (rule linked-outcome in src/rules-work.ts). A waiter left out ends unresolved.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["sourceItemId", "outcomeRef", "waitingItems"],
+    "properties": {
+      "sourceItemId": { "$ref": "urn:factory:common:ItemId:1" },
+      "outcomeRef": { "$ref": "urn:factory:common:Id:1" },
+      "waitingItems": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["itemId", "disposition"],
+          "properties": {
+            "itemId": { "$ref": "urn:factory:common:ItemId:1" },
+            "disposition": {
+              "type": "object",
+              "discriminator": { "propertyName": "variant" },
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "criteriaRef", "inputRefs"],
+                  "properties": {
+                    "variant": { "const": "resume" },
+                    "criteriaRef": { "$ref": "urn:factory:common:Id:1" },
+                    "inputRefs": {
+                      "type": "array",
+                      "items": { "$ref": "urn:factory:common:Id:1" },
+                      "uniqueItems": true,
+                      "x-factory-set": true
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "itemIds"],
+                  "properties": {
+                    "variant": { "const": "superseded_by" },
+                    "itemIds": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": { "$ref": "urn:factory:common:ItemId:1" },
+                      "uniqueItems": true,
+                      "x-factory-set": true
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "urn:factory:work:WorkDefinition:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:work:WorkDefinition:1",
+    "title": "WorkDefinition",
+    "description": "A work-type pack's declarative definition: stages (with any verification hold) and the edges between them (with caps), required outputs, human checkpoints, permitted effect classes, completion predicates, termination outcomes, linked-item admission rules, lineage rules and the transition limit. Predicates and edge targets are closed unions, so an unknown predicate fails the schema. The pack validator (the work-* rules in src/rules-work.ts) rejects missing references; invalid edges (an onCap chain that never reaches an uncapped edge, a spawn edge with no route_spawn rule); unreachable stages; no successful termination within limits.maxTransitions; a required output or checkpoint no completion predicate checks; and any path to a successful termination that bypasses the stage of a required output or checkpoint.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "schemaVersion",
+      "typeId",
+      "version",
+      "initialStage",
+      "stages",
+      "edges",
+      "requiredOutputs",
+      "humanCheckpoints",
+      "permittedEffectClasses",
+      "completionPredicates",
+      "terminationOutcomes",
+      "linkedAdmissionRules",
+      "lineageRules",
+      "limits"
+    ],
+    "properties": {
+      "schemaVersion": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "typeId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+      "version": { "type": "string", "pattern": "^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$" },
+      "initialStage": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+      "stages": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["stageId"],
+          "properties": {
+            "stageId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+            "verificationHold": {
+              "description": "The stage keeps its resource leased while it waits for verification, for at most maxWaitHoldMs; a hold without that bound is invalid.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["maxWaitHoldMs"],
+              "properties": { "maxWaitHoldMs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }
+            }
+          }
+        }
+      },
+      "edges": {
+        "description": "Routes out of a stage on an exit outcome. A capped edge names the edge taken above its cap (onCap), never a silent skip. A spawn edge starts a linked item; a task edge is a detour inside the stage.",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["edgeId", "from", "onOutcome", "to"],
+          "properties": {
+            "edgeId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+            "from": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+            "onOutcome": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+            "to": {
+              "type": "object",
+              "discriminator": { "propertyName": "variant" },
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "stageId"],
+                  "properties": {
+                    "variant": { "const": "stage" },
+                    "stageId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "outcomeId"],
+                  "properties": {
+                    "variant": { "const": "terminate" },
+                    "outcomeId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "typeId"],
+                  "properties": {
+                    "variant": { "const": "spawn" },
+                    "typeId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "role"],
+                  "properties": {
+                    "variant": { "const": "task" },
+                    "role": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+                  }
+                }
+              ]
+            },
+            "cap": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "onCap": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+          }
+        }
+      },
+      "requiredOutputs": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["outputId", "stageId"],
+          "properties": {
+            "outputId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+            "stageId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+          }
+        }
+      },
+      "humanCheckpoints": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["checkpointId", "stageId"],
+          "properties": {
+            "checkpointId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+            "stageId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+          }
+        }
+      },
+      "permittedEffectClasses": {
+        "type": "array",
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "completionPredicates": {
+        "description": "What must hold, with committed evidence, before the item completes successfully.",
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": {
+          "type": "object",
+          "discriminator": { "propertyName": "variant" },
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["variant", "outputId"],
+              "properties": {
+                "variant": { "const": "output_committed" },
+                "outputId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["variant", "checkpointId"],
+              "properties": {
+                "variant": { "const": "checkpoint_passed" },
+                "checkpointId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+              }
+            }
+          ]
+        }
+      },
+      "terminationOutcomes": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["outcomeId", "successful"],
+          "properties": {
+            "outcomeId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+            "successful": { "type": "boolean" }
+          }
+        }
+      },
+      "linkedAdmissionRules": {
+        "description": "How linked items are admitted. A route spawn is automatic and bound to its spawn edge; a proposed follow-up is admitted only when the owner accepts it.",
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": {
+          "type": "object",
+          "discriminator": { "propertyName": "variant" },
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["variant", "typeId", "edgeId"],
+              "properties": {
+                "variant": { "const": "route_spawn" },
+                "typeId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+                "edgeId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["variant", "typeId"],
+              "properties": {
+                "variant": { "const": "proposed_follow_up" },
+                "typeId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+              }
+            }
+          ]
+        }
+      },
+      "limits": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["maxTransitions"],
+        "properties": {
+          "maxTransitions": {
+            "description": "The most stage transitions an item may take before it escalates.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "lineageRules": {
+        "description": "Every spawn consumes one level of lineage depth; references and dependency links consume none.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["maximumDepth"],
+        "properties": { "maximumDepth": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 } }
+      }
+    }
+  }
+}

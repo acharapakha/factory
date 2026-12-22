@@ -1,0 +1,142 @@
+{
+  "urn:factory:inventory:ContractConsumer:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:inventory:ContractConsumer:1",
+    "title": "ContractConsumer",
+    "description": "One live consumer of a contract family and major in the release preflight's inventory, identified by (consumerKind, consumerRef, projectScopeRef). lifecycleState is the state of the consumed major. Identifiers, instants and closed enums only.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["family", "major", "consumerKind", "consumerRef", "lifecycleState", "lastVerifiedAt"],
+    "properties": {
+      "family": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+      "major": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "representationVersion": {
+        "type": "string",
+        "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+      },
+      "consumerKind": {
+        "type": "string",
+        "enum": [
+          "interactive_client",
+          "event_subscription",
+          "workflow",
+          "child_workflow",
+          "accepted_command",
+          "outbox_record",
+          "delayed_signal_or_update",
+          "pending_approval",
+          "staged_message",
+          "connector_retry",
+          "mcp_session",
+          "retained_record"
+        ]
+      },
+      "consumerRef": { "$ref": "urn:factory:common:Id:1" },
+      "projectScopeRef": { "$ref": "urn:factory:common:Id:1" },
+      "lifecycleState": { "$ref": "urn:factory:inventory:ContractLifecycleState:1" },
+      "requiredUntil": { "$ref": "urn:factory:common:Instant:1" },
+      "adapterRef": { "$ref": "urn:factory:common:Id:1" },
+      "migrationRef": { "$ref": "urn:factory:common:Id:1" },
+      "lastVerifiedAt": { "$ref": "urn:factory:common:Instant:1" }
+    }
+  },
+  "urn:factory:inventory:ContractLifecycleState:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:inventory:ContractLifecycleState:1",
+    "title": "ContractLifecycleState",
+    "description": "The states of the contract lifecycle machine, per contract family and major.",
+    "type": "string",
+    "enum": ["draft", "published", "deprecated", "internal_only", "historical_only", "retired"]
+  },
+  "urn:factory:inventory:HistoricalRepresentation:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:inventory:HistoricalRepresentation:1",
+    "title": "HistoricalRepresentation",
+    "description": "A retained representation of the retiring major and what keeps it readable: a historical reader, a tested pure conversion, or nothing yet (unread), which blocks retirement.",
+    "type": "object",
+    "discriminator": { "propertyName": "variant" },
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "schemaId", "readerRef"],
+        "properties": {
+          "variant": { "const": "reader" },
+          "schemaId": {
+            "type": "string",
+            "pattern": "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$"
+          },
+          "readerRef": { "$ref": "urn:factory:common:Id:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "schemaId", "conversionRef"],
+        "properties": {
+          "variant": { "const": "conversion" },
+          "schemaId": {
+            "type": "string",
+            "pattern": "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$"
+          },
+          "conversionRef": { "$ref": "urn:factory:common:Id:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "schemaId"],
+        "properties": {
+          "variant": { "const": "unread" },
+          "schemaId": {
+            "type": "string",
+            "pattern": "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$"
+          }
+        }
+      }
+    ]
+  },
+  "urn:factory:inventory:RetirementReport:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:inventory:RetirementReport:1",
+    "title": "RetirementReport",
+    "description": "The compatibility report the release preflight reads before retiring a contract family and major. The three retirement checks are independent: the major has left the public window, no live consumer remains and every retained representation stays readable. decision retire needs all three and no unresolved dependency (rule retirement-decision); every live consumer is of this family and major (rule retirement-consumers-bound) and appears once (rule consumers-distinct).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "family",
+      "major",
+      "candidateRelease",
+      "publicWindowCheck",
+      "liveConsumers",
+      "historicalRepresentations",
+      "compatibilityEvidenceRefs",
+      "unresolvedDependencies",
+      "decision"
+    ],
+    "properties": {
+      "family": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+      "major": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "candidateRelease": { "$ref": "urn:factory:common:Id:1" },
+      "publicWindowCheck": { "type": "string", "enum": ["passed", "failed"] },
+      "liveConsumers": { "type": "array", "items": { "$ref": "urn:factory:inventory:ContractConsumer:1" } },
+      "historicalRepresentations": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:inventory:HistoricalRepresentation:1" }
+      },
+      "compatibilityEvidenceRefs": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "unresolvedDependencies": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "decision": { "type": "string", "enum": ["retire", "blocked"] }
+    }
+  }
+}

@@ -1,0 +1,228 @@
+{
+  "urn:factory:work:ArchitectureOutcome:1": [
+    {
+      "name": "majority-with-dissent",
+      "value": {
+        "outcomeId": "arch-1",
+        "itemId": "item-9",
+        "revision": "r2",
+        "framingRef": "frame-1",
+        "scenarioRefs": ["sc-1", "sc-2"],
+        "candidateRefs": ["cand-a", "cand-b"],
+        "phaseCheckpoints": ["cp-framing", "cp-compare"],
+        "quorum": {
+          "strategy": "majority",
+          "memberRefs": ["member-1", "member-2", "member-3"],
+          "providerSet": ["provider-a", "provider-b"],
+          "mixedProvider": true,
+          "ballotSetRef": "ballots-1",
+          "aggregateResult": "majority",
+          "dissent": [
+            {
+              "memberRef": "member-2",
+              "candidateRef": "cand-a",
+              "scenarioRefs": ["sc-1"],
+              "positionRef": "pos-2",
+              "strongestArgumentRef": "arg-2",
+              "disposition": "overruled",
+              "responseRef": "resp-2"
+            }
+          ]
+        },
+        "comparisonRef": "cmp-1",
+        "ownerDecision": { "citationRef": "cite-9", "selectedParts": ["cand-b"], "rationaleRef": "why-1" },
+        "designRefs": ["design-1"],
+        "diagramSourceRefs": ["diagram-1"],
+        "ledgerRefs": ["ledger-1"],
+        "decisionRefs": ["dec-1"],
+        "adrVersions": ["adr-1"],
+        "contractVersions": ["contract-1"],
+        "validationEvidenceRefs": ["val-1"],
+        "knowledgeRefs": ["kb-1"],
+        "manifestDigest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+    },
+    {
+      "name": "unanimous-single-provider",
+      "value": {
+        "outcomeId": "arch-1",
+        "itemId": "item-9",
+        "revision": "r2",
+        "framingRef": "frame-1",
+        "scenarioRefs": ["sc-1", "sc-2"],
+        "candidateRefs": ["cand-a", "cand-b"],
+        "phaseCheckpoints": ["cp-framing", "cp-compare"],
+        "quorum": {
+          "strategy": "majority",
+          "memberRefs": ["member-1", "member-2", "member-3"],
+          "providerSet": ["provider-a"],
+          "mixedProvider": false,
+          "ballotSetRef": "ballots-1",
+          "aggregateResult": "unanimous",
+          "dissent": []
+        },
+        "comparisonRef": "cmp-1",
+        "ownerDecision": { "citationRef": "cite-9", "selectedParts": ["cand-b"], "rationaleRef": "why-1" },
+        "designRefs": ["design-1"],
+        "diagramSourceRefs": ["diagram-1"],
+        "ledgerRefs": ["ledger-1"],
+        "decisionRefs": ["dec-1"],
+        "adrVersions": ["adr-1"],
+        "contractVersions": ["contract-1"],
+        "validationEvidenceRefs": ["val-1"],
+        "knowledgeRefs": ["kb-1"],
+        "manifestDigest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+    }
+  ],
+  "urn:factory:work:Dissent:1": [
+    {
+      "name": "overruled",
+      "value": {
+        "memberRef": "member-2",
+        "candidateRef": "cand-a",
+        "scenarioRefs": ["sc-1"],
+        "positionRef": "pos-2",
+        "strongestArgumentRef": "arg-2",
+        "disposition": "overruled",
+        "responseRef": "resp-2"
+      }
+    },
+    {
+      "name": "unresolved-general",
+      "value": {
+        "memberRef": "member-3",
+        "scenarioRefs": [],
+        "positionRef": "pos-3",
+        "strongestArgumentRef": "arg-3",
+        "disposition": "unresolved"
+      }
+    }
+  ],
+  "urn:factory:work:ItemLink:1": [
+    {
+      "name": "spawned",
+      "value": {
+        "projectId": "proj-1",
+        "sourceItemId": "item-1",
+        "targetItemId": "item-2",
+        "kind": "spawned",
+        "evidenceRef": "ev-1"
+      }
+    }
+  ],
+  "urn:factory:work:LineageGrant:1": [
+    {
+      "name": "two-children",
+      "value": {
+        "planRevision": "plan-rev-2",
+        "permittedChildren": ["node-a", "node-b"],
+        "maximumDepth": 4,
+        "citationRef": "cite-7"
+      }
+    }
+  ],
+  "urn:factory:work:LinkedOutcome:1": [
+    {
+      "name": "resume-and-supersede",
+      "value": {
+        "sourceItemId": "item-2",
+        "outcomeRef": "out-1",
+        "waitingItems": [
+          {
+            "itemId": "item-1",
+            "disposition": { "variant": "resume", "criteriaRef": "crit-2", "inputRefs": ["art-5"] }
+          },
+          { "itemId": "item-3", "disposition": { "variant": "superseded_by", "itemIds": ["item-2"] } }
+        ]
+      }
+    }
+  ],
+  "urn:factory:work:WorkDefinition:1": [
+    {
+      "name": "feature",
+      "value": {
+        "schemaVersion": 1,
+        "typeId": "feature",
+        "version": "2.0.1",
+        "initialStage": "design",
+        "stages": [
+          { "stageId": "design" },
+          { "stageId": "build" },
+          { "stageId": "review", "verificationHold": { "maxWaitHoldMs": 14400000 } }
+        ],
+        "edges": [
+          {
+            "edgeId": "design-done",
+            "from": "design",
+            "onOutcome": "passed",
+            "to": { "variant": "stage", "stageId": "build" }
+          },
+          {
+            "edgeId": "build-done",
+            "from": "build",
+            "onOutcome": "passed",
+            "to": { "variant": "stage", "stageId": "review" }
+          },
+          {
+            "edgeId": "research",
+            "from": "build",
+            "onOutcome": "needs_research",
+            "to": { "variant": "task", "role": "researcher" }
+          },
+          {
+            "edgeId": "spawn-bug",
+            "from": "build",
+            "onOutcome": "bug_found",
+            "to": { "variant": "spawn", "typeId": "bug" },
+            "cap": 2,
+            "onCap": "build-escalate"
+          },
+          {
+            "edgeId": "build-escalate",
+            "from": "build",
+            "onOutcome": "capped",
+            "to": { "variant": "terminate", "outcomeId": "escalated" }
+          },
+          {
+            "edgeId": "fix",
+            "from": "review",
+            "onOutcome": "failed",
+            "to": { "variant": "stage", "stageId": "build" },
+            "cap": 3,
+            "onCap": "review-escalate"
+          },
+          {
+            "edgeId": "review-escalate",
+            "from": "review",
+            "onOutcome": "capped",
+            "to": { "variant": "terminate", "outcomeId": "escalated" }
+          },
+          {
+            "edgeId": "ship",
+            "from": "review",
+            "onOutcome": "passed",
+            "to": { "variant": "terminate", "outcomeId": "delivered" }
+          }
+        ],
+        "requiredOutputs": [{ "outputId": "change_set", "stageId": "build" }],
+        "humanCheckpoints": [{ "checkpointId": "owner_review", "stageId": "review" }],
+        "permittedEffectClasses": ["git_push", "open_pr"],
+        "completionPredicates": [
+          { "variant": "output_committed", "outputId": "change_set" },
+          { "variant": "checkpoint_passed", "checkpointId": "owner_review" }
+        ],
+        "terminationOutcomes": [
+          { "outcomeId": "delivered", "successful": true },
+          { "outcomeId": "escalated", "successful": false }
+        ],
+        "linkedAdmissionRules": [
+          { "variant": "route_spawn", "typeId": "bug", "edgeId": "spawn-bug" },
+          { "variant": "proposed_follow_up", "typeId": "feature" }
+        ],
+        "lineageRules": { "maximumDepth": 3 },
+        "limits": { "maxTransitions": 30 }
+      }
+    }
+  ]
+}

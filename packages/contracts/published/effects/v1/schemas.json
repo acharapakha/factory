@@ -1,0 +1,231 @@
+{
+  "urn:factory:effects:EffectOperation:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:effects:EffectOperation:1",
+    "title": "EffectOperation",
+    "description": "A business intent with external effects, identified by operationKey independently of its input digest. partialDisposition is present exactly in needs_owner, compensating, compensated, superseded_by_route and abandoned, and then partitions the step IDs (rule partial-disposition in src/rules.ts). No two steps share a step ID (rule steps-distinct).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "operationId",
+      "projectId",
+      "operationKey",
+      "effectClass",
+      "inputDigest",
+      "proposalRef",
+      "onPartial",
+      "operationState",
+      "steps"
+    ],
+    "properties": {
+      "operationId": { "$ref": "urn:factory:common:Id:1" },
+      "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+      "itemId": { "$ref": "urn:factory:common:ItemId:1" },
+      "operationKey": { "$ref": "urn:factory:common:Id:1" },
+      "effectClass": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+      "inputDigest": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
+      "proposalRef": { "$ref": "urn:factory:common:Id:1" },
+      "authorityRef": { "$ref": "urn:factory:common:Id:1" },
+      "onPartial": { "type": "string", "enum": ["complete_forward", "compensate"] },
+      "operationState": { "$ref": "urn:factory:effects:OperationState:1" },
+      "partialDisposition": { "$ref": "urn:factory:effects:PartialDisposition:1" },
+      "steps": {
+        "description": "The steps in dependency order; a single effect has one.",
+        "type": "array",
+        "minItems": 1,
+        "items": { "$ref": "urn:factory:effects:EffectStep:1" }
+      }
+    }
+  },
+  "urn:factory:effects:EffectStep:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:effects:EffectStep:1",
+    "title": "EffectStep",
+    "description": "One independently observable step of an effect operation, unique under its operation and step ID. Its receipt state follows the effect_step machine. Its targetRef is its destination's (rule step-target-bound in src/rules.ts).",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "stepId",
+      "dependsOn",
+      "targetRef",
+      "expectedTargetState",
+      "inputDigest",
+      "destination",
+      "probeContract",
+      "actionContract",
+      "completionContract",
+      "receiptState",
+      "observations"
+    ],
+    "properties": {
+      "stepId": { "$ref": "urn:factory:common:Id:1" },
+      "dependsOn": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "targetRef": { "$ref": "urn:factory:common:Id:1" },
+      "expectedTargetState": { "$ref": "urn:factory:common:Id:1" },
+      "inputDigest": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
+      "destination": { "$ref": "urn:factory:common:Destination:1" },
+      "probeContract": { "$ref": "urn:factory:common:Id:1" },
+      "actionContract": { "$ref": "urn:factory:common:Id:1" },
+      "completionContract": { "$ref": "urn:factory:common:Id:1" },
+      "receiptState": { "$ref": "urn:factory:effects:ReceiptState:1" },
+      "authStateRef": { "$ref": "urn:factory:common:Id:1" },
+      "observations": {
+        "description": "Observation references in the order they were recorded.",
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "completionEvidenceRef": { "$ref": "urn:factory:common:Id:1" }
+    }
+  },
+  "urn:factory:effects:OperationState:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:effects:OperationState:1",
+    "title": "OperationState",
+    "description": "The state of an effect operation, exactly the states of the effect_operation machine.",
+    "type": "string",
+    "enum": [
+      "planned",
+      "in_progress",
+      "complete",
+      "refused",
+      "needs_owner",
+      "compensating",
+      "compensated",
+      "superseded_by_route",
+      "abandoned"
+    ]
+  },
+  "urn:factory:effects:PartialDisposition:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:effects:PartialDisposition:1",
+    "title": "PartialDisposition",
+    "description": "What an operation that stopped short applied: the exact applied, not-applied and unresolved steps, why it stopped, and the evidence for each list.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["appliedStepIds", "notAppliedStepIds", "unresolvedStepIds", "cause", "evidenceRefs"],
+    "properties": {
+      "appliedStepIds": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "notAppliedStepIds": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "unresolvedStepIds": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      },
+      "cause": { "$ref": "urn:factory:common:Id:1" },
+      "evidenceRefs": {
+        "type": "array",
+        "items": { "$ref": "urn:factory:common:Id:1" },
+        "uniqueItems": true,
+        "x-factory-set": true
+      }
+    }
+  },
+  "urn:factory:effects:ProbeFailure:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:effects:ProbeFailure:1",
+    "title": "ProbeFailure",
+    "description": "A probe that could not observe its target; the form of unavailable. It never counts as absent.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["code", "retryable"],
+    "properties": {
+      "code": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
+      "retryable": { "type": "boolean" },
+      "observationRef": { "$ref": "urn:factory:common:Id:1" }
+    }
+  },
+  "urn:factory:effects:ProbeResult:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:effects:ProbeResult:1",
+    "title": "ProbeResult",
+    "description": "What a probe observed about a step's target. absent is authoritative only when the connector can establish absence (no earlier than the class's absenceAuthoritativeAfter); only an authoritative absence permits a retry. A probe that could not observe is a ProbeFailure, never absent.",
+    "type": "object",
+    "discriminator": { "propertyName": "variant" },
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "authoritative", "observedAt", "evidenceRef"],
+        "properties": {
+          "variant": { "const": "absent" },
+          "authoritative": { "type": "boolean" },
+          "observedAt": { "$ref": "urn:factory:common:Instant:1" },
+          "evidenceRef": { "$ref": "urn:factory:common:Id:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "targetRef", "evidenceRef"],
+        "properties": {
+          "variant": { "const": "present_matching" },
+          "targetRef": { "$ref": "urn:factory:common:Id:1" },
+          "evidenceRef": { "$ref": "urn:factory:common:Id:1" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["variant", "targetRef", "differenceRef"],
+        "properties": {
+          "variant": { "const": "present_conflicting" },
+          "targetRef": { "$ref": "urn:factory:common:Id:1" },
+          "differenceRef": { "$ref": "urn:factory:common:Id:1" }
+        }
+      }
+    ]
+  },
+  "urn:factory:effects:ReceiptState:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:effects:ReceiptState:1",
+    "title": "ReceiptState",
+    "description": "The state of one effect step's receipt, exactly the states of the effect_step machine. Authorization substates (allowed, approval_pending, rechecking) are not receipt states: the receipt stays proposed.",
+    "type": "string",
+    "enum": [
+      "proposed",
+      "authorized",
+      "denied",
+      "dispatching",
+      "observed",
+      "uncertain",
+      "reconciling",
+      "needs_owner",
+      "verified",
+      "abandoned"
+    ]
+  },
+  "urn:factory:effects:StepDisposition:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:effects:StepDisposition:1",
+    "title": "StepDisposition",
+    "description": "The reported outcome of one effect step, with the observations and evidence behind it.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["operationId", "stepId", "receiptState", "observationRefs"],
+    "properties": {
+      "operationId": { "$ref": "urn:factory:common:Id:1" },
+      "stepId": { "$ref": "urn:factory:common:Id:1" },
+      "receiptState": { "$ref": "urn:factory:effects:ReceiptState:1" },
+      "authStateRef": { "$ref": "urn:factory:common:Id:1" },
+      "observationRefs": { "type": "array", "items": { "$ref": "urn:factory:common:Id:1" } },
+      "completionEvidenceRef": { "$ref": "urn:factory:common:Id:1" },
+      "recoveryRef": { "$ref": "urn:factory:common:Id:1" }
+    }
+  }
+}

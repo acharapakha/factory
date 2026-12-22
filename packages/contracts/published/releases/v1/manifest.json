@@ -1,0 +1,44 @@
+{
+  "family": "releases",
+  "major": 1,
+  "lifecycle": "published",
+  "schemas": {
+    "urn:factory:releases:Cohort:1": {
+      "name": "Cohort",
+      "digest": "sha256:1c4a00f3751021eb8b9b1179534af0007e832997004c1ea8d243c2606dcdfbe0"
+    },
+    "urn:factory:releases:CompatibilityEvidence:1": {
+      "name": "CompatibilityEvidence",
+      "digest": "sha256:9ed23af01f4712d7845ebc74215ad61ff369919c2ed46e16b44206b09f638233"
+    },
+    "urn:factory:releases:ComponentRef:1": {
+      "name": "ComponentRef",
+      "digest": "sha256:8647fc4818c79acfc8be5d17cbf48ac3914547386e11d787345d192b0a318d11"
+    },
+    "urn:factory:releases:ItemManifest:1": {
+      "name": "ItemManifest",
+      "digest": "sha256:2046468354d2aa024e8e0d22b082485ea0d08bc3c2bf4339cca1f0a383679355"
+    },
+    "urn:factory:releases:RuntimeManifest:1": {
+      "name": "RuntimeManifest",
+      "digest": "sha256:69e57534131f5989737c0cd961cb85ae5ada0411b84997c23855e296195288c3"
+    },
+    "urn:factory:releases:RuntimeResolution:1": {
+      "name": "RuntimeResolution",
+      "digest": "sha256:0ddd9b5a2592e8b1a3c8f1b0fcbdead7058619d05b0a282645a268beaf3fc6d7"
+    },
+    "urn:factory:releases:SessionAssembly:1": {
+      "name": "SessionAssembly",
+      "digest": "sha256:423c3f9ede6b37a2a3498b5dfbd31b73a8e2a9603f3ccbc16a3553901eefa826"
+    },
+    "urn:factory:releases:StageRuntime:1": {
+      "name": "StageRuntime",
+      "digest": "sha256:19133803b0fb9aca992345408316824bfe35c8535a4058292e459669aa9b9f07"
+    },
+    "urn:factory:releases:VersionSetAdvanced:1": {
+      "name": "VersionSetAdvanced",
+      "digest": "sha256:2084b1adead188dbb58fc106c99f42fc136f44a239cc46df55366166022d2692"
+    }
+  },
+  "declarations": {}
+}

@@ -1,0 +1,420 @@
+{
+  "urn:factory:packs:CommonPackDefaults:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:packs:CommonPackDefaults:1",
+    "title": "CommonPackDefaults",
+    "description": "Shared session defaults and the policy floor supplied by the core pack.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "schemaVersion",
+      "commonSkills",
+      "commonTools",
+      "hardDenyFloor",
+      "defaultPolicyPreset",
+      "defaultSkillsSource",
+      "defaultTrustSources"
+    ],
+    "properties": {
+      "schemaVersion": { "const": 1 },
+      "commonSkills": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "commonTools": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+      },
+      "hardDenyFloor": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "defaultPolicyPreset": { "type": "string", "enum": ["observe", "restricted", "supervised", "standard"] },
+      "defaultSkillsSource": { "$ref": "urn:factory:common:Id:1" },
+      "defaultTrustSources": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      }
+    }
+  },
+  "urn:factory:packs:PackManifest:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:packs:PackManifest:1",
+    "title": "PackManifest",
+    "description": "The pack identity, core compatibility requirement and relative paths to its data.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["schemaVersion", "packId", "version", "kind", "description", "contents"],
+    "properties": {
+      "schemaVersion": { "const": 1 },
+      "packId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+      "version": {
+        "type": "string",
+        "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+      },
+      "kind": { "type": "string", "enum": ["core", "work_type"] },
+      "description": { "type": "string", "minLength": 1 },
+      "requiresCorePack": {
+        "description": "Required on work-type packs and forbidden on core packs, as checked by pack-manifest-kind.",
+        "type": "string",
+        "pattern": "^[~^]?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+      },
+      "contents": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workTypes"],
+        "properties": {
+          "commonDefaults": {
+            "description": "Required on core packs and forbidden on work-type packs, as checked by pack-manifest-kind.",
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]*(/[a-z0-9_-]+)*\\.yaml$"
+          },
+          "roles": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*(/[a-z0-9_-]+)*\\.yaml$" }
+          },
+          "policyPresets": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*(/[a-z0-9_-]+)*\\.yaml$" }
+          },
+          "workTypes": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*(/[a-z0-9_-]+)*\\.yaml$" }
+          }
+        }
+      }
+    }
+  },
+  "urn:factory:packs:PolicyPreset:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:packs:PolicyPreset:1",
+    "title": "PolicyPreset",
+    "description": "Project settings expanded separately for policy and work, with additional denials and effect tiers.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "schemaVersion",
+      "presetId",
+      "description",
+      "widenRelativeToSupervised",
+      "denyAllExternalWrites",
+      "egressProfile",
+      "policyValues",
+      "workSettingValues",
+      "extraHardDeny",
+      "tierOverrides"
+    ],
+    "properties": {
+      "schemaVersion": { "const": 1 },
+      "presetId": { "type": "string", "enum": ["observe", "restricted", "supervised", "standard"] },
+      "description": { "type": "string", "minLength": 1 },
+      "widenRelativeToSupervised": {
+        "description": "True for standard and false for every other preset, as checked by pack-preset-widening.",
+        "type": "boolean"
+      },
+      "denyAllExternalWrites": { "type": "boolean" },
+      "egressProfile": { "type": "string", "enum": ["standard", "code_host_and_registries_only"] },
+      "policyValues": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "project.ship_gate.policy",
+          "ci.tainted_mode",
+          "research.sensitive_web",
+          "policy.research.mode",
+          "policy.approval.t2_quorum_allowed",
+          "approvals.approver",
+          "taint.pinned_dependencies",
+          "secrets.on_detect"
+        ],
+        "properties": {
+          "project.ship_gate.policy": { "type": "string", "enum": ["always_ask", "two_way_auto"] },
+          "ci.tainted_mode": { "type": "string", "enum": ["deny", "after_approval", "restricted_runner"] },
+          "research.sensitive_web": {
+            "type": "string",
+            "enum": ["deny", "release", "trusted_origins", "deterministic_release"]
+          },
+          "policy.research.mode": { "type": "string", "enum": ["code_only", "code_first", "web_only"] },
+          "policy.approval.t2_quorum_allowed": { "type": "boolean" },
+          "approvals.approver": { "type": "string", "enum": ["owner", "delegated_role"] },
+          "taint.pinned_dependencies": { "type": "string", "enum": ["untrusted", "trusted"] },
+          "secrets.on_detect": { "const": "quarantine" }
+        }
+      },
+      "workSettingValues": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["project.attach.interactive_allowed", "project.intake.untrusted_comments"],
+        "properties": {
+          "project.attach.interactive_allowed": { "type": "boolean" },
+          "project.intake.untrusted_comments": { "type": "string", "enum": ["quote_as_data", "ignore"] }
+        }
+      },
+      "extraHardDeny": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "tierOverrides": {
+        "description": "Effect tier overrides may only tighten. The pack validator must enforce this against the baseline effect tiers.",
+        "type": "object",
+        "x-factory-map": { "key": "^(?!(?:constructor|prototype)$)[a-z][a-z0-9_]{0,63}$" },
+        "additionalProperties": false,
+        "patternProperties": {
+          "^(?!(?:constructor|prototype)$)[a-z][a-z0-9_]{0,63}$": { "type": "string", "enum": ["T1", "T2", "T3"] }
+        }
+      }
+    }
+  },
+  "urn:factory:packs:RoleDefinition:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:packs:RoleDefinition:1",
+    "title": "RoleDefinition",
+    "description": "A role and the limits on its context, access and effects.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "schemaVersion",
+      "roleId",
+      "description",
+      "modelClass",
+      "writeAccess",
+      "independentContext",
+      "quorumEligible",
+      "discretionaryEgress",
+      "modes",
+      "skills",
+      "tools",
+      "permittedEffectClasses"
+    ],
+    "properties": {
+      "schemaVersion": { "const": 1 },
+      "roleId": { "type": "string", "enum": ["lead", "researcher", "architect", "validator", "communicator"] },
+      "description": { "type": "string", "minLength": 1 },
+      "modelClass": { "type": "string", "enum": ["coding", "research", "deep_reasoning", "review", "fast"] },
+      "writeAccess": { "type": "string", "enum": ["none", "task_branch", "artifacts_only"] },
+      "independentContext": { "type": "boolean" },
+      "quorumEligible": { "type": "boolean" },
+      "distinctProviderFrom": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "enum": ["lead", "researcher", "architect", "validator", "communicator"] }
+      },
+      "discretionaryEgress": { "type": "string", "enum": ["forbidden", "mode_dependent"] },
+      "modes": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "enum": ["default", "code", "web"] }
+      },
+      "skills": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "tools": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+      },
+      "permittedEffectClasses": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+      }
+    }
+  },
+  "urn:factory:packs:StageBinding:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:packs:StageBinding:1",
+    "title": "StageBinding",
+    "description": "Execution roles, checks and permitted effects for one stage of a work definition.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "stageId",
+      "primaryRole",
+      "allowedDetourRoles",
+      "parallelism",
+      "gates",
+      "hostedCiPolicy",
+      "skills",
+      "tools",
+      "permittedEffectClasses"
+    ],
+    "properties": {
+      "stageId": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+      "primaryRole": { "type": "string", "enum": ["lead", "researcher", "architect", "validator", "communicator"] },
+      "allowedDetourRoles": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "enum": ["lead", "researcher", "architect", "validator", "communicator"] }
+      },
+      "parallelism": { "type": "string", "enum": ["single", "fan_out"] },
+      "gates": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": {
+          "type": "string",
+          "enum": [
+            "intake_readiness",
+            "local_checks",
+            "hosted_ci",
+            "validator",
+            "quorum",
+            "check_in",
+            "ship_gate",
+            "human_checkpoint"
+          ]
+        }
+      },
+      "hostedCiPolicy": { "type": "string", "enum": ["none", "untainted_or_restricted_runner", "after_ship_approval"] },
+      "skills": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "tools": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+      },
+      "permittedEffectClasses": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+      },
+      "checkInTriggers": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["everyTurns", "everyMinutes", "sameFailureRepeats", "spendPercent"],
+        "properties": {
+          "everyTurns": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "everyMinutes": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "sameFailureRepeats": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "spendPercent": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        }
+      }
+    }
+  },
+  "urn:factory:packs:WorkTypeBudget:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:packs:WorkTypeBudget:1",
+    "title": "WorkTypeBudget",
+    "description": "Token and time limits with whole percentage thresholds that may exceed 100.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["softTokenBudget", "warnPercent", "maxDurationMs"],
+    "properties": {
+      "softTokenBudget": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "warnPercent": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+      },
+      "maxDurationMs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+    }
+  },
+  "urn:factory:packs:WorkTypePackEntry:1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:factory:packs:WorkTypePackEntry:1",
+    "title": "WorkTypePackEntry",
+    "description": "A work definition with its execution settings and stage bindings.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "schemaVersion",
+      "description",
+      "definition",
+      "verificationLevel",
+      "humanInteraction",
+      "mergePolicy",
+      "defaultBudget",
+      "workTypeSkills",
+      "workTypeTools",
+      "stageBindings"
+    ],
+    "properties": {
+      "schemaVersion": { "const": 1 },
+      "description": { "type": "string", "minLength": 1 },
+      "definition": { "$ref": "urn:factory:work:WorkDefinition:1" },
+      "verificationLevel": { "type": "string", "enum": ["minimal", "standard", "full"] },
+      "humanInteraction": { "type": "string", "enum": ["autonomous", "gated", "collaborative"] },
+      "mergePolicy": { "type": "string", "enum": ["forbidden", "ship_gate", "human_only"] },
+      "defaultBudget": { "$ref": "urn:factory:packs:WorkTypeBudget:1" },
+      "workTypeSkills": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "$ref": "urn:factory:common:Id:1" }
+      },
+      "workTypeTools": {
+        "type": "array",
+        "uniqueItems": true,
+        "x-factory-set": true,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+      },
+      "stageBindings": { "type": "array", "minItems": 1, "items": { "$ref": "urn:factory:packs:StageBinding:1" } },
+      "settingsDefaults": {
+        "description": "Work-type values only. Declare work-type tools and skills in workTypeTools and workTypeSkills. Check-in thresholds use whole percentages in stage bindings.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "leases.max_wait_hold": { "$ref": "urn:factory:common:Duration:1" },
+          "poc.time_box": { "$ref": "urn:factory:common:Duration:1" },
+          "channel.ask_deadline": { "$ref": "urn:factory:common:Duration:1" },
+          "policy.hard_deny": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "urn:factory:common:Id:1" }
+          },
+          "project.bindings.{role}": {
+            "type": "object",
+            "x-factory-map": { "key": "^(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63}$" },
+            "additionalProperties": false,
+            "patternProperties": {
+              "^(?!(?:constructor|prototype)$)[a-z][a-z0-9_-]{0,63}$": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["chain"],
+                "properties": {
+                  "chain": { "type": "array", "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" } },
+                  "distinct_provider_from": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

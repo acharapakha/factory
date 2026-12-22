@@ -1,0 +1,137 @@
+{
+  "urn:factory:intake:AdmissionResult:1": [
+    { "name": "admitted", "value": { "variant": "admitted", "itemId": "item-1", "itemManifestRef": "im-1" } },
+    { "name": "already-admitted", "value": { "variant": "already_admitted", "itemId": "item-1" } },
+    { "name": "refused-depth", "value": { "variant": "refused_depth", "reasonRef": "depth-1" } }
+  ],
+  "urn:factory:intake:IngressResult:1": [
+    { "name": "bound", "value": { "variant": "bound", "bindingRef": "bind-1", "projectId": "proj-1" } },
+    {
+      "name": "project-required",
+      "value": { "variant": "project_required", "authorizedChoices": ["proj-1", "proj-2"] }
+    },
+    { "name": "unroutable", "value": { "variant": "unroutable", "auditRef": "audit-1" } }
+  ],
+  "urn:factory:intake:IntakeRecord:1": [
+    {
+      "name": "admitted",
+      "value": {
+        "intakeId": "in-1",
+        "sourceObject": { "projectId": "proj-1", "connectorInstanceId": "conn-1", "sourceObjectId": "issue-42" },
+        "sourceEvent": {
+          "connectorInstanceId": "conn-1",
+          "sourceEventId": "evt-9",
+          "sourceRevision": "r3",
+          "observedAt": "2026-12-22T10:00:00.000Z",
+          "provenanceRef": "prov-9"
+        },
+        "bindingRef": "bind-1",
+        "contentRef": {
+          "projectId": "proj-1",
+          "kind": "source_content",
+          "id": "content-1",
+          "schemaId": "urn:factory:common:Text:1",
+          "labels": { "untrusted": true, "sensitive": false, "uSources": ["prov-9"], "sSources": [] },
+          "provenanceRef": "prov-9"
+        },
+        "proposedType": "bug",
+        "disposition": "admitted",
+        "admittedItemId": "item-1"
+      }
+    },
+    {
+      "name": "dismissed",
+      "value": {
+        "intakeId": "in-1",
+        "sourceObject": { "projectId": "proj-1", "connectorInstanceId": "conn-1", "sourceObjectId": "issue-42" },
+        "sourceEvent": {
+          "connectorInstanceId": "conn-1",
+          "sourceEventId": "evt-9",
+          "sourceRevision": "r3",
+          "observedAt": "2026-12-22T10:00:00.000Z",
+          "provenanceRef": "prov-9"
+        },
+        "bindingRef": "bind-1",
+        "contentRef": {
+          "projectId": "proj-1",
+          "kind": "source_content",
+          "id": "content-1",
+          "schemaId": "urn:factory:common:Text:1",
+          "labels": { "untrusted": true, "sensitive": false, "uSources": ["prov-9"], "sSources": [] },
+          "provenanceRef": "prov-9"
+        },
+        "proposedType": "bug",
+        "disposition": "dismissed"
+      }
+    },
+    {
+      "name": "held",
+      "value": {
+        "intakeId": "in-1",
+        "sourceObject": { "projectId": "proj-1", "connectorInstanceId": "conn-1", "sourceObjectId": "issue-42" },
+        "sourceEvent": {
+          "connectorInstanceId": "conn-1",
+          "sourceEventId": "evt-9",
+          "sourceRevision": "r3",
+          "observedAt": "2026-12-22T10:00:00.000Z",
+          "provenanceRef": "prov-9"
+        },
+        "bindingRef": "bind-1",
+        "contentRef": {
+          "projectId": "proj-1",
+          "kind": "source_content",
+          "id": "content-1",
+          "schemaId": "urn:factory:common:Text:1",
+          "labels": { "untrusted": true, "sensitive": false, "uSources": ["prov-9"], "sSources": [] },
+          "provenanceRef": "prov-9"
+        },
+        "proposedType": "bug",
+        "disposition": "held",
+        "rejectionRef": "barrier-1"
+      }
+    },
+    {
+      "name": "observed",
+      "value": {
+        "intakeId": "in-1",
+        "sourceObject": { "projectId": "proj-1", "connectorInstanceId": "conn-1", "sourceObjectId": "issue-42" },
+        "sourceEvent": {
+          "connectorInstanceId": "conn-1",
+          "sourceEventId": "evt-9",
+          "sourceRevision": "r3",
+          "observedAt": "2026-12-22T10:00:00.000Z",
+          "provenanceRef": "prov-9"
+        },
+        "bindingRef": "bind-1",
+        "contentRef": {
+          "projectId": "proj-1",
+          "kind": "source_content",
+          "id": "content-1",
+          "schemaId": "urn:factory:common:Text:1",
+          "labels": { "untrusted": true, "sensitive": false, "uSources": ["prov-9"], "sSources": [] },
+          "provenanceRef": "prov-9"
+        },
+        "proposedType": "bug",
+        "disposition": "observed"
+      }
+    }
+  ],
+  "urn:factory:intake:SourceEvent:1": [
+    {
+      "name": "revision",
+      "value": {
+        "connectorInstanceId": "conn-1",
+        "sourceEventId": "evt-9",
+        "sourceRevision": "r3",
+        "observedAt": "2026-12-22T10:00:00.000Z",
+        "provenanceRef": "prov-9"
+      }
+    }
+  ],
+  "urn:factory:intake:SourceObject:1": [
+    {
+      "name": "issue",
+      "value": { "projectId": "proj-1", "connectorInstanceId": "conn-1", "sourceObjectId": "issue-42" }
+    }
+  ]
+}

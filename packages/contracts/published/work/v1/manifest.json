@@ -1,0 +1,32 @@
+{
+  "family": "work",
+  "major": 1,
+  "lifecycle": "published",
+  "schemas": {
+    "urn:factory:work:ArchitectureOutcome:1": {
+      "name": "ArchitectureOutcome",
+      "digest": "sha256:6c352e3d096e7cfd98ec3f9168fe647ceefaa00033a23fa745b5b16f92901a25"
+    },
+    "urn:factory:work:Dissent:1": {
+      "name": "Dissent",
+      "digest": "sha256:852b1b1f4084d03ac26fa89c45224468f95a02722c4419ef12442c553ef22dec"
+    },
+    "urn:factory:work:ItemLink:1": {
+      "name": "ItemLink",
+      "digest": "sha256:b95a51270a62f26d4c5063d4cd2075b295aa4df18a5d32a61c3c256510e9e869"
+    },
+    "urn:factory:work:LineageGrant:1": {
+      "name": "LineageGrant",
+      "digest": "sha256:2e5d516a611aac1fbd6efb317e086f63f1c285bdb7e74a7b94ac33de1cc7e47b"
+    },
+    "urn:factory:work:LinkedOutcome:1": {
+      "name": "LinkedOutcome",
+      "digest": "sha256:8641dd6daacd9e6e0979a8176cb5ce1eaf043cad872c4da47855b613f0deecb9"
+    },
+    "urn:factory:work:WorkDefinition:1": {
+      "name": "WorkDefinition",
+      "digest": "sha256:b2d244eec8807bff8f9e3c09930e5dbd9a55e65ac1959d38caedab3278c1b750"
+    }
+  },
+  "declarations": {}
+}

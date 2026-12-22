@@ -1,0 +1,10 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:demo:Item:1
+title: Item
+description: Demo item shape with note removed.
+type: object
+additionalProperties: false
+required: [id, status]
+properties:
+  id: { type: string, pattern: "^[a-z0-9-]+$" }
+  status: { $ref: "urn:factory:demo:Status:1" }

@@ -59,6 +59,7 @@ export interface TemporalDeclaration {
   readonly failures: readonly string[];
   readonly lifecycle: "draft" | "published" | "deprecated" | "internal_only" | "historical_only" | "retired";
   readonly version: string;
+  readonly semantics?: string;
   readonly co_writes?: { readonly tables: readonly string[] };
 }
 
@@ -764,6 +765,7 @@ function renderCatalogue(
       failures: d.failures,
       lifecycle: d.lifecycle,
       version: d.version,
+      ...(d.semantics !== undefined ? { semanticsDigest: digest(d.semantics) } : {}),
       ...(d.co_writes !== undefined ? { co_writes: d.co_writes } : {}),
     };
   });
