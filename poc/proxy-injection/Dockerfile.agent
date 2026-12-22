@@ -1,0 +1,6 @@
+# Agent image for the proxy-injection spike: both CLIs, non-root, no credentials baked in.
+FROM node:26-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git && rm -rf /var/lib/apt/lists/* \
+ && npm install -g @anthropic-ai/claude-code@2.1.354 @openai/codex@0.179.0 && npm cache clean --force
+USER node
+WORKDIR /work
