@@ -112,48 +112,75 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
   };
 }
 
-/** Accept GitHub's pagination links only on the same endpoint. An unreadable link cannot prove completion. */
-function nextPage(link: string | null, current: string): CodeHostResult<string | null> {
-  if (link === null) return ok(null);
-  let next: string | null = null;
-  for (const entry of link.split(/,\s*(?=<)/)) {
+/** Only the page number may change. A previously advertised last page remains binding. */
+function nextPage(
+  link: string | null,
+  first: URL,
+  allowed: ReadonlySet<string>,
+  page: number,
+  last: number | undefined,
+) {
+  let next: number | null = null;
+  for (const entry of link?.split(/,\s*(?=<)/) ?? []) {
     const match = /^\s*<([^<>\s]+)>\s*;\s*rel\s*=\s*(?:"([\w -]+)"|([\w-]+))\s*$/i.exec(entry);
     if (!match?.[1]) return unavailable("Invalid pagination link");
-    const rel = match[2] ?? match[3];
-    if (!rel?.toLowerCase().split(" ").includes("next")) continue;
-    const url = URL.parse(match[1], current);
-    const base = new URL(current);
+    const rel = (match[2] ?? match[3])?.toLowerCase().split(" ");
+    const url = URL.parse(match[1], first);
+    if (!url || !rel) return unavailable("Invalid pagination link");
+    const numbers = url.searchParams.getAll("page");
+    const number = Number(numbers[0]);
+    url.searchParams.delete("page");
+    url.searchParams.sort();
     if (
-      next !== null ||
-      !url ||
-      url.origin !== base.origin ||
-      url.pathname !== base.pathname ||
-      url.username ||
-      url.password ||
-      url.hash
+      !allowed.has(url.href) ||
+      numbers.length !== 1 ||
+      !Number.isSafeInteger(number) ||
+      number < 1 ||
+      String(number) !== numbers[0]
     ) {
       return unavailable("Unsafe pagination link");
     }
-    next = url.href;
+    if (rel.includes("last")) {
+      if (last !== undefined && last !== number) return unavailable("Incomplete pagination");
+      last = number;
+    }
+    if (rel.includes("next")) {
+      if (next !== null || number !== page + 1) return unavailable("Incomplete pagination");
+      next = number;
+    }
   }
-  return ok(next);
+  if (last !== undefined && (page > last || (next === null) !== (page === last))) {
+    return unavailable("Incomplete pagination");
+  }
+  return ok({ next, last });
 }
 
 export async function pages(
   first: string,
   maxPages: number,
   get: (url: string) => Promise<CodeHostResult<Reply>>,
+  aliases: ReadonlyMap<string, string> = new Map(),
 ): Promise<CodeHostResult<readonly unknown[]>> {
   const result: unknown[] = [];
+  const endpoint = new URL(first);
+  endpoint.searchParams.sort();
+  const allowed = new Set([endpoint.href]);
+  for (const [prefix, alias] of aliases) {
+    if (endpoint.href.startsWith(`${prefix}/`)) allowed.add(alias + endpoint.href.slice(prefix.length));
+  }
+  let last: number | undefined;
   let url = first;
   for (let i = 0; i < maxPages; i++) {
     const response = await get(url);
     if (!response.ok) return response;
     result.push(response.value.body);
-    const next = nextPage(response.value.link, url);
+    const next = nextPage(response.value.link, endpoint, allowed, i + 1, last);
     if (!next.ok) return next;
-    if (next.value === null) return ok(result);
-    url = next.value;
+    if (next.value.next === null) return ok(result);
+    const request = new URL(first);
+    request.searchParams.set("page", String(next.value.next));
+    url = request.href;
+    last = next.value.last;
   }
   return unavailable("Incomplete pagination");
 }

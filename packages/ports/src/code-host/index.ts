@@ -325,6 +325,10 @@ export interface LivePrState {
 export type PrStateFact =
   { readonly status: "known"; readonly pr: LivePrState } | { readonly status: "not_applicable" } | CodeHostUnknownFact;
 
+/**
+ * The GitHub connector reports unknown ancestry for unpushed commits. Checking the trusted
+ * mirror requires the isolated Git runner being developed in a separate PR.
+ */
 export type HeadIncludesBaseFact =
   | {
       readonly status: "known";

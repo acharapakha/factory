@@ -316,48 +316,28 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
     const scope: Scope = { key: `${fullName}:read`, fullName, name: repo.name, permissionSet: "read" };
     const initial = await acquire(scope);
     if (!initial.ok) return initial;
-    let current = initial.value;
-    async function withToken<T>(run: (entry: Token) => Promise<CodeHostResult<T>>): Promise<CodeHostResult<T>> {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const active = attempt === 0 && current.state === "active" ? ok(current) : await acquire(scope);
-        if (!active.ok) {
-          if (active.error.kind === "rate_limited") return active;
-          if (
-            active.error.kind === "unavailable" &&
-            active.error.statusCode === null &&
-            active.error.reason === "GitHub request timed out"
-          ) {
-            return active;
-          }
-          return authFailed("Installation token renewal failed");
-        }
-        current = active.value;
-        const result = await run(current);
-        if (!result.ok && result.error.kind === "auth_failed") {
-          if (current.state !== "invalidated") await revoke(current);
-          continue;
-        }
-        return result;
-      }
-      return authFailed("Installation token rejected after refresh");
+    const entry = initial.value;
+    const invalidated = () => disposed || entry.state === "invalidated";
+    async function get(url: string): Promise<CodeHostResult<Reply>> {
+      if (invalidated()) return authFailed("Installation token invalidated");
+      const result = await request(url, "GET", entry.token.reveal());
+      if (!result.ok && result.error.kind === "auth_failed" && !invalidated()) await revoke(entry);
+      return result;
     }
+    const repoUrl = `${base.value}/repos/${repo.owner}/${repo.name}`;
+    const orgUrl = `${base.value}/orgs/${repo.owner}`;
+    const aliases = new Map<string, string>();
     return ok({
       baseUrl: base.value,
-      hasPermission: (name) => Object.hasOwn(current.grantedPermissions, name),
-      get: (url) =>
-        withToken((entry) =>
-          disposed || entry.state === "invalidated"
-            ? Promise.resolve(authFailed("Installation token invalidated"))
-            : request(url, "GET", entry.token.reveal()),
-        ),
-      getPages: (url) =>
-        withToken((entry) =>
-          pages(url, maxPages, async (pageUrl) =>
-            disposed || entry.state === "invalidated"
-              ? authFailed("Installation token invalidated")
-              : request(pageUrl, "GET", entry.token.reveal()),
-          ),
-        ),
+      repoUrl,
+      setPaginationIds(repoId, orgId) {
+        if (repoId !== undefined) aliases.set(repoUrl, `${base.value}/repositories/${repoId}`);
+        if (orgId !== undefined) aliases.set(orgUrl, `${base.value}/organizations/${orgId}`);
+      },
+      invalidated,
+      hasPermission: (name) => Object.hasOwn(entry.grantedPermissions, name),
+      get,
+      getPages: (url) => pages(url, maxPages, get, aliases),
     });
   }
 

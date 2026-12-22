@@ -11,10 +11,11 @@ export interface WorkflowAnalysisInput {
   readonly effectClass: CodeHostEffectClass;
   readonly branch: string;
   readonly baseBranch: string;
-  readonly openPrBaseBranches?: readonly string[];
+  readonly creating: boolean;
+  readonly defaultBranch: string | undefined;
+  readonly prBases: ReadonlySet<string>;
   readonly pushedFiles: readonly WorkflowFileSnapshot[];
-  readonly baseFiles: readonly WorkflowFileSnapshot[];
-  readonly extraBaseFiles?: ReadonlyMap<string, readonly WorkflowFileSnapshot[]>;
+  readonly baseFiles: ReadonlyMap<string, readonly WorkflowFileSnapshot[]>;
 }
 
 export type WorkflowAnalysisOutcome =
@@ -22,7 +23,7 @@ export type WorkflowAnalysisOutcome =
   | { readonly status: "unknown"; readonly reason: CodeHostUnknownFactReason };
 
 const WORKFLOW_FILE = /^\.github\/workflows\/[^/\\]+\.ya?ml$/i;
-const SAFE_GLOB_PATTERN = /^[A-Za-z0-9._/*?-]+$/;
+const SAFE_GLOB_PATTERN = /^[A-Za-z0-9._/*-]+$/;
 const ALLOWED_EVENT_FILTER_KEYS = new Set(["branches", "branches-ignore"]);
 
 interface EventTarget {
@@ -30,44 +31,9 @@ interface EventTarget {
   readonly refBranch: string;
 }
 
-function relevantEvents(
-  effectClass: CodeHostEffectClass,
-  branch: string,
-  baseBranch: string,
-  openPrBaseBranches: readonly string[] = [],
-): readonly EventTarget[] {
-  switch (effectClass) {
-    case "git_push": {
-      const targets: EventTarget[] = [{ event: "push", refBranch: branch }];
-      const seen = new Set<string>();
-      for (const openBase of openPrBaseBranches) {
-        if (seen.has(openBase)) continue;
-        seen.add(openBase);
-        targets.push(
-          { event: "pull_request", refBranch: openBase },
-          { event: "pull_request_target", refBranch: openBase },
-        );
-      }
-      return targets;
-    }
-    case "open_pr":
-    case "update_pr":
-      return [
-        { event: "pull_request", refBranch: baseBranch },
-        { event: "pull_request_target", refBranch: baseBranch },
-      ];
-    case "merge":
-      return [
-        { event: "push", refBranch: baseBranch },
-        { event: "pull_request", refBranch: baseBranch },
-        { event: "pull_request_target", refBranch: baseBranch },
-      ];
-  }
-}
-
 /**
  * Compiles only the subset of GitHub Actions branch glob patterns whose semantics can be decided
- * exactly: ASCII branch characters, `*`, `?`, and whole-segment `**`. Everything else returns null
+ * exactly: ASCII branch characters, `*`, and whole-segment `**`. Everything else returns null
  * so the caller fails closed to unknown.
  */
 function compileExactGlob(pattern: string): RegExp | null {
@@ -90,7 +56,6 @@ function compileExactGlob(pattern: string): RegExp | null {
     let part = "";
     for (const ch of seg) {
       if (ch === "*") part += "[^/]*";
-      else if (ch === "?") part += "[^/]";
       else if (ch === "." || ch === "-") part += `\\${ch}`;
       else part += ch;
     }
@@ -276,25 +241,26 @@ function analyzeWorkflowSet(
 
 /** Evaluates workflow triggers across pushed and base workflow snapshots, failing closed on any undecidable pattern or error. */
 export function analyzeWorkflowTriggers(input: WorkflowAnalysisInput): WorkflowAnalysisOutcome {
-  const targets = relevantEvents(input.effectClass, input.branch, input.baseBranch, input.openPrBaseBranches);
+  const { effectClass, branch, baseBranch, defaultBranch, prBases } = input;
   const triggeredJobs: TriggeredWorkflowJob[] = [];
+  const push: EventTarget[] = [];
+  if (effectClass === "git_push") push.push({ event: "push", refBranch: branch });
+  if (effectClass === "merge") push.push({ event: "push", refBranch: baseBranch });
 
+  const targets = [...push];
+  if (effectClass === "git_push" && input.creating) targets.push({ event: "create", refBranch: branch });
+  for (const refBranch of prBases) targets.push({ event: "pull_request", refBranch });
   const pushedErr = analyzeWorkflowSet("pushed", input.pushedFiles, targets, triggeredJobs);
   if (pushedErr !== null) return { status: "unknown", reason: pushedErr };
 
-  const baseErr = analyzeWorkflowSet("base", input.baseFiles, targets, triggeredJobs);
-  if (baseErr !== null) return { status: "unknown", reason: baseErr };
-
-  if (input.extraBaseFiles !== undefined) {
-    for (const [openBase, files] of input.extraBaseFiles) {
-      const extraTargets: EventTarget[] = [
-        { event: "pull_request", refBranch: openBase },
-        { event: "pull_request_target", refBranch: openBase },
-      ];
-      const extraErr = analyzeWorkflowSet("base", files, extraTargets, triggeredJobs);
-      if (extraErr !== null) return { status: "unknown", reason: extraErr };
+  for (const [source, files] of input.baseFiles) {
+    const events = source === baseBranch ? [...push] : [];
+    if (prBases.has(source)) events.push({ event: "pull_request", refBranch: source });
+    if (source === defaultBranch) {
+      for (const refBranch of prBases) events.push({ event: "pull_request_target", refBranch });
     }
+    const err = analyzeWorkflowSet("base", files, events, triggeredJobs);
+    if (err !== null) return { status: "unknown", reason: err };
   }
-
   return { status: "known", triggeredJobs };
 }

@@ -14,6 +14,14 @@ const SHA_TREE = "c".repeat(64);
 const SHA_GH = "d".repeat(64);
 const SHA_WF = "e".repeat(64);
 const SHA_BLOB = "f".repeat(64);
+const CHECK_RUN = {
+  id: 1,
+  url: "https://api.github.com/repos/acme/widget/check-runs/1",
+  name: "ci",
+  head_sha: SHA_B,
+  status: "completed",
+  conclusion: "success",
+};
 const READ_PERMS = {
   contents: "read",
   pull_requests: "read",
@@ -41,12 +49,14 @@ function createFactsHost(
     readonly owner?: string;
     readonly name?: string;
     readonly maxPages?: number;
+    readonly failRenewal?: boolean;
     readonly now?: () => number;
   } = {},
 ) {
   const owner = options.owner ?? "acme";
   const name = options.name ?? "widget";
   const calls: string[] = [];
+  let mints = 0;
   const host = githubCodeHost({
     appId: "12",
     installationId: "34",
@@ -57,9 +67,11 @@ function createFactsHost(
       const url = new URL(request.url);
       if (request.method === "DELETE") return new Response(null, { status: 204 });
       if (request.method === "POST" && url.pathname === "/app/installations/34/access_tokens") {
+        mints++;
+        if (mints > 1 && options.failRenewal) return json({}, 404);
         return json(
           {
-            token: "ghs_facts_canary_token",
+            token: `ghs_facts_canary_token_${mints}`,
             expires_at: new Date(START + 3_600_000).toISOString(),
             permissions: READ_PERMS,
             repository_selection: "selected",
@@ -92,10 +104,11 @@ function fullOrgRoutes(
 ): Record<string, RouteHandler | Response> {
   return {
     "/repos/acme/widget": json({
+      id: 123,
       full_name: "acme/widget",
       visibility: "private",
       default_branch: "main",
-      owner: { login: "acme", type: "Organization" },
+      owner: { id: 456, login: "acme", type: "Organization" },
     }),
     "/repos/acme/widget/collaborators?affiliation=all&per_page=100": json([
       { id: 101, login: "alice", role_name: "maintain" },
@@ -164,7 +177,7 @@ function fullOrgRoutes(
     "/repos/acme/widget/branches/main/protection": json({ message: "Branch not protected" }, 404),
     [`/repos/acme/widget/commits/${SHA_B}/check-runs?per_page=100`]: json({
       total_count: 1,
-      check_runs: [{ name: "ci", head_sha: SHA_B, status: "completed", conclusion: "success" }],
+      check_runs: [CHECK_RUN],
     }),
     [`/repos/acme/widget/commits/${SHA_B}/status?per_page=100`]: json({
       sha: SHA_B,
@@ -196,6 +209,36 @@ function fullOrgRoutes(
     [`/repos/acme/widget/pulls?state=open&head=${encodeURIComponent("acme:feat/x")}&per_page=100`]: json([]),
     [`/repos/acme/widget/pulls?state=open&head=${encodeURIComponent("acme:feat/new")}&per_page=100`]: json([]),
     ...overrides,
+  };
+}
+
+function pushedWorkflow(event: string) {
+  const content = `on: ${event}\njobs:\n  ci:\n    runs-on: ubuntu-latest\n`;
+  return { commitSha: SHA_B, workflowFiles: [{ path: ".github/workflows/ci.yml", content }] };
+}
+
+function workflowRoutes(baseWorkflow: string, root = SHA_TREE) {
+  return {
+    [`/repos/acme/widget/git/trees/${root}`]: json({
+      sha: root,
+      truncated: false,
+      tree: [{ path: ".github", type: "tree", sha: SHA_GH }],
+    }),
+    [`/repos/acme/widget/git/trees/${SHA_GH}`]: json({
+      sha: SHA_GH,
+      truncated: false,
+      tree: [{ path: "workflows", type: "tree", sha: SHA_WF }],
+    }),
+    [`/repos/acme/widget/git/trees/${SHA_WF}`]: json({
+      sha: SHA_WF,
+      truncated: false,
+      tree: [{ path: "ci.yml", type: "blob", sha: SHA_BLOB }],
+    }),
+    [`/repos/acme/widget/git/blobs/${SHA_BLOB}`]: json({
+      sha: SHA_BLOB,
+      encoding: "base64",
+      content: b64(baseWorkflow),
+    }),
   };
 }
 
@@ -352,6 +395,50 @@ describe("connector-github liveFacts", () => {
     }
   });
 
+  test("a pushed workflow cannot supply pull_request_target for the default branch", async () => {
+    const { host, repo } = createFactsHost(fullOrgRoutes());
+    const facts = okValue(
+      await host.liveFacts({
+        repo,
+        effectClass: "open_pr",
+        branch: "feat/x",
+        pushedCommitTree: pushedWorkflow("pull_request_target"),
+      }),
+    );
+    assert.deepEqual(facts.triggers_executor, { status: "known", triggeredJobs: [] });
+  });
+
+  test("pull_request_target reads default workflows and filters on the PR base", async () => {
+    const { host, repo } = createFactsHost(
+      fullOrgRoutes({
+        ...workflowRoutes(
+          "on:\n  pull_request_target:\n    branches: [release]\njobs:\n  guard:\n    runs-on: ubuntu-latest\n",
+        ),
+        "/repos/acme/widget/git/ref/heads/release": json({
+          ref: "refs/heads/release",
+          url: "https://api.github.com/repos/acme/widget/git/refs/heads/release",
+          object: { sha: SHA_B, type: "commit" },
+        }),
+        [`/repos/acme/widget/git/commits/${SHA_B}`]: json({ sha: SHA_B, tree: { sha: SHA_BLOB } }),
+        [`/repos/acme/widget/git/trees/${SHA_BLOB}`]: json({ sha: SHA_BLOB, truncated: false, tree: [] }),
+      }),
+    );
+    const { triggers_executor: triggers } = okValue(
+      await host.liveFacts({
+        repo,
+        effectClass: "open_pr",
+        branch: "feat/x",
+        baseBranch: "release",
+        pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
+      }),
+    );
+    assert.equal(triggers.status, "known");
+    assert.deepEqual(
+      triggers.triggeredJobs.map((job) => job.event),
+      ["pull_request_target"],
+    );
+  });
+
   // Why: workflow triggers must be evaluated across both pushed commit and base ref, failing closed on dynamic runs-on, reusable workflows, parse errors, or truncated trees.
   test("analyzes dual-ref workflows and fails closed on dynamic runs-on, reusable workflows, parse errors and truncated trees", async () => {
     const baseWorkflow = [
@@ -373,29 +460,7 @@ describe("connector-github liveFacts", () => {
       "    steps: []",
     ].join("\n");
 
-    const baseTreeRoutes = {
-      [`/repos/acme/widget/git/trees/${SHA_TREE}`]: json({
-        sha: SHA_TREE,
-        truncated: false,
-        tree: [{ path: ".github", type: "tree", sha: SHA_GH }],
-      }),
-      [`/repos/acme/widget/git/trees/${SHA_GH}`]: json({
-        sha: SHA_GH,
-        truncated: false,
-        tree: [{ path: "workflows", type: "tree", sha: SHA_WF }],
-      }),
-      [`/repos/acme/widget/git/trees/${SHA_WF}`]: json({
-        sha: SHA_WF,
-        truncated: false,
-        tree: [{ path: "ci.yml", type: "blob", sha: SHA_BLOB }],
-      }),
-      [`/repos/acme/widget/git/blobs/${SHA_BLOB}`]: json({
-        sha: SHA_BLOB,
-        encoding: "base64",
-        content: b64(baseWorkflow),
-      }),
-    };
-
+    const baseTreeRoutes = workflowRoutes(baseWorkflow);
     const dual = createFactsHost(fullOrgRoutes(baseTreeRoutes));
     const dualFacts = okValue(
       await dual.host.liveFacts({
@@ -484,17 +549,17 @@ describe("connector-github liveFacts", () => {
           [{ id: 101, login: "alice", role_name: "maintain" }],
           200,
           {
-            link: '<https://api.github.com/repos/acme/widget/collaborators?affiliation=all&per_page=100&page=2>; rel="next"',
+            link: '<https://api.github.com/repositories/123/collaborators?affiliation=all&per_page=100&page=2>; rel="next"',
           },
         ),
         "/repos/acme/widget/hooks?per_page=100": json([{ id: 55, active: true, events: ["push"] }], 200, {
-          link: '<https://api.github.com/repos/acme/widget/hooks?per_page=100&page=2>; rel="next"',
+          link: '<https://api.github.com/repositories/123/hooks?per_page=100&page=2>; rel="next"',
         }),
         [`/repos/acme/widget/commits/${SHA_B}/check-runs?per_page=100`]: json(
           { total_count: 2, check_runs: [{ name: "ci", status: "completed", conclusion: "success" }] },
           200,
           {
-            link: `<https://api.github.com/repos/acme/widget/commits/${SHA_B}/check-runs?per_page=100&page=2>; rel="next"`,
+            link: `<https://api.github.com/repositories/123/commits/${SHA_B}/check-runs?per_page=100&page=2>; rel="next"`,
           },
         ),
       }),
@@ -557,6 +622,11 @@ describe("connector-github liveFacts", () => {
         name: "character class filter release/v[0-9].[0-9]",
         branch: "release/v1.2",
         yaml: "on:\n  push:\n    branches:\n      - 'release/v[0-9].[0-9]'\njobs:\n  build:\n    runs-on: ubuntu-latest\n",
+      },
+      {
+        name: "optional character filter",
+        branch: "release",
+        yaml: "on:\n  push:\n    branches: ['releases?']\njobs:\n  ci:\n    runs-on: ubuntu-latest\n",
       },
       {
         name: "plus glob filter",
@@ -652,119 +722,246 @@ describe("connector-github liveFacts", () => {
     }
   });
 
-  // Why: a 401 followed by a 404 during token renewal is an authentication failure and must never turn a branch lookup into known absent.
-  test("never reports ref_state as absent when a 401 is followed by a 404 token renewal failure", async () => {
-    let mintCalls = 0;
-    const host = githubCodeHost({
-      appId: "12",
-      installationId: "34",
-      now: () => START,
-      auth: { getPrivateKey: async () => ({ reveal: () => Buffer.from(pem), revealText: () => pem }) },
-      transport: async (request) => {
-        const url = new URL(request.url);
-        if (request.method === "DELETE") return new Response(null, { status: 204 });
-        if (request.method === "POST" && url.pathname === "/app/installations/34/access_tokens") {
-          mintCalls++;
-          if (mintCalls === 1) {
-            return json(
-              {
-                token: "ghs_first_token",
-                expires_at: new Date(START + 3_600_000).toISOString(),
-                permissions: READ_PERMS,
-                repository_selection: "selected",
-                repositories: [{ full_name: "acme/widget" }],
-              },
-              201,
-            );
-          }
-          return json({ message: "Not Found" }, 404);
-        }
-        if (url.pathname === "/repos/acme/widget") {
-          return json({
-            full_name: "acme/widget",
-            visibility: "private",
-            default_branch: "main",
-            owner: { login: "acme", type: "Organization" },
-          });
-        }
-        if (url.pathname === "/repos/acme/widget/git/ref/heads/main") {
-          return json({
-            ref: "refs/heads/main",
-            url: "https://api.github.com/repos/acme/widget/git/refs/heads/main",
-            object: { sha: SHA_A, type: "commit" },
-          });
-        }
-        if (url.pathname === "/repos/acme/widget/git/ref/heads/feat/x") {
-          return json({ message: "Bad credentials" }, 401);
-        }
-        return json({ message: "Not Found" }, 404);
-      },
+  // A renewed token must prove both repository and default ref access for itself.
+  for (const denied of ["mint", "repository", "default ref", "neither"]) {
+    test(`rechecks access after renewal with ${denied} denied`, async () => {
+      const routes = fullOrgRoutes();
+      let renewed = false;
+      const path = denied === "repository" ? "/repos/acme/widget" : "/repos/acme/widget/git/ref/heads/main";
+      const proof = routes[path];
+      assert.ok(proof instanceof Response);
+      const { host, repo } = createFactsHost(
+        {
+          ...routes,
+          [path]: () => (renewed && denied !== "neither" ? json({}, 404) : proof.clone()),
+          "/repos/acme/widget/git/ref/heads/feat/x": () => {
+            if (renewed) return json({}, 404);
+            renewed = true;
+            return json({}, 401);
+          },
+        },
+        { failRenewal: denied === "mint" },
+      );
+      const facts = okValue(await host.liveFacts({ repo, effectClass: "git_push", branch: "feat/x" }));
+      if (denied === "neither") assert.deepEqual(facts.ref_state, { status: "known", state: "absent" });
+      else assert.equal(facts.ref_state.status, "unknown");
     });
+  }
 
+  test("a numeric link without a verified repository ID stops before page two", async () => {
+    const { host, repo, calls } = createFactsHost(
+      fullOrgRoutes({
+        "/repos/acme/widget": json({
+          full_name: "acme/widget",
+          visibility: "private",
+          default_branch: "main",
+          owner: { login: "acme", type: "Organization", id: 456 },
+        }),
+        "/repos/acme/widget/hooks?per_page=100": json([], 200, {
+          link: '<https://api.github.com/repositories/123/hooks?per_page=100&page=2>; rel="next"',
+        }),
+      }),
+    );
+    const facts = okValue(await host.liveFacts({ repo, effectClass: "merge", branch: "feat/x" }));
+    assert.equal(facts.integrations.status, "unknown");
+    assert.ok(!calls.some((call) => call.includes("page=2")));
+  });
+
+  test("organization pagination uses the verified owner ID and requests the named path", async () => {
+    const path = "/orgs/acme/hooks?per_page=100";
+    const page = "https://api.github.com/organizations/456/hooks?per_page=100&page=2";
+    const { host, repo, calls } = createFactsHost(
+      fullOrgRoutes({
+        [path]: json([], 200, { link: `<${page}>; rel="next", <${page}>; rel="last"` }),
+        [`${path}&page=2`]: json([{ id: 88, active: true, events: ["*"] }]),
+      }),
+    );
+    const facts = okValue(await host.liveFacts({ repo, effectClass: "merge", branch: "feat/x" }));
+    assert.equal(facts.integrations.status, "known");
+    assert.ok(calls.includes(`GET ${path}&page=2`));
+  });
+
+  for (const [label, link] of [
+    ["another repository", '<https://api.github.com/repositories/789/hooks?per_page=100&page=2>; rel="next"'],
+    ["missing next", '<?per_page=100&page=2>; rel="last"'],
+    ["skipped page", '<?per_page=100&page=3>; rel="next"'],
+    ["early end", '<?per_page=100&page=2>; rel="next", <?per_page=100&page=3>; rel="last"'],
+    ["changed page size", '<?per_page=10&page=2>; rel="next"'],
+  ] as const) {
+    test(`incomplete hook enumeration is unknown for ${label}`, async () => {
+      const { host, repo } = createFactsHost(
+        fullOrgRoutes({
+          "/repos/acme/widget/hooks?per_page=100": json([], 200, { link }),
+          "/repos/acme/widget/hooks": json([]),
+        }),
+      );
+      const facts = okValue(await host.liveFacts({ repo, effectClass: "merge", branch: "feat/x" }));
+      assert.equal(facts.integrations.status, "unknown");
+    });
+  }
+
+  for (const [label, run] of [
+    ["repeated ID", CHECK_RUN],
+    ["foreign repository", { ...CHECK_RUN, id: 2, url: "https://api.github.com/repos/other/widget/check-runs/2" }],
+    ["missing identity", { ...CHECK_RUN, id: undefined, url: undefined }],
+    ["distinct run", { ...CHECK_RUN, id: 2, url: "https://api.github.com/repos/acme/widget/check-runs/2" }],
+  ] as const) {
+    test(`verifies paged check runs with a ${label}`, async () => {
+      const path = `/repos/acme/widget/commits/${SHA_B}/check-runs?per_page=100`;
+      const { host, repo } = createFactsHost(
+        fullOrgRoutes({
+          [path]: json({ total_count: 2, check_runs: [CHECK_RUN] }, 200, {
+            link: `<https://api.github.com/repositories/123/commits/${SHA_B}/check-runs?per_page=100&page=2>; rel="next last"`,
+          }),
+          [`${path}&page=2`]: json({ total_count: 2, check_runs: [run] }),
+        }),
+      );
+      const facts = okValue(await host.liveFacts({ repo, effectClass: "merge", branch: "feat/x", headSha: SHA_B }));
+      assert.equal(facts.checks_on_head.status, label === "distinct run" ? "known" : "unknown");
+    });
+  }
+
+  test("a push without a proposed SHA leaves ancestry and checks unknown", async () => {
+    const { host, repo } = createFactsHost(fullOrgRoutes());
+    const facts = okValue(await host.liveFacts({ repo, effectClass: "git_push", branch: "feat/x" }));
+    assert.equal(facts.headIncludesBase.status, "unknown");
+    assert.equal(facts.checks_on_head.status, "unknown");
+  });
+
+  test("a foreign tree URL cannot establish an empty workflow set", async () => {
+    const { host, repo } = createFactsHost(
+      fullOrgRoutes({
+        [`/repos/acme/widget/git/commits/${SHA_A}`]: json({
+          sha: SHA_A,
+          tree: { sha: SHA_TREE, url: `https://api.github.com/repos/other/widget/git/trees/${SHA_TREE}` },
+        }),
+      }),
+    );
     const facts = okValue(
       await host.liveFacts({
-        repo: { owner: "acme", name: "widget" },
+        repo,
         effectClass: "git_push",
         branch: "feat/x",
-        baseBranch: "main",
         pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
       }),
     );
-    assert.equal(facts.ref_state.status, "unknown");
+    assert.equal(facts.triggers_executor.status, "unknown");
   });
 
-  // Why: pushedCommitTree snapshots must only be accepted when their commitSha matches the requested headSha so a stale empty snapshot cannot hide workflows on another commit.
-  test("ignores pushedCommitTree when its commitSha differs from headSha", async () => {
-    const pushWorkflow = "on: push\njobs:\n  ci:\n    runs-on: ubuntu-latest\n";
-    const SHA_TREE_B = "1".repeat(64);
-    const SHA_GH_B = "2".repeat(64);
-    const SHA_WF_B = "3".repeat(64);
-    const SHA_BLOB_B = "4".repeat(64);
-
-    const env = createFactsHost(
+  test("rejects foreign repository URLs on hooks, Git objects and commit statuses", async () => {
+    const foreign = "https://api.github.com/repos/other/widget";
+    const { host, repo } = createFactsHost(
       fullOrgRoutes({
-        [`/repos/acme/widget/git/commits/${SHA_B}`]: json({ sha: SHA_B, tree: { sha: SHA_TREE_B } }),
-        [`/repos/acme/widget/git/trees/${SHA_TREE_B}`]: json({
-          sha: SHA_TREE_B,
-          truncated: false,
-          tree: [{ path: ".github", type: "tree", sha: SHA_GH_B }],
+        "/repos/acme/widget/hooks?per_page=100": json([
+          { id: 1, url: `${foreign}/hooks/1`, active: true, events: ["push"] },
+        ]),
+        [`/repos/acme/widget/git/commits/${SHA_A}`]: json({
+          sha: SHA_A,
+          url: `${foreign}/git/commits/${SHA_A}`,
+          tree: { sha: SHA_TREE },
         }),
-        [`/repos/acme/widget/git/trees/${SHA_GH_B}`]: json({
-          sha: SHA_GH_B,
-          truncated: false,
-          tree: [{ path: "workflows", type: "tree", sha: SHA_WF_B }],
-        }),
-        [`/repos/acme/widget/git/trees/${SHA_WF_B}`]: json({
-          sha: SHA_WF_B,
-          truncated: false,
-          tree: [{ path: "ci.yml", type: "blob", sha: SHA_BLOB_B }],
-        }),
-        [`/repos/acme/widget/git/blobs/${SHA_BLOB_B}`]: json({
-          sha: SHA_BLOB_B,
-          encoding: "base64",
-          content: b64(pushWorkflow),
+        [`/repos/acme/widget/commits/${SHA_B}/status?per_page=100`]: json({
+          sha: SHA_B,
+          total_count: 1,
+          repository: { full_name: "acme/widget" },
+          statuses: [{ context: "ci", state: "success", url: `${foreign}/statuses/${SHA_B}` }],
         }),
       }),
     );
-
     const facts = okValue(
-      await env.host.liveFacts({
-        repo: env.repo,
+      await host.liveFacts({
+        repo,
+        effectClass: "merge",
+        branch: "feat/x",
+        headSha: SHA_B,
+        pushedCommitTree: { commitSha: SHA_B, workflowFiles: [] },
+      }),
+    );
+    assert.deepEqual(
+      [facts.integrations.status, facts.triggers_executor.status, facts.checks_on_head.status],
+      ["unknown", "unknown", "unknown"],
+    );
+  });
+
+  for (const proposed of [true, false]) {
+    test(`never substitutes the old branch tip for a ${proposed ? "mirror-only" : "missing"} push commit`, async () => {
+      const { host, repo } = createFactsHost(
+        fullOrgRoutes({
+          "/repos/acme/widget/git/ref/heads/feat/x": json({
+            ref: "refs/heads/feat/x",
+            url: "https://api.github.com/repos/acme/widget/git/refs/heads/feat/x",
+            object: { sha: SHA_A, type: "commit" },
+          }),
+        }),
+      );
+      const facts = okValue(
+        await host.liveFacts({
+          repo,
+          effectClass: "git_push",
+          branch: "feat/x",
+          ...(proposed ? { pushedCommitTree: { commitSha: SHA_B, mirrorPath: "/mirror" } } : {}),
+        }),
+      );
+      assert.deepEqual(facts.triggers_executor, { status: "unknown", reason: "pushed_workflows_unverified" });
+    });
+  }
+
+  test("an unverified branch cannot rule out create", async () => {
+    const { host, repo } = createFactsHost(fullOrgRoutes({ "/repos/acme/widget/git/ref/heads/feat/x": json({}, 403) }));
+    const facts = okValue(
+      await host.liveFacts({
+        repo,
         effectClass: "git_push",
         branch: "feat/x",
-        baseBranch: "main",
-        headSha: SHA_B,
-        pushedCommitTree: { commitSha: SHA_A, workflowFiles: [] },
+        pushedCommitTree: pushedWorkflow("create"),
       }),
     );
-    assert.equal(facts.triggers_executor.status, "known");
-    if (facts.triggers_executor.status === "known") {
+    assert.equal(facts.triggers_executor.status, "unknown");
+  });
+
+  test("a first push also fires create", async () => {
+    const { host, repo } = createFactsHost(fullOrgRoutes());
+    const pushedCommitTree = pushedWorkflow("[push, create]");
+    for (const branch of ["feat/new", "feat/x"]) {
+      const { triggers_executor: triggers } = okValue(
+        await host.liveFacts({ repo, effectClass: "git_push", branch, pushedCommitTree }),
+      );
+      assert.equal(triggers.status, "known");
+      assert.deepEqual(
+        triggers.triggeredJobs.map((job) => job.event),
+        branch === "feat/new" ? ["push", "create"] : ["push"],
+      );
+    }
+  });
+
+  // A stale snapshot or old ref must never hide workflows on the proposed commit.
+  for (const proposal of [
+    { headSha: SHA_B, pushedCommitTree: { commitSha: SHA_A, workflowFiles: [] } },
+    { pushedCommitTree: { commitSha: SHA_B, mirrorPath: "/mirror" } },
+  ]) {
+    test(`reads the exact proposed commit using ${proposal.headSha ? "headSha" : "the mirror commit SHA"}`, async () => {
+      const root = "1".repeat(64);
+      const { host, repo } = createFactsHost(
+        fullOrgRoutes({
+          "/repos/acme/widget/git/ref/heads/feat/x": json({
+            ref: "refs/heads/feat/x",
+            url: "https://api.github.com/repos/acme/widget/git/refs/heads/feat/x",
+            object: { sha: SHA_A, type: "commit" },
+          }),
+          [`/repos/acme/widget/git/commits/${SHA_B}`]: json({ sha: SHA_B, tree: { sha: root } }),
+          ...workflowRoutes("on: push\njobs:\n  ci:\n    runs-on: ubuntu-latest\n", root),
+        }),
+      );
+      const facts = okValue(await host.liveFacts({ repo, effectClass: "git_push", branch: "feat/x", ...proposal }));
+      assert.equal(facts.triggers_executor.status, "known");
       assert.deepEqual(
         facts.triggers_executor.triggeredJobs.map((j) => [j.source, j.jobId, j.event]),
         [["pushed", "ci", "push"]],
       );
-    }
-  });
+      assert.equal(facts.checks_on_head.status, "known");
+      assert.equal(facts.checks_on_head.checks.headSha, SHA_B);
+    });
+  }
 
   // Why: facts must verify the repository, ref and commit identity returned by GitHub so another repo, branch, SHA or fork PR can never satisfy a fact.
   test("fails closed when upstream responses name a different repository, ref, commit SHA or fork PR", async () => {
@@ -800,7 +997,7 @@ describe("connector-github liveFacts", () => {
         }),
         [`/repos/acme/widget/commits/${SHA_B}/check-runs?per_page=100`]: json({
           total_count: 1,
-          check_runs: [{ name: "ci", head_sha: SHA_A, status: "completed", conclusion: "success" }],
+          check_runs: [{ ...CHECK_RUN, head_sha: SHA_A }],
         }),
         "/repos/acme/widget/pulls/42": json({
           number: 42,
@@ -842,7 +1039,7 @@ describe("connector-github liveFacts", () => {
         }),
         [`/repos/acme/widget/commits/${SHA_B}/check-runs?per_page=100`]: json({
           total_count: 2,
-          check_runs: [{ name: "ci", head_sha: SHA_B, status: "completed", conclusion: "success" }],
+          check_runs: [CHECK_RUN],
         }),
       }),
     );
@@ -884,7 +1081,7 @@ describe("connector-github liveFacts", () => {
             },
           ],
           200,
-          { link: '<https://api.github.com/repos/acme/widget/rules/branches/main?per_page=100&page=2>; rel="next"' },
+          { link: '<https://api.github.com/repositories/123/rules/branches/main?per_page=100&page=2>; rel="next"' },
         ),
         "/repos/acme/widget/rules/branches/main?per_page=100&page=2": json([
           {
