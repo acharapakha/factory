@@ -57,6 +57,9 @@ closed_before="$(history seed-closed)"
 [[ "$open_before" == *WORKFLOW_EXECUTION_STARTED* && "$closed_before" == *WORKFLOW_EXECUTION_TERMINATED* ]] ||
   fail "fixture: the seeded workflows have no history"
 
+# Another retention, which the upgrade must repair; check.sh requires 7 days.
+retry cli operator namespace update -n factory --retention 24h
+
 # Upgrade in place, then prove every service and every role.
 "${new[@]}" up -d --wait --wait-timeout 300 "${services[@]}" || fail "the upgraded stack did not start"
 "$here/check.sh" || fail "check.sh failed on the upgraded volume"
