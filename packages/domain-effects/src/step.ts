@@ -1,10 +1,9 @@
 // The receipt of one external effect step: the effect_step machine as typed code.
 
 import type { Id } from "@acharapakha/factory-contracts";
-import type { Instant } from "@acharapakha/factory-kernel";
+import { type Builders, type Instant, machine } from "@acharapakha/factory-kernel";
 import { DEFAULT_BUDGET, later, reconcileBackoffMs } from "./budget.ts";
 import type { EffectsEffect, StepKey } from "./effects.ts";
-import { type Builders, machine } from "./machine.ts";
 import { type EffectStepTransitionId, effectStepStep } from "./machines/effect_step.generated.ts";
 
 interface Core {

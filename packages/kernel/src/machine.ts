@@ -1,6 +1,4 @@
-// The one shape every machine of this domain is built on: the generated table picks the
-// transition, a typed builder per transition id makes the next state and its effects.
-import { err, ok, type Transition } from "@acharapakha/factory-kernel";
+import { err, ok, type Transition } from "./result.ts";
 
 /** The state a transition id (`from.event.to`) leaves. */
 type FromOf<Id> = Id extends `${infer F}.${string}.${string}` ? F : never;
@@ -32,7 +30,7 @@ export interface Step<S, F> {
  * The builder of transition `K`: it receives only the state `K` leaves and the event it fires on, and must
  * return a state tagged with the state `K` enters. A builder with the wrong tag, or a missing one, fails `tsc`.
  */
-export type Builder<S extends { readonly tag: string }, E extends { readonly type: string }, F, K extends string> = (
+type Builder<S extends { readonly tag: string }, E extends { readonly type: string }, F, K extends string> = (
   state: Extract<S, { readonly tag: FromOf<K> }>,
   event: Extract<E, { readonly type: EventOf<K> }>,
 ) => Step<Extract<S, { readonly tag: ToOf<K> }>, F>;
@@ -42,21 +40,27 @@ export type Builders<S extends { readonly tag: string }, E extends { readonly ty
   readonly [K in Id]: Builder<S, E, F, K>;
 };
 
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+
 /**
  * Builds a machine's transition function from its generated step function, its guards and its builders.
+ * The state tags and event types must exactly match those accepted by the generated table.
  * `after` may add effects that depend only on the states left and entered (for example a slot release).
  */
 export function machine<
-  S extends { readonly tag: string },
-  E extends { readonly type: string },
+  S extends { readonly tag: Tag },
+  E extends { readonly type: Type },
   F,
+  Tag extends string,
+  Type extends string,
   G extends string,
   Id extends string,
 >(
-  step: (tag: S["tag"], type: E["type"], guard: (g: G) => boolean) => { readonly id: Id } | null,
+  step: (tag: Tag, type: Type, guard: (g: G) => boolean) => { readonly id: Id; readonly to: Tag } | null,
   guards: { readonly [K in G]: (state: S, event: E) => boolean },
   build: Builders<S, E, F, Id>,
-  after: (from: S, to: S) => readonly F[] = () => [],
+  after?: (from: S, to: S) => readonly F[],
+  ..._namesMatch: Same<S["tag"], Tag> extends true ? (Same<E["type"], Type> extends true ? [] : [never]) : [never]
 ): Transition<S, E, F, InvalidTransition> {
   return (state, event) => {
     const hit = step(state.tag, event.type, (g) => guards[g](state, event));
@@ -65,6 +69,7 @@ export function machine<
     // which is exactly what the builder of `id` narrows its arguments to; tsc cannot correlate the two.
     const builder = build[hit.id] as unknown as (s: S, e: E) => Step<S, F>;
     const next = builder(state, event);
+    if (after === undefined) return ok(next);
     return ok({ state: next.state, effects: [...next.effects, ...after(state, next.state)] });
   };
 }

@@ -1,8 +1,15 @@
 // One ordered observation stream per provider and machine. Retained facts determine which issue is visible.
 import type { Id } from "@acharapakha/factory-contracts";
-import { err, ok, type Result, type Transition } from "@acharapakha/factory-kernel";
+import {
+  type Each,
+  type EachType,
+  err,
+  ok,
+  type Result,
+  type Step,
+  type Transition,
+} from "@acharapakha/factory-kernel";
 import { type CredentialProbeVerdict, isProbeTuple, type ProbeTuple, sameProbeTuple } from "./credential-probe.ts";
-import type { Each, EachType, Step } from "./machine.ts";
 import { type ProviderHealthTag, providerHealthStep } from "./machines/provider_health.generated.ts";
 
 interface Subject {

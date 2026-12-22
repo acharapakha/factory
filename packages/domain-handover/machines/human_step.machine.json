@@ -21,6 +21,11 @@
       "to": "with_human"
     },
     {
+      "from": "preparing",
+      "event": "external_observed",
+      "to": "verifying"
+    },
+    {
       "from": "with_human",
       "event": "reminder_due",
       "to": "with_human"

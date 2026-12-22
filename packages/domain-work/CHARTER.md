@@ -18,7 +18,7 @@ Decides how a work item moves: which intake records may be admitted, which stage
 
 - **Owns:** intake records and admission, items, stage traversals, tasks (assignments), follow-up proposals, edge counters and caps, item links and lineage depth, joins.
 - **Does not own:** runs and turns (`domain-runs`), effect operations and receipts (`domain-effects`), gate verdicts (`domain-decisions`; they arrive here as events), leases (`domain-leases`), steer messages (`domain-channel`), the work-type data itself (packs).
-- **May import:** `kernel`, `contracts` (types only so far). Pure: no I/O, no Temporal, no SQL, no clock, randomness or locale (check C4).
+- **May import:** `kernel`, `contracts` (types only so far). Pure: no I/O, no Temporal, no SQL, no clock, randomness or locale (check C4). Generated work transitions use the kernel transition helper.
 
 ## Interface
 

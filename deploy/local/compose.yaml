@@ -3,17 +3,19 @@
 #
 #   pnpm stack:up     start everything and wait until it is healthy
 #   pnpm stack:check  prove each service works (check.sh)
-#   pnpm stack:down   stop and remove the containers (data volumes are kept)
+#   pnpm stack:logs   inspect container logs
+#   pnpm stack:down   stop and remove containers and networks (data volumes are kept)
+#   pnpm stack:reset  stop and remove containers, networks, volumes, and .runtime/<project>
 #
 # Settings come from .env next to this file (copy .env.example; .env is gitignored).
 # Every value has a dev-only default below. Ports bind to 127.0.0.1 only.
 #
-# `pnpm stack:up` names the long-running services to wait for (package.json): a new
-# long-running service must be added there too. Images are pinned by tag and digest;
+# Compose resolves the project name, .env, and optional overlay files
+# uniformly across every `pnpm stack:*` command. Images are pinned by tag and digest;
 # Dependabot proposes updates.
 # Project name: COMPOSE_PROJECT_NAME (shell or .env) overrides this default, so two
 # checkouts can run side by side with their own containers and volumes.
-name: factory-local
+name: ${COMPOSE_PROJECT_NAME-factory-local}
 
 # Hardening shared by every service: no privilege escalation inside the containers.
 x-hardened: &hardened
@@ -35,6 +37,10 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-factory}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    networks:
+      - data
+      - temporal-db
+      - pub-postgres
     volumes:
       - postgres-data:/var/lib/postgresql
     healthcheck:
@@ -67,6 +73,8 @@ services:
       FACTORY_PROXY_PASSWORD: ${FACTORY_PROXY_PASSWORD:-factory-proxy-dev-only}
     volumes:
       - ./postgres/bootstrap.sh:/bootstrap.sh:ro
+    networks:
+      - data
     # The image declares its data directory a volume; tmpfs keeps each run from leaving one behind.
     tmpfs: [/var/lib/postgresql]
     entrypoint: ["/bin/sh", "/bootstrap.sh"]
@@ -86,6 +94,8 @@ services:
       SQL_PASSWORD: ${TEMPORAL_DB_PASSWORD:-temporal-dev-only}
     volumes:
       - ./temporal/setup-schema.sh:/setup-schema.sh:ro
+    networks:
+      - temporal-db
     entrypoint: ["/bin/sh", "/setup-schema.sh"]
 
   temporal:
@@ -104,6 +114,10 @@ services:
       DYNAMIC_CONFIG_FILE_PATH: config/dynamicconfig/development-sql.yaml
     ports:
       - "127.0.0.1:${TEMPORAL_PORT:-7233}:7233"
+    networks:
+      - temporal-db
+      - orchestration
+      - pub-temporal
     volumes:
       - ./temporal/dynamicconfig:/etc/temporal/config/dynamicconfig:ro
     healthcheck:
@@ -126,6 +140,8 @@ services:
       TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
     volumes:
       - ./temporal/create-namespace.sh:/create-namespace.sh:ro
+    networks:
+      - orchestration
     entrypoint: ["/bin/sh", "/create-namespace.sh"]
 
   temporal-ui:
@@ -138,6 +154,9 @@ services:
       TEMPORAL_ADDRESS: temporal:7233
     ports:
       - "127.0.0.1:${TEMPORAL_UI_PORT:-8080}:8080"
+    networks:
+      - orchestration
+      - pub-temporal-ui
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/healthz"]
       interval: 2s
@@ -165,6 +184,9 @@ services:
     command: ["-c", "/etc/nats/nats.conf"]
     ports:
       - "127.0.0.1:${NATS_PORT:-4222}:4222"
+    networks:
+      - data
+      - pub-nats
     volumes:
       - nats-data:/data
       - nats-resolver:/resolver:ro
@@ -193,6 +215,9 @@ services:
       - "127.0.0.1:${OTLP_GRPC_PORT:-4317}:4317"
       - "127.0.0.1:${OTLP_HTTP_PORT:-4318}:4318"
       - "127.0.0.1:${JAEGER_UI_PORT:-16686}:16686"
+    networks:
+      - telemetry
+      - pub-jaeger
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:13133/status"]
       interval: 2s
@@ -218,6 +243,42 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+networks:
+  data:
+    driver: bridge
+    enable_ipv6: false
+    internal: true
+  temporal-db:
+    driver: bridge
+    enable_ipv6: false
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+  orchestration:
+    driver: bridge
+    enable_ipv6: false
+    internal: true
+  telemetry:
+    driver: bridge
+    enable_ipv6: false
+    internal: true
+  pub-postgres:
+    driver: bridge
+    enable_ipv6: false
+  pub-temporal:
+    driver: bridge
+    enable_ipv6: false
+  pub-temporal-ui:
+    driver: bridge
+    enable_ipv6: false
+  pub-nats:
+    driver: bridge
+    enable_ipv6: false
+  pub-jaeger:
+    driver: bridge
+    enable_ipv6: false
 
 volumes:
   postgres-data:
