@@ -1,0 +1,79 @@
+#!/usr/bin/perl
+# sandbox-agy's guard: `guard <program> [args]` runs the program traced (ptrace), with every
+# process and thread under it, and kills them all before any process runs a new program in the
+# guard's own user namespace, unless that program is <program> itself.
+# agy's terminal sandbox runs each command in a new user namespace, so for agy
+# (sandbox-agy/agy runs `guard /opt/agy/antigravity --sandbox ...`) such an exec is a command
+# about to run outside agy's sandbox. The check runs at the exec stop, after the kernel has
+# loaded the new program and before its first instruction, and reads only the kernel's view
+# (/proc/<pid>/ns/user, /proc/<pid>/exe): nothing the program or the agent can write.
+# Every tracee is killed when the guard exits for any reason (PTRACE_O_EXITKILL), the program's
+# own exit included. Only code
+# already running in the guard's user namespace could start an untraced child (CLONE_UNTRACED);
+# the only such code is the program itself, since every other exec there is stopped first.
+use strict;
+use warnings;
+use Cwd ();
+use POSIX ();
+
+my %PTRACE_NR = (aarch64 => 117, x86_64 => 101);
+my ($PTRACE_CONT, $PTRACE_SEIZE) = (7, 0x4206);
+# TRACEFORK | TRACEVFORK | TRACECLONE | TRACEEXEC | EXITKILL
+my $OPTIONS = 0x2 | 0x4 | 0x8 | 0x10 | 0x100000;
+my ($EVENT_EXEC, $WALL) = (4, 0x40000000);
+
+sub refuse { print STDERR "sandbox-agy: $_[0]\n"; exit 2 }
+
+my ($program, @args) = @ARGV;
+refuse('usage: guard /absolute/program [args]') unless defined $program && $program =~ m{^/};
+# /proc/<pid>/exe names the file itself, symlinks resolved.
+my $allowed = Cwd::abs_path($program) // refuse("cannot resolve $program: $!");
+my $SYS_PTRACE = $PTRACE_NR{ (POSIX::uname())[4] } or refuse('unsupported architecture');
+my $own_userns = readlink '/proc/self/ns/user' or refuse("cannot read this process's user namespace: $!");
+
+# The child waits until it is traced, then execs the program (its first checked exec).
+pipe(my $go_r, my $go_w) or refuse("pipe: $!");
+my $child = fork // refuse("fork: $!");
+if ($child == 0) {
+  close $go_w;
+  sysread($go_r, my $byte, 1) == 1 or POSIX::_exit(126);
+  { exec { $program } $program, @args }
+  print STDERR "sandbox-agy: cannot run $program: $!\n";
+  POSIX::_exit(126);
+}
+close $go_r;
+my $zero = 0;
+if (syscall($SYS_PTRACE, $PTRACE_SEIZE, $child, $zero, $OPTIONS) != 0) {
+  my $why = "$!";
+  kill 'KILL', $child;
+  refuse("cannot trace $program ($why); not started (fail closed)");
+}
+syswrite $go_w, 'g';
+close $go_w;
+
+$SIG{$_} = sub { exit 3 } for qw(TERM INT HUP);
+
+while (1) {
+  my $pid = waitpid(-1, $WALL);
+  exit 3 if $pid < 0;
+  my $st = ${^CHILD_ERROR_NATIVE};    # the raw wait status ($? drops stops)
+  if (($st & 0xff) != 0x7f) {    # exited or killed; when the program ends, so does all under it
+    next unless $pid == $child;
+    exit($st & 127 ? 128 + ($st & 127) : $st >> 8);
+  }
+  my ($signal, $event) = (($st >> 8) & 0xff, ($st >> 16) & 0xff);
+  if ($event == $EVENT_EXEC) {
+    my $userns = readlink "/proc/$pid/ns/user";
+    my $exe    = readlink "/proc/$pid/exe";
+    if (!defined $userns || !defined $exe || ($userns eq $own_userns && $exe ne $allowed)) {
+      kill 'KILL', $pid;
+      my $what = $exe // "process $pid";
+      print STDERR "sandbox-agy: $what was about to run outside the sandbox; $program stopped (fail closed)\n";
+      exit 3;    # PTRACE_O_EXITKILL kills every tracee
+    }
+    $signal = 0;
+  }
+  # Other ptrace events and stops resume as they were; a signal-delivery stop gets its signal back.
+  $signal = 0 if $event != 0;
+  syscall($SYS_PTRACE, $PTRACE_CONT, $pid, $zero, $signal);
+}

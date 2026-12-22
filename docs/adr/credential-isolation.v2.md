@@ -65,9 +65,12 @@ A `failed` probe can never be lifted this way.
 
 1. The exception is decided by the owner per CLI, and recorded.
 2. It applies to that CLI's image only; every other image runs the profile unchanged.
-3. It holds only the least the sandbox needs to start, found by measurement: each syscall, flag and path is dropped in turn, and anything whose removal does not stop the sandbox is left out. Each entry carries its reason.
-4. The image's entry point makes the CLI fail closed as far as the CLI reports its sandbox: it stops the CLI when the sandbox is reported unavailable or not enabled, and refuses every input that could turn it off. A CLI flag that refuses to run unsandboxed is preferred where one exists.
-5. The images test pins the exception list exactly, checks the other images are unchanged, and checks the fail-closed stop.
+3. It holds only the least the sandbox needs to start, found by measurement: each syscall, flag, argument and path is dropped in turn, and anything whose removal does not stop the sandbox is left out. Where a rule can name arguments (syscall flags, filesystem types, mount targets), it names the measured ones only. Each entry carries its reason.
+4. The image's entry point makes the CLI fail closed from the kernel's view, never from anything the CLI or the agent can write, such as a log:
+   - **Before the CLI starts**, it makes the same namespaces and mounts the CLI's sandbox makes. If the kernel refuses any step, the CLI is never started, so nothing of the agent's can run.
+   - **While the CLI runs**, every process under it is traced, and any process about to run a new program in the entry point's own namespaces, other than the CLI itself, is killed at that exec, before its first instruction. Everything under the CLI dies with the entry point.
+   - It refuses every flag, environment variable and config change that could turn the sandbox off. A CLI flag that refuses to run unsandboxed is preferred where one exists.
+5. The images test pins the exception list exactly, checks the other images are unchanged, checks from inside the container which namespaces and mounts the image can and cannot make, and checks each fail-closed path.
 6. The adapter stays `unprobed` until probe vectors 1–7 pass with a real login under the exception; only then is it `isolated`.
 
 **The trade-off.** The exception moves the credential boundary from the container to the CLI's own sandbox, and weakens defence in depth for everything in that container:
@@ -75,10 +78,14 @@ A `failed` probe can never be lifted this way.
 - **Gained:** the CLI's sandbox starts, so its tool commands run in their own namespaces and cannot reach the token the CLI holds, if that sandbox is sound (probe vectors 1–3 and 5).
 - **Lost:**
   - Code in the container may create user namespaces. That exposes kernel paths a namespaced root can reach, which have a history of privilege-escalation bugs. Mounting stays limited to namespaces the caller owns, since every capability is dropped.
-  - The container runtime's masked and read-only system paths go, because the kernel refuses a new `/proc` while any are mounted over it. Some kernel information becomes readable, such as key descriptions and interrupt counts. Writes to the kernel tunables still fail without capabilities. Where the runtime can only drop the masks all together, the `/sys` masks go too, although the sandbox does not need them.
+  - The container runtime's masked and read-only paths under `/proc` go, because the kernel refuses a new `/proc` while any are mounted over it. Some kernel information becomes readable, such as key descriptions and interrupt counts. Writes to the kernel tunables still fail without capabilities. The other masks (`/sys`) stay; the runtime sets the masks per path through the Engine API, since the docker CLI can only drop them all together.
+  - The entry point traces the CLI. A tracer is one more component on the boundary, and the CLI cannot trace its own processes.
   - The credential now rests on one vendor sandbox whose behaviour per command is known only from the probe.
 - **Not changed:** the network (one internal network per run, egress only through the proxy), the environment allowlist, the mounts, the read-only root, the dropped capabilities, `no-new-privileges`, and the seccomp policy for everything not listed.
-- **Host dependence:** a host whose kernel or security module restricts unprivileged user namespaces or mounts may still stop the sandbox. The entry point then stops the CLI, as long as the CLI reports the failure. A failure the CLI does not report is caught only by the probe.
+- **Host dependence:** a host whose kernel or security module restricts unprivileged user namespaces, mounts or ptrace may stop the sandbox or the tracer. The entry point then refuses to start the CLI. On a host with AppArmor, the image's own AppArmor profile allows only the CLI's measured mounts; elsewhere the seccomp flags and the kernel are the limit.
+- **Residual gaps:**
+  - The entry point catches a command run outside the sandbox. It does not judge what the CLI does in its own process: a CLI tool that reads files itself, not through a command, is not covered by the CLI's terminal sandbox. Probe vector 1 settles that per CLI.
+  - Code already running in the entry point's namespaces could start an untraced child. The only such code is the CLI itself, since every other program is killed at its exec.
 
 The alternative, `proxy_injected` for that CLI, keeps the strict profile and is preferred wherever the CLI and the provider's terms support it.
 
@@ -88,6 +95,8 @@ The alternative, `proxy_injected` for that CLI, keeps the strict profile and is 
 - **Trusting harness permission rules to hide the token.** Rejected: they are a convenience layer, never the boundary.
 - **Relaxing isolation for all providers when one cannot meet it.** Rejected: one provider's failure never relaxes another.
 - **Running a CLI whose sandbox cannot start with the container as its only boundary.** Rejected for a CLI that keeps its token where its tool processes can read it: the probe would return `readable_compensated` at best.
+- **Confirming the CLI's sandbox from the CLI's log.** Rejected: the agent's processes run as the same user and can write or replace that log, so a forged line could confirm a sandbox that never started.
+- **Polling the process table for processes outside the sandbox.** Rejected: measured, a short command ran and finished between two polls 20 ms apart and was never seen. Tracing stops it at its exec instead.
 - **A broad profile for that image (seccomp unconfined, every namespace allowed).** Rejected: the measured least is far smaller, and each extra permission is kernel surface with no use.
 
 ## Consequences
@@ -111,5 +120,5 @@ The alternative, `proxy_injected` for that CLI, keeps the strict profile and is 
   - a promoted image returns the probe to `unprobed`: nothing is admitted on that adapter until the probe finishes.
 - The scheduler checks probe evidence against the session assembly before every placement.
 - The settings tool rejects `auth.allow_token_in_sandbox.<provider>` without a recorded owner decision and privileged grant.
-- Per-image profile exceptions: the images test pins each image's list, asserts every other image keeps the strict profile, and checks from inside each container which namespaces and mounts it can create; for the CLI with an exception, it checks that the entry point stops the CLI under the strict profile and lets it run under its own.
+- Per-image profile exceptions: the images test pins each image's list and asserts every other image keeps the strict profile. From inside each container it checks which namespaces it can create (every subset of the allowed set, the other namespace flags, `clone3`) and which mounts it can make (the measured ones succeed, other flags, types and targets fail). For the CLI with an exception it checks: the entry point never starts the CLI under the strict profile; it runs the CLI traced under its own, with the fixed flags and environment; it refuses changed flags and config; the CLI dies with the entry point; and a process run outside the sandbox (at once, later, through a shell, after a double fork) is killed before it runs, while one in its own namespaces is not.
 - **UNVERIFIED:** whether a CLI's own sandbox, once started under its exception, keeps the token from its tool commands (needs a real login; settled by the probe); that an agent can or cannot mutate the native sandbox config mid-run; that a given provider's terms allow `proxy_injected`. Settled by the probe itself per CLI and image, and by reading the provider terms with owner confirmation.

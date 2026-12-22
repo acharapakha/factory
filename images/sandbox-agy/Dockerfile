@@ -26,7 +26,9 @@ RUN case "$TARGETARCH" in \
  && AGY_CLI_DISABLE_AUTO_UPDATE=true /opt/agy/antigravity --version \
  && test -z "$(find / -xdev -type f -perm /6000)"
 COPY harness/ /etc/factory/harness/
-# agy fails open when its terminal sandbox cannot start; this wrapper stops it instead (see the file).
+# agy fails open when its terminal sandbox cannot start; the wrapper checks with the kernel that it
+# can before agy starts, and the guard stops agy when a process runs outside it (see the files).
 COPY --chmod=0755 agy /usr/local/bin/agy
+COPY --chmod=0755 guard /usr/local/lib/sandbox-agy/guard
 ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
 USER 10001:10001
