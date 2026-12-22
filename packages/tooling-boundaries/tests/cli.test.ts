@@ -18,7 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { linkWorkspace } from "../src/index.ts";
+import { linkWorkspace, runGate } from "../src/index.ts";
 
 const PACKAGE = join(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "src/cli.ts");
@@ -365,38 +365,42 @@ test("bundle runs C7 alone and check leaves it out", () => {
   });
 });
 
-test("C7 allows only the contracts runtime files and only for a charter that imports contracts", () => {
-  withCopy(join(FIXTURES, "clean"), (dir) => {
-    const overlay = join(FIXTURES, "fx-bundle-contracts-runtime/tree");
-    cpSync(join(overlay, "packages/feature-flow/CHARTER.md"), join(dir, "packages/feature-flow/CHARTER.md"));
-    const installed = join(PACKAGE, "../contracts");
-    const contracts = join(dir, "packages/contracts");
-    for (const path of ["package.json", "src", "generated", "documents"]) {
-      cpSync(join(installed, path), join(contracts, path), { recursive: true });
-    }
-    mkdirSync(join(dir, "node_modules"), { recursive: true });
-    for (const name of ["ajv", "canonicalize"]) {
-      symlinkSync(join(installed, "node_modules", name), join(dir, "node_modules", name), "dir");
-    }
+const INSTALLED_CONTRACTS = join(PACKAGE, "../contracts");
+const FLOW = "packages/feature-flow/src/workflows/index.ts";
+const VALIDATORS = `
+  export { default as equal } from "ajv/dist/runtime/equal.js";
+  export { default as length } from "ajv/dist/runtime/ucs2length.js";
+`;
+const RUNTIME = `${VALIDATORS}export { default as canonical } from "canonicalize";`;
 
-    writeFileSync(
-      join(dir, "packages/feature-flow/src/workflows/index.ts"),
-      'export { validateId as flow } from "@acharapakha/factory-contracts";\n',
-    );
+function installContracts(dir: string): string {
+  const contracts = join(dir, "packages/contracts");
+  cpSync(join(INSTALLED_CONTRACTS, "package.json"), join(contracts, "package.json"));
+  mkdirSync(join(contracts, "src"), { recursive: true });
+  mkdirSync(join(contracts, "node_modules"), { recursive: true });
+  for (const name of ["ajv", "canonicalize"]) {
+    symlinkSync(join(INSTALLED_CONTRACTS, "node_modules", name), join(contracts, "node_modules", name), "dir");
+  }
+  return contracts;
+}
+
+function withContracts(body: (dir: string) => void): void {
+  withCopy(join(FIXTURES, "clean"), (dir) => {
+    const charter = join(dir, "packages/feature-flow/CHARTER.md");
+    writeFileSync(charter, readFileSync(charter, "utf8").replace("[domain-alpha]", "[domain-alpha, contracts]"));
+    writeFileSync(join(installContracts(dir), "src/index.ts"), RUNTIME);
+    body(dir);
+  });
+}
+
+test("C7 allows the real contracts root for a charter that imports contracts", () => {
+  withContracts((dir) => {
+    for (const path of ["src", "generated", "documents"]) {
+      cpSync(join(INSTALLED_CONTRACTS, path), join(dir, "packages/contracts", path), { recursive: true });
+    }
+    writeFileSync(join(dir, FLOW), 'export { validateId as flow } from "@acharapakha/factory-contracts";\n');
     const root = boundaries("bundle", "--root", dir);
     assert.equal(root.status, 0, root.stdout);
-
-    cpSync(overlay, dir, { recursive: true });
-    const refused = boundaries("bundle", "--root", dir);
-    assert.equal(refused.status, 1, refused.stdout);
-    assert.match(
-      refused.stdout,
-      /C7 module-not-allowed packages\/feature-flow\/.* holds ajv\/dist\/compile\/index\.js,/,
-    );
-    assert.match(
-      refused.stdout,
-      /C7 module-not-allowed packages\/feature-pipeline\/.* holds ajv\/dist\/runtime\/equal\.js,/,
-    );
 
     const generated = boundaries("generate", "--root", dir);
     assert.equal(generated.status, 0, generated.stderr);
@@ -411,6 +415,126 @@ test("C7 allows only the contracts runtime files and only for a charter that imp
     ]);
     assert.deepEqual(files("pipeline"), []);
   });
+});
+
+function expectRefusal(dir: string, entry: string, file: string): void {
+  const run = boundaries("bundle", "--root", dir);
+  assert.equal(run.status, 1, run.stdout);
+  assert.ok(
+    run.stdout.split("\n").some((line) => line.startsWith(`C7 module-not-allowed ${entry}:`) && line.includes(file)),
+    run.stdout,
+  );
+}
+
+// Each refusal must name the file in the offending workflow, even when other modules fail too.
+for (const [feature, file] of [
+  ["flow", "ajv/dist/compile/index.js"],
+  ["pipeline", "ajv/dist/runtime/equal.js"],
+] as const) {
+  test(`C7 refuses ${file} in ${feature}`, () => {
+    withContracts((dir) => {
+      const unit = join(dir, "packages", `feature-${feature}`);
+      symlinkSync(join(INSTALLED_CONTRACTS, "node_modules/ajv"), join(unit, "node_modules/ajv"), "dir");
+      writeFileSync(join(unit, "src/workflows/index.ts"), `export { default as flow } from "${file}";`);
+      expectRefusal(dir, `packages/feature-${feature}/src/workflows/index.ts`, file);
+    });
+  });
+}
+
+test("C7 does not supply tooling's Ajv to a workflow without an install", () => {
+  withContracts((dir) => {
+    writeFileSync(join(dir, FLOW), 'export { default as flow } from "ajv/dist/runtime/equal.js";');
+    const run = boundaries("bundle", "--root", dir);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(run.stdout, /^C7 unavailable: packages\/feature-flow\/.*does not bundle/m);
+  });
+});
+
+for (const suffix of ["?", "#"]) {
+  test(`C7 refuses a webpack resource with ${suffix} before normalizing paths`, () => {
+    withContracts((dir) => {
+      const file = suffix === "?" ? "validation_error" : "equal";
+      const resource = `ajv/dist/runtime/${file}.js${suffix}/node_modules/ajv/dist/runtime/equal.js`;
+      writeFileSync(join(dir, FLOW), `export { default as flow } from "../../../contracts/node_modules/${resource}";`);
+      expectRefusal(dir, FLOW, resource);
+    });
+  });
+}
+
+for (const [kind, location] of [
+  ["another version", ".pnpm/fast-deep-equal@2.0.1/node_modules/fast-deep-equal"],
+  ["nested install", ".pnpm/pkg@1/node_modules/pkg/node_modules/fast-deep-equal"],
+  ["nested SDK install", ".pnpm/pkg@1/node_modules/pkg/node_modules/long"],
+  ["outside symlink", "fast-deep-equal"],
+  ["outside SDK symlink", "long"],
+] as const) {
+  test(`C7 refuses ${kind} even with an allowed file name`, (t) => {
+    withContracts((dir) => {
+      const outside = kind.startsWith("outside");
+      const base = outside ? mkdtempSync(join(tmpdir(), "boundaries-outside-")) : dir;
+      if (outside) t.after(() => rmSync(base, { recursive: true, force: true }));
+      const copy = join(base, "node_modules", location);
+      mkdirSync(copy, { recursive: true });
+      if (kind === "another version") {
+        writeFileSync(join(copy, "package.json"), JSON.stringify({ name: "fast-deep-equal", version: "2.0.1" }));
+      }
+      writeFileSync(join(copy, "index.js"), "export default 1;");
+      symlinkSync(copy, join(dir, "packages/feature-flow/node_modules/copy"), "dir");
+      writeFileSync(join(dir, FLOW), 'export { default as flow } from "copy";');
+      expectRefusal(dir, FLOW, `${location}/index.js`);
+    });
+  });
+}
+
+// The boundaries job runs C7 even when no feature has a workflow zone.
+for (const [change, source, file] of [
+  ["added", `${RUNTIME}export { default as sdk } from "long";`, "long/index.js"],
+  [
+    "added",
+    `${RUNTIME}export { default as error } from "ajv/dist/runtime/validation_error.js";`,
+    "ajv/dist/runtime/validation_error.js",
+  ],
+  ["missing", VALIDATORS, "canonicalize/lib/canonicalize.js"],
+] as const) {
+  test(`C7 names the ${change} contracts file ${file} without any workflow`, (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "boundaries-contracts-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    cpSync(join(FIXTURES, "clean/pnpm-workspace.yaml"), join(dir, "pnpm-workspace.yaml"));
+    mkdirSync(join(dir, "node_modules/long"), { recursive: true });
+    writeFileSync(join(dir, "node_modules/long/index.js"), "export default 1;");
+    writeFileSync(join(installContracts(dir), "src/index.ts"), source);
+    const run = boundaries("bundle", "--root", dir);
+    assert.equal(run.status, 1, run.stdout);
+    assert.ok(
+      run.stdout
+        .split("\n")
+        .some(
+          (line) =>
+            line.startsWith("C7 module-not-allowed packages/contracts/src/index.ts:") &&
+            line.includes(change) &&
+            line.includes(file),
+        ),
+      run.stdout,
+    );
+  });
+}
+
+test("C7 rechecks contracts when only the install changes", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "boundaries-contracts-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  cpSync(join(FIXTURES, "clean/pnpm-workspace.yaml"), join(dir, "pnpm-workspace.yaml"));
+  const contracts = installContracts(dir);
+  const dependency = join(contracts, "node_modules/extra");
+  mkdirSync(dependency);
+  writeFileSync(join(contracts, "src/index.ts"), `${RUNTIME}export { default as extra } from "extra";`);
+  const file = join(dependency, "index.js");
+  symlinkSync(join(INSTALLED_CONTRACTS, "node_modules/ajv/dist/runtime/equal.js"), file);
+  const first = await runGate(dir, ["C7"]);
+  assert.equal(first.state, "passed", JSON.stringify(first.outcomes));
+  rmSync(file);
+  writeFileSync(file, "export default 1;");
+  const second = await runGate(dir, ["C7"]);
+  assert.match(JSON.stringify(second.outcomes), /module-not-allowed.*extra\/index.js/);
 });
 
 // Why: fixture trees refuse symlinks, so this is the one place a linked input is proved:
