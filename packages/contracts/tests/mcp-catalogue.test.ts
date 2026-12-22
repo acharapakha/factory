@@ -126,6 +126,38 @@ test("serving a tool whose input admits an authority field by pattern fails the 
   assert.deepEqual(r.found, ["input-authority mcp/tools.yaml"]);
 });
 
+// Why: an array with no item schema admits objects of any members, so a closed union branch holding one
+// still lets the caller send [{"actor":"owner"}].
+test("serving a tool whose input holds an array without items fails the tools check", () => {
+  const probe = join("schemas", "tools", "ItemlessProbe.schema.yaml");
+  const r = withTools(
+    "  - name: evidence_read\n    pending: true\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:EvidenceReadInput:1\n    outputSchemaId: urn:factory:tools:EvidenceView:1\n",
+    "  - name: evidence_read\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:ItemlessProbe:1\n    outputSchemaId: urn:factory:tools:AssessmentOutcome:1\n",
+    (dir) =>
+      writeFileSync(
+        join(dir, probe),
+        [
+          "$schema: https://json-schema.org/draft/2020-12/schema",
+          "$id: urn:factory:tools:ItemlessProbe:1",
+          "title: ItemlessProbe",
+          "description: A closed union whose branch holds an array without items.",
+          "type: object",
+          "discriminator: { propertyName: variant }",
+          "oneOf:",
+          "  - type: object",
+          "    additionalProperties: false",
+          "    required: [variant, values]",
+          "    properties:",
+          "      variant: { const: list }",
+          "      values: { type: array }",
+          "",
+        ].join("\n"),
+      ),
+  );
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.found, ["input-authority mcp/tools.yaml"]);
+});
+
 // Why: pending must not hide a tool that could be served; once its shapes are clean it has to be served.
 test("a pending tool whose shapes are servable fails the tools check", () => {
   const r = withTools(

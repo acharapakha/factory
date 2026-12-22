@@ -34,6 +34,12 @@ function admitsObject(node: JsonObject): boolean {
   return node.$ref === undefined && node.const === undefined && node.enum === undefined;
 }
 
+/** Whether a schema node can hold an array: it says so. (An untyped node is already an open object.) */
+function admitsArray(node: JsonObject): boolean {
+  const type = node.type;
+  return type === "array" || (Array.isArray(type) && type.includes("array"));
+}
+
 /** Calls `fn` on every node of the schema `id` and of every schema it refers to, once each. */
 function walk(published: Published, id: string, fn: (node: JsonObject, where: string) => void): void {
   const seen = new Set<string>();
@@ -54,8 +60,9 @@ function walk(published: Published, id: string, fn: (node: JsonObject, where: st
 /**
  * The authority fields the schema `id` admits anywhere inside it, through its references: by name in
  * `properties` (unless `byName` is false, for a shape whose design declares some of them), by a
- * `patternProperties` pattern that matches the name, or by an object node that is not closed
- * (`additionalProperties` other than false), which admits every name. Fails closed: anything that could carry
+ * `patternProperties` pattern that matches the name, by an object node that is not closed
+ * (`additionalProperties` other than false), which admits every name, or by an array without an item schema,
+ * which admits such an object. Items are walked like any node, so open items count too. Fails closed: anything that could carry
  * the field counts.
  */
 export function authorityFields(published: Published, id: string, options: { byName?: boolean } = {}): string[] {
@@ -73,6 +80,7 @@ export function authorityFields(published: Published, id: string, options: { byN
       }
     }
     if (admitsObject(node) && node.additionalProperties !== false) out.add(`${where}: an open object`);
+    if (admitsArray(node) && node.items === undefined) out.add(`${where}: an array without items`);
   });
   return [...out].sort();
 }
