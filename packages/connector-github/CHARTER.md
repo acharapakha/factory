@@ -29,7 +29,7 @@ Provides GitHub App authentication, branch pushes, remote ref checks and inbound
 
 - `githubCodeHost(options)` exposes `capabilities()`, `health(repo?)`, `pushBranch(input)`, `probeRef(input)`, `verifyWebhook(input)`, `checkAccess(repo, permissionSet)` and `dispose()`. The application provides the App and installation IDs and callbacks for the private key and optional webhook secret.
 - Health checks the live installation and its permissions. With a repository it also checks read access. The connector's `checkAccess(repo, permissionSet)` checks the token's repository scope and returns only its grants or a typed error.
-- `pushBranch` atomically updates a SHA-1 or SHA-256 branch with a lease. It rejects linked or alternate object stores before requesting write access. The caller supplies a stable mirror for the duration of the push.
+- `pushBranch` atomically updates a SHA-1 or SHA-256 branch with a lease. It rejects linked or alternate object stores before requesting write access. For both `pushBranch` and `headIncludesBase`, the host owns the mirror, fills it by fetch and keeps it stable during a call.
 - `probeRef` compares the remote branch with an expected commit using read access. Callers can reconcile an uncertain push without retrying it.
 - Tests can supply `gitExec` of type `GitExec`. The executor receives the scoped environment, arguments, working directory, timeout and abort signal. It must stop on cancellation and resolve only after Git exits.
 - REST uses HTTPS except for local tests. Tests can inject the HTTP transport and clock. Errors omit upstream text and credentials.

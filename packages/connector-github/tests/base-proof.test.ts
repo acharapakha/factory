@@ -207,12 +207,45 @@ describe("connector-github mirror headIncludesBase proof", () => {
     const mismatchedCommitTree = await factsFor(c1, missingChainDir, c3);
     assert.deepEqual(mismatchedCommitTree.headIncludesBase, { status: "unknown", reason: "ancestry_unverified" });
 
-    const mixedHashLength = await factsFor("e".repeat(64), missingChainDir);
+    const mixedGitCalls: unknown[] = [];
+    const { factsFor: mixedFactsFor } = createHost(c1, {
+      gitExec: async (cmd) => {
+        mixedGitCalls.push(cmd);
+        return { code: 0, stdout: "" };
+      },
+    });
+    const mixedHashLength = await mixedFactsFor("e".repeat(64), missingChainDir);
     assert.deepEqual(mixedHashLength.headIncludesBase, { status: "unknown", reason: "ancestry_unverified" });
+    assert.equal(mixedGitCalls.length, 0);
 
+    const intact = createRepoFixture("missing-base-intact", "sha1");
     const { factsFor: missingBaseFacts } = createHost("f".repeat(40));
-    const missingBase = await missingBaseFacts(c3, missingChainDir);
+    const missingBase = await missingBaseFacts(intact.aheadSha, intact.mirrorPath);
     assert.deepEqual(missingBase.headIncludesBase, { status: "unknown", reason: "ancestry_unverified" });
+  });
+
+  // Why: annotated tag IDs dereference in git merge-base and must be rejected as non-commits.
+  test("returns unknown when base or head is an annotated tag object", async () => {
+    const fixture = createRepoFixture("annotated-tag", "sha1");
+    git(fixture.mirrorPath, "tag", "-a", "v1", fixture.baseSha, "-m", "annotated tag");
+    const tagSha = git(fixture.mirrorPath, "rev-parse", "v1");
+    assert.equal(git(fixture.mirrorPath, "cat-file", "-t", tagSha), "tag");
+
+    const { factsFor: tagBaseFacts } = createHost(tagSha);
+    assert.deepEqual((await tagBaseFacts(tagSha, fixture.mirrorPath)).headIncludesBase, {
+      status: "unknown",
+      reason: "ancestry_unverified",
+    });
+    assert.deepEqual((await tagBaseFacts(fixture.aheadSha, fixture.mirrorPath)).headIncludesBase, {
+      status: "unknown",
+      reason: "ancestry_unverified",
+    });
+
+    const { factsFor: commitBaseFacts } = createHost(fixture.baseSha);
+    assert.deepEqual((await commitBaseFacts(tagSha, fixture.mirrorPath)).headIncludesBase, {
+      status: "unknown",
+      reason: "ancestry_unverified",
+    });
   });
 
   // Why: invalid mirrors, alternates, and symlinks inside the object store must fail closed to unknown before Git runs.
@@ -288,35 +321,45 @@ describe("connector-github mirror headIncludesBase proof", () => {
     const { factsFor: spyFactsFor } = createHost(fixture.baseSha, {
       gitExec: async (command) => {
         recorded.push({ args: command.args, env: command.env, cwd: command.cwd });
+        if (command.args.includes("cat-file")) return { code: 0, stdout: "commit\n" };
         return { code: 0, stdout: "" };
       },
     });
     const spyFacts = await spyFactsFor(fixture.aheadSha, fixture.mirrorPath);
     assert.equal(spyFacts.headIncludesBase.status, "known");
-    assert.equal(recorded.length, 2);
-    assert.notEqual(recorded[0]?.cwd, fixture.mirrorPath);
-    assert.equal(recorded[0]?.cwd, recorded[1]?.cwd);
-    assert.deepEqual(recorded[0]?.args, ["init", "--bare", "--template=", "--object-format=sha1"]);
-    assert.deepEqual(recorded[1]?.args, [
+    assert.equal(recorded.length, 4);
+    const mirrorFlags = [
       "-c",
       "core.hooksPath=/dev/null",
       "-c",
       "core.commitGraph=false",
+      "-c",
+      "core.multiPackIndex=false",
+    ];
+    assert.notEqual(recorded[0]?.cwd, fixture.mirrorPath);
+    for (const entry of recorded.slice(1)) {
+      assert.equal(entry.cwd, recorded[0]?.cwd);
+      assert.deepEqual(Object.keys(entry.env).sort(), [
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_TERMINAL_PROMPT",
+        "HOME",
+        "LC_ALL",
+        "PATH",
+      ]);
+      assert.equal(entry.env.GIT_OBJECT_DIRECTORY, join(fixture.mirrorPath, ".git", "objects"));
+    }
+    assert.deepEqual(recorded[0]?.args, ["init", "--bare", "--template=", "--object-format=sha1"]);
+    assert.deepEqual(recorded[1]?.args, [...mirrorFlags, "cat-file", "-t", fixture.baseSha]);
+    assert.deepEqual(recorded[2]?.args, [...mirrorFlags, "cat-file", "-t", fixture.aheadSha]);
+    assert.deepEqual(recorded[3]?.args, [
+      ...mirrorFlags,
       "merge-base",
       "--is-ancestor",
       fixture.baseSha,
       fixture.aheadSha,
     ]);
-    assert.deepEqual(Object.keys(recorded[1]?.env ?? {}).sort(), [
-      "GIT_CONFIG_GLOBAL",
-      "GIT_CONFIG_NOSYSTEM",
-      "GIT_OBJECT_DIRECTORY",
-      "GIT_TERMINAL_PROMPT",
-      "HOME",
-      "LC_ALL",
-      "PATH",
-    ]);
-    assert.equal(recorded[1]?.env.GIT_OBJECT_DIRECTORY, join(fixture.mirrorPath, ".git", "objects"));
   });
 
   // Why: git errors, unexpected output, and timeouts during mirror ancestry verification must fail closed to unknown.
@@ -340,7 +383,11 @@ describe("connector-github mirror headIncludesBase proof", () => {
     });
 
     const mergeBaseError = createHost(fixture.baseSha, {
-      gitExec: async (cmd) => (cmd.args[0] === "init" ? { code: 0, stdout: "" } : { code: 128, stdout: "" }),
+      gitExec: async (cmd) => {
+        if (cmd.args[0] === "init") return { code: 0, stdout: "" };
+        if (cmd.args.includes("cat-file")) return { code: 0, stdout: "commit\n" };
+        return { code: 128, stdout: "" };
+      },
     });
     assert.deepEqual((await mergeBaseError.factsFor(fixture.aheadSha, fixture.mirrorPath)).headIncludesBase, {
       status: "unknown",
@@ -348,7 +395,11 @@ describe("connector-github mirror headIncludesBase proof", () => {
     });
 
     const unexpectedStdout = createHost(fixture.baseSha, {
-      gitExec: async (cmd) => (cmd.args[0] === "init" ? { code: 0, stdout: "" } : { code: 0, stdout: "noise\n" }),
+      gitExec: async (cmd) => {
+        if (cmd.args[0] === "init") return { code: 0, stdout: "" };
+        if (cmd.args.includes("cat-file")) return { code: 0, stdout: "commit\n" };
+        return { code: 0, stdout: "noise\n" };
+      },
     });
     assert.deepEqual((await unexpectedStdout.factsFor(fixture.aheadSha, fixture.mirrorPath)).headIncludesBase, {
       status: "unknown",
@@ -356,8 +407,11 @@ describe("connector-github mirror headIncludesBase proof", () => {
     });
 
     const mergeBaseTimedOut = createHost(fixture.baseSha, {
-      gitExec: async (cmd) =>
-        cmd.args[0] === "init" ? { code: 0, stdout: "" } : { code: null, stdout: "", timedOut: true },
+      gitExec: async (cmd) => {
+        if (cmd.args[0] === "init") return { code: 0, stdout: "" };
+        if (cmd.args.includes("cat-file")) return { code: 0, stdout: "commit\n" };
+        return { code: null, stdout: "", timedOut: true };
+      },
     });
     assert.deepEqual((await mergeBaseTimedOut.factsFor(fixture.aheadSha, fixture.mirrorPath)).headIncludesBase, {
       status: "unknown",

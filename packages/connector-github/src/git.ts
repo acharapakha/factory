@@ -104,19 +104,21 @@ export async function checkMirrorAncestry(
       const init = await execute(["init", "--bare", "--template=", `--object-format=${format}`], environment);
       if (init.timedOut) return { status: "unknown", reason: "timeout" };
       if (init.code !== 0) return { status: "unknown", reason: "ancestry_unverified" };
-      const reply = await execute(
-        [
-          "-c",
-          "core.hooksPath=/dev/null",
-          "-c",
-          "core.commitGraph=false",
-          "merge-base",
-          "--is-ancestor",
-          baseSha,
-          headSha,
-        ],
-        { ...environment, GIT_OBJECT_DIRECTORY: objects },
-      );
+      const mirrorFlags = [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.commitGraph=false",
+        "-c",
+        "core.multiPackIndex=false",
+      ];
+      const mirrorEnv = { ...environment, GIT_OBJECT_DIRECTORY: objects };
+      for (const id of [baseSha, headSha]) {
+        const type = await execute([...mirrorFlags, "cat-file", "-t", id], mirrorEnv);
+        if (type.timedOut) return { status: "unknown", reason: "timeout" };
+        if (type.code !== 0 || type.stdout !== "commit\n") return { status: "unknown", reason: "ancestry_unverified" };
+      }
+      const reply = await execute([...mirrorFlags, "merge-base", "--is-ancestor", baseSha, headSha], mirrorEnv);
       if (reply.timedOut) return { status: "unknown", reason: "timeout" };
       if (reply.stdout !== "") return { status: "unknown", reason: "ancestry_unverified" };
       if (reply.code === 0) return { status: "known", includesBase: true };
@@ -156,13 +158,22 @@ export function gitOperations(
       if (!result.ok) return result;
       const basic = Buffer.from(`x-access-token:${result.value.token.reveal()}`).toString("base64");
       return ok(
-        await execute([...flags, ...args, url, objects ? `${objectId}:${ref}` : ref], {
-          ...environment,
-          ...(objects && { GIT_OBJECT_DIRECTORY: objects }),
-          GIT_CONFIG_COUNT: "1",
-          GIT_CONFIG_KEY_0: "http.https://github.com/.extraHeader",
-          GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
-        }),
+        await execute(
+          [
+            ...flags,
+            ...(objects ? ["-c", "core.multiPackIndex=false"] : []),
+            ...args,
+            url,
+            objects ? `${objectId}:${ref}` : ref,
+          ],
+          {
+            ...environment,
+            ...(objects && { GIT_OBJECT_DIRECTORY: objects }),
+            GIT_CONFIG_COUNT: "1",
+            GIT_CONFIG_KEY_0: "http.https://github.com/.extraHeader",
+            GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
+          },
+        ),
       );
     });
   }
