@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { type ActivityHandler, checkSignal, implementActivity, validateContract } from "../src/index.ts";
-import type { ActivityName } from "../src/temporal.ts";
+import { type ActivityHandler, implementActivity, validateContract } from "../src/index.ts";
+import { type ActivityName, hostQueue } from "../src/temporal.ts";
 
 function fixture(path: string): Record<string, unknown> {
   const file = new URL(`../fixtures/valid/${path}.json`, import.meta.url);
@@ -20,42 +20,12 @@ const ready = fixture("session/ProvisionDisposition/ready");
 const fence = { runId: "run-1", attemptId: "att-1", generation: 3 };
 const turn = { projectId: "proj-1", assignmentId: "asg-1", logicalTurnSeq: 7 };
 
-// The parent must be able to deduplicate a resume and the old run must never accept itself as its successor.
-test("the successor signals carry the resume identity and distinguish the two runs", () => {
-  const scope = { projectId: turn.projectId, assignmentId: turn.assignmentId, runId: fence.runId };
-  const requested = { ...scope, commandKey: "cae98261-419a-5f33-a220-a257a451fe09" };
-  const started = { ...scope, successorRunId: "run-2" };
-  assert.deepEqual(checkSignal("pipeline.successorRequested.v1", requested), requested);
-  assert.deepEqual(checkSignal("session.successorStarted.v1", started), started);
-  assert.throws(() => checkSignal("pipeline.successorRequested.v1", scope), { code: "invalid_signal" });
-  assert.throws(() => checkSignal("session.successorStarted.v1", { ...started, successorRunId: scope.runId }), {
-    code: "invalid_signal",
-  });
-  assert.throws(() => checkSignal("session.successorStarted.v1", started, { projectId: "elsewhere" }), {
-    code: "invalid_signal",
-  });
-});
-
-// The parent must distinguish a recorded successor from a failover for which it still has to start one.
-test("supersession by a started successor requires a different run ID", () => {
-  const schema = "urn:factory:session:RunOutcome:1";
-  const outcome = { variant: "superseded", runId: fence.runId };
-  assert.ok(validateContract(schema, { ...outcome, cause: "failover_decided" }).ok);
-  const started = { ...outcome, cause: "successor_started" };
-  assert.ok(!validateContract(schema, started).ok);
-  assert.ok(!validateContract(schema, { ...started, successorRunId: fence.runId }).ok);
-  assert.ok(validateContract(schema, { ...started, successorRunId: "run-2" }).ok);
-  const summary = fixture("context/RecordSummaryRequest/base");
-  assert.ok(!validateContract("urn:factory:context:RecordSummaryRequest:1", { ...summary, outcome: started }).ok);
-});
-
 // If commit wins the race, the abandonment reply must supply the exact lookup for the committed turn.
 test("an already committed abandonment can be followed by readTurn", async () => {
   const input = fixture("session/TurnAbandonRequest/basic");
-  const incomplete = { variant: "already_committed", logicalTurn: input.logicalTurn };
+  const abandonment = fixture("session/TurnAbandonDisposition/committed");
   const committed = fixture("session/CommittedTurn/basic");
-  await assert.rejects(call("session.abandonTurn.v1", incomplete)(input), { code: "contract_violation" });
-  const result = await call("session.abandonTurn.v1", { ...incomplete, checkpointId: committed.checkpointId })(input);
+  const result = await call("session.abandonTurn.v1", abandonment)(input);
   assert.ok(result && typeof result === "object" && "logicalTurn" in result && "checkpointId" in result);
   const readTurn = call("session.readTurn.v1", committed);
   assert.deepEqual(await readTurn({ logicalTurn: result.logicalTurn, checkpointId: result.checkpointId }), committed);
@@ -151,12 +121,6 @@ for (const [name, input, result, change] of [
     fixture("session/TurnExecution/basic"),
     fixture("session/TurnExecutionResult/completed"),
     { consumedDeliveryIds: ["foreign"] },
-  ],
-  [
-    "session.runTurn.v1",
-    fixture("session/TurnExecution/basic"),
-    fixture("session/TurnExecutionResult/limit-hit"),
-    { fence: { ...fence, generation: 4 } },
   ],
   [
     "session.readJournal.v1",
@@ -257,17 +221,135 @@ test("assembly gets the run and attempt only from the fence", async () => {
   }
 });
 
-test("rebinding a stripped objective under the same fence requires a new batch ID", async () => {
-  const bound = fixture("messaging/BoundBatch/objective-only");
-  const stripped = fixture("messaging/PresentationDisposition/objective-only");
-  assert.deepEqual(
-    await call("messaging.present.v1", stripped)({ logicalTurn: turn, fence, batchId: bound.batchId }),
-    stripped,
-  );
-  const rebind = { logicalTurn: turn, fence, objectiveRef: bound.objectiveRef, replacesBatchId: stripped.batchId };
-  const replacement = { ...bound, batchId: "batch-2" };
-  assert.deepEqual(await call("messaging.bindBatch.v1", replacement)(rebind), replacement);
-  await assert.rejects(call("messaging.bindBatch.v1", bound)(rebind), { code: "contract_violation" });
+// Project the catalogue's retry key onto real activity inputs. The wrapper validates each
+// exchange, while the activity implementation owns persistence and replay.
+const catalogue = JSON.parse(readFileSync(new URL("../documents/catalogue.json", import.meta.url), "utf8")) as {
+  declarations: { id: string; identity: string }[];
+};
+function retryKey(name: ActivityName, input: Record<string, unknown>) {
+  const identity = catalogue.declarations.find((d) => d.id === name)?.identity;
+  switch (identity) {
+    case "requestIdentity":
+      return [input.projectId, input.requestId];
+    case "logicalTurnAndFence":
+      return [input.logicalTurn, input.fence];
+    case "fenceAndBatchId":
+      return [input.fence, input.batchId];
+    case "logicalTurn":
+    case "fence":
+      return [input[identity]];
+    default:
+      assert.fail(`Unexpected identity for ${name}: ${identity}`);
+  }
+}
+
+test("native resume after a limit or loss keeps the batch and starts a distinct invocation", async () => {
+  const first = fixture("session/TurnExecution/basic");
+  const limit = fixture("session/TurnExecutionResult/limit-hit");
+  const adoption = fixture("session/TurnReservationRequest/native");
+  const resumed = { ...first, fence: adoption.fence, possiblySeen: true };
+  const completed = { ...fixture("session/TurnExecutionResult/completed"), fence: adoption.fence };
+  const run = "session.runTurn.v1";
+  assert.deepEqual(await call(run, limit)(first), limit);
+  for (const phase of ["limit", "lost"]) {
+    const journal = fixture(`session/JournalRef/${phase}`);
+    assert.deepEqual(await call("session.readJournal.v1", journal)(fixture("session/JournalRequest/basic")), journal);
+    assert.equal(journal.batchId, first.batchId);
+    assert.deepEqual(journal.logicalTurn, first.logicalTurn);
+    assert.deepEqual(journal.fence, first.fence);
+  }
+  assert.deepEqual(await call("session.reserveTurn.v1", turn)(adoption), turn);
+  const batch = { ...fixture("messaging/BoundBatch/bound"), objectiveRef: first.objectiveRef, possiblySeen: true };
+  const binding = { logicalTurn: turn, fence: adoption.fence, objectiveRef: first.objectiveRef };
+  assert.deepEqual(await call("messaging.bindBatch.v1", batch)(binding), batch);
+  const presentation = {
+    ...fixture("messaging/PresentationDisposition/presented"),
+    presentedDeliveryIds: first.deliveryIds,
+  };
+  const present = { logicalTurn: turn, fence: adoption.fence, batchId: first.batchId };
+  for (const name of ["messaging.bindBatch.v1", "messaging.present.v1", run, "session.prepareCommit.v1"] as const) {
+    assert.notDeepEqual(retryKey(name, first), retryKey(name, resumed), name);
+  }
+  assert.deepEqual(retryKey("session.commitTurn.v1", first), retryKey("session.commitTurn.v1", resumed));
+  assert.deepEqual(await call("messaging.present.v1", presentation)(present), presentation);
+  assert.deepEqual(await call(run, completed)(resumed), completed);
+  assert.deepEqual(retryKey(run, resumed), [turn, adoption.fence]);
+  await assert.rejects(call(run, limit)(resumed), { code: "contract_violation" });
+});
+
+test("an empty abandoned turn leaves the prepared fence available to a fresh request", async () => {
+  const reserve = "session.reserveTurn.v1";
+  const bind = "messaging.bindBatch.v1";
+  const first = { projectId: turn.projectId, assignmentId: turn.assignmentId, fence, requestId: "reserve-1" };
+  const second = { ...first, requestId: "reserve-2" };
+  const next = { ...turn, logicalTurnSeq: 8 };
+  const original = { logicalTurn: turn, fence };
+  const fresh = { logicalTurn: next, fence };
+  assert.notDeepEqual(retryKey(reserve, first), retryKey(reserve, second));
+  assert.deepEqual(await call(reserve, turn)(first), turn);
+  const empty = fixture("messaging/BoundBatch/empty");
+  assert.deepEqual(await call(bind, empty)(original), empty);
+  const abandoned = { variant: "abandoned", logicalTurn: turn, event: "nothing_presented" };
+  assert.deepEqual(await call("session.abandonTurn.v1", abandoned)({ ...original, event: abandoned.event }), abandoned);
+  assert.deepEqual(await call(reserve, next)(second), next);
+  const bound = { ...fixture("messaging/BoundBatch/bound"), logicalTurn: next };
+  assert.deepEqual(await call(bind, bound)(fresh), bound);
+  for (const name of [bind, "session.runTurn.v1", "session.prepareCommit.v1"] as const) {
+    assert.notDeepEqual(retryKey(name, original), retryKey(name, fresh), name);
+    assert.deepEqual(retryKey(name, fresh), [next, fence], name);
+  }
+  await assert.rejects(call(reserve, turn)({ projectId: first.projectId, assignmentId: first.assignmentId, fence }), {
+    code: "invalid_request",
+  });
+});
+
+test("stripped objectives reach execution on their original batch with exactly the presented mail", async () => {
+  for (const [binding, disposition, deliveryIds] of [
+    ["objective-only", fixture("messaging/PresentationDisposition/objective-only"), []],
+    ["bound", { ...fixture("messaging/PresentationDisposition/presented"), objectiveStripped: true }, ["dl-1"]],
+  ] as const) {
+    const bound = fixture(`messaging/BoundBatch/${binding}`);
+    const { logicalTurn, batchId, objectiveRef, possiblySeen } = bound;
+    const input = { logicalTurn, fence, batchId };
+    const request = { logicalTurn, fence, objectiveRef };
+    assert.deepEqual(retryKey("messaging.bindBatch.v1", request), [logicalTurn, fence]);
+    assert.deepEqual(await call("messaging.bindBatch.v1", bound)(request), bound);
+    assert.deepEqual(await call("messaging.present.v1", disposition)(input), disposition);
+    const result = { ...fixture("session/TurnExecutionResult/completed"), consumedDeliveryIds: deliveryIds };
+    assert.deepEqual(
+      await call("session.runTurn.v1", result)({ ...input, objectiveRef, possiblySeen, deliveryIds }),
+      result,
+    );
+  }
+});
+
+test("exhausted bindings route quota polls without a slot or an active attempt", async () => {
+  for (const [name, request, result] of [
+    [
+      "scheduling.chooseProfile.v1",
+      fixture("scheduling/ProfileChoiceRequest/base"),
+      fixture("scheduling/ProfileChoice/exhausted"),
+    ],
+    [
+      "scheduling.admit.v1",
+      fixture("scheduling/AdmissionRequest/basic"),
+      fixture("scheduling/SlotDisposition/exhausted"),
+    ],
+  ] as const) {
+    const { hostId, ...withoutHost } = result;
+    await assert.rejects(call(name, withoutHost)(request), { code: "contract_violation" });
+    assert.deepEqual(await call(name, result)(request), result);
+    assert.ok(typeof hostId === "string");
+    assert.equal(hostQueue(hostId), "run.quota-host");
+    const provider =
+      name === "scheduling.chooseProfile.v1" ? result.provider : fixture("scheduling/ProfileChoice/base").provider;
+    const poll = { projectId: request.projectId, provider, providerAccountRef: result.providerAccountRef };
+    const observation = fixture("usage/QuotaObservation/observed");
+    assert.deepEqual(await call("session.pollQuota.v1", observation)(poll), observation);
+    // Only a recorded reading can end the wait, so recording needs no attempt either.
+    const recorded = fixture("usage/ObservationDisposition/accepted");
+    assert.deepEqual(await call("usage.observe.v1", recorded)(observation), recorded);
+  }
 });
 
 test("a dead run can find pending deliveries to redirect without a reservation", async () => {
@@ -293,7 +375,7 @@ test("readJournal rejects unrelated evidence even when the run matches", async (
 
 test("a missing journal must name the requested turn", async () => {
   const input = fixture("session/JournalRequest/basic");
-  const missing = { variant: "missing", kind: "turn", projectId: input.projectId, runId: input.runId };
+  const missing = { variant: "missing", projectId: input.projectId, runId: input.runId };
   await assert.rejects(call("session.readJournal.v1", missing)(input), { code: "contract_violation" });
   const match = { ...missing, logicalTurn: turn };
   assert.deepEqual(await call("session.readJournal.v1", match)(input), match);

@@ -5,7 +5,7 @@ export * from "../documents/temporal.ts";
 /** The task queue of workflows and control activities. */
 export const CONTROL_QUEUE = "control";
 
-/** The task queue of one runner host: its worker listens here and a run sends its host activities here. */
+/** Use the granted host for execution, the provisioning host for teardown and the binding's poll host for quota. */
 export function hostQueue(hostId: string): string {
   return `run.${hostId}`;
 }

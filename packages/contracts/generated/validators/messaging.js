@@ -18,14 +18,13 @@ const schema31 = {
   $comment:
     "lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.",
   description:
-    "Verify the live reservation before replay. Reject a superseded fence. Key the first binding by fence with replacesBatchId absent. On native adoption under a newer fence retain the turn, its bound batch, objective and ordered membership. Only after a stripped objective may the workflow name that batch in replacesBatchId. Verify the stored stripping decision for this turn and fence, then bind a new batch with a distinct ID or return empty without safe input. For each fence and replacesBatchId pair, replay the first answer on identical retries, including empty. Changed input for that key conflicts.",
+    "Verify the live reservation before replay. Reject a superseded fence. For each logical turn and fence, replay the first binding on identical retries, including empty. Changed input for that pair conflicts. On native adoption under a newer fence retain the turn, batch ID, objective and ordered membership. A new turn gets its own binding and a distinct batch ID if nonempty.",
   type: "object",
   additionalProperties: false,
   required: ["logicalTurn", "fence"],
   properties: {
     logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" },
     fence: { $ref: "urn:factory:common:Fence:1" },
-    replacesBatchId: { $ref: "urn:factory:common:Id:1" },
     objectiveRef: { $ref: "urn:factory:common:Id:1" },
   },
 };
@@ -590,7 +589,7 @@ function validate20(
       errors++;
     }
     for (const key0 in data) {
-      if (!(key0 === "logicalTurn" || key0 === "fence" || key0 === "replacesBatchId" || key0 === "objectiveRef")) {
+      if (!(key0 === "logicalTurn" || key0 === "fence" || key0 === "objectiveRef")) {
         const err2 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -634,12 +633,12 @@ function validate20(
         errors = vErrors.length;
       }
     }
-    if (data.replacesBatchId !== undefined) {
-      let data2 = data.replacesBatchId;
+    if (data.objectiveRef !== undefined) {
+      let data2 = data.objectiveRef;
       if (typeof data2 === "string") {
         if (!pattern4.test(data2)) {
           const err3 = {
-            instancePath: instancePath + "/replacesBatchId",
+            instancePath: instancePath + "/objectiveRef",
             schemaPath: "urn:factory:common:Id:1/pattern",
             keyword: "pattern",
             params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
@@ -654,7 +653,7 @@ function validate20(
         }
       } else {
         const err4 = {
-          instancePath: instancePath + "/replacesBatchId",
+          instancePath: instancePath + "/objectiveRef",
           schemaPath: "urn:factory:common:Id:1/type",
           keyword: "type",
           params: { type: "string" },
@@ -668,42 +667,8 @@ function validate20(
         errors++;
       }
     }
-    if (data.objectiveRef !== undefined) {
-      let data3 = data.objectiveRef;
-      if (typeof data3 === "string") {
-        if (!pattern4.test(data3)) {
-          const err5 = {
-            instancePath: instancePath + "/objectiveRef",
-            schemaPath: "urn:factory:common:Id:1/pattern",
-            keyword: "pattern",
-            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
-            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
-          };
-          if (vErrors === null) {
-            vErrors = [err5];
-          } else {
-            vErrors.push(err5);
-          }
-          errors++;
-        }
-      } else {
-        const err6 = {
-          instancePath: instancePath + "/objectiveRef",
-          schemaPath: "urn:factory:common:Id:1/type",
-          keyword: "type",
-          params: { type: "string" },
-          message: "must be string",
-        };
-        if (vErrors === null) {
-          vErrors = [err6];
-        } else {
-          vErrors.push(err6);
-        }
-        errors++;
-      }
-    }
   } else {
-    const err7 = {
+    const err5 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -711,9 +676,9 @@ function validate20(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err7];
+      vErrors = [err5];
     } else {
-      vErrors.push(err7);
+      vErrors.push(err5);
     }
     errors++;
   }
@@ -722,7 +687,7 @@ function validate20(
 }
 validate20.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateBoundBatch = validate25;
-const schema41 = {
+const schema40 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:BoundBatch:1",
   title: "BoundBatch",
@@ -778,7 +743,7 @@ const schema41 = {
     },
   ],
 };
-const schema45 = {
+const schema44 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:RefusedDelivery:1",
   title: "RefusedDelivery",
@@ -793,7 +758,7 @@ const schema45 = {
     rule: { type: "string", pattern: "^[a-z][a-z0-9_]{0,63}$" },
   },
 };
-const pattern14 = new RegExp("^[a-z][a-z0-9_]{0,63}$", "u");
+const pattern13 = new RegExp("^[a-z][a-z0-9_]{0,63}$", "u");
 function validate27(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -893,7 +858,7 @@ function validate27(
     if (data.rule !== undefined) {
       let data1 = data.rule;
       if (typeof data1 === "string") {
-        if (!pattern14.test(data1)) {
+        if (!pattern13.test(data1)) {
           const err5 = {
             instancePath: instancePath + "/rule",
             schemaPath: "#/properties/rule/pattern",
@@ -1838,7 +1803,7 @@ function validate25(
 }
 validate25.evaluated = { dynamicProps: true, dynamicItems: false };
 export const validateDelivery = validate33;
-const schema49 = {
+const schema48 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:Delivery:1",
   title: "Delivery",
@@ -1876,7 +1841,7 @@ const schema49 = {
     resolutionRef: { $ref: "urn:factory:common:Id:1" },
   },
 };
-const schema56 = {
+const schema55 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:DeliveryState:1",
   title: "DeliveryState",
@@ -1885,7 +1850,7 @@ const schema56 = {
   type: "string",
   enum: ["posted", "pending", "presented", "refused", "acknowledged", "redirected", "held", "bounced", "timed_out"],
 };
-const schema59 = {
+const schema58 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:RedirectDisposition:1",
   title: "RedirectDisposition",
@@ -2016,7 +1981,7 @@ function validate33(
       errors++;
     }
     for (const key0 in data) {
-      if (!func2.call(schema49.properties, key0)) {
+      if (!func2.call(schema48.properties, key0)) {
         const err7 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -2314,7 +2279,7 @@ function validate33(
           instancePath: instancePath + "/state",
           schemaPath: "urn:factory:messaging:DeliveryState:1/enum",
           keyword: "enum",
-          params: { allowedValues: schema56.enum },
+          params: { allowedValues: schema55.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -2446,7 +2411,7 @@ function validate33(
           instancePath: instancePath + "/redirectDisposition",
           schemaPath: "urn:factory:messaging:RedirectDisposition:1/enum",
           keyword: "enum",
-          params: { allowedValues: schema59.enum },
+          params: { allowedValues: schema58.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -2511,7 +2476,7 @@ function validate33(
 }
 validate33.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateDeliveryDisposition = validate35;
-const schema61 = {
+const schema60 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:DeliveryDisposition:1",
   title: "DeliveryDisposition",
@@ -3287,7 +3252,7 @@ function validate36(
       instancePath,
       schemaPath: "#/enum",
       keyword: "enum",
-      params: { allowedValues: schema56.enum },
+      params: { allowedValues: schema55.enum },
       message: "must be equal to one of the allowed values",
     };
     if (vErrors === null) {
@@ -3302,7 +3267,7 @@ function validate36(
 }
 validate36.evaluated = { dynamicProps: false, dynamicItems: false };
 export const validateMailboxScanDisposition = validate37;
-const schema70 = {
+const schema69 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:MailboxScanDisposition:1",
   title: "MailboxScanDisposition",
@@ -3324,7 +3289,7 @@ const schema70 = {
     abandonedStagedRequests: { type: "array", items: { $ref: "urn:factory:common:RequestIdentity:1" } },
   },
 };
-const schema72 = {
+const schema71 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:RequestIdentity:1",
   title: "RequestIdentity",
@@ -3742,7 +3707,7 @@ function validate37(
 }
 validate37.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateMailboxScanRequest = validate41;
-const schema73 = {
+const schema72 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:MailboxScanRequest:1",
   title: "MailboxScanRequest",
@@ -3785,7 +3750,7 @@ const schema73 = {
     },
   ],
 };
-const schema77 = {
+const schema76 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Instant:1",
   title: "Instant",
@@ -3795,7 +3760,7 @@ const schema77 = {
   format: "date-time",
   pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
 };
-const pattern37 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
+const pattern36 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
 const formats0 = req1["date-time"];
 function validate41(
   data,
@@ -4224,7 +4189,7 @@ function validate41(
           if (data.asOf !== undefined) {
             let data8 = data.asOf;
             if (typeof data8 === "string") {
-              if (!pattern37.test(data8)) {
+              if (!pattern36.test(data8)) {
                 const err23 = {
                   instancePath: instancePath + "/asOf",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -4339,7 +4304,7 @@ function validate41(
 }
 validate41.evaluated = { dynamicProps: true, dynamicItems: false };
 export const validateMessage = validate44;
-const schema78 = {
+const schema77 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:Message:1",
   title: "Message",
@@ -4392,7 +4357,7 @@ const schema78 = {
     createdAt: { $ref: "urn:factory:common:Instant:1" },
   },
 };
-const schema95 = {
+const schema94 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:MessageKind:1",
   title: "MessageKind",
@@ -4416,7 +4381,7 @@ const schema95 = {
     "redirect_notice",
   ],
 };
-const schema81 = {
+const schema80 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:MessageIdentity:1",
   title: "MessageIdentity",
@@ -4454,7 +4419,7 @@ const schema81 = {
     },
   ],
 };
-const schema83 = {
+const schema82 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:CommandId:1",
   title: "CommandId",
@@ -4463,7 +4428,7 @@ const schema83 = {
   pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
   "x-factory-brand": "CommandId",
 };
-const schema85 = {
+const schema84 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:SystemMessageKind:1",
   title: "SystemMessageKind",
@@ -4888,7 +4853,7 @@ function validate45(
                 instancePath: instancePath + "/kind",
                 schemaPath: "urn:factory:messaging:SystemMessageKind:1/enum",
                 keyword: "enum",
-                params: { allowedValues: schema85.enum },
+                params: { allowedValues: schema84.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -5001,7 +4966,7 @@ function validate45(
   return errors === 0;
 }
 validate45.evaluated = { dynamicProps: true, dynamicItems: false };
-const schema88 = {
+const schema87 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:ActorRef:1",
   title: "ActorRef",
@@ -5196,7 +5161,7 @@ function validate48(
           instancePath: instancePath + "/kind",
           schemaPath: "#/properties/kind/enum",
           keyword: "enum",
-          params: { allowedValues: schema88.properties.kind.enum },
+          params: { allowedValues: schema87.properties.kind.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -5294,7 +5259,7 @@ function validate48(
   return errors === 0;
 }
 validate48.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-const schema96 = {
+const schema95 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:ContentOfTypedMessageBody:1",
   title: "ContentOfTypedMessageBody",
@@ -5352,7 +5317,7 @@ const schema96 = {
     released: { $ref: "urn:factory:common:Id:1" },
   },
 };
-const schema106 = {
+const schema105 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Digest:1",
   title: "Digest",
@@ -5361,7 +5326,7 @@ const schema106 = {
   type: "string",
   pattern: "^sha256:[0-9a-f]{64}$",
 };
-const schema97 = {
+const schema96 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:TypedMessageBody:1",
   title: "TypedMessageBody",
@@ -7338,7 +7303,7 @@ function validate51(
                 instancePath: instancePath + "/outcome",
                 schemaPath: "#/oneOf/11/properties/outcome/enum",
                 keyword: "enum",
-                params: { allowedValues: schema97.oneOf[11].properties.outcome.enum },
+                params: { allowedValues: schema96.oneOf[11].properties.outcome.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -7671,7 +7636,7 @@ function validate51(
                 instancePath: instancePath + "/disposition",
                 schemaPath: "urn:factory:messaging:RedirectDisposition:1/enum",
                 keyword: "enum",
-                params: { allowedValues: schema59.enum },
+                params: { allowedValues: schema58.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -7750,7 +7715,7 @@ function validate51(
   return errors === 0;
 }
 validate51.evaluated = { dynamicProps: true, dynamicItems: false };
-const schema107 = {
+const schema106 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Labels:1",
   title: "Labels",
@@ -8079,7 +8044,7 @@ function validate53(
   return errors === 0;
 }
 validate53.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-const pattern59 = new RegExp("^sha256:[0-9a-f]{64}$", "u");
+const pattern58 = new RegExp("^sha256:[0-9a-f]{64}$", "u");
 function validate50(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -8474,7 +8439,7 @@ function validate50(
                     errors++;
                   }
                   for (const key3 in data5) {
-                    if (!func2.call(schema96.properties.value.oneOf[1].properties.ref.properties, key3)) {
+                    if (!func2.call(schema95.properties.value.oneOf[1].properties.ref.properties, key3)) {
                       const err22 = {
                         instancePath: instancePath + "/value/ref",
                         schemaPath: "#/properties/value/oneOf/1/properties/ref/additionalProperties",
@@ -8527,7 +8492,7 @@ function validate50(
                   if (data5.kind !== undefined) {
                     let data7 = data5.kind;
                     if (typeof data7 === "string") {
-                      if (!pattern14.test(data7)) {
+                      if (!pattern13.test(data7)) {
                         const err25 = {
                           instancePath: instancePath + "/value/ref/kind",
                           schemaPath: "#/properties/value/oneOf/1/properties/ref/properties/kind/pattern",
@@ -8629,7 +8594,7 @@ function validate50(
                   if (data5.digest !== undefined) {
                     let data10 = data5.digest;
                     if (typeof data10 === "string") {
-                      if (!pattern59.test(data10)) {
+                      if (!pattern58.test(data10)) {
                         const err31 = {
                           instancePath: instancePath + "/value/ref/digest",
                           schemaPath: "urn:factory:common:Digest:1/pattern",
@@ -8974,7 +8939,7 @@ function validate50(
   return errors === 0;
 }
 validate50.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-const schema118 = {
+const schema117 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Ref:1",
   title: "Ref",
@@ -8995,7 +8960,7 @@ const schema118 = {
     released: { $ref: "urn:factory:common:Id:1" },
   },
 };
-const pattern75 = new RegExp("^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$", "u");
+const pattern74 = new RegExp("^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$", "u");
 function validate57(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -9102,7 +9067,7 @@ function validate57(
       errors++;
     }
     for (const key0 in data) {
-      if (!func2.call(schema118.properties, key0)) {
+      if (!func2.call(schema117.properties, key0)) {
         const err6 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -9155,7 +9120,7 @@ function validate57(
     if (data.kind !== undefined) {
       let data1 = data.kind;
       if (typeof data1 === "string") {
-        if (!pattern14.test(data1)) {
+        if (!pattern13.test(data1)) {
           const err9 = {
             instancePath: instancePath + "/kind",
             schemaPath: "#/properties/kind/pattern",
@@ -9257,7 +9222,7 @@ function validate57(
     if (data.digest !== undefined) {
       let data4 = data.digest;
       if (typeof data4 === "string") {
-        if (!pattern59.test(data4)) {
+        if (!pattern58.test(data4)) {
           const err15 = {
             instancePath: instancePath + "/digest",
             schemaPath: "urn:factory:common:Digest:1/pattern",
@@ -9291,7 +9256,7 @@ function validate57(
     if (data.schemaId !== undefined) {
       let data5 = data.schemaId;
       if (typeof data5 === "string") {
-        if (!pattern75.test(data5)) {
+        if (!pattern74.test(data5)) {
           const err17 = {
             instancePath: instancePath + "/schemaId",
             schemaPath: "#/properties/schemaId/pattern",
@@ -9634,7 +9599,7 @@ function validate44(
       errors++;
     }
     for (const key0 in data) {
-      if (!func2.call(schema78.properties, key0)) {
+      if (!func2.call(schema77.properties, key0)) {
         const err13 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -9852,7 +9817,7 @@ function validate44(
           instancePath: instancePath + "/address",
           schemaPath: "#/properties/address/enum",
           keyword: "enum",
-          params: { allowedValues: schema78.properties.address.enum },
+          params: { allowedValues: schema77.properties.address.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -10014,7 +9979,7 @@ function validate44(
           instancePath: instancePath + "/kind",
           schemaPath: "urn:factory:messaging:MessageKind:1/enum",
           keyword: "enum",
-          params: { allowedValues: schema95.enum },
+          params: { allowedValues: schema94.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -10110,7 +10075,7 @@ function validate44(
     if (data.ask_deadline !== undefined) {
       let data14 = data.ask_deadline;
       if (typeof data14 === "string") {
-        if (!pattern37.test(data14)) {
+        if (!pattern36.test(data14)) {
           const err37 = {
             instancePath: instancePath + "/ask_deadline",
             schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -10251,7 +10216,7 @@ function validate44(
     if (data.createdAt !== undefined) {
       let data18 = data.createdAt;
       if (typeof data18 === "string") {
-        if (!pattern37.test(data18)) {
+        if (!pattern36.test(data18)) {
           const err44 = {
             instancePath: instancePath + "/createdAt",
             schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -10369,7 +10334,7 @@ function validate60(
       instancePath,
       schemaPath: "#/enum",
       keyword: "enum",
-      params: { allowedValues: schema95.enum },
+      params: { allowedValues: schema94.enum },
       message: "must be equal to one of the allowed values",
     };
     if (vErrors === null) {
@@ -10384,14 +10349,14 @@ function validate60(
 }
 validate60.evaluated = { dynamicProps: false, dynamicItems: false };
 export const validatePresentationDisposition = validate61;
-const schema128 = {
+const schema127 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:PresentationDisposition:1",
   title: "PresentationDisposition",
   $comment:
     "lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.",
   description:
-    "Strip flags record confirmed revocation. Withhold stripped objective content and retain its opaque ID on the batch. To rebind, pass this batch ID as replacesBatchId. Return nothing_presented if no safe objective remains. Never invoke the model without safe input.",
+    "A stripped objective or delivery was presented after revoking outside access, confirming connections closed and recording the resulting labels. Both objective_only with stripped and presented with objectiveStripped are final for this batch and fence. Use the same batch and only the presented deliveries. If the objective cannot be shown, return nothing_presented even when mail is available. The workflow abandons the turn without invoking the model.",
   type: "object",
   discriminator: { propertyName: "variant" },
   oneOf: [
@@ -11375,14 +11340,14 @@ function validate61(
 }
 validate61.evaluated = { dynamicProps: true, dynamicItems: false };
 export const validatePresentationRequest = validate65;
-const schema135 = {
+const schema134 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:PresentationRequest:1",
   title: "PresentationRequest",
   $comment:
     "lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.",
   description:
-    "Verify the live reservation and batch before replay. Reject a superseded fence. For the same fence and batch ID, replay the first answer on an identical retry. Changed input for that key conflicts. On native adoption under a newer fence, present the same batch for the same turn after rechecking live policy and egress for every candidate. Apply the same checks to a replacement batch. A stored answer grants no access. Recheck disclosure at release, including on replay.",
+    "Verify the live reservation and batch before replay. Reject a superseded fence. For the same fence and batch ID, replay the first answer on an identical retry. Changed input for that key conflicts. On native adoption under a newer fence, present the same batch for the same turn after rechecking live policy and egress for every candidate. A stored answer grants no access. Recheck disclosure at release, including on replay.",
   type: "object",
   additionalProperties: false,
   required: ["batchId", "logicalTurn", "fence"],
@@ -11551,7 +11516,7 @@ function validate65(
 }
 validate65.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validatePublishOwnerDisposition = validate68;
-const schema137 = {
+const schema136 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:PublishOwnerDisposition:1",
   title: "PublishOwnerDisposition",
@@ -12037,7 +12002,7 @@ function validate68(
           if (data.rule !== undefined) {
             let data7 = data.rule;
             if (typeof data7 === "string") {
-              if (!pattern14.test(data7)) {
+              if (!pattern13.test(data7)) {
                 const err25 = {
                   instancePath: instancePath + "/rule",
                   schemaPath: "#/oneOf/2/properties/rule/pattern",
@@ -12137,7 +12102,7 @@ function validate68(
 }
 validate68.evaluated = { dynamicProps: true, dynamicItems: false };
 export const validatePublishOwnerRequest = validate69;
-const schema140 = {
+const schema139 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:PublishOwnerRequest:1",
   title: "PublishOwnerRequest",
@@ -12436,7 +12401,7 @@ function validate70(
       instancePath,
       schemaPath: "#/enum",
       keyword: "enum",
-      params: { allowedValues: schema59.enum },
+      params: { allowedValues: schema58.enum },
       message: "must be equal to one of the allowed values",
     };
     if (vErrors === null) {
@@ -12451,7 +12416,7 @@ function validate70(
 }
 validate70.evaluated = { dynamicProps: false, dynamicItems: false };
 export const validateRedirectRequest = validate71;
-const schema145 = {
+const schema144 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:RedirectRequest:1",
   title: "RedirectRequest",
@@ -12667,7 +12632,7 @@ function validate71(
 validate71.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateRefusedDelivery = validate27;
 export const validateResolveWaitRequest = validate72;
-const schema149 = {
+const schema148 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:ResolveWaitRequest:1",
   title: "ResolveWaitRequest",
@@ -12719,7 +12684,7 @@ const schema149 = {
     },
   },
 };
-const schema151 = {
+const schema150 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:ItemId:1",
   title: "ItemId",
@@ -13294,7 +13259,7 @@ function validate72(
                     instancePath: instancePath + "/operation/ladderStep",
                     schemaPath: "#/properties/operation/oneOf/3/properties/ladderStep/enum",
                     keyword: "enum",
-                    params: { allowedValues: schema149.properties.operation.oneOf[3].properties.ladderStep.enum },
+                    params: { allowedValues: schema148.properties.operation.oneOf[3].properties.ladderStep.enum },
                     message: "must be equal to one of the allowed values",
                   };
                   if (vErrors === null) {
@@ -13457,7 +13422,7 @@ function validate72(
 }
 validate72.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateStagedRequest = validate73;
-const schema156 = {
+const schema155 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:StagedRequest:1",
   title: "StagedRequest",
@@ -13625,7 +13590,7 @@ function validate73(
     if (data.inputDigest !== undefined) {
       let data1 = data.inputDigest;
       if (typeof data1 === "string") {
-        if (!pattern59.test(data1)) {
+        if (!pattern58.test(data1)) {
           const err7 = {
             instancePath: instancePath + "/inputDigest",
             schemaPath: "urn:factory:common:Digest:1/pattern",
@@ -13712,7 +13677,7 @@ function validate73(
           instancePath: instancePath + "/state",
           schemaPath: "#/properties/state/enum",
           keyword: "enum",
-          params: { allowedValues: schema156.properties.state.enum },
+          params: { allowedValues: schema155.properties.state.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -13849,7 +13814,7 @@ function validate73(
 }
 validate73.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateSteerResolution = validate77;
-const schema160 = {
+const schema159 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:SteerResolution:1",
   title: "SteerResolution",
@@ -13892,7 +13857,7 @@ function validate77(
       instancePath,
       schemaPath: "#/enum",
       keyword: "enum",
-      params: { allowedValues: schema160.enum },
+      params: { allowedValues: schema159.enum },
       message: "must be equal to one of the allowed values",
     };
     if (vErrors === null) {
@@ -13941,7 +13906,7 @@ function validate78(
       instancePath,
       schemaPath: "#/enum",
       keyword: "enum",
-      params: { allowedValues: schema85.enum },
+      params: { allowedValues: schema84.enum },
       message: "must be equal to one of the allowed values",
     };
     if (vErrors === null) {
@@ -13956,7 +13921,7 @@ function validate78(
 }
 validate78.evaluated = { dynamicProps: false, dynamicItems: false };
 export const validateTurnCommit = validate79;
-const schema162 = {
+const schema161 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:TurnCommit:1",
   title: "TurnCommit",
@@ -14137,7 +14102,7 @@ function validate79(
       errors++;
     }
     for (const key0 in data) {
-      if (!func2.call(schema162.properties, key0)) {
+      if (!func2.call(schema161.properties, key0)) {
         const err8 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -14551,7 +14516,7 @@ function validate79(
 }
 validate79.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateTurnDisposition = validate83;
-const schema169 = {
+const schema168 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:TurnDisposition:1",
   title: "TurnDisposition",
@@ -14748,7 +14713,7 @@ function validate83(
       errors++;
     }
     for (const key0 in data) {
-      if (!func2.call(schema169.properties, key0)) {
+      if (!func2.call(schema168.properties, key0)) {
         const err9 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -15111,7 +15076,7 @@ function validate83(
     if (data.committedAt !== undefined) {
       let data11 = data.committedAt;
       if (typeof data11 === "string") {
-        if (!pattern37.test(data11)) {
+        if (!pattern36.test(data11)) {
           const err26 = {
             instancePath: instancePath + "/committedAt",
             schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -15177,7 +15142,7 @@ function validate83(
 }
 validate83.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateTurnState = validate87;
-const schema176 = {
+const schema175 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:TurnState:1",
   title: "TurnState",
@@ -15220,7 +15185,7 @@ function validate87(
       instancePath,
       schemaPath: "#/enum",
       keyword: "enum",
-      params: { allowedValues: schema176.enum },
+      params: { allowedValues: schema175.enum },
       message: "must be equal to one of the allowed values",
     };
     if (vErrors === null) {
@@ -15236,7 +15201,7 @@ function validate87(
 validate87.evaluated = { dynamicProps: false, dynamicItems: false };
 export const validateTypedMessageBody = validate51;
 export const validateWaitDisposition = validate88;
-const schema177 = {
+const schema176 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:messaging:WaitDisposition:1",
   title: "WaitDisposition",
@@ -15343,7 +15308,7 @@ const schema177 = {
     },
   ],
 };
-const schema181 = {
+const schema180 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:pipeline:SpawnRequestedSignal:1",
   title: "SpawnRequestedSignal",
@@ -15511,7 +15476,7 @@ function validate89(
           instancePath: instancePath + "/ladderStep",
           schemaPath: "#/properties/ladderStep/enum",
           keyword: "enum",
-          params: { allowedValues: schema181.properties.ladderStep.enum },
+          params: { allowedValues: schema180.properties.ladderStep.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -15856,7 +15821,7 @@ function validate88(
                     if (data2.deadline !== undefined) {
                       let data4 = data2.deadline;
                       if (typeof data4 === "string") {
-                        if (!pattern37.test(data4)) {
+                        if (!pattern36.test(data4)) {
                           const err11 = {
                             instancePath: instancePath + "/target/deadline",
                             schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -16339,7 +16304,7 @@ function validate88(
               if (data11.deadline !== undefined) {
                 let data13 = data11.deadline;
                 if (typeof data13 === "string") {
-                  if (!pattern37.test(data13)) {
+                  if (!pattern36.test(data13)) {
                     const err39 = {
                       instancePath: instancePath + "/target/deadline",
                       schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -17161,7 +17126,7 @@ function validate88(
                 instancePath: instancePath + "/reason",
                 schemaPath: "#/oneOf/5/properties/reason/enum",
                 keyword: "enum",
-                params: { allowedValues: schema177.oneOf[5].properties.reason.enum },
+                params: { allowedValues: schema176.oneOf[5].properties.reason.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {

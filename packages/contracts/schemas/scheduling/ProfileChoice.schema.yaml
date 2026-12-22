@@ -4,7 +4,8 @@ title: ProfileChoice
 $comment: "lifecycle: draft."
 description: >-
   The nextProfile choice or rejection. Preserve the skipped candidates in order. Only binding_exhausted
-  waits for a quota reset.
+  waits for a quota reset. It names the provider account and host for polling this binding before
+  any slot has been granted.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
@@ -19,9 +20,12 @@ oneOf:
       skipped: { type: array, items: { $ref: "urn:factory:scheduling:SkippedProfile:1" } }
   - type: object
     additionalProperties: false
-    required: [variant, skipped]
+    required: [variant, skipped, provider, providerAccountRef, hostId]
     properties:
       variant: { const: binding_exhausted }
+      provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+      providerAccountRef: { $ref: "urn:factory:common:Id:1" }
+      hostId: { $ref: "urn:factory:common:Id:1" }
       resetsAt: { $ref: "urn:factory:common:Instant:1" }
       skipped: { type: array, items: { $ref: "urn:factory:scheduling:SkippedProfile:1" } }
   - type: object

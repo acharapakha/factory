@@ -76,10 +76,9 @@ export interface TemporalDeclaration {
     | "stepNoticeSeq"
     | "stepObservationSeq"
     | "workflowEffectSeq"
-    | "attemptId"
     | "fence"
     | "fenceAndBatchId"
-    | "fenceAndReplacesBatchId"
+    | "logicalTurnAndFence"
     | "deliveryId"
     | "requestIdentity"
     | "none";

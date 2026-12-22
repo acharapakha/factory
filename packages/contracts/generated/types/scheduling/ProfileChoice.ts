@@ -3,7 +3,7 @@ import type { Instant } from "../common/Instant.ts";
 import type { SkippedProfile } from "../scheduling/SkippedProfile.ts";
 
 /**
- * The nextProfile choice or rejection. Preserve the skipped candidates in order. Only binding_exhausted waits for a quota reset.
+ * The nextProfile choice or rejection. Preserve the skipped candidates in order. Only binding_exhausted waits for a quota reset. It names the provider account and host for polling this binding before any slot has been granted.
  */
 export type ProfileChoice =
   | {
@@ -15,6 +15,9 @@ export type ProfileChoice =
     }
   | {
       variant: "binding_exhausted";
+      provider: string;
+      providerAccountRef: Id;
+      hostId: Id;
       resetsAt?: Instant;
       skipped: SkippedProfile[];
     }

@@ -13,7 +13,6 @@ import type { TurnLoss } from "../session/TurnLoss.ts";
 export type JournalRef =
   | {
       variant: "found";
-      kind: "turn";
       projectId: ProjectId;
       runId: RunId;
       logicalTurn: LogicalTurn;
@@ -28,7 +27,6 @@ export type JournalRef =
     }
   | {
       variant: "missing";
-      kind: "turn";
       projectId: ProjectId;
       runId: RunId;
       logicalTurn: LogicalTurn;

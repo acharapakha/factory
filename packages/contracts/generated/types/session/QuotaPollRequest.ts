@@ -1,13 +1,11 @@
-import type { Fence } from "../common/Fence.ts";
 import type { Id } from "../common/Id.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 
 /**
- * Poll the selected provider account after verifying it against the project and attempt binding.
+ * Poll only the provider account authorized for this project and binding on the designated quota host. Verify the binding under workflow control. No slot or active attempt is required. Polling grants no access to run content.
  */
 export interface QuotaPollRequest {
   projectId: ProjectId;
-  fence: Fence;
   provider: string;
   providerAccountRef: Id;
 }
