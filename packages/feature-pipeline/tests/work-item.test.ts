@@ -78,7 +78,7 @@ describe("WorkItemWorkflow", () => {
   });
 
   describe("tasks", () => {
-    // Why: a join must wait for every dependency, and a fan-out must stay cheap in history.
+    // Why: a join must wait for its last dependency, and each run must give its leases back once.
     test("six tasks fan out, and the join starts after the last of them", async () => {
       const fan = ["a", "b", "c", "d", "e", "f"];
       const plan = { ...stage(...fan.map((id) => task(id, "held")), task("join", "default", fan)), fanOut: true };

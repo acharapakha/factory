@@ -70,13 +70,11 @@ export async function checkHistories(
   bundle: WorkflowBundleWithSourceMap,
   workflowId: string,
   firstRunId: string,
-): Promise<number> {
-  let events = 0;
+): Promise<void> {
   let runId: string | undefined = firstRunId;
   while (runId) {
     const history: History = await client.getHandle(workflowId, runId).fetchHistory();
     runId = undefined;
-    events += history.events?.length ?? 0;
     for (const event of history.events ?? []) {
       const child = event.startChildWorkflowExecutionInitiatedEventAttributes;
       if (child) {
@@ -100,5 +98,4 @@ export async function checkHistories(
     }
     await Worker.runReplayHistory({ workflowBundle: bundle }, history);
   }
-  return events;
 }
