@@ -216,7 +216,7 @@ function sampleDestination(repo: CodeHostRepo, effectClass = "open_pr"): CodeHos
   return {
     effectClass,
     connectorInstanceId: "code-host-main",
-    targetRef: `${repo.owner}/${repo.name}`,
+    targetRef: `repo:${repo.owner}:${repo.name}`,
     audience: "aud-project-1",
     reach: "project_inert",
     shipping: false,
@@ -400,6 +400,26 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
           }),
         ).kind,
         "invalid_spec",
+      );
+
+      assert.equal(
+        errValue(
+          host.render({
+            destination: { ...destination, targetRef: `${repo.owner}/${repo.name}` },
+            proposerLabels: cleanLabels,
+            payload: { kind: "pr", head: "feat/x", base: "main", title: "t", body: "b" },
+          }),
+        ).kind,
+        "invalid_spec",
+        "Destination.targetRef must follow the contract Id grammar and reject slashes",
+      );
+
+      okValue(
+        host.render({
+          destination: { ...destination, targetRef: "a..b" },
+          proposerLabels: cleanLabels,
+          payload: { kind: "pr", head: "feat/x", base: "main", title: "t", body: "b" },
+        }),
       );
 
       const spoofed = errValue(
@@ -1516,6 +1536,48 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         for (const review of reviews) assert.equal(review.authorship.status, "unknown");
         for (const comment of comments) assert.equal(comment.authorship.status, "unknown");
       }
+    });
+
+    // Why: the ship gate requires live ancestry proof that the proposed head still includes the current base commit, flipping to false when base advances and staying unknown for unpushed heads.
+    test("liveFacts reports known headIncludesBase across base movement and unknown when ancestry cannot be proved", async () => {
+      const { host, repo, mirrorPath, baseSha, nextSha, secondSha, thirdSha } = await fresh();
+      const base = repo.defaultBranch ?? "main";
+      const branch = "feat/ancestry";
+
+      const unpushed = okValue(
+        await host.liveFacts({
+          repo,
+          effectClass: "git_push",
+          branch: "feat/unpushed",
+          baseBranch: base,
+          headSha: secondSha,
+        }),
+      );
+      assert.equal(unpushed.headIncludesBase.status, "unknown");
+
+      okValue(await host.pushBranch({ repo, mirrorPath, branch, headSha: nextSha, expectedOldSha: null }));
+      const includesInitial = okValue(
+        await host.liveFacts({ repo, effectClass: "merge", branch, baseBranch: base, headSha: nextSha }),
+      );
+      assert.deepEqual(includesInitial.headIncludesBase, {
+        status: "known",
+        headSha: nextSha,
+        baseBranch: base,
+        baseSha,
+        includesBase: true,
+      });
+
+      okValue(await host.pushBranch({ repo, mirrorPath, branch: base, headSha: thirdSha, expectedOldSha: baseSha }));
+      const afterBaseMoved = okValue(
+        await host.liveFacts({ repo, effectClass: "merge", branch, baseBranch: base, headSha: nextSha }),
+      );
+      assert.deepEqual(afterBaseMoved.headIncludesBase, {
+        status: "known",
+        headSha: nextSha,
+        baseBranch: base,
+        baseSha: thirdSha,
+        includesBase: false,
+      });
     });
 
     // Why: inbound webhooks cross an unauthenticated boundary; any host connector must validate its native signed/authenticated fixtures in constant time, reject invalid or tampered payloads as webhook_invalid, and normalize events without mutating state.
