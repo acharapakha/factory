@@ -1,0 +1,17 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:RunCommandSignal:1
+title: RunCommandSignal
+$comment: "lifecycle: draft."
+description: >-
+  Forwards an authorized stop, cancel or resume with the owner's scoped commandKey.
+  Only a non-command cancel carries causeRef instead. Exactly one identity is required.
+  The optional reason references the recorded reason.
+type: object
+additionalProperties: false
+required: [projectId, kind]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  kind: { type: string, enum: [stop, cancel, resume] }
+  commandKey: { type: string, format: uuid }
+  causeRef: { $ref: "urn:factory:common:Id:1" }
+  reason: { $ref: "urn:factory:common:Id:1" }

@@ -1,0 +1,23 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:RunTransitionRequest:1
+title: RunTransitionRequest
+$comment: "lifecycle: draft."
+description: >-
+  Records a run transition fact outside the checkpoint activities. Retries use
+  (projectId, workflowId, effectSeq) to return the stored receipt. workflowId is run/<runId>
+  for this run, without the project prefix Temporal uses in a shared namespace.
+  Supply exactly one of causation, commandKey or causeRef. Control resolves and verifies the
+  source in this project and run before recording the fact. A reference cannot authorize a transition.
+type: object
+additionalProperties: false
+required: [projectId, runId, workflowId, effectSeq, fromState, toState]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  workflowId: { type: string, pattern: "^run/[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" }
+  effectSeq: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  fromState: { type: string, minLength: 1, maxLength: 64 }
+  toState: { type: string, minLength: 1, maxLength: 64 }
+  causation: { $ref: "urn:factory:common:Causation:1" }
+  commandKey: { type: string, format: uuid }
+  causeRef: { $ref: "urn:factory:common:Id:1" }

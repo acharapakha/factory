@@ -1,0 +1,11 @@
+{
+  "value": {
+    "refused": true,
+    "errors": [
+      {
+        "variant": "missing_tool_entry"
+      }
+    ]
+  },
+  "rejectedBy": "schema"
+}

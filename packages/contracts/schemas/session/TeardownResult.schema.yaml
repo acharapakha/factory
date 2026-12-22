@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:TeardownResult:1
+title: TeardownResult
+$comment: "lifecycle: draft."
+description: Whether the session sandbox was removed or was already absent.
+type: object
+additionalProperties: false
+required: [sessionId, disposition]
+properties:
+  sessionId: { $ref: "urn:factory:common:Id:1" }
+  disposition: { type: string, enum: [removed, absent] }

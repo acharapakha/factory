@@ -1,0 +1,10 @@
+{
+  "value": {
+    "variant": "open",
+    "askId": "ask-1",
+    "target": {
+      "variant": "human",
+      "reminderRef": "reminder-1"
+    }
+  }
+}

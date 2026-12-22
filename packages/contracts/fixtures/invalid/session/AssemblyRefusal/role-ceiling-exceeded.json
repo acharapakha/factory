@@ -1,0 +1,11 @@
+{
+  "value": {
+    "refused": true,
+    "errors": [
+      {
+        "variant": "role_ceiling_exceeded"
+      }
+    ]
+  },
+  "rejectedBy": "schema"
+}

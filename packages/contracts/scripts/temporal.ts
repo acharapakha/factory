@@ -38,7 +38,6 @@ const CO_WRITES_OWNER = "session.commitTurn.v1";
 
 const PENDING = [
   "lease.granted",
-  "pipeline.projectStatus",
   "recovery.rebuildProjection",
   "releases.selfTest",
   "session.probe",
@@ -69,11 +68,17 @@ export interface TemporalDeclaration {
   readonly identity:
     | "logicalTurn"
     | "commandId"
+    | "commandKey"
+    | "commandKeyOrCauseRef"
+    | "commandKeyOrTriggerRef"
     | "operationKey"
     | "stepKey"
     | "stepNoticeSeq"
     | "stepObservationSeq"
     | "workflowEffectSeq"
+    | "attemptId"
+    | "fence"
+    | "deliveryId"
     | "requestIdentity"
     | "none";
   readonly authority: "activeAttempt" | "workflowControl" | "policyDecision" | "authenticatedDispatcher" | "none";

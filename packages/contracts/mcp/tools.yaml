@@ -6,7 +6,6 @@
 # catalogue; "contracts check --only tools" runs the lint.
 tools:
   - name: pipeline_send
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:PipelineSendInput:1
     outputSchemaId: urn:factory:tools:StagedMessage:1
@@ -18,9 +17,18 @@ tools:
     labels: [L, D]
     reach: [local, project_inert]
     effects: []
-    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+    failures:
+      [
+        invalid_request,
+        access_denied,
+        attempt_superseded,
+        stale_revision,
+        quarantined,
+        POLICY_STORE_UNAVAILABLE,
+        IDEMPOTENCY_CONFLICT,
+        unroutable,
+      ]
   - name: pipeline_ask
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:PipelineAskInput:1
     outputSchemaId: urn:factory:tools:StagedQuestion:1
@@ -32,9 +40,18 @@ tools:
     labels: [L, D, F]
     reach: [local, project_inert]
     effects: []
-    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+    failures:
+      [
+        invalid_request,
+        access_denied,
+        attempt_superseded,
+        stale_revision,
+        quarantined,
+        POLICY_STORE_UNAVAILABLE,
+        IDEMPOTENCY_CONFLICT,
+        unroutable,
+      ]
   - name: pipeline_read
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:PipelineReadInput:1
     outputSchemaId: urn:factory:tools:DeliveryPage:1
@@ -46,11 +63,19 @@ tools:
     labels: [D]
     reach: [local]
     effects: []
-    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, cursor_expired]
+    failures:
+      [
+        invalid_request,
+        access_denied,
+        attempt_superseded,
+        stale_revision,
+        quarantined,
+        POLICY_STORE_UNAVAILABLE,
+        cursor_expired,
+      ]
   - name: check_in
-    pending: true
     version: 1.0.0
-    inputSchemaId: urn:factory:tools:CheckInReport:1
+    inputSchemaId: urn:factory:tools:CheckInInput:1
     outputSchemaId: urn:factory:tools:StagedReportReceipt:1
     owner: check-in
     requiredScope: run.check_in
@@ -60,7 +85,16 @@ tools:
     labels: [L]
     reach: [local]
     effects: []
-    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+    failures:
+      [
+        invalid_request,
+        access_denied,
+        attempt_superseded,
+        stale_revision,
+        quarantined,
+        POLICY_STORE_UNAVAILABLE,
+        IDEMPOTENCY_CONFLICT,
+      ]
   - name: get_work_context
     version: 1.0.0
     inputSchemaId: urn:factory:tools:GetWorkContextInput:1
@@ -73,7 +107,7 @@ tools:
     labels: [D]
     reach: [local, project_inert]
     effects: []
-    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE]
+    failures: [invalid_request, access_denied, attempt_superseded, quarantined, POLICY_STORE_UNAVAILABLE]
   - name: evidence_read
     version: 1.0.0
     inputSchemaId: urn:factory:tools:EvidenceReadInput:1
@@ -86,7 +120,16 @@ tools:
     labels: [D]
     reach: [local]
     effects: []
-    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE]
+    failures:
+      [
+        invalid_request,
+        access_denied,
+        attempt_superseded,
+        stale_revision,
+        quarantined,
+        POLICY_STORE_UNAVAILABLE,
+        cursor_expired,
+      ]
   - name: record_evidence
     version: 1.0.0
     inputSchemaId: urn:factory:tools:RecordEvidenceInput:1
@@ -99,7 +142,8 @@ tools:
     labels: [L]
     reach: [local]
     effects: []
-    failures: [access_denied, attempt_superseded, stale_revision]
+    failures:
+      [invalid_request, access_denied, attempt_superseded, stale_revision, quarantined, POLICY_STORE_UNAVAILABLE]
     outageSafe: true
   - name: knowledge_search
     pending: true
@@ -130,7 +174,6 @@ tools:
     effects: []
     failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT, stale_revision]
   - name: usage_get
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:UsageGetInput:1
     outputSchemaId: urn:factory:usage:SpendRollup:1
@@ -142,7 +185,7 @@ tools:
     labels: [D]
     reach: [local]
     effects: []
-    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE]
+    failures: [invalid_request, access_denied, attempt_superseded, quarantined, POLICY_STORE_UNAVAILABLE]
   - name: lease_acquire
     version: 1.0.0
     inputSchemaId: urn:factory:tools:LeaseAcquireInput:1
@@ -248,10 +291,9 @@ tools:
     effects: []
     failures: [access_denied, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
   - name: request_approval
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:RequestApprovalInput:1
-    outputSchemaId: urn:factory:tools:ApprovalRef:1
+    outputSchemaId: urn:factory:human-desk:ApprovalRef:1
     owner: human-desk
     requiredScope: approval.read
     actors: [run]
@@ -260,7 +302,7 @@ tools:
     labels: [D]
     reach: [local]
     effects: []
-    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE]
+    failures: [invalid_request, access_denied, attempt_superseded, quarantined, POLICY_STORE_UNAVAILABLE]
   - name: request_human_step
     version: 1.0.0
     inputSchemaId: urn:factory:tools:RequestHumanStepInput:1
@@ -273,9 +315,17 @@ tools:
     labels: [L, F]
     reach: [project_inert, outside]
     effects: []
-    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+    failures:
+      [
+        invalid_request,
+        access_denied,
+        attempt_superseded,
+        stale_revision,
+        quarantined,
+        POLICY_STORE_UNAVAILABLE,
+        IDEMPOTENCY_CONFLICT,
+      ]
   - name: propose_git_push
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:ProposeGitPushInput:1
     outputSchemaId: urn:factory:tools:ProposalReceipt:1
@@ -287,9 +337,17 @@ tools:
     labels: [L, F]
     reach: [project_inert, project_active, outside]
     effects: [git_push]
-    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+    failures:
+      [
+        invalid_request,
+        access_denied,
+        attempt_superseded,
+        stale_revision,
+        quarantined,
+        POLICY_STORE_UNAVAILABLE,
+        IDEMPOTENCY_CONFLICT,
+      ]
   - name: propose_open_pr
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:ProposeOpenPrInput:1
     outputSchemaId: urn:factory:tools:ProposalReceipt:1
@@ -301,7 +359,16 @@ tools:
     labels: [L, F]
     reach: [project_inert, project_active, outside]
     effects: [open_pr]
-    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+    failures:
+      [
+        invalid_request,
+        access_denied,
+        attempt_superseded,
+        stale_revision,
+        quarantined,
+        POLICY_STORE_UNAVAILABLE,
+        IDEMPOTENCY_CONFLICT,
+      ]
   - name: propose_plan_publication
     pending: true
     version: 1.0.0
@@ -331,7 +398,6 @@ tools:
     effects: [artifact_publish]
     failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
   - name: propose_deploy
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:ProposeDeployInput:1
     outputSchemaId: urn:factory:tools:ProposalReceipt:1
@@ -343,7 +409,16 @@ tools:
     labels: [L, F]
     reach: [project_active, outside]
     effects: [deploy]
-    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+    failures:
+      [
+        invalid_request,
+        access_denied,
+        attempt_superseded,
+        stale_revision,
+        quarantined,
+        POLICY_STORE_UNAVAILABLE,
+        IDEMPOTENCY_CONFLICT,
+      ]
   - name: propose_release
     pending: true
     version: 1.0.0

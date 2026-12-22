@@ -1,0 +1,11 @@
+{
+  "value": {
+    "variant": "no_eligible_profile",
+    "skipped": [
+      {
+        "profileId": "prof-1",
+        "reason": "unhealthy"
+      }
+    ]
+  }
+}

@@ -6,7 +6,8 @@
     "attemptId": "att-1",
     "sessionId": "sess-1",
     "provider": "provider-a",
-    "assemblyDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    "assemblyDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "generation": 3
   },
   "rejectedBy": "schema"
 }

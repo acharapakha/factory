@@ -1,0 +1,45 @@
+{
+  "value": {
+    "variant": "found",
+    "kind": "turn",
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "logicalTurn": {
+      "projectId": "proj-1",
+      "assignmentId": "asg-1",
+      "logicalTurnSeq": 7
+    },
+    "journalId": "jr-1",
+    "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 3
+    },
+    "batchId": "batch-1",
+    "phase": "limit_hit",
+    "resumeRef": "native-1",
+    "result": {
+      "variant": "completed",
+      "logicalTurn": {
+        "projectId": "proj-1",
+        "assignmentId": "asg-1",
+        "logicalTurnSeq": 7
+      },
+      "fence": {
+        "runId": "run-1",
+        "attemptId": "att-1",
+        "generation": 3
+      },
+      "journalRef": "jr-1",
+      "journalDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "consumedDeliveryIds": ["dl-1"],
+      "failureObservations": [],
+      "stagedRequests": [],
+      "stopReason": "end",
+      "turnOutcome": "continue",
+      "usageRef": "use-1"
+    }
+  },
+  "rejectedBy": "turn-journal"
+}

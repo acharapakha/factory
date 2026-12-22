@@ -7,6 +7,7 @@
     "sessionId": "sess-1",
     "provider": "provider-a",
     "assemblyDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    "authorityCeilingRef": "ceil-1"
+    "authorityCeilingRef": "ceil-1",
+    "generation": 3
   }
 }

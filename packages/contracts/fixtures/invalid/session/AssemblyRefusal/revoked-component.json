@@ -1,0 +1,11 @@
+{
+  "value": {
+    "refused": true,
+    "errors": [
+      {
+        "variant": "revoked_component"
+      }
+    ]
+  },
+  "rejectedBy": "schema"
+}

@@ -1,13 +1,16 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:session:RunStart:1
 title: RunStart
-$comment: >-
-  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+$comment: "lifecycle: draft."
 description: >-
-  The input that starts the child workflow session.RunWorkflow.v1 for one run of an assignment: its place in the item, its provider binding and its stage runtime. A successor run names its predecessor and why it follows it.
+  The requested binding and execution mode of this assignment. Control verifies them against the recorded
+  assignment and runtime selection. A successor identifies its predecessor. Allocate fresh attempt and
+  session IDs deterministically in workflow history. A native resume keeps the original session ID.
+  This contract does not authorize native transfer across runs. Such a transfer requires a verified
+  predecessor link. Without one, use fresh failover.
 type: object
 additionalProperties: false
-required: [projectId, itemId, traversalId, assignmentId, runId, provider, profileId, stageRuntime]
+required: [projectId, itemId, traversalId, assignmentId, runId, provider, profileId, roleMode, purpose, stageRuntime]
 properties:
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
   itemId: { $ref: "urn:factory:common:ItemId:1" }
@@ -16,6 +19,8 @@ properties:
   runId: { $ref: "urn:factory:common:RunId:1" }
   provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
   profileId: { $ref: "urn:factory:common:Id:1" }
+  roleMode: { type: string, enum: [default, code, web] }
+  purpose: { type: string, enum: [standard, released_question, check_in_validator] }
   stageRuntime: { $ref: "urn:factory:releases:StageRuntime:1" }
   predecessor:
     type: object

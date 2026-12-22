@@ -18,6 +18,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:check-in:AssessmentInput:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:tools:AssessmentOutcome:1"], v),
   },
+  "checkIn.prepare.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:check-in:CheckInOccurrence:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:check-in:CheckInPreparation:1"], v),
+  },
   "context.recordSummary.v1": {
     validateInput: (v) => contractErrors(["urn:factory:context:RecordSummaryRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:context:RecordSummaryResult:1"], v),
@@ -46,6 +50,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "gate.recordAccepted.v1": {
     validateInput: (v) => contractErrors(["urn:factory:ship:RecordAcceptedInput:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:security:AcceptedRevision:1"], v),
+  },
+  "humanDesk.checkInQuestion.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:human-desk:CheckInQuestionRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:human-desk:CheckInQuestionReceipt:1"], v),
   },
   "humanDesk.notifyStep.v1": {
     validateInput: (v) => contractErrors(["urn:factory:human-desk:StepNotificationRequest:1"], v),
@@ -96,9 +104,17 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:messaging:PresentationRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:messaging:PresentationDisposition:1"], v),
   },
+  "messaging.publishOwner.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:messaging:PublishOwnerRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:messaging:PublishOwnerDisposition:1"], v),
+  },
   "messaging.redirect.v1": {
     validateInput: (v) => contractErrors(["urn:factory:messaging:RedirectRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:messaging:DeliveryDisposition:1"], v),
+  },
+  "messaging.resolveWait.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:messaging:ResolveWaitRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:messaging:WaitDisposition:1"], v),
   },
   "messaging.scanMailbox.v1": {
     validateInput: (v) => contractErrors(["urn:factory:messaging:MailboxScanRequest:1"], v),
@@ -224,6 +240,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:session:TurnAbandonRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:session:TurnAbandonDisposition:1"], v),
   },
+  "session.bindRunToken.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:session:BindRunTokenRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:common:Fence:1"], v),
+  },
   "session.commitTurn.v1": {
     validateInput: (v) => contractErrors(["urn:factory:messaging:TurnCommit:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:messaging:TurnDisposition:1"], v),
@@ -236,6 +256,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:session:QuotaPollRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:usage:QuotaObservation:1"], v),
   },
+  "session.prepareCommit.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:session:PrepareCommitRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:messaging:TurnCommit:1"], v),
+  },
   "session.provision.v1": {
     validateInput: (v) => contractErrors(["urn:factory:session:AssemblyReceipt:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:session:ProvisionDisposition:1"], v),
@@ -244,9 +268,18 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:session:JournalRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:session:JournalRef:1"], v),
   },
+  "session.readTurn.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:session:ReadTurnRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:session:CommittedTurn:1"], v),
+  },
   "session.recordAssembly.v1": {
-    validateInput: (v) => contractErrors(["urn:factory:releases:SessionAssembly:1"], v),
-    validateOutput: (v) => contractErrors(["urn:factory:session:AssemblyReceipt:1"], v),
+    validateInput: (v) => contractErrors(["urn:factory:session:AssemblyRequest:1"], v),
+    validateOutput: (v) =>
+      contractErrors(["urn:factory:session:AssemblyReceipt:1", "urn:factory:session:AssemblyRefusal:1"], v),
+  },
+  "session.recordTransition.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:session:RunTransitionRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:session:RunTransitionReceipt:1"], v),
   },
   "session.reserveTurn.v1": {
     validateInput: (v) => contractErrors(["urn:factory:session:TurnReservationRequest:1"], v),
@@ -255,6 +288,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "session.runTurn.v1": {
     validateInput: (v) => contractErrors(["urn:factory:session:TurnExecution:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:session:TurnExecutionResult:1"], v),
+  },
+  "session.teardown.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:session:TeardownRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:session:TeardownResult:1"], v),
   },
   "settings.recordItemExtension.v1": {
     validateInput: (v) => contractErrors(["urn:factory:settings:ItemExtensionRequest:1"], v),

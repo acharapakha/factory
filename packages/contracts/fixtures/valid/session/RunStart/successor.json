@@ -20,6 +20,8 @@
     "predecessor": {
       "runId": "run-1",
       "reason": "failover"
-    }
+    },
+    "roleMode": "default",
+    "purpose": "standard"
   }
 }

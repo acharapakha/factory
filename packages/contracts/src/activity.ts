@@ -4,19 +4,121 @@
 
 import { ACTIVITY_VALIDATORS } from "../documents/activity-validators.ts";
 import type { ActivityName, ActivityRef, AllActivities } from "../documents/temporal.ts";
-import type { GateAssessmentInput } from "../generated/types/ship/GateAssessmentInput.ts";
-import type { GateVerdict } from "../generated/types/ship/GateVerdict.ts";
+import type { Fence, LogicalTurn } from "../generated/index.ts";
 import { type JsonValue, plainJson } from "./canonical.ts";
 import { checkGateVerdict } from "./rules-ship.ts";
 
+function sameFence(a: Fence, b: Fence): boolean {
+  return a.runId === b.runId && a.attemptId === b.attemptId && a.generation === b.generation;
+}
+
+function sameTurn(a: LogicalTurn, b: LogicalTurn): boolean {
+  return a.projectId === b.projectId && a.assignmentId === b.assignmentId && a.logicalTurnSeq === b.logicalTurnSeq;
+}
+
 /** Cross-input/output checks that require both the validated input and the validated output. */
-const ACTIVITY_PAIR_CHECKS: Partial<
-  Readonly<Record<ActivityName, (input: JsonValue, output: JsonValue) => readonly string[]>>
-> = {
-  "gate.assess.v1": (input, output) =>
-    checkGateVerdict(input as unknown as GateAssessmentInput, output as unknown as GateVerdict).map(
-      (v) => `${v.rule}: ${v.what}`,
-    ),
+const ACTIVITY_PAIR_CHECKS: {
+  readonly [N in ActivityName]?: (
+    input: Parameters<AllActivities[N]>[0],
+    output: Awaited<ReturnType<AllActivities[N]>>,
+  ) => readonly string[];
+} = {
+  "gate.assess.v1": (input, output) => checkGateVerdict(input, output).map((v) => `${v.rule}: ${v.what}`),
+  "checkIn.prepare.v1": (input, output) => {
+    if (input.triggerId !== undefined && output.triggerId !== input.triggerId)
+      return ["triggerId changed during preparation"];
+    if (
+      output.offer &&
+      ["no_answer", "wait_cycle", "depth_exceeded", "forbidden_config_write"].includes(input.trigger)
+    ) {
+      return ["an immediate check-in cannot have a collection offer"];
+    }
+    return [];
+  },
+  "session.fenceAttempt.v1": (input, output) =>
+    input.runId === output.runId && (input.variant !== "new_attempt" || input.attemptId === output.attemptId)
+      ? []
+      : ["fence belongs to another run or attempt"],
+  "session.recordAssembly.v1": (input, output) => {
+    if ("refused" in output) return [];
+    for (const key of ["projectId", "assignmentId", "runId", "attemptId", "sessionId", "provider"] as const) {
+      if (input[key] !== output[key]) return [`receipt changed ${key}`];
+    }
+    if (input.fence.generation !== output.generation) return ["receipt changed generation"];
+    if (input.resumeFromDigest !== undefined && input.resumeFromDigest !== output.assemblyDigest)
+      return ["native resume changed assemblyDigest"];
+    return [];
+  },
+  "session.provision.v1": (input, output) => {
+    if (output.variant !== "ready") return [];
+    if (!sameFence(input, output.fence)) return ["provision changed fence"];
+    return input.sessionId === output.sessionId ? [] : ["provision changed sessionId"];
+  },
+  "session.bindRunToken.v1": (input, output) => (sameFence(input.fence, output) ? [] : ["bound another fence"]),
+  "session.reserveTurn.v1": (input, output) => {
+    if (input.projectId !== output.projectId || input.assignmentId !== output.assignmentId)
+      return ["reservation belongs to another assignment"];
+    return input.adoption && !sameTurn(input.adoption.turn, output) ? ["adoption changed logicalTurn"] : [];
+  },
+  "session.runTurn.v1": (input, output) => {
+    if (!sameTurn(input.logicalTurn, output.logicalTurn) || !sameFence(input.fence, output.fence))
+      return ["result belongs to another turn or fence"];
+    if (output.variant === "completed") {
+      const presented = new Set(input.deliveryIds);
+      if (output.consumedDeliveryIds.some((id) => !presented.has(id))) return ["consumed an unpresented delivery"];
+    }
+    return [];
+  },
+  "session.readJournal.v1": (input, output) => {
+    if (input.projectId !== output.projectId || input.runId !== output.runId) return ["journal belongs to another run"];
+    if (output.logicalTurn && !sameTurn(input.logicalTurn, output.logicalTurn)) return ["journal changed logicalTurn"];
+    return output.variant === "found" && output.kind === "turn" && output.fence?.attemptId !== input.originalAttemptId
+      ? ["journal belongs to another attempt"]
+      : [];
+  },
+  "session.prepareCommit.v1": (input, output) => {
+    if (!sameTurn(input.logicalTurn, output.logicalTurn) || !sameFence(input.fence, output.fence))
+      return ["checkpoint belongs to another turn or fence"];
+    if (input.batchId !== output.batchId) return ["checkpoint changed batchId"];
+    return input.journalRef === output.journalRef && input.journalRef === output.outcomeRef
+      ? []
+      : ["checkpoint must name the sealed journal"];
+  },
+  "session.readTurn.v1": (input, output) =>
+    sameTurn(input.logicalTurn, output.logicalTurn) && input.checkpointId === output.checkpointId
+      ? []
+      : ["observations belong to another checkpoint"],
+  "session.abandonTurn.v1": (input, output) =>
+    sameTurn(input.logicalTurn, output.logicalTurn) ? [] : ["abandoned another turn"],
+  "session.pollQuota.v1": (input, output) =>
+    input.provider === output.provider && input.providerAccountRef === output.providerAccountRef
+      ? []
+      : ["quota belongs to another provider account"],
+  "messaging.redirect.v1": (input, output) =>
+    input.deliveryId === output.deliveryId ? [] : ["redirect changed deliveryId"],
+  "messaging.bindBatch.v1": (input, output) => {
+    if (!sameTurn(input.logicalTurn, output.logicalTurn)) {
+      return ["batch belongs to another logicalTurn"];
+    }
+    if (output.variant !== "empty" && input.objectiveRef !== undefined && input.objectiveRef !== output.objectiveRef) {
+      return ["bound objectiveRef differs from the requested objective"];
+    }
+    return [];
+  },
+  "messaging.present.v1": (input, output) =>
+    input.batchId === output.batchId ? [] : ["presentation names another batchId"],
+  "messaging.publishOwner.v1": (input, output) =>
+    output.variant === "posted" && input.messageId !== output.messageId ? ["posted another messageId"] : [],
+  "messaging.resolveWait.v1": (input, output) => {
+    if (output.askId !== input.questionMessageId) return ["askId must match questionMessageId"];
+    if ("target" in output && output.target.variant === "agent") {
+      const turn = output.target.spawnIntent?.requestIdentity.logicalTurn;
+      if (turn && (turn.projectId !== input.projectId || turn.assignmentId !== input.assignmentId)) {
+        return ["spawnIntent belongs to another project or assignment"];
+      }
+    }
+    return [];
+  },
 };
 
 /** Failure codes raised by implementActivity at the activity boundary. */
@@ -88,7 +190,10 @@ export function implementActivity<N extends ActivityName>(
     if (outputErrors.length > 0) {
       throw new ActivityContractError("contract_violation", name, outputErrors);
     }
-    const pairCheck = ACTIVITY_PAIR_CHECKS[name];
+    // Both snapshots have passed the validators for this same activity name.
+    const pairCheck = ACTIVITY_PAIR_CHECKS[name] as
+      | ((input: JsonValue, output: JsonValue) => readonly string[])
+      | undefined;
     if (pairCheck !== undefined) {
       const pairErrors = pairCheck(inputSnapshot, plainResult);
       if (pairErrors.length > 0) {

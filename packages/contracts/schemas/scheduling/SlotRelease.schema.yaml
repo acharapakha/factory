@@ -1,14 +1,17 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:scheduling:SlotRelease:1
 title: SlotRelease
-$comment: >-
-  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+$comment: "lifecycle: draft."
 description: >-
-  The input of scheduling.release.v1: release a run's reservations at the generation they were granted, on any exit from a slot-holding state.
+  Release the admission named by requestId under workflow control. Match its original fence and grant in
+  storage even after interruption. Omit both reservationIds and generation to withdraw a pending request and
+  release any racing grant.
 type: object
 additionalProperties: false
-required: [runId, fence, reservationIds, generation]
+required: [projectId, requestId, runId, fence]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  requestId: { $ref: "urn:factory:common:Id:1" }
   runId: { $ref: "urn:factory:common:RunId:1" }
   fence: { $ref: "urn:factory:common:Fence:1" }
   reservationIds:

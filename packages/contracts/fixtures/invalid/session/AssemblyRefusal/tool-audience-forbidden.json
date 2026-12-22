@@ -1,0 +1,11 @@
+{
+  "value": {
+    "refused": true,
+    "errors": [
+      {
+        "variant": "tool_audience_forbidden"
+      }
+    ]
+  },
+  "rejectedBy": "schema"
+}

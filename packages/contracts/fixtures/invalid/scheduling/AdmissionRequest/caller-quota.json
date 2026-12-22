@@ -1,0 +1,34 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "assignmentId": "asg-1",
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 3
+    },
+    "profileId": "prof-1",
+    "requestId": "slot-request-1",
+    "quotaState": {
+      "schemaVersion": 1,
+      "provider": "provider-a",
+      "providerAccountRef": "acct-1",
+      "revision": 7,
+      "windows": [
+        {
+          "kind": "primary",
+          "unit": "unknown",
+          "limitReached": false
+        }
+      ],
+      "observedAt": "2026-12-22T10:00:00.000Z",
+      "freshness": "unknown",
+      "measurementQuality": "reported",
+      "availability": "unknown",
+      "reservation": "none",
+      "evidenceRef": "ev-1"
+    }
+  },
+  "rejectedBy": "schema"
+}

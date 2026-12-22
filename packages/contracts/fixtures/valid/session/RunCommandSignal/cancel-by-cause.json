@@ -1,0 +1,7 @@
+{
+  "value": {
+    "kind": "cancel",
+    "causeRef": "task-1",
+    "projectId": "proj-1"
+  }
+}

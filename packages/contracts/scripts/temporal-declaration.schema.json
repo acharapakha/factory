@@ -78,11 +78,17 @@
       "enum": [
         "logicalTurn",
         "commandId",
+        "commandKey",
+        "commandKeyOrCauseRef",
+        "commandKeyOrTriggerRef",
         "operationKey",
         "stepKey",
         "stepNoticeSeq",
         "stepObservationSeq",
         "workflowEffectSeq",
+        "attemptId",
+        "fence",
+        "deliveryId",
         "requestIdentity",
         "none"
       ]

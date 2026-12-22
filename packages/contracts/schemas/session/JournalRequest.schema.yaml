@@ -1,15 +1,16 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:session:JournalRequest:1
 title: JournalRequest
-$comment: >-
-  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+$comment: "lifecycle: draft."
 description: >-
-  The input of session.readJournal.v1 (host): read the runner's journal of one logical turn under the current fence.
+  Read only the named attempt of this turn under the current fence. Verify prior provenance in the
+  authenticated host binding. Missing means absent. Reject corrupt or inaccessible journals.
 type: object
 additionalProperties: false
-required: [projectId, runId, logicalTurn, fence]
+required: [projectId, runId, logicalTurn, originalAttemptId, fence]
 properties:
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
   runId: { $ref: "urn:factory:common:RunId:1" }
   logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+  originalAttemptId: { $ref: "urn:factory:common:AttemptId:1" }
   fence: { $ref: "urn:factory:common:Fence:1" }

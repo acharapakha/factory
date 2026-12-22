@@ -25,4 +25,6 @@ export type ProblemCode =
   | "PRIVILEGED_KEY_UNCITED"
   | "SETTINGS_VALIDATION_FAILED"
   | "EMPTY_ACTIVE_BINDING"
-  | "UNVERIFIED_CLOSING_EVIDENCE";
+  | "UNVERIFIED_CLOSING_EVIDENCE"
+  | "validator_pending"
+  | "turn_lost";

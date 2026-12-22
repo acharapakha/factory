@@ -1,0 +1,24 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "traversalId": "trav-1",
+    "assignmentId": "asg-1",
+    "runId": "run-2",
+    "provider": "provider-a",
+    "profileId": "prof-1",
+    "stageRuntime": {
+      "projectId": "proj-1",
+      "itemId": "item-1",
+      "traversalId": "other",
+      "itemManifestRef": "im-1",
+      "runtimeManifestRef": "rm-1",
+      "selectionRevision": 1,
+      "settingsSnapshotRef": "snap-1",
+      "compatibilityEvidenceRef": "ce-1"
+    },
+    "roleMode": "default",
+    "purpose": "standard"
+  },
+  "rejectedBy": "run-start-bound"
+}

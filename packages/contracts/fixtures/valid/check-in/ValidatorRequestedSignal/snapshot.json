@@ -1,0 +1,10 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "triggerId": "trigger-1",
+    "inputRef": "snapshot-1",
+    "inputDigest": "sha256:abababababababababababababababababababababababababababababababab",
+    "deadline": "2030-01-02T03:04:05.000Z"
+  }
+}

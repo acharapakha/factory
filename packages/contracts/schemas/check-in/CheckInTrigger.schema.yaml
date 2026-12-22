@@ -1,0 +1,20 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:check-in:CheckInTrigger:1
+title: CheckInTrigger
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  The recorded cause of a check-in occurrence.
+type: string
+enum:
+  - every_turns
+  - stage_boundary
+  - every_minutes
+  - same_failure_repeats
+  - spend_fraction
+  - no_answer
+  - box_reached
+  - depth_exceeded
+  - forbidden_config_write
+  - steer_noncompliance
+  - wait_cycle

@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:CheckInAdviceAcceptedSignal:1
+title: CheckInAdviceAcceptedSignal
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  The continuation durably queued the advice for this trigger or refused it.
+type: object
+additionalProperties: false
+required: [projectId, triggerId, assignmentId, accepted]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  triggerId: { $ref: "urn:factory:common:Id:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  accepted: { type: boolean }

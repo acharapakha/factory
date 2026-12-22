@@ -1,0 +1,9 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "deliveryId": "dl-1",
+    "deadRunId": "run-1",
+    "successorRunId": "run-2"
+  },
+  "rejectedBy": "schema"
+}

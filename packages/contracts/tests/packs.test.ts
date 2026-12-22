@@ -187,7 +187,7 @@ const cross: Defects = {
     entry.workTypeTools.push("unknown");
   },
   "pack-tool-pending": ({ defaults }) => {
-    defaults.commonTools.push("pipeline_read");
+    defaults.commonTools.push("knowledge_search");
   },
   "pack-tool-permissions": ({ stage }) => {
     stage.permittedEffectClasses.push("git_push");
@@ -226,15 +226,52 @@ for (const [phase, defects] of Object.entries({ loading, cross })) {
   test(`all ${phase} defects together`, (t) => rejects(t, defects));
 }
 
+for (const mergePolicy of ["ship_gate", "human_only"] as const) {
+  for (const effect of ["merge", "deploy"] as const) {
+    test(`${mergePolicy} requires a ship gate on the stage that permits ${effect}`, (t) => {
+      const { pack, entry, stage, lead, save, run } = setup(t);
+      entry.mergePolicy = mergePolicy;
+      entry.definition.permittedEffectClasses.push(effect);
+      lead.permittedEffectClasses.push(effect);
+      stage.primaryRole = "lead";
+      stage.permittedEffectClasses.push(effect);
+      stage.gates.push("ship_gate");
+      entry.definition.stages.push({ stageId: "finish" });
+      entry.definition.edges.unshift({
+        edgeId: "review_passed",
+        from: "review",
+        onOutcome: "passed",
+        to: { variant: "stage", stageId: "finish" },
+      });
+      const finish = entry.definition.edges.find(({ edgeId }) => edgeId === "finish");
+      assert.ok(finish);
+      finish.from = "finish";
+      const finishBinding: typeof stage = { ...stage, stageId: "finish", gates: [], permittedEffectClasses: [] };
+      entry.stageBindings.push(finishBinding);
+
+      save();
+      const gated = run("check-pack", "--mode", "activate", pack);
+      assert.equal(gated.code, 0, gated.err || gated.out);
+
+      stage.gates = ["validator"];
+      finishBinding.gates = ["ship_gate"];
+      save();
+      const misplaced = run("check-pack", "--mode", "activate", pack);
+      assert.equal(misplaced.code, 1, misplaced.err || misplaced.out);
+      assert.match(misplaced.out, /^packs pack-merge-effects .*work-types\/review\.yaml:\/stageBindings\/0\/gates:/);
+    });
+  }
+}
+
 // Why: comments and the mode carry no pack data. Pending tools must be visible to authors.
 test("authoring reports pending tools and a comment-invariant content digest", (t) => {
   const { pack, entry, save, run } = setup(t);
-  entry.workTypeTools.push("pipeline_read");
+  entry.workTypeTools.push("knowledge_search");
   save();
   const result = run("check-pack", pack);
   assert.equal(result.code, 0, result.err || result.out);
   assert.match(result.out, /packs ok \(authoring, 2 files, content-digest sha256:[0-9a-f]{64}, pending-tools: 1\)/);
-  assert.match(result.out, /pipeline_read/);
+  assert.match(result.out, /knowledge_search/);
   write(join(pack, "pack.yaml"), `# comment\n${readFileSync(join(pack, "pack.yaml"), "utf8")}`);
   assert.deepEqual(run("check-pack", pack, "--mode", "authoring"), result);
   assert.equal(run("check-pack", pack, "--mode", "active").code, 2);

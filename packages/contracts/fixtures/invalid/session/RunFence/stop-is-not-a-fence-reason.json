@@ -1,7 +1,8 @@
 {
   "value": {
     "reason": "stop",
-    "causeRef": "rev-1"
+    "causeRef": "rev-1",
+    "projectId": "proj-1"
   },
   "rejectedBy": "schema"
 }

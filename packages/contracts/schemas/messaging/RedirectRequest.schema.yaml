@@ -1,35 +1,14 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:messaging:RedirectRequest:1
 title: RedirectRequest
-$comment: >-
-  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+$comment: "lifecycle: draft."
 description: >-
-  The input of messaging.redirect.v1: apply the dead-addressee policy to one delivery. Its variant is the policy, one of the RedirectDisposition values; a redirect to the role names the eligible successor run.
+  Reconcile a pending delivery of the dead run. Messaging verifies the addressee and reads the redirect
+  policy, successor link and eligibility before redirecting, holding or bouncing it.
 type: object
-discriminator: { propertyName: variant }
-oneOf:
-  - type: object
-    additionalProperties: false
-    required: [variant, projectId, deliveryId, deadRunId, successorRunId]
-    properties:
-      variant: { const: role }
-      projectId: { $ref: "urn:factory:common:ProjectId:1" }
-      deliveryId: { $ref: "urn:factory:common:Id:1" }
-      deadRunId: { $ref: "urn:factory:common:RunId:1" }
-      successorRunId: { $ref: "urn:factory:common:RunId:1" }
-  - type: object
-    additionalProperties: false
-    required: [variant, projectId, deliveryId, deadRunId]
-    properties:
-      variant: { const: hold }
-      projectId: { $ref: "urn:factory:common:ProjectId:1" }
-      deliveryId: { $ref: "urn:factory:common:Id:1" }
-      deadRunId: { $ref: "urn:factory:common:RunId:1" }
-  - type: object
-    additionalProperties: false
-    required: [variant, projectId, deliveryId, deadRunId]
-    properties:
-      variant: { const: bounce }
-      projectId: { $ref: "urn:factory:common:ProjectId:1" }
-      deliveryId: { $ref: "urn:factory:common:Id:1" }
-      deadRunId: { $ref: "urn:factory:common:RunId:1" }
+additionalProperties: false
+required: [projectId, deliveryId, deadRunId]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  deliveryId: { $ref: "urn:factory:common:Id:1" }
+  deadRunId: { $ref: "urn:factory:common:RunId:1" }

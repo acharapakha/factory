@@ -18,6 +18,7 @@ import { digest } from "../src/digest.ts";
 import {
   ActivityContractError,
   checkSignal,
+  HTTP_STATUS,
   implementActivity,
   registerActivities,
   SignalContractError,
@@ -109,6 +110,7 @@ interface CatalogueDeclaration {
   readonly input: string;
   readonly inputDigest: string;
   readonly output: readonly string[];
+  readonly failures: readonly string[];
   readonly outputDigests: Readonly<Record<string, string>>;
   readonly identity: string;
 }
@@ -143,6 +145,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow", "pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "checkIn.prepare.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
     identity: "none",
   },
   {
@@ -205,6 +214,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     execution: "workflow",
     callers: ["pipeline.WorkItemWorkflow", "promotion.PromotionWorkflow"],
     identity: "stepKey",
+  },
+  {
+    id: "humanDesk.checkInQuestion.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
   },
   {
     id: "humanDesk.notifyStep.v1",
@@ -309,7 +325,21 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "logicalTurn",
   },
   {
+    id: "messaging.publishOwner.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow", "humanDesk.HumanStepWorkflow"],
+    identity: "commandKey",
+  },
+  {
     id: "messaging.redirect.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow", "pipeline.WorkItemWorkflow"],
+    identity: "deliveryId",
+  },
+  {
+    id: "messaging.resolveWait.v1",
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow", "pipeline.WorkItemWorkflow"],
@@ -327,6 +357,30 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "signal",
     callers: ["humanDesk.dispatcher"],
     identity: "operationKey",
+  },
+  {
+    id: "pipeline.checkInAdviceAccepted.v1",
+    kind: "signal",
+    callers: ["session.RunWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "pipeline.checkInAnswered.v1",
+    kind: "signal",
+    callers: ["humanDesk.dispatcher"],
+    identity: "none",
+  },
+  {
+    id: "pipeline.checkInDue.v1",
+    kind: "signal",
+    callers: ["session.RunWorkflow", "messaging.dispatcher"],
+    identity: "none",
+  },
+  {
+    id: "pipeline.checkInTurnClosed.v1",
+    kind: "signal",
+    callers: ["session.RunWorkflow"],
+    identity: "logicalTurn",
   },
   {
     id: "pipeline.humanStepClosed.v1",
@@ -365,10 +419,16 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
+    id: "pipeline.migrationRequired.v1",
+    kind: "signal",
+    callers: ["promotion.dispatcher"],
+    identity: "commandKeyOrTriggerRef",
+  },
+  {
     id: "pipeline.ownerCommand.v1",
     kind: "update",
     callers: ["pipeline.dispatcher"],
-    identity: "commandId",
+    identity: "commandKey",
   },
   {
     id: "pipeline.recordTransition.v1",
@@ -387,6 +447,18 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     id: "pipeline.snapshotActivated.v1",
     kind: "signal",
     callers: ["settings.dispatcher"],
+    identity: "none",
+  },
+  {
+    id: "pipeline.spawnRequested.v1",
+    kind: "signal",
+    callers: ["session.RunWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
+    id: "pipeline.validatorRequested.v1",
+    kind: "signal",
+    callers: ["checkIn.dispatcher"],
     identity: "none",
   },
   {
@@ -599,7 +671,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
-    identity: "none",
+    identity: "requestIdentity",
   },
   {
     id: "scheduling.chooseProfile.v1",
@@ -613,7 +685,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
-    identity: "none",
+    identity: "requestIdentity",
   },
   {
     id: "session.RunWorkflow.v1",
@@ -630,6 +702,19 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "logicalTurn",
   },
   {
+    id: "session.bindRunToken.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "fence",
+  },
+  {
+    id: "session.checkInGate.v1",
+    kind: "signal",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
     id: "session.commitTurn.v1",
     kind: "activity",
     execution: "control",
@@ -641,7 +726,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
-    identity: "none",
+    identity: "requestIdentity",
   },
   {
     id: "session.mailboxReady.v1",
@@ -657,11 +742,18 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
+    id: "session.prepareCommit.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "logicalTurn",
+  },
+  {
     id: "session.provision.v1",
     kind: "activity",
     execution: "host",
     callers: ["session.RunWorkflow"],
-    identity: "none",
+    identity: "attemptId",
   },
   {
     id: "session.readJournal.v1",
@@ -671,24 +763,38 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
-    id: "session.recordAssembly.v1",
+    id: "session.readTurn.v1",
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
     identity: "none",
+  },
+  {
+    id: "session.recordAssembly.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "attemptId",
+  },
+  {
+    id: "session.recordTransition.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "workflowEffectSeq",
   },
   {
     id: "session.reserveTurn.v1",
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
-    identity: "logicalTurn",
+    identity: "fence",
   },
   {
-    id: "session.runCancelled.v1",
+    id: "session.runCommand.v1",
     kind: "signal",
     callers: ["pipeline.WorkItemWorkflow"],
-    identity: "none",
+    identity: "commandKeyOrCauseRef",
   },
   {
     id: "session.runFenced.v1",
@@ -710,9 +816,16 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
-    id: "session.stopAuthorized.v1",
+    id: "session.spawnResolved.v1",
     kind: "signal",
     callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "session.teardown.v1",
+    kind: "activity",
+    execution: "host",
+    callers: ["session.RunWorkflow"],
     identity: "none",
   },
   {
@@ -761,6 +874,11 @@ const STATED_REQUEST_IDENTITY_FIELDS: Readonly<
   "intake.admitLinked.v1": {
     field: "intakeId",
     reason: "LinkedIntakeRequest carries the caller-allocated intakeId that keeps a repeated admission one admission",
+  },
+  "pipeline.spawnRequested.v1": {
+    field: "requestIdentity",
+    ref: "urn:factory:common:RequestIdentity:1",
+    reason: "A spawn retries the same publication slot of the same logical turn at its ladder step",
   },
 };
 
@@ -819,16 +937,106 @@ function checkWorkflowSafeAst(sourceText: string, allowedReExports: ReadonlySet<
   return violations;
 }
 
+// A pending validator retries the same assessment. Reusing an identity with changed input conflicts.
+test("the catalogue distinguishes a pending assessment from conflicting messaging retries", () => {
+  const { declarations } = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
+  const failures = (id: string) => declarations.find((d) => d.id === id)?.failures;
+  assert.ok(failures("checkIn.assess.v1")?.includes("validator_pending"));
+  assert.equal(HTTP_STATUS.validator_pending, 503);
+  assert.ok(failures("messaging.bindBatch.v1")?.includes("IDEMPOTENCY_CONFLICT"));
+  assert.ok(failures("messaging.resolveWait.v1")?.includes("IDEMPOTENCY_CONFLICT"));
+});
+
+test("runTurn declares turn_lost as a shared service failure", () => {
+  const { declarations } = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
+  const runTurn = declarations.find((d) => d.id === "session.runTurn.v1");
+  assert.ok(runTurn?.failures.includes("turn_lost"));
+  assert.equal(HTTP_STATUS.turn_lost, 503);
+});
+
+// Reusing an attempt, admission or turn identity with different arguments must be distinguishable from a retry.
+test("run writes declare conflicting replay", () => {
+  const { declarations } = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
+  for (const id of [
+    "session.recordAssembly",
+    "session.provision",
+    "session.bindRunToken",
+    "session.reserveTurn",
+    "session.abandonTurn",
+    "session.prepareCommit",
+    "session.runTurn",
+    "scheduling.admit",
+    "scheduling.release",
+    "messaging.redirect",
+    "session.fenceAttempt",
+  ]) {
+    const decl = declarations.find((d) => d.id === `${id}.v1`);
+    assert.ok(decl?.failures.includes("IDEMPOTENCY_CONFLICT"), id);
+  }
+});
+
+// Why: the pending list is the remaining work, so it must exclude obsolete declarations.
 test("the catalogue lists pending Temporal names separately from declarations", () => {
   const catalogue = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
   assert.deepEqual(catalogue.pending, [
     "lease.granted",
-    "pipeline.projectStatus",
     "recovery.rebuildProjection",
     "releases.selfTest",
     "session.probe",
     "usage.recordSpend",
   ]);
+});
+
+// Only cancel can originate without an owner command, for example when a task becomes stale.
+test("checkSignal accepts only the closed run command payload", () => {
+  const command = signals["session.runCommand.v1"];
+  const commandKey = "6f1c1d1e-2b3a-5c4d-8e9f-0a1b2c3d4e5f";
+  const stop = { kind: "stop", commandKey, reason: "reason-1" };
+  const cancel = { kind: "cancel", commandKey };
+  const resume = { kind: "resume", commandKey };
+  const causeRef = "task-1";
+  for (const payload of [stop, cancel, resume, { kind: "cancel", causeRef }]) {
+    assert.deepEqual(checkSignal(command, { projectId: "proj-1", ...payload }), { projectId: "proj-1", ...payload });
+  }
+  for (const payload of [
+    { ...stop, kind: "pause" },
+    { kind: "stop" },
+    { kind: "stop", commandId: "cmd-1" },
+    { kind: "stop", causeRef },
+    { kind: "resume", causeRef },
+    { kind: "cancel" },
+    { ...cancel, causeRef },
+    { ...stop, commandKey: "cmd-1" },
+    { ...stop, reason: "inline reason text" },
+    { ...stop, runId: "run-1" },
+  ]) {
+    assert.throws(() => checkSignal(command, { projectId: "proj-1", ...payload }), SignalContractError);
+  }
+});
+
+// Retirement can park an item before a migration plan exists. Either source can prompt the check.
+test("migration requires one scoped command or trigger, independently of the plan", () => {
+  const signal = signals["pipeline.migrationRequired.v1"];
+  const item = { projectId: "proj-1", itemId: "item-1" };
+  const plan = { targetManifestRef: "manifest-2", planRef: "plan-1" };
+  const commandKey = "6f1c1d1e-2b3a-5c4d-8e9f-0a1b2c3d4e5f";
+  const triggerRef = "retirement-1";
+  for (const identity of [{ commandKey }, { triggerRef }]) {
+    for (const payload of [
+      { ...item, ...identity },
+      { ...item, ...identity, ...plan },
+    ]) {
+      assert.deepEqual(checkSignal(signal, payload), payload);
+    }
+  }
+  for (const payload of [
+    item,
+    { ...item, commandKey, triggerRef },
+    { ...item, ...plan, commandId: "cmd-1" },
+    { ...item, commandKey: "cmd-1" },
+  ]) {
+    assert.throws(() => checkSignal(signal, payload), SignalContractError);
+  }
 });
 
 test("declaring a pending Temporal name fails until it is removed from the list", (t) => {
@@ -911,22 +1119,31 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
     assert.ok(stated.reason.trim().length > 0, `${declId} alternate identity field must state a reason`);
   }
   const missingRequestIdentity: string[] = [];
+  const identityRefs: Readonly<Record<string, string>> = {
+    attemptId: "urn:factory:common:AttemptId:1",
+    fence: "urn:factory:common:Fence:1",
+    deliveryId: "urn:factory:common:Id:1",
+  };
   for (const decl of catalogue.declarations) {
-    if (decl.identity !== "requestIdentity") continue;
-    const stated = STATED_REQUEST_IDENTITY_FIELDS[decl.id];
+    const ref = identityRefs[decl.identity];
+    if (decl.identity !== "requestIdentity" && !ref) continue;
+    const stated = ref ? { field: decl.identity, ref } : STATED_REQUEST_IDENTITY_FIELDS[decl.id];
     const field = stated?.field ?? "requestId";
     const expectedRef = stated?.ref ?? "urn:factory:common:Id:1";
     const inputSchema = expandedById.get(decl.input);
-    const required = isRecord(inputSchema) && Array.isArray(inputSchema.required) ? inputSchema.required : [];
-    const props = isRecord(inputSchema) && isRecord(inputSchema.properties) ? inputSchema.properties : undefined;
-    const fieldSchema = props !== undefined && isRecord(props[field]) ? props[field] : undefined;
-    if (
-      !isRecord(inputSchema) ||
-      inputSchema.type !== "object" ||
-      !required.includes(field) ||
-      fieldSchema?.$ref !== expectedRef
-    ) {
-      missingRequestIdentity.push(`${decl.id} (${decl.input}): missing required ${field} ($ref ${expectedRef})`);
+    const branches = isRecord(inputSchema) && Array.isArray(inputSchema.oneOf) ? inputSchema.oneOf : [inputSchema];
+    for (const branch of branches) {
+      if (
+        !isRecord(branch) ||
+        branch.type !== "object" ||
+        !Array.isArray(branch.required) ||
+        !branch.required.includes(field) ||
+        !isRecord(branch.properties) ||
+        !isRecord(branch.properties[field]) ||
+        branch.properties[field].$ref !== expectedRef
+      ) {
+        missingRequestIdentity.push(`${decl.id} (${decl.input}): missing required ${field} ($ref ${expectedRef})`);
+      }
     }
   }
   assert.deepEqual(missingRequestIdentity, []);
@@ -934,7 +1151,7 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
   // Pipeline approval resolution uses its own schema name so it stays distinct from releases.ApprovalResolved.
   assert.equal(declById.get("pipeline.approvalResolved.v1")?.input, "urn:factory:pipeline:PipelineApprovalResolved:1");
   assert.equal(declById.get("releases.approvalResolved.v1")?.input, "urn:factory:releases:ApprovalResolved:1");
-  // Every sequence-scoped human-step identity must be backed by required fields on its input schema.
+  // Sequence numbers and workflow IDs are project-local, including in a shared Temporal namespace.
   const SEQUENCE_IDENTITY_FIELDS: Readonly<Record<string, readonly [string, string]>> = {
     stepNoticeSeq: ["stepId", "noticeSeq"],
     stepObservationSeq: ["stepId", "observationSeq"],
@@ -947,6 +1164,14 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
     const inputSchema = expandedById.get(decl.input);
     const required = isRecord(inputSchema) && Array.isArray(inputSchema.required) ? inputSchema.required : [];
     const props = isRecord(inputSchema) && isRecord(inputSchema.properties) ? inputSchema.properties : undefined;
+    const project = props?.projectId;
+    const scope = props?.scope;
+    if (
+      !(required.includes("projectId") && isRecord(project) && project.$ref === "urn:factory:common:ProjectId:1") &&
+      !(required.includes("scope") && isRecord(scope) && scope.$ref === "urn:factory:common:Scope:1")
+    ) {
+      missingSequenceIdentity.push(`${decl.id} (${decl.input}): missing required project scope for ${decl.identity}`);
+    }
     for (const field of pair) {
       if (!required.includes(field) || props === undefined || !isRecord(props[field])) {
         missingSequenceIdentity.push(`${decl.id} (${decl.input}): missing required ${field} for ${decl.identity}`);
@@ -1012,7 +1237,7 @@ test("co_writes on any declaration other than session.commitTurn.v1 fails the te
 test("unknown identity, authority, failure code or schema each fail the temporal check", () => {
   const rel = "temporal/activities/session.fenceAttempt.v1.yaml";
 
-  const badIdentity = withDeclEdit(rel, (t) => t.replace("identity: none", "identity: inventedKey"));
+  const badIdentity = withDeclEdit(rel, (t) => t.replace("identity: requestIdentity", "identity: inventedKey"));
   assert.equal(badIdentity.code, 1);
   assert.deepEqual(badIdentity.found, [`malformed ${rel}`]);
 
@@ -1070,6 +1295,7 @@ test("edited temporal outputs fail freshness and deleting temporal/ fails the te
 test("implementActivity accepts valid I/O and rejects invalid input and invalid result", async () => {
   const rawInput: unknown = {
     variant: "new_attempt",
+    requestId: "bump-1",
     projectId: "proj-1",
     runId: "run-1",
     attemptId: "att-2",
@@ -1188,6 +1414,7 @@ test("registerActivities builds a keyed activities object and rejects duplicates
   assert.deepEqual(Object.keys(registered).sort(), ["session.fenceAttempt.v1", "session.reserveTurn.v1"]);
   const rawInput: unknown = {
     variant: "new_attempt",
+    requestId: "bump-1",
     projectId: "proj-1",
     runId: "run-1",
     attemptId: "att-1",

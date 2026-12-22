@@ -6,11 +6,12 @@ callers:
   - session.RunWorkflow
 input: urn:factory:scheduling:SlotRelease:1
 output: urn:factory:scheduling:ReleaseDisposition:1
-identity: none
-authority: activeAttempt
+identity: requestIdentity
+authority: workflowControl
 evidence:
   - SlotReleased
 failures:
   - invalid_request
+  - IDEMPOTENCY_CONFLICT
 lifecycle: draft
 version: 1.0.0

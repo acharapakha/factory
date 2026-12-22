@@ -1,0 +1,10 @@
+{
+  "value": {
+    "projectId": "proj-2",
+    "askId": "ask-1",
+    "ladderStep": 2,
+    "decisionRef": "decision-1"
+  },
+  "rejectedBy": "ref-in-project",
+  "projectId": "proj-1"
+}
