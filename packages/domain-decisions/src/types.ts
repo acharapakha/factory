@@ -20,7 +20,7 @@ export type GateRuleId = BlockingRuleId | OwnerRuleId;
 export type GateQuestionResult = GateAssessment["questions"][number];
 export type GateRuleFinding = GateAssessment["findings"][number];
 
-/** Named evidence inputs that O7 reports when missing, unreadable, or still running. */
+/** Named evidence inputs that O7 reports when missing or still running. */
 export type MissingEvidence =
   "validation_report" | "declared_scope" | "steer_list" | "branch_state" | "ci_result" | "ci_running";
 
@@ -124,6 +124,50 @@ export interface GateFacts {
   readonly evidenceRefs?: readonly Id[];
 }
 
+/** Independent frozen snapshot produced once at binding and read directly by the rules. */
+export interface BoundGateFacts {
+  readonly gateKind: GateFacts["gateKind"];
+  readonly headRevision: string;
+  readonly policy: GateFacts["policy"];
+  readonly mergePolicy: GateFacts["mergePolicy"];
+  readonly labels: {
+    readonly untrusted: boolean;
+    readonly sensitive: boolean;
+    readonly uSources: readonly Id[];
+    readonly sSources: readonly Id[];
+  };
+  readonly protectedPaths: readonly string[];
+  readonly oneWayPaths: readonly string[];
+  readonly unreadablePaths: readonly string[];
+  readonly outOfScopePaths: readonly string[];
+  readonly contractTests: readonly string[];
+  readonly scope: { readonly status: "missing" | "present"; readonly evidenceRefs: readonly Id[] };
+  readonly branch:
+    | { readonly status: "missing"; readonly evidenceRefs: readonly Id[] }
+    | {
+        readonly status: "observed";
+        readonly branchHead: string | null;
+        readonly expectation: BranchExpectation;
+        readonly headIncludesBase: boolean | undefined;
+        readonly evidenceRefs: readonly Id[];
+      };
+  readonly ci: { readonly status: GateAssessment["ci"]; readonly evidenceRefs: readonly Id[] };
+  readonly validation:
+    | { readonly status: "missing"; readonly evidenceRefs: readonly Id[] }
+    | {
+        readonly status: "present";
+        readonly passed: boolean;
+        readonly headRevision: string;
+        readonly evidenceRefs: readonly Id[];
+      };
+  readonly steers:
+    | { readonly status: "missing"; readonly evidenceRefs: readonly Id[] }
+    | { readonly status: "present"; readonly steers: readonly GateSteer[]; readonly evidenceRefs: readonly Id[] };
+  readonly amendments: readonly GateContractAmendment[];
+  readonly justifications: readonly GatePathJustification[];
+  readonly evidenceRefs: readonly Id[];
+}
+
 interface GateFindingCommon {
   readonly questions: [GateQuestionResult, GateQuestionResult, GateQuestionResult];
   readonly findings: GateRuleFinding[];
@@ -146,7 +190,7 @@ export type GateInputBinding =
 
 export type GateAssessmentState =
   | { readonly tag: "loading" }
-  | { readonly tag: "ruling"; readonly facts: GateFacts }
+  | { readonly tag: "ruling"; readonly facts: BoundGateFacts }
   | {
       readonly tag: "failed";
       readonly reasonCode: GateReasonCode;
@@ -162,7 +206,7 @@ export type GateAssessmentEvent =
   { readonly type: "inputs_loaded"; readonly binding: GateInputBinding } | { readonly type: "rules_applied" };
 
 export type GateAssessmentEffect =
-  | { readonly kind: "apply_rules"; readonly facts: GateFacts }
+  | { readonly kind: "apply_rules"; readonly facts: BoundGateFacts }
   | {
       readonly kind: "record_unbound";
       readonly reasonCode: "inputs_unbound";

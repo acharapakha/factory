@@ -1,6 +1,6 @@
 import type { Transition } from "@acharapakha/factory-kernel";
 import { err, ok } from "@acharapakha/factory-kernel";
-import { assessGate } from "./assess-gate.ts";
+import { assessBoundGate } from "./assess-gate.ts";
 import { bindGateFacts } from "./bind-facts.ts";
 import { GATE_ASSESSMENT_INITIAL, gateAssessmentStep } from "./machines/gate_assessment.generated.ts";
 import type { GateAssessmentEffect, GateAssessmentEvent, GateAssessmentState, InvalidTransition } from "./types.ts";
@@ -10,17 +10,19 @@ export function startGateAssessment(): GateAssessmentState {
 }
 
 function nonEmptySubjects(items: readonly string[]): readonly [string, ...string[]] {
-  if (!Array.isArray(items)) return ["inputs_unbound"];
+  if (!Array.isArray(items)) return Object.freeze(["inputs_unbound"] as const);
   const unique: string[] = [];
   const seen = new Set<string>();
-  for (const item of items) {
+  for (let i = 0; i < items.length; i += 1) {
+    if (!(i in items)) continue;
+    const item = items[i];
     if (typeof item === "string" && item.length > 0 && !seen.has(item)) {
       seen.add(item);
       unique.push(item);
     }
   }
   const first = unique[0];
-  return first !== undefined ? [first, ...unique.slice(1)] : ["inputs_unbound"];
+  return Object.freeze(first !== undefined ? ([first, ...unique.slice(1)] as const) : (["inputs_unbound"] as const));
 }
 
 export const gateAssessmentTransition: Transition<
@@ -41,7 +43,7 @@ export const gateAssessmentTransition: Transition<
     state.tag === "loading" && event.type === "inputs_loaded" && event.binding.bound
       ? bindGateFacts(event.binding.facts)
       : undefined;
-  const finding = state.tag === "ruling" && event.type === "rules_applied" ? assessGate(state.facts) : undefined;
+  const finding = state.tag === "ruling" && event.type === "rules_applied" ? assessBoundGate(state.facts) : undefined;
 
   const edge = gateAssessmentStep(state.tag, event.type, (guard) =>
     guard === "inputs_bound" ? bound?.ok === true : finding?.verdict === "failed",
@@ -50,21 +52,19 @@ export const gateAssessmentTransition: Transition<
 
   switch (edge.id) {
     case "loading.inputs_loaded.ruling": {
-      if (event.type !== "inputs_loaded" || !event.binding.bound) return reject();
-      const { facts } = event.binding;
+      if (bound === undefined || !bound.ok) return reject();
       return ok({
-        state: { tag: "ruling", facts },
-        effects: [{ kind: "apply_rules", facts }],
+        state: { tag: "ruling", facts: bound.facts },
+        effects: [{ kind: "apply_rules", facts: bound.facts }],
       });
     }
     case "loading.inputs_loaded.failed": {
       if (event.type !== "inputs_loaded") return reject();
-      const rawUnbound = event.binding.bound
+      const unboundInputs = event.binding.bound
         ? bound !== undefined && !bound.ok
           ? bound.unboundInputs
-          : ["facts"]
-        : event.binding.unboundInputs;
-      const unboundInputs = nonEmptySubjects(rawUnbound);
+          : Object.freeze(["facts"] as const)
+        : nonEmptySubjects(event.binding.unboundInputs);
       return ok({
         state: { tag: "failed", reasonCode: "inputs_unbound", unboundInputs },
         effects: [{ kind: "record_unbound", reasonCode: "inputs_unbound", unboundInputs }],

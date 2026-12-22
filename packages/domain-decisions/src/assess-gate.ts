@@ -1,7 +1,8 @@
 import type { GateOwnerReason, GateReasonCode, Id } from "@acharapakha/factory-contracts";
-import { type BoundGateFacts, bindGateFacts, validIds } from "./bind-facts.ts";
+import { bindGateFacts, collectIds } from "./bind-facts.ts";
 import type {
   BlockingRuleId,
+  BoundGateFacts,
   GateFacts,
   GateFinding,
   GateQuestionResult,
@@ -32,8 +33,11 @@ function branchHeadMoved(facts: BoundGateFacts): boolean {
     : branchHead !== expectation.expectedOldRevision;
 }
 
-function unamendedContractPaths(facts: BoundGateFacts): { readonly subjects: string[]; readonly refs: Id[] } {
-  if (facts.scope.status !== "present" || facts.scope.contractTests.length === 0) return { subjects: [], refs: [] };
+function unamendedContractPaths(
+  facts: BoundGateFacts,
+  unreadable: ReadonlySet<string>,
+): { readonly subjects: string[]; readonly refs: Id[] } {
+  if (facts.contractTests.length === 0) return { subjects: [], refs: [] };
   const amendedPaths = new Set<string>();
   const amendmentRefs: (Id | undefined)[] = [];
   for (const amendment of facts.amendments) {
@@ -46,30 +50,27 @@ function unamendedContractPaths(facts: BoundGateFacts): { readonly subjects: str
     }
     amendmentRefs.push(amendment.evidenceRef);
     for (const path of amendment.paths) {
-      if (isPlainRepoPath(path) && !facts.unreadablePaths.has(path)) amendedPaths.add(path);
+      if (isPlainRepoPath(path) && !unreadable.has(path)) amendedPaths.add(path);
     }
   }
-  const subjects = facts.scope.contractTests.filter(
-    (path) => facts.unreadablePaths.has(path) || !isPlainRepoPath(path) || !amendedPaths.has(path),
+  const subjects = facts.contractTests.filter(
+    (path) => unreadable.has(path) || !isPlainRepoPath(path) || !amendedPaths.has(path),
   );
-  return { subjects, refs: validIds(facts.evidenceRefs, facts.scope.evidenceRefs, amendmentRefs) };
+  return { subjects, refs: collectIds(facts.evidenceRefs, facts.scope.evidenceRefs, amendmentRefs) };
 }
 
-function partitionOutOfScope(facts: BoundGateFacts): {
-  readonly unjustified: string[];
-  readonly justified: string[];
-  readonly justificationRefs: Id[];
-} {
-  if (facts.scope.status !== "present" || facts.scope.outOfScopePaths.length === 0) {
-    return { unjustified: [], justified: [], justificationRefs: [] };
-  }
+function partitionOutOfScope(
+  facts: BoundGateFacts,
+  unreadable: ReadonlySet<string>,
+): { readonly unjustified: string[]; readonly justified: string[]; readonly justificationRefs: Id[] } {
+  if (facts.outOfScopePaths.length === 0) return { unjustified: [], justified: [], justificationRefs: [] };
   const unjustified: string[] = [];
   const justified: string[] = [];
   const usedRefs: (Id | undefined)[] = [];
 
-  for (const path of facts.scope.outOfScopePaths) {
+  for (const path of facts.outOfScopePaths) {
     const matches =
-      !facts.unreadablePaths.has(path) && isPlainRepoPath(path)
+      !unreadable.has(path) && isPlainRepoPath(path)
         ? facts.justifications.filter(
             (j) => j.path === path && j.headRevision === facts.headRevision && j.reason.trim().length > 0,
           )
@@ -84,7 +85,7 @@ function partitionOutOfScope(facts: BoundGateFacts): {
   return {
     unjustified,
     justified,
-    justificationRefs: validIds(facts.evidenceRefs, facts.scope.evidenceRefs, usedRefs),
+    justificationRefs: collectIds(facts.evidenceRefs, facts.scope.evidenceRefs, usedRefs),
   };
 }
 
@@ -98,10 +99,11 @@ function shipQuestions(o4?: GateRuleFinding, o5?: GateRuleFinding): GateFinding[
   return [reversibility, risk, { question: "toggle", answer: "undetermined", basis: "not_judged", findingIds: [] }];
 }
 
-function assessBoundGate(facts: BoundGateFacts): GateFinding {
+export function assessBoundGate(facts: BoundGateFacts): GateFinding {
   const findings: GateRuleFinding[] = [];
   const ownerReasons: GateOwnerReason[] = [];
   const seenOwnerReasons = new Set<GateOwnerReason>();
+  const unreadable = new Set(facts.unreadablePaths);
   let firstBlockingCode: GateReasonCode | undefined;
 
   const pushFinding = (
@@ -142,36 +144,37 @@ function assessBoundGate(facts: BoundGateFacts): GateFinding {
     return pushFinding(rule, "asks_owner", code, subjects, refs);
   };
 
+  const topRefs = collectIds(facts.evidenceRefs);
+
   // Blocking rules in table priority order: B1, B2, B7, B3, B4, B5, B6.
-  if (!facts.isShipGate) addBlock("B1", "unsupported_gate_kind", [], facts.evidenceRefs);
-  if (facts.mergePolicy === "forbidden") addBlock("B2", "merge_forbidden", [], facts.evidenceRefs);
-  if (branchHeadMoved(facts)) addBlock("B7", "head_moved", [], validIds(facts.evidenceRefs, facts.branch.evidenceRefs));
-  if (facts.ci.status === "red") addBlock("B3", "ci_failed", [], validIds(facts.ci.evidenceRefs, facts.evidenceRefs));
+  if (facts.gateKind !== "ship") addBlock("B1", "unsupported_gate_kind", [], topRefs);
+  if (facts.mergePolicy === "forbidden") addBlock("B2", "merge_forbidden", [], topRefs);
+  if (branchHeadMoved(facts))
+    addBlock("B7", "head_moved", [], collectIds(facts.evidenceRefs, facts.branch.evidenceRefs));
+  if (facts.ci.status === "red") addBlock("B3", "ci_failed", [], collectIds(facts.ci.evidenceRefs, facts.evidenceRefs));
   if (
     facts.validation.status === "present" &&
     (!facts.validation.passed || facts.validation.headRevision !== facts.headRevision)
   ) {
-    addBlock("B4", "validation_failed", [], validIds(facts.validation.evidenceRefs, facts.evidenceRefs));
+    addBlock("B4", "validation_failed", [], collectIds(facts.validation.evidenceRefs, facts.evidenceRefs));
   }
-  const unamended = unamendedContractPaths(facts);
+  const unamended = unamendedContractPaths(facts, unreadable);
   if (unamended.subjects.length > 0) addBlock("B5", "contract_unamended", unamended.subjects, unamended.refs);
-  const outOfScope = partitionOutOfScope(facts);
+  const outOfScope = partitionOutOfScope(facts, unreadable);
   if (outOfScope.unjustified.length > 0) {
-    addBlock("B6", "out_of_scope", outOfScope.unjustified, validIds(facts.evidenceRefs, facts.scope.evidenceRefs));
+    addBlock("B6", "out_of_scope", outOfScope.unjustified, collectIds(facts.evidenceRefs, facts.scope.evidenceRefs));
   }
 
   // Owner-review rules in table order: O1..O8.
   if (facts.policy !== "two_way_auto" || facts.mergePolicy === "human_only") {
-    addOwner("O1", "policy_always_ask", [], facts.evidenceRefs);
+    addOwner("O1", "policy_always_ask", [], topRefs);
   }
-  if (facts.policy === "two_way_auto") addOwner("O2", "auto_ship_unavailable", [], facts.evidenceRefs);
-  if (facts.labels.untrusted) addOwner("O3", "tainted_change", [], validIds(facts.evidenceRefs, facts.labels.uSources));
+  if (facts.policy === "two_way_auto") addOwner("O2", "auto_ship_unavailable", [], topRefs);
+  if (facts.labels.untrusted)
+    addOwner("O3", "tainted_change", [], collectIds(facts.evidenceRefs, facts.labels.uSources));
   const o4 =
-    facts.protectedPaths.length > 0
-      ? addOwner("O4", "protected_path", facts.protectedPaths, facts.evidenceRefs)
-      : undefined;
-  const o5 =
-    facts.oneWayPaths.length > 0 ? addOwner("O5", "one_way_door", facts.oneWayPaths, facts.evidenceRefs) : undefined;
+    facts.protectedPaths.length > 0 ? addOwner("O4", "protected_path", facts.protectedPaths, topRefs) : undefined;
+  const o5 = facts.oneWayPaths.length > 0 ? addOwner("O5", "one_way_door", facts.oneWayPaths, topRefs) : undefined;
 
   if (facts.steers.status === "present") {
     const unresolved = facts.steers.steers.filter((s) => s.state !== "satisfied" && s.state !== "superseded");
@@ -181,7 +184,7 @@ function assessBoundGate(facts: BoundGateFacts): GateFinding {
         "O6",
         "steer_unresolved",
         subjects,
-        validIds(
+        collectIds(
           facts.steers.evidenceRefs,
           unresolved.map((s) => s.citationRef),
         ),
@@ -203,7 +206,7 @@ function assessBoundGate(facts: BoundGateFacts): GateFinding {
   }
   if (facts.ci.status === "missing") addMissing("ci_result", facts.ci.evidenceRefs);
   else if (facts.ci.status === "running") addMissing("ci_running", facts.ci.evidenceRefs);
-  if (missing.length > 0) addOwner("O7", "evidence_missing", missing, validIds(...missingRefs));
+  if (missing.length > 0) addOwner("O7", "evidence_missing", missing, collectIds(...missingRefs));
 
   if (outOfScope.justified.length > 0) {
     addOwner("O8", "out_of_scope_justified", outOfScope.justified, outOfScope.justificationRefs);
@@ -238,7 +241,7 @@ export function assessGate(facts: GateFacts): GateFinding {
           code: "inputs_unbound",
           subjects: bound.unboundInputs.slice(0, SUBJECT_LIMIT),
           subjectCount: bound.unboundInputs.length,
-          evidenceRefs: bound.evidenceRefs,
+          evidenceRefs: collectIds(bound.evidenceRefs),
         },
       ],
       ci: "missing",

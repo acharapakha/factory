@@ -3,6 +3,7 @@ export { gateAssessmentTransition, startGateAssessment } from "./gate-assessment
 export type {
   AmendmentApproverRole,
   BlockingRuleId,
+  BoundGateFacts,
   BranchExpectation,
   GateAssessmentEffect,
   GateAssessmentEvent,

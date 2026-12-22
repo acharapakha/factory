@@ -91,6 +91,11 @@ export function cleanFacts(overrides: Partial<GateFacts> = {}): GateFacts {
   };
 }
 
+/** Builds a `GateFacts` fixture with arbitrary untyped overrides for trust-boundary tests. */
+export function rawFacts(overrides: Record<string, unknown>): GateFacts {
+  return { ...cleanFacts(), ...overrides } as GateFacts;
+}
+
 /** Wraps a `GateFinding` in a `GateAssessment` envelope to check against `contracts` validators and rules. */
 export function toAssessmentRecord(facts: GateFacts, finding: GateFinding): GateAssessment {
   return {
@@ -99,7 +104,7 @@ export function toAssessmentRecord(facts: GateFacts, finding: GateFinding): Gate
     scope: { projectId: projectId("proj-1"), itemId: itemId("item-1"), traversalId: "trav-1" },
     operationKey: "op-1",
     baseRevision: BASE_REV,
-    headRevision: facts.headRevision,
+    ...(facts.headRevision.length > 0 ? { headRevision: facts.headRevision } : {}),
     policyVersion: "pol-1",
     inputDigest: DIGEST_A,
     questions: finding.questions,
