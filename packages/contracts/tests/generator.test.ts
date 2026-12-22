@@ -66,6 +66,7 @@ test("each profile rule fails its own fixture and nothing else", () => {
     "generic-template",
     "id-matches-path",
     "instant-pattern",
+    "integer-bounds",
     "keyword-not-allowed",
     "meta-schema",
     "name-unique",
@@ -85,6 +86,73 @@ test("each profile rule fails its own fixture and nothing else", () => {
     assert.equal(r.code, 1, dir);
     assert.deepEqual(r.rules, [rule], dir);
   }
+});
+
+// Why: the wire key pattern is checked at runtime, but callers must not be able to mutate a map.
+test("a declared map generates a readonly record", () => {
+  withCopyOfSet((dir) => {
+    const generated = run(["generate", "--root", dir]);
+    assert.equal(generated.code, 0, generated.err);
+    const source = readFileSync(join(dir, "generated/types/sample/Envelope.ts"), "utf8");
+    assert.match(source, /labels: Readonly<Record<string, string>>/);
+  });
+});
+
+/** A one-schema root with one declared property, for single-defect checks. */
+function withProperty(property: string, body: (dir: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "contracts-one-"));
+  try {
+    mkdirSync(join(dir, "schemas", "t"), { recursive: true });
+    writeFileSync(
+      join(dir, "schemas", "t", "Shape.schema.yaml"),
+      [
+        "$schema: https://json-schema.org/draft/2020-12/schema",
+        "$id: urn:factory:t:Shape:1",
+        "type: object",
+        "additionalProperties: false",
+        "required: [p]",
+        "properties:",
+        `  p: ${property}`,
+        "",
+      ].join("\n"),
+    );
+    body(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Why: a map of free values has no value schema keyword; the generator must type it unknown, not crash.
+test("a map whose value schema is empty generates unknown values", () => {
+  withProperty('{ type: object, x-factory-map: { key: "^[a-z]+$" }, additionalProperties: {} }', (dir) => {
+    const generated = run(["generate", "--root", dir]);
+    assert.equal(generated.code, 0, generated.err);
+    assert.match(readFileSync(join(dir, "generated/types/t/Shape.ts"), "utf8"), /p: Readonly<Record<string, unknown>>/);
+  });
+});
+
+// Why: a literal that already pins the value to safe integers needs no range beside it.
+test("typed integer literals that are all safe need no minimum and maximum", () => {
+  for (const property of [
+    "{ type: integer, const: 1 }",
+    "{ type: integer, enum: [1, 2, 3] }",
+    '{ type: [integer, "null"], enum: [1, 2, null] }',
+  ]) {
+    withProperty(property, (dir) => {
+      assert.deepEqual(
+        findings(["check", "--only", "profile", "--root", dir]),
+        { code: 0, rules: [], files: [] },
+        property,
+      );
+    });
+  }
+});
+
+// Why: a typed integer literal outside the safe range is still unsafe, range or no range.
+test("a typed integer enum with an unsafe member fails integer-bounds", () => {
+  withProperty("{ type: integer, enum: [1, 9007199254740992] }", (dir) => {
+    assert.deepEqual(findings(["check", "--only", "profile", "--root", dir]).rules, ["integer-bounds"]);
+  });
 });
 
 // Why: the shared set uses every construct the profile allows; a false positive would block real schemas.
