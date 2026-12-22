@@ -278,7 +278,7 @@
           "required": ["detectionId", "ruleId", "targetCount"],
           "properties": {
             "detectionId": { "$ref": "#/components/schemas/Id_v1/schema" },
-            "ruleId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "ruleId": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,47}$" },
             "targetCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
           }
         }

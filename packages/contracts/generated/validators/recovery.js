@@ -8,7 +8,7 @@ const schema31 = {
   $id: "urn:factory:recovery:DivergenceReport:1",
   title: "DivergenceReport",
   description:
-    "The result of recovery.checkDivergence.v1: the scope is consistent (with no unread checks), flagged with at least one divergence (and any checks that did not finish), or incomplete when no divergence was found but at least one check could not be read. A report never changes control state.",
+    "The result of recovery.checkDivergence.v1: the scope is consistent (with no unread checks), flagged with at least one divergence (each identified by a producer-derived UUIDv5, plus any checks that did not finish), or incomplete when no divergence was found but at least one check could not be read. A report never changes control state.",
   type: "object",
   discriminator: { propertyName: "variant" },
   oneOf: [
@@ -45,7 +45,10 @@ const schema31 = {
             additionalProperties: false,
             required: ["divergenceId", "check", "subjectId"],
             properties: {
-              divergenceId: { $ref: "urn:factory:common:Id:1" },
+              divergenceId: {
+                type: "string",
+                pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              },
               check: { type: "string", enum: ["R-1", "R-2", "R-4", "R-5", "R-6", "R-7", "R-9", "R-10"] },
               subjectId: { $ref: "urn:factory:common:Id:1" },
             },
@@ -269,6 +272,7 @@ function validate21(
 validate21.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 const formats0 = req0["date-time"];
 const pattern6 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
+const pattern8 = new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", "u");
 function validate20(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -808,13 +812,16 @@ function validate20(
                   if (data9.divergenceId !== undefined) {
                     let data10 = data9.divergenceId;
                     if (typeof data10 === "string") {
-                      if (!pattern4.test(data10)) {
+                      if (!pattern8.test(data10)) {
                         const err28 = {
                           instancePath: instancePath + "/divergences/" + i2 + "/divergenceId",
-                          schemaPath: "urn:factory:common:Id:1/pattern",
+                          schemaPath: "#/oneOf/1/properties/divergences/items/properties/divergenceId/pattern",
                           keyword: "pattern",
-                          params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
-                          message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+                          params: { pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" },
+                          message:
+                            'must match pattern "' +
+                            "^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" +
+                            '"',
                         };
                         if (vErrors === null) {
                           vErrors = [err28];
@@ -826,7 +833,7 @@ function validate20(
                     } else {
                       const err29 = {
                         instancePath: instancePath + "/divergences/" + i2 + "/divergenceId",
-                        schemaPath: "urn:factory:common:Id:1/type",
+                        schemaPath: "#/oneOf/1/properties/divergences/items/properties/divergenceId/type",
                         keyword: "type",
                         params: { type: "string" },
                         message: "must be string",
@@ -1396,7 +1403,7 @@ function validate20(
 }
 validate20.evaluated = { dynamicProps: true, dynamicItems: false };
 export const validateIngestRequest = validate25;
-const schema40 = {
+const schema39 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:recovery:IngestRequest:1",
   title: "IngestRequest",
@@ -1407,7 +1414,7 @@ const schema40 = {
   required: ["projectId"],
   properties: { projectId: { $ref: "urn:factory:common:ProjectId:1" }, runId: { $ref: "urn:factory:common:RunId:1" } },
 };
-const schema42 = {
+const schema41 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:RunId:1",
   title: "RunId",
@@ -1551,7 +1558,7 @@ function validate25(
 }
 validate25.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateIngestionDisposition = validate26;
-const schema43 = {
+const schema42 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:recovery:IngestionDisposition:1",
   title: "IngestionDisposition",
@@ -1608,7 +1615,7 @@ const schema43 = {
     },
   },
 };
-const schema47 = {
+const schema46 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Digest:1",
   title: "Digest",
@@ -1786,7 +1793,7 @@ function validate26(
           instancePath: instancePath + "/status",
           schemaPath: "#/properties/status/enum",
           keyword: "enum",
-          params: { allowedValues: schema43.properties.status.enum },
+          params: { allowedValues: schema42.properties.status.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {

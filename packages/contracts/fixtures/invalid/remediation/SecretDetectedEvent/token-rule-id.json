@@ -1,0 +1,8 @@
+{
+  "value": {
+    "detectionId": "det-1",
+    "ruleId": "ya29.abcdefghijklmnopqrst",
+    "targetCount": 1
+  },
+  "rejectedBy": "schema"
+}

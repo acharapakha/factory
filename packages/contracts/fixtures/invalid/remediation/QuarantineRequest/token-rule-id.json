@@ -1,0 +1,22 @@
+{
+  "value": {
+    "variant": "detect",
+    "projectId": "proj-1",
+    "detectionId": "det-1",
+    "ruleId": "ya29.abcdefghijklmnopqrst",
+    "targets": [
+      {
+        "kind": "ledger_entry",
+        "id": "ev-1",
+        "version": "1"
+      }
+    ],
+    "outsideCopies": [],
+    "causation": {
+      "variant": "command",
+      "commandId": "cmd-1",
+      "correlationId": "cor-1"
+    }
+  },
+  "rejectedBy": "schema"
+}

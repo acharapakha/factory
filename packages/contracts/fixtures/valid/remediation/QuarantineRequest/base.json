@@ -4,7 +4,13 @@
     "projectId": "proj-1",
     "detectionId": "det-1",
     "ruleId": "anthropic-oauth-token",
-    "targets": ["ev-1"],
+    "targets": [
+      {
+        "kind": "ledger_entry",
+        "id": "ev-1",
+        "version": "1"
+      }
+    ],
     "outsideCopies": [],
     "causation": {
       "variant": "command",

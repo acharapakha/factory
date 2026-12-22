@@ -725,7 +725,7 @@
       "family": "recovery",
       "name": "DivergenceReport",
       "major": 1,
-      "digest": "sha256:2a0f6fe78cdca7523b3300bf161756789034ffc13d2483a90c6f06f5d31f0f80"
+      "digest": "sha256:899f153d2a7e8a1f1293cfe47c879797e780f12234dc94b5ba1deb8d560dba21"
     },
     "urn:factory:recovery:IngestRequest:1": {
       "family": "recovery",
@@ -1013,7 +1013,7 @@
       "family": "remediation",
       "name": "QuarantineRequest",
       "major": 1,
-      "digest": "sha256:cf33a853ede6a0bca60ec4c0cb2034caa201901f0c4bdf9eb689b521945a3b40"
+      "digest": "sha256:c27cc728f70a3e38e5d79682d6c983f34118b31a0e81213e15efa4b306ff1ecc"
     },
     "urn:factory:remediation:RebuildDerivedRequest:1": {
       "family": "remediation",
@@ -1037,7 +1037,7 @@
       "family": "remediation",
       "name": "SecretDetectedEvent",
       "major": 1,
-      "digest": "sha256:e72c00847d2f0b6c32ca4787e17ceace9dca7b5f72ba42482165aa56b702212a"
+      "digest": "sha256:2f1084dddf3516e22ba9e3c546950b98f12a24b710351c1f99f5a288a7b19f1a"
     },
     "urn:factory:remediation:TombstoneRequest:1": {
       "family": "remediation",
@@ -2198,7 +2198,7 @@
       "inputDigest": "sha256:022c4d6c5f66d2ebfc700ebad4f3f4bc6aedfd60d1c3878aa4e3c23f615c0189",
       "output": ["urn:factory:recovery:DivergenceReport:1"],
       "outputDigests": {
-        "urn:factory:recovery:DivergenceReport:1": "sha256:2a0f6fe78cdca7523b3300bf161756789034ffc13d2483a90c6f06f5d31f0f80"
+        "urn:factory:recovery:DivergenceReport:1": "sha256:899f153d2a7e8a1f1293cfe47c879797e780f12234dc94b5ba1deb8d560dba21"
       },
       "identity": "none",
       "authority": "workflowControl",
@@ -2646,7 +2646,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:remediation:QuarantineRequest:1",
-      "inputDigest": "sha256:cf33a853ede6a0bca60ec4c0cb2034caa201901f0c4bdf9eb689b521945a3b40",
+      "inputDigest": "sha256:c27cc728f70a3e38e5d79682d6c983f34118b31a0e81213e15efa4b306ff1ecc",
       "output": ["urn:factory:remediation:RemediationDisposition:1"],
       "outputDigests": {
         "urn:factory:remediation:RemediationDisposition:1": "sha256:48bfb9eb4de6a972b35fbc6a665f0350155af7284833c9bc4a1c0c269a596bcd"
@@ -3150,7 +3150,7 @@
       "type": "factory.remediation.secret_detected.v1",
       "version": "1.0.0",
       "data": "urn:factory:remediation:SecretDetectedEvent:1",
-      "dataDigest": "sha256:e72c00847d2f0b6c32ca4787e17ceace9dca7b5f72ba42482165aa56b702212a",
+      "dataDigest": "sha256:2f1084dddf3516e22ba9e3c546950b98f12a24b710351c1f99f5a288a7b19f1a",
       "aggregate": "remediation",
       "producer": "remediation",
       "consumers": ["human-desk"]
@@ -3216,6 +3216,7 @@
     "receipt-disposition",
     "ref-in-project",
     "release-receipt-bound",
+    "remediation-disposition",
     "retirement-consumers-bound",
     "retirement-decision",
     "retirement-representations-bound",
@@ -3227,6 +3228,7 @@
     "step-invocation-key",
     "step-target-bound",
     "steps-distinct",
+    "summary-run-bound",
     "tool-audience",
     "tool-outage-safe",
     "tool-privileged",

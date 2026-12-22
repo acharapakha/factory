@@ -2,9 +2,10 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:remediation:QuarantineRequest:1
 title: QuarantineRequest
 description: >-
-  Input to remediation.quarantine.v1: detect a leaked secret and mark targets or outside copies (at least
-  one of the two lists must be non-empty), contain the incident once runs are fenced and the value is
-  blocked outbound, or clear a false positive under an approved T2 owner approval.
+  Input to remediation.quarantine.v1: detect a leaked secret and mark versioned targets or outside copies
+  (at least one of the two lists must be non-empty), contain the incident once runs are fenced and the
+  value is blocked outbound, or clear a false positive under an approved T2 owner approval with a reference
+  to stored evidence.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
@@ -15,12 +16,19 @@ oneOf:
       variant: { const: detect }
       projectId: { $ref: "urn:factory:common:ProjectId:1" }
       detectionId: { $ref: "urn:factory:common:Id:1" }
-      ruleId: { $ref: "urn:factory:common:Id:1" }
+      ruleId: { type: string, pattern: "^[a-z][a-z0-9-]{1,47}$" }
       targets:
         type: array
         uniqueItems: true
         x-factory-set: true
-        items: { $ref: "urn:factory:common:Id:1" }
+        items:
+          type: object
+          additionalProperties: false
+          required: [kind, id, version]
+          properties:
+            kind: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+            id: { $ref: "urn:factory:common:Id:1" }
+            version: { $ref: "urn:factory:common:Id:1" }
       outsideCopies:
         type: array
         uniqueItems: true
@@ -37,11 +45,11 @@ oneOf:
       causation: { $ref: "urn:factory:common:Causation:1" }
   - type: object
     additionalProperties: false
-    required: [variant, projectId, detectionId, approvalId, reason, causation]
+    required: [variant, projectId, detectionId, approvalId, reasonRef, causation]
     properties:
       variant: { const: clear }
       projectId: { $ref: "urn:factory:common:ProjectId:1" }
       detectionId: { $ref: "urn:factory:common:Id:1" }
       approvalId: { $ref: "urn:factory:common:Id:1" }
-      reason: { type: string, minLength: 1, maxLength: 512 }
+      reasonRef: { $ref: "urn:factory:common:Id:1" }
       causation: { $ref: "urn:factory:common:Causation:1" }

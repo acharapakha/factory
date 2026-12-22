@@ -56,6 +56,8 @@ export const RULES = [
   "tool-privileged",
   "correction-chain",
   "quarantine-targets",
+  "remediation-disposition",
+  "summary-run-bound",
   ...WORK_RULES,
 ] as const;
 export type RuleName = (typeof RULES)[number];
@@ -1211,6 +1213,78 @@ function quarantineTargets(node: Readonly<Record<string, unknown>>, path: string
   ];
 }
 
+type RemediationState =
+  | "clean"
+  | "quarantined"
+  | "contained"
+  | "rotated_verified"
+  | "tombstoned"
+  | "derived_rebuilt"
+  | "closed"
+  | "cleared_false_positive";
+
+/** Per-state compatibility table for RemediationDisposition: still_active only in contained, nothing remaining from tombstoned onward. */
+const REMEDIATION_STATE_RULES: Readonly<
+  Record<RemediationState, { readonly allowStillActive: boolean; readonly allowRemaining: boolean }>
+> = {
+  clean: { allowStillActive: false, allowRemaining: true },
+  quarantined: { allowStillActive: false, allowRemaining: true },
+  contained: { allowStillActive: true, allowRemaining: true },
+  rotated_verified: { allowStillActive: false, allowRemaining: true },
+  tombstoned: { allowStillActive: false, allowRemaining: false },
+  derived_rebuilt: { allowStillActive: false, allowRemaining: false },
+  closed: { allowStillActive: false, allowRemaining: false },
+  cleared_false_positive: { allowStillActive: false, allowRemaining: true },
+};
+
+function isRemediationState(value: unknown): value is RemediationState {
+  return typeof value === "string" && Object.hasOwn(REMEDIATION_STATE_RULES, value);
+}
+
+/** RemediationDisposition must pair still_active only with contained and have no remaining entries from tombstoned onward. */
+function remediationDisposition(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.remediationId !== "string" ||
+    !isRemediationState(node.state) ||
+    !Array.isArray(node.remaining) ||
+    !Array.isArray(node.affectedRunIds)
+  ) {
+    return [];
+  }
+  const rule = REMEDIATION_STATE_RULES[node.state];
+  const out: RuleViolation[] = [];
+  if (node.rotation === "still_active" && !rule.allowStillActive) {
+    out.push({
+      rule: "remediation-disposition",
+      path: `${path}/rotation`,
+      what: `rotation still_active is not valid in state ${node.state}`,
+    });
+  }
+  if (node.remaining.length > 0 && !rule.allowRemaining) {
+    out.push({
+      rule: "remediation-disposition",
+      path: `${path}/remaining`,
+      what: `remaining must be empty in state ${node.state}`,
+    });
+  }
+  return out;
+}
+
+/** RecordSummaryRequest's runId must equal its outcome's runId. */
+function summaryRunBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (typeof node.runId !== "string" || !isRecord(node.outcome) || typeof node.outcome.runId !== "string") {
+    return [];
+  }
+  if (node.outcome.runId === node.runId) return [];
+  return [
+    {
+      rule: "summary-run-bound",
+      path: `${path}/outcome/runId`,
+      what: `outcome runId ${node.outcome.runId} does not match summary runId ${node.runId}`,
+    },
+  ];
+}
+
 function pointer(key: string): string {
   return key.replaceAll("~", "~0").replaceAll("/", "~1");
 }
@@ -1282,6 +1356,8 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...usageCorrection(node, path),
       ...toolPrivileged(node, path),
       ...quarantineTargets(node, path),
+      ...remediationDisposition(node, path),
+      ...summaryRunBound(node, path),
       ...workRules(node, path, context.meter),
     ]) {
       out.push(violation);

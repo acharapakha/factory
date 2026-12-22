@@ -35,9 +35,13 @@ const CAUSATION = {
   correlationId: "cor-1",
 } as const;
 
+const DIVERGENCE_UUID_V5 = "86f27503-dc26-587d-a258-4ee234574c5b";
+const DIVERGENCE_UUID_V4 = "86f27503-dc26-487d-a258-4ee234574c5b";
+
 // Why: a failed reconciliation read must never be reported as consistent; consistent with unread checks
-// and unknown check codes must both fail, while incomplete must name at least one unread check.
-test("DivergenceReport rejects consistent with unread checks, accepts incomplete, and closes the check set", () => {
+// and unknown check codes must both fail, while incomplete must name at least one unread check, and
+// divergenceId must be a UUIDv5 (derivation is checked by the producer).
+test("DivergenceReport rejects consistent with unread checks, accepts incomplete, closes the check set, and requires UUIDv5 divergenceId", () => {
   const base = { scope: { projectId: "proj-1" }, checkedAt: "2026-12-22T10:00:00.000Z" };
 
   assert.equal(validateDivergenceReport({ variant: "consistent", ...base }), true);
@@ -51,7 +55,7 @@ test("DivergenceReport rejects consistent with unread checks, accepts incomplete
     validateDivergenceReport({
       variant: "flagged",
       ...base,
-      divergences: [{ divergenceId: "div-1", check: "R-4", subjectId: "item-1" }],
+      divergences: [{ divergenceId: DIVERGENCE_UUID_V5, check: "R-4", subjectId: "item-1" }],
       unread: ["R-10"],
     }),
     true,
@@ -60,7 +64,23 @@ test("DivergenceReport rejects consistent with unread checks, accepts incomplete
     validateDivergenceReport({
       variant: "flagged",
       ...base,
-      divergences: [{ divergenceId: "div-1", check: "R-3", subjectId: "item-1" }],
+      divergences: [{ divergenceId: "div-1", check: "R-4", subjectId: "item-1" }],
+    }),
+    false,
+  );
+  assert.equal(
+    validateDivergenceReport({
+      variant: "flagged",
+      ...base,
+      divergences: [{ divergenceId: DIVERGENCE_UUID_V4, check: "R-4", subjectId: "item-1" }],
+    }),
+    false,
+  );
+  assert.equal(
+    validateDivergenceReport({
+      variant: "flagged",
+      ...base,
+      divergences: [{ divergenceId: DIVERGENCE_UUID_V5, check: "R-3", subjectId: "item-1" }],
     }),
     false,
   );
@@ -83,15 +103,17 @@ test("IngestRequest accepts project-wide and per-run scopes and is bound to reco
   assert.equal(decl?.input, "urn:factory:recovery:IngestRequest:1");
 });
 
-// Why: quarantine drives detect, contain and clear transitions; detect with neither targets nor outside
-// copies would open an empty incident and must be refused by quarantine-targets.
-test("QuarantineRequest validates detect, contain and clear and rejects detect with no targets or outside copies", () => {
+// Why: quarantine drives detect, contain and clear transitions; targets identify (kind, id, version)
+// in a closed shape, ruleId is a short lowercase identifier without dots, clear references stored
+// evidence instead of free text, and detect with neither targets nor outside copies is refused.
+test("QuarantineRequest validates versioned targets, tight ruleId, evidence-referenced clear, and non-empty detect", () => {
+  const target = { kind: "ledger_entry", id: "ev-1", version: "1" };
   const detectTargets = {
     variant: "detect",
     projectId: "proj-1",
     detectionId: "det-1",
     ruleId: "anthropic-oauth-token",
-    targets: ["ev-1"],
+    targets: [target],
     outsideCopies: [],
     causation: CAUSATION,
   };
@@ -103,7 +125,7 @@ test("QuarantineRequest validates detect, contain and clear and rejects detect w
     projectId: "proj-1",
     detectionId: "det-1",
     approvalId: "app-1",
-    reason: "Confirmed synthetic test fixture",
+    reasonRef: "ev-clear-1",
     causation: CAUSATION,
   };
 
@@ -116,9 +138,30 @@ test("QuarantineRequest validates detect, contain and clear and rejects detect w
     checkRules(detectEmpty).map((v) => v.rule),
     ["quarantine-targets"],
   );
+  // Bare IDs, missing version, or open extra fields on targets are rejected.
+  assert.equal(validateQuarantineRequest({ ...detectTargets, targets: ["ev-1"] }), false);
+  assert.equal(validateQuarantineRequest({ ...detectTargets, targets: [{ kind: "artifact", id: "art-1" }] }), false);
+  assert.equal(validateQuarantineRequest({ ...detectTargets, targets: [{ ...target, extra: "nope" }] }), false);
+  // Token-shaped or dotted ruleId is rejected.
+  assert.equal(validateQuarantineRequest({ ...detectTargets, ruleId: "ya29.abcdefghijklmnopqrst" }), false);
+  assert.equal(validateQuarantineRequest({ ...detectTargets, ruleId: "RuleWithCaps" }), false);
+
   assert.equal(validateQuarantineRequest(contain), true);
   assert.equal(validateQuarantineRequest(clear), true);
   assert.equal(validateQuarantineRequest({ ...clear, approvalId: undefined }), false);
+  // Free-text prose clearance reason is rejected.
+  assert.equal(
+    validateQuarantineRequest({
+      variant: "clear",
+      projectId: "proj-1",
+      detectionId: "det-1",
+      approvalId: "app-1",
+      reason: "Confirmed synthetic test fixture",
+      causation: CAUSATION,
+    }),
+    false,
+  );
+  assert.equal(validateQuarantineRequest({ ...clear, reasonRef: "free text prose" }), false);
 });
 
 // Why: tombstoning a ledger entry requires a T3 approval bound to the detection and entry;
@@ -151,29 +194,74 @@ test("RotationVerificationRequest carries projectId, detectionId, humanStepId an
 });
 
 // Why: workflow routing and tombstone loops read state, affectedRunIds, remaining entries and rotation
-// outcome from RemediationDisposition.
-test("RemediationDisposition uses secret_remediation states and carries affectedRunIds, remaining and optional rotation", () => {
-  const base = {
-    remediationId: "rem-1",
-    state: "rotated_verified",
-    completedAt: "2026-12-22T10:00:00.000Z",
-    affectedRunIds: ["run-1"],
-    remaining: ["ev-1", "ev-2"],
-    rotation: "verified",
-  };
-  assert.equal(validateRemediationDisposition(base), true);
-  assert.equal(validateRemediationDisposition({ ...base, rotation: "still_active", state: "contained" }), true);
-  const { rotation: _omitted, ...withoutRotation } = base;
-  assert.equal(validateRemediationDisposition(withoutRotation), true);
-  assert.equal(validateRemediationDisposition({ ...base, state: "applied" }), false);
+// outcome from RemediationDisposition; still_active is valid only in contained, and nothing may remain
+// from tombstoned onward.
+test("RemediationDisposition enforces state compatibility over every combination of state, rotation and remaining", () => {
+  const states = [
+    "clean",
+    "quarantined",
+    "contained",
+    "rotated_verified",
+    "tombstoned",
+    "derived_rebuilt",
+    "closed",
+    "cleared_false_positive",
+  ] as const;
+  const rotations = [undefined, "verified", "still_active"] as const;
+  const remainings = [[], ["ev-1"]] as const;
+  const noRemainingStates = new Set<string>(["tombstoned", "derived_rebuilt", "closed"]);
+
+  for (const state of states) {
+    for (const rotation of rotations) {
+      for (const remaining of remainings) {
+        const value = {
+          remediationId: "rem-1",
+          state,
+          completedAt: "2026-12-22T10:00:00.000Z",
+          affectedRunIds: ["run-1"],
+          remaining,
+          ...(rotation !== undefined ? { rotation } : {}),
+        };
+        assert.equal(validateRemediationDisposition(value), true, `${state}/${String(rotation)}/${remaining.length}`);
+        const expectedViolations =
+          (rotation === "still_active" && state !== "contained" ? 1 : 0) +
+          (remaining.length > 0 && noRemainingStates.has(state) ? 1 : 0);
+        const violations = checkRules(value);
+        assert.equal(
+          violations.length,
+          expectedViolations,
+          `${state}/${String(rotation)}/remaining=${remaining.length}: got ${JSON.stringify(violations)}`,
+        );
+        for (const v of violations) assert.equal(v.rule, "remediation-disposition");
+      }
+    }
+  }
+
+  assert.equal(
+    validateRemediationDisposition({
+      remediationId: "rem-1",
+      state: "applied",
+      completedAt: "2026-12-22T10:00:00.000Z",
+      affectedRunIds: [],
+      remaining: [],
+    }),
+    false,
+  );
 });
 
-// Why: owner leak notification consumes factory.remediation.secret_detected.v1 with no secret content.
-test("SecretDetectedEvent is published in catalogue.json and asyncapi.v1.json", () => {
+// Why: owner leak notification consumes factory.remediation.secret_detected.v1 with no secret content
+// and a registered lowercase ruleId that cannot match a token.
+test("SecretDetectedEvent rejects token-shaped ruleId and is published in catalogue.json and asyncapi.v1.json", () => {
   assert.equal(
     validateSecretDetectedEvent({ detectionId: "det-1", ruleId: "anthropic-oauth-token", targetCount: 2 }),
     true,
   );
+  assert.equal(
+    validateSecretDetectedEvent({ detectionId: "det-1", ruleId: "ya29.abcdefghijklmnopqrst", targetCount: 1 }),
+    false,
+  );
+  assert.equal(validateSecretDetectedEvent({ detectionId: "det-1", ruleId: "UpperCase", targetCount: 1 }), false);
+  assert.equal(validateSecretDetectedEvent({ detectionId: "det-1", ruleId: "a".repeat(49), targetCount: 1 }), false);
   assert.equal(
     validateSecretDetectedEvent({ detectionId: "det-1", ruleId: "anthropic-oauth-token", targetCount: -1 }),
     false,
@@ -213,6 +301,21 @@ test("context.recordSummary.v1 is declared in ./temporal and validates input and
   const invokeRaw: (input: unknown) => Promise<unknown> = wrapped.run as (input: unknown) => Promise<unknown>;
   await assert.rejects(
     () => invokeRaw({ projectId: "proj-1", runId: "run-1" }),
+    (err: unknown) => err instanceof ActivityContractError && err.code === "invalid_request",
+  );
+
+  const mismatched = {
+    projectId: "proj-1",
+    runId: "run-1",
+    outcome: { variant: "completed", runId: "run-2", resultRef: "art-2" },
+  };
+  assert.equal(validateRecordSummaryRequest(mismatched), true);
+  assert.deepEqual(
+    checkRules(mismatched).map((v) => v.rule),
+    ["summary-run-bound"],
+  );
+  await assert.rejects(
+    () => invokeRaw(mismatched),
     (err: unknown) => err instanceof ActivityContractError && err.code === "invalid_request",
   );
 });

@@ -5,6 +5,6 @@ import type { Id } from "../common/Id.ts";
  */
 export interface SecretDetectedEvent {
   detectionId: Id;
-  ruleId: Id;
+  ruleId: string;
   targetCount: number;
 }

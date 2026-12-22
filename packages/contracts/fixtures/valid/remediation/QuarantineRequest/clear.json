@@ -4,7 +4,7 @@
     "projectId": "proj-1",
     "detectionId": "det-1",
     "approvalId": "app-1",
-    "reason": "Confirmed synthetic test fixture",
+    "reasonRef": "ev-clear-1",
     "causation": {
       "variant": "command",
       "commandId": "cmd-3",

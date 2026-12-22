@@ -3,8 +3,9 @@ $id: urn:factory:recovery:DivergenceReport:1
 title: DivergenceReport
 description: >-
   The result of recovery.checkDivergence.v1: the scope is consistent (with no unread checks), flagged with
-  at least one divergence (and any checks that did not finish), or incomplete when no divergence was found
-  but at least one check could not be read. A report never changes control state.
+  at least one divergence (each identified by a producer-derived UUIDv5, plus any checks that did not
+  finish), or incomplete when no divergence was found but at least one check could not be read. A report
+  never changes control state.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
@@ -36,7 +37,9 @@ oneOf:
           additionalProperties: false
           required: [divergenceId, check, subjectId]
           properties:
-            divergenceId: { $ref: "urn:factory:common:Id:1" }
+            divergenceId:
+              type: string
+              pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
             check: { type: string, enum: [R-1, R-2, R-4, R-5, R-6, R-7, R-9, R-10] }
             subjectId: { $ref: "urn:factory:common:Id:1" }
       unread:
