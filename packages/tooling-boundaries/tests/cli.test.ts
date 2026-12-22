@@ -59,6 +59,8 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
     "fx-extra-export",
     "fx-second-cowrite",
     "fx-cowrite-table-drift",
+    "fx-cowrite-undeclared",
+    "fx-npm-alias-dep",
   ]) {
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));

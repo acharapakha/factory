@@ -4,7 +4,7 @@ import { parse } from "yaml";
 import { type CharterFrontMatter, type CoWrite, validCharters } from "./charter.ts";
 import { dependencyTarget, type Finding, type Rule } from "./checks.ts";
 import { staleFiles } from "./generate.ts";
-import { DEPENDENCY_FIELDS, type Kind, type Unit } from "./workspace.ts";
+import { DEPENDENCY_FIELDS, DEV_ONLY_KINDS, type Kind, type Unit } from "./workspace.ts";
 
 /** The persistence registry, from the workspace root. `platform-db` owns it; C2 only reads it. */
 export const REGISTRY = "packages/platform-db/schema/tables.yaml";
@@ -77,6 +77,19 @@ const DEFAULT_ENTRIES: Readonly<Record<Kind, readonly string[]>> = {
   app: [],
 };
 
+/** Kinds whose package has no runtime dependencies at all: ports are interfaces, packs are data. */
+const NO_RUNTIME_DEPENDENCIES: ReadonlySet<Kind> = new Set<Kind>(["ports", "pack"]);
+
+/**
+ * The registry package a third-party spec installs: the key, or the target of an
+ * `npm:<name>@<range>` alias. Undefined for git, URL and path specs, which no verdict names.
+ */
+function registryName(key: string, spec: string): string | undefined {
+  if (spec.startsWith("npm:")) return /^npm:((?:@[^/@]+\/)?[^@]+)(?:@|$)/.exec(spec)?.[1];
+  if (/^[a-z][a-z0-9+.-]*:/i.test(spec) || spec.includes("/")) return undefined;
+  return key;
+}
+
 /** `"workflows"` and `"./workflows"` name the same entry. */
 const entryPath = (entry: string): string => (entry === "." || entry.startsWith("./") ? entry : `./${entry}`);
 
@@ -117,6 +130,15 @@ export function checkParity(root: string, units: readonly Unit[]): Finding[] {
     for (const field of [...DEPENDENCY_FIELDS, "devDependencies"] as const) {
       const dev = field === "devDependencies";
       for (const [dependency, spec] of Object.entries(unit.manifest[field] ?? {})) {
+        if (!dev && NO_RUNTIME_DEPENDENCIES.has(charter.kind)) {
+          add(
+            "undeclared-dep",
+            manifest,
+            `${field} lists ${dependency}, but a ${charter.kind} unit has no runtime dependencies. Remove it`,
+          );
+          usedRuntime.add(dependency); // reported here, not again as a missing dependency
+          continue;
+        }
         const target = dependencyTarget(dependency, spec);
         const local = "path" in target ? byPath.get(resolve(root, unit.dir, target.path)) : byName.get(target.name);
         if (local === undefined && ("path" in target || spec.startsWith("workspace:"))) {
@@ -124,8 +146,8 @@ export function checkParity(root: string, units: readonly Unit[]): Finding[] {
           continue;
         }
         if (local !== undefined) {
-          // Workspace dev dependencies (testkit, tooling) are for tests; C3 rules their imports.
-          if (dev) continue;
+          // Dev-only units (testkit, tooling) serve tests and tools; C3 rules their imports.
+          if (dev && local.placement.ok && DEV_ONLY_KINDS.has(local.placement.kind)) continue;
           usedUnits.add(local.folder);
           if (!declared.includes(local.folder))
             add(
@@ -135,12 +157,22 @@ export function checkParity(root: string, units: readonly Unit[]): Finding[] {
             );
           continue;
         }
-        (dev ? usedDev : usedRuntime).add(dependency);
-        if (!(dev ? devExternal : runtimeExternal).has(dependency))
+        const name = registryName(dependency, spec);
+        if (name === undefined) {
           add(
             "undeclared-dep",
             manifest,
-            `${field} lists ${dependency}, which the charter's external does not list${dev ? " with dev: true" : " as a runtime package"}. Declare it with a verdict and reason, or remove it`,
+            `${field} lists ${dependency} as ${spec}, which is not a registry package, so no external verdict can name it. Depend on a registry version`,
+          );
+          continue;
+        }
+        // The key counts as used too, so an alias is reported once, as undeclared.
+        for (const used of [name, dependency]) (dev ? usedDev : usedRuntime).add(used);
+        if (!(dev ? devExternal : runtimeExternal).has(name))
+          add(
+            "undeclared-dep",
+            manifest,
+            `${field} lists ${name === dependency ? name : `${dependency} (${name})`}, which the charter's external does not list${dev ? " with dev: true" : " as a runtime package"}. Declare it with a verdict and reason, or remove it`,
           );
       }
     }
@@ -214,7 +246,7 @@ function checkTables(
 
   const coWriters = all.flatMap(({ file, charter }) => {
     const coWrite = charter.tables?.co_writes;
-    return coWrite === undefined || coWrite === "none" ? [] : [{ file, coWrite }];
+    return coWrite === undefined || coWrite === "none" ? [] : [{ file, charter, coWrite }];
   });
   if (coWriters.length > 1) {
     for (const { file } of coWriters)
@@ -241,6 +273,12 @@ function checkTables(
 
   for (const { file, charter } of all) {
     const tables = charter.tables;
+    if (charter.kind !== "feature" && (tables?.owns !== undefined || coWriters.some((c) => c.file === file)))
+      add(
+        "tables-drift",
+        file,
+        `a ${charter.kind} unit declares owns or co_writes, but only features own or co-write tables. Move them to the owning feature`,
+      );
     if (charter.kind === "feature") {
       const registered = [...registry.owners].filter(([, owner]) => owner === charter.name).map(([t]) => t);
       const owns = tables?.owns ?? [];
@@ -258,13 +296,27 @@ function checkTables(
         file,
         `appends [${list(notPlatform)}], which ${REGISTRY} does not list as platform-appended. Append only to platform tables`,
       );
+    const unknown = (tables?.reads ?? []).filter((t) => !registry.owners.has(t));
+    if (unknown.length > 0)
+      add(
+        "tables-drift",
+        file,
+        `reads [${list(unknown)}], which ${REGISTRY} does not list. Read only registered tables`,
+      );
   }
 
+  const expected = registry.coWrite;
   const [only] = coWriters;
   if (coWriters.length === 1 && only !== undefined) {
-    const expected = registry.coWrite;
     const { activity, tables, owner } = only.coWrite;
-    if (
+    const feature = activity.split(".")[0];
+    if (feature !== only.charter.name)
+      add(
+        "cowrite-table-drift",
+        only.file,
+        `declares co_writes for ${activity}, an activity of ${feature}, not of ${only.charter.name}. Only the activity's own feature declares its co-write`,
+      );
+    else if (
       expected === undefined ||
       expected.activity !== activity ||
       expected.owner !== owner ||
@@ -276,6 +328,17 @@ function checkTables(
         expected === undefined
           ? `declares co_writes, but ${REGISTRY} records no co-write exception. Remove it`
           : `co_writes is ${activity} on [${list(tables)}] for ${owner}, but ${REGISTRY} records ${expected.activity} on [${list(expected.tables)}] for ${expected.owner}. Make them match`,
+      );
+  }
+  // The registry's exception must be declared once its feature exists.
+  const holder = expected?.activity.split(".")[0];
+  if (coWriters.length === 0 && holder !== undefined) {
+    const declaring = all.find(({ charter }) => charter.kind === "feature" && charter.name === holder);
+    if (declaring !== undefined)
+      add(
+        "cowrite-table-drift",
+        declaring.file,
+        `${REGISTRY} records the co-write ${expected?.activity ?? ""}, but this charter does not declare it. Add tables.co_writes as the registry records it`,
       );
   }
   return findings;

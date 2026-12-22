@@ -90,7 +90,10 @@ function readManifest(data: unknown): Result<PackageManifest, string> {
   if (exports !== undefined) {
     if (typeof exports === "string") manifest.exports = ["."];
     else if (typeof exports === "object" && exports !== null && !Array.isArray(exports)) {
-      const keys = Object.keys(exports);
+      // A null target excludes a subpath; it exports nothing.
+      const keys = Object.entries(exports)
+        .filter(([, target]) => target !== null)
+        .map(([key]) => key);
       // Keys that are not subpaths are conditions ("import", "default"): the whole value is ".".
       manifest.exports = keys.some((key) => key.startsWith(".")) ? keys : ["."];
     } else return err('"exports" is not a string or an object');

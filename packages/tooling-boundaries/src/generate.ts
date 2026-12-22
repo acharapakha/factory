@@ -34,12 +34,20 @@ export function render(root: string, units: readonly Unit[]): ReadonlyMap<string
   return new Map([[`${GENERATED_DIR}/units.json`, `${JSON.stringify(document, null, 2)}\n`]]);
 }
 
+/** Throws unless the nearest existing folder at or above `path` is inside the workspace, symlinks resolved. */
+function insideWorkspace(root: string, path: string): void {
+  let existing = path;
+  while (!existsSync(existing) && dirname(existing) !== existing) existing = dirname(existing);
+  const real = realpathSync(existing);
+  const top = realpathSync(root);
+  if (real !== top && !real.startsWith(`${top}${sep}`)) throw new Error(`${GENERATED_DIR} leaves the workspace`);
+}
+
 /** Files under the generated folder, by path from the workspace root. Symlinks are refused. */
 function present(root: string): string[] {
   const dir = join(root, GENERATED_DIR);
   if (!existsSync(dir)) return [];
-  const real = realpathSync(dir);
-  if (!real.startsWith(`${realpathSync(root)}${sep}`)) throw new Error(`${GENERATED_DIR} leaves the workspace`);
+  insideWorkspace(root, dir);
   const files: string[] = [];
   const walk = (path: string): void => {
     const stat = lstatSync(path);
@@ -67,6 +75,7 @@ export function staleFiles(root: string, units: readonly Unit[]): { path: string
 /** Writes the generated files and removes any other file in the generated folder. Returns what changed. */
 export function writeGenerated(root: string, units: readonly Unit[]): string[] {
   const expected = render(root, units);
+  insideWorkspace(root, join(root, GENERATED_DIR));
   mkdirSync(join(root, GENERATED_DIR), { recursive: true });
   const changed: string[] = [];
   for (const path of present(root)) {
