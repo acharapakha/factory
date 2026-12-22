@@ -1,0 +1,52 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:configuration:ProjectConfiguration:1
+title: ProjectConfiguration
+$comment: "lifecycle: draft."
+description: An immutable selection of repository defaults, checked connectors, and pinned profiles.
+type: object
+additionalProperties: false
+required: [configId, repos, connectors, profileImports]
+properties:
+  configId: { $ref: "urn:factory:common:Id:1" }
+  repos:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [repoId, codeHostInstanceId, externalRepoId, baseRef]
+      properties:
+        repoId: { $ref: "urn:factory:common:Id:1" }
+        codeHostInstanceId: { $ref: "urn:factory:common:Id:1" }
+        externalRepoId: { $ref: "urn:factory:common:Id:1" }
+        baseRef:
+          {
+            type: string,
+            pattern: '^(?!refs/)(?!.*\.\.)(?!.*\.lock(?:/|$))[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?:/[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)*$',
+          }
+  connectors:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [port, connector, slot, requiredCapabilities, connectorInstanceId, enrollmentGeneration, configDigest]
+      properties:
+        port: { type: string, enum: [code-host, work-source, secret-store] }
+        connector: { type: string, enum: [connector-github, connector-linear, connector-secrets-file] }
+        slot: { $ref: "urn:factory:common:Id:1" }
+        requiredCapabilities:
+          type: array
+          uniqueItems: true
+          x-factory-set: true
+          items: { $ref: "urn:factory:common:Id:1" }
+        connectorInstanceId: { $ref: "urn:factory:common:Id:1" }
+        enrollmentGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        configDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  profileImports:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [profileId, sourceRevision]
+      properties:
+        profileId: { $ref: "urn:factory:common:Id:1" }
+        sourceRevision: { type: integer, minimum: 0, maximum: 9007199254740991 }

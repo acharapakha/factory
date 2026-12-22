@@ -1,0 +1,30 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:projects:ProjectLifecycleCommand:1
+title: ProjectLifecycleCommand
+$comment: "lifecycle: draft."
+description: Request one lifecycle transition for the project at the revision in the command envelope.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, provisioningOperationId]
+    properties:
+      variant: { const: retry }
+      provisioningOperationId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: suspend }
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: resume }
+  - type: object
+    additionalProperties: false
+    required: [variant, stepUpProof]
+    properties:
+      variant: { const: archive }
+      stepUpProof: { $ref: "urn:factory:common:Id:1" }

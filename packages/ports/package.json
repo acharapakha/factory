@@ -27,7 +27,8 @@
     "./resource-provider": "./src/resource-provider/index.ts",
     "./resource-provider/conformance": "./src/resource-provider/conformance.ts",
     "./comms": "./src/comms/index.ts",
-    "./comms/conformance": "./src/comms/conformance.ts"
+    "./comms/conformance": "./src/comms/conformance.ts",
+    "./connector-resolver": "./src/connector-resolver/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

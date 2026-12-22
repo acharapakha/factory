@@ -1,0 +1,419 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:factory:settings:UpdateUserSettings:1",
+  "title": "UpdateUserSettings",
+  "description": "A revision-checked user settings update. Proof and grant requirements follow the touched keys.",
+  "$comment": "lifecycle: draft.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["expectedRevision", "patch"],
+  "properties": {
+    "expectedRevision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "patch": {
+      "$ref": "urn:factory:settings:SettingsPatchForUser:1"
+    },
+    "privilegedGrantRef": {
+      "$ref": "urn:factory:common:Id:1"
+    },
+    "stepUpProof": {
+      "$ref": "urn:factory:common:Id:1"
+    }
+  },
+  "allOf": [
+    {
+      "anyOf": [
+        {
+          "not": {
+            "type": "object",
+            "required": ["patch"],
+            "properties": {
+              "patch": {
+                "type": "object",
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.skills.source": true
+                    },
+                    "required": ["project.skills.source"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "pack.work_type.{id}.migrate_in_flight": true
+                    },
+                    "required": ["pack.work_type.{id}.migrate_in_flight"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "user.release.canary_scope": true
+                    },
+                    "required": ["user.release.canary_scope"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "user.release.promote_after": true
+                    },
+                    "required": ["user.release.promote_after"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "user.release.auto_rollback": true
+                    },
+                    "required": ["user.release.auto_rollback"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "intake.self_improvement.enabled": true
+                    },
+                    "required": ["intake.self_improvement.enabled"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.intake.untrusted_comments": true
+                    },
+                    "required": ["project.intake.untrusted_comments"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.release.on_partial": true
+                    },
+                    "required": ["project.release.on_partial"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.incident.auto_rollback": true
+                    },
+                    "required": ["project.incident.auto_rollback"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "channel.spawn_on_ask": true
+                    },
+                    "required": ["channel.spawn_on_ask"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.channel.steer_from_roles": true
+                    },
+                    "required": ["project.channel.steer_from_roles"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "user.attach.default_mode": true
+                    },
+                    "required": ["user.attach.default_mode"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.attach.interactive_allowed": true
+                    },
+                    "required": ["project.attach.interactive_allowed"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "session.tools": true
+                    },
+                    "required": ["session.tools"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "policy.preset": true
+                    },
+                    "required": ["policy.preset"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "policy.hard_deny": true
+                    },
+                    "required": ["policy.hard_deny"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "policy.protected_paths": true
+                    },
+                    "required": ["policy.protected_paths"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "policy.approval.action_ttl": true
+                    },
+                    "required": ["policy.approval.action_ttl"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "policy.cache_max_age": true
+                    },
+                    "required": ["policy.cache_max_age"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "policy.approval.t2_quorum_allowed": true
+                    },
+                    "required": ["policy.approval.t2_quorum_allowed"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "approvals.approver": true
+                    },
+                    "required": ["approvals.approver"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "approvals.structured_facts_model": true
+                    },
+                    "required": ["approvals.structured_facts_model"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.ship_gate.policy": true
+                    },
+                    "required": ["project.ship_gate.policy"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.boundary": true
+                    },
+                    "required": ["project.boundary"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.trust.sources": true
+                    },
+                    "required": ["project.trust.sources"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "taint.pinned_dependencies": true
+                    },
+                    "required": ["taint.pinned_dependencies"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "ci.tainted_mode": true
+                    },
+                    "required": ["ci.tainted_mode"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.ci.runners": true
+                    },
+                    "required": ["project.ci.runners"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "research.sensitive_web": true
+                    },
+                    "required": ["research.sensitive_web"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "research.release.max_bytes": true
+                    },
+                    "required": ["research.release.max_bytes"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "research.trusted_origins": true
+                    },
+                    "required": ["research.trusted_origins"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "policy.research.mode": true
+                    },
+                    "required": ["policy.research.mode"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "secrets.on_detect": true
+                    },
+                    "required": ["secrets.on_detect"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.knowledge.shared_scopes": true
+                    },
+                    "required": ["project.knowledge.shared_scopes"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "decide.thresholds.{kind}": true
+                    },
+                    "required": ["decide.thresholds.{kind}"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "decide.ship_gate.quorum_voters": true
+                    },
+                    "required": ["decide.ship_gate.quorum_voters"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "auth.allow_token_in_sandbox.claude": true
+                    },
+                    "required": ["auth.allow_token_in_sandbox.claude"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "auth.allow_token_in_sandbox.codex": true
+                    },
+                    "required": ["auth.allow_token_in_sandbox.codex"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "auth.allow_token_in_sandbox.agy": true
+                    },
+                    "required": ["auth.allow_token_in_sandbox.agy"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "decide.hosted.enabled": true
+                    },
+                    "required": ["decide.hosted.enabled"]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "stepUpProof": true
+          },
+          "required": ["stepUpProof"]
+        }
+      ]
+    },
+    {
+      "anyOf": [
+        {
+          "not": {
+            "type": "object",
+            "required": ["patch"],
+            "properties": {
+              "patch": {
+                "type": "object",
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "policy.approval.t2_quorum_allowed": true
+                    },
+                    "required": ["policy.approval.t2_quorum_allowed"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "approvals.structured_facts_model": true
+                    },
+                    "required": ["approvals.structured_facts_model"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.ship_gate.policy": true
+                    },
+                    "required": ["project.ship_gate.policy"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "secrets.on_detect": true
+                    },
+                    "required": ["secrets.on_detect"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "decide.ship_gate.quorum_voters": true
+                    },
+                    "required": ["decide.ship_gate.quorum_voters"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "auth.allow_token_in_sandbox.claude": true
+                    },
+                    "required": ["auth.allow_token_in_sandbox.claude"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "auth.allow_token_in_sandbox.codex": true
+                    },
+                    "required": ["auth.allow_token_in_sandbox.codex"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "auth.allow_token_in_sandbox.agy": true
+                    },
+                    "required": ["auth.allow_token_in_sandbox.agy"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "decide.hosted.enabled": true
+                    },
+                    "required": ["decide.hosted.enabled"]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "privilegedGrantRef": true
+          },
+          "required": ["privilegedGrantRef"]
+        }
+      ]
+    }
+  ]
+}

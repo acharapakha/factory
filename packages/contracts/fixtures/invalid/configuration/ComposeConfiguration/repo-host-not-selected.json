@@ -1,0 +1,20 @@
+{
+  "value": {
+    "repos": [
+      {
+        "repoId": "repo-1",
+        "codeHostInstanceId": "connector-1",
+        "externalRepoId": "external-1",
+        "baseRef": "main"
+      }
+    ],
+    "enrollments": [],
+    "profileImports": [
+      {
+        "profileId": "profile-1",
+        "sourceRevision": 1
+      }
+    ]
+  },
+  "rejectedBy": "configuration-repo-host"
+}

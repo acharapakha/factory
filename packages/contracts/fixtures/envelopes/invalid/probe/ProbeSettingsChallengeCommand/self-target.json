@@ -1,0 +1,15 @@
+{
+  "value": {
+    "command": {
+      "schemaId": "urn:factory:settings:IssueSettingsChallenge:1",
+      "commandId": "cmd-1",
+      "payload": {
+        "variant": "settings_write",
+        "operation": "UpdateProjectSettings",
+        "targetCommandId": "cmd-1",
+        "expectedDigest": "sha256:abababababababababababababababababababababababababababababababab"
+      }
+    }
+  },
+  "rejectedBy": "command-id-bound"
+}

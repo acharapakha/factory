@@ -1,0 +1,26 @@
+{
+  "value": {
+    "key": "project.configuration",
+    "value": "cfg-1",
+    "provenance": {
+      "layer": "project",
+      "revision": 1,
+      "mergeRule": "override",
+      "widenGate": "t3"
+    },
+    "contributors": [
+      {
+        "layer": "project",
+        "revision": 1,
+        "mergeRule": "override",
+        "widenGate": "t3"
+      }
+    ],
+    "revision": 1,
+    "policyVersion": 1,
+    "readiness": {
+      "status": "ready",
+      "codes": []
+    }
+  }
+}

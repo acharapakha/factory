@@ -1,0 +1,14 @@
+{
+  "value": {
+    "port": "work-source",
+    "slot": "default",
+    "connector": "connector-linear",
+    "requiredCapabilities": ["polling"],
+    "config": {
+      "organizationId": "org-1",
+      "clientId": "client-1",
+      "allowedTeamIds": ["team-1"],
+      "variant": "connector-linear"
+    }
+  }
+}

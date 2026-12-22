@@ -4,6 +4,7 @@ import type { CreateProjectRequest } from "../types/projects/CreateProjectReques
 import type { NonProjectOperationId } from "../types/projects/NonProjectOperationId.ts";
 import type { ProjectCapabilities } from "../types/projects/ProjectCapabilities.ts";
 import type { ProjectCreated } from "../types/projects/ProjectCreated.ts";
+import type { ProjectLifecycleCommand } from "../types/projects/ProjectLifecycleCommand.ts";
 import type { ProjectName } from "../types/projects/ProjectName.ts";
 import type { ProjectOperationId } from "../types/projects/ProjectOperationId.ts";
 
@@ -18,5 +19,6 @@ export declare const validateCreateProjectRequest: Validator<CreateProjectReques
 export declare const validateNonProjectOperationId: Validator<NonProjectOperationId>;
 export declare const validateProjectCapabilities: Validator<ProjectCapabilities>;
 export declare const validateProjectCreated: Validator<ProjectCreated>;
+export declare const validateProjectLifecycleCommand: Validator<ProjectLifecycleCommand>;
 export declare const validateProjectName: Validator<ProjectName>;
 export declare const validateProjectOperationId: Validator<ProjectOperationId>;

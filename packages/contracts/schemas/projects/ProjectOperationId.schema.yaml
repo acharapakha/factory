@@ -11,6 +11,9 @@ enum:
   - AskDesk
   - CancelWork
   - CloseAttach
+  - ComposeConfiguration
+  - ControlEnrollment
+  - ControlProjectLifecycle
   - DiscardDraft
   - ForceReleaseLease
   - GetApproval
@@ -18,20 +21,24 @@ enum:
   - GetAttachInstructions
   - GetCommand
   - GetConversation
+  - GetEffectiveSettings
   - GetEntryEvidence
   - GetHumanStep
   - GetInbox
   - GetInboxEntry
   - GetLeaseQueuePosition
   - GetProjectCapabilities
+  - GetSettingsChallenge
   - GetSpend
   - GetWorkContext
   - GetWorkStatus
   - HumanReport
   - IssueApprovalChallenge
+  - IssueSettingsChallenge
   - ListHumanSteps
   - ListLeases
   - PauseWork
+  - PrepareEnrollment
   - RegisterResource
   - ReleaseLease
   - RenewLease
@@ -42,4 +49,7 @@ enum:
   - SubmitApprovalDecision
   - SubmitAttachInstruction
   - SubmitSteer
+  - UpdateProjectSettings
+  - UploadEnrollmentSecret
+  - VerifySettingsChallenge
   - WithdrawApproval

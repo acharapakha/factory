@@ -1,0 +1,9 @@
+{
+  "value": {
+    "variant": "privileged_grant",
+    "operation": "UpdateProjectSettings",
+    "targetCommandId": "cmd-1",
+    "expectedDigest": "sha256:abababababababababababababababababababababababababababababababab",
+    "citationRef": "cite-1"
+  }
+}

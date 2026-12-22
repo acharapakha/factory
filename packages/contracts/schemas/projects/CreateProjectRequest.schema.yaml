@@ -5,7 +5,8 @@ $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
   Input to projects.create.v1: create an isolated project with its kind and optional initial settings reference.
-  requestId is the key that keeps a repeated request one request.
+  requestId is the key that keeps a repeated request one request. In a command envelope it matches commandId
+  (rule command-id-bound).
 type: object
 additionalProperties: false
 required: [requestId, name, kind]

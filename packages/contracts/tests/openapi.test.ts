@@ -79,9 +79,9 @@ test("a resolved input cannot give the caller authority", () => {
 test("the gate reports each missing schema and only ready operations are published", () => {
   const r = spawnSync(process.execPath, [CLI, "check", "--only", "http"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(rows.length, 57);
+  assert.equal(rows.length, 69);
   const pending = rows.filter((row) => row.includes("pending: true"));
-  assert.equal(pending.length, 17);
+  assert.equal(pending.length, 12);
   for (const row of pending) {
     const id = row.split("\n")[0];
     const schema = row.match(/(?:input|output)SchemaId: (urn:factory:[^\s]+)/)?.[1];
@@ -132,10 +132,32 @@ test("the gate reports each missing schema and only ready operations are publish
           "leases/{leaseId}/renew",
           "leases/{leaseId}/release",
           "leases/{leaseId}/force-release",
+          "lifecycle",
+          "enrollments/prepare",
+          "enrollments/{enrollmentId}/control",
+          "configuration/compose",
+          "enrollments/{enrollmentId}/secrets/{purpose}",
+          "settings",
+          "settings/effective",
+          "settings/challenges",
+          "settings/challenges/verify",
+          "settings/challenges/{challengeId}",
         ].map((p) => `${project}/${p}`),
       ],
     ],
-    [instance, ["/v1/instance/commands/{commandId}"]],
+    [
+      instance,
+      [
+        "/v1/instance/commands/{commandId}",
+        "/v1/instance/projects",
+        "/v1/instance/settings/user",
+        "/v1/instance/machines/{machineId}/settings",
+        "/v1/instance/settings/effective",
+        "/v1/instance/settings/challenges",
+        "/v1/instance/settings/challenges/verify",
+        "/v1/instance/settings/challenges/{challengeId}",
+      ],
+    ],
   ] as const) {
     const parsed: unknown = JSON.parse(doc);
     assert.ok(

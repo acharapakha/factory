@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:settings:EnrollmentControl:1
+title: EnrollmentControl
+$comment: "lifecycle: draft."
+description: Request verification, cancellation, or disablement of the enrollment named in the route at the expected revision. The server resolves its generation.
+type: object
+additionalProperties: false
+required: [variant, connectorInstanceId]
+properties:
+  variant: { type: string, enum: [verify, cancel, disable] }
+  connectorInstanceId: { $ref: "urn:factory:common:Id:1" }

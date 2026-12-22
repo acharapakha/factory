@@ -47,6 +47,10 @@ export type { ScheduleDuration } from "./types/common/ScheduleDuration.ts";
 export type { Scope } from "./types/common/Scope.ts";
 export type { Text } from "./types/common/Text.ts";
 export type { TurnSeq } from "./types/common/TurnSeq.ts";
+export type { ComposeConfiguration } from "./types/configuration/ComposeConfiguration.ts";
+export type { ConfigurationPreview } from "./types/configuration/ConfigurationPreview.ts";
+export type { EnrollmentPrepare } from "./types/configuration/EnrollmentPrepare.ts";
+export type { ProjectConfiguration } from "./types/configuration/ProjectConfiguration.ts";
 export type { RecordSummaryRequest } from "./types/context/RecordSummaryRequest.ts";
 export type { RecordSummaryResult } from "./types/context/RecordSummaryResult.ts";
 export type { EffectOperation } from "./types/effects/EffectOperation.ts";
@@ -210,6 +214,7 @@ export type { CreateProjectRequest } from "./types/projects/CreateProjectRequest
 export type { NonProjectOperationId } from "./types/projects/NonProjectOperationId.ts";
 export type { ProjectCapabilities } from "./types/projects/ProjectCapabilities.ts";
 export type { ProjectCreated } from "./types/projects/ProjectCreated.ts";
+export type { ProjectLifecycleCommand } from "./types/projects/ProjectLifecycleCommand.ts";
 export type { ProjectName } from "./types/projects/ProjectName.ts";
 export type { ProjectOperationId } from "./types/projects/ProjectOperationId.ts";
 export type { Publication } from "./types/publication/Publication.ts";
@@ -360,10 +365,19 @@ export type { TurnExecution } from "./types/session/TurnExecution.ts";
 export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
 export type { TurnLoss } from "./types/session/TurnLoss.ts";
 export type { TurnReservationRequest } from "./types/session/TurnReservationRequest.ts";
+export type { EffectiveSettings } from "./types/settings/EffectiveSettings.ts";
+export type { EnrollmentCheck } from "./types/settings/EnrollmentCheck.ts";
+export type { EnrollmentControl } from "./types/settings/EnrollmentControl.ts";
+export type { InstanceSettingsChallenge } from "./types/settings/InstanceSettingsChallenge.ts";
+export type { InstanceSettingsExplainRequest } from "./types/settings/InstanceSettingsExplainRequest.ts";
+export type { IssueInstanceSettingsChallenge } from "./types/settings/IssueInstanceSettingsChallenge.ts";
+export type { IssueSettingsChallenge } from "./types/settings/IssueSettingsChallenge.ts";
 export type { ItemExtensionReceipt } from "./types/settings/ItemExtensionReceipt.ts";
 export type { ItemExtensionRequest } from "./types/settings/ItemExtensionRequest.ts";
 export type { PolicyWidenDelta } from "./types/settings/PolicyWidenDelta.ts";
 export type { SettingsApplyPoint } from "./types/settings/SettingsApplyPoint.ts";
+export type { SettingsChallenge } from "./types/settings/SettingsChallenge.ts";
+export type { SettingsExplainRequest } from "./types/settings/SettingsExplainRequest.ts";
 export type { SettingsKey } from "./types/settings/SettingsKey.ts";
 export type { SettingsKeyProvenance } from "./types/settings/SettingsKeyProvenance.ts";
 export type { SettingsLayer } from "./types/settings/SettingsLayer.ts";
@@ -382,6 +396,10 @@ export type { SettingsSnapshotRequest } from "./types/settings/SettingsSnapshotR
 export type { SettingsSnapshotResult } from "./types/settings/SettingsSnapshotResult.ts";
 export type { SettingsValues } from "./types/settings/SettingsValues.ts";
 export type { SettingsWriteCommand } from "./types/settings/SettingsWriteCommand.ts";
+export type { UpdateMachineSettings } from "./types/settings/UpdateMachineSettings.ts";
+export type { UpdateProjectSettings } from "./types/settings/UpdateProjectSettings.ts";
+export type { UpdateUserSettings } from "./types/settings/UpdateUserSettings.ts";
+export type { VerifySettingsChallenge } from "./types/settings/VerifySettingsChallenge.ts";
 export type { ChangeSummary } from "./types/ship/ChangeSummary.ts";
 export type { GateAssessment } from "./types/ship/GateAssessment.ts";
 export type { GateAssessmentInput } from "./types/ship/GateAssessmentInput.ts";
@@ -516,6 +534,12 @@ export {
   validateText,
   validateTurnSeq,
 } from "./validators/common.js";
+export {
+  validateComposeConfiguration,
+  validateConfigurationPreview,
+  validateEnrollmentPrepare,
+  validateProjectConfiguration,
+} from "./validators/configuration.js";
 export { validateRecordSummaryRequest, validateRecordSummaryResult } from "./validators/context.js";
 export {
   validateEffectOperation,
@@ -697,6 +721,7 @@ export {
   validateNonProjectOperationId,
   validateProjectCapabilities,
   validateProjectCreated,
+  validateProjectLifecycleCommand,
   validateProjectName,
   validateProjectOperationId,
 } from "./validators/projects.js";
@@ -865,10 +890,16 @@ export {
   validateTurnReservationRequest,
 } from "./validators/session.js";
 export {
+  validateEnrollmentCheck,
+  validateEnrollmentControl,
+  validateInstanceSettingsChallenge,
+  validateIssueInstanceSettingsChallenge,
+  validateIssueSettingsChallenge,
   validateItemExtensionReceipt,
   validateItemExtensionRequest,
   validatePolicyWidenDelta,
   validateSettingsApplyPoint,
+  validateSettingsChallenge,
   validateSettingsKey,
   validateSettingsKeyProvenance,
   validateSettingsLayer,
@@ -878,7 +909,13 @@ export {
   validateSettingsSnapshotRequest,
   validateSettingsSnapshotResult,
   validateSettingsValues,
+  validateVerifySettingsChallenge,
 } from "./validators/settings.js";
+export {
+  validateEffectiveSettings,
+  validateInstanceSettingsExplainRequest,
+  validateSettingsExplainRequest,
+} from "./validators/settings-explain.js";
 export {
   validateSettingsPatch,
   validateSettingsPatchForMachine,
@@ -890,6 +927,11 @@ export {
   validateSettingsPatchForWorkType,
   validateSettingsWriteCommand,
 } from "./validators/settings-patch.js";
+export {
+  validateUpdateMachineSettings,
+  validateUpdateProjectSettings,
+  validateUpdateUserSettings,
+} from "./validators/settings-write.js";
 export {
   validateChangeSummary,
   validateGateAssessment,

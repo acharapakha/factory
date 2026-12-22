@@ -1,0 +1,7 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "key": "machine.parallelism.max_sessions",
+    "itemId": "item-1"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "value": {
+    "configuration": { "configId": "config-1", "repos": [], "connectors": [], "profileImports": [] },
+    "configDigest": "sha256:abababababababababababababababababababababababababababababababab",
+    "diff": []
+  }
+}

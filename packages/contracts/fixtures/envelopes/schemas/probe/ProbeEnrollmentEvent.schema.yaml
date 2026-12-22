@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:probe:ProbeEnrollmentEvent:1
+description: Holds one FactEvent instance over EnrollmentCheck.
+type: object
+additionalProperties: false
+required: [event]
+properties:
+  event: { x-factory-generic: { of: FactEvent, arg: "urn:factory:settings:EnrollmentCheck:1" } }

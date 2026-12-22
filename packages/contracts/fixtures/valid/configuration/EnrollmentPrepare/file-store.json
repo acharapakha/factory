@@ -1,0 +1,12 @@
+{
+  "value": {
+    "port": "secret-store",
+    "slot": "default",
+    "connector": "connector-secrets-file",
+    "requiredCapabilities": [],
+    "config": {
+      "storeId": "store-1",
+      "variant": "connector-secrets-file"
+    }
+  }
+}

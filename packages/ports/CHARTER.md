@@ -28,6 +28,7 @@ entries:
   - ./resource-provider/conformance
   - ./comms
   - ./comms/conformance
+  - ./connector-resolver
 ---
 
 # ports (module)
@@ -109,6 +110,7 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - `send(operation, rendered)` observes the binding again and refuses unless every fact is proven safe and the notice is the pinned one. The delivery reference follows the whole operation. `uncertain` means the notice may have been sent, and only a probe settles it; every other error means that this call sent nothing.
   - `probe(operation, observation)` compares what the caller just read with the pinned operation. A failed read or an unsafe binding is a failure, never an absence.
 - `./comms/conformance`: `commsConformance(label, open)` registers the suite for a factory that opens a fixture for any target, and `commsCases(open)` returns the same cases for testing the suite itself. The fixture controls what the connector observes and plants a login that must never come back out. A connector that dispatches also exposes its channel, so the suite can count deliveries and lose replies; for one that does not, the lost-reply case is skipped by name. Reach and step states are left to the policy and effects domains.
+- `./connector-resolver` exposes the type-only `ConnectorResolver<P>`. It takes a structural project ID and returns the bound port or a closed refusal.
 - Other ports join as entries when the parts that need them land.
 
 ## State

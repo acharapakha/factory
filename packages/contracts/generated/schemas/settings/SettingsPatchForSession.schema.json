@@ -5,7 +5,10 @@
   "description": "A change to the session layer: only keys whose max_layer is session or above (and min_layer, if set, at or below); null unsets a key.",
   "type": "object",
   "$ref": "urn:factory:settings:SettingsPatch:1",
-  "propertyNames": {
-    "enum": ["poc.time_box", "project.bindings.{role}", "policy.hard_deny"]
+  "additionalProperties": false,
+  "properties": {
+    "poc.time_box": true,
+    "project.bindings.{role}": true,
+    "policy.hard_deny": true
   }
 }

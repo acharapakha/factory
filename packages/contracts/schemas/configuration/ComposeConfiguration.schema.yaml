@@ -1,0 +1,42 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:configuration:ComposeConfiguration:1
+title: ComposeConfiguration
+$comment: "lifecycle: draft."
+description: Select repository defaults, checked enrollments, and profile revisions. Enrollment generations are compared against verified server records.
+type: object
+additionalProperties: false
+required: [repos, enrollments, profileImports]
+properties:
+  repos:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [repoId, codeHostInstanceId, externalRepoId, baseRef]
+      properties:
+        repoId: { $ref: "urn:factory:common:Id:1" }
+        codeHostInstanceId: { $ref: "urn:factory:common:Id:1" }
+        externalRepoId: { $ref: "urn:factory:common:Id:1" }
+        baseRef:
+          {
+            type: string,
+            pattern: '^(?!refs/)(?!.*\.\.)(?!.*\.lock(?:/|$))[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?:/[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)*$',
+          }
+  enrollments:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [connectorInstanceId, enrollmentGeneration]
+      properties:
+        connectorInstanceId: { $ref: "urn:factory:common:Id:1" }
+        enrollmentGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  profileImports:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [profileId, sourceRevision]
+      properties:
+        profileId: { $ref: "urn:factory:common:Id:1" }
+        sourceRevision: { type: integer, minimum: 0, maximum: 9007199254740991 }

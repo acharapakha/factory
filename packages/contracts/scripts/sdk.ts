@@ -31,7 +31,9 @@ export function readFields(o: Operation, schema: JsonObject | undefined) {
           : field.type !== "string" &&
             field.type !== "integer" &&
             field.$ref !== "urn:factory:common:Id:1" &&
-            field.$ref !== "urn:factory:common:RunId:1"),
+            field.$ref !== "urn:factory:common:RunId:1" &&
+            field.$ref !== "urn:factory:common:ItemId:1" &&
+            field.$ref !== "urn:factory:settings:SettingsKey:1"),
     )
   )
     return;
@@ -72,7 +74,7 @@ export function targetField(path: string, schema: JsonObject): string | undefine
 }
 
 export function envelope(o: Operation) {
-  return o.scope === "instance" ? "MachineCommand" : "Command";
+  return o.scope === "instance" && !o.reservedTenant ? "MachineCommand" : "Command";
 }
 
 function methodName({ operationId }: Operation) {
@@ -94,6 +96,7 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
     return s.name;
   }
   const methods = rows.map((o) => {
+    if (o.binaryUpload) return "uploadEnrollmentSecret";
     const params: string[] = [];
     const checks: string[] = [];
     const bindings: string[] = [];
@@ -103,6 +106,7 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
     let path = o.path.replace(/\{(\w+)\}/g, (_, name: string) => {
       if (name !== "projectId") params.push(`${name}:string`);
       if (name === "commandId") bindings.push("result.commandId === commandId");
+      if (name === "challengeId") bindings.push("result.challengeId === challengeId");
       if (name === "entryId" && o.method === "GET") {
         bindings.push("result.entryId === entryId");
         if (o.path.endsWith("/inbox/{entryId}")) bindings.push('result.body.value.variant === "inline"');
@@ -142,6 +146,10 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
         use("../generated/index.ts", `type ${input}`);
         params.push(`filters: ${input}${fields.some((field) => field.required) ? "" : " = {}"}`);
         checks.push(`!validate${input}(filters)`);
+        if (input === "SettingsExplainRequest")
+          bindings.push("result.key === filters.key", "result.member === filters.member");
+        if (input === "InstanceSettingsExplainRequest")
+          bindings.push("result.key === filters.key", "result.member === filters.member");
         if (o.path.endsWith("/work/{id}/conversation")) bindings.push("result.runId === filters.runId");
         setup = `const query = new URLSearchParams();
           for (const [name, value] of Object.entries(filters)) {
@@ -157,8 +165,9 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
       use("../src/generics.ts", `type ${template}`);
       use("../generated/index.ts", `type ${input}`);
       use("../src/rules.ts", "checkRules");
+      const type = `${template}<${input},"${o.inputSchemaId}">`;
       params.push(
-        `body:${template}<${input},"${o.inputSchemaId}">${o.requiresRevision ? " & { expectedRevision: string }" : ""}`,
+        `body:${o.requiresRevision ? `${type} & { expectedRevision: string }` : o.payloadRevision ? `Omit<${type}, "expectedRevision">` : type}`,
       );
       // Derive the closed envelope from the same template used for the request body.
       const schema = byId.get(`urn:factory:commands:${template}:1`)?.schema;
@@ -166,12 +175,12 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
         throw new Error(`Invalid ${template}`);
       checks.push(
         "!body",
-        `Object.keys(body).some(key=>!${JSON.stringify(Object.keys(schema.properties))}.includes(key))`,
+        `Object.keys(body).some(key=>!${JSON.stringify(Object.keys(schema.properties).filter((key) => key !== "expectedRevision" || !o.payloadRevision))}.includes(key))`,
         `body.schemaId!=="${o.inputSchemaId}"`,
         `!validate${input}(body.payload)`,
       );
       for (const [key, field] of Object.entries(schema.properties)) {
-        if (key === "schemaId" || key === "payload") continue;
+        if (key === "schemaId" || key === "payload" || (key === "expectedRevision" && o.payloadRevision)) continue;
         if (!isObject(field) || typeof field.$ref !== "string") throw new Error(`Unsupported field ${template}.${key}`);
         const bad = `!validate${guard(field.$ref)}(body.${key})`;
         checks.push(
@@ -182,27 +191,27 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
       }
       const targets = pathParameterNames(o.path).filter((name) => name === "resourceId" || name === "leaseId");
       for (const name of targets) checks.push(`body.payload.${name} !== ${name}`);
-      if (isObject(inputSchema?.properties) && Object.hasOwn(inputSchema.properties, "commandId"))
-        checks.push("body.payload.commandId !== body.commandId");
       checks.push("checkRules(body).length");
       bindings.push(
         "result.commandId === body.commandId",
         "result.originalSchemaId === body.schemaId",
         `result.operationName === ${JSON.stringify(o.operationId)}`,
       );
-      if (o.resultSchemaId)
+      if (o.resultSchemaId && o.scope === "project")
         bindings.push(
           `(result.resultingRef === undefined || result.resultingRef.schemaId === ${JSON.stringify(o.resultSchemaId)})`,
         );
     }
     const name = methodName(o);
     const url = path.includes("$") ? `\`${path}\`` : JSON.stringify(path);
-    const decision = o.operationId === "SubmitApprovalDecision";
-    if (decision) checks.push('call?.stepUp !== undefined && body.payload.decision !== "approve"');
-    params.push(decision ? "call?:ApprovalDecisionOptions" : "call?:CallOptions");
+    if (o.stepUp === "optional") checks.push('call?.stepUp !== undefined && body.payload.decision !== "approve"');
+    if (o.stepUp === "required") checks.push("call?.stepUp === undefined");
+    params.push(
+      o.stepUp === "optional" ? "call?:ApprovalDecisionOptions" : o.stepUp ? "call:StepUpOptions" : "call?:CallOptions",
+    );
     const flags = [
       `schemaId:${JSON.stringify(o.outputSchemaId)}`,
-      ...(decision ? ["stepUp:call?.stepUp"] : []),
+      ...(o.stepUp ? ["stepUp:call?.stepUp"] : []),
       ...(o.operationId === "GetEntryEvidence" ? ["attachment:true"] : []),
       ...(o.noStore ? ["noStore:true"] : []),
     ];
@@ -223,11 +232,11 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
         : `import {${members.join(",")}} from "${m}";`;
     })
     .join("\n")}
-  import {type ApprovalDecisionOptions,type CallOptions,type ClientOptions,poll,segment,transport} from "../src/http.ts";
+  import {type ApprovalDecisionOptions,type CallOptions,type ClientOptions,type StepUpOptions,poll,segment,transport} from "../src/http.ts";
 
   export function createClient(options:ClientOptions){
     const {projectId,signal:clientSignal}=options;
-    const request=transport(options);
+    const {request${rows.some((o) => o.binaryUpload) ? ",uploadEnrollmentSecret" : ""}}=transport(options);
     const operations={${methods.join(",\n")}};
     function awaitDisposition(commandId:string, call?:CallOptions){
       return projectId===undefined
