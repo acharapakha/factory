@@ -14,6 +14,7 @@
     "./github": "./github/src/index.ts",
     "./linear": "./linear/src/index.ts",
     "./linear-agent": "./linear-agent/src/index.ts",
+    "./runtime-claude": "./runtime-claude/src/index.ts",
     "./secrets-file": "./secrets-file/src/index.ts",
     "./stepup-local": "./stepup-local/src/index.ts",
     "./workspace-clone": "./workspace-clone/src/index.ts"
@@ -22,7 +23,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test '*/tests/**/*.test.ts'",
     "conformance": "node --test container-docker/tests/docker.conformance.ts",
-    "sandbox": "node --test container-docker/tests/docker.sandbox.ts"
+    "sandbox": "node --test container-docker/tests/docker.sandbox.ts",
+    "live-claude": "node --test runtime-claude/tests/claude.live.ts"
   },
   "dependencies": {
     "@acharapakha/factory-contracts": "workspace:*",
