@@ -2,8 +2,13 @@
 // worker is real in every fixture run, so a dropped result can only be simulated here.
 
 import assert from "node:assert/strict";
+import { channel } from "node:diagnostics_channel";
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { type BundleResult, matchResults } from "../src/index.ts";
+import { Worker } from "node:worker_threads";
+import { type BundleResult, FIXTURES_DIR, linkWorkspace, matchResults, runGate } from "../src/index.ts";
 
 const zones = ["packages/feature-a", "packages/feature-b"] as const;
 const requested = zones.map((zone) => ({ zone, entry: `/w/${zone}/src/workflows/index.ts` }));
@@ -24,4 +29,30 @@ test("C7 refuses worker output that repeats or reorders results", () => {
   assert.throws(() => matchResults(requested, [result(0), result(0)]), /exactly one result per zone entry/);
   assert.throws(() => matchResults(requested, [result(1), result(0)]), /exactly one result per zone entry/);
   assert.equal(matchResults(requested, [result(0), result(1)]).length, 2);
+});
+
+// Why: posting to a worker that exited between requests silently drops the next bundle.
+test("C7 starts a fresh worker after an idle exit", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "boundaries-idle-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(join(FIXTURES_DIR, "clean"), root, { recursive: true });
+  linkWorkspace(root);
+
+  const workers: Worker[] = [];
+  const starts = channel("worker_threads");
+  function record(event: unknown): void {
+    if (event && typeof event === "object" && "worker" in event && event.worker instanceof Worker)
+      workers.push(event.worker);
+  }
+  starts.subscribe(record);
+  t.after(() => starts.unsubscribe(record));
+  assert.equal((await runGate(root, ["C7"])).state, "passed");
+  const first = workers[0];
+  assert.ok(first);
+  await first.terminate();
+  // Change the tree so the second check cannot reuse the cached outcome.
+  writeFileSync(join(root, "extra.ts"), "export {};\n");
+  const next = await runGate(root, ["C7"]);
+  assert.equal(next.state, "passed", JSON.stringify(next.outcomes));
+  assert.equal(workers.length, 2);
 });
