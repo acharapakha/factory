@@ -3,7 +3,17 @@ import { test } from "node:test";
 import type { Labels } from "@acharapakha/factory-contracts";
 import { checkRules, validateGateAssessment } from "@acharapakha/factory-contracts";
 import * as decisions from "../src/index.ts";
-import { BASE_REV, cleanFacts, HEAD_REV, OTHER_REV, TAINTED_LABELS, toAssessmentRecord } from "./fixtures.ts";
+import {
+  BASE_REV,
+  CLEAN_LABELS,
+  cleanFacts,
+  HEAD_REV,
+  OTHER_REV,
+  SENSITIVE_LABELS,
+  TAINTED_LABELS,
+  TAINTED_SENSITIVE_LABELS,
+  toAssessmentRecord,
+} from "./fixtures.ts";
 
 // Why: under always_ask or a human_only merge policy, the gate must ask the owner with policy_always_ask and leave unproved questions undetermined.
 test("O1 asks the owner under always_ask or human_only merge policy with undetermined questions", () => {
@@ -46,15 +56,14 @@ test("O3 adds tainted_change when the change set is untrusted", () => {
 
 // Why: touching a protected path must report protected_path and prove high risk factually.
 test("O4 reports protected paths and marks risk as high from fact", () => {
-  const result = decisions.assessGate(
-    cleanFacts({ protectedPaths: [".github/workflows/ci.yml", "packages/domain-policy/CHARTER.md"] }),
-  );
+  const paths = [".github/workflows/ci.yml", "packages/domain-policy/CHARTER.md"];
+  const result = decisions.assessGate(cleanFacts({ changedPaths: paths, protectedPaths: paths }));
   assert.equal(result.verdict, "owner_required");
   if (result.verdict !== "owner_required") return;
   assert.deepEqual(result.reasons, ["policy_always_ask", "protected_path"]);
   const o4 = result.findings.find((f) => f.rule === "O4");
   assert.ok(o4 !== undefined);
-  assert.deepEqual(o4.subjects, [".github/workflows/ci.yml", "packages/domain-policy/CHARTER.md"]);
+  assert.deepEqual(o4.subjects, paths);
   assert.equal(o4.subjectCount, 2);
   assert.deepEqual(result.questions[1], {
     question: "risk",
@@ -66,13 +75,14 @@ test("O4 reports protected paths and marks risk as high from fact", () => {
 
 // Why: matching the one-way path list must report one_way_door and prove one_way reversibility factually.
 test("O5 reports one-way paths and marks reversibility as one_way from fact", () => {
-  const result = decisions.assessGate(cleanFacts({ oneWayPaths: ["db/migrations/001_init.sql"] }));
+  const paths = ["db/migrations/001_init.sql"];
+  const result = decisions.assessGate(cleanFacts({ changedPaths: paths, oneWayPaths: paths }));
   assert.equal(result.verdict, "owner_required");
   if (result.verdict !== "owner_required") return;
   assert.deepEqual(result.reasons, ["policy_always_ask", "one_way_door"]);
   const o5 = result.findings.find((f) => f.rule === "O5");
   assert.ok(o5 !== undefined);
-  assert.deepEqual(o5.subjects, ["db/migrations/001_init.sql"]);
+  assert.deepEqual(o5.subjects, paths);
   assert.equal(o5.subjectCount, 1);
   assert.deepEqual(result.questions[0], {
     question: "reversibility",
@@ -122,13 +132,40 @@ test("O6 reports open and disputed steers and ignores satisfied or superseded st
   assert.deepEqual(o6.evidenceRefs, ["ev-steers", "cit-2", "cit-3"]);
 });
 
-// Why: missing or running evidence must escalate to the owner naming every gap, while deferred CI for a post-approval push is not missing evidence.
-test("O7 names each missing or running evidence source and treats deferred CI as expected", () => {
-  const deferredCi = decisions.assessGate(cleanFacts({ ci: { status: "deferred" } }));
-  assert.equal(deferredCi.verdict, "owner_required");
-  if (deferredCi.verdict !== "owner_required") return;
-  assert.deepEqual(deferredCi.reasons, ["policy_always_ask"]);
-  assert.equal(deferredCi.ci, "deferred");
+// Why: missing, running, or unreadable evidence must escalate via O7, deferred CI counts only for before_push, and an observed branch without headIncludesBase counts as missing branch_state.
+test("O7 reports missing, running, unreadable sources, missing headIncludesBase, and deferred CI outside before_push", () => {
+  const deferredBeforePush = decisions.assessGate(
+    cleanFacts({
+      branch: {
+        status: "observed",
+        branchHead: null,
+        expectation: { kind: "before_push", expectedOldRevision: null },
+        headIncludesBase: true,
+      },
+      ci: { status: "deferred" },
+    }),
+  );
+  assert.equal(deferredBeforePush.verdict, "owner_required");
+  if (deferredBeforePush.verdict !== "owner_required") return;
+  assert.deepEqual(deferredBeforePush.reasons, ["policy_always_ask"]);
+  assert.equal(deferredBeforePush.ci, "deferred");
+
+  const deferredAtHead = decisions.assessGate(cleanFacts({ ci: { status: "deferred" } }));
+  assert.equal(deferredAtHead.verdict, "owner_required");
+  if (deferredAtHead.verdict !== "owner_required") return;
+  assert.equal(deferredAtHead.ci, "missing");
+  assert.deepEqual(deferredAtHead.reasons, ["policy_always_ask", "evidence_missing"]);
+  assert.deepEqual(deferredAtHead.findings.find((f) => f.rule === "O7")?.subjects, ["ci_result"]);
+
+  const missingBaseProof = decisions.assessGate(
+    cleanFacts({
+      branch: { status: "observed", branchHead: HEAD_REV, expectation: { kind: "at_head" } },
+    }),
+  );
+  assert.equal(missingBaseProof.verdict, "owner_required");
+  if (missingBaseProof.verdict !== "owner_required") return;
+  assert.deepEqual(missingBaseProof.reasons, ["policy_always_ask", "evidence_missing"]);
+  assert.deepEqual(missingBaseProof.findings.find((f) => f.rule === "O7")?.subjects, ["branch_state"]);
 
   const missingAll = decisions.assessGate(
     cleanFacts({
@@ -155,6 +192,26 @@ test("O7 names each missing or running evidence source and treats deferred CI as
   assert.ok(o7Running !== undefined);
   assert.deepEqual(o7Running.subjects, ["ci_running"]);
   assert.equal(o7Running.subjectCount, 1);
+
+  const unreadableSources = decisions.assessGate(
+    cleanFacts({
+      validation: { status: "present" } as unknown as decisions.GateValidationFacts,
+      scope: { status: "present" } as unknown as decisions.GateScopeFacts,
+      steers: { status: "present", steers: [null as unknown as decisions.GateSteer] },
+      branch: { status: "observed" } as unknown as decisions.GateBranchFacts,
+      ci: { status: "deferred" },
+    }),
+  );
+  assert.equal(unreadableSources.verdict, "owner_required");
+  const o7Unreadable = unreadableSources.findings.find((f) => f.rule === "O7");
+  assert.ok(o7Unreadable !== undefined);
+  assert.deepEqual(o7Unreadable.subjects, [
+    "validation_report",
+    "declared_scope",
+    "steer_list",
+    "branch_state",
+    "ci_result",
+  ]);
 });
 
 // Why: deploy gates are not supported yet and must fail clearly with unsupported_gate_kind rather than asking for a ship approval.
@@ -181,11 +238,24 @@ test("B2 fails when the work type mergePolicy is forbidden", () => {
 test("B7 checks at_head, before_push expectations, and base-branch inclusion", () => {
   const movedAtHead = decisions.assessGate(
     cleanFacts({
-      branch: { status: "observed", branchHead: OTHER_REV, expectation: { kind: "at_head" } },
+      branch: { status: "observed", branchHead: OTHER_REV, expectation: { kind: "at_head" }, headIncludesBase: true },
     }),
   );
   assert.equal(movedAtHead.verdict, "failed");
   if (movedAtHead.verdict === "failed") assert.equal(movedAtHead.reasonCode, "head_moved");
+  assert.equal(
+    movedAtHead.findings.some((f) => f.rule === "O7"),
+    false,
+  );
+
+  const movedWithoutBaseProof = decisions.assessGate(
+    cleanFacts({
+      branch: { status: "observed", branchHead: OTHER_REV, expectation: { kind: "at_head" } },
+    }),
+  );
+  assert.equal(movedWithoutBaseProof.verdict, "failed");
+  if (movedWithoutBaseProof.verdict === "failed") assert.equal(movedWithoutBaseProof.reasonCode, "head_moved");
+  assert.deepEqual(movedWithoutBaseProof.findings.find((f) => f.rule === "O7")?.subjects, ["branch_state"]);
 
   const firstPushClean = decisions.assessGate(
     cleanFacts({
@@ -193,11 +263,13 @@ test("B7 checks at_head, before_push expectations, and base-branch inclusion", (
         status: "observed",
         branchHead: null,
         expectation: { kind: "before_push", expectedOldRevision: null },
+        headIncludesBase: true,
       },
       ci: { status: "deferred" },
     }),
   );
   assert.equal(firstPushClean.verdict, "owner_required");
+  if (firstPushClean.verdict === "owner_required") assert.deepEqual(firstPushClean.reasons, ["policy_always_ask"]);
 
   const firstPushUnexpectedExists = decisions.assessGate(
     cleanFacts({
@@ -205,6 +277,7 @@ test("B7 checks at_head, before_push expectations, and base-branch inclusion", (
         status: "observed",
         branchHead: BASE_REV,
         expectation: { kind: "before_push", expectedOldRevision: null },
+        headIncludesBase: true,
       },
     }),
   );
@@ -219,6 +292,7 @@ test("B7 checks at_head, before_push expectations, and base-branch inclusion", (
         status: "observed",
         branchHead: BASE_REV,
         expectation: { kind: "before_push", expectedOldRevision: BASE_REV },
+        headIncludesBase: true,
       },
       ci: { status: "deferred" },
     }),
@@ -231,6 +305,7 @@ test("B7 checks at_head, before_push expectations, and base-branch inclusion", (
         status: "observed",
         branchHead: OTHER_REV,
         expectation: { kind: "before_push", expectedOldRevision: BASE_REV },
+        headIncludesBase: true,
       },
     }),
   );
@@ -286,7 +361,13 @@ test("B4 fails when validation failed or was recorded for another head revision"
 // Why: editing a contract test requires an amendment approved by the owner or an independent validator, never its own author.
 test("B5 blocks unamended or self-approved contract test edits and allows independently approved amendments", () => {
   const changedPaths = ["src/service.ts", "tests/contract.test.ts"];
-  const unamended = decisions.assessGate(cleanFacts({ changedPaths }));
+  const scope = {
+    status: "present" as const,
+    outOfScopePaths: [],
+    contractTests: ["tests/contract.test.ts"],
+    evidenceRefs: ["ev-contract"],
+  };
+  const unamended = decisions.assessGate(cleanFacts({ changedPaths, scope }));
   assert.equal(unamended.verdict, "failed");
   if (unamended.verdict === "failed") assert.equal(unamended.reasonCode, "contract_unamended");
   const b5 = unamended.findings.find((f) => f.rule === "B5");
@@ -308,7 +389,7 @@ test("B5 blocks unamended or self-approved contract test edits and allows indepe
       approverRole: "other" as const,
     },
   ]) {
-    const blocked = decisions.assessGate(cleanFacts({ changedPaths, amendments: [invalidAmendment] }));
+    const blocked = decisions.assessGate(cleanFacts({ changedPaths, scope, amendments: [invalidAmendment] }));
     assert.equal(blocked.verdict, "failed");
     if (blocked.verdict === "failed") assert.equal(blocked.reasonCode, "contract_unamended");
   }
@@ -317,6 +398,7 @@ test("B5 blocks unamended or self-approved contract test edits and allows indepe
     const allowed = decisions.assessGate(
       cleanFacts({
         changedPaths,
+        scope,
         amendments: [
           {
             paths: ["tests/contract.test.ts"],
@@ -332,11 +414,17 @@ test("B5 blocks unamended or self-approved contract test edits and allows indepe
   }
 });
 
-// Why: out-of-scope files fail with B6 unless justified by exact path, non-empty reason, and current head, which turns B6 into O8 and caps subjects at 50.
-test("B6 and O8 enforce exact-path current-head justifications and cap recorded subjects at 50", () => {
-  const withScope = (outOfScopePaths: readonly string[], justifications: readonly decisions.GatePathJustification[]) =>
+// Why: out-of-scope files fail with B6 unless justified by exact path, non-empty reason, and current head, never lifting policy-unreadable paths, and capping subjects at 50.
+test("B6 and O8 enforce exact-path current-head justifications, block unreadable paths, and cap subjects at 50", () => {
+  const withScope = (
+    outOfScopePaths: readonly string[],
+    justifications: readonly decisions.GatePathJustification[],
+    unreadablePaths: readonly string[] = [],
+  ) =>
     decisions.assessGate(
       cleanFacts({
+        changedPaths: ["src/service.ts", ...outOfScopePaths],
+        unreadablePaths,
         scope: { status: "present", outOfScopePaths, contractTests: [] },
         justifications,
       }),
@@ -354,6 +442,20 @@ test("B6 and O8 enforce exact-path current-head justifications and cap recorded 
     assert.equal(blocked.verdict, "failed");
     if (blocked.verdict === "failed") assert.equal(blocked.reasonCode, "out_of_scope");
   }
+
+  const fullwidthSlash = "src/a\uff0fb.ts";
+  const unreadableBlocked = withScope(
+    [fullwidthSlash],
+    [{ path: fullwidthSlash, reason: "exact string attempt", headRevision: HEAD_REV }],
+    [fullwidthSlash],
+  );
+  assert.equal(unreadableBlocked.verdict, "failed");
+  if (unreadableBlocked.verdict === "failed") assert.equal(unreadableBlocked.reasonCode, "out_of_scope");
+  assert.deepEqual(unreadableBlocked.findings.find((f) => f.rule === "B6")?.subjects, [fullwidthSlash]);
+  assert.equal(
+    unreadableBlocked.findings.some((f) => f.rule === "O8"),
+    false,
+  );
 
   const manyPaths = Array.from({ length: 55 }, (_, i) => `extra/file-${i + 1}.ts`);
   const validJustifications = manyPaths.map((path) => ({
@@ -376,12 +478,41 @@ test("B6 and O8 enforce exact-path current-head justifications and cap recorded 
   );
 });
 
+// Why: direct calls to assessGate with empty head, incomplete labels, or classified paths absent from changedPaths must fail closed with inputs_unbound.
+test("assessGate fails closed with inputs_unbound on unbound facts", () => {
+  const cases: readonly decisions.GateFacts[] = [
+    cleanFacts({ headRevision: "", branch: { status: "missing" }, validation: { status: "missing" } }),
+    cleanFacts({ labels: { untrusted: false, sensitive: false, uSources: ["prov-1"], sSources: [] } }),
+    cleanFacts({ labels: { untrusted: false, sensitive: false } as unknown as Labels }),
+    cleanFacts({
+      changedPaths: [],
+      scope: {
+        status: "present",
+        outOfScopePaths: ["tests/contract.test.ts"],
+        contractTests: ["tests/contract.test.ts"],
+      },
+      justifications: [{ path: "tests/contract.test.ts", reason: "claimed", headRevision: HEAD_REV }],
+    }),
+    cleanFacts({ protectedPaths: ["absent.ts"] }),
+    cleanFacts({ oneWayPaths: ["absent.sql"] }),
+    cleanFacts({ unreadablePaths: ["absent\uff0fpath.ts"] }),
+  ];
+
+  for (const facts of cases) {
+    const finding = decisions.assessGate(facts);
+    assert.equal(finding.verdict, "failed");
+    if (finding.verdict === "failed") {
+      assert.equal(finding.reasonCode, "inputs_unbound");
+    }
+  }
+});
+
 // Why: every rule that fires must be recorded in findings, and the first blocking rule in table order (B1, B2, B7, B3, B4, B5, B6) sets reasonCode.
 test("assessGate records all firing rules and selects reasonCode by table priority order", () => {
   const b7BeforeB3 = decisions.assessGate(
     cleanFacts({
       labels: TAINTED_LABELS,
-      branch: { status: "observed", branchHead: OTHER_REV, expectation: { kind: "at_head" } },
+      branch: { status: "observed", branchHead: OTHER_REV, expectation: { kind: "at_head" }, headIncludesBase: true },
       ci: { status: "red" },
       validation: { status: "present", passed: false, headRevision: HEAD_REV },
       changedPaths: ["tests/contract.test.ts", "extra.ts"],
@@ -397,250 +528,195 @@ test("assessGate records all firing rules and selects reasonCode by table priori
   );
 });
 
-/** Deterministic 32-bit PRNG (mulberry32) so property failures are 100% reproducible without global state. */
-function createRng(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+// Why: no bound combination may produce passed, owner_required always names at least one reason without blocking findings, and every output satisfies the ship contract schema and cross-field rules.
+test("focused cases: bound combinations never produce passed and every record satisfies contracts", () => {
+  const gateKinds = ["ship", "deploy"] as const;
+  const policies = ["always_ask", "two_way_auto"] as const;
+  const mergePolicies = ["ship_gate", "human_only", "forbidden"] as const;
+  const labelCases: readonly Labels[] = [CLEAN_LABELS, TAINTED_LABELS, SENSITIVE_LABELS, TAINTED_SENSITIVE_LABELS];
+  const branchCiCases: readonly {
+    readonly branch: decisions.GateBranchFacts;
+    readonly ci: decisions.GateCiFacts;
+  }[] = [
+    {
+      branch: { status: "observed", branchHead: HEAD_REV, expectation: { kind: "at_head" }, headIncludesBase: true },
+      ci: { status: "green", evidenceRefs: ["ev-ci"] },
+    },
+    {
+      branch: { status: "observed", branchHead: HEAD_REV, expectation: { kind: "at_head" }, headIncludesBase: true },
+      ci: { status: "red", evidenceRefs: ["ev-ci"] },
+    },
+    {
+      branch: { status: "observed", branchHead: HEAD_REV, expectation: { kind: "at_head" }, headIncludesBase: true },
+      ci: { status: "running", evidenceRefs: ["ev-ci"] },
+    },
+    {
+      branch: { status: "observed", branchHead: HEAD_REV, expectation: { kind: "at_head" }, headIncludesBase: true },
+      ci: { status: "deferred" },
+    },
+    {
+      branch: {
+        status: "observed",
+        branchHead: null,
+        expectation: { kind: "before_push", expectedOldRevision: null },
+        headIncludesBase: true,
+      },
+      ci: { status: "deferred" },
+    },
+    {
+      branch: { status: "observed", branchHead: HEAD_REV, expectation: { kind: "at_head" } },
+      ci: { status: "green", evidenceRefs: ["ev-ci"] },
+    },
+    {
+      branch: { status: "observed", branchHead: HEAD_REV, expectation: { kind: "at_head" }, headIncludesBase: false },
+      ci: { status: "green", evidenceRefs: ["ev-ci"] },
+    },
+    {
+      branch: { status: "missing" },
+      ci: { status: "missing" },
+    },
+  ];
+  const evidenceCases: readonly Partial<decisions.GateFacts>[] = [
+    {},
+    { validation: { status: "missing" }, scope: { status: "missing" }, steers: { status: "missing" } },
+    {
+      changedPaths: ["src/service.ts", ".github/workflows/ci.yml", "db/migrations/001.sql"],
+      protectedPaths: [".github/workflows/ci.yml"],
+      oneWayPaths: ["db/migrations/001.sql"],
+      steers: { status: "present", steers: [{ steerId: "steer-1", citationRef: "cit-1", state: "open" }] },
+    },
+    {
+      changedPaths: ["src/service.ts", "tests/contract.test.ts"],
+      scope: { status: "present", outOfScopePaths: [], contractTests: ["tests/contract.test.ts"] },
+    },
+  ];
 
-function pick<T>(rng: () => number, values: readonly [T, ...T[]]): T {
-  const idx = Math.floor(rng() * values.length);
-  return values[idx] ?? values[0];
-}
+  let checked = 0;
+  for (const gateKind of gateKinds) {
+    for (const policy of policies) {
+      for (const mergePolicy of mergePolicies) {
+        for (const labels of labelCases) {
+          for (const { branch, ci } of branchCiCases) {
+            for (const extra of evidenceCases) {
+              const facts = cleanFacts({ gateKind, policy, mergePolicy, labels, branch, ci, ...extra });
+              const finding = decisions.assessGate(facts);
+              checked += 1;
 
-function subset<T>(rng: () => number, pool: readonly T[]): T[] {
-  return pool.filter(() => rng() < 0.35);
-}
+              const verdict: string = finding.verdict;
+              assert.notEqual(verdict, "passed");
+              if (finding.verdict === "owner_required") {
+                assert.ok(finding.reasons.length >= 1);
+                assert.equal(
+                  finding.findings.some((f) => f.effect === "blocks"),
+                  false,
+                );
+              } else {
+                assert.ok(finding.findings.some((f) => f.effect === "blocks"));
+              }
 
-const PATH_POOL = [
-  "src/index.ts",
-  "packages/domain-policy/CHARTER.md",
-  "db/migrations/001.sql",
-  "tests/contract.test.ts",
-  "routes/[id]/page.ts",
-  "",
-  "/src/unreadable.ts",
-  "src/../escape.ts",
-  "src//double.ts",
-  "src\\backslash.ts",
-  "src/\u0000nul.ts",
-] as const;
-
-const LABEL_POOL: readonly [Labels, ...Labels[]] = [
-  { untrusted: false, sensitive: false, uSources: [], sSources: [] },
-  { untrusted: true, sensitive: false, uSources: ["prov-u"], sSources: [] },
-  { untrusted: false, sensitive: true, uSources: [], sSources: ["prov-s"] },
-  { untrusted: true, sensitive: true, uSources: ["prov-u"], sSources: ["prov-s"] },
-];
-
-function generateFacts(rng: () => number): decisions.GateFacts {
-  const headRevision = pick(rng, [HEAD_REV, OTHER_REV, ""]);
-  const changedPaths = subset(rng, PATH_POOL);
-  const protectedPaths = subset(rng, PATH_POOL);
-  const oneWayPaths = subset(rng, PATH_POOL);
-  const outOfScopePaths = subset(rng, PATH_POOL);
-  const contractTests = subset(rng, ["tests/contract.test.ts", "tests/api.test.ts", "/src/unreadable.ts"]);
-
-  const branch: decisions.GateBranchFacts =
-    rng() < 0.2
-      ? { status: "missing" }
-      : {
-          status: "observed",
-          branchHead: pick(rng, [HEAD_REV, BASE_REV, OTHER_REV, null]),
-          expectation:
-            rng() < 0.5
-              ? { kind: "at_head" }
-              : { kind: "before_push", expectedOldRevision: pick(rng, [null, BASE_REV, OTHER_REV]) },
-          ...(rng() < 0.7 ? { headIncludesBase: rng() < 0.7 } : {}),
-          evidenceRefs: ["ev-branch"],
-        };
-
-  const validation: decisions.GateValidationFacts =
-    rng() < 0.2
-      ? { status: "missing" }
-      : {
-          status: "present",
-          passed: rng() < 0.7,
-          headRevision: pick(rng, [HEAD_REV, OTHER_REV]),
-          evidenceRefs: ["ev-val"],
-        };
-
-  const scope: decisions.GateScopeFacts =
-    rng() < 0.2
-      ? { status: "missing" }
-      : {
-          status: "present",
-          outOfScopePaths,
-          contractTests,
-          evidenceRefs: ["ev-scope"],
-        };
-
-  const steers: decisions.GateSteerFacts =
-    rng() < 0.2
-      ? { status: "missing" }
-      : {
-          status: "present",
-          steers: subset(rng, [
-            { steerId: "steer-1", citationRef: "cit-1", state: "open" as const },
-            { steerId: "steer-2", citationRef: "cit-2", state: "disputed" as const },
-            { steerId: "steer-3", citationRef: "cit-3", state: "satisfied" as const },
-            { steerId: "steer-4", citationRef: "cit-4", state: "superseded" as const },
-          ]),
-          evidenceRefs: ["ev-steers"],
-        };
-
-  const amendments: decisions.GateContractAmendment[] =
-    rng() < 0.5
-      ? []
-      : [
-          {
-            paths: subset(rng, contractTests),
-            authorActorId: "author-1",
-            ...(rng() < 0.75 ? { approverActorId: pick(rng, ["author-1", "reviewer-1"]) } : {}),
-            ...(rng() < 0.75 ? { approverRole: pick(rng, ["owner", "validator", "author", "other"]) } : {}),
-            evidenceRef: "ev-amend",
-          },
-        ];
-
-  const justifications: decisions.GatePathJustification[] = outOfScopePaths
-    .filter(() => rng() < 0.6)
-    .map((path) => ({
-      path: rng() < 0.8 ? path : "src/*",
-      reason: pick(rng, ["needed for shared contract", "   ", ""]),
-      headRevision: pick(rng, [HEAD_REV, OTHER_REV]),
-      evidenceRef: "ev-just",
-    }));
-
-  return {
-    gateKind: pick(rng, ["ship", "ship", "ship", "deploy"]),
-    headRevision,
-    policy: pick(rng, ["always_ask", "two_way_auto"]),
-    mergePolicy: pick(rng, ["ship_gate", "human_only", "forbidden"]),
-    labels: pick(rng, LABEL_POOL),
-    changedPaths,
-    protectedPaths,
-    oneWayPaths,
-    branch,
-    ci: { status: pick(rng, ["green", "red", "running", "deferred", "missing"]), evidenceRefs: ["ev-ci"] },
-    validation,
-    scope,
-    steers,
-    amendments,
-    justifications,
-    evidenceRefs: ["ev-diff"],
-  };
-}
-
-// Why: no input may produce a passed verdict before calibrated models exist, every owner_required verdict must name at least one reason, and every output must satisfy the ship contract schema and cross-field rules.
-test("property: generated facts never produce passed, owner_required always has reasons, and records satisfy contracts", () => {
-  const rng = createRng(0xdec15104);
-  for (let i = 0; i < 600; i += 1) {
-    const facts = generateFacts(rng);
-    const finding = decisions.assessGate(facts);
-    const verdict: string = finding.verdict;
-    assert.notEqual(verdict, "passed", `iteration ${i} unexpectedly passed`);
-    if (finding.verdict === "owner_required") {
-      assert.ok(finding.reasons.length >= 1, `iteration ${i} had empty owner reasons`);
-      assert.equal(
-        finding.findings.some((f) => f.effect === "blocks"),
-        false,
-        `iteration ${i} owner_required carried a blocking finding`,
-      );
-    } else {
-      assert.ok(
-        finding.findings.some((f) => f.effect === "blocks"),
-        `iteration ${i} failed without a blocking finding`,
-      );
+              const record = toAssessmentRecord(facts, finding);
+              assert.equal(validateGateAssessment(record), true);
+              assert.deepEqual(checkRules(record), []);
+            }
+          }
+        }
+      }
     }
-
-    const record = toAssessmentRecord(facts, finding);
-    assert.equal(validateGateAssessment(record), true, `iteration ${i} failed schema validation`);
-    assert.deepEqual(checkRules(record), [], `iteration ${i} violated ship cross-field rules`);
   }
+  assert.ok(checked > 500);
 });
 
-// Why: agent justifications for out-of-scope files must never improve the verdict over having no out-of-scope files, unreadable paths must never be justifiable, and justified out-of-scope files must always add O8.
-test("property: justifications never improve the verdict over in-scope changes, reject unreadable paths, and always record O8 when lifting B6", () => {
-  const rng = createRng(0x08b6f11e);
-  const rank = (verdict: decisions.GateFinding["verdict"]): number => (verdict === "failed" ? 0 : 1);
-  const readableExtraPool = ["extra/a.ts", "extra/nested/b.ts", "routes/[id]/page.ts"] as const;
-  const unreadablePool = ["/abs/x.ts", "src/../escape.ts", "src//dup.ts", "src\\win.ts", "src/\u0000nul.ts"] as const;
+// Why: out-of-scope justifications must emit B6 for every remaining unjustified path and O8 for every justified path, never justify unreadable paths, and never improve a failed verdict.
+test("focused cases: justifications assert exact B6 and O8 partitions, block unreadable paths, and preserve verdict monotonicity", () => {
+  const readablePaths = ["extra/a.ts", "extra/b.ts", "routes/[id]/page.ts"] as const;
+  const fullwidth = "src/a\uff0fb.ts";
+  const unreadableCases = [fullwidth, "/abs/x.ts", "src/../escape.ts"] as const;
 
-  for (let i = 0; i < 400; i += 1) {
-    const sample = generateFacts(rng);
-    const contractTests = sample.scope.status === "present" ? sample.scope.contractTests : [];
-    const baseFacts: decisions.GateFacts = {
-      ...sample,
-      headRevision: HEAD_REV,
-      scope: { status: "present", outOfScopePaths: [], contractTests, evidenceRefs: ["ev-scope"] },
-      justifications: [],
-    };
-    const baseResult = decisions.assessGate(baseFacts);
+  const baselines: readonly { readonly name: string; readonly overrides: Partial<decisions.GateFacts> }[] = [
+    { name: "clean owner_required", overrides: {} },
+    { name: "two_way_auto owner_required", overrides: { policy: "two_way_auto" } },
+    { name: "ci_failed baseline", overrides: { ci: { status: "red", evidenceRefs: ["ev-ci"] } } },
+  ];
 
-    const outOfScopePaths = [pick(rng, readableExtraPool), ...subset(rng, readableExtraPool)];
+  // Every subset of readablePaths receives valid justifications; remaining readablePaths stay unjustified.
+  for (const baseline of baselines) {
+    const baseResult = decisions.assessGate(cleanFacts(baseline.overrides));
+    for (let mask = 0; mask < 1 << readablePaths.length; mask += 1) {
+      const justifiedPaths = readablePaths.filter((_, bit) => (mask & (1 << bit)) !== 0);
+      const unjustifiedPaths = readablePaths.filter((_, bit) => (mask & (1 << bit)) === 0);
 
-    // Arbitrary justifications (partial, blank, wrong head, glob, or valid): verdict is never better than baseResult.
-    const arbitraryJustifications = outOfScopePaths
-      .filter(() => rng() < 0.7)
-      .map((path) => ({
-        path: rng() < 0.75 ? path : "extra/*",
-        reason: pick(rng, ["shared type move", "  ", ""]),
-        headRevision: pick(rng, [HEAD_REV, OTHER_REV]),
-      }));
-    const withArbitrary = decisions.assessGate({
-      ...baseFacts,
-      scope: { status: "present", outOfScopePaths, contractTests, evidenceRefs: ["ev-scope"] },
-      justifications: arbitraryJustifications,
-    });
-    assert.ok(
-      rank(withArbitrary.verdict) <= rank(baseResult.verdict),
-      `iteration ${i} arbitrary justifications improved verdict`,
-    );
+      const justifications: decisions.GatePathJustification[] = [
+        ...justifiedPaths.map((path) => ({
+          path,
+          reason: `needed for ${path}`,
+          headRevision: HEAD_REV,
+          evidenceRef: "ev-just",
+        })),
+        // Invalid justifications targeting the unjustified paths must not lift B6.
+        ...unjustifiedPaths.map((path) => ({
+          path,
+          reason: "   ",
+          headRevision: HEAD_REV,
+        })),
+        ...unjustifiedPaths.map((path) => ({
+          path,
+          reason: "wrong head",
+          headRevision: OTHER_REV,
+        })),
+      ];
 
-    // Full valid justifications for every readable out-of-scope path: verdict is never better than baseResult, and O8 is always present.
-    const fullJustifications = outOfScopePaths.map((path, j) => ({
-      path,
-      reason: `reason-${i}-${j}`,
-      headRevision: HEAD_REV,
-      evidenceRef: "ev-just",
-    }));
-    const withFull = decisions.assessGate({
-      ...baseFacts,
-      scope: { status: "present", outOfScopePaths, contractTests, evidenceRefs: ["ev-scope"] },
-      justifications: fullJustifications,
-    });
-    assert.ok(
-      rank(withFull.verdict) <= rank(baseResult.verdict),
-      `iteration ${i} full justifications improved verdict`,
-    );
-    assert.ok(
-      withFull.findings.some((f) => f.rule === "O8" && f.code === "out_of_scope_justified"),
-      `iteration ${i} missing O8 finding`,
-    );
-    if (withFull.verdict === "owner_required") {
-      assert.ok(withFull.reasons.includes("out_of_scope_justified"), `iteration ${i} missing O8 in reasons`);
+      const result = decisions.assessGate(
+        cleanFacts({
+          ...baseline.overrides,
+          changedPaths: ["src/service.ts", ...readablePaths],
+          scope: { status: "present", outOfScopePaths: readablePaths, contractTests: [] },
+          justifications,
+        }),
+      );
+
+      const b6 = result.findings.find((f) => f.rule === "B6");
+      const o8 = result.findings.find((f) => f.rule === "O8");
+
+      if (unjustifiedPaths.length > 0) {
+        assert.equal(result.verdict, "failed", `${baseline.name} mask ${mask}: unjustified paths must fail`);
+        assert.deepEqual(b6?.subjects, unjustifiedPaths, `${baseline.name} mask ${mask}: B6 must list all unjustified`);
+      } else {
+        assert.equal(b6, undefined, `${baseline.name} mask ${mask}: no B6 when all readable paths justified`);
+      }
+
+      if (justifiedPaths.length > 0) {
+        assert.deepEqual(o8?.subjects, justifiedPaths, `${baseline.name} mask ${mask}: O8 must list all justified`);
+        if (result.verdict === "owner_required") {
+          assert.ok(result.reasons.includes("out_of_scope_justified"));
+        }
+      } else {
+        assert.equal(o8, undefined, `${baseline.name} mask ${mask}: no O8 when nothing justified`);
+      }
+
+      if (baseResult.verdict === "failed") {
+        assert.equal(result.verdict, "failed", `${baseline.name} mask ${mask}: justifications must not improve failed`);
+      }
     }
+  }
 
-    // Unreadable out-of-scope paths fail closed: even an identical path string in justifications cannot lift B6.
-    const unreadable = pick(rng, unreadablePool);
-    const withUnreadable = decisions.assessGate({
-      ...baseFacts,
-      scope: { status: "present", outOfScopePaths: [unreadable], contractTests, evidenceRefs: ["ev-scope"] },
-      justifications: [{ path: unreadable, reason: "attempt to justify unreadable path", headRevision: HEAD_REV }],
-    });
-    assert.equal(
-      withUnreadable.verdict,
-      "failed",
-      `iteration ${i} unreadable path ${JSON.stringify(unreadable)} did not fail`,
+  // Policy-unreadable paths (including normalization-changing fullwidth slash) can never be justified alongside readable paths.
+  for (const unreadable of unreadableCases) {
+    const outOfScopePaths = ["extra/a.ts", unreadable];
+    const result = decisions.assessGate(
+      cleanFacts({
+        changedPaths: ["src/service.ts", ...outOfScopePaths],
+        unreadablePaths: [unreadable],
+        scope: { status: "present", outOfScopePaths, contractTests: [] },
+        justifications: outOfScopePaths.map((path) => ({
+          path,
+          reason: "exact path justification",
+          headRevision: HEAD_REV,
+          evidenceRef: "ev-just",
+        })),
+      }),
     );
-    assert.ok(
-      withUnreadable.findings.some((f) => f.rule === "B6" && f.code === "out_of_scope"),
-      `iteration ${i} unreadable path ${JSON.stringify(unreadable)} bypassed B6`,
-    );
+    assert.equal(result.verdict, "failed", `${unreadable} must block even with exact justification`);
+    assert.deepEqual(result.findings.find((f) => f.rule === "B6")?.subjects, [unreadable]);
+    assert.deepEqual(result.findings.find((f) => f.rule === "O8")?.subjects, ["extra/a.ts"]);
   }
 });

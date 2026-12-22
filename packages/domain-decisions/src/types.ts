@@ -35,7 +35,7 @@ export type GateBranchFacts =
       /** Current head of the task branch on the code host, or `null` when absent. */
       readonly branchHead: string | null;
       readonly expectation: BranchExpectation;
-      /** Whether the proposed head includes the live base branch; `false` fires B7 (`head_moved`). */
+      /** Whether the proposed head includes the live base branch; `false` fires B7, absent fires O7 (`branch_state`). */
       readonly headIncludesBase?: boolean;
       readonly evidenceRefs?: readonly Id[];
     };
@@ -60,7 +60,7 @@ export type GateScopeFacts =
       readonly status: "present";
       /** Changed paths not covered by the declared scope globs (from `domain-policy` `outsideScope`). */
       readonly outOfScopePaths: readonly string[];
-      /** Exact repository paths protected as contract tests by the accepted validation contract. */
+      /** Changed paths protected as contract tests by the accepted validation contract. */
       readonly contractTests: readonly string[];
       readonly evidenceRefs?: readonly Id[];
     };
@@ -111,6 +111,8 @@ export interface GateFacts {
   readonly protectedPaths: readonly string[];
   /** Changed paths matched against the one-way door list (`domain-policy` `matchProtected`). */
   readonly oneWayPaths: readonly string[];
+  /** Changed paths marked unreadable by the policy classifier; they can never be justified or amended. */
+  readonly unreadablePaths: readonly string[];
   readonly branch: GateBranchFacts;
   readonly ci: GateCiFacts;
   readonly validation: GateValidationFacts;
@@ -131,7 +133,7 @@ interface GateFindingCommon {
 export type GateFinding =
   | (GateFindingCommon & {
       readonly verdict: "failed";
-      readonly reasonCode: Exclude<GateReasonCode, "inputs_unbound">;
+      readonly reasonCode: GateReasonCode;
     })
   | (GateFindingCommon & {
       readonly verdict: "owner_required";
@@ -157,8 +159,7 @@ export type GateAssessmentState =
     };
 
 export type GateAssessmentEvent =
-  | { readonly type: "inputs_loaded"; readonly binding: GateInputBinding }
-  | { readonly type: "rules_applied"; readonly finding: GateFinding };
+  { readonly type: "inputs_loaded"; readonly binding: GateInputBinding } | { readonly type: "rules_applied" };
 
 export type GateAssessmentEffect =
   | { readonly kind: "apply_rules"; readonly facts: GateFacts }
@@ -169,7 +170,7 @@ export type GateAssessmentEffect =
     }
   | {
       readonly kind: "record_failed";
-      readonly reasonCode: Exclude<GateReasonCode, "inputs_unbound">;
+      readonly reasonCode: GateReasonCode;
       readonly finding: Extract<GateFinding, { readonly verdict: "failed" }>;
     }
   | {

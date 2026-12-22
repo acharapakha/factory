@@ -1,11 +1,9 @@
-import type { GateAssessment, GateOwnerReason, GateReasonCode, Id } from "@acharapakha/factory-contracts";
-import { validateId } from "@acharapakha/factory-contracts";
+import type { GateOwnerReason, GateReasonCode, Id } from "@acharapakha/factory-contracts";
+import { type BoundGateFacts, bindGateFacts, validIds } from "./bind-facts.ts";
 import type {
   BlockingRuleId,
-  GateContractAmendment,
   GateFacts,
   GateFinding,
-  GatePathJustification,
   GateQuestionResult,
   GateRuleFinding,
   MissingEvidence,
@@ -13,382 +11,238 @@ import type {
 } from "./types.ts";
 
 const SUBJECT_LIMIT = 50;
-type BlockingReasonCode = Exclude<GateReasonCode, "inputs_unbound">;
 
-function normalizeCi(status: unknown): GateAssessment["ci"] {
-  switch (status) {
-    case "green":
-    case "red":
-    case "running":
-    case "deferred":
-    case "missing":
-      return status;
-    default:
-      return "missing";
-  }
-}
-
-function validIds(...lists: (readonly (Id | undefined)[] | undefined)[]): Id[] {
-  const out: Id[] = [];
-  const seen = new Set<string>();
-  for (const list of lists) {
-    if (!Array.isArray(list)) continue;
-    for (const ref of list) {
-      if (typeof ref === "string" && validateId(ref) && !seen.has(ref)) {
-        seen.add(ref);
-        out.push(ref);
-      }
-    }
-  }
-  return out;
-}
-
-/** Deduplicate subjects in first-seen order; represent an empty string as `<empty>` so schema minLength 1 holds while failing closed. */
-function distinctSubjects(raw: readonly string[]): string[] {
-  if (!Array.isArray(raw)) return [];
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const item of raw) {
-    const normalized = typeof item === "string" && item.length > 0 ? item : "<empty>";
-    if (!seen.has(normalized)) {
-      seen.add(normalized);
-      out.push(normalized);
-    }
-  }
-  return out;
-}
-
-function isTainted(facts: GateFacts): boolean {
-  const labels = facts.labels;
-  if (typeof labels !== "object" || labels === null) return true;
-  if (labels.untrusted !== false) return true;
-  return Array.isArray(labels.uSources) && labels.uSources.length > 0;
-}
-
-function branchHeadMoved(facts: GateFacts): boolean {
-  if (facts.branch?.status !== "observed") return false;
-  if (facts.branch.headIncludesBase === false) return true;
-  const expectation = facts.branch.expectation;
-  if (typeof expectation !== "object" || expectation === null) return true;
-  if (expectation.kind === "at_head") {
-    return (
-      typeof facts.headRevision !== "string" ||
-      facts.headRevision.length === 0 ||
-      facts.branch.branchHead !== facts.headRevision
-    );
-  }
-  if (expectation.kind === "before_push") {
-    if (expectation.expectedOldRevision === null) {
-      return facts.branch.branchHead !== null;
-    }
-    return (
-      typeof expectation.expectedOldRevision !== "string" ||
-      expectation.expectedOldRevision.length === 0 ||
-      facts.branch.branchHead !== expectation.expectedOldRevision
-    );
-  }
-  return true;
-}
-
-function validationFailed(facts: GateFacts): boolean {
-  if (facts.validation?.status !== "present") return false;
-  if (facts.validation.passed !== true) return true;
+function isPlainRepoPath(path: string): boolean {
   return (
-    typeof facts.headRevision !== "string" ||
-    facts.headRevision.length === 0 ||
-    facts.validation.headRevision !== facts.headRevision
+    path.isWellFormed() &&
+    !path.includes("\\") &&
+    !path.includes("\u0000") &&
+    !path.includes("*") &&
+    !path.includes("?") &&
+    path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..")
   );
 }
 
-function isApprovedAmendment(amendment: GateContractAmendment): boolean {
-  if (typeof amendment !== "object" || amendment === null) return false;
-  if (typeof amendment.authorActorId !== "string" || !validateId(amendment.authorActorId)) return false;
-  if (typeof amendment.approverActorId !== "string" || !validateId(amendment.approverActorId)) return false;
-  if (amendment.approverActorId === amendment.authorActorId) return false;
-  return amendment.approverRole === "owner" || amendment.approverRole === "validator";
+function branchHeadMoved(facts: BoundGateFacts): boolean {
+  if (facts.branch.status !== "observed") return false;
+  if (facts.branch.headIncludesBase === false) return true;
+  const { expectation, branchHead } = facts.branch;
+  return expectation.kind === "at_head"
+    ? branchHead !== facts.headRevision
+    : branchHead !== expectation.expectedOldRevision;
 }
 
-function isPlainRepoPath(path: unknown): path is string {
-  if (
-    typeof path !== "string" ||
-    path.length === 0 ||
-    !path.isWellFormed() ||
-    path.includes("\\") ||
-    path.includes("\u0000") ||
-    path.includes("*") ||
-    path.includes("?")
-  ) {
-    return false;
-  }
-  const segments = path.split("/");
-  return segments.every((segment) => segment !== "" && segment !== "." && segment !== "..");
-}
-
-function unamendedContractPaths(facts: GateFacts): { readonly subjects: string[]; readonly refs: Id[] } {
-  if (facts.scope?.status !== "present") return { subjects: [], refs: [] };
-  const contractSet = new Set(Array.isArray(facts.scope.contractTests) ? facts.scope.contractTests : []);
-  if (contractSet.size === 0) return { subjects: [], refs: [] };
-
+function unamendedContractPaths(facts: BoundGateFacts): { readonly subjects: string[]; readonly refs: Id[] } {
+  if (facts.scope.status !== "present" || facts.scope.contractTests.length === 0) return { subjects: [], refs: [] };
   const amendedPaths = new Set<string>();
   const amendmentRefs: (Id | undefined)[] = [];
-  if (Array.isArray(facts.amendments)) {
-    for (const amendment of facts.amendments) {
-      if (!isApprovedAmendment(amendment) || !Array.isArray(amendment.paths)) continue;
-      amendmentRefs.push(amendment.evidenceRef);
-      for (const path of amendment.paths) {
-        if (isPlainRepoPath(path)) amendedPaths.add(path);
-      }
+  for (const amendment of facts.amendments) {
+    if (
+      amendment.approverActorId === undefined ||
+      amendment.approverActorId === amendment.authorActorId ||
+      (amendment.approverRole !== "owner" && amendment.approverRole !== "validator")
+    ) {
+      continue;
+    }
+    amendmentRefs.push(amendment.evidenceRef);
+    for (const path of amendment.paths) {
+      if (isPlainRepoPath(path) && !facts.unreadablePaths.has(path)) amendedPaths.add(path);
     }
   }
-
-  const hits: string[] = [];
-  if (Array.isArray(facts.changedPaths)) {
-    for (const path of facts.changedPaths) {
-      if (contractSet.has(path) && (!isPlainRepoPath(path) || !amendedPaths.has(path))) {
-        hits.push(path);
-      }
-    }
-  }
-  return {
-    subjects: distinctSubjects(hits),
-    refs: validIds(facts.evidenceRefs, facts.scope.evidenceRefs, amendmentRefs),
-  };
+  const subjects = facts.scope.contractTests.filter(
+    (path) => facts.unreadablePaths.has(path) || !isPlainRepoPath(path) || !amendedPaths.has(path),
+  );
+  return { subjects, refs: validIds(facts.evidenceRefs, facts.scope.evidenceRefs, amendmentRefs) };
 }
 
-function partitionOutOfScope(facts: GateFacts): {
+function partitionOutOfScope(facts: BoundGateFacts): {
   readonly unjustified: string[];
   readonly justified: string[];
   readonly justificationRefs: Id[];
 } {
-  if (facts.scope?.status !== "present" || !Array.isArray(facts.scope.outOfScopePaths)) {
+  if (facts.scope.status !== "present" || facts.scope.outOfScopePaths.length === 0) {
     return { unjustified: [], justified: [], justificationRefs: [] };
   }
-  const hasHead = typeof facts.headRevision === "string" && facts.headRevision.length > 0;
-  const justifications: readonly GatePathJustification[] = Array.isArray(facts.justifications)
-    ? facts.justifications
-    : [];
-
-  const unjustifiedRaw: string[] = [];
-  const justifiedRaw: string[] = [];
+  const unjustified: string[] = [];
+  const justified: string[] = [];
   const usedRefs: (Id | undefined)[] = [];
 
   for (const path of facts.scope.outOfScopePaths) {
     const matches =
-      hasHead && isPlainRepoPath(path)
-        ? justifications.filter(
-            (j) =>
-              typeof j === "object" &&
-              j !== null &&
-              j.path === path &&
-              j.headRevision === facts.headRevision &&
-              typeof j.reason === "string" &&
-              j.reason.trim().length > 0,
+      !facts.unreadablePaths.has(path) && isPlainRepoPath(path)
+        ? facts.justifications.filter(
+            (j) => j.path === path && j.headRevision === facts.headRevision && j.reason.trim().length > 0,
           )
         : [];
     if (matches.length > 0) {
-      justifiedRaw.push(path);
+      justified.push(path);
       for (const match of matches) usedRefs.push(match.evidenceRef);
     } else {
-      unjustifiedRaw.push(path);
+      unjustified.push(path);
     }
   }
-
   return {
-    unjustified: distinctSubjects(unjustifiedRaw),
-    justified: distinctSubjects(justifiedRaw),
+    unjustified,
+    justified,
     justificationRefs: validIds(facts.evidenceRefs, facts.scope.evidenceRefs, usedRefs),
   };
 }
 
-export function assessGate(facts: GateFacts): GateFinding {
-  const ci = normalizeCi(facts.ci?.status);
-  const sharedEvidence = validIds(facts.evidenceRefs);
+function shipQuestions(o4?: GateRuleFinding, o5?: GateRuleFinding): GateFinding["questions"] {
+  const reversibility: GateQuestionResult = o5
+    ? { question: "reversibility", answer: "one_way", basis: "fact", findingIds: [o5.findingId] }
+    : { question: "reversibility", answer: "undetermined", basis: "not_judged", findingIds: [] };
+  const risk: GateQuestionResult = o4
+    ? { question: "risk", answer: "high", basis: "fact", findingIds: [o4.findingId] }
+    : { question: "risk", answer: "undetermined", basis: "not_judged", findingIds: [] };
+  return [reversibility, risk, { question: "toggle", answer: "undetermined", basis: "not_judged", findingIds: [] }];
+}
+
+function assessBoundGate(facts: BoundGateFacts): GateFinding {
   const findings: GateRuleFinding[] = [];
   const ownerReasons: GateOwnerReason[] = [];
   const seenOwnerReasons = new Set<GateOwnerReason>();
-  let firstBlockingCode: BlockingReasonCode | undefined;
+  let firstBlockingCode: GateReasonCode | undefined;
 
-  const addBlock = (
-    rule: BlockingRuleId,
-    code: BlockingReasonCode,
-    subjects: readonly string[],
-    evidenceRefs: Id[],
-  ): void => {
-    findings.push({
-      findingId: `f-${findings.length + 1}`,
-      rule,
-      effect: "blocks",
-      code,
-      subjects: subjects.slice(0, SUBJECT_LIMIT),
-      subjectCount: subjects.length,
-      evidenceRefs,
-    });
-    if (firstBlockingCode === undefined) {
-      firstBlockingCode = code;
-    }
-  };
-
-  const addOwner = (
-    rule: OwnerRuleId,
-    code: GateOwnerReason,
+  const pushFinding = (
+    rule: BlockingRuleId | OwnerRuleId,
+    effect: "blocks" | "asks_owner",
+    code: string,
     subjects: readonly string[],
     evidenceRefs: Id[],
   ): GateRuleFinding => {
     const finding: GateRuleFinding = {
       findingId: `f-${findings.length + 1}`,
       rule,
-      effect: "asks_owner",
+      effect,
       code,
       subjects: subjects.slice(0, SUBJECT_LIMIT),
       subjectCount: subjects.length,
       evidenceRefs,
     };
     findings.push(finding);
+    return finding;
+  };
+
+  const addBlock = (rule: BlockingRuleId, code: GateReasonCode, subjects: readonly string[], refs: Id[]): void => {
+    pushFinding(rule, "blocks", code, subjects, refs);
+    if (firstBlockingCode === undefined) firstBlockingCode = code;
+  };
+
+  const addOwner = (
+    rule: OwnerRuleId,
+    code: GateOwnerReason,
+    subjects: readonly string[],
+    refs: Id[],
+  ): GateRuleFinding => {
     if (!seenOwnerReasons.has(code)) {
       seenOwnerReasons.add(code);
       ownerReasons.push(code);
     }
-    return finding;
+    return pushFinding(rule, "asks_owner", code, subjects, refs);
   };
 
   // Blocking rules in table priority order: B1, B2, B7, B3, B4, B5, B6.
-  if (facts.gateKind !== "ship") {
-    addBlock("B1", "unsupported_gate_kind", [], sharedEvidence);
-  }
-  if (facts.mergePolicy !== "ship_gate" && facts.mergePolicy !== "human_only") {
-    addBlock("B2", "merge_forbidden", [], sharedEvidence);
-  }
-  if (branchHeadMoved(facts)) {
-    addBlock(
-      "B7",
-      "head_moved",
-      [],
-      validIds(sharedEvidence, facts.branch?.status === "observed" ? facts.branch.evidenceRefs : undefined),
-    );
-  }
-  if (ci === "red") {
-    addBlock("B3", "ci_failed", [], validIds(facts.ci?.evidenceRefs, sharedEvidence));
-  }
-  if (validationFailed(facts)) {
-    addBlock(
-      "B4",
-      "validation_failed",
-      [],
-      validIds(facts.validation?.status === "present" ? facts.validation.evidenceRefs : undefined, sharedEvidence),
-    );
+  if (!facts.isShipGate) addBlock("B1", "unsupported_gate_kind", [], facts.evidenceRefs);
+  if (facts.mergePolicy === "forbidden") addBlock("B2", "merge_forbidden", [], facts.evidenceRefs);
+  if (branchHeadMoved(facts)) addBlock("B7", "head_moved", [], validIds(facts.evidenceRefs, facts.branch.evidenceRefs));
+  if (facts.ci.status === "red") addBlock("B3", "ci_failed", [], validIds(facts.ci.evidenceRefs, facts.evidenceRefs));
+  if (
+    facts.validation.status === "present" &&
+    (!facts.validation.passed || facts.validation.headRevision !== facts.headRevision)
+  ) {
+    addBlock("B4", "validation_failed", [], validIds(facts.validation.evidenceRefs, facts.evidenceRefs));
   }
   const unamended = unamendedContractPaths(facts);
-  if (unamended.subjects.length > 0) {
-    addBlock("B5", "contract_unamended", unamended.subjects, unamended.refs);
-  }
+  if (unamended.subjects.length > 0) addBlock("B5", "contract_unamended", unamended.subjects, unamended.refs);
   const outOfScope = partitionOutOfScope(facts);
   if (outOfScope.unjustified.length > 0) {
-    addBlock(
-      "B6",
-      "out_of_scope",
-      outOfScope.unjustified,
-      validIds(sharedEvidence, facts.scope?.status === "present" ? facts.scope.evidenceRefs : undefined),
-    );
+    addBlock("B6", "out_of_scope", outOfScope.unjustified, validIds(facts.evidenceRefs, facts.scope.evidenceRefs));
   }
 
   // Owner-review rules in table order: O1..O8.
   if (facts.policy !== "two_way_auto" || facts.mergePolicy === "human_only") {
-    addOwner("O1", "policy_always_ask", [], sharedEvidence);
+    addOwner("O1", "policy_always_ask", [], facts.evidenceRefs);
   }
-  if (facts.policy === "two_way_auto") {
-    addOwner("O2", "auto_ship_unavailable", [], sharedEvidence);
-  }
-  if (isTainted(facts)) {
-    addOwner("O3", "tainted_change", [], validIds(sharedEvidence, facts.labels?.uSources));
-  }
-
-  const protectedSubjects = distinctSubjects(facts.protectedPaths);
+  if (facts.policy === "two_way_auto") addOwner("O2", "auto_ship_unavailable", [], facts.evidenceRefs);
+  if (facts.labels.untrusted) addOwner("O3", "tainted_change", [], validIds(facts.evidenceRefs, facts.labels.uSources));
   const o4 =
-    protectedSubjects.length > 0 ? addOwner("O4", "protected_path", protectedSubjects, sharedEvidence) : undefined;
+    facts.protectedPaths.length > 0
+      ? addOwner("O4", "protected_path", facts.protectedPaths, facts.evidenceRefs)
+      : undefined;
+  const o5 =
+    facts.oneWayPaths.length > 0 ? addOwner("O5", "one_way_door", facts.oneWayPaths, facts.evidenceRefs) : undefined;
 
-  const oneWaySubjects = distinctSubjects(facts.oneWayPaths);
-  const o5 = oneWaySubjects.length > 0 ? addOwner("O5", "one_way_door", oneWaySubjects, sharedEvidence) : undefined;
-
-  if (facts.steers?.status === "present" && Array.isArray(facts.steers.steers)) {
-    const unresolvedIds: string[] = [];
-    const steerCitations: (Id | undefined)[] = [];
-    for (const steer of facts.steers.steers) {
-      if (steer.state !== "satisfied" && steer.state !== "superseded") {
-        unresolvedIds.push(steer.steerId);
-        steerCitations.push(steer.citationRef);
-      }
-    }
-    const subjects = distinctSubjects(unresolvedIds);
+  if (facts.steers.status === "present") {
+    const unresolved = facts.steers.steers.filter((s) => s.state !== "satisfied" && s.state !== "superseded");
+    const subjects = [...new Set(unresolved.map((s) => s.steerId))];
     if (subjects.length > 0) {
-      addOwner("O6", "steer_unresolved", subjects, validIds(facts.steers.evidenceRefs, steerCitations));
+      addOwner(
+        "O6",
+        "steer_unresolved",
+        subjects,
+        validIds(
+          facts.steers.evidenceRefs,
+          unresolved.map((s) => s.citationRef),
+        ),
+      );
     }
   }
 
-  const missingEvidence: MissingEvidence[] = [];
-  const missingRefs: (readonly Id[] | undefined)[] = [];
-  if (facts.validation?.status !== "present") {
-    missingEvidence.push("validation_report");
-    missingRefs.push(facts.validation?.evidenceRefs);
+  const missing: MissingEvidence[] = [];
+  const missingRefs: (readonly Id[])[] = [];
+  const addMissing = (name: MissingEvidence, refs: readonly Id[]): void => {
+    missing.push(name);
+    missingRefs.push(refs);
+  };
+  if (facts.validation.status !== "present") addMissing("validation_report", facts.validation.evidenceRefs);
+  if (facts.scope.status !== "present") addMissing("declared_scope", facts.scope.evidenceRefs);
+  if (facts.steers.status !== "present") addMissing("steer_list", facts.steers.evidenceRefs);
+  if (facts.branch.status !== "observed" || facts.branch.headIncludesBase === undefined) {
+    addMissing("branch_state", facts.branch.evidenceRefs);
   }
-  if (facts.scope?.status !== "present") {
-    missingEvidence.push("declared_scope");
-    missingRefs.push(facts.scope?.evidenceRefs);
-  }
-  if (facts.steers?.status !== "present") {
-    missingEvidence.push("steer_list");
-    missingRefs.push(facts.steers?.evidenceRefs);
-  }
-  if (facts.branch?.status !== "observed") {
-    missingEvidence.push("branch_state");
-    missingRefs.push(facts.branch?.evidenceRefs);
-  }
-  if (ci === "missing") {
-    missingEvidence.push("ci_result");
-    missingRefs.push(facts.ci?.evidenceRefs);
-  } else if (ci === "running") {
-    missingEvidence.push("ci_running");
-    missingRefs.push(facts.ci?.evidenceRefs);
-  }
-  if (missingEvidence.length > 0) {
-    addOwner("O7", "evidence_missing", missingEvidence, validIds(...missingRefs));
-  }
+  if (facts.ci.status === "missing") addMissing("ci_result", facts.ci.evidenceRefs);
+  else if (facts.ci.status === "running") addMissing("ci_running", facts.ci.evidenceRefs);
+  if (missing.length > 0) addOwner("O7", "evidence_missing", missing, validIds(...missingRefs));
 
   if (outOfScope.justified.length > 0) {
     addOwner("O8", "out_of_scope_justified", outOfScope.justified, outOfScope.justificationRefs);
   }
 
-  const reversibility: GateQuestionResult =
-    o5 !== undefined
-      ? { question: "reversibility", answer: "one_way", basis: "fact", findingIds: [o5.findingId] }
-      : { question: "reversibility", answer: "undetermined", basis: "not_judged", findingIds: [] };
-  const risk: GateQuestionResult =
-    o4 !== undefined
-      ? { question: "risk", answer: "high", basis: "fact", findingIds: [o4.findingId] }
-      : { question: "risk", answer: "undetermined", basis: "not_judged", findingIds: [] };
-  const toggle: GateQuestionResult = {
-    question: "toggle",
-    answer: "undetermined",
-    basis: "not_judged",
-    findingIds: [],
-  };
-  const questions: [GateQuestionResult, GateQuestionResult, GateQuestionResult] = [reversibility, risk, toggle];
-
+  const questions = shipQuestions(o4, o5);
   if (firstBlockingCode !== undefined) {
-    return {
-      verdict: "failed",
-      reasonCode: firstBlockingCode,
-      questions,
-      findings,
-      ci,
-    };
+    return { verdict: "failed", reasonCode: firstBlockingCode, questions, findings, ci: facts.ci.status };
   }
-
   const firstReason = ownerReasons[0] ?? "policy_always_ask";
   return {
     verdict: "owner_required",
     reasons: [firstReason, ...ownerReasons.slice(1)],
     questions,
     findings,
-    ci,
+    ci: facts.ci.status,
   };
+}
+
+export function assessGate(facts: GateFacts): GateFinding {
+  const bound = bindGateFacts(facts);
+  if (!bound.ok) {
+    return {
+      verdict: "failed",
+      reasonCode: "inputs_unbound",
+      questions: shipQuestions(),
+      findings: [
+        {
+          findingId: "f-1",
+          rule: "binding",
+          effect: "blocks",
+          code: "inputs_unbound",
+          subjects: bound.unboundInputs.slice(0, SUBJECT_LIMIT),
+          subjectCount: bound.unboundInputs.length,
+          evidenceRefs: bound.evidenceRefs,
+        },
+      ],
+      ci: "missing",
+    };
+  }
+  return assessBoundGate(bound.facts);
 }

@@ -1,5 +1,5 @@
 ---
-id: ADR-0035
+id: ADR-0036
 feature: ship-gate
 version: 1
 status: proposed
@@ -11,7 +11,7 @@ related: [ADR-0001, ADR-0010, ADR-0012, ADR-0023, ADR-0029, ADR-0031, ADR-0032]
 knowledge_links: []
 ---
 
-# ADR-0035: Deterministic ship-gate assessment with self-loaded evidence, inline non-expiring T3 approval scopes, and no automatic merge before model calibration
+# ADR-0036: Deterministic ship-gate assessment with self-loaded evidence, inline non-expiring T3 approval scopes, and no automatic merge before model calibration
 
 Source: architecture design, 2026-12.
 

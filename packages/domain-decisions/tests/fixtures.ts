@@ -33,6 +33,20 @@ export const TAINTED_LABELS: Labels = {
   sSources: [],
 };
 
+export const SENSITIVE_LABELS: Labels = {
+  untrusted: false,
+  sensitive: true,
+  uSources: [],
+  sSources: ["prov-s"],
+};
+
+export const TAINTED_SENSITIVE_LABELS: Labels = {
+  untrusted: true,
+  sensitive: true,
+  uSources: ["prov-u"],
+  sSources: ["prov-s"],
+};
+
 /** Baseline bound ship facts where every deterministic check passes and policy asks the owner. */
 export function cleanFacts(overrides: Partial<GateFacts> = {}): GateFacts {
   return {
@@ -44,6 +58,7 @@ export function cleanFacts(overrides: Partial<GateFacts> = {}): GateFacts {
     changedPaths: ["src/service.ts"],
     protectedPaths: [],
     oneWayPaths: [],
+    unreadablePaths: [],
     branch: {
       status: "observed",
       branchHead: HEAD_REV,
@@ -61,7 +76,7 @@ export function cleanFacts(overrides: Partial<GateFacts> = {}): GateFacts {
     scope: {
       status: "present",
       outOfScopePaths: [],
-      contractTests: ["tests/contract.test.ts"],
+      contractTests: [],
       evidenceRefs: ["ev-contract"],
     },
     steers: {
@@ -84,7 +99,7 @@ export function toAssessmentRecord(facts: GateFacts, finding: GateFinding): Gate
     scope: { projectId: projectId("proj-1"), itemId: itemId("item-1"), traversalId: "trav-1" },
     operationKey: "op-1",
     baseRevision: BASE_REV,
-    headRevision: facts.headRevision.length > 0 ? facts.headRevision : HEAD_REV,
+    headRevision: facts.headRevision,
     policyVersion: "pol-1",
     inputDigest: DIGEST_A,
     questions: finding.questions,
