@@ -117,8 +117,13 @@ export interface DepcruiseConfig {
  */
 const FIXTURE_TREES = "^packages/tooling-boundaries/fixtures/";
 
-/** The `exports` conditions Node resolves an import with, and the ones the type checker does. */
-const RUNTIME_CONDITIONS = ["import", "node", "default"];
+/**
+ * The `exports` conditions Node 26 resolves an `import` with by default, in the order its
+ * documentation lists them; and the ones the type checker uses. Which branch wins is decided
+ * by the order of the keys in the `exports` map, so a missing condition (`module-sync`, say)
+ * would let a branch Node takes go unchecked.
+ */
+const RUNTIME_CONDITIONS = ["node-addons", "node", "import", "module-sync", "default"];
 const TYPE_CONDITIONS = ["types", "import", "node", "default"];
 
 /** The dependency-cruiser options every C3 run uses. Nothing is excluded; `node_modules` is only not followed. */

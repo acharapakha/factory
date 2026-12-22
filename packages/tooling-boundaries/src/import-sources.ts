@@ -74,38 +74,53 @@ function walk(node: Node, visit: (node: Node) => void): void {
 const isLiteral = (node: Node | undefined): boolean =>
   node !== undefined && (isStringLiteral(node) || isNoSubstitutionTemplateLiteral(node));
 
-/**
- * `require` as the name of a property (`{ require: [...] }`, `data.require`) is data, such
- * as a schema field; `module.require` is still the loader. The other loader names are
- * refused even as property names.
- */
-function dataKey(node: Identifier): boolean {
-  if (node.text !== "require") return false;
+/** CommonJS globals. Units are ES modules, so any reference to one is a loader in disguise. */
+const COMMONJS: ReadonlySet<string> = new Set(["module", "require", "exports", "__filename", "__dirname"]);
+
+/** An identifier that names a property (`x.name`, `{ name: … }`) rather than a value in scope. */
+function propertyName(node: Identifier): boolean {
   const parent = node.parent;
-  if (isPropertyAccessExpression(parent))
-    return parent.name === node && !(isIdentifier(parent.expression) && parent.expression.text === "module");
   return (
-    (isPropertyAssignment(parent) || isPropertySignatureDeclaration(parent) || isPropertyDeclaration(parent)) &&
+    (isPropertyAccessExpression(parent) ||
+      isPropertyAssignment(parent) ||
+      isPropertySignatureDeclaration(parent) ||
+      isPropertyDeclaration(parent)) &&
     parent.name === node
   );
 }
 
+/**
+ * Generated files (a unit's `generated/` folder, written by a generator and checked for
+ * freshness) may carry schema fields named `require` as data: `data.require`, `{ require: … }`.
+ * Hand-written code may not, since an alias of `module` would pass for data.
+ */
+const GENERATED = /^(packages|apps)\/[^/]+\/generated\//;
+
 /** Why a node loads a module untraceably, or undefined. */
-function untraceable(node: Node): string | undefined {
+function untraceable(node: Node, generated: boolean): string | undefined {
   if (isCallExpression(node) && node.expression.kind === SyntaxKind.ImportKeyword) {
     return isLiteral(node.arguments[0]) ? undefined : "imports a computed specifier";
   }
   if (isPropertyAccessExpression(node) && isMetaProperty(node.expression) && node.name.text === "resolve")
     return "uses import.meta.resolve";
   // By name, by dot, or by literal key: `require`, `x.createRequire`, `process["getBuiltinModule"]`.
-  if (isIdentifier(node) && LOADERS.has(node.text) && !dataKey(node)) return `uses ${node.text}`;
+  if (isIdentifier(node)) {
+    const data = propertyName(node);
+    if (COMMONJS.has(node.text) && !data) return `uses the CommonJS global ${node.text}`;
+    const onModule =
+      isPropertyAccessExpression(node.parent) &&
+      isIdentifier(node.parent.expression) &&
+      node.parent.expression.text === "module";
+    if (LOADERS.has(node.text) && !(generated && node.text === "require" && data && !onModule))
+      return `uses ${node.text}`;
+  }
   if (isElementAccessExpression(node)) {
     const key = node.argumentExpression;
     const onModule = isIdentifier(node.expression) && node.expression.text === "module";
     if (
       (isStringLiteral(key) || isNoSubstitutionTemplateLiteral(key)) &&
       LOADERS.has(key.text) &&
-      (key.text !== "require" || onModule)
+      (key.text !== "require" || onModule || !generated)
     )
       return `uses ${key.text}`;
     if (
@@ -184,7 +199,7 @@ export function checkSources({ root, units, charters, files }: SourceContext): F
       for (const file of own) {
         const seen = new Set<string>();
         walk(parse(file), (node) => {
-          const why = untraceable(node);
+          const why = untraceable(node, GENERATED.test(file));
           if (why === undefined || seen.has(why)) return;
           seen.add(why);
           add(

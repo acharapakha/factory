@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -136,16 +136,21 @@ test("a same-name link to another unit's folder does not open subpaths its expor
   });
 });
 
-// Why: generated validators carry schema fields named `require`; as a property name it is
-// data, not the loader, and must not fail C3.
-test("a property named require is data, not a loader", () => {
+// Why: generated validators carry schema fields named `require`; in a generated file such a
+// property is data and must not fail C3. Hand-written code gets no such allowance, since
+// `const loader = module; loader.require(x)` looks the same.
+test("a property named require is data in generated files only", () => {
   withTree(undefined, (dir) => {
-    writeFileSync(
-      join(dir, "packages/domain-alpha/src/rules.ts"),
-      'export const schema = { require: ["a"] };\nexport const read = (data: { require?: string[] }): number => data.require?.length ?? 0;\n',
-    );
-    const run = boundaries("check", "--only", "C3", "--root", dir);
-    assert.equal(run.stdout, "boundaries passed: C3 passed (8 units)\n");
-    assert.equal(run.status, 0);
+    const text =
+      'export const schema = { require: ["a"] };\nexport const read = (data: { require?: string[] }): number => data.require?.length ?? 0;\n';
+    mkdirSync(join(dir, "packages/domain-alpha/generated"));
+    writeFileSync(join(dir, "packages/domain-alpha/generated/rules.ts"), text);
+    const generated = boundaries("check", "--only", "C3", "--root", dir);
+    assert.equal(generated.stdout, "boundaries passed: C3 passed (8 units)\n");
+
+    writeFileSync(join(dir, "packages/domain-alpha/src/rules.ts"), text);
+    const written = boundaries("check", "--only", "C3", "--root", dir);
+    assert.match(written.stdout, /^C3 entry-points-only packages\/domain-alpha\/src\/rules\.ts: uses require, /m);
+    assert.equal(written.status, 1);
   });
 });

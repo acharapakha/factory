@@ -13,8 +13,10 @@
         "exports"
       ],
       "conditionNames": [
-        "import",
+        "node-addons",
         "node",
+        "import",
+        "module-sync",
         "default"
       ],
       "extensions": [
