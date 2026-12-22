@@ -1,0 +1,8 @@
+{
+  "name": "sandbox-claude-cli",
+  "private": true,
+  "description": "The Claude Code CLI pinned for the sandbox-claude image; package-lock.json pins its integrity.",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.354"
+  }
+}

@@ -1,0 +1,28 @@
+#!/bin/sh
+# Config rewrite hook (P04 §7, SR-05, vector 5). Every process start in a sandbox goes
+# through this entrypoint, a resume included. It overwrites each CLI config file listed
+# under /etc/factory/harness (read-only, part of the image) at the same path in $HOME, so
+# an agent's edits to its own settings, MCP config or sandbox flags never outlive the
+# process. Files that are not templates (logins, sessions) are left alone. A symlink an
+# agent planted on the path is removed, never followed.
+set -eu
+templates=/etc/factory/harness
+# A command substitution, not a pipe: if find fails, set -e stops here and nothing starts.
+files=$(find "$templates" -type f)
+# Template paths are image-controlled and contain no spaces or glob characters.
+for rel in $files; do
+  rel=${rel#"$templates"/}
+  dest=${HOME:?}
+  # Walk the parent directories: a symlink or a file where a directory belongs is replaced.
+  for part in $(dirname "$rel" | tr '/' ' '); do
+    [ "$part" = . ] && continue
+    dest=$dest/$part
+    if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -d "$dest" ]; }; then rm -rf "$dest"; fi
+    [ -d "$dest" ] || mkdir "$dest"
+  done
+  rm -rf "${HOME:?}/${rel:?}"
+  cp "$templates/$rel" "$HOME/$rel"
+done
+# sh exports PWD; the environment must stay exactly the allowlist (profile.json).
+unset PWD
+exec "$@"

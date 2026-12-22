@@ -1,0 +1,150 @@
+{
+  "$comment": "Container profile for every sandbox image (P04 §7). The container runtime translates it; images/test/sandbox.test.ts checks each image against it. {placeholders} are filled per run. Nothing here is a credential.",
+  "version": 1,
+  "user": "10001:10001",
+  "readOnlyRootFilesystem": true,
+  "tmpfs": [
+    {
+      "target": "/tmp",
+      "options": "rw,nosuid,nodev,size=1g"
+    }
+  ],
+  "capDrop": ["ALL"],
+  "noNewPrivileges": true,
+  "seccomp": "seccomp.json",
+  "limits": {
+    "pids": 1024,
+    "memory": "4g",
+    "cpus": 2,
+    "shm": "64m"
+  },
+  "network": {
+    "$comment": "One network per run, created internal and with an isolated gateway: no address of the host is on it, so no host service is reachable, only the proxy (a peer, addressed by IP). No upstream resolver: Docker's embedded resolver answers only names on this network and forwards nothing; the proxy resolves everything else (SR-09).",
+    "mode": "per-run-internal",
+    "name": "sandbox-run-{runId}",
+    "create": {
+      "internal": true,
+      "driverOpts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
+        "com.docker.network.bridge.gateway_mode_ipv6": "isolated"
+      }
+    },
+    "dns": "no-upstream"
+  },
+  "hostname": "sandbox",
+  "entrypoint": "/usr/local/bin/sandbox-entry",
+  "dockerClient": {
+    "$comment": "The runtime calls the docker CLI with an empty client config (DOCKER_CONFIG) and only PATH and DOCKER_HOST in its environment, so client-side proxy settings and the parent's variables never reach a container.",
+    "config": {}
+  },
+  "configRewrite": {
+    "$comment": "sandbox-entry restores each file under templates at the same path in $HOME before every process start, a resume included (SR-05). Files under immutable sit on the read-only root and win over anything an agent can write: claude's managed MCP config is exclusive, its managed settings turn hooks off, and its wrapper loads no user, project or local settings file (--setting-sources \"\"). Security-relevant settings are also passed as CLI flags by the adapter.",
+    "templates": "/etc/factory/harness",
+    "files": {
+      "sandbox-agy": [".gemini/config/mcp_config.json"],
+      "sandbox-claude": [".claude/settings.json"],
+      "sandbox-codex": [".codex/config.toml"],
+      "sandbox-base": []
+    },
+    "immutable": {
+      "sandbox-agy": [],
+      "sandbox-base": [],
+      "sandbox-claude": [
+        "/etc/claude-code/managed-mcp.json",
+        "/etc/claude-code/managed-settings.json",
+        "/usr/local/bin/claude"
+      ],
+      "sandbox-codex": []
+    }
+  },
+  "environment": {
+    "$comment": "Allowlist only; the parent environment is never inherited (SR-01). A container's environment is exactly: image (base plus its own; '*' = any value) + run + placeholders[mode][image] (proxy_injected: variables whose placeholder values the proxy swaps for the real credential, §10.2) + runtime (set by the container runtime itself).",
+    "image": {
+      "sandbox-agy": {
+        "AGY_CLI_DISABLE_AUTO_UPDATE": "true"
+      },
+      "sandbox-claude": {
+        "DISABLE_AUTOUPDATER": "1"
+      },
+      "sandbox-codex": {},
+      "sandbox-base": {
+        "HOME": "/home/sandbox",
+        "LANG": "C.UTF-8",
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "NODE_VERSION": "*"
+      }
+    },
+    "run": {
+      "HTTPS_PROXY": "http://{runToken}@{proxyIp}:8080",
+      "HTTP_PROXY": "http://{runToken}@{proxyIp}:8080",
+      "NO_PROXY": "",
+      "NODE_EXTRA_CA_CERTS": "/etc/factory/ca/bundle.pem",
+      "SSL_CERT_FILE": "/etc/factory/ca/bundle.pem",
+      "CODEX_CA_CERTIFICATE": "/etc/factory/ca/bundle.pem",
+      "FACTORY_GATEWAY_URL": "{gatewayUrl}",
+      "FACTORY_RUN_TOKEN": "{runToken}"
+    },
+    "placeholders": {
+      "native_isolated": {
+        "sandbox-base": [],
+        "sandbox-agy": [],
+        "sandbox-claude": [],
+        "sandbox-codex": []
+      },
+      "proxy_injected": {
+        "sandbox-base": [],
+        "sandbox-agy": [],
+        "sandbox-claude": ["CLAUDE_CODE_OAUTH_TOKEN"],
+        "sandbox-codex": ["CODEX_API_KEY"]
+      }
+    },
+    "runtime": {
+      "HOSTNAME": "sandbox"
+    }
+  },
+  "mounts": [
+    {
+      "source": "{runsRoot}/runs/{runId}/workspace",
+      "target": "/workspace",
+      "readOnly": false
+    },
+    {
+      "source": "{harnessHomeRoot}/{provider}/{assignmentId}",
+      "target": "/home/sandbox",
+      "readOnly": false
+    },
+    {
+      "source": "{caBundle}",
+      "target": "/etc/factory/ca/bundle.pem",
+      "readOnly": true
+    }
+  ],
+  "runtimeMounts": {
+    "$comment": "Mounts the container runtime makes itself; no other mount may appear. kernel: the exact kernel filesystems by mount point. masked: paths the runtime hides (an empty read-only tmpfs of at most 4k for a directory, /dev/null for a file); readOnly: proc paths it remounts read-only. These are the runtime's defaults; a path the host kernel lacks is simply absent.",
+    "targets": ["/etc/hostname", "/etc/hosts", "/etc/resolv.conf"],
+    "kernel": {
+      "/proc": "proc",
+      "/dev": "tmpfs",
+      "/dev/pts": "devpts",
+      "/dev/mqueue": "mqueue",
+      "/dev/shm": "tmpfs",
+      "/sys": "sysfs",
+      "/sys/fs/cgroup": "cgroup2"
+    },
+    "masked": [
+      "/proc/acpi",
+      "/proc/asound",
+      "/proc/interrupts",
+      "/proc/kcore",
+      "/proc/keys",
+      "/proc/latency_stats",
+      "/proc/sched_debug",
+      "/proc/scsi",
+      "/proc/timer_list",
+      "/proc/timer_stats",
+      "/sys/devices/virtual/powercap",
+      "/sys/firmware"
+    ],
+    "readOnly": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"]
+  }
+}

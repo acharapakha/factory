@@ -1,0 +1,8 @@
+{
+  "name": "sandbox-codex-cli",
+  "private": true,
+  "description": "The Codex CLI pinned for the sandbox-codex image; package-lock.json pins its integrity.",
+  "dependencies": {
+    "@openai/codex": "0.179.0"
+  }
+}

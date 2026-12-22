@@ -1,0 +1,2 @@
+# Rewritten before every process start (sandbox-entry); edits inside the sandbox do not persist.
+check_for_update_on_startup = false
