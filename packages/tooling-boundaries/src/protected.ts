@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Finding } from "./checks.ts";
 
 /**
- * Paths whose change loosens or redefines a boundary (spec §10.6). Each needs a
+ * Paths whose change loosens or redefines a boundary. Each needs a
  * CODEOWNERS line of its own, and the `boundaries` job summary lists every one a PR changes.
  */
 export const PROTECTED_GLOBS = [
