@@ -297,6 +297,13 @@ export function checkPackRules(
     for (const [i, stage] of stageBindings.entries()) {
       const path = `/stageBindings/${i}`;
       const effects = stage.permittedEffectClasses;
+      if ((effects.includes("merge") || effects.includes("deploy")) && !stage.gates.includes("ship_gate"))
+        report(
+          "pack-merge-effects",
+          `${path}/gates`,
+          `stage ${stage.stageId} permits merge or deploy without a ship gate`,
+          "Add the ship gate to this stage or remove its merge and deploy permissions",
+        );
       checkTools(stage.tools, `${path}/tools`, report);
       const primary = roleAt(stage.primaryRole, `${path}/primaryRole`);
       if (primary) {
