@@ -1,0 +1,133 @@
+// Black-box tests for `ports/work-source` and its conformance suite against an in-memory stub and faulty connectors.
+
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import {
+  MARKER_KEY,
+  UUID_V4,
+  WORK_SOURCE_EFFECT_CLASSES,
+  WORKFLOW_STATE_CATEGORIES,
+} from "@acharapakha/factory-ports/work-source";
+import {
+  type OpenWorkSource,
+  workSourceCases,
+  workSourceConformance,
+} from "@acharapakha/factory-ports/work-source/conformance";
+import { openInMemoryWorkSource, type StubFault, type StubOptions } from "./fixtures/work-source-stub.ts";
+
+// Why: callers and connectors share one lowercase RFC 9562 UUIDv4 grammar, safe marker-key grammar, seven workflow categories and five effect classes.
+test("work-source exports exact lowercase UUIDv4, safe marker-key grammars and closed category sets", () => {
+  assert.ok(UUID_V4.test("3f29a8d4-7c1e-4b9a-9e21-5d6f7a8b9c01"));
+  assert.ok(!UUID_V4.test("3F29A8D4-7C1E-4B9A-9E21-5D6F7A8B9C01"), "uppercase UUID must be rejected");
+  assert.ok(!UUID_V4.test("3f29a8d4-7c1e-5b9a-9e21-5d6f7a8b9c01"), "UUIDv5 must be rejected");
+  assert.ok(!UUID_V4.test("3f29a8d4-7c1e-4b9a-3e21-5d6f7a8b9c01"), "non-RFC9562 variant must be rejected");
+
+  assert.ok(MARKER_KEY.test("plan-1:node_2.rev-3"));
+  assert.ok(!MARKER_KEY.test(""));
+  assert.ok(!MARKER_KEY.test("spoof-->html"));
+  assert.ok(!MARKER_KEY.test("line\nbreak"));
+  assert.ok(!MARKER_KEY.test("bracket]close"));
+
+  assert.deepEqual(WORKFLOW_STATE_CATEGORIES, [
+    "triage",
+    "backlog",
+    "unstarted",
+    "started",
+    "completed",
+    "canceled",
+    "duplicate",
+  ]);
+  assert.deepEqual(WORK_SOURCE_EFFECT_CLASSES, [
+    "work_source_create_issue",
+    "work_source_update_issue",
+    "work_source_update_status",
+    "work_source_comment",
+    "work_source_create_relation",
+  ]);
+});
+
+workSourceConformance("in-memory-stub", openInMemoryWorkSource);
+workSourceConformance("polling-only-stub", (canaries) =>
+  openInMemoryWorkSource(canaries, {
+    webhooks: false,
+    blockingRelations: false,
+    clientSuppliedIds: false,
+    milestones: false,
+    perRevisionAuthor: false,
+  }),
+);
+workSourceConformance("webhooks-only-stub", (canaries) =>
+  openInMemoryWorkSource(canaries, { polling: false, milestones: false }),
+);
+
+async function runSuiteAgainst(open: OpenWorkSource): Promise<{ readonly failedCases: readonly string[] }> {
+  const failedCases: string[] = [];
+  for (const candidate of workSourceCases(open)) {
+    try {
+      await candidate.run();
+    } catch {
+      failedCases.push(candidate.name);
+    }
+  }
+  return { failedCases };
+}
+
+describe("the conformance suite refuses faulty connectors", () => {
+  const openWith =
+    (fault: StubFault, options: StubOptions = {}): OpenWorkSource =>
+    (canaries) =>
+      openInMemoryWorkSource(canaries, { ...options, faults: [...(options.faults ?? []), fault] });
+
+  // Why: a conformance case that passes a faulty connector guards nothing; each defective connector must fail the exact case that guards its invariant.
+  const faultyConnectors: readonly {
+    readonly fault: StubFault;
+    readonly expectedCase: string;
+    readonly options?: StubOptions;
+  }[] = [
+    { fault: "relation_replay_with_uuid_duplicates", expectedCase: "all five write operations" },
+    { fault: "post_commit_forbidden_on_uuid_create", expectedCase: "all five write operations" },
+    { fault: "post_commit_forbidden_on_update_issue", expectedCase: "all five write operations" },
+    { fault: "post_commit_forbidden_on_update_status", expectedCase: "all five write operations" },
+    { fault: "post_commit_forbidden_on_create_relation", expectedCase: "all five write operations" },
+    { fault: "accepts_forged_comment_webhook", expectedCase: "two-stage webhook" },
+    { fault: "authoritative_absent_on_missing_issue_state", expectedCase: "probe classifies" },
+    { fault: "authoritative_absent_on_issue_state_transport_fault", expectedCase: "probe classifies" },
+    { fault: "poll_comment_event_id_uses_created_at", expectedCase: "pollChanges drains" },
+    { fault: "poll_drops_overlapping_issues", expectedCase: "pollChanges drains" },
+    { fault: "poll_drops_later_comment_pages", expectedCase: "pollChanges drains" },
+    { fault: "webhook_converts_issue_update_to_create", expectedCase: "two-stage webhook" },
+    { fault: "probe_issue_state_ignores_rendered_update_status", expectedCase: "probe classifies" },
+    { fault: "poll_attributes_all_comments_to_collaborator", expectedCase: "pollChanges drains" },
+    { fault: "discards_milestones_while_advertising_support", expectedCase: "all five write operations" },
+    { fault: "accepts_tampered_bytes_on_relation_webhook", expectedCase: "two-stage webhook" },
+    { fault: "comment_replay_creates_duplicate", expectedCase: "all five write operations" },
+    { fault: "create_issue_replay_duplicates_with_uuid", expectedCase: "all five write operations" },
+    { fault: "probe_comment_returns_absent_on_transport_fault", expectedCase: "probe classifies" },
+    { fault: "probe_relation_returns_absent_on_transport_fault", expectedCase: "probe classifies" },
+    {
+      fault: "silently_accepts_milestone_when_disabled",
+      expectedCase: "all five write operations",
+      options: { milestones: false },
+    },
+    { fault: "poll_drops_issue_priority_and_milestone", expectedCase: "pollChanges drains" },
+    { fault: "webhook_mutates_comment_action_in_scope", expectedCase: "two-stage webhook" },
+    { fault: "comment_markers_markdown_only", expectedCase: "all five write operations" },
+    { fault: "update_issue_returns_old_receipt_on_partial_error", expectedCase: "all five write operations" },
+    { fault: "probe_issue_returns_authoritative_absent_on_unauthenticated", expectedCase: "probe classifies" },
+    { fault: "accepts_unsigned_issue_remove_webhook", expectedCase: "two-stage webhook" },
+    { fault: "poll_uses_one_second_overlap", expectedCase: "pollChanges drains" },
+    { fault: "create_issue_leaks_access_token_on_post_commit_error", expectedCase: "no operation leaks" },
+    { fault: "probe_issue_state_ignores_update_issue_target_id", expectedCase: "probe classifies" },
+  ];
+
+  for (const entry of faultyConnectors) {
+    // Why: each faulty connector violates one work-source contract rule and must fail the conformance case guarding it.
+    test(`${entry.fault} is refused by ${entry.expectedCase}`, async () => {
+      const { failedCases } = await runSuiteAgainst(openWith(entry.fault, entry.options));
+      assert.ok(
+        failedCases.some((name) => name.includes(entry.expectedCase)),
+        `expected ${entry.fault} to fail a case matching "${entry.expectedCase}", failed: ${JSON.stringify(failedCases)}`,
+      );
+    });
+  }
+});
