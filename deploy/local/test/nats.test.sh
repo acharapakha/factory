@@ -9,24 +9,26 @@ export COMPOSE_PROJECT_NAME NATS_PORT=0
 compose=(docker compose -f "$here/compose.yaml")
 runtime="$here/.runtime/$COMPOSE_PROJECT_NAME"
 
+stack_mode=0
 # CI runs the stack smoke check once and reuses its accounts for recovery.
 if [[ ${1:-} == --stack ]]; then
+  stack_mode=1
   export POSTGRES_PORT=0 TEMPORAL_PORT=0 TEMPORAL_UI_PORT=0
   export OTLP_GRPC_PORT=0 OTLP_HTTP_PORT=0 JAEGER_UI_PORT=0
   up=(pnpm stack:up)
   smoke=(pnpm stack:check)
-  down=(pnpm stack:down)
+  wipe=(pnpm stack:reset)
 else
   up=("${compose[@]}" up -d --wait nats)
   smoke=(check push)
-  down=("${compose[@]}" down)
+  wipe=("${compose[@]}" down --volumes --remove-orphans)
 fi
 
 cleanup() {
   local result=$?
-  rm -rf "$runtime"
   if (( result != 0 )); then "${compose[@]}" logs --no-color --tail 100 >&2 || true; fi
-  "${down[@]}" --volumes
+  if (( stack_mode == 0 )); then rm -rf "$runtime"; fi
+  "${wipe[@]}" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 fail() { echo "FAIL  nats: $1" >&2; exit 1; }
@@ -102,3 +104,21 @@ if "${compose[@]}" up -d --wait nats; then fail "started with orphaned accounts"
   fail "wrong startup failure"
 change 'test ! -e /provisioning/nsc && test ! -e /resolver/operator.jwt' || fail "created a replacement operator"
 echo "ok    nats: refused to replace lost operator"
+
+if (( stack_mode == 1 )); then
+  pnpm stack:logs --no-color --tail 5 postgres >/dev/null || fail "stack:logs failed"
+  pnpm stack:down || fail "stack:down failed"
+  [[ -z "$("${compose[@]}" ps -a -q)" ]] || fail "stack:down left containers running"
+  [[ -d "$runtime" ]] || fail "stack:down removed .runtime directory"
+  docker volume inspect "${COMPOSE_PROJECT_NAME}_postgres-data" >/dev/null 2>&1 ||
+    fail "stack:down deleted postgres-data volume"
+  sibling="$here/.runtime/sibling-${COMPOSE_PROJECT_NAME}"
+  mkdir -p "$sibling"
+  pnpm stack:reset || fail "stack:reset failed"
+  [[ ! -e "$runtime" ]] || fail "stack:reset left project .runtime directory"
+  [[ -d "$sibling" ]] || fail "stack:reset touched sibling .runtime directory"
+  rmdir "$sibling"
+  [[ -z "$(docker volume ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME")" ]] ||
+    fail "stack:reset left project volumes"
+  echo "ok    stack: logs, down (volumes preserved), and reset (project-only wipe) verified"
+fi

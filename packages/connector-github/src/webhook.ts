@@ -21,12 +21,12 @@ function header(headers: WebhookVerifyInput["headers"], name: string) {
   return values.length === 1 && typeof value === "string" && /^[\w=-]+$/.test(value) ? value : undefined;
 }
 
-function author(user: unknown): CodeHostAuthorId | null | undefined {
+export function author(user: unknown): CodeHostAuthorId | null | undefined {
   if (user === null) return null;
   return record(user) && id(user.id) ? `github:user:${user.id}` : undefined;
 }
 
-function reviewState(value: unknown): PrReviewState | undefined {
+export function reviewState(value: unknown): PrReviewState | undefined {
   if (!text(value)) return undefined;
   const state = value.toUpperCase();
   switch (state) {

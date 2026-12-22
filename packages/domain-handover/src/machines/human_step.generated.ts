@@ -30,6 +30,7 @@ export type HumanStepEventType = (typeof HUMAN_STEP_EVENTS)[number];
 export type HumanStepGuard = (typeof HUMAN_STEP_GUARDS)[number];
 export type HumanStepTransitionId =
   | "preparing.handed_over.with_human"
+  | "preparing.external_observed.verifying"
   | "with_human.reminder_due.with_human"
   | "with_human.report_received.reported"
   | "with_human.external_observed.verifying"
@@ -68,6 +69,9 @@ export function humanStepStep(
     case "preparing":
       if (type === "handed_over") {
         return { id: "preparing.handed_over.with_human", to: "with_human" };
+      }
+      if (type === "external_observed") {
+        return { id: "preparing.external_observed.verifying", to: "verifying" };
       }
       if (type === "cancel") {
         return { id: "preparing.cancel.cancelled", to: "cancelled" };
