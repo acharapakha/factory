@@ -5,17 +5,32 @@ import { createHash } from "node:crypto";
 import { PACK_SETS } from "../documents/pack-sets.ts";
 import type { PackManifest, WorkTypePackEntry } from "../generated/index.ts";
 import type { CommandReceiptKey } from "../generated/types/commands/CommandReceiptKey.ts";
+import type { AssignmentId } from "../generated/types/common/AssignmentId.ts";
+import type { AttemptId } from "../generated/types/common/AttemptId.ts";
 import type { Digest } from "../generated/types/common/Digest.ts";
+import type { Id } from "../generated/types/common/Id.ts";
+import type { Instant } from "../generated/types/common/Instant.ts";
+import type { Labels } from "../generated/types/common/Labels.ts";
+import type { ProjectId } from "../generated/types/common/ProjectId.ts";
+import type { TurnSeq } from "../generated/types/common/TurnSeq.ts";
 import type { ApprovalScope } from "../generated/types/security/ApprovalScope.ts";
 import type { ApprovalStepScope } from "../generated/types/security/ApprovalStepScope.ts";
 import type { StepTarget } from "../generated/types/security/StepTarget.ts";
+import type { RecordEvidenceInput } from "../generated/types/tools/RecordEvidenceInput.ts";
 import { validateCommandReceiptKey } from "../generated/validators/commands.js";
-import { validateDigest } from "../generated/validators/common.js";
+import {
+  validateAttemptId,
+  validateDigest,
+  validateId,
+  validateInstant,
+  validateLogicalTurn,
+} from "../generated/validators/common.js";
 import { validatePackManifest, validateWorkTypePackEntry } from "../generated/validators/packs.js";
 import { validateApprovalScope, validateApprovalStepScope } from "../generated/validators/security.js";
 import { canonicalJson, type JsonValue, plainJson, sortSet } from "./canonical.ts";
 import { checkRules } from "./rules.ts";
 import { declaredFiles, type PackFile } from "./rules-pack.ts";
+import { validateContract } from "./validate.ts";
 
 export type { CommandReceiptKey } from "../generated/types/commands/CommandReceiptKey.ts";
 /** `sha256:` and 64 lowercase hex digits (the common Digest schema). */
@@ -24,6 +39,7 @@ export type { ApprovalScope } from "../generated/types/security/ApprovalScope.ts
 export type { ApprovalStepScope } from "../generated/types/security/ApprovalStepScope.ts";
 export type { DeterministicCondition } from "../generated/types/security/DeterministicCondition.ts";
 export type { StepTarget } from "../generated/types/security/StepTarget.ts";
+export type { RecordEvidenceInput } from "../generated/types/tools/RecordEvidenceInput.ts";
 export { canonicalInstant, canonicalJson, type JsonValue, sortSet } from "./canonical.ts";
 
 /** The digest of raw bytes, with no canonicalization. */
@@ -328,6 +344,147 @@ export function commandKey(key: CommandReceiptKey): string {
     );
   }
   return uuidV5(COMMAND_KEY_NAMESPACE, canonicalJson(snapshot));
+}
+
+// --- evidenceKey: durable evidence identity and retry-comparison digest for record_evidence ------
+//
+// callKey    = clientCallId given ? ["client", clientCallId] : ["content", digest(input)]
+// evidenceId = UUIDv5(EVIDENCE_NAMESPACE, JCS([projectId, assignmentId, logicalTurnSeq, "record_evidence", callKey]))
+// digest     = digest({ evidenceId, schemaId, body: input })
+//
+// Clock (observedAt), attempt, generation, labels and provenance are validated when given so bad
+// envelopes still fail closed, and deliberately omitted from both evidenceId and digest so an
+// in-flight call re-issued after native resume or admission finds its original without conflicting.
+
+/** UUIDv5(URL namespace, "urn:factory:evidence:Observation:1"). Never changed: every evidence ID depends on it. */
+export const EVIDENCE_NAMESPACE = "e5341b66-3dd0-5e09-9283-35a764db7134";
+
+const RECORD_EVIDENCE_SCHEMA = "urn:factory:tools:RecordEvidenceInput:1";
+
+const EVIDENCE_KEY_FIELDS: ReadonlySet<string> = new Set([
+  "projectId",
+  "assignmentId",
+  "logicalTurnSeq",
+  "input",
+  "observedAt",
+  "attemptId",
+  "generation",
+  "labels",
+  "provenanceRef",
+]);
+
+/** What the gateway passes to allocate an evidence identity and digest before any database read. */
+export interface EvidenceKeyInput {
+  readonly projectId: ProjectId;
+  readonly assignmentId: AssignmentId;
+  readonly logicalTurnSeq: TurnSeq;
+  readonly input: RecordEvidenceInput;
+  readonly observedAt?: Instant;
+  readonly attemptId?: AttemptId;
+  readonly generation?: number;
+  readonly labels?: Labels;
+  readonly provenanceRef?: Id;
+}
+
+/** The allocated evidence ID and retry-comparison digest of a record_evidence submission. */
+export interface EvidenceKey {
+  readonly evidenceId: Id;
+  readonly digest: Digest;
+}
+
+/** A call envelope or payload that fails RecordEvidenceInput or turn validation; `issues` lists each mismatch. */
+export class InvalidEvidenceKey extends Error {
+  readonly issues: readonly string[];
+  constructor(issues: readonly string[]) {
+    super(`invalid EvidenceKeyInput: ${issues.join("; ")}`);
+    this.name = "InvalidEvidenceKey";
+    this.issues = issues;
+  }
+}
+
+/** Computes the durable `{ evidenceId, digest }` of a `record_evidence` call. Throws `InvalidEvidenceKey` on invalid input. */
+export function evidenceKey(call: EvidenceKeyInput): EvidenceKey {
+  let snapshot: JsonValue;
+  try {
+    snapshot = plainJson(call);
+  } catch (e) {
+    throw new InvalidEvidenceKey([e instanceof Error ? e.message : String(e)]);
+  }
+  if (!isJsonObject(snapshot)) throw new InvalidEvidenceKey(["/ must be object"]);
+
+  const issues: string[] = [];
+  for (const key of Object.keys(snapshot)) {
+    if (!EVIDENCE_KEY_FIELDS.has(key)) issues.push(`/ must NOT have additional properties: ${key}`);
+  }
+
+  const turn: Record<string, JsonValue> = {};
+  for (const field of ["projectId", "assignmentId", "logicalTurnSeq"] as const) {
+    const v = snapshot[field];
+    if (v !== undefined) turn[field] = v;
+  }
+  if (!validateLogicalTurn(turn)) {
+    for (const e of validateLogicalTurn.errors ?? []) {
+      issues.push(`${e.instancePath || "/"} ${e.message ?? "is invalid"}`);
+    }
+  }
+
+  const body = snapshot.input;
+  if (body === undefined) {
+    issues.push("/ must have required property 'input'");
+  } else {
+    const checkedInput = validateContract(RECORD_EVIDENCE_SCHEMA, body);
+    if (!checkedInput.ok) {
+      for (const e of checkedInput.schemaErrors) issues.push(`/input${e.startsWith("/") ? e : ` ${e}`}`);
+      for (const v of checkedInput.violations) issues.push(`/input${v.path} ${v.what}`);
+    }
+  }
+
+  if (snapshot.observedAt !== undefined && !validateInstant(snapshot.observedAt)) {
+    issues.push("/observedAt must be a valid Instant");
+  }
+  if (snapshot.attemptId !== undefined && !validateAttemptId(snapshot.attemptId)) {
+    issues.push("/attemptId must be a valid AttemptId");
+  }
+  if (
+    snapshot.generation !== undefined &&
+    (typeof snapshot.generation !== "number" || !Number.isSafeInteger(snapshot.generation) || snapshot.generation < 0)
+  ) {
+    issues.push("/generation must be a non-negative safe integer");
+  }
+  if (snapshot.labels !== undefined) {
+    const checkedLabels = validateContract("urn:factory:common:Labels:1", snapshot.labels);
+    if (!checkedLabels.ok) {
+      for (const e of checkedLabels.schemaErrors) issues.push(`/labels${e.startsWith("/") ? e : ` ${e}`}`);
+      for (const v of checkedLabels.violations) issues.push(`/labels${v.path} ${v.what}`);
+    }
+  }
+  if (snapshot.provenanceRef !== undefined && !validateId(snapshot.provenanceRef)) {
+    issues.push("/provenanceRef must be a valid Id");
+  }
+
+  const { projectId, assignmentId, logicalTurnSeq } = snapshot;
+  if (
+    issues.length > 0 ||
+    body === undefined ||
+    !isJsonObject(body) ||
+    typeof projectId !== "string" ||
+    typeof assignmentId !== "string" ||
+    typeof logicalTurnSeq !== "number"
+  ) {
+    throw new InvalidEvidenceKey(issues.length > 0 ? issues : ["/ invalid EvidenceKeyInput"]);
+  }
+
+  const clientCallId = body.clientCallId;
+  const callKey: readonly [string, string] =
+    typeof clientCallId === "string" ? ["client", clientCallId] : ["content", digest(body)];
+  const evidenceId = uuidV5(
+    EVIDENCE_NAMESPACE,
+    canonicalJson([projectId, assignmentId, logicalTurnSeq, "record_evidence", callKey]),
+  );
+  return {
+    evidenceId,
+    digest: digest({ evidenceId, schemaId: RECORD_EVIDENCE_SCHEMA, body }),
+  };
 }
 
 function normalizePack(value: JsonValue, field = ""): JsonValue {

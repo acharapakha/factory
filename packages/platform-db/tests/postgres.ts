@@ -17,6 +17,9 @@ const password = (role: string) => {
 };
 const config = { ...connection, password: (role: string) => ({ revealText: () => password(role) }) };
 const appConfig = { ...connection, password: config.password("factory_app") };
+const tombstone = (args: string) =>
+  `create function public.tombstone(${args}) returns boolean language sql security definer set search_path=pg_catalog,pg_temp as 'SELECT false'`;
+const namedArgs = "entry_id uuid, project_id uuid";
 const fixture: Expansion = {
   tables: {
     projects: { scope: "global", columns: { id: "uuid" }, key: ["id"] },
@@ -42,22 +45,26 @@ const fixture: Expansion = {
     "grant usage on schema auth to factory_app, factory_proxy",
     "create function auth.lookup_run_token(bytea) returns boolean language sql security definer set search_path=pg_catalog,pg_temp as 'SELECT false'",
     "grant execute on function auth.lookup_run_token(bytea) to factory_app,factory_proxy",
-    "create function public.tombstone() returns boolean language sql security definer set search_path=pg_catalog,pg_temp as 'SELECT false'",
+    tombstone(""),
+    tombstone(namedArgs),
+    "create function auth.tombstone() returns boolean language sql security definer set search_path=pg_catalog,pg_temp as 'SELECT false'",
     "grant execute on function public.tombstone() to factory_remediation_svc",
   ],
   facts: [
-    ["grant", "turns", "factory_app", "SELECT"],
-    ["grant", "turns", "factory_app", "INSERT"],
-    ["grant", "turns.project_id", "factory_app", "UPDATE"],
+    ["grant", "table", "public", "turns", "", "factory_app", "SELECT"],
+    ["grant", "table", "public", "turns", "", "factory_app", "INSERT"],
+    ["grant", "column", "public", "turns", "project_id", "factory_app", "UPDATE"],
     ["view", "visible_rows", "SELECT id FROM public.protected_rows;"],
-    ["grant", "visible_rows", "factory_app", "SELECT"],
+    ["grant", "view", "public", "visible_rows", "", "factory_app", "SELECT"],
     ["schema", "auth"],
-    ...["factory_app", "factory_proxy"].map((role) => ["grant", "auth", role, "USAGE"]),
+    ...["factory_app", "factory_proxy"].map((role) => ["grant", "schema", "", "auth", "", role, "USAGE"]),
     ["function", "auth", "lookup_run_token", "bytea", "boolean", "SELECT false"],
     ["function", "public", "tombstone", "", "boolean", "SELECT false"],
-    ["grant", "lookup_run_token", "factory_app", "EXECUTE"],
-    ["grant", "lookup_run_token", "factory_proxy", "EXECUTE"],
-    ["grant", "tombstone", "factory_remediation_svc", "EXECUTE"],
+    ["grant", "function", "auth", "lookup_run_token", "bytea", "factory_app", "EXECUTE"],
+    ["grant", "function", "auth", "lookup_run_token", "bytea", "factory_proxy", "EXECUTE"],
+    ["function", "public", "tombstone", namedArgs, "boolean", "SELECT false"],
+    ["function", "auth", "tombstone", "", "boolean", "SELECT false"],
+    ["grant", "function", "public", "tombstone", "", "factory_remediation_svc", "EXECUTE"],
   ],
 };
 
@@ -172,7 +179,52 @@ test("service admission closes on reconnect and catalog or role drift", async (t
     await admin.end();
   });
   const scope = "project_id = NULLIF(current_setting('app.project_id',true),'')::uuid";
+  // PostgreSQL has no NOT ENFORCED syntax for NOT NULL. Simulate that flag only on this disposable history column.
+  const enforcement = (enabled: boolean) =>
+    `update pg_constraint set conenforced=${enabled} where conrelid='public.schema_migrations'::regclass
+      and contype='n' and conkey=array[(select attnum from pg_attribute where attrelid=conrelid and attname='phase')]`;
+  const replaceNamed = (args: string) =>
+    `set role factory_migrator; drop function public.tombstone(uuid,uuid); ${tombstone(args)}; reset role`;
   for (const [change, restore] of [
+    [
+      "grant set on parameter session_replication_role to factory_app",
+      "revoke set on parameter session_replication_role from factory_app",
+    ],
+    [
+      "grant set on parameter session_replication_role to public",
+      "revoke set on parameter session_replication_role from public",
+    ],
+    [
+      "grant alter system on parameter work_mem to factory_proxy",
+      "revoke alter system on parameter work_mem from factory_proxy",
+    ],
+    ["alter role all set search_path=public", "alter role all reset search_path"],
+    [
+      "grant update(phase) on public.schema_migrations to factory_app",
+      "revoke update(phase) on public.schema_migrations from factory_app",
+    ],
+    [
+      `alter table public.schema_migrations alter column phase drop not null;
+       alter table public.schema_migrations add constraint phase_nn not null phase not valid`,
+      `alter table public.schema_migrations drop constraint phase_nn;
+       alter table public.schema_migrations alter column phase set not null`,
+    ],
+    [enforcement(false), enforcement(true)],
+    ["select lo_create(12345)", "select lo_unlink(12345)"],
+    [
+      // Keep the helper outside the application namespaces so only the event trigger causes drift.
+      `create function pg_catalog.drift_hook() returns event_trigger language plpgsql as 'begin end;';
+       create event trigger drift on ddl_command_start execute function pg_catalog.drift_hook()`,
+      "drop event trigger drift; drop function pg_catalog.drift_hook()",
+    ],
+    [replaceNamed("project_id uuid, entry_id uuid"), replaceNamed(namedArgs)],
+    ...["public.tombstone(uuid,uuid)", "auth.tombstone()"].map(
+      (other) =>
+        [
+          `revoke execute on function public.tombstone() from factory_remediation_svc; grant execute on function ${other} to factory_remediation_svc`,
+          `revoke execute on function ${other} from factory_remediation_svc; grant execute on function public.tombstone() to factory_remediation_svc`,
+        ] as const,
+    ),
     ["alter role factory_proxy bypassrls", "alter role factory_proxy nobypassrls"],
     ["grant factory_remediation_svc to factory_app", "revoke factory_remediation_svc from factory_app"],
     ["alter table public.turns no force row level security", "alter table public.turns force row level security"],

@@ -1,0 +1,22 @@
+{
+  "value": {
+    "variant": "claim",
+    "statement": "Unit suite passed in the sandbox.",
+    "basis": {
+      "variant": "reported"
+    },
+    "evidence": [
+      {
+        "variant": "command",
+        "command": "pnpm test",
+        "exitCode": 0,
+        "excerpt": "all tests passed",
+        "output": {
+          "kind": "artifact",
+          "id": "art-1"
+        }
+      }
+    ],
+    "clientCallId": "call-1"
+  }
+}

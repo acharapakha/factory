@@ -66,28 +66,36 @@ function closed(value: object, fields: string[]) {
 
 // A manifest describes a subset of service authority. It cannot grant membership,
 // database creation, blanket updates, or permission to run arbitrary routines.
-function permitted([kind, object, role, privilege, ...rest]: readonly string[]) {
-  if (kind !== "grant") return kind === "schema" || kind === "function" || kind === "view";
-  if (!object || rest.length || !services.some((service) => role === service)) return false;
-  if (object === "schema_migrations") return privilege === "SELECT";
-  if (object === "auth") return privilege === "USAGE" && (role === "factory_app" || role === "factory_proxy");
-  if (privilege === "EXECUTE") {
-    return object === "lookup_run_token"
-      ? role === "factory_app" || role === "factory_proxy"
-      : role === "factory_remediation_svc";
+// Grant detail is the column name or function identity arguments, empty for other kinds.
+function permitted([fact, kind, schema, name, detail, role, privilege, ...rest]: readonly string[]) {
+  if (fact !== "grant") return fact === "schema" || fact === "function" || fact === "view";
+  if (!name || detail === undefined || rest.length || !services.some((service) => role === service)) return false;
+  const caller = role === "factory_app" || role === "factory_proxy";
+  if (kind === "schema") {
+    return schema === "" && name === "auth" && detail === "" && privilege === "USAGE" && caller;
   }
-  return (
-    role === "factory_app" &&
-    (privilege === "SELECT" || privilege === "INSERT" || (privilege === "UPDATE" && object.includes(".")))
-  );
+  if (kind === "function") {
+    return (
+      privilege === "EXECUTE" &&
+      (name === "lookup_run_token" ? schema === "auth" && caller : !!schema && role === "factory_remediation_svc")
+    );
+  }
+  if (schema !== "public" || name === "migration_progress") return false;
+  if (name === "schema_migrations") return kind === "table" && detail === "" && privilege === "SELECT";
+  if (role !== "factory_app" || name.includes(".")) return false;
+  if (kind === "column")
+    return !!detail && (privilege === "UPDATE" || privilege === "SELECT" || privilege === "INSERT");
+  return (kind === "table" || kind === "view") && detail === "" && (privilege === "SELECT" || privilege === "INSERT");
 }
 
 function validateFacts(facts: readonly (readonly string[])[]) {
   requireValid(facts.every(permitted));
-  if (facts.some(([kind, , name]) => kind === "function" && name === "lookup_run_token")) {
+  for (const [kind, schema, name, args] of facts) {
+    if (kind !== "function" || name !== "lookup_run_token") continue;
+    requireValid(schema === "auth");
     for (const role of ["factory_app", "factory_proxy"]) {
-      requireValid(facts.some((f) => isDeepStrictEqual(f, ["grant", "auth", role, "USAGE"])));
-      requireValid(facts.some((f) => isDeepStrictEqual(f, ["grant", "lookup_run_token", role, "EXECUTE"])));
+      requireValid(facts.some((f) => isDeepStrictEqual(f, ["grant", "schema", "", schema, "", role, "USAGE"])));
+      requireValid(facts.some((f) => isDeepStrictEqual(f, ["grant", "function", schema, name, args, role, "EXECUTE"])));
     }
   }
 }
@@ -111,7 +119,7 @@ function initial(): Expansion {
       "alter default privileges revoke execute on functions from public",
       `grant select on public.schema_migrations to ${services.join(", ")}`,
     ],
-    facts: services.map((role) => ["grant", "schema_migrations", role, "SELECT"]),
+    facts: services.map((role) => ["grant", "table", "public", "schema_migrations", "", role, "SELECT"]),
   };
 }
 

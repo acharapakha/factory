@@ -1,19 +1,109 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:evidence:EvidenceBody:1
 title: EvidenceBody
-$comment: >-
-  lifecycle: draft. The design names the body without fields; the producing feature owns observation
-  semantics and sets the final shape before this moves to published.
 description: >-
-  What an observation says: a claim and the stored objects it refers to. Every reference carries its labels,
-  and the observation's content labels keep all of them (rule content-labels-retained).
+  The body of a ledger observation: a trusted machine fact, or a claim, decision, suggestion, interpretation
+  or correction with its supporting evidence items and basis. Every reference inside it carries its project
+  and labels, which the enclosing Content envelope retains (rule content-labels-retained).
 type: object
-additionalProperties: false
-required: [claim, refs]
-properties:
-  claim: { $ref: "urn:factory:common:Text:1" }
-  refs:
-    type: array
-    uniqueItems: true
-    x-factory-set: true
-    items: { $ref: "urn:factory:common:Ref:1" }
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, statement, evidence, factType, subjectId]
+    properties:
+      variant: { const: fact }
+      statement: { type: string, minLength: 1, maxLength: 4000 }
+      factType: { type: string, pattern: "^[a-z][a-z0-9_.]{0,63}$" }
+      subjectId: { $ref: "urn:factory:common:Id:1" }
+      outcome: { type: string, enum: [passed, failed] }
+      data:
+        type: object
+        additionalProperties: false
+        required: [schemaId, value]
+        properties:
+          schemaId:
+            type: string
+            pattern: "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$"
+          value:
+            type: object
+            x-factory-map: { key: "^[\\s\\S]+$" }
+            additionalProperties: {}
+      evidence:
+        type: array
+        maxItems: 20
+        items: { $ref: "urn:factory:evidence:EvidenceItem:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, statement, evidence, basis]
+    properties:
+      variant: { const: claim }
+      statement: { type: string, minLength: 1, maxLength: 4000 }
+      basis: { $ref: "urn:factory:evidence:EvidenceBasis:1" }
+      follows: { $ref: "urn:factory:evidence:EvidenceFollows:1" }
+      evidence:
+        type: array
+        maxItems: 20
+        items: { $ref: "urn:factory:evidence:EvidenceItem:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, statement, evidence, basis, rationale]
+    properties:
+      variant: { const: decision }
+      statement: { type: string, minLength: 1, maxLength: 4000 }
+      basis: { $ref: "urn:factory:evidence:EvidenceBasis:1" }
+      rationale: { type: string, minLength: 1, maxLength: 4000 }
+      alternatives:
+        type: array
+        maxItems: 20
+        items: { type: string, minLength: 1, maxLength: 4000 }
+      follows: { $ref: "urn:factory:evidence:EvidenceFollows:1" }
+      evidence:
+        type: array
+        maxItems: 20
+        items: { $ref: "urn:factory:evidence:EvidenceItem:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, statement, evidence, reason]
+    properties:
+      variant: { const: suggestion }
+      statement: { type: string, minLength: 1, maxLength: 4000 }
+      reason: { type: string, minLength: 1, maxLength: 4000 }
+      follows: { $ref: "urn:factory:evidence:EvidenceFollows:1" }
+      evidence:
+        type: array
+        maxItems: 20
+        items: { $ref: "urn:factory:evidence:EvidenceItem:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, statement, evidence, basis, citationId, quote]
+    properties:
+      variant: { const: interpretation }
+      statement: { type: string, minLength: 1, maxLength: 4000 }
+      basis: { $ref: "urn:factory:evidence:EvidenceBasis:1" }
+      citationId: { $ref: "urn:factory:common:Id:1" }
+      quote: { type: string, minLength: 1, maxLength: 2000 }
+      follows: { $ref: "urn:factory:evidence:EvidenceFollows:1" }
+      evidence:
+        type: array
+        maxItems: 20
+        items: { $ref: "urn:factory:evidence:EvidenceItem:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, statement, evidence, basis, reason, follows]
+    properties:
+      variant: { const: correction }
+      statement: { type: string, minLength: 1, maxLength: 4000 }
+      basis: { $ref: "urn:factory:evidence:EvidenceBasis:1" }
+      reason: { type: string, minLength: 1, maxLength: 4000 }
+      follows:
+        type: object
+        additionalProperties: false
+        required: [entryId, relation]
+        properties:
+          entryId: { $ref: "urn:factory:common:Id:1" }
+          relation: { type: string, enum: [refutes, replaces] }
+      evidence:
+        type: array
+        maxItems: 20
+        items: { $ref: "urn:factory:evidence:EvidenceItem:1" }

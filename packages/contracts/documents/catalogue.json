@@ -337,17 +337,53 @@
       "major": 1,
       "digest": "sha256:5944747a683c8ec9fb396dc8d21871226c65b06c75257c8d1d9c0b4fa25e1027"
     },
+    "urn:factory:evidence:Citation:1": {
+      "family": "evidence",
+      "name": "Citation",
+      "major": 1,
+      "digest": "sha256:3d119e41d635342f975bde3e7395dc825d01825d2d339376f011917929f5fe9e"
+    },
+    "urn:factory:evidence:EntryStanding:1": {
+      "family": "evidence",
+      "name": "EntryStanding",
+      "major": 1,
+      "digest": "sha256:e092c1385a314e0aa9909e0e253677112fd00761653cd1e019989f193db0c2b4"
+    },
     "urn:factory:evidence:EvidenceAcceptance:1": {
       "family": "evidence",
       "name": "EvidenceAcceptance",
       "major": 1,
       "digest": "sha256:3228b6b3b3e3cec8053f5e3a7875e75c32b6df14baa43b2180f2ae4a37809fd6"
     },
+    "urn:factory:evidence:EvidenceBasis:1": {
+      "family": "evidence",
+      "name": "EvidenceBasis",
+      "major": 1,
+      "digest": "sha256:693d926f466874cebb11238015bb241671d26b0844f4ee751773428fabb717db"
+    },
     "urn:factory:evidence:EvidenceBody:1": {
       "family": "evidence",
       "name": "EvidenceBody",
       "major": 1,
-      "digest": "sha256:6bf3b35cae2435269a0b83744479ff90c7d2005b794fe33ff85499ce0d607cd8"
+      "digest": "sha256:a5758a3112a91331120990d81b3b9eb6fd2aead8c5c5fe9ab15c496ce54af697"
+    },
+    "urn:factory:evidence:EvidenceFollows:1": {
+      "family": "evidence",
+      "name": "EvidenceFollows",
+      "major": 1,
+      "digest": "sha256:8bc63692f9ef5bbf4294702575451bd99628d7b46d59c21b7eaed10412e8b382"
+    },
+    "urn:factory:evidence:EvidenceItem:1": {
+      "family": "evidence",
+      "name": "EvidenceItem",
+      "major": 1,
+      "digest": "sha256:d0337c5c7e72946c0b1baab1c5544b0d6a5cf73095ccb86c7857cca96fd9cf40"
+    },
+    "urn:factory:evidence:LedgerEntryView:1": {
+      "family": "evidence",
+      "name": "LedgerEntryView",
+      "major": 1,
+      "digest": "sha256:3eeda47b9f952be125291fcaf68fea83f95e2f713baa30371ef6d41307117430"
     },
     "urn:factory:evidence:Observation:1": {
       "family": "evidence",
@@ -359,7 +395,13 @@
       "family": "evidence",
       "name": "WorkContext",
       "major": 1,
-      "digest": "sha256:3b48d25a0f8d07067b79669c5ce968ff29c372264358517103b60c1601fc29d0"
+      "digest": "sha256:4d7810f3264f402105314d14938f28108312e2117c1e79f38f49fe21b4d8e62b"
+    },
+    "urn:factory:evidence:WorkSummary:1": {
+      "family": "evidence",
+      "name": "WorkSummary",
+      "major": 1,
+      "digest": "sha256:3e9a9b6ed959b96a98a568f71a6cb0f43c7ce04782ba67d9178d6579de68a848"
     },
     "urn:factory:human-desk:ApprovalRef:1": {
       "family": "human-desk",
@@ -1807,6 +1849,24 @@
       "major": 1,
       "digest": "sha256:8364a814b31f1fac8217a67dd4534e0b9dfe83ddee1f9b2860d907ce7d75234c"
     },
+    "urn:factory:tools:EvidenceReadInput:1": {
+      "family": "tools",
+      "name": "EvidenceReadInput",
+      "major": 1,
+      "digest": "sha256:b69b1f17be903698b16a59939fa04d9240ab13653a563548396c91e276a2d49e"
+    },
+    "urn:factory:tools:EvidenceView:1": {
+      "family": "tools",
+      "name": "EvidenceView",
+      "major": 1,
+      "digest": "sha256:8454f4a3ef70dd0b6c9319818ad37ed36a471b79f6cc0156f82da328f9a80713"
+    },
+    "urn:factory:tools:GetWorkContextInput:1": {
+      "family": "tools",
+      "name": "GetWorkContextInput",
+      "major": 1,
+      "digest": "sha256:b2024865ed074fbdf35c747e5a1e3c5df10d5428077a05a2493271790ef2a35f"
+    },
     "urn:factory:tools:HumanStepRef:1": {
       "family": "tools",
       "name": "HumanStepRef",
@@ -1884,6 +1944,24 @@
       "name": "QueuePosition",
       "major": 1,
       "digest": "sha256:764cc07ce8b7accb9f25623640c68af7d6473aa4e9e969ecc3429c47835e68e7"
+    },
+    "urn:factory:tools:RecordEvidenceBasis:1": {
+      "family": "tools",
+      "name": "RecordEvidenceBasis",
+      "major": 1,
+      "digest": "sha256:8deac934f3eb15b37559ebee0aa8f2feba0d1484f46587d34072cd8884348900"
+    },
+    "urn:factory:tools:RecordEvidenceInput:1": {
+      "family": "tools",
+      "name": "RecordEvidenceInput",
+      "major": 1,
+      "digest": "sha256:a58cbdc53c802a2fc453b573a3e5191b67b02689e7a4d690cd0d53c41c8d718e"
+    },
+    "urn:factory:tools:RecordEvidenceItem:1": {
+      "family": "tools",
+      "name": "RecordEvidenceItem",
+      "major": 1,
+      "digest": "sha256:0e7d8445da779be01e3e5932a59430e0cabbb892081fe7b655b63494f294471d"
     },
     "urn:factory:tools:RequestHumanStepInput:1": {
       "family": "tools",
@@ -3992,6 +4070,26 @@
   ],
   "tools": [
     {
+      "name": "evidence_read",
+      "version": "1.0.0",
+      "owner": "context",
+      "inputSchemaId": "urn:factory:tools:EvidenceReadInput:1",
+      "inputDigest": "sha256:b69b1f17be903698b16a59939fa04d9240ab13653a563548396c91e276a2d49e",
+      "outputSchemaId": "urn:factory:tools:EvidenceView:1",
+      "outputDigest": "sha256:8454f4a3ef70dd0b6c9319818ad37ed36a471b79f6cc0156f82da328f9a80713",
+      "outageSafe": false
+    },
+    {
+      "name": "get_work_context",
+      "version": "1.0.0",
+      "owner": "context",
+      "inputSchemaId": "urn:factory:tools:GetWorkContextInput:1",
+      "inputDigest": "sha256:b2024865ed074fbdf35c747e5a1e3c5df10d5428077a05a2493271790ef2a35f",
+      "outputSchemaId": "urn:factory:evidence:WorkContext:1",
+      "outputDigest": "sha256:4d7810f3264f402105314d14938f28108312e2117c1e79f38f49fe21b4d8e62b",
+      "outageSafe": false
+    },
+    {
       "name": "lease_acquire",
       "version": "1.0.0",
       "owner": "resources",
@@ -4050,6 +4148,16 @@
       "outputSchemaId": "urn:factory:tools:LeaseStatus:1",
       "outputDigest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d",
       "outageSafe": false
+    },
+    {
+      "name": "record_evidence",
+      "version": "1.0.0",
+      "owner": "context",
+      "inputSchemaId": "urn:factory:tools:RecordEvidenceInput:1",
+      "inputDigest": "sha256:a58cbdc53c802a2fc453b573a3e5191b67b02689e7a4d690cd0d53c41c8d718e",
+      "outputSchemaId": "urn:factory:evidence:EvidenceAcceptance:1",
+      "outputDigest": "sha256:3228b6b3b3e3cec8053f5e3a7875e75c32b6df14baa43b2180f2ae4a37809fd6",
+      "outageSafe": true
     },
     {
       "name": "request_human_step",
@@ -4244,7 +4352,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:evidence:WorkContext:1",
-      "outputDigest": "sha256:3b48d25a0f8d07067b79669c5ce968ff29c372264358517103b60c1601fc29d0"
+      "outputDigest": "sha256:4d7810f3264f402105314d14938f28108312e2117c1e79f38f49fe21b4d8e62b"
     },
     {
       "operationId": "ListLeases",
@@ -4387,10 +4495,14 @@
     "context-labels-retained",
     "correction-chain",
     "delivery-state",
+    "entry-standing",
     "event-correlation",
     "event-labels-retained",
     "event-version-consistent",
+    "evidence-basis",
     "evidence-labels-retained",
+    "evidence-read-mode",
+    "fact-data",
     "fence-advances",
     "final-check-result",
     "gate-approval-bound",
@@ -4404,6 +4516,7 @@
     "instance-consistent",
     "intake-disposition",
     "intake-source-bound",
+    "interpretation-citation",
     "keys-distinct",
     "lease-generation-advances",
     "lease-queue-position",
@@ -4453,6 +4566,7 @@
     "tool-audience",
     "tool-outage-safe",
     "tool-privileged",
+    "transcript-expiry",
     "untrusted-sources",
     "usage-correction",
     "version-set-changes",
