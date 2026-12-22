@@ -6,7 +6,9 @@ import type {
   CodeHostRepo,
   CodeHostResult,
 } from "@acharapakha/factory-ports/code-host";
+import { type Access, type PermissionSet, renewOnce } from "./access.ts";
 import { gatherLiveFacts, type ReadSession } from "./facts.ts";
+import { type GhLogin, ghBase, ghCredentials } from "./gh.ts";
 import { gitOperations } from "./git.ts";
 import { type GitExec, gitRunner } from "./git-runner.ts";
 import {
@@ -28,6 +30,7 @@ import { renderPr } from "./render.ts";
 import { verifyWebhook } from "./webhook.ts";
 import type { OpenWriter } from "./write.ts";
 
+export type { GhExec, GhLogin } from "./gh.ts";
 export type { GitExec } from "./git-runner.ts";
 export type { HttpTransport } from "./http.ts";
 
@@ -39,16 +42,23 @@ export interface GitHubAuthProvider {
   getPrivateKey(): Promise<Credential>;
   getWebhookSecret?(): Promise<Credential>;
 }
-export interface GitHubCodeHostOptions {
-  readonly appId: string;
-  readonly installationId: string;
-  readonly auth: GitHubAuthProvider;
-  readonly apiBaseUrl?: string;
+interface CommonOptions {
   readonly timeoutMs?: number;
   readonly maxPages?: number;
   readonly gitExec?: GitExec;
   readonly transport?: HttpTransport;
   readonly now?: () => number;
+}
+
+export interface GitHubCodeHostOptions extends CommonOptions {
+  readonly appId: string;
+  readonly installationId: string;
+  readonly auth: GitHubAuthProvider;
+  readonly apiBaseUrl?: string;
+}
+export interface GitHubCliOptions extends CommonOptions {
+  readonly gh: GhLogin;
+  readonly auth?: Pick<GitHubAuthProvider, "getWebhookSecret">;
 }
 
 const permissions = {
@@ -65,8 +75,7 @@ const permissions = {
   push: { contents: "write", metadata: "read" },
   pr_write: { pull_requests: "write", metadata: "read" },
   merge: { contents: "write", pull_requests: "write", checks: "read", statuses: "read", metadata: "read" },
-} satisfies Record<string, CodeHostGrantedPermissions>;
-type PermissionSet = keyof typeof permissions;
+} satisfies Record<PermissionSet, CodeHostGrantedPermissions>;
 const required: CodeHostGrantedPermissions = Object.freeze({ ...permissions.read, ...permissions.merge });
 const refreshMarginMs = 300_000;
 
@@ -122,7 +131,17 @@ function matchesRepo(repositories: unknown, fullName: string): boolean {
   return record(target) && typeof target.full_name === "string" && target.full_name.toLowerCase() === fullName;
 }
 
-function configuration(options: GitHubCodeHostOptions) {
+function configuration(options: GitHubCodeHostOptions | GitHubCliOptions) {
+  for (const field of ["timeoutMs", "maxPages"] as const) {
+    const value = options[field];
+    if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0 || value > 2147483647))
+      return invalid(field);
+  }
+  if ("gh" in options) {
+    if (!options.gh || "apiBaseUrl" in options || "appId" in options || "installationId" in options)
+      return invalid("gh");
+    return ghBase(options.gh);
+  }
   for (const id of ["appId", "installationId"] as const) {
     if (
       typeof options[id] !== "string" ||
@@ -131,11 +150,6 @@ function configuration(options: GitHubCodeHostOptions) {
     )
       return invalid(id);
   }
-  for (const field of ["timeoutMs", "maxPages"] as const) {
-    const value = options[field];
-    if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0 || value > 2147483647))
-      return invalid(field);
-  }
   return apiBase(options.apiBaseUrl ?? "https://api.github.com");
 }
 
@@ -143,16 +157,14 @@ function encode(value: unknown) {
   return Buffer.from(JSON.stringify(value)).toString("base64url");
 }
 
-/**
- * Supports merge and squash. Both mergePr and probeMerge refuse rebase because
- * the merged commit cannot prove which base the replay started from.
- */
-export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
-  const { appId, installationId, auth, now = Date.now, maxPages = 20 } = options;
-  const base = configuration(options);
-  const timeoutMs = options.timeoutMs ?? 15000;
-  const request = client(options.transport ?? fetch, timeoutMs, now);
-  const runner = gitRunner(timeoutMs, options.gitExec);
+function appCredentials(
+  options: GitHubCodeHostOptions,
+  base: CodeHostResult<string>,
+  request: ReturnType<typeof client>,
+  now: () => number,
+  maxPages: number,
+) {
+  const { appId, installationId, auth } = options;
   const tokens = new Set<Minting | Token | Rejected>();
   let disposed = false;
 
@@ -296,11 +308,6 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
     return authFailed("Installation token rejected after refresh");
   }
 
-  async function checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet) {
-    const result = await verifiedToken(repo, permissionSet);
-    return result.ok ? ok(result.value.grantedPermissions) : result;
-  }
-
   async function health(repo?: CodeHostRepo): Promise<CodeHostHealth> {
     if (repo !== undefined && !validRepo(repo.owner, repo.name))
       return { status: "unavailable", reason: "invalid_spec" };
@@ -318,61 +325,43 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
       return { status: "unavailable", reason: "installation_mismatch" };
     if (body.suspended_at !== null) return { status: "unavailable", reason: "installation_suspended" };
     if (!grants(body.permissions, required)) return { status: "unavailable", reason: "invalid_permissions" };
-    const access = repo ? await checkAccess(repo, "read") : ok(required);
+    const access = repo ? await verifiedToken(repo, "read") : ok({ grantedPermissions: required });
     if (!access.ok) return { status: "unavailable", reason: access.error.kind };
-    return { status: "ok", appId, appSlug: body.app_slug, installationId, grantedPermissions: access.value };
+    return {
+      status: "ok",
+      appId,
+      appSlug: body.app_slug,
+      installationId,
+      grantedPermissions: access.value.grantedPermissions,
+    };
   }
 
-  async function openReadSession(repo: CodeHostRepo): Promise<CodeHostResult<ReadSession>> {
+  async function access(
+    repo: CodeHostRepo,
+    permissionSet: PermissionSet,
+    verify = true,
+  ): Promise<CodeHostResult<Access>> {
     if (!base.ok) return base;
-    if (!validRepo(repo.owner, repo.name)) return invalid("repo");
     const fullName = `${repo.owner}/${repo.name}`.toLowerCase();
-    const scope: Scope = { key: `${fullName}:read`, fullName, name: repo.name, permissionSet: "read" };
-    const initial = await acquire(scope);
+    const initial = verify
+      ? await verifiedToken(repo, permissionSet)
+      : await acquire({ key: `${fullName}:${permissionSet}`, fullName, name: repo.name, permissionSet });
     if (!initial.ok) return initial;
     const entry = initial.value;
     const invalidated = () => disposed || entry.state === "invalidated";
-    async function get(url: string): Promise<CodeHostResult<Reply>> {
-      if (invalidated()) return authFailed("Installation token invalidated");
-      const result = await request(url, "GET", entry.token.reveal());
+    const send: Access["send"] = async (url, method, body) => {
+      if (invalidated() || (method !== "GET" && (entry.state !== "active" || entry.expiresAtMs <= now())))
+        return authFailed("Installation token invalidated");
+      const result = await request(url, method, entry.token.reveal(), body);
       if (!result.ok && result.error.kind === "auth_failed" && !invalidated()) await revoke(entry);
       return result;
-    }
-    const repoUrl = `${base.value}/repos/${repo.owner}/${repo.name}`;
-    const orgUrl = `${base.value}/orgs/${repo.owner}`;
-    const aliases = new Map<string, string>();
-    return ok({
-      baseUrl: base.value,
-      repoUrl,
-      setPaginationIds(repoId, orgId) {
-        if (repoId !== undefined) aliases.set(repoUrl, `${base.value}/repositories/${repoId}`);
-        if (orgId !== undefined) aliases.set(orgUrl, `${base.value}/organizations/${orgId}`);
-      },
-      invalidated,
-      hasPermission: (name) => Object.hasOwn(entry.grantedPermissions, name),
-      get,
-      getPages: (url) => pages(url, maxPages, get, aliases),
-    });
+    };
+    return ok({ token: entry.token, grantedPermissions: entry.grantedPermissions, invalidated, send });
   }
-
-  const openWriter: OpenWriter = async (repo, permission) => {
-    if (!base.ok) return base;
-    const access = await verifiedToken(repo, permission);
-    if (!access.ok) return access;
-    const entry = access.value;
-    const url = `${base.value}/repos/${repo.owner}/${repo.name}/pulls`;
-    return ok(async (method, path, body) => {
-      if (disposed || entry.state !== "active" || entry.expiresAtMs <= now())
-        return authFailed("Installation token invalidated");
-      const result = await request(url + path, method, entry.token.reveal(), body);
-      if (!result.ok && result.error.kind === "auth_failed") await revoke(entry);
-      return result;
-    });
-  };
 
   async function dispose() {
     disposed = true;
-    const pending: Promise<unknown>[] = [runner.dispose()];
+    const pending: Promise<unknown>[] = [];
     for (const entry of tokens) {
       if (entry.state === "minting") pending.push(entry.pending);
       else if (entry.expiresAtMs <= now()) tokens.delete(entry);
@@ -381,22 +370,111 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
     await Promise.all(pending);
   }
 
+  return { access, health, dispose, guard: undefined };
+}
+
+/**
+ * Supports merge and squash. Both mergePr and probeMerge refuse rebase because
+ * the merged commit cannot prove which base the replay started from.
+ */
+export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions): GitHubCodeHost {
+  const { auth = {}, now = Date.now, maxPages = 20, timeoutMs = 15000 } = options;
+  const base = configuration(options);
+  const request = client(options.transport ?? fetch, timeoutMs, now);
+  const runner = gitRunner(timeoutMs, options.gitExec);
+  const gh = "gh" in options ? options.gh : undefined;
+  const source =
+    "gh" in options
+      ? ghCredentials(options.gh ?? {}, base, request, now, timeoutMs, runner.signal)
+      : appCredentials(options, base, request, now, maxPages);
+  const hostname = gh?.hostname ?? "github.com";
+  const instanceId =
+    "gh" in options
+      ? `github:gh:${hostname}:${base.ok ? options.gh.account.toLowerCase() : ""}`
+      : `github:installation:${options.installationId}`;
+  function access(repo: CodeHostRepo, permission: PermissionSet, verify = true) {
+    if (!validRepo(repo?.owner, repo?.name)) return Promise.resolve(invalid("repo"));
+    if (!Object.hasOwn(permissions, permission)) return Promise.resolve(invalid("permissionSet"));
+    return source.access({ ...repo }, permission, verify);
+  }
+  function verifiedToken(repo: CodeHostRepo, permission: PermissionSet) {
+    const target = { ...repo };
+    return renewOnce(() => access(target, permission));
+  }
+
+  async function checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet) {
+    const result = await verifiedToken(repo, permissionSet);
+    return result.ok ? ok(result.value.grantedPermissions) : result;
+  }
+
+  async function openReadSession({ owner, name }: CodeHostRepo, shared?: Access): Promise<CodeHostResult<ReadSession>> {
+    if (!base.ok) return base;
+    const initial = shared ? ok(shared) : await access({ owner, name }, "read", false);
+    if (!initial.ok) return initial;
+    const entry = initial.value;
+    const get = (url: string) => entry.send(url, "GET");
+    const repoUrl = `${base.value}/repos/${owner}/${name}`;
+    const orgUrl = `${base.value}/orgs/${owner}`;
+    const aliases = new Map<string, string>();
+    return ok({
+      baseUrl: base.value,
+      repoUrl,
+      setPaginationIds(repoId, orgId) {
+        if (repoId !== undefined) aliases.set(repoUrl, `${base.value}/repositories/${repoId}`);
+        if (orgId !== undefined) aliases.set(orgUrl, `${base.value}/organizations/${orgId}`);
+      },
+      hostname,
+      invalidated: entry.invalidated,
+      binding: gh ? "gh" : "installation",
+      canQuery: (name) =>
+        gh
+          ? entry.grantedPermissions.pull === "read" &&
+            ["contents", "pull_requests", "checks", "statuses"].includes(name)
+          : Object.hasOwn(entry.grantedPermissions, name),
+      get,
+      getPages: (url) => pages(url, maxPages, get, aliases),
+    });
+  }
+
+  const openWriter: OpenWriter = async ({ owner, name }, permission) => {
+    if (!base.ok) return base;
+    const result = await access({ owner, name }, permission);
+    if (!result.ok) return result;
+    const entry = result.value;
+    // App read and write grants are separate. A login must keep one identity throughout.
+    const session = await openReadSession({ owner, name }, gh ? entry : undefined);
+    if (!session.ok) return session;
+    const url = `${session.value.repoUrl}/pulls`;
+    return ok({
+      session: session.value,
+      recheck: entry.recheck,
+      write: (method, path, body) => entry.send(url + path, method, body),
+    });
+  };
+
+  async function dispose() {
+    await Promise.all([runner.dispose(), source.dispose()]);
+  }
   return {
     capabilities: () => ({
       port: "code-host",
       connector: "connector-github",
-      authKind: "github_app",
+      authKind: gh ? "service_account" : "github_app",
       supportsSha256Repos: true,
       supportsBranchProtectionCheck: true,
       supportsPerRevisionEditAuthorship: false,
     }),
-    ...pullOperations(openReadSession, openWriter, installationId, now),
-    ...gitOperations(verifiedToken, runner, base, now),
-    health,
+    ...pullOperations(openReadSession, openWriter, instanceId, now),
+    ...gitOperations(verifiedToken, runner, base, now, hostname, source.guard),
+    health: source.health,
     render: renderPr,
     liveFacts: (target) => gatherLiveFacts(openReadSession, now, target, runner),
     checkAccess,
     dispose,
-    verifyWebhook: (input) => verifyWebhook(auth, input),
+    async verifyWebhook(input) {
+      const event = await verifyWebhook(auth, input);
+      if (!event.ok || event.value.kind === "ignored") return event;
+      return source.guard?.(event.value.repo) ?? event;
+    },
   };
 }

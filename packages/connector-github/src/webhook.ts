@@ -156,7 +156,7 @@ function normalize(kind: string, deliveryId: string, body: unknown): CodeHostWeb
 }
 
 export async function verifyWebhook(
-  auth: GitHubAuthProvider,
+  auth: Pick<GitHubAuthProvider, "getWebhookSecret">,
   input: WebhookVerifyInput,
 ): Promise<CodeHostResult<CodeHostWebhookEvent>> {
   try {

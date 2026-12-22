@@ -1,0 +1,38 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:StageEvidence:1
+title: StageEvidence
+$comment: "lifecycle: draft."
+description: >-
+  Named references verified for this producing traversal. Control binds each output to its stored
+  artifact and revision and each passed checkpoint to its recorded decision or verification.
+  For the ship stage, acceptedRevisionRef names the stored revision returned by gate.recordAccepted.v1.
+  Control verifies it against the completed operation for this traversal.
+  An empty list is valid only when the stage has no corresponding requirements.
+type: object
+additionalProperties: false
+required: [projectId, itemId, traversalId, stageId, assessmentRef, outputs, checkpoints]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  traversalId: { $ref: "urn:factory:common:Id:1" }
+  stageId: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  assessmentRef: { $ref: "urn:factory:common:Id:1" }
+  acceptedRevisionRef: { $ref: "urn:factory:common:Id:1" }
+  outputs:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [outputId, outputRef]
+      properties:
+        outputId: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+        outputRef: { $ref: "urn:factory:common:Id:1" }
+  checkpoints:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [checkpointId, evidenceRef]
+      properties:
+        checkpointId: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+        evidenceRef: { $ref: "urn:factory:common:Id:1" }

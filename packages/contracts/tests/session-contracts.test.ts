@@ -20,6 +20,17 @@ const ready = fixture("session/ProvisionDisposition/ready");
 const fence = { runId: "run-1", attemptId: "att-1", generation: 3 };
 const turn = { projectId: "proj-1", assignmentId: "asg-1", logicalTurnSeq: 7 };
 
+// If commit wins the race, the abandonment reply must supply the exact lookup for the committed turn.
+test("an already committed abandonment can be followed by readTurn", async () => {
+  const input = fixture("session/TurnAbandonRequest/basic");
+  const abandonment = fixture("session/TurnAbandonDisposition/committed");
+  const committed = fixture("session/CommittedTurn/basic");
+  const result = await call("session.abandonTurn.v1", abandonment)(input);
+  assert.ok(result && typeof result === "object" && "logicalTurn" in result && "checkpointId" in result);
+  const readTurn = call("session.readTurn.v1", committed);
+  assert.deepEqual(await readTurn({ logicalTurn: result.logicalTurn, checkpointId: result.checkpointId }), committed);
+});
+
 // A caller cannot supply a resolved assembly, an authorization decision or a wider ceiling.
 test("only selectors reach the assembly handler and all refusal details survive history", async () => {
   const refusal = fixture("session/AssemblyRefusal/reasons");

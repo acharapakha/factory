@@ -1,0 +1,12 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "outcome": {
+      "variant": "superseded",
+      "runId": "run-1",
+      "cause": "successor_started"
+    }
+  },
+  "rejectedBy": "successor-run-bound"
+}

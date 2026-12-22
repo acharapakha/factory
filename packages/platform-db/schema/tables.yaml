@@ -10,3 +10,52 @@ tables:
       reader_max: integer
       status: smallint
     key: [sequence]
+  projects:
+    owner: platform
+    scope: global
+    columns:
+      id: uuid
+      kind: smallint
+      lifecycle: smallint
+      version: integer
+    key: [id]
+  principals:
+    owner: platform
+    scope: global
+    columns:
+      id: digest
+      state: smallint
+      revision: integer
+    key: [id]
+  project_grants:
+    owner: platform
+    scope: global
+    columns:
+      principal_id: digest
+      target_project_id: uuid
+      grant_kind: smallint
+      state: smallint
+      revision: integer
+    key: [principal_id, target_project_id, grant_kind]
+  connector_bindings:
+    owner: platform
+    scope: global
+    columns:
+      connector_instance_id: digest
+      target_project_id: uuid
+      state: smallint
+      revision: integer
+    key: [connector_instance_id]
+  admin_audit:
+    owner: platform
+    scope: global
+    columns:
+      id: uuid
+      correlation_id: uuid
+      principal_id: digest
+      action: smallint
+      reason: smallint
+      target_project_id: uuid
+      outcome: smallint
+      observed_at: instant
+    key: [id]

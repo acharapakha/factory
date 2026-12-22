@@ -53,7 +53,7 @@
       "family": "bootstrap",
       "name": "BootstrapProblem",
       "major": 1,
-      "digest": "sha256:7b99a6f939b464b18c9e522adb03aee34c3265a5b5becc77289435be9753fe19"
+      "digest": "sha256:db4f14e42439c53407f33c369dd4e918bf11b02df75f2b800322093a3956c3eb"
     },
     "urn:factory:bootstrap:VersionsResponse:1": {
       "family": "bootstrap",
@@ -294,6 +294,30 @@
       "name": "TurnSeq",
       "major": 1,
       "digest": "sha256:548b2a3111c2365d8c1f9fad0acf518443f39175b4a4e9b25a60670fb0130b99"
+    },
+    "urn:factory:configuration:ComposeConfiguration:1": {
+      "family": "configuration",
+      "name": "ComposeConfiguration",
+      "major": 1,
+      "digest": "sha256:76879dc270346ca794fd7b9c19b6565607d062998869152f3f30dd9d50fb43dd"
+    },
+    "urn:factory:configuration:ConfigurationPreview:1": {
+      "family": "configuration",
+      "name": "ConfigurationPreview",
+      "major": 1,
+      "digest": "sha256:1d3e4c07c1e58e7cc559b014a398cbe40c3f3b5a567f46cc9bbde46f71b97ffe"
+    },
+    "urn:factory:configuration:EnrollmentPrepare:1": {
+      "family": "configuration",
+      "name": "EnrollmentPrepare",
+      "major": 1,
+      "digest": "sha256:0b7cf1900aefccf08f481837f1be716d63cff92cf8e26c52441e44dab11b865a"
+    },
+    "urn:factory:configuration:ProjectConfiguration:1": {
+      "family": "configuration",
+      "name": "ProjectConfiguration",
+      "major": 1,
+      "digest": "sha256:ed0b857319241cd3321922ba31d31093a34e9bab379a894c88acec9207b589b0"
     },
     "urn:factory:context:RecordSummaryRequest:1": {
       "family": "context",
@@ -857,7 +881,7 @@
       "family": "intake",
       "name": "AdmissionAssessment",
       "major": 1,
-      "digest": "sha256:36acf7fc520e777c79da470accfa24c6787ff47c9a128bf9dca208951a225de0"
+      "digest": "sha256:c0f0eb37d846fa25a07805a31693204dc4898717e0af305d883912393db90a46"
     },
     "urn:factory:intake:AdmissionResult:1": {
       "family": "intake",
@@ -1147,17 +1171,41 @@
       "major": 1,
       "digest": "sha256:ed68503bbb280920a335321af110d04204d3feb34bbef7b10dda0d77d9dfc468"
     },
+    "urn:factory:pipeline:ItemState:1": {
+      "family": "pipeline",
+      "name": "ItemState",
+      "major": 1,
+      "digest": "sha256:c7afd1cc0faca4d79592d6913262fec94fb6e68b236cf04447711fee4615d16c"
+    },
+    "urn:factory:pipeline:LinkedOutcomeSignal:1": {
+      "family": "pipeline",
+      "name": "LinkedOutcomeSignal",
+      "major": 1,
+      "digest": "sha256:1a67e9166944987c1b1537cd7f5789282ea24ec28b99feede9ddc9bffd90fe5c"
+    },
     "urn:factory:pipeline:MigrationRequiredSignal:1": {
       "family": "pipeline",
       "name": "MigrationRequiredSignal",
       "major": 1,
       "digest": "sha256:a4a8148b6e19b37244562c76e116bbaf42705be45374d164eb8053a6a66fe9cb"
     },
+    "urn:factory:pipeline:OperationDecision:1": {
+      "family": "pipeline",
+      "name": "OperationDecision",
+      "major": 1,
+      "digest": "sha256:66bcb8de360abf1d46a8accd76d9ba6e909c203fa158351b2663b3ab767a6973"
+    },
+    "urn:factory:pipeline:OperationDecisionRequest:1": {
+      "family": "pipeline",
+      "name": "OperationDecisionRequest",
+      "major": 1,
+      "digest": "sha256:e6b4f21ec04000fe2f9353794e6b54a2baba4bfbff114cc9d60a30a3ac42d03b"
+    },
     "urn:factory:pipeline:OwnerCommand:1": {
       "family": "pipeline",
       "name": "OwnerCommand",
       "major": 1,
-      "digest": "sha256:3b34d1aa67c2cd386cb4ce200051d94ac141bc63cb9ad6edf4bce25dc935ce8c"
+      "digest": "sha256:7a8fa3bfc8470f874c88dcd7b8ff9d080af46879be1b8f6b365e354c99c5fbc2"
     },
     "urn:factory:pipeline:OwnerCommandDisposition:1": {
       "family": "pipeline",
@@ -1169,13 +1217,43 @@
       "family": "pipeline",
       "name": "PipelineApprovalResolved",
       "major": 1,
-      "digest": "sha256:4b484e23a5d52517d33530fe8642a4fba76022c82e64ce7c0ceeb30ec58ea512"
+      "digest": "sha256:eb8c98fc32a06530cc5373f9051ea4483c0d79ff527f7c97d53f0e2da693e2d3"
+    },
+    "urn:factory:pipeline:RunWaitSignal:1": {
+      "family": "pipeline",
+      "name": "RunWaitSignal",
+      "major": 1,
+      "digest": "sha256:528e5e398d4fa1ffbc2019f2cca44adae896f0b8153d07a5fe4d51c3932d34b4"
     },
     "urn:factory:pipeline:SpawnRequestedSignal:1": {
       "family": "pipeline",
       "name": "SpawnRequestedSignal",
       "major": 1,
       "digest": "sha256:a78259020ee438767d29a8f9260951a75f1a7b00269a6743fce3a9f6976edf3f"
+    },
+    "urn:factory:pipeline:StageAssessment:1": {
+      "family": "pipeline",
+      "name": "StageAssessment",
+      "major": 1,
+      "digest": "sha256:42347aecdd61060134c833035bb86f3a38467d3e7a01d72fb72d523ffee86fb6"
+    },
+    "urn:factory:pipeline:StageEvidence:1": {
+      "family": "pipeline",
+      "name": "StageEvidence",
+      "major": 1,
+      "digest": "sha256:ab1263f772e9014dc9358102e5e92ab7f5f02ec2a402d2b6c05971668f4b8ebf"
+    },
+    "urn:factory:pipeline:StageRequest:1": {
+      "family": "pipeline",
+      "name": "StageRequest",
+      "major": 1,
+      "digest": "sha256:77f9b79a44f30a867574e1558c3021fe4aa661faf222ecd232f180397e101d3e"
+    },
+    "urn:factory:pipeline:SuccessorRequestedSignal:1": {
+      "family": "pipeline",
+      "name": "SuccessorRequestedSignal",
+      "major": 1,
+      "digest": "sha256:7c7ed4f4d72f5ba453199adbc124734059249e6f5e0dcbbd03af34fe07fa6b24"
     },
     "urn:factory:pipeline:TransitionRecordReceipt:1": {
       "family": "pipeline",
@@ -1187,19 +1265,55 @@
       "family": "pipeline",
       "name": "TransitionRecordRequest",
       "major": 1,
-      "digest": "sha256:6f5a110db07b7708c055d1221617db7d468f25a6364493c15ca14e43e108f00f"
+      "digest": "sha256:cb782bb7b2da9e3b32d5a82227dc7b6b2643f0d29bcabe08aedbbe05441ad220"
+    },
+    "urn:factory:projects:Capabilities:1": {
+      "family": "projects",
+      "name": "Capabilities",
+      "major": 1,
+      "digest": "sha256:710f464bfd4d8f8af66d7a87408ec1b7901f97fbb4a3bfe46f75ffdec227d1dc"
     },
     "urn:factory:projects:CreateProjectRequest:1": {
       "family": "projects",
       "name": "CreateProjectRequest",
       "major": 1,
-      "digest": "sha256:83924238504788b96c93e807a66f98001c8f9e42d6c69f998bf53cf39668ff7d"
+      "digest": "sha256:23062bc6ab9e7f19b0fd974ab37c365e10fb3c281eb216ac39e962a616413e3a"
+    },
+    "urn:factory:projects:NonProjectOperationId:1": {
+      "family": "projects",
+      "name": "NonProjectOperationId",
+      "major": 1,
+      "digest": "sha256:fede4657a81f33b7ef940375cadbc5cc5e6ddcbc7868535adf35ad4344740297"
+    },
+    "urn:factory:projects:ProjectCapabilities:1": {
+      "family": "projects",
+      "name": "ProjectCapabilities",
+      "major": 1,
+      "digest": "sha256:a573f257b77f369ed674fe4b2ec444d1af0442ee7d5837dc6eb5d06606850b94"
     },
     "urn:factory:projects:ProjectCreated:1": {
       "family": "projects",
       "name": "ProjectCreated",
       "major": 1,
       "digest": "sha256:3b98ae570a2a592390aa90b5e01b6a9332b39ef7e75f3a07a732060391f5b12c"
+    },
+    "urn:factory:projects:ProjectLifecycleCommand:1": {
+      "family": "projects",
+      "name": "ProjectLifecycleCommand",
+      "major": 1,
+      "digest": "sha256:93ee2cf6a1da6d171f88c095904a235e36518b4f8864c0cef866e7186badad88"
+    },
+    "urn:factory:projects:ProjectName:1": {
+      "family": "projects",
+      "name": "ProjectName",
+      "major": 1,
+      "digest": "sha256:ba923cd5be577d9050044cc742a902704480971dfb4cac85033e805b5bd49546"
+    },
+    "urn:factory:projects:ProjectOperationId:1": {
+      "family": "projects",
+      "name": "ProjectOperationId",
+      "major": 1,
+      "digest": "sha256:87d801a97aac014d226504a5948d55e6db543c249b222cbef8ef73d29cb42939"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -1266,6 +1380,12 @@
       "name": "AdmissionScope",
       "major": 1,
       "digest": "sha256:903cb3ab9b48940bd86d0e5c4e41058e7ab0cb7800bc32c8725c051dbfefaace"
+    },
+    "urn:factory:releases:ApplyMigrationRequest:1": {
+      "family": "releases",
+      "name": "ApplyMigrationRequest",
+      "major": 1,
+      "digest": "sha256:785fafbffe1fb1009aa27195155bbc0e71fd95e8fa8b9fa20799f2e06a22bf7a"
     },
     "urn:factory:releases:ApprovalResolved:1": {
       "family": "releases",
@@ -1387,6 +1507,12 @@
       "major": 1,
       "digest": "sha256:a840329a88c36d5a8c2772a46809b6e2dec1c307d20d993ca51d2a1f2fe4c925"
     },
+    "urn:factory:releases:MigrationApplied:1": {
+      "family": "releases",
+      "name": "MigrationApplied",
+      "major": 1,
+      "digest": "sha256:ddf2ee26bc29c7dd4e786657a6a83d327e83112c6fddc61a4369d1cdc6dd6311"
+    },
     "urn:factory:releases:MigrationDisposition:1": {
       "family": "releases",
       "name": "MigrationDisposition",
@@ -1397,7 +1523,7 @@
       "family": "releases",
       "name": "MigrationRequest",
       "major": 1,
-      "digest": "sha256:0eddff0f052b72daca47f920bcbf4719ff21a6f9efd49ee38d3fc884c3dc8823"
+      "digest": "sha256:ce9d60e5ffee2c323f5c76c8a4252e5cb3a71e7f2730a856d7e1b36b64eb6aa1"
     },
     "urn:factory:releases:OverrideValidationReport:1": {
       "family": "releases",
@@ -1901,7 +2027,7 @@
       "family": "session",
       "name": "CommittedTurn",
       "major": 1,
-      "digest": "sha256:6c91d7ed0efc0327f226a5b7d664c8026403065786c1f98513ef725360e5f36b"
+      "digest": "sha256:af04f42409bc858d0fcebb7f45f1df040d4090ecbad97488313a6c568ce82591"
     },
     "urn:factory:session:CredentialIsolationEvidence:1": {
       "family": "session",
@@ -1979,7 +2105,7 @@
       "family": "session",
       "name": "RunOutcome",
       "major": 1,
-      "digest": "sha256:b9f659498f76e44bdb8861004010f7420770c5767dfe2ce64c05e7db38a6f598"
+      "digest": "sha256:71d3dfcca533c52bab4f3c9af4132c7c1dcedf7a803f7023243369d2c35f8ec1"
     },
     "urn:factory:session:RunStart:1": {
       "family": "session",
@@ -2017,6 +2143,12 @@
       "major": 1,
       "digest": "sha256:f357d347944e869da520495fa51e1ab7ac940a230b688194f10133ad16a9fbbd"
     },
+    "urn:factory:session:SuccessorStartedSignal:1": {
+      "family": "session",
+      "name": "SuccessorStartedSignal",
+      "major": 1,
+      "digest": "sha256:8c41a6dc3cc3191ffde56b7766aee089e3336421d69c225ed8cf37be903c17b8"
+    },
     "urn:factory:session:TeardownRequest:1": {
       "family": "session",
       "name": "TeardownRequest",
@@ -2033,7 +2165,7 @@
       "family": "session",
       "name": "TurnAbandonDisposition",
       "major": 1,
-      "digest": "sha256:aac0ad577f31ba2d429b31881300044b5e712b739f14cd1f64b80142dbf00038"
+      "digest": "sha256:1a6f1fbb22af6b700879fa4e59f24ea4040b1811122b2ff96fa2c3111f0eb052"
     },
     "urn:factory:session:TurnAbandonEvent:1": {
       "family": "session",
@@ -2071,17 +2203,59 @@
       "major": 1,
       "digest": "sha256:d8de47731cb24c56d3db17affd9b542c6023a55745f87e54b67a33b9d3e1ae86"
     },
+    "urn:factory:settings:EffectiveSettings:1": {
+      "family": "settings",
+      "name": "EffectiveSettings",
+      "major": 1,
+      "digest": "sha256:b340711bb69b8b21628a5f71594c3c81ef88da1f7cfea572b6af695c3d0c41e5"
+    },
+    "urn:factory:settings:EnrollmentCheck:1": {
+      "family": "settings",
+      "name": "EnrollmentCheck",
+      "major": 1,
+      "digest": "sha256:e886c172c0918e1f9fd267a341c5bc55410d9538500374d384095614805eed53"
+    },
+    "urn:factory:settings:EnrollmentControl:1": {
+      "family": "settings",
+      "name": "EnrollmentControl",
+      "major": 1,
+      "digest": "sha256:ee656f8e3a39ac90114717676bd8b8ea5ce5f71a2a9fc7e47818c710b380b2c3"
+    },
+    "urn:factory:settings:InstanceSettingsChallenge:1": {
+      "family": "settings",
+      "name": "InstanceSettingsChallenge",
+      "major": 1,
+      "digest": "sha256:452051050b0c5635a94512c0d35ed8e47a88dbb87b800b8083c506658e5fdf46"
+    },
+    "urn:factory:settings:InstanceSettingsExplainRequest:1": {
+      "family": "settings",
+      "name": "InstanceSettingsExplainRequest",
+      "major": 1,
+      "digest": "sha256:d5276dcfd167b93e3353daadc6c92469d55693c4a88942c26ebc338b6a47c0c0"
+    },
+    "urn:factory:settings:IssueInstanceSettingsChallenge:1": {
+      "family": "settings",
+      "name": "IssueInstanceSettingsChallenge",
+      "major": 1,
+      "digest": "sha256:1f7abb0566cedc9e8681bc0d41253f4f0c4c99d2daec4be84653e2fb75c34286"
+    },
+    "urn:factory:settings:IssueSettingsChallenge:1": {
+      "family": "settings",
+      "name": "IssueSettingsChallenge",
+      "major": 1,
+      "digest": "sha256:dced455e905e4926c74c3a7bac6cc0e44b211cc5102d04c18361766c11724bf0"
+    },
     "urn:factory:settings:ItemExtensionReceipt:1": {
       "family": "settings",
       "name": "ItemExtensionReceipt",
       "major": 1,
-      "digest": "sha256:a76399ac12d18ea9ae208cae0a15844c96b37e8aa4bbcfe59275977bf12b160c"
+      "digest": "sha256:352c1bf2e77647cdf3a5075d48963ba26523230da0457cfa9a8bd43d40fe1f4e"
     },
     "urn:factory:settings:ItemExtensionRequest:1": {
       "family": "settings",
       "name": "ItemExtensionRequest",
       "major": 1,
-      "digest": "sha256:50a450990bb9bee0805f838ab0380b9577e7f5c0b7d8bec3287df6b13fb4f8ca"
+      "digest": "sha256:a08ca51fbe61dd4f25be03d733f9de6fc04b0c44211dd07aaf035b5077661fb5"
     },
     "urn:factory:settings:PolicyWidenDelta:1": {
       "family": "settings",
@@ -2094,6 +2268,18 @@
       "name": "SettingsApplyPoint",
       "major": 1,
       "digest": "sha256:77f39c28c9941f40bd580e651b7e119e01a5b5a70cff83331d1fb65e58cfb81f"
+    },
+    "urn:factory:settings:SettingsChallenge:1": {
+      "family": "settings",
+      "name": "SettingsChallenge",
+      "major": 1,
+      "digest": "sha256:b2c5d057e69d0ddf0b5581122b6763bc07a949823d9268091d2a95c328d6014a"
+    },
+    "urn:factory:settings:SettingsExplainRequest:1": {
+      "family": "settings",
+      "name": "SettingsExplainRequest",
+      "major": 1,
+      "digest": "sha256:c0b0edf1abb371c31e89ebeb98c5277086f7b6c0b4c521d7213ed2859618b28c"
     },
     "urn:factory:settings:SettingsKey:1": {
       "family": "settings",
@@ -2117,55 +2303,55 @@
       "family": "settings",
       "name": "SettingsPatch",
       "major": 1,
-      "digest": "sha256:2ef909eac9d01e2049e8a4fc496b02819c6304568e8b1afae6688222c5e47354"
+      "digest": "sha256:bb8ab8aa5b442f7a09e542e37d9c6e2b02df30a0ae470f1b2b75944a35c32bf8"
     },
     "urn:factory:settings:SettingsPatchForMachine:1": {
       "family": "settings",
       "name": "SettingsPatchForMachine",
       "major": 1,
-      "digest": "sha256:20e2b5beb8146b20d350b1dae859a4416725902adeacb754f69bc7dc4e72f39c"
+      "digest": "sha256:6173a4f2540c0aae58a6655d87ef9964814e217224771dd36dfb775b740e6f36"
     },
     "urn:factory:settings:SettingsPatchForProject:1": {
       "family": "settings",
       "name": "SettingsPatchForProject",
       "major": 1,
-      "digest": "sha256:c887902689f7c8dd1e3b5194a5d7845056c9fb0b864e14b379b03148a30fefc4"
+      "digest": "sha256:bb37445edd446e25055504ecbb81afdfd53425f0267beb16535e01c74100eafc"
     },
     "urn:factory:settings:SettingsPatchForRole:1": {
       "family": "settings",
       "name": "SettingsPatchForRole",
       "major": 1,
-      "digest": "sha256:63ba79e86cd91d2375a978920c32fd268b70fa4ded1556137a57f8d9a9f1910d"
+      "digest": "sha256:9fdde8f952c94368216b8a320e35192d7c7b7cb4e13dcf174662b380a53f66f5"
     },
     "urn:factory:settings:SettingsPatchForSession:1": {
       "family": "settings",
       "name": "SettingsPatchForSession",
       "major": 1,
-      "digest": "sha256:c1f07cafc3b05fe99113b7049256550e84088c7d5326ac92541bbf830b535057"
+      "digest": "sha256:abb20243fed2d08ecefd38ffb5870fa93b4a93af668aed89f574d4e4d1486ff3"
     },
     "urn:factory:settings:SettingsPatchForStage:1": {
       "family": "settings",
       "name": "SettingsPatchForStage",
       "major": 1,
-      "digest": "sha256:cf15088c169becc1396785647f136b056f369774430d9e5229d3438ceceaa25b"
+      "digest": "sha256:410967268150cd6a8a98384b7c68b477b7eb7ad5722e6a182c1dc099a4be7766"
     },
     "urn:factory:settings:SettingsPatchForUser:1": {
       "family": "settings",
       "name": "SettingsPatchForUser",
       "major": 1,
-      "digest": "sha256:bcfed7d01607ce23073bed56771ddf5156c568212c81f0490058696490d2271e"
+      "digest": "sha256:875d775cc259daae15dba63a9243f70fc95b68480d5f2e2e8ae0f6719791c392"
     },
     "urn:factory:settings:SettingsPatchForWorkType:1": {
       "family": "settings",
       "name": "SettingsPatchForWorkType",
       "major": 1,
-      "digest": "sha256:6ae31afa95ac38f0683f6d1bb95701ab0f7b163ada170dcbca7aa7d5bf0192d8"
+      "digest": "sha256:9a82e59bc0cc6103813a478172ceaabdf2b22836c8379f7b1bc3a1fc426e0d0f"
     },
     "urn:factory:settings:SettingsProvenance:1": {
       "family": "settings",
       "name": "SettingsProvenance",
       "major": 1,
-      "digest": "sha256:0656c93165a42ca8bd5e6c5b75885801d459ed1174bfa0d9f54d377790df2e40"
+      "digest": "sha256:5edbe1dfc0368300a95e36905b986c344b3fef072ca8d904170c61c2eca28938"
     },
     "urn:factory:settings:SettingsSnapshot:1": {
       "family": "settings",
@@ -2195,13 +2381,37 @@
       "family": "settings",
       "name": "SettingsValues",
       "major": 1,
-      "digest": "sha256:340fecbea10a48f7882ddee7f52c59c9f18db6575720f0b2045ec20c3b9dec20"
+      "digest": "sha256:bb2ac6041c4090008965a1f089aba1ea2dd3a5f4e283635e08bb532602b93a59"
     },
     "urn:factory:settings:SettingsWriteCommand:1": {
       "family": "settings",
       "name": "SettingsWriteCommand",
       "major": 1,
       "digest": "sha256:b18e6c73f68893f4b8d69560a6966257d53f1186310cb6185e566a63b16cac32"
+    },
+    "urn:factory:settings:UpdateMachineSettings:1": {
+      "family": "settings",
+      "name": "UpdateMachineSettings",
+      "major": 1,
+      "digest": "sha256:fb43772bd64cbd7bfea07a3ba331099fa8fbe089b6ec227473b2ba17b7bd9f74"
+    },
+    "urn:factory:settings:UpdateProjectSettings:1": {
+      "family": "settings",
+      "name": "UpdateProjectSettings",
+      "major": 1,
+      "digest": "sha256:02320ebb4d31e364080543d138122fa26763361893ab2774208d5ba794f4cda6"
+    },
+    "urn:factory:settings:UpdateUserSettings:1": {
+      "family": "settings",
+      "name": "UpdateUserSettings",
+      "major": 1,
+      "digest": "sha256:3c548b12f1cfcd05f8d370b36318987ec8b0224db21277d8a5ca975cce3c654f"
+    },
+    "urn:factory:settings:VerifySettingsChallenge:1": {
+      "family": "settings",
+      "name": "VerifySettingsChallenge",
+      "major": 1,
+      "digest": "sha256:3cb0e9bdd477cf61e8334355071984045bf98315602351d1a64d694085a352e5"
     },
     "urn:factory:ship:ChangeSummary:1": {
       "family": "ship",
@@ -2244,6 +2454,12 @@
       "name": "RecordAcceptedInput",
       "major": 1,
       "digest": "sha256:1063589efb4575bd410ffc788e536ce878169698a049fa87ec061f1a735b78ae"
+    },
+    "urn:factory:ship:ShipPlan:1": {
+      "family": "ship",
+      "name": "ShipPlan",
+      "major": 1,
+      "digest": "sha256:8301b0c7531387aa8d19d603636f118304f710ae49a05b03b6f4bb75f8b2eb53"
     },
     "urn:factory:tools:AssessmentOutcome:1": {
       "family": "tools",
@@ -2587,6 +2803,12 @@
       "major": 1,
       "digest": "sha256:25cc16fecc299d35e2ac724c47fb1f284f2e3aaeecff557c828ff00ddc219334"
     },
+    "urn:factory:work:ItemStatus:1": {
+      "family": "work",
+      "name": "ItemStatus",
+      "major": 1,
+      "digest": "sha256:d4bc52162d9774354fe66293661ac316d0ca79b6c726c54ad393d10c6b185073"
+    },
     "urn:factory:work:LineageGrant:1": {
       "family": "work",
       "name": "LineageGrant",
@@ -2617,6 +2839,18 @@
       "major": 1,
       "digest": "sha256:55c757fc85f489f57f01d7d9137b5be10b932ebc00e3b3eed3135e9f7d4949c2"
     },
+    "urn:factory:work:RunPhase:1": {
+      "family": "work",
+      "name": "RunPhase",
+      "major": 1,
+      "digest": "sha256:d65274926f35673d0f116d241be960ced73c97a0943a99645dd4d14ba271de27"
+    },
+    "urn:factory:work:StageStatus:1": {
+      "family": "work",
+      "name": "StageStatus",
+      "major": 1,
+      "digest": "sha256:b7a1d734b56332b44a91760c89e8d63529c7faaa75423480d93c880de9a61f5e"
+    },
     "urn:factory:work:StopWork:1": {
       "family": "work",
       "name": "StopWork",
@@ -2629,11 +2863,23 @@
       "major": 1,
       "digest": "sha256:450e4bf11a3a9dda2c7419584fd67b1bf9c17c5fcfdb00ad5fd2b96ef2318585"
     },
+    "urn:factory:work:TaskStatus:1": {
+      "family": "work",
+      "name": "TaskStatus",
+      "major": 1,
+      "digest": "sha256:1c5dd9d4fac96dc49e1b041d9550ae85dd0fa6d36366a57fb9e652d48f39a2ef"
+    },
     "urn:factory:work:WorkDefinition:1": {
       "family": "work",
       "name": "WorkDefinition",
       "major": 1,
       "digest": "sha256:473750c8496426f760546c981026d037e9f4b1b213afd3ecf81de54c57abfb73"
+    },
+    "urn:factory:work:WorkStatus:1": {
+      "family": "work",
+      "name": "WorkStatus",
+      "major": 1,
+      "digest": "sha256:1b8d9649f1bd9aa499287b3d5540126fb82c7a9497805aeb110c974f3d1877cd"
     }
   },
   "declarations": [
@@ -2820,6 +3066,26 @@
       "authority": "policyDecision",
       "evidence": ["GateAssessed"],
       "failures": ["invalid_request", "POLICY_STORE_UNAVAILABLE"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "gate.planShip.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "ship",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:pipeline:StageRequest:1",
+      "inputDigest": "sha256:77f9b79a44f30a867574e1558c3021fe4aa661faf222ecd232f180397e101d3e",
+      "output": ["urn:factory:ship:ShipPlan:1"],
+      "outputDigests": {
+        "urn:factory:ship:ShipPlan:1": "sha256:8301b0c7531387aa8d19d603636f118304f710ae49a05b03b6f4bb75f8b2eb53"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["ShipPlanned"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -3106,7 +3372,7 @@
       "inputDigest": "sha256:89511206f011642fc2d9087ea4d91793bcfbf51f227b1c8b49524eeebfd1064f",
       "output": ["urn:factory:intake:AdmissionAssessment:1"],
       "outputDigests": {
-        "urn:factory:intake:AdmissionAssessment:1": "sha256:36acf7fc520e777c79da470accfa24c6787ff47c9a128bf9dca208951a225de0"
+        "urn:factory:intake:AdmissionAssessment:1": "sha256:c0f0eb37d846fa25a07805a31693204dc4898717e0af305d883912393db90a46"
       },
       "identity": "commandId",
       "authority": "workflowControl",
@@ -3309,13 +3575,33 @@
       "callers": ["humanDesk.dispatcher"],
       "receivers": ["pipeline.WorkItemWorkflow"],
       "input": "urn:factory:pipeline:PipelineApprovalResolved:1",
-      "inputDigest": "sha256:4b484e23a5d52517d33530fe8642a4fba76022c82e64ce7c0ceeb30ec58ea512",
+      "inputDigest": "sha256:eb8c98fc32a06530cc5373f9051ea4483c0d79ff527f7c97d53f0e2da693e2d3",
       "output": [],
       "outputDigests": {},
       "identity": "operationKey",
       "authority": "authenticatedDispatcher",
       "evidence": ["ApprovalResolved"],
       "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.assessStage.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "pipeline",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:pipeline:StageRequest:1",
+      "inputDigest": "sha256:77f9b79a44f30a867574e1558c3021fe4aa661faf222ecd232f180397e101d3e",
+      "output": ["urn:factory:pipeline:StageAssessment:1"],
+      "outputDigests": {
+        "urn:factory:pipeline:StageAssessment:1": "sha256:42347aecdd61060134c833035bb86f3a38467d3e7a01d72fb72d523ffee86fb6"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["StageAssessed"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -3478,8 +3764,8 @@
       "owner": "pipeline",
       "callers": ["pipeline.dispatcher"],
       "receivers": ["pipeline.WorkItemWorkflow"],
-      "input": "urn:factory:work:LinkedOutcome:1",
-      "inputDigest": "sha256:8c91581585ba767b0fa7e5fded2f07159033b49f154ebd72a2a077e9b990d469",
+      "input": "urn:factory:pipeline:LinkedOutcomeSignal:1",
+      "inputDigest": "sha256:1a67e9166944987c1b1537cd7f5789282ea24ec28b99feede9ddc9bffd90fe5c",
       "output": [],
       "outputDigests": {},
       "identity": "none",
@@ -3513,7 +3799,7 @@
       "callers": ["pipeline.dispatcher"],
       "receivers": ["pipeline.WorkItemWorkflow"],
       "input": "urn:factory:pipeline:OwnerCommand:1",
-      "inputDigest": "sha256:3b34d1aa67c2cd386cb4ce200051d94ac141bc63cb9ad6edf4bce25dc935ce8c",
+      "inputDigest": "sha256:7a8fa3bfc8470f874c88dcd7b8ff9d080af46879be1b8f6b365e354c99c5fbc2",
       "output": ["urn:factory:pipeline:OwnerCommandDisposition:1"],
       "outputDigests": {
         "urn:factory:pipeline:OwnerCommandDisposition:1": "sha256:027068874aa2a7e30ffdf4e2984e637e597c9e29b62722909dd0761870ed1cfa"
@@ -3526,6 +3812,26 @@
       "version": "1.0.0"
     },
     {
+      "id": "pipeline.readOperationDecision.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "pipeline",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:pipeline:OperationDecisionRequest:1",
+      "inputDigest": "sha256:e6b4f21ec04000fe2f9353794e6b54a2baba4bfbff114cc9d60a30a3ac42d03b",
+      "output": ["urn:factory:pipeline:OperationDecision:1"],
+      "outputDigests": {
+        "urn:factory:pipeline:OperationDecision:1": "sha256:66bcb8de360abf1d46a8accd76d9ba6e909c203fa158351b2663b3ab767a6973"
+      },
+      "identity": "commandKey",
+      "authority": "workflowControl",
+      "evidence": ["OperationDecisionRead"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "pipeline.recordTransition.v1",
       "kind": "activity",
       "execution": "control",
@@ -3533,15 +3839,32 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:pipeline:TransitionRecordRequest:1",
-      "inputDigest": "sha256:6f5a110db07b7708c055d1221617db7d468f25a6364493c15ca14e43e108f00f",
+      "inputDigest": "sha256:cb782bb7b2da9e3b32d5a82227dc7b6b2643f0d29bcabe08aedbbe05441ad220",
       "output": ["urn:factory:pipeline:TransitionRecordReceipt:1"],
       "outputDigests": {
         "urn:factory:pipeline:TransitionRecordReceipt:1": "sha256:fbef09b266bf68a252c90c2e0c327bfcbb862f75654cc550a30409f355b94318"
       },
-      "identity": "none",
+      "identity": "workflowEffectSeq",
       "authority": "workflowControl",
       "evidence": ["TransitionRecorded"],
-      "failures": ["invalid_request", "stale_revision"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.runWait.v1",
+      "kind": "signal",
+      "owner": "pipeline",
+      "callers": ["session.RunWorkflow"],
+      "receivers": ["pipeline.WorkItemWorkflow"],
+      "input": "urn:factory:pipeline:RunWaitSignal:1",
+      "inputDigest": "sha256:528e5e398d4fa1ffbc2019f2cca44adae896f0b8153d07a5fe4d51c3932d34b4",
+      "output": [],
+      "outputDigests": {},
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": [],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -3597,6 +3920,23 @@
       "version": "1.0.0"
     },
     {
+      "id": "pipeline.successorRequested.v1",
+      "kind": "signal",
+      "owner": "pipeline",
+      "callers": ["session.RunWorkflow"],
+      "receivers": ["pipeline.WorkItemWorkflow"],
+      "input": "urn:factory:pipeline:SuccessorRequestedSignal:1",
+      "inputDigest": "sha256:7c7ed4f4d72f5ba453199adbc124734059249e6f5e0dcbbd03af34fe07fa6b24",
+      "output": [],
+      "outputDigests": {},
+      "identity": "commandKey",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "pipeline.validatorRequested.v1",
       "kind": "signal",
       "owner": "pipeline",
@@ -3621,7 +3961,7 @@
       "callers": ["promotion.PromotionWorkflow"],
       "receivers": [],
       "input": "urn:factory:projects:CreateProjectRequest:1",
-      "inputDigest": "sha256:83924238504788b96c93e807a66f98001c8f9e42d6c69f998bf53cf39668ff7d",
+      "inputDigest": "sha256:23062bc6ab9e7f19b0fd974ab37c365e10fb3c281eb216ac39e962a616413e3a",
       "output": ["urn:factory:projects:ProjectCreated:1"],
       "outputDigests": {
         "urn:factory:projects:ProjectCreated:1": "sha256:3b98ae570a2a592390aa90b5e01b6a9332b39ef7e75f3a07a732060391f5b12c"
@@ -3714,6 +4054,26 @@
       "version": "1.0.0"
     },
     {
+      "id": "releases.applyMigration.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:ApplyMigrationRequest:1",
+      "inputDigest": "sha256:785fafbffe1fb1009aa27195155bbc0e71fd95e8fa8b9fa20799f2e06a22bf7a",
+      "output": ["urn:factory:releases:MigrationApplied:1"],
+      "outputDigests": {
+        "urn:factory:releases:MigrationApplied:1": "sha256:ddf2ee26bc29c7dd4e786657a6a83d327e83112c6fddc61a4369d1cdc6dd6311"
+      },
+      "identity": "workflowEffectSeq",
+      "authority": "workflowControl",
+      "evidence": ["MigrationApplied"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "MIGRATION_REQUIRED"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "releases.approvalResolved.v1",
       "kind": "signal",
       "owner": "promotion",
@@ -3758,7 +4118,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:releases:MigrationRequest:1",
-      "inputDigest": "sha256:0eddff0f052b72daca47f920bcbf4719ff21a6f9efd49ee38d3fc884c3dc8823",
+      "inputDigest": "sha256:ce9d60e5ffee2c323f5c76c8a4252e5cb3a71e7f2730a856d7e1b36b64eb6aa1",
       "output": ["urn:factory:releases:MigrationDisposition:1"],
       "outputDigests": {
         "urn:factory:releases:MigrationDisposition:1": "sha256:7c3182b83b123ae82d012177c052b7bbbd280e9cd301e477c837a3fa3515d69d"
@@ -4276,7 +4636,7 @@
       "inputDigest": "sha256:5a3db04d6c7537c4cc2b7146fde68f852e73214c8d45843fb7a6031e212586f5",
       "output": ["urn:factory:session:RunOutcome:1"],
       "outputDigests": {
-        "urn:factory:session:RunOutcome:1": "sha256:b9f659498f76e44bdb8861004010f7420770c5767dfe2ce64c05e7db38a6f598"
+        "urn:factory:session:RunOutcome:1": "sha256:71d3dfcca533c52bab4f3c9af4132c7c1dcedf7a803f7023243369d2c35f8ec1"
       },
       "identity": "none",
       "authority": "workflowControl",
@@ -4296,7 +4656,7 @@
       "inputDigest": "sha256:37c7d49671b9fde56f3e2f30e356181c571fcfb22ef6d093faa8f9e02d80cd08",
       "output": ["urn:factory:session:TurnAbandonDisposition:1"],
       "outputDigests": {
-        "urn:factory:session:TurnAbandonDisposition:1": "sha256:aac0ad577f31ba2d429b31881300044b5e712b739f14cd1f64b80142dbf00038"
+        "urn:factory:session:TurnAbandonDisposition:1": "sha256:1a6f1fbb22af6b700879fa4e59f24ea4040b1811122b2ff96fa2c3111f0eb052"
       },
       "identity": "logicalTurn",
       "authority": "workflowControl",
@@ -4517,7 +4877,7 @@
       "inputDigest": "sha256:e58e9425eda4459062d43c827ae8efc9275dc7c98686ee3ee1b3a5e20234cdd1",
       "output": ["urn:factory:session:CommittedTurn:1"],
       "outputDigests": {
-        "urn:factory:session:CommittedTurn:1": "sha256:6c91d7ed0efc0327f226a5b7d664c8026403065786c1f98513ef725360e5f36b"
+        "urn:factory:session:CommittedTurn:1": "sha256:af04f42409bc858d0fcebb7f45f1df040d4090ecbad97488313a6c568ce82591"
       },
       "identity": "none",
       "authority": "workflowControl",
@@ -4682,6 +5042,23 @@
       "version": "1.0.0"
     },
     {
+      "id": "session.successorStarted.v1",
+      "kind": "signal",
+      "owner": "session",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": ["session.RunWorkflow"],
+      "input": "urn:factory:session:SuccessorStartedSignal:1",
+      "inputDigest": "sha256:8c41a6dc3cc3191ffde56b7766aee089e3336421d69c225ed8cf37be903c17b8",
+      "output": [],
+      "outputDigests": {},
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "session.teardown.v1",
       "kind": "activity",
       "execution": "host",
@@ -4709,15 +5086,21 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:settings:ItemExtensionRequest:1",
-      "inputDigest": "sha256:50a450990bb9bee0805f838ab0380b9577e7f5c0b7d8bec3287df6b13fb4f8ca",
+      "inputDigest": "sha256:a08ca51fbe61dd4f25be03d733f9de6fc04b0c44211dd07aaf035b5077661fb5",
       "output": ["urn:factory:settings:ItemExtensionReceipt:1"],
       "outputDigests": {
-        "urn:factory:settings:ItemExtensionReceipt:1": "sha256:a76399ac12d18ea9ae208cae0a15844c96b37e8aa4bbcfe59275977bf12b160c"
+        "urn:factory:settings:ItemExtensionReceipt:1": "sha256:352c1bf2e77647cdf3a5075d48963ba26523230da0457cfa9a8bd43d40fe1f4e"
       },
-      "identity": "requestIdentity",
+      "identity": "commandKey",
       "authority": "workflowControl",
       "evidence": ["ItemExtensionRecorded"],
-      "failures": ["invalid_request", "SETTINGS_VALIDATION_FAILED", "PRIVILEGED_KEY_UNCITED"],
+      "failures": [
+        "invalid_request",
+        "access_denied",
+        "IDEMPOTENCY_CONFLICT",
+        "SETTINGS_VALIDATION_FAILED",
+        "PRIVILEGED_KEY_UNCITED"
+      ],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -5220,7 +5603,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:LeaseAcquireInput:1",
@@ -5248,7 +5632,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
         "attempt_superseded",
-        "unroutable"
+        "unroutable",
+        "login_unavailable"
       ],
       "status": 202,
       "requiresRevision": true,
@@ -5273,7 +5658,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
         "IDEMPOTENCY_CONFLICT",
-        "stale_revision"
+        "stale_revision",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:human-desk:AskDesk:1",
@@ -5300,7 +5686,8 @@
         "project_required",
         "attempt_superseded",
         "MIGRATION_REQUIRED",
-        "runtime_revoked"
+        "runtime_revoked",
+        "login_unavailable"
       ],
       "status": 202,
       "requiresRevision": true,
@@ -5324,13 +5711,117 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:attach:AttachClosePayload:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "inputDigest": "sha256:4722876d4c7d0dc46aefd8231500bf16c7d02e8051e1196c4c99677ed90b9edf",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "ComposeConfiguration",
+      "draft": true,
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/configuration/compose",
+      "actors": ["human_owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:configuration:ComposeConfiguration:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "resultSchemaId": "urn:factory:configuration:ConfigurationPreview:1",
+      "inputDigest": "sha256:76879dc270346ca794fd7b9c19b6565607d062998869152f3f30dd9d50fb43dd",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
+      "resultDigest": "sha256:1d3e4c07c1e58e7cc559b014a398cbe40c3f3b5a567f46cc9bbde46f71b97ffe"
+    },
+    {
+      "operationId": "ControlEnrollment",
+      "draft": true,
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/enrollments/{enrollmentId}/control",
+      "actors": ["human_owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "requiresRevision": true,
+      "inputSchemaId": "urn:factory:settings:EnrollmentControl:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "inputDigest": "sha256:ee656f8e3a39ac90114717676bd8b8ea5ce5f71a2a9fc7e47818c710b380b2c3",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "ControlProjectLifecycle",
+      "draft": true,
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/lifecycle",
+      "actors": ["human_owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "requiresRevision": true,
+      "inputSchemaId": "urn:factory:projects:ProjectLifecycleCommand:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "inputDigest": "sha256:93ee2cf6a1da6d171f88c095904a235e36518b4f8864c0cef866e7186badad88",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "CreateProject",
+      "method": "POST",
+      "path": "/v1/instance/projects",
+      "actors": ["instance_administrator"],
+      "scope": "instance",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:projects:CreateProjectRequest:1",
+      "outputSchemaId": "urn:factory:commands:MachineCommandReceipt:1",
+      "inputDigest": "sha256:23062bc6ab9e7f19b0fd974ab37c365e10fb3c281eb216ac39e962a616413e3a",
+      "outputDigest": "sha256:5781709ffdecbd5ad7ac16ed9d91b7649ec6498f3909cec0ac9b65d3be628fa2"
     },
     {
       "operationId": "DiscardDraft",
@@ -5348,7 +5839,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
         "IDEMPOTENCY_CONFLICT",
-        "stale_revision"
+        "stale_revision",
+        "login_unavailable"
       ],
       "status": 202,
       "requiresRevision": true,
@@ -5372,7 +5864,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:LeaseForceReleaseInput:1",
@@ -5396,7 +5889,8 @@
         "unsupported_version",
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
-        "project_required"
+        "project_required",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:ApprovalView:1",
@@ -5416,7 +5910,8 @@
         "unsupported_version",
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
-        "project_required"
+        "project_required",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:ApprovalChallenge:1",
@@ -5438,12 +5933,33 @@
         "POLICY_STORE_UNAVAILABLE",
         "quarantined",
         "redacted",
-        "transcript_expired"
+        "transcript_expired",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:attach:AttachViewResponse:1",
       "noStore": true,
       "outputDigest": "sha256:95509596cf03a3cafd5a5517014062f4789a5b2080a76626e3fd6437cbd6ef43"
+    },
+    {
+      "operationId": "GetCapabilities",
+      "method": "GET",
+      "path": "/v1/capabilities",
+      "actors": ["scoped_client"],
+      "scope": "discovery",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:projects:Capabilities:1",
+      "outputDigest": "sha256:710f464bfd4d8f8af66d7a87408ec1b7901f97fbb4a3bfe46f75ffdec227d1dc"
     },
     {
       "operationId": "GetCommand",
@@ -5458,7 +5974,8 @@
         "access_denied",
         "unsupported_version",
         "client_too_old",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
@@ -5479,13 +5996,37 @@
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
-        "cursor_expired"
+        "cursor_expired",
+        "login_unavailable"
       ],
       "status": 200,
       "inputSchemaId": "urn:factory:human-desk:ConversationInput:1",
       "outputSchemaId": "urn:factory:human-desk:ConversationPage:1",
       "inputDigest": "sha256:d10daf6fe5fbb33d1c6805dcf26d93544617a5ebee1af84fd8c32502e32b3979",
       "outputDigest": "sha256:d0f9a44bf6489d2e1d24cf3fe408c6107a6418c0606fdec4ff3d97ca1afb105b"
+    },
+    {
+      "operationId": "GetEffectiveSettings",
+      "draft": true,
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/settings/effective",
+      "actors": ["settings_reader"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "inputSchemaId": "urn:factory:settings:SettingsExplainRequest:1",
+      "outputSchemaId": "urn:factory:settings:EffectiveSettings:1",
+      "inputDigest": "sha256:c0b0edf1abb371c31e89ebeb98c5277086f7b6c0b4c521d7213ed2859618b28c",
+      "outputDigest": "sha256:b340711bb69b8b21628a5f71594c3c81ef88da1f7cfea572b6af695c3d0c41e5"
     },
     {
       "operationId": "GetEntryEvidence",
@@ -5503,7 +6044,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
         "quarantined",
-        "redacted"
+        "redacted",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:DeskEvidence:1",
@@ -5523,7 +6065,8 @@
         "unsupported_version",
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
-        "project_required"
+        "project_required",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:HumanStepView:1",
@@ -5544,7 +6087,8 @@
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
-        "cursor_expired"
+        "cursor_expired",
+        "login_unavailable"
       ],
       "status": 200,
       "inputSchemaId": "urn:factory:human-desk:InboxInput:1",
@@ -5566,11 +6110,56 @@
         "unsupported_version",
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
-        "project_required"
+        "project_required",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:DeskEntry:1",
       "outputDigest": "sha256:b7252db40c9302a6f569daf71f77b69bc5522add604642fa00d6a70d0afb1a12"
+    },
+    {
+      "operationId": "GetInstanceEffectiveSettings",
+      "draft": true,
+      "method": "GET",
+      "path": "/v1/instance/settings/effective",
+      "actors": ["human_owner"],
+      "scope": "instance",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "inputSchemaId": "urn:factory:settings:InstanceSettingsExplainRequest:1",
+      "outputSchemaId": "urn:factory:settings:EffectiveSettings:1",
+      "inputDigest": "sha256:d5276dcfd167b93e3353daadc6c92469d55693c4a88942c26ebc338b6a47c0c0",
+      "outputDigest": "sha256:b340711bb69b8b21628a5f71594c3c81ef88da1f7cfea572b6af695c3d0c41e5"
+    },
+    {
+      "operationId": "GetInstanceSettingsChallenge",
+      "draft": true,
+      "method": "GET",
+      "path": "/v1/instance/settings/challenges/{challengeId}",
+      "actors": ["human_owner"],
+      "scope": "instance",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:settings:InstanceSettingsChallenge:1",
+      "outputDigest": "sha256:452051050b0c5635a94512c0d35ed8e47a88dbb87b800b8083c506658e5fdf46"
     },
     {
       "operationId": "GetLeaseQueuePosition",
@@ -5586,7 +6175,8 @@
         "unsupported_version",
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 200,
       "inputSchemaId": "urn:factory:tools:LeaseQueuePositionInput:1",
@@ -5607,11 +6197,53 @@
         "access_denied",
         "unsupported_version",
         "client_too_old",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:commands:MachineCommandReceipt:1",
       "outputDigest": "sha256:5781709ffdecbd5ad7ac16ed9d91b7649ec6498f3909cec0ac9b65d3be628fa2"
+    },
+    {
+      "operationId": "GetProjectCapabilities",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/capabilities",
+      "actors": ["scoped_client"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:projects:ProjectCapabilities:1",
+      "outputDigest": "sha256:a573f257b77f369ed674fe4b2ec444d1af0442ee7d5837dc6eb5d06606850b94"
+    },
+    {
+      "operationId": "GetSettingsChallenge",
+      "draft": true,
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/settings/challenges/{challengeId}",
+      "actors": ["human_owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:settings:SettingsChallenge:1",
+      "outputDigest": "sha256:b2c5d057e69d0ddf0b5581122b6763bc07a949823d9268091d2a95c328d6014a"
     },
     {
       "operationId": "GetSpend",
@@ -5626,7 +6258,8 @@
         "access_denied",
         "unsupported_version",
         "client_too_old",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:usage:SpendRollup:1",
@@ -5660,11 +6293,32 @@
         "POLICY_STORE_UNAVAILABLE",
         "quarantined",
         "redacted",
-        "transcript_expired"
+        "transcript_expired",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:evidence:WorkContext:1",
       "outputDigest": "sha256:4d7810f3264f402105314d14938f28108312e2117c1e79f38f49fe21b4d8e62b"
+    },
+    {
+      "operationId": "GetWorkStatus",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}",
+      "actors": ["reader"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:work:WorkStatus:1",
+      "outputDigest": "sha256:1b8d9649f1bd9aa499287b3d5540126fb82c7a9497805aeb110c974f3d1877cd"
     },
     {
       "operationId": "HumanReport",
@@ -5682,7 +6336,8 @@
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
         "POLICY_STORE_UNAVAILABLE",
-        "project_required"
+        "project_required",
+        "login_unavailable"
       ],
       "status": 202,
       "requiresRevision": true,
@@ -5707,13 +6362,68 @@
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
         "IDEMPOTENCY_CONFLICT",
-        "stale_revision"
+        "stale_revision",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:human-desk:IssueApprovalChallenge:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "inputDigest": "sha256:8237a53d1a71e98e21406771f99963f0e960207120eb0c32008b8c740516cab0",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "IssueInstanceSettingsChallenge",
+      "draft": true,
+      "method": "POST",
+      "path": "/v1/instance/settings/challenges",
+      "actors": ["human_owner"],
+      "scope": "instance",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:settings:IssueInstanceSettingsChallenge:1",
+      "outputSchemaId": "urn:factory:commands:MachineCommandReceipt:1",
+      "resultSchemaId": "urn:factory:settings:InstanceSettingsChallenge:1",
+      "inputDigest": "sha256:1f7abb0566cedc9e8681bc0d41253f4f0c4c99d2daec4be84653e2fb75c34286",
+      "outputDigest": "sha256:5781709ffdecbd5ad7ac16ed9d91b7649ec6498f3909cec0ac9b65d3be628fa2",
+      "resultDigest": "sha256:452051050b0c5635a94512c0d35ed8e47a88dbb87b800b8083c506658e5fdf46"
+    },
+    {
+      "operationId": "IssueSettingsChallenge",
+      "draft": true,
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/settings/challenges",
+      "actors": ["human_owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:settings:IssueSettingsChallenge:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "resultSchemaId": "urn:factory:settings:SettingsChallenge:1",
+      "inputDigest": "sha256:dced455e905e4926c74c3a7bac6cc0e44b211cc5102d04c18361766c11724bf0",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
+      "resultDigest": "sha256:b2c5d057e69d0ddf0b5581122b6763bc07a949823d9268091d2a95c328d6014a"
     },
     {
       "operationId": "ListHumanSteps",
@@ -5730,7 +6440,8 @@
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
-        "cursor_expired"
+        "cursor_expired",
+        "login_unavailable"
       ],
       "status": 200,
       "inputSchemaId": "urn:factory:human-desk:HumanStepListInput:1",
@@ -5752,7 +6463,8 @@
         "unsupported_version",
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 200,
       "inputSchemaId": "urn:factory:tools:LeaseListInput:1",
@@ -5779,13 +6491,39 @@
         "project_required",
         "attempt_superseded",
         "MIGRATION_REQUIRED",
-        "runtime_revoked"
+        "runtime_revoked",
+        "login_unavailable"
       ],
       "status": 202,
       "requiresRevision": true,
       "inputSchemaId": "urn:factory:work:PauseWork:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "inputDigest": "sha256:254f7fcb8219209743f8e5b88a0aaf207b82739432614f8bbdfc6d494da02a2a",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "PrepareEnrollment",
+      "draft": true,
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/enrollments/prepare",
+      "actors": ["human_owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:configuration:EnrollmentPrepare:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "inputDigest": "sha256:0b7cf1900aefccf08f481837f1be716d63cff92cf8e26c52441e44dab11b865a",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
@@ -5803,7 +6541,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
-        "quarantined"
+        "quarantined",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:ResourceRegisterInput:1",
@@ -5828,7 +6567,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:LeaseReleaseInput:1",
@@ -5853,7 +6593,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:LeaseRenewInput:1",
@@ -5878,7 +6619,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:attach:AttachInteractivePayload:1",
@@ -5905,7 +6647,8 @@
         "project_required",
         "attempt_superseded",
         "MIGRATION_REQUIRED",
-        "runtime_revoked"
+        "runtime_revoked",
+        "login_unavailable"
       ],
       "status": 202,
       "requiresRevision": true,
@@ -5928,7 +6671,8 @@
         "unsupported_version",
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:ResourceRetireInput:1",
@@ -5957,7 +6701,8 @@
         "project_required",
         "attempt_superseded",
         "MIGRATION_REQUIRED",
-        "runtime_revoked"
+        "runtime_revoked",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:work:StopWork:1",
@@ -5981,9 +6726,11 @@
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
         "POLICY_STORE_UNAVAILABLE",
-        "project_required"
+        "project_required",
+        "login_unavailable"
       ],
       "status": 202,
+      "stepUp": "optional",
       "inputSchemaId": "urn:factory:security:SubmitApprovalDecision:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "inputDigest": "sha256:4d5a3351ee1dccce1706ce19c3dc9d3a43f5c3c1e7ac992b1c14478310113a7e",
@@ -6004,7 +6751,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "stale_revision",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:attach:AttachInstructionPayload:1",
@@ -6033,7 +6781,8 @@
         "project_required",
         "attempt_superseded",
         "MIGRATION_REQUIRED",
-        "runtime_revoked"
+        "runtime_revoked",
+        "login_unavailable"
       ],
       "status": 202,
       "requiresRevision": true,
@@ -6041,6 +6790,181 @@
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "inputDigest": "sha256:450e4bf11a3a9dda2c7419584fd67b1bf9c17c5fcfdb00ad5fd2b96ef2318585",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "UpdateMachineSettings",
+      "draft": true,
+      "method": "POST",
+      "path": "/v1/instance/machines/{machineId}/settings",
+      "actors": ["machine_administrator"],
+      "scope": "instance",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "POLICY_STORE_UNAVAILABLE",
+        "FORBIDDEN_AGENT_CONFIG_WRITE",
+        "INVARIANT_FLOOR_VIOLATION",
+        "PRIVILEGED_KEY_UNCITED",
+        "SETTINGS_VALIDATION_FAILED",
+        "EMPTY_ACTIVE_BINDING",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "payloadRevision": true,
+      "reservedTenant": true,
+      "inputSchemaId": "urn:factory:settings:UpdateMachineSettings:1",
+      "outputSchemaId": "urn:factory:commands:MachineCommandReceipt:1",
+      "inputDigest": "sha256:fb43772bd64cbd7bfea07a3ba331099fa8fbe089b6ec227473b2ba17b7bd9f74",
+      "outputDigest": "sha256:5781709ffdecbd5ad7ac16ed9d91b7649ec6498f3909cec0ac9b65d3be628fa2"
+    },
+    {
+      "operationId": "UpdateProjectSettings",
+      "draft": true,
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/settings",
+      "actors": ["settings_administrator"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "POLICY_STORE_UNAVAILABLE",
+        "FORBIDDEN_AGENT_CONFIG_WRITE",
+        "INVARIANT_FLOOR_VIOLATION",
+        "PRIVILEGED_KEY_UNCITED",
+        "SETTINGS_VALIDATION_FAILED",
+        "EMPTY_ACTIVE_BINDING",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "payloadRevision": true,
+      "inputSchemaId": "urn:factory:settings:UpdateProjectSettings:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "inputDigest": "sha256:02320ebb4d31e364080543d138122fa26763361893ab2774208d5ba794f4cda6",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "UpdateUserSettings",
+      "draft": true,
+      "method": "POST",
+      "path": "/v1/instance/settings/user",
+      "actors": ["owner"],
+      "scope": "instance",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "POLICY_STORE_UNAVAILABLE",
+        "FORBIDDEN_AGENT_CONFIG_WRITE",
+        "INVARIANT_FLOOR_VIOLATION",
+        "PRIVILEGED_KEY_UNCITED",
+        "SETTINGS_VALIDATION_FAILED",
+        "EMPTY_ACTIVE_BINDING",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "payloadRevision": true,
+      "reservedTenant": true,
+      "inputSchemaId": "urn:factory:settings:UpdateUserSettings:1",
+      "outputSchemaId": "urn:factory:commands:MachineCommandReceipt:1",
+      "inputDigest": "sha256:3c548b12f1cfcd05f8d370b36318987ec8b0224db21277d8a5ca975cce3c654f",
+      "outputDigest": "sha256:5781709ffdecbd5ad7ac16ed9d91b7649ec6498f3909cec0ac9b65d3be628fa2"
+    },
+    {
+      "operationId": "UploadEnrollmentSecret",
+      "draft": true,
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/enrollments/{enrollmentId}/secrets/{purpose}",
+      "actors": ["human_owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "binaryUpload": true,
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "VerifyInstanceSettingsChallenge",
+      "draft": true,
+      "method": "POST",
+      "path": "/v1/instance/settings/challenges/verify",
+      "actors": ["human_owner"],
+      "scope": "instance",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "stepUp": "required",
+      "inputSchemaId": "urn:factory:settings:VerifySettingsChallenge:1",
+      "outputSchemaId": "urn:factory:commands:MachineCommandReceipt:1",
+      "resultSchemaId": "urn:factory:settings:InstanceSettingsChallenge:1",
+      "inputDigest": "sha256:3cb0e9bdd477cf61e8334355071984045bf98315602351d1a64d694085a352e5",
+      "outputDigest": "sha256:5781709ffdecbd5ad7ac16ed9d91b7649ec6498f3909cec0ac9b65d3be628fa2",
+      "resultDigest": "sha256:452051050b0c5635a94512c0d35ed8e47a88dbb87b800b8083c506658e5fdf46"
+    },
+    {
+      "operationId": "VerifySettingsChallenge",
+      "draft": true,
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/settings/challenges/verify",
+      "actors": ["human_owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "stepUp": "required",
+      "inputSchemaId": "urn:factory:settings:VerifySettingsChallenge:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "resultSchemaId": "urn:factory:settings:SettingsChallenge:1",
+      "inputDigest": "sha256:3cb0e9bdd477cf61e8334355071984045bf98315602351d1a64d694085a352e5",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
+      "resultDigest": "sha256:b2c5d057e69d0ddf0b5581122b6763bc07a949823d9268091d2a95c328d6014a"
     },
     {
       "operationId": "WithdrawApproval",
@@ -6058,7 +6982,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "project_required",
         "IDEMPOTENCY_CONFLICT",
-        "stale_revision"
+        "stale_revision",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:human-desk:WithdrawApproval:1",
@@ -6079,10 +7004,13 @@
     "assignment-consistent",
     "attach-display-command",
     "check-in-reference-limit",
+    "command-id-bound",
     "command-supersedes-other",
     "compatibility-evidence",
     "component-kind",
     "components-distinct",
+    "configuration-repo-host",
+    "connector-registration",
     "consumers-distinct",
     "content-labels-retained",
     "context-item-bound",
@@ -6121,6 +7049,8 @@
     "intake-disposition",
     "intake-source-bound",
     "interpretation-citation",
+    "item-transition-source",
+    "item-workflow-bound",
     "keys-distinct",
     "lease-generation-advances",
     "lease-queue-position",
@@ -6136,6 +7066,7 @@
     "message-body-kind",
     "message-identity",
     "message-labels-retained",
+    "migration-check-order",
     "migration-plan-pair",
     "observation-origin",
     "pack-manifest-kind",
@@ -6169,16 +7100,21 @@
     "run-transition-source",
     "runtime-closure",
     "sensitive-sources",
+    "settings-challenge-outcome",
+    "settings-grant-path",
+    "ship-acceptance",
     "signal-identity",
     "slot-grant",
     "spend-completeness",
     "spend-members",
+    "stage-evidence-bound",
     "staged-in-turn",
     "step-checks-evidence",
     "step-invocation-key",
     "step-notice-observation",
     "step-target-bound",
     "steps-distinct",
+    "successor-run-bound",
     "summary-run-bound",
     "tool-audience",
     "tool-outage-safe",
@@ -6186,6 +7122,8 @@
     "transcript-expiry",
     "turn-adoption",
     "turn-journal",
+    "turn-result",
+    "turn-wait",
     "untrusted-sources",
     "usage-correction",
     "validator-advice",
@@ -6195,6 +7133,7 @@
     "work-graph",
     "work-path-guarded",
     "work-predicates-cover",
-    "work-refs-resolve"
+    "work-refs-resolve",
+    "work-status"
   ]
 }

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { parseDocument } from "yaml";
+import { directory } from "./directory.ts";
 
 export const services = [
   "factory_app",
@@ -12,11 +13,13 @@ export const services = [
 ] as const;
 export type Service = (typeof services)[number];
 
-interface Table {
+export interface Table {
   readonly scope: "global" | "tenant";
   readonly columns: Readonly<Record<string, string>>;
   readonly key: readonly string[];
   readonly references?: Readonly<Record<string, readonly string[]>>;
+  /** Conditions as PostgreSQL prints them, because the catalog check compares that text. */
+  readonly checks?: readonly string[];
 }
 
 // Reviewed code in the migration entry. No runtime configuration supplies statements or catalog facts.
@@ -100,21 +103,20 @@ function validateFacts(facts: readonly (readonly string[])[]) {
   }
 }
 
-const approved = { tables: { schema_migrations: { owner: "platform", ...history } } };
-function validateRegistry(value: unknown): asserts value is typeof approved {
-  requireValid(isDeepStrictEqual(value, approved));
-}
+const registered = { schema_migrations: history, ...directory.tables };
 
 function initial(): Expansion {
   const doc = parseDocument(readFileSync(new URL("../schema/tables.yaml", import.meta.url), "utf8"), {
     stringKeys: true,
   });
   requireValid(!doc.errors.length && !doc.warnings.length);
-  const registry: unknown = doc.toJS({ maxAliasCount: 0 });
-  validateRegistry(registry);
-  const { scope, columns, key } = registry.tables.schema_migrations;
+  const approved = Object.entries(registered).map(([name, { scope, columns, key }]) => [
+    name,
+    { owner: "platform", scope, columns, key },
+  ]);
+  requireValid(isDeepStrictEqual(doc.toJS({ maxAliasCount: 0 }), { tables: Object.fromEntries(approved) }));
   return {
-    tables: { schema_migrations: { scope, columns, key } },
+    tables: { schema_migrations: history },
     sql: [
       "alter default privileges revoke execute on functions from public",
       `grant select on public.schema_migrations to ${services.join(", ")}`,
@@ -131,7 +133,7 @@ function identifier(name: string) {
 const scope = "project_id = NULLIF(current_setting('app.project_id', true), '')::uuid";
 
 function createTable(name: string, table: Table, known: Map<string, Table>) {
-  closed(table, ["scope", "columns", "key", "references"]);
+  closed(table, ["scope", "columns", "key", "references", "checks"]);
   requireValid(Array.isArray(table.key));
   const tenant = table.scope === "tenant";
   requireValid(tenant || table.scope === "global");
@@ -146,8 +148,8 @@ function createTable(name: string, table: Table, known: Map<string, Table>) {
   const facts: string[][] = [["table", name, table.scope]];
   const fields = Object.entries(table.columns).map(([field, type]) => {
     identifier(field);
-    requireValid(["uuid", "integer", "smallint", "digest"].includes(type));
-    const physical = type === "digest" ? "bytea" : type;
+    requireValid(["uuid", "integer", "smallint", "digest", "instant"].includes(type));
+    const physical = { digest: "bytea", instant: "timestamp(3) with time zone" }[type] ?? type;
     facts.push(["column", name, field, physical]);
     if (type === "digest") facts.push(["check", name, `(octet_length(${field}) = 32)`]);
     return `${field} ${physical} NOT NULL${type === "digest" ? ` CHECK (octet_length(${field}) = 32)` : ""}`;
@@ -175,13 +177,15 @@ function createTable(name: string, table: Table, known: Map<string, Table>) {
     fields.push(`FOREIGN KEY (${keys}) REFERENCES public.${parent} (${parentKeys})`);
     facts.push(["foreign", name, keys, parent, parentKeys]);
   };
-  if (tenant) {
-    reference("projects", ["project_id"]);
-    for (const [parent, keys] of Object.entries(table.references ?? {})) {
-      requireValid(keys[0] === "project_id" && known.get(parent)?.scope === "tenant");
-      reference(parent, keys);
-    }
-  } else requireValid(table.references === undefined);
+  if (tenant) reference("projects", ["project_id"]);
+  for (const [parent, keys] of Object.entries(table.references ?? {})) {
+    requireValid(known.get(parent)?.scope === table.scope && (!tenant || keys[0] === "project_id"));
+    reference(parent, keys);
+  }
+  for (const check of table.checks ?? []) {
+    fields.push(`CHECK ${check}`);
+    facts.push(["check", name, check]);
+  }
   sql.push(`CREATE TABLE public.${name} (${fields.join(", ")})`);
   if (tenant) {
     sql.push(
@@ -197,7 +201,7 @@ function createTable(name: string, table: Table, known: Map<string, Table>) {
 
 export function compile(additions: readonly Expansion[]) {
   const known = new Map<string, Table>();
-  return [initial(), ...additions].map((step) => {
+  return [initial(), directory, ...additions].map((step) => {
     closed(step, ["tables", "batches", "sql", "facts"]);
     validateFacts(step.facts ?? []);
     const batches = structuredClone(step.batches ?? []);

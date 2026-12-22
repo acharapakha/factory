@@ -1,0 +1,1217 @@
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import type { RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
+import { ApplicationFailure } from "@temporalio/workflow";
+import { at, completion, exhausted, fixture, Lab, projectId, selected } from "./harness.ts";
+
+const lab = new Lab();
+before(() => lab.open());
+after(() => lab.env.teardown());
+type Fixture = ReturnType<typeof fixture>;
+function command(f: Fixture, kind: RunCommandSignal["kind"]) {
+  return lab.handle(f).signal("session.runCommand.v1", { kind, projectId, commandKey: crypto.randomUUID() });
+}
+const states = (f: Fixture) => f.transitions.map((i) => i.toState);
+function keepWorking(f: Fixture, turnOutcome: "continue" | "approval_requested" = "continue") {
+  f.fakes["session.runTurn.v1"] = async (i) => completion(i, turnOutcome);
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    turnOutcome,
+    askIds: [],
+    failureObservations: [],
+    checkIns: [],
+  });
+}
+
+// Why: an accepted checkpoint is the only source of task completion.
+test("runs on the granted host and returns the committed result", async () => {
+  const f = fixture();
+  const { result, histories } = await lab.run(f);
+  assert.deepEqual(result, { variant: "completed", runId: f.start.runId, resultRef: "result" });
+  assert.deepEqual(states(f), ["provisioning", "idle", "admitting", "in_turn", "idle", "completed"]);
+  assert.equal(f.releases.length, 2);
+  const scheduled = histories[0]?.events?.flatMap((e) => e.activityTaskScheduledEventAttributes ?? []);
+  const turn = scheduled?.find((a) => a.activityType?.name === "session.runTurn.v1");
+  assert.equal(turn?.taskQueue?.name, "run.host");
+  assert.equal(turn?.retryPolicy?.maximumAttempts, 1);
+  for (const activity of scheduled ?? []) {
+    if (activity.taskQueue?.name === "run.host") assert.equal(Number(activity.scheduleToStartTimeout?.seconds), 60);
+  }
+  assert.equal(f.commits[0]?.journalRef, "journal");
+});
+
+// Why: even a retry after an uncertain commit must settle before cancellation.
+test("queues cancel behind commit and never abandons that reservation", async () => {
+  const f = fixture();
+  keepWorking(f);
+  f.hooks.committing = async () => {
+    if (f.commits.length === 1) {
+      await command(f, "cancel");
+      throw ApplicationFailure.retryable("retry");
+    }
+  };
+  const { result } = await lab.run(f);
+  assert.equal(result.variant, "cancelled");
+  assert.deepEqual(f.commits[1], f.commits[0]);
+  assert.equal(f.abandonments.length, 0);
+  assert.deepEqual(states(f).slice(-2), ["idle", "cancelled"]);
+});
+
+function askFirst(f: Fixture) {
+  f.fakes["session.runTurn.v1"] = async (i) =>
+    completion(i, i.logicalTurn.logicalTurnSeq === 1 ? "waiting_for" : "result");
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    turnOutcome: i.logicalTurn.logicalTurnSeq === 1 ? "waiting_for" : "result",
+    askIds: i.logicalTurn.logicalTurnSeq === 1 ? ["ask"] : [],
+    failureObservations: [],
+    checkIns: [],
+    ...(i.logicalTurn.logicalTurnSeq === 2 ? { resultRef: "result" } : {}),
+  });
+}
+
+// Why: a waiting owner can be away for days without consuming a slot.
+test("waits without a slot and checks the ask again on mailbox wake", async () => {
+  const f = fixture();
+  askFirst(f);
+  const waiting = Promise.withResolvers<void>();
+  let answered = false;
+  f.fakes["messaging.resolveWait.v1"] = async () => {
+    waiting.resolve();
+    return answered
+      ? { variant: "answered", askId: "ask", answerMessageId: "answer" }
+      : { variant: "open", askId: "ask", target: { variant: "human", reminderRef: "reminder" } };
+  };
+  await lab.run(f, async () => {
+    await waiting.promise;
+    await lab.env.sleep("2 days");
+    assert.equal(f.releases.length, 2);
+    assert.equal(await lab.handle(f).query("runState"), "awaiting_input");
+    answered = true;
+    await lab.handle(f).signal("session.mailboxReady.v1", { projectId, recipientAssignmentId: f.start.assignmentId });
+  });
+  assert.equal(f.commits.length, 2);
+});
+
+// Why: an exhausted binding still needs a way to publish a fresh reading.
+test("polls and records quota while suspended before provisioning", async () => {
+  const f = fixture();
+  let observed = false;
+  f.fakes["scheduling.chooseProfile.v1"] = async () =>
+    observed ? { ...selected, skipped: [] } : { ...exhausted, skipped: [] };
+  f.fakes["usage.observe.v1"] = async () => {
+    assert.equal(f.releases.length, 0);
+    observed = true;
+    return { variant: "accepted", revision: 1 };
+  };
+  await lab.run(f);
+  assert.deepEqual(states(f).slice(0, 3), ["suspended", "requested", "provisioning"]);
+});
+
+// Why: a denied objective must never reach the provider, even if a batch exists.
+test("abandons empty disclosure and parks until interrupted", async () => {
+  const f = fixture();
+  f.fakes["messaging.present.v1"] = async ({ batchId }) => ({ variant: "nothing_presented", batchId, refused: [] });
+  const idle = Promise.withResolvers<void>();
+  f.hooks.transition = async (i) => {
+    if (i.fromState === "in_turn") idle.resolve();
+  };
+  await lab.run(f, async () => {
+    await idle.promise;
+    await lab.env.sleep("1 hour");
+    assert.equal(await lab.handle(f).query("runState"), "idle");
+    assert.equal(f.abandonments.length, 1);
+    await command(f, "cancel");
+  });
+  assert.equal(f.executions.length, 0);
+  assert.equal(f.abandonments[0]?.event, "nothing_presented");
+});
+
+// Why: a fence during execution must interrupt the old attempt before resuming.
+test("fences an open turn, then resumes under a different attempt", async () => {
+  const f = fixture();
+  const fenced = Promise.withResolvers<void>();
+  f.fakes["session.runTurn.v1"] = async (i) => {
+    f.executions.push(i);
+    if (f.executions.length === 1) {
+      await lab.handle(f).signal("session.runFenced.v1", { projectId, reason: "revoked", causeRef: "revocation" });
+      await fenced.promise;
+    }
+    return completion(i);
+  };
+  f.hooks.transition = async (i) => {
+    if (i.toState === "stopping") fenced.resolve();
+    if (i.toState === "stopped") await command(f, "resume");
+  };
+  await lab.run(f);
+  assert.equal(f.abandonments[0]?.event, "stop_or_cancel");
+  assert.notEqual(f.executions[0]?.fence.attemptId, f.executions[1]?.fence.attemptId);
+  assert.equal(f.commits.length, 1);
+});
+
+function loseTurn(f: Fixture, sealed?: boolean, finishAt = 1) {
+  let lost: TurnExecution | undefined;
+  f.fakes["session.runTurn.v1"] = async (i) => {
+    f.executions.push(i);
+    if (lost) return completion(i, i.logicalTurn.logicalTurnSeq < finishAt ? "continue" : "result");
+    lost = i;
+    throw ApplicationFailure.nonRetryable("lost", "turn_lost", {
+      kind: "process_killed",
+      errorClass: "transient",
+      submissionPhase: "submitted",
+      reason: "lost",
+    });
+  };
+  f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
+    assert.ok(lost);
+    if (sealed === undefined) return { variant: "missing", projectId, runId, logicalTurn };
+    const result = completion(lost);
+    return {
+      variant: "found",
+      projectId,
+      runId,
+      logicalTurn,
+      fence: lost.fence,
+      batchId: lost.batchId,
+      journalId: result.journalRef,
+      digest: result.journalDigest,
+      ...(sealed ? { phase: "completed", result } : { phase: "started", resumeRef: "native" }),
+    };
+  };
+}
+
+for (const sealed of [true, false]) {
+  // Why: only a sealed completion may skip re-presentation after a lost invocation.
+  test(
+    sealed
+      ? "adopts a sealed journal without repeating execution"
+      : "adopts a native turn with possible disclosure marked",
+    async () => {
+      const f = fixture();
+      loseTurn(f, sealed);
+      await lab.run(f);
+      const lost = f.executions[0];
+      assert.equal(f.executions.length, sealed ? 1 : 2);
+      if (!sealed) assert.ok(f.executions[1]?.possiblySeen);
+      assert.deepEqual(f.commits[0]?.logicalTurn, lost?.logicalTurn);
+      assert.notEqual(f.commits[0]?.fence.attemptId, lost?.fence.attemptId);
+    },
+  );
+}
+
+// Why: continuation must keep the same session and monotonically ordered facts.
+test("continues only between turns with bounded history growth", async () => {
+  const f = fixture();
+  f.snapshot.values["check_in.triggers"].every_turns = 100;
+  f.fakes["session.runTurn.v1"] = async (i) =>
+    completion(i, i.logicalTurn.logicalTurnSeq === 51 ? "result" : "continue");
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    askIds: [],
+    checkIns: [],
+    failureObservations: [],
+    turnOutcome: i.logicalTurn.logicalTurnSeq === 51 ? "result" : "continue",
+    ...(i.logicalTurn.logicalTurnSeq === 51 ? { resultRef: "result" } : {}),
+  });
+  const { histories } = await lab.run(f);
+  assert.equal(histories.length, 2);
+  const events = histories[0]?.events ?? [];
+  assert.equal(
+    events.filter((e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "session.commitTurn.v1").length,
+    50,
+  );
+  const starts = events.flatMap((e, index) =>
+    e.activityTaskScheduledEventAttributes?.activityType?.name === "session.reserveTurn.v1" ? [index] : [],
+  );
+  assert.equal(starts.length, 50);
+  for (const [index, n] of starts.entries()) assert.ok((starts[index + 1] ?? events.length) - n < 100);
+  assert.ok(f.transitions.every((t, i) => t.effectSeq > (f.transitions[i - 1]?.effectSeq ?? -1)));
+  assert.equal(states(f).filter((s) => s === "provisioning").length, 1);
+});
+
+// Why: check-ins permit exactly one collection turn, and closure precedes acceptance.
+test("hands off the committed observation and waits for gate release", async () => {
+  const f = fixture();
+  const gate = { projectId: f.start.projectId, assignmentId: f.start.assignmentId, triggerId: "trigger" };
+  const inbox = await parent(3);
+  f.fakes["session.runTurn.v1"] = async (i) => {
+    f.executions.push(i);
+    return completion(i, i.logicalTurn.logicalTurnSeq === 3 ? "result" : "continue");
+  };
+  f.fakes["session.readTurn.v1"] = async (i) => {
+    const n = i.logicalTurn.logicalTurnSeq;
+    if (n === 1)
+      await lab.handle(f).signal("session.checkInGate.v1", {
+        ...gate,
+        variant: "offer",
+        offerRef: "work",
+        collectUntil: "2099-01-01T00:00:00.000Z",
+      });
+    if (n === 2)
+      await lab
+        .handle(f)
+        .signal("session.checkInGate.v1", { ...gate, variant: "release", advice: { switchApproach: true } });
+    return {
+      ...i,
+      askIds: [],
+      checkIns:
+        n === 1
+          ? [
+              {
+                ...gate,
+                itemId: f.start.itemId,
+                trigger: "every_turns",
+                sourceId: "source",
+                settingsRevision: "settings",
+                evidenceCutRef: "cut",
+              },
+            ]
+          : [],
+      failureObservations: [],
+      turnOutcome: n === 3 ? "result" : "continue",
+      ...(n === 3 ? { resultRef: "result" } : {}),
+    };
+  };
+  await lab.run(f);
+  const messages: unknown = await inbox.result();
+  assert.ok(Array.isArray(messages));
+  assert.deepEqual(messages[1], { triggerId: "trigger", logicalTurn: f.executions[1]?.logicalTurn });
+  assert.deepEqual(messages[2], { ...gate, accepted: true });
+});
+
+// Why: commands received before a reservation must not launch work or lose a pending admission.
+test("stop during admission withdraws the request and a later cancel is final", async () => {
+  const f = fixture();
+  let admissions = 0;
+  f.fakes["scheduling.admit.v1"] = async () => {
+    if (++admissions === 2) {
+      await command(f, "stop");
+      return { variant: "unavailable", reason: "no_slot" };
+    }
+    return { variant: "granted", generation: 1, reservationIds: ["slot"], hostId: "host" };
+  };
+  f.hooks.transition = async (i) => {
+    if (i.toState === "stopped") await command(f, "cancel");
+  };
+  assert.equal((await lab.run(f)).result.variant, "cancelled");
+  assert.equal(f.releases[1]?.reservationIds, undefined);
+  assert.ok(f.releases[1]?.requestId);
+  assert.equal(f.executions.length, 0);
+});
+
+// Why: once a provider becomes ineligible only the parent can name a successor.
+test("ineligible resume waits for the confirmed successor and redirects pending mail", async () => {
+  const f = fixture();
+  const inbox = await parent(1);
+  let stopped = false;
+  f.hooks.transition = async (i) => {
+    if (i.toState === "idle") await command(f, "stop");
+    if (i.toState === "stopped" && !stopped) {
+      stopped = true;
+      await command(f, "resume");
+    }
+  };
+  f.fakes["scheduling.chooseProfile.v1"] = async () =>
+    stopped ? { variant: "no_eligible_profile", skipped: [] } : { ...selected, skipped: [] };
+  f.fakes["messaging.scanMailbox.v1"] = async () => ({
+    pendingDeliveryIds: ["delivery"],
+    abandonedStagedRequests: [],
+    wakeupsReissued: 0,
+  });
+  let redirected = false;
+  f.fakes["messaging.redirect.v1"] = async ({ deliveryId }) => {
+    redirected = true;
+    return { variant: "held", deliveryId };
+  };
+  const { result } = await lab.run(f, async () => {
+    await inbox.result();
+    await lab.handle(f).signal("session.successorStarted.v1", {
+      projectId,
+      assignmentId: f.start.assignmentId,
+      runId: f.start.runId,
+      successorRunId: "next",
+    });
+  });
+  assert.deepEqual(result, {
+    variant: "superseded",
+    cause: "successor_started",
+    successorRunId: "next",
+    runId: f.start.runId,
+  });
+  assert.ok(redirected);
+});
+
+// Why: a cancellation at an approval boundary needs no new invocation.
+test("parent cancellation cleans up a parked approval", async () => {
+  const f = fixture();
+  keepWorking(f, "approval_requested");
+  f.hooks.transition = async (i) => {
+    if (i.toState === "awaiting_approval") await lab.handle(f).cancel();
+  };
+  assert.equal((await lab.run(f)).result.variant, "cancelled");
+  assert.equal(f.releases.length, 2);
+});
+
+// Why: the activity's typed refusal must end provisioning and return its grant.
+test("host isolation failure is final and never binds a token", async () => {
+  const f = fixture();
+  let bound = false;
+  f.fakes["session.bindRunToken.v1"] = async ({ fence }) => {
+    bound = true;
+    return fence;
+  };
+  f.fakes["session.provision.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("isolation", "AUTH_ISOLATION_UNSUPPORTED");
+  };
+  const { result } = await lab.run(f);
+  assert.deepEqual(result, { variant: "failed", runId: f.start.runId, cause: "auth_isolation_unsupported" });
+  assert.equal(bound, false);
+  assert.equal(f.releases.length, 1);
+});
+
+function limitTurn(f: Fixture) {
+  f.fakes["session.runTurn.v1"] = async (i) => {
+    f.executions.push(i);
+    return f.executions.length === 1
+      ? { variant: "limit_hit", kind: "rate", logicalTurn: i.logicalTurn, fence: i.fence }
+      : completion(i);
+  };
+  f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: 1 });
+}
+
+// Why: adoption can launch another process only after capacity has been granted again.
+test("a retained limit waits without capacity and reacquires before provisioning", async () => {
+  const f = fixture();
+  const grantedAtProvision: number[] = [];
+  const provision = f.fakes["session.provision.v1"];
+  const admit = f.fakes["scheduling.admit.v1"];
+  assert.ok(provision && admit);
+  let grants = 0;
+  f.fakes["scheduling.admit.v1"] = async (i) => {
+    grants++;
+    return admit(i);
+  };
+  f.fakes["session.provision.v1"] = async (i) => {
+    grantedAtProvision.push(grants);
+    return provision(i);
+  };
+  limitTurn(f);
+  await lab.run(f);
+  assert.deepEqual(grantedAtProvision, [1, 3]);
+  assert.equal(f.releases[1]?.reason, "limit");
+  assert.deepEqual(f.executions[0]?.logicalTurn, f.executions[1]?.logicalTurn);
+});
+
+// Why: a stale writer can neither retry the commit nor overwrite a checkpoint won by the current writer.
+for (const late of [false, true])
+  test(`a superseded commit settles with a ${late ? "late" : "queued"} fence`, async () => {
+    const f = fixture();
+    const fence = () => lab.handle(f).signal("session.runFenced.v1", { projectId, reason: "contained" });
+    const rejected = Promise.withResolvers<void>();
+    f.hooks.committing = async () => {
+      if (!late) await fence();
+      rejected.resolve();
+      throw ApplicationFailure.nonRetryable("superseded", "attempt_superseded");
+    };
+    f.fakes["session.abandonTurn.v1"] = async ({ logicalTurn }) => ({
+      variant: "already_committed",
+      logicalTurn,
+      checkpointId: "winner",
+    });
+    let read: string | undefined;
+    f.fakes["session.readTurn.v1"] = async (i) => {
+      read = i.checkpointId;
+      return {
+        ...i,
+        turnOutcome: "result",
+        askIds: [],
+        checkIns: [],
+        failureObservations: [],
+        resultRef: "winner-result",
+      };
+    };
+    f.hooks.transition = async (i) => {
+      if (i.toState === "stopped") await command(f, "cancel");
+    };
+    const { result, histories } = await lab.run(f, async () => {
+      if (!late) return;
+      await rejected.promise;
+      while (!(await lab.handle(f).fetchHistory()).events?.some((e) => e.activityTaskFailedEventAttributes))
+        await lab.env.sleep(10);
+      await fence();
+    });
+    assert.equal(result.variant, "cancelled");
+    if (late) {
+      const events = histories[0]?.events ?? [];
+      const failed = events.findIndex(
+        (e) => e.activityTaskFailedEventAttributes?.failure?.applicationFailureInfo?.type === "attempt_superseded",
+      );
+      assert.ok(failed >= 0 && failed < events.findIndex((e) => e.workflowExecutionSignaledEventAttributes));
+    }
+    assert.equal(read, "winner");
+  });
+
+// Why: unrecognized fields on a command must not authorize an interruption.
+test("ignores malformed and cross-project commands", async () => {
+  const f = fixture();
+  f.hooks.transition = async (i) => {
+    if (i.toState === "admitting") {
+      for (const invalid of [{ projectId, extra: true }, { projectId: "unrelated" }])
+        await lab
+          .handle(f)
+          .signal("session.runCommand.v1", { ...invalid, kind: "cancel", commandKey: crypto.randomUUID() });
+    }
+  };
+  assert.equal((await lab.run(f)).result.variant, "completed");
+});
+
+// Why: a later check on a turn can repeat even if the first failure changes.
+test("counts all committed failure signatures across histories", async () => {
+  const f = fixture();
+  f.snapshot.values["run.turns_per_history"] = 1;
+  f.snapshot.values["check_in.triggers"].same_failure_repeats = 2;
+  const inbox = await parent(1);
+  f.fakes["session.runTurn.v1"] = async (i) =>
+    completion(i, i.logicalTurn.logicalTurnSeq === 1 ? "continue" : "result");
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    askIds: [],
+    checkIns: [],
+    failureObservations: [i.logicalTurn.logicalTurnSeq.toString(), "stable"].map((checkId) => ({
+      logicalTurn: i.logicalTurn,
+      checkId,
+      failureClass: "timeout",
+      targetId: "target",
+      resultRef: "observation",
+    })),
+    turnOutcome: i.logicalTurn.logicalTurnSeq === 2 ? "result" : "continue",
+    ...(i.logicalTurn.logicalTurnSeq === 2 ? { resultRef: "result" } : {}),
+  });
+  const { histories } = await lab.run(f);
+  assert.ok(
+    histories[1]?.events?.some(
+      (e) => e.signalExternalWorkflowExecutionInitiatedEventAttributes?.signalName === "pipeline.checkInDue.v1",
+    ),
+  );
+  const messages: unknown = await inbox.result();
+  assert.ok(Array.isArray(messages));
+  assert.equal(messages[0]?.trigger, "same_failure_repeats");
+});
+
+// Why: a spawn result is scoped to the requested ladder step and cannot reset the original deadline.
+test("binds only the requested spawn and assesses the expired ask", async () => {
+  const f = fixture();
+  const inbox = await parent(2);
+  askFirst(f);
+  f.snapshot.values["run.turns_per_history"] = 1;
+  const decisions: string[] = [];
+  f.hooks.transition = async (i) => {
+    if (i.toState === "awaiting_input") {
+      for (const ladderStep of [2, 1])
+        await lab.handle(f).signal("session.spawnResolved.v1", {
+          projectId,
+          askId: "ask",
+          ladderStep,
+          decisionRef: `step-${ladderStep}`,
+        });
+    }
+  };
+  const deadline = new Date((await lab.env.currentTimeMs()) + 60000).toISOString();
+  f.fakes["messaging.resolveWait.v1"] = async ({ operation, questionMessageId: askId }) => {
+    if (operation.variant === "deadline")
+      return { variant: "timed_out", askId, noAnswerMessageId: "notice", triggerId: "expired" };
+    if (operation.variant === "spawn_resolved") decisions.push(operation.decisionRef);
+    const logicalTurn = f.commits[0]?.logicalTurn;
+    assert.ok(logicalTurn);
+    return {
+      variant: "held",
+      askId,
+      target: {
+        variant: "agent",
+        deadline,
+        spawnIntent: {
+          askId,
+          ladderStep: 1,
+          stageId: "stage",
+          targetRole: "role",
+          requestIdentity: { logicalTurn, publicationSlot: 0 },
+        },
+      },
+    };
+  };
+  f.fakes["checkIn.assess.v1"] = async (i) => {
+    assert.equal(i.askId, "ask");
+    await lab.handle(f).signal("session.checkInGate.v1", {
+      projectId,
+      assignmentId: f.start.assignmentId,
+      triggerId: i.triggerId,
+      variant: "release",
+    });
+    return "continue";
+  };
+  const { histories } = await lab.run(f);
+  await inbox.result();
+  const carried =
+    histories[0]?.events?.at(-1)?.workflowExecutionContinuedAsNewEventAttributes?.input?.payloads?.[1]?.data;
+  assert.ok(carried);
+  assert.doesNotMatch(Buffer.from(carried).toString(), /spawn\/ask|intent\/ask|release\/expired|no_answer/);
+  assert.deepEqual(decisions, ["step-1"]);
+});
+
+// Why: a rejected selector must be re-resolved under a fresh assembly identity.
+test("a stale assembly retries selection under a new fence", async () => {
+  const f = fixture();
+  const assembly = f.fakes["session.recordAssembly.v1"];
+  assert.ok(assembly);
+  const attempts: string[] = [];
+  f.fakes["session.recordAssembly.v1"] = async (i) => {
+    attempts.push(i.fence.attemptId);
+    if (attempts.length === 1) throw ApplicationFailure.nonRetryable("stale", "stale_revision");
+    return assembly(i);
+  };
+  await lab.run(f);
+  assert.equal(new Set(attempts).size, 2);
+});
+
+// Why: the retained reservation must be abandoned under its original fence on suspension,
+// while a verified same-run resume keeps the assembly identity.
+test("a stopped limited turn resumes on its original session with a new reservation", async () => {
+  const f = fixture();
+  const sessions: string[] = [];
+  const assembly = f.fakes["session.recordAssembly.v1"];
+  assert.ok(assembly);
+  f.fakes["session.recordAssembly.v1"] = async (i) => {
+    sessions.push(i.sessionId);
+    return assembly(i);
+  };
+  limitTurn(f);
+  f.hooks.transition = async (i) => {
+    if (i.toState === "suspended") await command(f, "stop");
+    if (i.toState === "stopped") await command(f, "resume");
+  };
+  await lab.run(f);
+  assert.deepEqual(f.abandonments[0]?.fence, f.executions[0]?.fence);
+  assert.notDeepEqual(f.executions[0]?.logicalTurn, f.executions[1]?.logicalTurn);
+  assert.equal(sessions[0], sessions[1]);
+});
+
+// Why: a session cannot move between hosts, so a runtime selected for it must not serve the new one.
+test("a resume granted on another host selects a runtime for a new session", async () => {
+  const f = fixture();
+  const assemblies: { sessionId: string; resumeFromDigest?: string }[] = [];
+  const assembly = f.fakes["session.recordAssembly.v1"];
+  const grant = f.fakes["scheduling.admit.v1"];
+  assert.ok(assembly && grant);
+  f.fakes["session.recordAssembly.v1"] = async (i) => {
+    assemblies.push(i);
+    return assembly(i);
+  };
+  let stopped = false;
+  f.fakes["scheduling.admit.v1"] = async (i) => {
+    const answer = await grant(i);
+    return stopped && answer.variant === "granted" ? { ...answer, hostId: "other" } : answer;
+  };
+  limitTurn(f);
+  f.hooks.transition = async (i) => {
+    if (i.toState === "suspended") await command(f, "stop");
+    if (i.toState === "stopped") {
+      stopped = true;
+      await command(f, "resume");
+    }
+  };
+  assert.equal((await lab.run(f, undefined, "other")).result.variant, "completed");
+  assert.equal(assemblies.length, 2);
+  assert.notEqual(assemblies[1]?.sessionId, assemblies[0]?.sessionId);
+  assert.equal(assemblies[1]?.resumeFromDigest, undefined);
+});
+
+// Why: even a structurally valid but inconsistent presentation must release capacity without execution.
+test("a changed objective fails closed and returns the slot", async () => {
+  const f = fixture();
+  f.fakes["messaging.present.v1"] = async ({ batchId }) => ({
+    variant: "objective_only",
+    batchId,
+    objectiveRef: "other",
+    possiblySeen: false,
+    stripped: false,
+    refused: [],
+  });
+  await assert.rejects(lab.run(f), { name: "WorkflowFailedError" });
+  assert.equal(f.executions.length, 0);
+  assert.equal(f.releases.length, 2);
+});
+
+// Why: withdrawing a collection during admission must block disclosure of its objective.
+test("a withdrawn offer never reaches presentation", async () => {
+  const f = fixture();
+  const gate = { projectId, assignmentId: f.start.assignmentId, triggerId: "collect" };
+  const present = f.fakes["messaging.present.v1"];
+  assert.ok(present);
+  let presented = false;
+  f.fakes["messaging.present.v1"] = async (i) => {
+    presented = true;
+    return present(i);
+  };
+  f.hooks.transition = async (i) => {
+    if (i.toState === "idle" && i.fromState === "provisioning")
+      await lab.handle(f).signal("session.checkInGate.v1", {
+        ...gate,
+        variant: "offer",
+        offerRef: "work",
+        collectUntil: "2099-01-01T00:00:00.000Z",
+      });
+    if (i.toState === "admitting")
+      await lab.handle(f).signal("session.checkInGate.v1", { ...gate, variant: "withdraw" });
+    if (i.fromState === "in_turn") await command(f, "cancel");
+  };
+  const inbox = await parent(1);
+  await lab.run(f);
+  await inbox.result();
+  assert.equal(presented, false);
+  assert.equal(f.executions.length, 0);
+  assert.equal(f.abandonments[0]?.event, "nothing_presented");
+});
+
+// Why: control can revoke the live generation before the signal reaches the run.
+test("accepts a fence bump after an intervening revocation", async () => {
+  const f = fixture();
+  const bump = f.fakes["session.fenceAttempt.v1"];
+  assert.ok(bump);
+  f.fakes["session.fenceAttempt.v1"] = async (i) => {
+    const next = await bump(i);
+    if (i.variant === "new_attempt")
+      await lab.handle(f).signal("session.runFenced.v1", { projectId, reason: "contained" });
+    else next.generation++;
+    return next;
+  };
+  f.hooks.transition = async (i) => {
+    if (i.toState === "stopped") await command(f, "cancel");
+  };
+  assert.equal((await lab.run(f)).result.variant, "cancelled");
+  assert.equal(f.executions.length, 0);
+});
+
+// Why: the initial snapshot can still be outstanding when the parent cancels.
+test("cancels before any attempt exists", async () => {
+  const f = fixture();
+  f.fakes["settings.snapshot.v1"] = async () => {
+    await command(f, "cancel");
+    return f.snapshot;
+  };
+  f.fakes["session.fenceAttempt.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("no attempt");
+  };
+  assert.equal((await lab.run(f)).result.variant, "cancelled");
+});
+
+function winner(f: Fixture, outcome: "continue" | "approval_requested" | "waiting_for" = "continue") {
+  f.fakes["session.abandonTurn.v1"] = async ({ logicalTurn }) => ({
+    variant: "already_committed",
+    logicalTurn,
+    checkpointId: "winner",
+  });
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    checkIns: [],
+    failureObservations: [],
+    turnOutcome: i.checkpointId === "winner" ? outcome : "result",
+    askIds: i.checkpointId === "winner" && outcome === "waiting_for" ? ["ask"] : [],
+    ...(i.logicalTurn.logicalTurnSeq > 1 ? { resultRef: "result" } : {}),
+  });
+}
+function denyFirst(f: Fixture) {
+  const present = f.fakes["messaging.present.v1"];
+  assert.ok(present);
+  f.fakes["messaging.present.v1"] = async (i) =>
+    i.logicalTurn.logicalTurnSeq === 1 ? { variant: "nothing_presented", batchId: i.batchId, refused: [] } : present(i);
+}
+function nonNative(f: Fixture) {
+  const provision = f.fakes["session.provision.v1"];
+  assert.ok(provision);
+  f.fakes["session.provision.v1"] = async (i) => ({ ...(await provision(i)), nativeResume: false });
+}
+
+// Why: a checkpoint won by another writer carries the next objective even after empty disclosure or loss.
+for (const lost of [true, false])
+  test(`continues a stored checkpoint after ${lost ? "loss" : "empty disclosure"}`, async () => {
+    const f = fixture();
+    if (lost) {
+      loseTurn(f);
+      nonNative(f);
+    } else denyFirst(f);
+    winner(f);
+    assert.equal((await lab.run(f)).result.variant, "completed");
+    assert.equal(f.commits[0]?.logicalTurn.logicalTurnSeq, 2);
+    if (lost) assert.equal(f.commits[0]?.fence.generation, 2);
+  });
+
+// Why: a sealed result is independent of native resume and future host availability.
+test("commits sealed work before attempting another assembly", async () => {
+  const f = fixture();
+  loseTurn(f, true);
+  nonNative(f);
+  const { histories } = await lab.run(f);
+  const calls =
+    histories[0]?.events?.flatMap((e) => e.activityTaskScheduledEventAttributes?.activityType?.name ?? []) ?? [];
+  assert.equal(calls.filter((n) => n === "session.recordAssembly.v1").length, 1);
+  assert.equal(f.commits.length, 1);
+  assert.ok(calls.indexOf("session.commitTurn.v1") < calls.indexOf("session.teardown.v1"));
+});
+
+// Why: the quota reader has no authority to host the run.
+test("returns to the granted host after polling another host", async () => {
+  const f = fixture();
+  limitTurn(f);
+  const grant = f.fakes["scheduling.admit.v1"];
+  assert.ok(grant);
+  let n = 0;
+  f.fakes["scheduling.admit.v1"] = async (i) =>
+    ++n === 3 ? { variant: "binding_exhausted", hostId: "poll", providerAccountRef: "account" } : grant(i);
+  const { histories } = await lab.run(f, undefined, "poll");
+  const calls = histories[0]?.events?.flatMap((e) => e.activityTaskScheduledEventAttributes ?? []) ?? [];
+  assert.deepEqual(
+    calls.filter((a) => a.activityType?.name === "session.pollQuota.v1").map((a) => a.taskQueue?.name),
+    ["run.host", "run.poll"],
+  );
+  assert.deepEqual(
+    calls.filter((a) => a.activityType?.name === "session.provision.v1").map((a) => a.taskQueue?.name),
+    ["run.host", "run.host"],
+  );
+});
+
+// Why: an elapsed reset is a single hint, not a permanent replacement for backoff.
+test("backs off after polling a stale reset", async () => {
+  const f = fixture();
+  limitTurn(f);
+  const quota = f.fakes["usage.quotaState.v1"];
+  assert.ok(quota);
+  let polls = 0;
+  f.fakes["usage.observe.v1"] = async () => ({ variant: "accepted", revision: ++polls });
+  f.fakes["scheduling.chooseProfile.v1"] = async () =>
+    polls > 1 ? { ...selected, skipped: [] } : { ...exhausted, skipped: [], resetsAt: at };
+  f.fakes["usage.quotaState.v1"] = async (i) => ({ ...(await quota(i)), freshness: polls === 1 ? "stale" : "fresh" });
+  const { histories } = await lab.run(f);
+  const delays =
+    histories[0]?.events?.flatMap((e) =>
+      e.timerStartedEventAttributes ? [Number(e.timerStartedEventAttributes.startToFireTimeout?.seconds)] : [],
+    ) ?? [];
+  assert.deepEqual(delays.slice(0, 2), [1, 60]);
+});
+
+// Why: settings activations do not represent unsuccessful quota polls.
+test("keeps the original poll deadline through activation", async () => {
+  const f = fixture();
+  limitTurn(f);
+  const waiting = Promise.withResolvers<void>();
+  f.hooks.transition = async (i) => {
+    if (i.toState === "suspended") waiting.resolve();
+  };
+  const { histories } = await lab.run(f, async () => {
+    await waiting.promise;
+    await lab.env.sleep("5s");
+    await lab.handle(f).signal("session.snapshotActivated.v1", { projectId, eventId: "new" });
+  });
+  const waits =
+    histories[0]?.events?.flatMap((e) =>
+      e.timerStartedEventAttributes ? [Number(e.timerStartedEventAttributes.startToFireTimeout?.seconds)] : [],
+    ) ?? [];
+  assert.deepEqual(
+    waits.filter((n) => n <= 60),
+    [30],
+  );
+});
+
+// Why: every path that prepares a replacement assembly must refresh a stale selector.
+for (const quota of [false, true])
+  test(`reselects after stale revision during ${quota ? "quota reset" : "native recovery"}`, async () => {
+    const f = fixture();
+    if (quota) limitTurn(f);
+    else loseTurn(f, false);
+    const assembly = f.fakes["session.recordAssembly.v1"];
+    assert.ok(assembly);
+    const attempts: string[] = [];
+    // The slot released by a stale assembly need not be available immediately.
+    const grant = f.fakes["scheduling.admit.v1"];
+    assert.ok(grant);
+    let withheld = false;
+    f.fakes["scheduling.admit.v1"] = async (i) => {
+      if (quota && !withheld && attempts.length === 2) {
+        withheld = true;
+        return { variant: "binding_exhausted", hostId: "host", providerAccountRef: "account" };
+      }
+      return grant(i);
+    };
+    f.fakes["session.recordAssembly.v1"] = async (i) => {
+      attempts.push(i.fence.attemptId);
+      if (attempts.length === 2) throw ApplicationFailure.nonRetryable("stale", "stale_revision");
+      return assembly(i);
+    };
+    const { histories } = await lab.run(f);
+    assert.equal(new Set(attempts).size, 3);
+    assert.equal(
+      histories[0]?.events?.filter(
+        (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "releases.resolveRuntime.v1",
+      ).length,
+      quota ? 4 : 3,
+    );
+    if (quota) assert.equal(f.releases.filter((r) => r.reason === "interrupted").length, 1);
+  });
+
+// Why: an incomplete ingestion delays the checkpoint, while foreign evidence is invalid.
+for (const foreign of [false, true])
+  test(foreign ? "rejects ingestion from another run" : "waits for complete ingestion", async () => {
+    const f = fixture();
+    loseTurn(f, true);
+    let n = 0;
+    f.fakes["recovery.ingestJournal.v1"] = async (i) => ({
+      ...i,
+      ...(foreign ? { runId: fixture().start.runId } : {}),
+      status: ++n === 1 ? "incomplete" : "complete",
+      entries: [],
+    });
+    if (foreign) await assert.rejects(lab.run(f), { name: "WorkflowFailedError" });
+    else {
+      assert.equal((await lab.run(f)).result.variant, "completed");
+      assert.equal(n, 2);
+    }
+  });
+
+// Why: a rejected successor cannot become the reason for an unrelated failover.
+test("ignores an early successor before provider failover", async () => {
+  const f = fixture();
+  f.hooks.transition = async (i) => {
+    if (i.fromState === "admitting")
+      await lab.handle(f).signal("session.successorStarted.v1", {
+        projectId,
+        assignmentId: f.start.assignmentId,
+        runId: f.start.runId,
+        successorRunId: "early",
+      });
+  };
+  f.fakes["session.runTurn.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("lost", "turn_lost", {
+      kind: "protocol_mismatch",
+      errorClass: "adapter_incompatible",
+      submissionPhase: "before_input",
+      reason: "lost",
+    });
+  };
+  assert.deepEqual((await lab.run(f)).result, {
+    variant: "superseded",
+    cause: "failover_decided",
+    runId: f.start.runId,
+  });
+});
+
+// Why: control owns the deadline decision even when its clock lags behind workflow time.
+test("backs off when a deadline check still returns open", async () => {
+  const f = fixture();
+  askFirst(f);
+  let checks = 0;
+  f.fakes["messaging.resolveWait.v1"] = async ({ operation }) =>
+    operation.variant === "deadline" && ++checks === 2
+      ? { variant: "answered", askId: "ask", answerMessageId: "answer" }
+      : { variant: "open", askId: "ask", target: { variant: "agent", deadline: at } };
+  const { histories } = await lab.run(f);
+  assert.equal(checks, 2);
+  assert.ok(
+    histories[0]?.events?.some((e) => Number(e.timerStartedEventAttributes?.startToFireTimeout?.seconds) === 1),
+  );
+});
+
+// Why: teardown failure must be visible without masking a final result.
+test("records a summary after failed teardown", async () => {
+  const f = fixture();
+  f.fakes["session.teardown.v1"] = async () => {
+    throw ApplicationFailure.nonRetryable("unreachable");
+  };
+  const { histories, result } = await lab.run(f);
+  assert.equal(result.variant, "completed");
+  assert.ok(
+    histories[0]?.events?.some(
+      (e) => e.activityTaskScheduledEventAttributes?.activityType?.name === "context.recordSummary.v1",
+    ),
+  );
+});
+
+// Why: an inaccessible journal cannot authorize native resume or fresh execution.
+test("fails over when the journal host disappears", async () => {
+  const f = fixture("unreachable");
+  loseTurn(f);
+  f.hooks.transition = async (i) => {
+    if (i.toState === "recovering") lab.stopHost();
+  };
+  const { result } = await lab.run(f);
+  assert.deepEqual(result, { variant: "superseded", cause: "failover_decided", runId: f.start.runId });
+  assert.equal(f.executions.length, 1);
+});
+
+// Why: a winning commit can open an ask while a stop is being applied.
+test("drains committed asks before new work after resume", async () => {
+  const f = fixture();
+  winner(f, "waiting_for");
+  let resolved = false;
+  f.fakes["messaging.resolveWait.v1"] = async () => {
+    resolved = true;
+    return { variant: "answered", askId: "ask", answerMessageId: "answer" };
+  };
+  f.hooks.transition = async (i) => {
+    if (i.toState === "in_turn" && !resolved && f.transitions.filter((t) => t.toState === "in_turn").length === 1)
+      await command(f, "stop");
+    if (i.toState === "stopped") await command(f, "resume");
+  };
+  await lab.run(f);
+  assert.ok(resolved);
+});
+
+function gate(f: Fixture, triggerId: string, action: "offer" | "release" | "advice") {
+  const base = { projectId, assignmentId: f.start.assignmentId, triggerId };
+  return lab
+    .handle(f)
+    .signal(
+      "session.checkInGate.v1",
+      action === "offer"
+        ? { ...base, variant: "offer", offerRef: `collect-${triggerId}`, collectUntil: "2099-01-01T00:00:00.000Z" }
+        : { ...base, variant: "release", ...(action === "advice" ? { advice: { switchApproach: true } } : {}) },
+    );
+}
+function parent(count: number) {
+  return lab.env.client.workflow.start("Inbox", { workflowId: "wi/item", taskQueue: "control", args: [count] });
+}
+
+// Why: an anonymous occurrence can close behind a named head, or both may be offered at once.
+for (const named of [false, true])
+  test(named ? "retains a second collection offer" : "releases a non-head anonymous trigger", async () => {
+    const f = fixture();
+    const inbox = await parent(named ? 4 : 3);
+    const final = named ? 4 : 3;
+    f.fakes["session.runTurn.v1"] = async (i) => {
+      f.executions.push(i);
+      return completion(i, i.logicalTurn.logicalTurnSeq === final ? "result" : "continue");
+    };
+    f.fakes["session.readTurn.v1"] = async (i) => {
+      const n = i.logicalTurn.logicalTurnSeq;
+      if (n === 1) {
+        await gate(f, "first", "offer");
+        await gate(f, "second", named ? "offer" : "release");
+      } else if (n < final) await gate(f, n === 2 ? "first" : "second", "release");
+      return {
+        ...i,
+        askIds: [],
+        failureObservations: [],
+        checkIns:
+          n === 1
+            ? ["first", "second"].map((sourceId) => ({
+                projectId: f.start.projectId,
+                itemId: f.start.itemId,
+                trigger: "every_turns" as const,
+                sourceId,
+                settingsRevision: "settings",
+                evidenceCutRef: "cut",
+                ...(named ? { triggerId: sourceId } : {}),
+              }))
+            : [],
+        turnOutcome: n === final ? "result" : "continue",
+        ...(n === final ? { resultRef: "result" } : {}),
+      };
+    };
+    await lab.run(f);
+    await inbox.result();
+    assert.deepEqual(
+      f.executions.map((e) => e.objectiveRef),
+      named ? ["work", "collect-first", "collect-second", "work"] : ["work", "collect-first", "work"],
+    );
+  });
+
+// Why: losing an authorized collection closes it without granting permission for normal work.
+test("parks after fresh abandonment of a collection until released", async () => {
+  const f = fixture();
+  loseTurn(f);
+  nonNative(f);
+  const inbox = await parent(1);
+  f.hooks.transition = async (i) => {
+    if (i.fromState === "provisioning") await gate(f, "one", "offer");
+  };
+  let beforeRelease = 0;
+  await lab.run(f, async () => {
+    await inbox.result();
+    await lab.env.sleep("1 minute");
+    beforeRelease = f.executions.length;
+    if (beforeRelease === 1) await gate(f, "one", "release");
+  });
+  assert.equal(beforeRelease, 1);
+  assert.deepEqual(
+    f.executions.map((i) => i.objectiveRef),
+    ["collect-one", "work"],
+  );
+});
+
+// Why: an empty mailbox cannot suppress a later collection or accepted advice.
+for (const action of ["offer", "advice"] as const)
+  test(`wakes empty idle on ${action}`, async () => {
+    const f = fixture();
+    denyFirst(f);
+    const inbox = await parent(1);
+    f.hooks.transition = async (i) => {
+      if (i.fromState === "in_turn" && !f.commits.length) await gate(f, "one", action);
+    };
+    await lab.run(f);
+    await inbox.result();
+    assert.equal(f.executions[0]?.objectiveRef, action === "offer" ? "collect-one" : "one");
+  });
+
+// Why: acceptance promises delivery through fresh recovery, exactly once.
+test("retains accepted advice until its turn commits", async () => {
+  const f = fixture();
+  loseTurn(f, undefined, 3);
+  nonNative(f);
+  f.fakes["session.readTurn.v1"] = async (i) => ({
+    ...i,
+    askIds: [],
+    checkIns: [],
+    failureObservations: [],
+    turnOutcome: i.logicalTurn.logicalTurnSeq === 3 ? "result" : "continue",
+    ...(i.logicalTurn.logicalTurnSeq === 3 ? { resultRef: "result" } : {}),
+  });
+  const inbox = await parent(1);
+  f.hooks.transition = async (i) => {
+    if (i.fromState === "provisioning") await gate(f, "one", "advice");
+  };
+  await lab.run(f);
+  await inbox.result();
+  assert.deepEqual(
+    f.executions.map((i) => i.objectiveRef),
+    ["one", "one", "work"],
+  );
+});
+
+// Why: a refused fresh session cannot exhaust a turn that control already abandoned.
+test("reports recovery failure once after fresh abandonment", async () => {
+  const f = fixture();
+  loseTurn(f);
+  nonNative(f);
+  const provision = f.fakes["session.provision.v1"];
+  assert.ok(provision);
+  f.fakes["session.provision.v1"] = async (i) =>
+    i.generation === 1
+      ? provision(i)
+      : { variant: "auth_isolation_unsupported", credentialIsolationEvidenceRef: "proof" };
+  assert.deepEqual((await lab.run(f)).result, { variant: "failed", cause: "recovery_exhausted", runId: f.start.runId });
+  assert.equal(f.abandonments.length, 1);
+});
+
+// Why: a timed gate survives loss of ordinary work and release must wake the abandoned objective.
+test("holds normal work across fresh rehydration until the timed gate opens", async () => {
+  const f = fixture("slow-loss");
+  loseTurn(f);
+  nonNative(f);
+  const inbox = await parent(1);
+  let beforeRelease = 0;
+  const { result } = await lab.run(f, async () => {
+    const messages: unknown = await inbox.result();
+    assert.ok(Array.isArray(messages));
+    assert.equal(messages[0]?.trigger, "every_minutes");
+    await lab.env.sleep("2 minutes");
+    beforeRelease = f.executions.length;
+    if (beforeRelease === 1) await gate(f, "timed", "release");
+  });
+  assert.equal(beforeRelease, 1);
+  assert.equal(result.variant, "completed");
+  assert.deepEqual(
+    f.executions.map((i) => i.logicalTurn.logicalTurnSeq),
+    [1, 2],
+  );
+});
+
+// Why: a committed checkpoint can defer replacement until admission. No owner requested a stop.
+for (const cause of ["failover_decided", "auth_isolation_unsupported", "provision_failed"] as const)
+  test(`deferred provisioning ends with ${cause}`, async () => {
+    const f = fixture();
+    loseTurn(f);
+    nonNative(f);
+    winner(f);
+    const assemble = f.fakes["session.recordAssembly.v1"];
+    assert.ok(assemble);
+    if (cause === "failover_decided") {
+      f.fakes["scheduling.chooseProfile.v1"] = async ({ fence }) =>
+        fence.generation === 1 ? { ...selected, skipped: [] } : { variant: "no_eligible_profile", skipped: [] };
+    } else {
+      f.fakes["session.recordAssembly.v1"] = async (i) =>
+        i.fence.generation === 1
+          ? assemble(i)
+          : { refused: true, errors: [{ variant: cause === "provision_failed" ? "invalid_assembly" : cause }] };
+    }
+    f.hooks.transition = async (i) => {
+      if (i.toState === "stopped") await command(f, "cancel");
+    };
+    const { result } = await lab.run(f);
+    assert.ok(!states(f).includes("stopped"));
+    assert.deepEqual(result, {
+      variant: cause === "failover_decided" ? "superseded" : "failed",
+      cause,
+      runId: f.start.runId,
+    });
+    assert.equal(f.executions.length, 1);
+    assert.equal(f.releases.length, cause === "failover_decided" ? 2 : 3);
+  });
+
+// Why: the winning checkpoint may require approval even when it contains no asks or task result.
+for (const route of ["recovery", "empty disclosure", "stop and resume"])
+  test(`honors committed approval after ${route}`, async () => {
+    const f = fixture();
+    winner(f, "approval_requested");
+    if (route === "recovery") {
+      nonNative(f);
+      loseTurn(f);
+    } else if (route === "empty disclosure") denyFirst(f);
+    const resumed = Promise.withResolvers<void>();
+    f.hooks.transition = async (i) => {
+      if (i.toState === "awaiting_approval") await command(f, "cancel");
+      if (route !== "stop and resume") return;
+      if (i.toState === "in_turn" && !states(f).includes("stopped")) await command(f, "stop");
+      if (i.toState === "stopped") await command(f, "resume");
+      if (i.fromState === "stopped" && i.toState === "idle") resumed.resolve();
+    };
+    const { result } = await lab.run(f, async () => {
+      if (route !== "stop and resume") return;
+      await resumed.promise;
+      await lab.env.sleep("1 minute");
+      if (!f.commits.length) await command(f, "cancel");
+    });
+    assert.equal(result.variant, "cancelled");
+    assert.equal(states(f).filter((s) => s === "admitting").length, 1);
+    if (route !== "stop and resume") assert.ok(states(f).includes("awaiting_approval"));
+  });
+
+// Why: the journal and the checkpoint must agree even when neither has a result reference.
+test("rejects a conflicting committed approval", async () => {
+  const f = fixture();
+  keepWorking(f, "approval_requested");
+  f.fakes["session.runTurn.v1"] = async (i) => completion(i, "continue");
+  f.hooks.transition = async (i) => {
+    if (i.toState === "admitting" && f.commits.length) await command(f, "cancel");
+  };
+  await assert.rejects(lab.run(f), { name: "WorkflowFailedError" });
+  assert.equal(f.commits.length, 1);
+});
+
+// Why: losing eligibility before the first grant cannot authorize a stop either.
+test("rechecks an ineligible initial profile on settings activation", async () => {
+  const f = fixture();
+  const checked = Promise.withResolvers<void>();
+  let eligible = false;
+  f.fakes["scheduling.chooseProfile.v1"] = async () => {
+    checked.resolve();
+    return eligible ? { ...selected, skipped: [] } : { variant: "no_eligible_profile", skipped: [] };
+  };
+  f.hooks.transition = async (i) => {
+    if (i.toState === "stopped") await command(f, "cancel");
+  };
+  const { result } = await lab.run(f, async () => {
+    await checked.promise;
+    eligible = true;
+    await lab.handle(f).signal("session.snapshotActivated.v1", { projectId, eventId: "new" });
+  });
+  assert.ok(!states(f).includes("stopped"));
+  assert.equal(result.variant, "completed");
+});

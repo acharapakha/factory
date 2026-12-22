@@ -1,0 +1,14 @@
+{
+  "rejectedBy": "command-id-bound",
+  "value": {
+    "command": {
+      "commandId": "cmd-1",
+      "schemaId": "urn:factory:projects:CreateProjectRequest:1",
+      "payload": {
+        "requestId": "other",
+        "name": "demo",
+        "kind": "ordinary"
+      }
+    }
+  }
+}

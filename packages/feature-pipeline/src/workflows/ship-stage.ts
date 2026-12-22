@@ -98,7 +98,9 @@ export async function ship(run: ItemRun, scope: Scope, shipOperation: ShipOperat
         );
         // A stored revision proves this ship only when it names the approval just used.
         const proven = accepted?.integrityDecisionRef === approvalId;
-        return proven ? { result: "shipped" } : escalated("acceptance_not_recorded", approvalId);
+        return proven
+          ? { result: "shipped", revisionRef: accepted.revisionRef }
+          : escalated("acceptance_not_recorded", approvalId);
       }
     }
     // Voided, or used up before anything was sent. A revocation is not the operation's fault, so it is free.

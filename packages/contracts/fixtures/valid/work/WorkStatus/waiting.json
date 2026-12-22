@@ -1,0 +1,32 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "revision": "rev-4",
+    "status": "running",
+    "workTypeId": "change",
+    "lastTransitionAt": "2026-01-02T03:04:05.000Z",
+    "stage": { "stageId": "build", "traversalSeq": 2, "state": "running" },
+    "tasks": {
+      "variant": "known",
+      "items": [
+        {
+          "assignmentId": "task-1",
+          "state": "waiting_answer",
+          "run": { "runId": "run-1", "phase": "awaiting_input" }
+        }
+      ],
+      "omitted": 0
+    },
+    "openSteers": {
+      "variant": "known",
+      "reviewedThrough": 5,
+      "items": [{ "messageId": "msg-1", "createdAt": "2026-01-02T03:05:00.000Z", "sequence": 4 }],
+      "omitted": 0
+    },
+    "spend": {
+      "variant": "known",
+      "totalsByCurrency": [{ "total": { "amount": "1.25", "currency": "USD" }, "measurementQuality": "measured" }]
+    }
+  }
+}

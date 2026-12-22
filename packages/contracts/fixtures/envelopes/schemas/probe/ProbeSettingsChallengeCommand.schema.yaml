@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:probe:ProbeSettingsChallengeCommand:1
+description: Holds one Command instance over IssueSettingsChallenge.
+type: object
+additionalProperties: false
+required: [command]
+properties:
+  command: { x-factory-generic: { of: Command, arg: "urn:factory:settings:IssueSettingsChallenge:1" } }

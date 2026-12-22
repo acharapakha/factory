@@ -1,0 +1,153 @@
+{
+  "id": "check-in-queue-and-cutoff",
+  "source": "check-in",
+  "title": "Resolve check-ins through cutoff, stage exit and designated turn closure",
+  "instances": {
+    "first": {
+      "m": "check_in_trigger"
+    },
+    "second": {
+      "m": "check_in_trigger"
+    },
+    "third": {
+      "m": "check_in_trigger"
+    },
+    "firstAction": {
+      "m": "check_in_action"
+    },
+    "secondAction": {
+      "m": "check_in_action"
+    },
+    "thirdAction": {
+      "m": "check_in_action"
+    }
+  },
+  "steps": [
+    {
+      "i": "first",
+      "e": "offered",
+      "g": {
+        "eligible_offer": true
+      },
+      "expect": "collecting"
+    },
+    {
+      "i": "first",
+      "e": "cutoff",
+      "g": {
+        "cutoff_reached": true
+      },
+      "expect": "ready"
+    },
+    {
+      "i": "first",
+      "e": "turn_closed",
+      "g": {
+        "designated_turn": true
+      },
+      "reject": true,
+      "note": "A turn that closes after cutoff cannot reopen collection."
+    },
+    {
+      "i": "first",
+      "e": "decision_recorded",
+      "g": {
+        "recorded_outcome": true
+      },
+      "expect": "assessed"
+    },
+    {
+      "i": "firstAction",
+      "e": "escalate",
+      "g": {
+        "current_trigger": true
+      },
+      "expect": "awaiting_owner"
+    },
+    {
+      "i": "firstAction",
+      "e": "owner_continue",
+      "g": {
+        "current_answer": true
+      },
+      "expect": "applied"
+    },
+    {
+      "i": "second",
+      "e": "no_turn",
+      "g": {
+        "current_trigger": true
+      },
+      "expect": "ready",
+      "note": "Candidate stage exit supplies no additional work turn."
+    },
+    {
+      "i": "second",
+      "e": "decision_recorded",
+      "g": {
+        "recorded_outcome": true
+      },
+      "expect": "assessed"
+    },
+    {
+      "i": "secondAction",
+      "e": "continue",
+      "g": {
+        "current_trigger": true
+      },
+      "expect": "applied"
+    },
+    {
+      "i": "third",
+      "e": "offered",
+      "g": {
+        "eligible_offer": true
+      },
+      "expect": "collecting"
+    },
+    {
+      "i": "third",
+      "e": "turn_closed",
+      "g": {
+        "designated_turn": true
+      },
+      "expect": "ready"
+    },
+    {
+      "i": "third",
+      "e": "decision_recorded",
+      "g": {
+        "recorded_outcome": true
+      },
+      "expect": "assessed"
+    },
+    {
+      "i": "thirdAction",
+      "e": "stop",
+      "g": {
+        "current_item_status": true
+      },
+      "expect": "applied"
+    },
+    {
+      "i": "thirdAction",
+      "e": "stop",
+      "g": {
+        "current_item_status": true
+      },
+      "reject": true
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "Collection closes on the designated turn",
+      "verdict": "holds",
+      "why": "The designated turn closure moves the offered trigger to assessment."
+    },
+    {
+      "text": "Cutoff leaves the turn free to close",
+      "verdict": "holds",
+      "why": "The timer takes collection to ready at the original deadline and late closure is rejected."
+    }
+  ]
+}

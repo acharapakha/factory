@@ -1,0 +1,14 @@
+{
+  "value": {
+    "expectedRevision": 0,
+    "patch": {
+      "project.bindings.{role}": {
+        "actor": {
+          "chain": ["primary"]
+        }
+      }
+    },
+    "stepUpProof": "proof-1"
+  },
+  "rejectedBy": "schema"
+}

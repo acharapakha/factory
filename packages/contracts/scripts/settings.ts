@@ -7,10 +7,12 @@ import { join } from "node:path";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020.js";
 import { parseDocument, visit } from "yaml";
 import formats from "../src/formats.ts";
+import { compareDurations } from "../src/settings-order.ts";
+import { AUTHORITY } from "./authority.ts";
 import type { Finding } from "./checks.ts";
 import { ANNOTATIONS, DIALECT, MAX_SAFE } from "./profile.ts";
 import { type Authored, isJson, isObject, type Json, type JsonObject, parseId } from "./schemas.ts";
-import { KEYS_FILE, LAYERS, type Layer, patchName, settingsIds, urn, WRITABLE } from "./settings-ids.ts";
+import { HTTP_WRITES, KEYS_FILE, LAYERS, type Layer, patchName, settingsIds, urn, WRITABLE } from "./settings-ids.ts";
 
 const APPLY_POINTS = [
   "immediate",
@@ -171,7 +173,8 @@ function resolveKeys(catalogue: Catalogue, out: Finding[]): Resolved[] {
       continue;
     }
     if (closed.length === 0 && names.length > 0) {
-      const mapKey = `^${params.map((p) => (p !== undefined && "pattern" in p ? `(?:${p.pattern})` : "")).join("\\.")}$`;
+      const reserved = `(?!(?:${[...AUTHORITY].join("|")})$)`;
+      const mapKey = `^${reserved}${params.map((p) => (p !== undefined && "pattern" in p ? `(?:${p.pattern})` : "")).join("\\.")}$`;
       resolved.push({
         name: entry.key,
         entry,
@@ -351,20 +354,6 @@ function tsMapKey(arity: number): string {
 
 const RANK: ReadonlyMap<string, number> = new Map(LAYERS.map((l, i) => [l, i]));
 const rank = (l: string): number => RANK.get(l) ?? -1;
-
-/** Duration text to milliseconds; a month counts as 30 days, enough to order catalogue defaults. */
-const UNIT_MS: ReadonlyMap<string, number> = new Map([
-  ["ms", 1],
-  ["s", 1000],
-  ["m", 60_000],
-  ["h", 3_600_000],
-  ["d", 86_400_000],
-  ["mo", 2_592_000_000],
-]);
-function durationMs(text: Json | undefined): number | undefined {
-  const m = typeof text === "string" ? /^([0-9]+)(ms|s|m|h|d|mo)$/.exec(text) : null;
-  return m === null ? undefined : Number(m[1]) * (UNIT_MS.get(m[2] ?? "") ?? Number.NaN);
-}
 
 function checkEntry(e: KeyEntry, catalogue: Catalogue, out: Finding[]): void {
   const names = paramsOf(e.key);
@@ -636,6 +625,62 @@ function emit(
     enumOf("SettingsKey", "A key of the settings catalogue; a template key names the whole map.", all),
   );
 
+  const instanceKeys = keys.filter((k) => rank(k.entry.min_layer ?? "machine") <= rank("user"));
+  for (const [name, selected, project] of [
+    ["SettingsExplainRequest", keys, true],
+    ["InstanceSettingsExplainRequest", instanceKeys, false],
+  ] as const) {
+    const description = project
+      ? "Select one effective setting and optionally one member of a template key."
+      : "Select an instance setting for the owner, optionally for a specific machine.";
+    const keyType = project ? "SettingsKey" : selected.map((k) => lit(k.name)).join(" | ");
+    const templateType = project
+      ? "TemplateSettingsKey"
+      : selected
+          .filter((k) => k.mapKey !== undefined)
+          .map((k) => lit(k.name))
+          .join(" | ");
+    out.push({
+      name,
+      module: "settings-explain",
+      schema: root(name, description, {
+        $comment: "lifecycle: draft.",
+        type: "object",
+        additionalProperties: false,
+        required: ["key"],
+        properties: {
+          ...(project
+            ? {
+                itemId: { $ref: "urn:factory:common:ItemId:1" },
+                runId: { $ref: "urn:factory:common:RunId:1" },
+              }
+            : {}),
+          machineId: { $ref: "urn:factory:common:Id:1" },
+          key: project ? { $ref: urn("SettingsKey") } : { type: "string", enum: selected.map((k) => k.name) },
+          member: { type: "string" },
+        },
+        anyOf: [
+          { properties: { member: false } },
+          ...selected.flatMap(({ name, mapKey }) =>
+            mapKey === undefined
+              ? []
+              : [{ properties: { key: { const: name }, member: { type: "string", pattern: mapKey } } }],
+          ),
+        ],
+      }),
+      ts:
+        'import type { Id } from "../common/Id.ts";\n' +
+        (project
+          ? 'import type { ItemId } from "../common/ItemId.ts";\n' +
+            'import type { RunId } from "../common/RunId.ts";\n' +
+            'import type { SettingsKey } from "./SettingsKey.ts";\n' +
+            'import type { TemplateSettingsKey } from "../../settings/keys.ts";\n'
+          : "") +
+        `${doc(description)}export type ${name} = { ${project ? "itemId?: ItemId; runId?: RunId; " : ""}machineId?: Id } & (` +
+        `{ key: ${keyType}; member?: never }${templateType ? ` | { key: ${templateType}; member: string }` : ""});\n`,
+    });
+  }
+
   const valueTs = (k: Resolved, im: Imports): string => tsOf(k.entry.type, im);
   out.push(
     record(
@@ -692,7 +737,8 @@ function emit(
       schema: root(name, description, {
         type: "object",
         $ref: urn("SettingsPatch"),
-        propertyNames: { enum: members.map((k) => k.name) },
+        additionalProperties: false,
+        properties: Object.fromEntries(members.map((k) => [k.name, true])),
       }),
       ts: `${im.render(name)}\n${doc(description)}export interface ${name} {\n${fields}}\n`,
       module: PATCH_MODULE,
@@ -731,6 +777,82 @@ function emit(
       true,
     ),
   );
+
+  const readinessCodes = [
+    "missing_binding",
+    "unverified_binding",
+    "invalid_override",
+    "missing_profile",
+    "auto_ship_unavailable",
+    "expired_widen",
+  ];
+  const provenanceRef = { $ref: urn("SettingsKeyProvenance") };
+  const revision = { type: "integer", minimum: 0, maximum: MAX_SAFE };
+  const effectiveDescription = "One effective setting, its contributing layers, and readiness to use it.";
+  out.push({
+    name: "EffectiveSettings",
+    module: "settings-explain",
+    schema: root("EffectiveSettings", effectiveDescription, {
+      $comment: "lifecycle: draft.",
+      type: "object",
+      additionalProperties: false,
+      required: ["key", "value", "provenance", "contributors", "revision", "policyVersion", "readiness"],
+      properties: {
+        key: { $ref: urn("SettingsKey") },
+        member: { type: "string" },
+        value: true,
+        provenance: provenanceRef,
+        contributors: { type: "array", items: provenanceRef },
+        revision,
+        policyVersion: revision,
+        pendingApplyPoint: { $ref: urn("SettingsApplyPoint") },
+        readiness: {
+          type: "object",
+          additionalProperties: false,
+          required: ["status", "codes"],
+          properties: {
+            status: { type: "string", enum: ["ready", "blocked", "degraded"] },
+            codes: {
+              type: "array",
+              items: { type: "string", enum: readinessCodes },
+              uniqueItems: true,
+              "x-factory-set": true,
+            },
+          },
+        },
+      },
+      discriminator: { propertyName: "key" },
+      oneOf: keys.map((k): JsonObject => {
+        const key = { const: k.name };
+        const value = schemaOf(k.entry.type);
+        const whole = { properties: { member: false, value: keyed(() => value)(k) } };
+        return k.mapKey === undefined
+          ? { properties: { key, ...whole.properties } }
+          : {
+              properties: { key },
+              oneOf: [
+                whole,
+                {
+                  required: ["member"],
+                  properties: { member: { type: "string", pattern: k.mapKey }, value },
+                },
+              ],
+            };
+      }),
+    }),
+    ts:
+      'import type { SettingsApplyPoint } from "./SettingsApplyPoint.ts";\n' +
+      'import type { SettingsKey } from "./SettingsKey.ts";\n' +
+      'import type { SettingsKeyProvenance } from "./SettingsKeyProvenance.ts";\n' +
+      'import type { SettingsValues } from "./SettingsValues.ts";\n' +
+      'import type { TemplateSettingsKey } from "../../settings/keys.ts";\n' +
+      `${doc(effectiveDescription)}export type EffectiveSettings = {\n` +
+      `  provenance: SettingsKeyProvenance; contributors: SettingsKeyProvenance[]; revision: number; policyVersion: number;\n` +
+      `  pendingApplyPoint?: SettingsApplyPoint;\n` +
+      `  readiness: { status: "ready" | "blocked" | "degraded"; codes: (${readinessCodes.map(lit).join(" | ")})[] };\n` +
+      `} & ({ [K in SettingsKey]: { key: K; member?: never; value: SettingsValues[K] } }[SettingsKey] |\n` +
+      `  { [K in TemplateSettingsKey]: { key: K; member: string; value: SettingsValues[K][keyof SettingsValues[K]] } }[TemplateSettingsKey]);\n`,
+  });
 
   // PolicyWidenDelta: one variant per widenable key, so fromBaseline and toValue have that key's type.
   const deltaDescription =
@@ -793,9 +915,25 @@ function emit(
       },
     },
   });
-  const commandTs = WRITABLE.map((layer) => {
-    const base = `commandId: CommandId; layer: ${lit(layer)}; scopeId: ${layer === "user" ? '"_instance"' : "Id"}; expectedRevision: number`;
-    const patch = cim.local(patchName(layer));
+  const writeProperties = (layer: Layer) => ({
+    expectedRevision: { type: "integer", minimum: 0, maximum: MAX_SAFE },
+    patch: { $ref: urn(patchName(layer)) },
+    privilegedGrantRef: { $ref: "urn:factory:common:Id:1" },
+    stepUpProof: { $ref: "urn:factory:common:Id:1" },
+  });
+  const proofRules = (layer: Layer): JsonObject[] => {
+    const implies = (names: readonly string[], field: string): JsonObject => ({
+      anyOf: [{ not: touches(names) }, { type: "object", properties: { [field]: true }, required: [field] }],
+    });
+    const t3 = gated(layer, ["t3", "t3_citation"]);
+    const cited = gated(layer, ["t3_citation"]);
+    return [
+      ...(t3.length > 0 ? [implies(t3, "stepUpProof")] : []),
+      ...(cited.length > 0 ? [implies(cited, "privilegedGrantRef")] : []),
+    ];
+  };
+  const writeTs = (layer: Layer, im: Imports, base: string): string => {
+    const patch = im.local(patchName(layer));
     const t3 = gated(layer, ["t3", "t3_citation"]);
     const cited = gated(layer, ["t3_citation"]);
     const forbid = (names: readonly string[]): string =>
@@ -805,23 +943,21 @@ function emit(
       variants.push(`{ ${base}; patch: ${forbid(cited)}; privilegedGrantRef?: Id; stepUpProof: Id }`);
     if (cited.length > 0) variants.push(`{ ${base}; patch: ${patch}; privilegedGrantRef: Id; stepUpProof: Id }`);
     return variants.map((v) => `  | ${v}\n`).join("");
-  }).join("");
+  };
+  const commandTs = WRITABLE.map((layer) =>
+    writeTs(
+      layer,
+      cim,
+      `commandId: CommandId; layer: ${lit(layer)}; scopeId: ${layer === "user" ? '"_instance"' : "Id"}; expectedRevision: number`,
+    ),
+  ).join("");
   out.push({
     name: "SettingsWriteCommand",
     module: PATCH_MODULE,
     schema: root("SettingsWriteCommand", commandDescription, {
       type: "object",
       oneOf: WRITABLE.map((layer) => {
-        const t3 = gated(layer, ["t3", "t3_citation"]);
-        const cited = gated(layer, ["t3_citation"]);
-        // "touches these keys implies has this field", as anyOf [not touches, has field].
-        const implies = (names: readonly string[], field: string): JsonObject => ({
-          anyOf: [{ not: touches(names) }, { type: "object", properties: { [field]: true }, required: [field] }],
-        });
-        const rules = [
-          ...(t3.length > 0 ? [implies(t3, "stepUpProof")] : []),
-          ...(cited.length > 0 ? [implies(cited, "privilegedGrantRef")] : []),
-        ];
+        const rules = proofRules(layer);
         return {
           type: "object",
           additionalProperties: false,
@@ -830,10 +966,7 @@ function emit(
             commandId: { $ref: "urn:factory:common:CommandId:1" },
             layer: { const: layer },
             scopeId: layer === "user" ? { const: "_instance" } : { $ref: "urn:factory:common:Id:1" },
-            expectedRevision: { type: "integer", minimum: 0, maximum: MAX_SAFE },
-            patch: { $ref: urn(patchName(layer)) },
-            privilegedGrantRef: { $ref: "urn:factory:common:Id:1" },
-            stepUpProof: { $ref: "urn:factory:common:Id:1" },
+            ...writeProperties(layer),
           },
           ...(rules.length > 0 ? { allOf: rules } : {}),
         };
@@ -845,6 +978,29 @@ function emit(
       `type Forbid<T, K extends PropertyKey> = Omit<T, K> & { readonly [P in K]?: never };\n\n` +
       `${doc(commandDescription)}export type SettingsWriteCommand =\n${commandTs};\n`,
   });
+
+  for (const [layer, name] of HTTP_WRITES) {
+    const im = new Imports();
+    im.ref("urn:factory:common:Id:1");
+    const variants = writeTs(layer, im, "expectedRevision: number");
+    const description = `A revision-checked ${layer} settings update. Proof and grant requirements follow the touched keys.`;
+    const rules = proofRules(layer);
+    out.push({
+      name,
+      module: "settings-write",
+      schema: root(name, description, {
+        $comment: "lifecycle: draft.",
+        type: "object",
+        additionalProperties: false,
+        required: ["expectedRevision", "patch"],
+        properties: writeProperties(layer),
+        ...(rules.length ? { allOf: rules } : {}),
+      }),
+      ts:
+        `${im.render(name)}\ntype Forbid<T, K extends PropertyKey> = Omit<T, K> & { readonly [P in K]?: never };\n\n` +
+        `${doc(description)}export type ${name} =\n${variants};\n`,
+    });
+  }
 
   // generated/settings/keys.ts: the runtime metadata, shipped defaults, source selectors and set paths.
   const byId = new Map<string, JsonObject>([
@@ -1076,7 +1232,6 @@ export function loadSettings(root: string, published: readonly Authored[]): Sett
   }
   for (const c of catalogue.constraints ?? []) {
     const [a, b] = [byName.get(c.key), byName.get(c.at_least)];
-    const [ma, mb] = [durationMs(a?.default), durationMs(b?.default)];
     if (
       a === undefined ||
       b === undefined ||
@@ -1092,11 +1247,15 @@ export function loadSettings(root: string, published: readonly Authored[]): Sett
           "Name two fixed keys of type duration",
         ),
       );
-    } else if (ma !== undefined && mb !== undefined && ma < mb) {
+    } else if (
+      a.default !== undefined &&
+      b.default !== undefined &&
+      !["equal", "looser"].includes(compareDurations(b.default, a.default).relation)
+    ) {
       out.push(
         finding(
           "constraint",
-          `the default of ${c.key} (${String(a.default)}) is shorter than the default of ${c.at_least} (${String(b.default)})`,
+          `the default of ${c.key} (${String(a.default)}) is not at least the default of ${c.at_least} (${String(b.default)})`,
           "Fix one of the defaults",
         ),
       );

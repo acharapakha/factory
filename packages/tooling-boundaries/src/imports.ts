@@ -58,6 +58,10 @@ const FIX: Record<ImportRule, string> = {
 /** Conformance suites inside the ports unit: a `conformance.ts` file or a `conformance/` folder. */
 const CONFORMANCE = "^packages/ports/src/(|.*/)conformance(/|\\.ts$)";
 
+/** The one proof that may import private files, and those files. The code they hold has no entry on purpose. */
+const PRIVATE_PROOF = "^packages/platform-db/tests/postgres\\.ts$";
+const PROVED = "^packages/platform-db/src/(admin|bindings|statements)\\.ts$";
+
 const isImportRule = (value: string): value is ImportRule => RULES.C3.some((rule) => rule === value);
 
 /** Escapes text for a regular expression. Folder and package names come from the file system and package.json. */
@@ -308,10 +312,19 @@ export function depcruiseConfig(
           `${under(unit.dir)}(|.*/)(tests?|__tests__)/`,
           `${under(unit.dir)}(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$`,
         ],
+        pathNot: PRIVATE_PROOF,
       },
       entries.length === 0 ? { path: `${under(unit.dir)}src/` } : { path: `${under(unit.dir)}src/`, pathNot: entries },
     );
   }
+
+  const platformDb = charted.find(({ unit }) => unit.dir === "packages/platform-db");
+  if (platformDb)
+    add(
+      "tests-through-entry-points:private-proof",
+      { path: PRIVATE_PROOF },
+      { path: "^packages/platform-db/src/", pathNot: [...targetFiles(platformDb.unit), PROVED] },
+    );
 
   for (const { charter } of ofKind("feature")) {
     const coWrite = charter.tables?.co_writes;

@@ -14,8 +14,14 @@ export const WORK_RULES = [
   "version-set-changes",
   "compatibility-evidence",
   "release-workflow-bound",
+  "item-workflow-bound",
+  "item-transition-source",
+  "migration-check-order",
+  "stage-evidence-bound",
+  "ship-acceptance",
   "intake-source-bound",
   "intake-disposition",
+  "work-status",
   "work-refs-resolve",
   "work-edges",
   "work-graph",
@@ -92,6 +98,8 @@ const IDENTIFIED: readonly (readonly [string, string])[] = [
   ["stages", "stageId"],
   ["edges", "edgeId"],
   ["requiredOutputs", "outputId"],
+  ["outputs", "outputId"],
+  ["checkpoints", "checkpointId"],
   ["humanCheckpoints", "checkpointId"],
   ["terminationOutcomes", "outcomeId"],
   ["nodes", "nodeId"],
@@ -903,6 +911,61 @@ function packPresetWidening(node: Node, path: string): Violation[] {
   ];
 }
 
+/** An item transition or migration application belongs to one workflow and its own history. */
+function itemEffect(node: Node, path: string): Violation[] {
+  const { itemId, workflowId, effectSeq, checkEffectSeq, fromState, toState, stageEvidence } = node;
+  if (typeof itemId !== "string" || typeof workflowId !== "string" || typeof effectSeq !== "number") return [];
+  if (typeof checkEffectSeq !== "number" && typeof fromState !== "string") return [];
+  const out: Violation[] = [];
+  if (workflowId !== `wi/${itemId}`) {
+    out.push({ rule: "item-workflow-bound", path: `${path}/workflowId`, what: "workflowId must name this item" });
+  }
+  if (typeof checkEffectSeq === "number") {
+    if (checkEffectSeq >= effectSeq)
+      out.push({
+        rule: "migration-check-order",
+        path: `${path}/checkEffectSeq`,
+        what: "the migration check must precede application",
+      });
+    return out;
+  }
+  const { commandKey, causation } = node;
+  const requiresCommand =
+    (fromState === "awaiting_type" && toState === "ready") ||
+    (fromState === "paused" && toState === "running") ||
+    toState === "cancelled";
+  if (
+    (commandKey === undefined) === (causation === undefined) ||
+    (isRecord(causation) && causation.variant === "command") ||
+    (requiresCommand && commandKey === undefined)
+  ) {
+    out.push({
+      rule: "item-transition-source",
+      path,
+      what: "use only commandKey for an owner command and only causation for other transitions",
+    });
+  }
+  const exit = fromState === "running" && (toState === "running" || toState === "delivered");
+  if (
+    (toState === "delivered" && !isRecord(stageEvidence)) ||
+    (isRecord(stageEvidence) && (!exit || stageEvidence.itemId !== itemId))
+  ) {
+    out.push({
+      rule: "stage-evidence-bound",
+      path: `${path}/stageEvidence`,
+      what: "this item's stage evidence is required for delivery and allowed only on running stage exits",
+    });
+  }
+  return out;
+}
+
+/** A passing ship assessment must identify the revision accepted for its traversal. */
+function shipAcceptance(node: Node, path: string): Violation[] {
+  if (node.stageId !== "ship" || !Array.isArray(node.outputs) || !Array.isArray(node.checkpoints)) return [];
+  if (node.acceptedRevisionRef !== undefined) return [];
+  return [{ rule: "ship-acceptance", path, what: "ship evidence must name the accepted revision" }];
+}
+
 /** Release effects use the same item's workflow, except session provisioning uses a run workflow. */
 function releaseWorkflowBound(node: Node, path: string): Violation[] {
   const { itemManifestRef, itemId, workflowId, trigger, checkKey } = node;
@@ -919,8 +982,65 @@ function releaseWorkflowBound(node: Node, path: string): Violation[] {
   ];
 }
 
+/** A status describes a single item, with one row per assignment and steer and only measured spend. */
+function workStatus({ status, revision, tasks, openSteers, spend }: Node, path: string): Violation[] {
+  const out: Violation[] = [];
+  if (typeof status === "string" && (status === "unknown") === (revision !== undefined)) {
+    out.push({
+      rule: "work-status",
+      path: `${path}/revision`,
+      what: "revision is required exactly when status is known",
+    });
+  }
+  for (const [section, list, key] of [
+    ["tasks", tasks, "assignmentId"],
+    ["openSteers", openSteers, "messageId"],
+  ] as const) {
+    if (!isRecord(list) || list.variant !== "known" || !Array.isArray(list.items)) continue;
+    if (list.items.length !== 200 && list.omitted !== 0) {
+      out.push({
+        rule: "work-status",
+        path: `${path}/${section}/omitted`,
+        what: "only a full list can omit visible rows",
+      });
+    }
+    if (repeats(records(list.items).flatMap((row) => str(row[key]) ?? [])).length) {
+      out.push({ rule: "work-status", path: `${path}/${section}/items`, what: `duplicate ${key}` });
+    }
+  }
+  if (isRecord(openSteers) && openSteers.variant === "known" && Array.isArray(openSteers.items)) {
+    const { reviewedThrough } = openSteers;
+    const sequences = new Set<number>();
+    for (const [index, row] of openSteers.items.entries()) {
+      if (!isRecord(row) || typeof row.sequence !== "number") continue;
+      const { sequence } = row;
+      const sequencePath = `${path}/openSteers/items/${index}/sequence`;
+      if (typeof reviewedThrough === "number" && sequence > reviewedThrough) {
+        out.push({ rule: "work-status", path: sequencePath, what: "sequence exceeds reviewedThrough" });
+      }
+      if (sequences.has(sequence)) {
+        out.push({ rule: "work-status", path: sequencePath, what: "duplicate steer sequence" });
+      }
+      sequences.add(sequence);
+    }
+  }
+  if (
+    isRecord(spend) &&
+    spend.variant === "known" &&
+    records(spend.totalsByCurrency).some((row) => row.measurementQuality !== "measured")
+  ) {
+    out.push({ rule: "work-status", path: `${path}/spend`, what: "every cost must be measured" });
+  }
+  return out;
+}
+
 /** Every rule of this file, on one object; `meter` counts the graph rules' steps. */
-export function workRules(node: Node, path: string, meter: RuleMeter = { steps: 0 }): RuleViolation[] {
+export function workRules(
+  node: Node,
+  path: string,
+  meter: RuleMeter = { steps: 0 },
+  schemaId?: string,
+): RuleViolation[] {
   return [
     ...idsDistinct(node, path),
     ...componentsDistinct(node, path),
@@ -930,8 +1050,11 @@ export function workRules(node: Node, path: string, meter: RuleMeter = { steps: 
     ...versionSetChanges(node, path),
     ...compatibilityEvidence(node, path),
     ...releaseWorkflowBound(node, path),
+    ...itemEffect(node, path),
+    ...shipAcceptance(node, path),
     ...intakeSourceBound(node, path),
     ...intakeDisposition(node, path),
+    ...(schemaId === "urn:factory:work:WorkStatus:1" ? workStatus(node, path) : []),
     ...workDefinition(node, path, meter),
     ...linkNotSelf(node, path),
     ...linkedOutcome(node, path),

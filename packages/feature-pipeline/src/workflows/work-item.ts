@@ -25,7 +25,6 @@ import { continueAsNew, receiveSignal, receiveUpdate } from "./generated/calls.t
 import { ItemEnded, ItemRun, reasonOf } from "./item-run.ts";
 import { traverse } from "./traversal.ts";
 import {
-  type MigrationTarget,
   WORK_ITEM_CURSOR_QUERY,
   WORK_ITEM_STATE_QUERY,
   type WorkflowCursor,
@@ -58,6 +57,7 @@ function initialState(start: WorkItemStart, initialStage: string): WorkItemState
     edgeCounters: {},
     previousRuntime: null,
     stage: null,
+    awaitedEvidence: null,
     tasks: {},
     runs: {},
     revokedRuns: {},
@@ -90,7 +90,8 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
     if (signal.projectId === state.projectId) run.intakeSignal = signal;
   });
   setHandler(receiveSignal("pipeline.approvalResolved.v1"), (raw) => {
-    state.approval = resolveApproval(state.approval, raw as PipelineApprovalResolved);
+    const resolved = raw as PipelineApprovalResolved;
+    if (resolved.projectId === state.projectId) state.approval = resolveApproval(state.approval, resolved);
   });
   setHandler(receiveSignal("pipeline.runtimeRevoked.v1"), (raw) => {
     run.post("first", () => run.revoke(raw as ReleaseRevoked));
@@ -121,11 +122,10 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
       if (refusal !== null) throw ApplicationFailure.nonRetryable(refusal.message, refusal.code);
     },
   });
-  setHandler(
-    defineQuery<WorkflowCursor>(WORK_ITEM_CURSOR_QUERY),
-    // No declared call names evidence the item waits for, so the list stays empty.
-    () => ({ effectSeq: state.effectSeq, awaitingEvidenceIds: [] }),
-  );
+  setHandler(defineQuery<WorkflowCursor>(WORK_ITEM_CURSOR_QUERY), () => ({
+    effectSeq: state.effectSeq,
+    awaitingEvidenceIds: state.awaitedEvidence === null ? [] : [state.awaitedEvidence],
+  }));
   setHandler(defineQuery<WorkItemSnapshot>(WORK_ITEM_STATE_QUERY), () => ({
     ...state,
     heldTurnSlots: run.taskStates().filter((task) => task.tag === "running").length,
@@ -140,7 +140,11 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
         await run.running();
         if (next.to === "stopped") await run.stop(next.reason);
         if (next.to === "delivered") {
-          await run.item({ type: "pipeline_completed", committedOutputs: [], dispositions: [] });
+          await run.item(
+            { type: "pipeline_completed", committedOutputs: [], dispositions: [] },
+            undefined,
+            next.evidence,
+          );
           throw new ItemEnded();
         }
         if (next.to === "stage") state.nextStageId = next.stageId;
@@ -193,7 +197,10 @@ async function admit(run: ItemRun, def: ValidWorkType): Promise<boolean> {
     await run.waitUntil(() => run.intakeSignal !== null);
     const intakeId = run.takeIntakeSignal();
     const assessment = await run.during(run.call.prepareAdmission({ projectId, intakeId }));
-    const tag = await run.intake(intakeEvaluation(assessment, lineageDepth, lineageRules.maximumDepth));
+    const tag = await run.intake(
+      intakeEvaluation(assessment, lineageDepth, lineageRules.maximumDepth),
+      assessment.variant === "refused_depth" ? assessment.triggerId : undefined,
+    );
     if (tag === "dismissed" || tag === "refused_depth") return false;
     if (tag !== "admitting") continue;
     const manifest = await run.during(
@@ -212,16 +219,15 @@ async function admit(run: ItemRun, def: ValidWorkType): Promise<boolean> {
   const workType = { id: typeId, requiredOutputs: def.definition.requiredOutputs.map(({ outputId }) => outputId) };
   await run.item({ type: "triage_started" });
   await run.item({ type: "type_proposed", workType, confidence, confidenceThreshold });
-  // No declared command confirms a type, so an unsure one waits here until the owner cancels.
+  // `confirm_type` is still refused, so an unsure type waits here until the owner cancels.
   await run.waitUntil(() => state.item.tag === "ready");
   await run.item({ type: "pipeline_started" });
   return true;
 }
 
 /**
- * Checks every migration asked for since the last stage. Only the check is declared, so a move that is not available
- * parks the item, and an authorized one is kept in the state. A check needs a closed traversal: before the first
- * stage a planned migration waits for its end.
+ * Checks every migration asked for since the last stage. Only the check is made here, so a move that is not available
+ * parks the item, and an authorized one is kept in the state.
  */
 async function migrate(run: ItemRun): Promise<void> {
   const { state } = run;
@@ -229,10 +235,9 @@ async function migrate(run: ItemRun): Promise<void> {
   const { projectId, itemId, itemManifestRef, closedTraversalId, migrations } = state;
   if (itemManifestRef === null) return;
   let required = false;
-  const isDue = (migration: MigrationTarget | null) => migration === null || closedTraversalId !== null;
-  for (let at = migrations.findIndex(isDue); at >= 0; at = migrations.findIndex(isDue)) {
-    const [target = null] = migrations.splice(at, 1);
-    if (target === null || closedTraversalId === null) {
+  while (migrations.length > 0) {
+    const target = migrations.shift() ?? null;
+    if (target === null) {
       required = true;
       continue;
     }
@@ -241,7 +246,7 @@ async function migrate(run: ItemRun): Promise<void> {
         projectId,
         itemId,
         itemManifestRef,
-        boundaryTraversalId: closedTraversalId,
+        ...(closedTraversalId === null ? {} : { boundaryTraversalId: closedTraversalId }),
         ...target,
       }),
     );

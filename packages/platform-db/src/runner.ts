@@ -1,6 +1,6 @@
 /// <reference path="./pg.d.ts" />
 import { isDeepStrictEqual } from "node:util";
-import { Client } from "pg";
+import { Client, Pool } from "pg";
 import { checkCatalog, checkRoles } from "./catalog.ts";
 import { type Service, type Steps, services } from "./schema.ts";
 
@@ -12,11 +12,11 @@ interface Connection {
 interface Secret {
   revealText(): string;
 }
-type Login = Connection & { readonly password: Secret };
+export type Login = Connection & { readonly password: Secret };
 type Role = Service | "factory_migrator";
 type Credentials = Connection & { password(role: Role): Secret | Promise<Secret> };
 
-function createClient({ host, port, database }: Connection, user: Role, secret: Secret) {
+function settings({ host, port, database }: Connection, user: Role, secret: Secret) {
   const password = secret.revealText();
   if (
     typeof host !== "string" ||
@@ -34,7 +34,7 @@ function createClient({ host, port, database }: Connection, user: Role, secret: 
   ) {
     throw new Error("Invalid connection");
   }
-  return new Client({
+  return {
     host,
     port,
     database,
@@ -42,7 +42,13 @@ function createClient({ host, port, database }: Connection, user: Role, secret: 
     password,
     connectionTimeoutMillis: 5000,
     options: "-csearch_path=pg_catalog,pg_temp -crow_security=on -cstatement_timeout=30000 -clock_timeout=10000",
-  });
+  };
+}
+
+const createClient = (...login: Parameters<typeof settings>) => new Client(settings(...login));
+
+export function createPool(login: Login & { readonly max: number }, role: Service) {
+  return new Pool({ ...settings(login, role, login.password), max: login.max });
 }
 
 const history =
@@ -127,7 +133,7 @@ export function gate(steps: Steps, role: Service) {
 async function copy(client: Client, sequence: number, step: Steps[number]) {
   for (const [index, batch] of step.batches.entries()) {
     await client.query("begin");
-    await client.query("select set_config('app.project_id',$1,true)", [batch.project]);
+    await client.query(`set local app.project_id=${client.escapeLiteral(batch.project)}`);
     const key = [batch.project, sequence, index];
     const { rows } = await client.query(
       "select revision,expected,copied,mismatches from public.migration_progress where project_id=$1 and sequence=$2 and batch_id=$3",

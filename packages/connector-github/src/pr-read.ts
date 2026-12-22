@@ -8,6 +8,7 @@ import {
   type PrReview,
   type RevisionAuthorship,
 } from "@acharapakha/factory-ports/code-host";
+import { rejected, renewOnce } from "./access.ts";
 import {
   entity,
   fetchChecksOnHead,
@@ -19,7 +20,7 @@ import {
   parsePr,
   type ReadSession,
 } from "./facts.ts";
-import { authFailed, fail, invalid, ok, record, unavailable, validRepo } from "./http.ts";
+import { fail, invalid, ok, record, unavailable, validRepo } from "./http.ts";
 import { splitOperation } from "./operation.ts";
 import { author, reviewState } from "./webhook.ts";
 
@@ -33,16 +34,16 @@ export const malformed = () => unavailable("Invalid GitHub response", 200);
 export function readWith(open: OpenReadSession) {
   return async function read<T>(
     repo: CodeHostRepo,
-    run: (session: ReadSession) => Promise<CodeHostResult<T>>,
+    run: (session: ReadSession, repo: CodeHostRepo) => Promise<CodeHostResult<T>>,
   ): Promise<CodeHostResult<T>> {
-    if (!validTarget(repo)) return invalid("repo");
-    for (let i = 0; i < 2; i++) {
-      const session = await open(repo);
+    const target = { ...repo };
+    if (!validTarget(target)) return invalid("repo");
+    return renewOnce(async () => {
+      const session = await open(target);
       if (!session.ok) return session;
-      const result = await run(session.value);
-      if (!session.value.invalidated()) return result;
-    }
-    return authFailed("Installation token rejected after refresh");
+      const result = await run(session.value, target);
+      return session.value.invalidated() ? rejected[session.value.binding] : result;
+    });
   };
 }
 
@@ -62,12 +63,19 @@ export function decodePr(s: ReadSession, repo: CodeHostRepo, n: number, raw: unk
   return ok({ pr: state.pr, marker, raw });
 }
 
+async function canReadPulls(s: ReadSession) {
+  if (s.binding === "installation") return s.canQuery("pull_requests");
+  // A role alone cannot disambiguate a 404 masked by a narrower token.
+  const list = await s.get(`${s.repoUrl}/pulls?per_page=1`);
+  return list.ok && Array.isArray(list.value.body);
+}
+
 export async function readPr(s: ReadSession, repo: CodeHostRepo, n: number) {
   const result = await s.get(`${s.repoUrl}/pulls/${n}`);
   if (!result.ok) {
     if (
       is404(result.error) &&
-      s.hasPermission("pull_requests") &&
+      (await canReadPulls(s)) &&
       (await fetchRepoVisibility(s, repo.owner, repo.name)).status === "known"
     )
       return fail({ kind: "not_found", resource: "pr", ref: String(n) });
@@ -76,8 +84,8 @@ export async function readPr(s: ReadSession, repo: CodeHostRepo, n: number) {
   return decodePr(s, repo, n, result.value.body);
 }
 
-export function prUrl(repo: CodeHostRepo, n: number, raw: Record<string, unknown>) {
-  const url = `https://github.com/${repo.owner}/${repo.name}/pull/${n}`;
+export function prUrl(hostname: string, repo: CodeHostRepo, n: number, raw: Record<string, unknown>) {
+  const url = `https://${hostname}/${repo.owner}/${repo.name}/pull/${n}`;
   return typeof raw.html_url === "string" && raw.html_url.toLowerCase() === url.toLowerCase()
     ? raw.html_url
     : undefined;
@@ -94,13 +102,13 @@ function timestamp(t: unknown): t is string {
 
 export function provenance(
   open: OpenReadSession,
-  installationId: string,
+  connectorInstanceId: string,
 ): Pick<CodeHost, "getChecks" | "getPr" | "listPrComments" | "listPrReviews"> {
   const read = readWith(open);
-  async function paged<T>(repo: CodeHostRepo, run: (s: ReadSession) => Promise<CodeHostResult<T>>) {
-    return read(repo, async (s) => {
-      const visibility = await fetchRepoVisibility(s, repo.owner, repo.name);
-      return visibility.status === "known" ? run(s) : unavailable("Cannot verify repository");
+  async function paged<T>(repo: CodeHostRepo, run: (s: ReadSession, repo: CodeHostRepo) => Promise<CodeHostResult<T>>) {
+    return read(repo, async (s, target) => {
+      const visibility = await fetchRepoVisibility(s, target.owner, target.name);
+      return visibility.status === "known" ? run(s, target) : unavailable("Cannot verify repository");
     });
   }
   function identity(raw: Record<string, unknown>, kind: string) {
@@ -108,7 +116,7 @@ export function provenance(
     if (authorId === undefined || !isPositiveInt(raw.id)) return;
     const authorship: RevisionAuthorship = {
       status: "unknown",
-      connectorInstanceId: `github:installation:${installationId}`,
+      connectorInstanceId,
       sourceObjectId: `github:${kind}:${raw.id}`,
       reportedAuthorAccountId: authorId,
       reason: "per_revision_authorship_unproven",
@@ -139,23 +147,23 @@ export function provenance(
   return {
     async getChecks(repo, headSha) {
       if (!sha(headSha)) return invalid("headSha");
-      return paged(repo, async (s) => {
+      return paged(repo, async (s, target) => {
         const result = await fetchChecksOnHead(s, {
-          repo,
+          repo: target,
           effectClass: "merge",
           headSha,
         });
         return result.status === "known" ? ok(result.checks) : unavailable("Cannot verify checks");
       });
     },
-    async getPr(repo, n) {
+    async getPr(target, n) {
       if (!isPositiveInt(n)) return invalid("prNumber");
-      return read(repo, async (s) => {
+      return read(target, async (s, repo) => {
         const result = await readPr(s, repo, n);
         if (!result.ok) return result;
         const { pr, raw } = result.value;
         const by = identity(raw, "pr"),
-          url = prUrl(repo, n, raw);
+          url = prUrl(s.hostname, repo, n, raw);
         if (
           !by ||
           !url ||

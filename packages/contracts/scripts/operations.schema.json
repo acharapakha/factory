@@ -40,6 +40,11 @@
           "outputSchemaId": { "$ref": "#/$defs/schemaId" },
           "resultSchemaId": { "$ref": "#/$defs/schemaId" },
           "requiresRevision": { "const": true },
+          "payloadRevision": { "const": true },
+          "reservedTenant": { "const": true },
+          "stepUp": { "enum": ["optional", "required"] },
+          "binaryUpload": { "const": true },
+          "draft": { "const": true },
           "pending": { "const": true },
           "noStore": { "const": true }
         }

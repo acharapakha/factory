@@ -6,12 +6,14 @@ callers:
   - pipeline.WorkItemWorkflow
 input: urn:factory:pipeline:TransitionRecordRequest:1
 output: urn:factory:pipeline:TransitionRecordReceipt:1
-identity: none
+identity: workflowEffectSeq
 authority: workflowControl
 evidence:
   - TransitionRecorded
 failures:
   - invalid_request
+  - access_denied
+  - IDEMPOTENCY_CONFLICT
   - stale_revision
 lifecycle: draft
 version: 1.0.0

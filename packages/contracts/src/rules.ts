@@ -10,6 +10,7 @@ import { buildAttachCommand } from "./attach.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
 import { DESK_RULES, deskRules } from "./rules-desk.ts";
 import { checkSessionProbeResult, PROBE_RULES, probeRules } from "./rules-probe.ts";
+import { SETTINGS_RULES, settingsRules } from "./rules-settings.ts";
 import { checkAcceptedRevisionLabels, checkGateVerdict, SHIP_RULES, shipRules } from "./rules-ship.ts";
 import { WORK_RULES, workRules } from "./rules-work.ts";
 
@@ -48,6 +49,7 @@ export const RULES = [
   "adoption-from-staged",
   "instance-consistent",
   "command-supersedes-other",
+  "command-id-bound",
   "receipt-disposition",
   "event-correlation",
   "event-version-consistent",
@@ -92,15 +94,19 @@ export const RULES = [
   "human-step-view",
   ...DESK_RULES,
   "attach-display-command",
+  ...SETTINGS_RULES,
   "quarantine-targets",
   "remediation-disposition",
   "summary-run-bound",
   "run-transition-bound",
   "run-transition-source",
   "run-start-bound",
+  "successor-run-bound",
   "slot-grant",
   "turn-adoption",
   "turn-journal",
+  "turn-result",
+  "turn-wait",
   "signal-identity",
   "migration-plan-pair",
   ...PROBE_RULES,
@@ -1117,7 +1123,7 @@ function evidenceReadMode(
   path: string,
   schemaId: string | undefined,
 ): RuleViolation[] {
-  if (path !== "") return [];
+  if (path !== "" && schemaId === undefined) return [];
   const keys = Object.keys(node);
   const recognised =
     schemaId === EVIDENCE_READ_SCHEMA || (isInputRef(node.ref) && keys.every((k) => EVIDENCE_READ_KEYS.has(k)));
@@ -1142,13 +1148,13 @@ const UTF8 = new TextEncoder();
 
 /**
  * A machine fact's typed data payload must fit within 64 KiB of UTF-8 JSON bytes and validate against the
- * registered schema named by data.schemaId; unknown schema names are refused.
+ * registered schema named by data.schemaId; unknown schema names are refused. A matching payload
+ * becomes a schema root in the rule traversal.
  */
-function factData(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
-  if (node.variant !== "fact" || typeof node.factType !== "string" || !isRecord(node.data)) return [];
+function factData(node: Readonly<Record<string, unknown>>, path: string, out: RuleViolation[]): string | undefined {
+  if (node.variant !== "fact" || typeof node.factType !== "string" || !isRecord(node.data)) return;
   const { schemaId, value } = node.data;
-  if (typeof schemaId !== "string") return [];
-  const out: RuleViolation[] = [];
+  if (typeof schemaId !== "string") return;
   const encoded = JSON.stringify(value) ?? "";
   const byteLength = UTF8.encode(encoded).byteLength;
   if (byteLength > FACT_DATA_MAX_BYTES) {
@@ -1160,22 +1166,18 @@ function factData(node: Readonly<Record<string, unknown>>, path: string): RuleVi
   }
   if (!Object.hasOwn(SCHEMA_VALIDATORS, schemaId)) {
     out.push({ rule: "fact-data", path: `${path}/data/schemaId`, what: `unknown registered schema ${schemaId}` });
-    return out;
+    return;
   }
   const validate = SCHEMA_VALIDATORS[schemaId as RegisteredSchemaId];
-  if (!validate(value)) {
-    const first = validate.errors?.[0];
-    const detail =
-      first === undefined
-        ? "schema validation failed"
-        : `${first.instancePath || "/"} ${first.message ?? "is invalid"}`;
-    out.push({
-      rule: "fact-data",
-      path: `${path}/data/value`,
-      what: `data value does not match ${schemaId}: ${detail}`,
-    });
-  }
-  return out;
+  if (validate(value)) return schemaId;
+  const first = validate.errors?.[0];
+  const detail =
+    first === undefined ? "schema validation failed" : `${first.instancePath || "/"} ${first.message ?? "is invalid"}`;
+  out.push({
+    rule: "fact-data",
+    path: `${path}/data/value`,
+    what: `data value does not match ${schemaId}: ${detail}`,
+  });
 }
 
 /**
@@ -1247,8 +1249,10 @@ function at(node: unknown, dotted: string): unknown {
   return cur;
 }
 
+const PROJECT_CAPABILITIES_SCHEMA = "urn:factory:projects:ProjectCapabilities:1";
+
 /** The keyed lists of a node, recognised by its fields. */
-function keySpecs(node: Readonly<Record<string, unknown>>): KeySpec[] {
+function keySpecs(node: Readonly<Record<string, unknown>>, path: string, schemaId: string | undefined): KeySpec[] {
   const specs: KeySpec[] = [];
   if (node.providerAccountRef !== undefined && Array.isArray(node.windows)) specs.push(["windows", ["kind"]]);
   if (Array.isArray(node.totalsByCurrency)) {
@@ -1257,6 +1261,13 @@ function keySpecs(node: Readonly<Record<string, unknown>>): KeySpec[] {
   if (Array.isArray(node.quantitiesByUnit)) specs.push(["quantitiesByUnit", ["unit", "measurementQuality"]]);
   if (node.rootItemId !== undefined && Array.isArray(node.byItem)) {
     specs.push(["byItem", ["itemId"]]);
+  }
+  if (
+    path === "" &&
+    (schemaId === PROJECT_CAPABILITIES_SCHEMA ||
+      (schemaId === undefined && SCHEMA_VALIDATORS[PROJECT_CAPABILITIES_SCHEMA](node)))
+  ) {
+    specs.push(["channels", ["bindingId"]]);
   }
   if (isWorkContext(node)) {
     specs.push(
@@ -1272,6 +1283,20 @@ function keySpecs(node: Readonly<Record<string, unknown>>): KeySpec[] {
   if (isLedgerEntryView(node)) {
     specs.push(["followUps", ["entryId"]]);
   }
+  if (
+    Array.isArray(node.repos) &&
+    Array.isArray(node.profileImports) &&
+    (Array.isArray(node.enrollments) || Array.isArray(node.connectors))
+  ) {
+    specs.push(
+      ["repos", ["repoId"]],
+      ["repos", ["codeHostInstanceId", "externalRepoId"]],
+      ["profileImports", ["profileId"]],
+      ["enrollments", ["connectorInstanceId"]],
+      ["connectors", ["port", "slot"]],
+      ["connectors", ["connectorInstanceId"]],
+    );
+  }
   for (const [field, list] of Object.entries(node)) {
     // A list of references: one entry per stored object and revision, whatever labels each copy carries.
     if (Array.isArray(list) && list.length > 0 && list.every(isRef)) {
@@ -1286,9 +1311,13 @@ function keySpecs(node: Readonly<Record<string, unknown>>): KeySpec[] {
  * total per (currency, quality), a quantity per (unit, quality), an entry per item, a transcript status per session, a reference per (project, kind, id, revision). A duplicate would
  * count twice or let two entries disagree.
  */
-function keysDistinct(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+function keysDistinct(
+  node: Readonly<Record<string, unknown>>,
+  path: string,
+  schemaId: string | undefined,
+): RuleViolation[] {
   const out: RuleViolation[] = [];
-  for (const [field, key] of keySpecs(node)) {
+  for (const [field, key] of keySpecs(node, path, schemaId)) {
     const list = node[field];
     if (!Array.isArray(list)) continue;
     const seen = new Set<string>();
@@ -1298,7 +1327,7 @@ function keysDistinct(node: Readonly<Record<string, unknown>>, path: string): Ru
         out.push({
           rule: "keys-distinct",
           path: `${path}/${pointer(field)}/${i}`,
-          what: `${field} has a second entry for (${key.join(", ")}) = ${id}`,
+          what: `${field} has a second entry for (${key.join(", ")})`,
         });
       }
       seen.add(id);
@@ -2243,6 +2272,34 @@ export function checkStagedAdoption(stored: StagedRequest, adopted: StagedReques
   return out;
 }
 
+/** Bind duplicated IDs in command envelopes. Lease request IDs identify queue entries independently. */
+function commandIdBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { commandId, schemaId, payload } = node;
+  if (typeof commandId !== "string" || typeof schemaId !== "string" || !isRecord(payload)) return [];
+  if (
+    (schemaId === "urn:factory:settings:IssueSettingsChallenge:1" ||
+      schemaId === "urn:factory:settings:IssueInstanceSettingsChallenge:1") &&
+    payload.targetCommandId === commandId
+  ) {
+    return [
+      {
+        rule: "command-id-bound",
+        path: `${path}/payload/targetCommandId`,
+        what: "A settings challenge must target a different command",
+      },
+    ];
+  }
+  const fields =
+    schemaId === "urn:factory:projects:CreateProjectRequest:1"
+      ? (["commandId", "requestId"] as const)
+      : (["commandId"] as const);
+  return fields.flatMap((field) =>
+    Object.hasOwn(payload, field) && payload[field] !== commandId
+      ? [{ rule: "command-id-bound", path: `${path}/payload/${field}`, what: "Payload ID must match the command ID" }]
+      : [],
+  );
+}
+
 /** A command (`commandId` beside `schemaId` and `payload`) that supersedes names another command. */
 function supersedesOther(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   if (node.payload === undefined || typeof node.schemaId !== "string" || typeof node.commandId !== "string") return [];
@@ -2890,6 +2947,35 @@ function runTransitionBound(node: Readonly<Record<string, unknown>>, path: strin
   return [{ rule: "run-transition-bound", path: `${path}/workflowId`, what: "workflowId must name this run" }];
 }
 
+/** A confirmation and the outcome that records it name a different successor run. */
+function successorRunBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { runId, successorRunId } = node;
+  if (typeof successorRunId === "string" && successorRunId !== runId) return [];
+  return [
+    {
+      rule: "successor-run-bound",
+      path: `${path}/successorRunId`,
+      what: "successorRunId must name a different run",
+    },
+  ];
+}
+
+/** A superseded run outcome carries a successor ID only once the successor has started. */
+function runOutcomeSuccessorBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (node.variant !== "superseded" || typeof node.runId !== "string") return [];
+  if (node.cause === "successor_started") return successorRunBound(node, path);
+  if (node.cause === "failover_decided" && node.successorRunId !== undefined) {
+    return [
+      {
+        rule: "successor-run-bound",
+        path: `${path}/successorRunId`,
+        what: "omit successorRunId for failover_decided",
+      },
+    ];
+  }
+  return [];
+}
+
 /** A journal can supply a checkpoint only for its own sealed turn and original attempt. */
 function journalRules(node: Readonly<Record<string, unknown>>): RuleViolation[] {
   if (node.variant !== "found") return [];
@@ -2914,6 +3000,8 @@ function journalRules(node: Readonly<Record<string, unknown>>): RuleViolation[] 
 
 function sessionRules(node: Readonly<Record<string, unknown>>, schemaId: string | undefined): RuleViolation[] {
   switch (schemaId) {
+    case "urn:factory:session:SuccessorStartedSignal:1":
+      return successorRunBound(node, "");
     case "urn:factory:session:RunTransitionRequest:1":
       if ([node.causation, node.commandKey, node.causeRef].filter((source) => source !== undefined).length !== 1)
         return [
@@ -2941,6 +3029,10 @@ function sessionRules(node: Readonly<Record<string, unknown>>, schemaId: string 
     case "urn:factory:session:CommittedTurn:1": {
       if (!Array.isArray(node.checkIns) || !isRecord(node.logicalTurn)) break;
       const out: RuleViolation[] = [];
+      if ((node.turnOutcome === "result") !== (node.resultRef !== undefined))
+        out.push({ rule: "turn-result", path: "/resultRef", what: "resultRef is required exactly for a result" });
+      if (node.turnOutcome === "waiting_for" && Array.isArray(node.askIds) && !node.askIds.length)
+        out.push({ rule: "turn-wait", path: "/askIds", what: "waiting_for requires at least one ask" });
       for (const [index, entry] of node.checkIns.entries()) {
         if (!isRecord(entry)) continue;
         const path = `/checkIns/${index}`;
@@ -3023,6 +3115,7 @@ function pointer(key: string): string {
 export function checkRules(value: unknown, context: RuleContext = {}): RuleViolation[] {
   const out: RuleViolation[] = [];
   const instanceCitations = new Set<string>();
+  const factSchemas = new Map<string, string>();
   const visit = (node: unknown, path: string): void => {
     if (Array.isArray(node)) {
       node.forEach((child, i) => {
@@ -3031,6 +3124,9 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       return;
     }
     if (!isRecord(node)) return;
+    const schemaId = path === "" ? context.schemaId : factSchemas.get(path);
+    const factSchemaId = factData(node, path, out);
+    if (factSchemaId !== undefined) factSchemas.set(`${path}/data/value`, factSchemaId);
     // Appended one by one: spreading a long list into push() overflows the call's argument limit.
     for (const violation of [
       ...labelRules(node, path),
@@ -3055,6 +3151,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...assessmentTriggerSource(node, path, context.schemaId),
       ...deliveryState(node, path),
       ...supersedesOther(node, path),
+      ...commandIdBound(node, path),
       ...receiptDisposition(node, path),
       ...eventCorrelation(node, path),
       ...eventVersion(node, path),
@@ -3068,11 +3165,10 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...contextItem(node, path),
       ...entryStanding(node, path, instanceCitations),
       ...transcriptExpiry(node, path),
-      ...evidenceReadMode(node, path, context.schemaId),
-      ...factData(node, path),
+      ...evidenceReadMode(node, path, schemaId),
       ...interpretationCitation(node, path),
       ...evidenceBasis(node, path),
-      ...keysDistinct(node, path),
+      ...keysDistinct(node, path, context.schemaId),
       ...quotaWindows(node, path),
       ...spendMembers(node, path),
       ...spendCompleteness(node, path),
@@ -3081,7 +3177,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...toolAudience(node, path),
       ...usageCorrection(node, path),
       ...toolPrivileged(node, path),
-      ...shipRules(node, path, context.schemaId),
+      ...shipRules(node, path, schemaId),
       ...humanStepVerified(node, path),
       ...stepNoticeObservation(node, path),
       ...recordStepBound(node, path),
@@ -3090,6 +3186,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...humanStepView(node, path),
       ...deskRules(node, path),
       ...attachDisplayCommand(node, path),
+      ...settingsRules(node, path),
       ...leaseWaitCycleDenial(node, path),
       ...leaseGenerationAdvances(node, path),
       ...leaseReleaseInput(node, path),
@@ -3102,7 +3199,8 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...summaryRunBound(node, path),
       ...runTransitionBound(node, path),
       ...probeRules(node, path),
-      ...workRules(node, path, context.meter),
+      ...runOutcomeSuccessorBound(node, path),
+      ...workRules(node, path, context.meter, schemaId),
     ]) {
       out.push(violation);
     }

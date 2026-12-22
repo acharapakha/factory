@@ -1,0 +1,29 @@
+{
+  "value": {
+    "repos": [
+      {
+        "repoId": "repo-1",
+        "codeHostInstanceId": "connector-1",
+        "externalRepoId": "external-1",
+        "baseRef": "main"
+      }
+    ],
+    "enrollments": [
+      {
+        "connectorInstanceId": "connector-1",
+        "enrollmentGeneration": 2
+      }
+    ],
+    "profileImports": [
+      {
+        "profileId": "profile-1",
+        "sourceRevision": 1
+      },
+      {
+        "profileId": "profile-1",
+        "sourceRevision": 2
+      }
+    ]
+  },
+  "rejectedBy": "keys-distinct"
+}

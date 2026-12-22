@@ -259,7 +259,16 @@ const MAX_DEPTH = 16;
 /** The scalar types of JSON Schema. */
 const SCALARS: ReadonlySet<string> = new Set(["string", "number", "integer", "boolean", "null"]);
 /** Keys of a closed object. */
-const OBJECT_KEYS = new Set(["type", "additionalProperties", "properties", "required", "allOf"]);
+const OBJECT_KEYS = new Set([
+  "type",
+  "additionalProperties",
+  "properties",
+  "required",
+  "allOf",
+  "oneOf",
+  "anyOf",
+  "discriminator",
+]);
 /** Keys that change what a schema accepts in ways C6 does not follow. */
 const UNREAD = [
   "not",
@@ -292,7 +301,8 @@ function schemaTypes(schema: object): readonly string[] | undefined {
  * or a `oneOf`/`anyOf` of them (a `discriminator` beside it is fine). Below the root, also a
  * scalar (a `type` other than object or array, a `const` or an `enum`), an array whose `items`
  * is closed, and a declared map (`x-factory-map` with a `key`, its values closed). A root map,
- * a generic, and anything C6 does not follow count as open.
+ * a generic, and anything C6 does not follow count as open. What stands beside a closed shape only
+ * narrows it, so a closed object may have a `$ref` or a union beside it.
  */
 function openness(
   schema: unknown,
@@ -325,7 +335,11 @@ function openness(
       names !== null &&
       isStrings(Reflect.get(names, "enum")) &&
       keys.every((key) => ["$ref", "type", "propertyNames"].includes(key));
-    if (typeof ref !== "string" || (keys.length !== 1 && !restrictedKeys))
+    const narrowed =
+      get("type") === "object" &&
+      get("additionalProperties") === false &&
+      keys.every((key) => ["$ref", "type", "additionalProperties", "properties"].includes(key));
+    if (typeof ref !== "string" || (keys.length !== 1 && !restrictedKeys && !narrowed))
       return "has a $ref beside other keys, which C6 cannot read";
     const target = schemas.get(ref);
     return target === undefined
@@ -333,9 +347,10 @@ function openness(
       : openness(target, schemas, depth + 1, root);
   }
   if (names !== undefined) return "uses propertyNames without a referenced object";
+  const closedObject = get("additionalProperties") === false && get("properties") !== undefined;
   for (const union of ["oneOf", "anyOf"]) {
     const branches = get(union);
-    if (branches === undefined) continue;
+    if (branches === undefined || closedObject) continue;
     if (!Array.isArray(branches) || !keys.every((key) => [union, "type", "discriminator"].includes(key)))
       return `has a ${union} beside other keys, which C6 cannot read`;
     if (branches.length === 0) return `has an empty ${union}`;
@@ -383,7 +398,8 @@ function openness(
       return "has no properties";
     for (const [name, property] of Object.entries(properties)) {
       const why = openness(property, schemas, depth + 1, false);
-      if (why !== undefined) return `has a property ${name} that ${why}`;
+      if (why !== undefined && !everyBranchCloses(schema, name, schemas, depth + 1))
+        return `has a property ${name} that ${why}`;
     }
     return undefined;
   }
@@ -400,6 +416,35 @@ function openness(
   }
   if (get("const") !== undefined || Array.isArray(get("enum"))) return undefined;
   return "accepts any value";
+}
+
+/** Whether a union beside the properties gives the property a closed schema in every branch. */
+function everyBranchCloses(
+  schema: object,
+  name: string,
+  schemas: ReadonlyMap<string, unknown>,
+  depth: number,
+): boolean {
+  if (depth > MAX_DEPTH) return false;
+  return ["oneOf", "anyOf"].some((union) => {
+    const branches: unknown = Reflect.get(schema, union);
+    return (
+      Array.isArray(branches) &&
+      branches.length > 0 &&
+      branches.every((branch: unknown) => {
+        if (typeof branch !== "object" || branch === null) return false;
+        const properties: unknown = Reflect.get(branch, "properties");
+        const property: unknown =
+          typeof properties === "object" && properties !== null && Object.hasOwn(properties, name)
+            ? Reflect.get(properties, name)
+            : undefined;
+        return (
+          (property !== undefined && openness(property, schemas, depth + 1, false) === undefined) ||
+          everyBranchCloses(branch, name, schemas, depth + 1)
+        );
+      })
+    );
+  });
 }
 
 /** What a charter field expects of the contracts it names. */

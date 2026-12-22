@@ -1,0 +1,15 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "assignmentId": "asg-1",
+    "runId": "run-1",
+    "waitId": "wait-1",
+    "requestId": "req-1",
+    "event": {
+      "variant": "approval_opened",
+      "approvalRef": "approval-1"
+    }
+  },
+  "rejectedBy": "schema"
+}

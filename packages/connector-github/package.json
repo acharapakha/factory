@@ -2,7 +2,7 @@
   "name": "@acharapakha/factory-connector-github",
   "version": "0.0.0",
   "private": true,
-  "description": "Authenticates a GitHub App installation, checks repository access and verifies webhook deliveries.",
+  "description": "Authenticates with a GitHub App or CLI login, checks repository access and verifies webhooks.",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "exports": {

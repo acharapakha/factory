@@ -1,0 +1,23 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:configuration:ConfigurationPreview:1
+title: ConfigurationPreview
+$comment: "lifecycle: draft."
+description: The checked configuration, its digest for review, and the changed selections.
+type: object
+additionalProperties: false
+required: [configuration, configDigest, diff]
+properties:
+  configuration: { $ref: "urn:factory:configuration:ProjectConfiguration:1" }
+  configDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  diff:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items:
+      type: object
+      additionalProperties: false
+      required: [kind, id, change]
+      properties:
+        kind: { type: string, enum: [repo, enrollment, profile] }
+        id: { $ref: "urn:factory:common:Id:1" }
+        change: { type: string, enum: [added, changed, removed] }

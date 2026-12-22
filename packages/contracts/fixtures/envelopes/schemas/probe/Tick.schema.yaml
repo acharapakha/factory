@@ -6,3 +6,4 @@ additionalProperties: false
 required: [tickId]
 properties:
   tickId: { $ref: "urn:factory:common:Id:1" }
+  commandId: { $ref: "urn:factory:common:CommandId:1" }

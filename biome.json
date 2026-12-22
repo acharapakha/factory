@@ -3,6 +3,7 @@
   "extends": ["./packages/tooling-boundaries/generated/biome.purity.json"],
   "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
   "files": {
+    "maxSize": 16777216,
     "includes": [
       "**",
       "!**/dist",

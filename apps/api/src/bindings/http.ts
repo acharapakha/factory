@@ -1,20 +1,45 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { type BootstrapProblem, HTTP_STATUS, problemType, type VersionsResponse } from "@acharapakha/factory-contracts";
+import { createServer, type IncomingMessage, type ServerResponse, STATUS_CODES } from "node:http";
+import {
+  type BootstrapProblem,
+  type ClientPrincipal,
+  HTTP_STATUS,
+  problemType,
+  type VersionsResponse,
+  validateClientPrincipal,
+  validateId,
+} from "@acharapakha/factory-contracts";
 import { type HttpOperation, operations } from "@acharapakha/factory-contracts/operations";
+import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
+import { readInput } from "./http-input.ts";
 
-type Binding = readonly [operationId: string, handler: () => unknown];
-type ProblemCode = "invalid_request" | "unauthenticated";
+type Handler = (principal: ClientPrincipal, input: unknown, params: Readonly<Record<string, string>>) => unknown;
+type Binding = readonly [operationId: string, handler: Handler];
+
+type BindClientAuth = (credential: string, signal: AbortSignal) => ClientAuth<ClientPrincipal>;
+type LoginFailure = "unauthenticated" | "login_unavailable";
+const titles = {
+  unauthenticated: "Unauthenticated",
+  login_unavailable: "The caller's login could not be checked, it may still be valid.",
+  invalid_request: "Invalid request",
+  access_denied: "Access denied",
+  client_too_old: "Client too old",
+  unsupported_version: "Unsupported version",
+};
+type ProblemCode = keyof typeof titles;
 
 function problemBody(code: ProblemCode): BootstrapProblem {
   return {
     type: problemType(code),
-    title: code === "unauthenticated" ? "Unauthenticated" : "Invalid request",
+    title: titles[code],
     status: HTTP_STATUS[code],
     code,
-    retryable: false,
+    retryable: code === "login_unavailable",
     correlationId: randomUUID(),
+    ...(code === "client_too_old"
+      ? { minimumSupportedMajor: 1, currentMajor: 1, upgradeHint: "Use a client that supports API major 1." }
+      : {}),
   };
 }
 
@@ -23,6 +48,57 @@ function problem(request: IncomingMessage, response: ServerResponse, code: Probl
   response
     .writeHead(body.status, { "content-type": "application/problem+json", connection: "close" })
     .end(JSON.stringify(body), () => request.destroy());
+}
+
+async function login(
+  request: IncomingMessage,
+  bind: BindClientAuth | undefined,
+  timeout: number,
+): Promise<ClientPrincipal | LoginFailure> {
+  const headers = request.headersDistinct.authorization;
+  const credential = headers?.length === 1 ? /^Bearer ([^\s,]+)$/i.exec(headers[0] ?? "")?.[1] : undefined;
+  if (!bind || !credential) return "unauthenticated";
+
+  const controller = new AbortController();
+  const expired = Promise.withResolvers<"login_unavailable">();
+  const deadline = performance.now() + timeout;
+  const timer = setTimeout(() => {
+    expired.resolve("login_unavailable");
+    controller.abort();
+  }, timeout);
+  try {
+    const result = await Promise.race([bind(credential, controller.signal).authenticate(), expired.promise]);
+    if (result === "login_unavailable" || performance.now() >= deadline) return "login_unavailable";
+    // Only the store's own "unauthenticated" says the login is bad; any other failure says nothing about it.
+    if (result.ok !== true) return result.error === "unauthenticated" ? "unauthenticated" : "login_unavailable";
+    if (!validateClientPrincipal(result.value)) return "unauthenticated";
+    const principal = structuredClone(result.value);
+    if (!validateClientPrincipal(principal)) return "unauthenticated";
+    // The credential must not travel on inside an identity, not even as a part of one.
+    const { actor } = principal;
+    const identities = [
+      principal.principalScopeId,
+      principal.sessionId,
+      principal.accountId,
+      principal.clientId,
+      actor.instanceId,
+      actor.actorId,
+      actor.onBehalfOf,
+      actor.via,
+    ];
+    if (identities.some((id) => id?.includes(credential))) return "unauthenticated";
+    return principal;
+  } catch {
+    return "login_unavailable";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function versionProblem(path: string): ProblemCode | undefined {
+  const major = /^\/v(0|[1-9]\d*)(?:\/|$)/.exec(path)?.[1];
+  if (major === "0") return "client_too_old";
+  if (major !== "1") return "unsupported_version";
 }
 
 function decodePath(path: string): string[] | undefined {
@@ -35,9 +111,7 @@ function decodePath(path: string): string[] | undefined {
   }
 }
 
-export function createRouteMatcher<Route extends { readonly method: string; readonly path: string }>(
-  routes: readonly Route[],
-) {
+function segmentMatcher<Route extends { readonly method: string; readonly path: string }>(routes: readonly Route[]) {
   const patterns = routes
     .map((route) => ({
       route,
@@ -54,15 +128,22 @@ export function createRouteMatcher<Route extends { readonly method: string; read
       }
       return 0;
     });
-  return (method: string, path: string): Route | undefined => {
-    const segments = decodePath(path);
-    if (!segments) return;
-    return patterns.find(
+  return (method: string, segments: readonly string[]): Route | undefined =>
+    patterns.find(
       (pattern) =>
         pattern.route.method === method &&
         pattern.segments.length === segments.length &&
         pattern.segments.every((part, index) => part === null || part === segments[index]),
     )?.route;
+}
+
+export function createRouteMatcher<Route extends { readonly method: string; readonly path: string }>(
+  routes: readonly Route[],
+) {
+  const match = segmentMatcher(routes);
+  return (method: string, path: string): Route | undefined => {
+    const segments = decodePath(path);
+    if (segments) return match(method, segments);
   };
 }
 
@@ -75,9 +156,9 @@ function register(bindings: readonly Binding[]) {
       .sort()
       .map((family) => ({ family, majors: [1], current: 1, deprecated: [] })),
   });
-  const registered = new Set<string>();
+  const registered = new Set(["GetVersions"]);
   const routes = new Set<string>();
-  return ([["GetVersions", versions], ...bindings] satisfies Binding[]).map(([name, handler]) => {
+  const protectedRoutes = bindings.map(([name, handler]) => {
     if (registered.has(name)) throw new Error("Duplicate HTTP operation");
     const operation = byId.get(name);
     if (!operation || typeof handler !== "function") throw new Error("Unknown or invalid HTTP operation");
@@ -86,9 +167,18 @@ function register(bindings: readonly Binding[]) {
     if (routes.has(route)) throw new Error("Duplicate HTTP route");
     routes.add(route);
     registered.add(name);
-    if (operation.scope !== "bootstrap") families.add(operation.scope === "instance" ? "instance" : "public");
-    return { ...operation, handler };
+    families.add(operation.scope === "instance" ? "instance" : "public");
+    const parameters = path
+      .slice(1)
+      .flatMap((part, index) => (part.startsWith("{") ? [{ name: part.slice(1, -1), index }] : []));
+    return { ...operation, handler, parameters };
   });
+  return { versions, match: segmentMatcher(protectedRoutes) };
+}
+
+function sendJson(response: ServerResponse, status: number, value: unknown) {
+  const body = JSON.stringify(value);
+  response.writeHead(status, { "content-type": "application/json" }).end(body);
 }
 
 export async function startHttp(
@@ -96,49 +186,77 @@ export async function startHttp(
     host,
     port,
     headersTimeout = 5_000,
-  }: { readonly host: string; readonly port: number; readonly headersTimeout?: number },
+    loginTimeout = 1_000,
+    bodyTimeout = 5_000,
+    clientAuth,
+  }: {
+    readonly host: string;
+    readonly port: number;
+    readonly headersTimeout?: number;
+    readonly loginTimeout?: number;
+    readonly bodyTimeout?: number;
+    readonly clientAuth?: BindClientAuth;
+  },
   bindings: readonly Binding[],
 ) {
-  const match = createRouteMatcher(register(bindings));
+  const { match, versions } = register(bindings);
   const server = createServer({
     headersTimeout,
     requestTimeout: 10_000,
     connectionsCheckingInterval: Math.min(headersTimeout, 1000),
   });
 
-  function dispatch(request: IncomingMessage, response: ServerResponse) {
-    const [path, query] = (request.url ?? "").split("?", 2);
-    if (request.method !== "GET" || path !== "/versions") {
-      problem(request, response, "unauthenticated");
-      return;
+  async function dispatch(request: IncomingMessage, response: ServerResponse) {
+    const url = request.url ?? "";
+    const separator = url.indexOf("?");
+    const path = separator < 0 ? url : url.slice(0, separator);
+    const query = separator < 0 ? undefined : url.slice(separator + 1);
+    if (request.method === "GET" && path === "/versions") {
+      const { expect, "transfer-encoding": transferEncoding, "content-length": length } = request.headers;
+      if (query !== undefined || expect !== undefined || transferEncoding !== undefined || !/^0*$/.test(length ?? "")) {
+        return problem(request, response, "invalid_request");
+      }
+      return sendJson(response, 200, versions());
     }
 
-    const { expect, "transfer-encoding": transferEncoding, "content-length": length } = request.headers;
-    if (query !== undefined || expect !== undefined || transferEncoding !== undefined || !/^0*$/.test(length ?? "")) {
-      problem(request, response, "invalid_request");
-      return;
-    }
+    const principal = await login(request, clientAuth, loginTimeout);
+    if (response.destroyed) return;
+    if (typeof principal === "string") return problem(request, response, principal);
+    const unsupported = versionProblem(path);
+    if (unsupported) return problem(request, response, unsupported);
 
-    try {
-      const route = match(request.method, path);
-      if (!route) throw new Error("Missing bootstrap route");
-      const body = JSON.stringify(route.handler());
-      response.writeHead(route.status, { "content-type": "application/json" }).end(body);
-    } catch {
-      response.destroy();
-    }
+    const segments = decodePath(path);
+    if (!segments) return problem(request, response, "invalid_request");
+    const route = match(request.method ?? "", segments);
+    if (!route) return problem(request, response, "access_denied");
+    const params = Object.fromEntries(route.parameters.map(({ name, index }) => [name, segments[index] ?? ""]));
+    if (!Object.values(params).every(validateId)) return problem(request, response, "invalid_request");
+
+    const input = await readInput(route, params, query, request, response, bodyTimeout);
+    if (response.destroyed) return;
+    if (!input) return problem(request, response, "invalid_request");
+    const result = await route.handler(principal, input.value, params);
+    if (result === undefined) return problem(request, response, "access_denied");
+    sendJson(response, route.status, result);
   }
 
-  server.on("request", dispatch);
-  server.on("checkContinue", dispatch);
-  server.on("checkExpectation", dispatch);
+  function handle(request: IncomingMessage, response: ServerResponse) {
+    request.on("error", () => response.destroy());
+    void dispatch(request, response).catch(() => response.destroy());
+  }
+  server.on("request", handle);
+  server.on("checkContinue", handle);
+  server.on("checkExpectation", handle);
   // Node delivers CONNECT separately from ordinary HTTP requests.
-  server.on("connect", (request, socket) => {
-    const problem = problemBody("unauthenticated");
-    const body = JSON.stringify(problem);
+  server.on("connect", async (request, socket) => {
     socket.on("error", () => request.destroy());
+    const principal = await login(request, clientAuth, loginTimeout);
+    if (socket.destroyed) return;
+    const code = typeof principal === "string" ? principal : (versionProblem(request.url ?? "") ?? "access_denied");
+    const problem = problemBody(code);
+    const body = JSON.stringify(problem);
     socket.end(
-      `HTTP/1.1 ${problem.status} Unauthorized\r\nContent-Type: application/problem+json\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+      `HTTP/1.1 ${problem.status} ${STATUS_CODES[problem.status]}\r\nContent-Type: application/problem+json\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
       () => request.destroy(),
     );
   });

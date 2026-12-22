@@ -2,14 +2,14 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import type { GateVerdict, OwnerCommand, RunId, WorkDefinition } from "@acharapakha/factory-contracts";
+import type { GateVerdict, OwnerCommand, RunId, StageEvidence, WorkDefinition } from "@acharapakha/factory-contracts";
 import {
   type StageState,
   type TaskState,
   type ValidWorkType,
   validateWorkType,
 } from "@acharapakha/factory-domain-work";
-import type { AssignmentId, Instant, ItemId } from "@acharapakha/factory-kernel";
+import type { AssignmentId, Instant, ItemId, ProjectId } from "@acharapakha/factory-kernel";
 import { type Approval, decisions, type StagePlan } from "../src/workflows/index.ts";
 import { approvalScope, DIGEST, OTHER_DIGEST, SHIP, SHIP_OPERATION, stage, task, workType } from "./harness.ts";
 
@@ -25,7 +25,7 @@ describe("planProblem", () => {
   const cases: readonly [string, WorkDefinition, Record<string, StagePlan>, RegExp][] = [
     ["a stage without a plan", workType("build", "ship"), { build }, /has no plan/],
     ["a stage without work", workType("build"), { build: stage() }, /nothing to do/],
-    ["a gate no call assesses", workType("build"), { build: { ...build, gates: ["quorum"] } }, /no declared call/],
+    ["a gate no call assesses", workType("build"), { build: { ...build, gates: ["quorum"] } }, /does not carry/],
     ["a ship operation without a gate", workType("ship"), { ship: { ...SHIP, gates: [] } }, /exactly when/],
     [
       "an operation without its merge step",
@@ -45,7 +45,7 @@ describe("planProblem", () => {
       "an output nothing can commit",
       { ...workType("build"), requiredOutputs: [{ outputId: "report", stageId: "build" }] },
       { build },
-      /can commit/,
+      /does not record/,
     ],
   ];
   for (const [name, definition, plans, problem] of cases) {
@@ -59,20 +59,29 @@ describe("planProblem", () => {
 describe("commandRefusal", () => {
   const itemId = "item-1" as ItemId;
   const workTypeRef = { id: "feature", requiredOutputs: [] };
+  const projectId = "proj-1" as ProjectId;
   const running = {
+    projectId,
     itemId,
     item: { tag: "running", itemId, waiters: [], workType: workTypeRef },
     revision: 3,
     runs: {},
   } as const;
-  const base = { commandKey: "2f6b8f0e-54b5-4c39-9a53-0f6f3c1c7a11", itemId };
+  const base = { commandKey: "2f6b8f0e-54b5-4c39-9a53-0f6f3c1c7a11", projectId, itemId };
   const cases: readonly [string, OwnerCommand, string | null][] = [
     ["resume while running", { ...base, variant: "resume" }, "invalid_request"],
     ["the current revision", { ...base, variant: "cancel", expectedRevision: "3" }, null],
     ["an old revision", { ...base, variant: "cancel", expectedRevision: "2" }, "stale_revision"],
     ["another item", { ...base, variant: "cancel", itemId: "item-2" as ItemId }, "invalid_request"],
-    ["steer", { ...base, variant: "steer", messageId: "msg-1", reviewedThrough: 0 }, "invalid_request"],
-    ["extend", { ...base, variant: "extend", extensionKind: "rework", amount: 1 }, "invalid_request"],
+    ["another project", { ...base, variant: "cancel", projectId: "proj-2" as ProjectId }, "invalid_request"],
+    [
+      "steer",
+      { ...base, variant: "steer", messageId: "msg-1", intentRef: "intent-1", reviewedThrough: 0 },
+      "invalid_request",
+    ],
+    ["extend", { ...base, variant: "extend" }, "invalid_request"],
+    ["a type confirmation", { ...base, variant: "confirm_type", typeId: "feature" }, "invalid_request"],
+    ["an operation decision", { ...base, variant: "resolve_operation", operationId: "opn-1" }, "invalid_request"],
   ];
   for (const [name, command, code] of cases) {
     test(name, () => assert.equal(decisions.commandRefusal(command, running)?.code ?? null, code));
@@ -135,7 +144,8 @@ describe("the ship gate", () => {
   test("an approval changes only by its own resolution, and after a decision only by a void", () => {
     const pending: Approval = { approvalId: "appr-1", scopeDigest: DIGEST, state: "pending" };
     const resolve = (from: Approval, state: "approved" | "denied" | "voided", scopeDigest = DIGEST) =>
-      decisions.resolveApproval(from, { approvalId: "appr-1", scopeDigest, state })?.state;
+      decisions.resolveApproval(from, { projectId: "proj-1" as ProjectId, approvalId: "appr-1", scopeDigest, state })
+        ?.state;
     assert.equal(resolve(pending, "approved"), "approved");
     assert.equal(resolve(pending, "approved", OTHER_DIGEST), "pending");
     assert.equal(resolve({ ...pending, state: "denied" }, "approved"), "denied");
@@ -172,7 +182,18 @@ test("only a pass follows an edge to a successful end", () => {
   });
   const to = (findings: string[], exit: Parameters<typeof decisions.nextStage>[2]) =>
     decisions.nextStage(definition, exited(findings), exit, {}).to;
-  assert.equal(to([], { result: "shipped" }), "delivered");
+  const evidence: StageEvidence = {
+    projectId: "proj-1" as ProjectId,
+    itemId: "item-1" as ItemId,
+    traversalId: "trv-1",
+    stageId: "ship",
+    assessmentRef: "sa-1",
+    acceptedRevisionRef: "rev-1",
+    outputs: [],
+    checkpoints: [],
+  };
+  assert.equal(to([], { result: "shipped", revisionRef: "rev-1", evidence }), "delivered");
+  assert.equal(to([], { result: "shipped", revisionRef: "rev-1" }), "stopped");
   assert.equal(to(["f-1"], { result: "finding", findingId: "f-1", kind: "ship_condition_unmet" }), "stage");
   assert.equal(to(["f-1"], { result: "escalated", findingId: "f-1", reason: "no_approval" }), "stopped");
 });

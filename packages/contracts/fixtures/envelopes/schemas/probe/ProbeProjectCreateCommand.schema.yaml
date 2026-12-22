@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:probe:ProbeProjectCreateCommand:1
+description: Holds one MachineCommand instance over CreateProjectRequest.
+type: object
+additionalProperties: false
+required: [command]
+properties:
+  command: { x-factory-generic: { of: MachineCommand, arg: "urn:factory:projects:CreateProjectRequest:1" } }

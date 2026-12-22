@@ -9,10 +9,12 @@ import { fixtures } from "./fixtures.ts";
 import { frozen } from "./frozen.ts";
 import { freshness, settingsCheck } from "./generate.ts";
 import { HTTP_DOCUMENTS, httpCheck } from "./http.ts";
+import { machinesCheck } from "./machines.ts";
 import { PACK_DOCUMENTS, packsCheck } from "./packs.ts";
 import { profile } from "./profile.ts";
 import { TEMPORAL_DOCUMENTS, temporalCheck } from "./temporal.ts";
 import { TOOLS_DOCUMENTS, toolsCheck } from "./tools.ts";
+import { workStates } from "./work-states.ts";
 
 /** One fault, printed as `<check> <rule> <file>: <what>. <fix>`. */
 export interface Finding {
@@ -78,7 +80,14 @@ export const CHECKS: ReadonlyMap<string, Check> = new Map<string, Check>([
   ["layout", layout],
   ["profile", profile],
   ["settings", settingsCheck],
-  ["freshness", async (root) => [...(await freshness(root)), ...documentsFreshness(root, DOCUMENT_SOURCES)]],
+  [
+    "freshness",
+    async (root) => {
+      // Stale inputs must be regenerated before comparing the artifacts built from them.
+      const stale = workStates(root);
+      return stale.length ? stale : [...(await freshness(root)), ...documentsFreshness(root, DOCUMENT_SOURCES)];
+    },
+  ],
   ["fixtures", fixtures],
   ["frozen", frozen],
   ["events", eventsCheck],
@@ -86,6 +95,7 @@ export const CHECKS: ReadonlyMap<string, Check> = new Map<string, Check>([
   ["http", httpCheck],
   ["packs", packsCheck],
   ["temporal", temporalCheck],
+  ["machines", machinesCheck],
 ]);
 
 /** Runs the named check, or every check, in order. The caller rejects unknown names first. */

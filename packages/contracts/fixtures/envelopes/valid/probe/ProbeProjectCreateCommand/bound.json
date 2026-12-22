@@ -1,0 +1,13 @@
+{
+  "value": {
+    "command": {
+      "commandId": "cmd-1",
+      "schemaId": "urn:factory:projects:CreateProjectRequest:1",
+      "payload": {
+        "requestId": "cmd-1",
+        "name": "demo",
+        "kind": "ordinary"
+      }
+    }
+  }
+}

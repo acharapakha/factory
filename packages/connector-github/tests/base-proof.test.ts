@@ -448,4 +448,57 @@ describe("connector-github mirror headIncludesBase proof", () => {
     const timeoutFacts = await timeoutHost.factsFor(fixture.aheadSha, fixture.mirrorPath);
     assert.deepEqual(timeoutFacts.headIncludesBase, { status: "unknown", reason: "timeout" });
   });
+
+  // Why: the proof must not depend on which login reads GitHub, and a mirror must not open a repository off the list.
+  test("proves ancestry with a gh login, only for a repository on its list", async () => {
+    const fixture = createRepoFixture("gh-login", "sha1");
+    const requests: string[] = [];
+    const url = "https://api.github.com/repos/acme/widget";
+    const host = githubCodeHost({
+      gh: {
+        hostname: "github.com",
+        account: "owner",
+        allowedRepos: [{ owner: "acme", name: "widget" }],
+        exec: async () => "gho_base_proof_canary\n",
+      },
+      transport: async (request) => {
+        const { pathname } = new URL(request.url);
+        requests.push(pathname);
+        if (pathname === "/user") return json({ login: "owner" });
+        if (pathname === "/repos/acme/widget/git/ref/heads/main") return refResponse(fixture.baseSha);
+        if (pathname !== "/repos/acme/widget") return json({ message: "Not Found" }, 404);
+        return json({
+          id: 123,
+          url,
+          full_name: "acme/widget",
+          visibility: "private",
+          default_branch: "main",
+          owner: { id: 456, login: "acme", type: "Organization" },
+          permissions: { pull: true, push: true },
+        });
+      },
+    });
+    const factsFor = (name: string) =>
+      host.liveFacts({
+        repo: { owner: "acme", name },
+        effectClass: "git_push",
+        branch: "feat/new",
+        baseBranch: "main",
+        headSha: fixture.aheadSha,
+        pushedCommitTree: { commitSha: fixture.aheadSha, mirrorPath: fixture.mirrorPath, workflowFiles: [] },
+      });
+
+    const refused = await factsFor("other");
+    assert.equal(!refused.ok && refused.error.kind, "permission_denied");
+    assert.deepEqual(requests, []);
+
+    assert.deepEqual(okValue(await factsFor("widget")).headIncludesBase, {
+      status: "known",
+      headSha: fixture.aheadSha,
+      baseBranch: "main",
+      baseSha: fixture.baseSha,
+      includesBase: true,
+    });
+    await host.dispose();
+  });
 });

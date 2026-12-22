@@ -6,7 +6,7 @@ name: ci
 #             └── package / <each affected package on a PR, every package on main>:
 #                 typecheck → test → build → smoke
 #   audit (lockfile only, runs at once)
-#   prepare ── isolation (required PostgreSQL proofs)
+#   prepare ── isolation (required PostgreSQL and NATS proofs)
 #   prepare ── local-stack (stack, migration or workflow changes)
 #   prepare ── images (only when images/, the Docker connector or its port, their toolchain inputs or this file changed):
 #              build the sandbox images, start each with its container profile and check it from inside,
@@ -139,6 +139,8 @@ jobs:
       - run: node packages/tooling-boundaries/tests/verify-fixtures.ts
       # Machine files: validate, generated tables fresh, staging, public-safe text.
       - run: pnpm run sim:check
+      # Machine changes can affect the generated contract states without selecting the contracts package.
+      - run: pnpm --filter @acharapakha/factory-contracts run check --only freshness
       # Cross-machine scenarios and transition coverage; the traces go to the job summary.
       # shell: bash adds pipefail, so a failing run is not hidden behind tee.
       - shell: bash

@@ -92,7 +92,9 @@ const GLOBALS: Record<Zone, Readonly<Record<string, string>>> = {
   },
 };
 
-const NO_IO_PACKAGES = { group: ["pg", "pg/**", "kysely", "kysely/**", "nats", "nats/**", "@opentelemetry/**"] };
+const NO_IO_PACKAGES = {
+  group: ["pg", "pg/**", "kysely", "kysely/**", "nats", "nats/**", "@nats-io/**", "@opentelemetry/**"],
+};
 
 /** Imports forbidden beyond Node built-ins (Biome `noNodejsModules`, bare and `node:` forms). */
 const IMPORTS: Record<Zone, readonly { group: readonly string[]; message: string }[]> = {
@@ -433,7 +435,7 @@ const REBINDERS = ["valueOf", "call", "bind", "apply"];
 const GLOBAL_OBJECTS = ["globalThis", "global", "self", "window"] as const;
 /** Packages a zone may not import, beyond Node built-ins. A name ending in `/` forbids its whole scope. */
 const FORBIDDEN_PACKAGES: Record<Zone, readonly string[]> = {
-  domain: ["@temporalio/", "pg", "kysely", "nats", "@opentelemetry/"],
+  domain: ["@temporalio/", "pg", "kysely", "nats", "@nats-io/", "@opentelemetry/"],
   workflow: [
     "@temporalio/activity",
     "@temporalio/client",
@@ -441,6 +443,7 @@ const FORBIDDEN_PACKAGES: Record<Zone, readonly string[]> = {
     "pg",
     "kysely",
     "nats",
+    "@nats-io/",
     "@opentelemetry/",
   ],
 };

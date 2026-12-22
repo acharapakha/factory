@@ -1,0 +1,22 @@
+# Generated from domain-work/machines/item.machine.json by contracts generate.
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:ItemStatus:1
+title: ItemStatus
+description: State of the item machine, or unknown when the reader has no reliable state.
+type: string
+pattern: ^[a-z][a-z0-9_]{0,63}$
+enum:
+  - received
+  - triaging
+  - ready
+  - awaiting_type
+  - running
+  - paused
+  - parked_migration
+  - parked_runtime
+  - delivered
+  - failed
+  - closed
+  - cancelled
+  - unknown
+x-factory-open: true

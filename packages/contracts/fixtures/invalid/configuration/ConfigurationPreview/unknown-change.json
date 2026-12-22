@@ -1,0 +1,8 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "configuration": { "configId": "config-1", "repos": [], "connectors": [], "profileImports": [] },
+    "configDigest": "sha256:abababababababababababababababababababababababababababababababab",
+    "diff": [{ "kind": "repo", "id": "repo-1", "change": "unclassified" }]
+  }
+}
