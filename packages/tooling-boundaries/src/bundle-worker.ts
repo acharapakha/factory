@@ -119,10 +119,6 @@ process.on("disconnect", () => {
 });
 
 process.on("message", async (message: unknown) => {
-  if (message === "close") {
-    process.disconnect?.();
-    return;
-  }
   if (!isRequest(message)) {
     process.send?.({ error: "bundle-worker: expected { zones: [{ zone, entry }], modules: [dir] }" });
     return;

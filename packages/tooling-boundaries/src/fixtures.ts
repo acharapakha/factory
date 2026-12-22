@@ -282,7 +282,7 @@ async function runFixturesParallel(
   let firstError: Error | undefined;
 
   const spawnOne = (): Promise<void> =>
-    new Promise<void>((resolveWorker, rejectWorker) => {
+    new Promise<void>((resolveWorker) => {
       const worker = new Worker(FIXTURE_WORKER, { workerData });
       const dispatch = (): void => {
         if (firstError !== undefined || next >= queue.length) {
@@ -306,7 +306,6 @@ async function runFixturesParallel(
       worker.once("error", (error: unknown) => {
         const err = error instanceof Error ? error : new Error(String(error));
         if (firstError === undefined) firstError = err;
-        rejectWorker(err);
       });
       worker.once("exit", (code) => {
         if (code !== 0 && firstError === undefined) {
@@ -317,7 +316,7 @@ async function runFixturesParallel(
       dispatch();
     });
 
-  await Promise.allSettled(Array.from({ length: concurrency }, spawnOne));
+  await Promise.all(Array.from({ length: concurrency }, spawnOne));
   if (firstError !== undefined) throw firstError;
   return byIndex.flatMap((list) => list ?? []);
 }
