@@ -20,10 +20,22 @@
       "package": "@acharapakha/factory-kernel"
     },
     {
+      "dir": "packages/platform-fault-hook",
+      "kind": "platform",
+      "name": "fault-hook",
+      "package": "@acharapakha/factory-platform-fault-hook"
+    },
+    {
       "dir": "packages/ports",
       "kind": "ports",
       "name": "ports",
       "package": "@acharapakha/factory-ports"
+    },
+    {
+      "dir": "packages/testkit",
+      "kind": "testkit",
+      "name": "testkit",
+      "package": "@acharapakha/factory-testkit"
     },
     {
       "dir": "packages/tooling-boundaries",

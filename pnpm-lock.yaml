@@ -231,7 +231,18 @@ importers:
 
   packages/kernel: {}
 
+  packages/platform-fault-hook: {}
+
   packages/ports: {}
+
+  packages/testkit:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@acharapakha/factory-platform-fault-hook':
+        specifier: workspace:*
+        version: link:../platform-fault-hook
 
   packages/tooling-boundaries:
     dependencies:
