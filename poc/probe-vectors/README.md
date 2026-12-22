@@ -30,5 +30,6 @@ DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock \
 The docker client runs with `DOCKER_CONFIG=/tmp/probe-dockercfg` (an empty config plus the
 buildx plugin link), so no global Docker config is read or changed.
 
-`agy native` (the owner step) is described in the findings under "Owner step"; it needs the
+Since ACH-109 `agy` runs under `sandbox-agy`'s own exceptions: load `images/sandbox-agy/apparmor` first on a host with
+AppArmor. `agy native` (the owner step) is described in the findings under "Owner step"; it needs the
 owner's agy login and real provider egress, so it is not run by this PoC's own commands.
