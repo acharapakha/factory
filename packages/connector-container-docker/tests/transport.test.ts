@@ -73,7 +73,7 @@ for (const status of [101, 200]) {
         if (req.url === "/exec/job/start") {
           res.flushHeaders();
           finish(res);
-        } else res.end(JSON.stringify({ Pid: 42, Running: false, ExitCode: 7 }));
+        } else res.end(JSON.stringify({ ID: "job", ContainerID: "box", Pid: 42, Running: false, ExitCode: 7 }));
       });
       if (status === 101) {
         job.server.on("upgrade", (_req, socket) => {

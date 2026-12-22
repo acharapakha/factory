@@ -27,7 +27,7 @@ import {
 } from "./ownership.ts";
 import { invalid } from "./profile.ts";
 import { type CreateBody, difference, type Observed, observe, type Translator } from "./readback.ts";
-import { execStreams, frames } from "./stream.ts";
+import { execOutcome, execStreams, frames } from "./stream.ts";
 import type { DockerProfileOptions } from "./translate.ts";
 import { type Client, connect, fail, io, type Outcome, ok, readJson, record } from "./transport.ts";
 
@@ -188,7 +188,8 @@ export function containers(options: ContainerOptions, translator: Translator) {
       return ok({ id, name, scope: request.context.scope, imageId });
     }
     if (isUncertain(checked) || state !== "created") return checked;
-    const removed = await client.call("remove", id, "DELETE", `/containers/${id}?force=1&v=1`);
+    // Without force the daemon refuses if someone has started it since the inspection.
+    const removed = await client.call("remove", id, "DELETE", `/containers/${id}?v=1`);
     if (!removed.ok && removed.error.kind !== "not_found") return removed;
     unsettled.delete(key);
     return checked;
@@ -390,10 +391,7 @@ export function containers(options: ContainerOptions, translator: Translator) {
             const now = await look(client, id, seen.labels);
             return now.ok ? ok(now.value.exit.oomKillSeen) : now;
           },
-          ended: async () => {
-            const now = await client.call("inspectExec", execId, "GET", `/exec/${execId}/json`);
-            return now.ok && record(now.value) && now.value.Running === false;
-          },
+          ended: async () => (await execOutcome(client, execId, id)).ok,
           stop: (timeoutMs) => terminate(client, seen, timeoutMs),
         }),
       );
@@ -426,7 +424,10 @@ export function containers(options: ContainerOptions, translator: Translator) {
       const stopped = await terminate(client, seen, timeoutMs);
       if (!stopped.ok) return stopped;
       const now = await look(client, id, seen.labels);
-      return now.ok ? ok(now.value.exit) : now;
+      if (!now.ok) return now;
+      return now.value.running
+        ? fail({ kind: "termination_unconfirmed", id, reason: "the container is running again" })
+        : ok(now.value.exit);
     },
 
     remove: (id, scope, opts) => remove(id, scope, opts?.force === true),

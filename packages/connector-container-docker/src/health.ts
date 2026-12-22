@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ContainerRuntimeHealth } from "@acharapakha/factory-ports/container-runtime";
+import { isEngineId } from "./ownership.ts";
 import { type Client, type DockerEngineOptions, fail, hostFiles, io, type Outcome, ok, record } from "./transport.ts";
 
 export const isolatedModes = {
@@ -27,16 +28,30 @@ const probeLabels = ({ instanceId = "default", now = Date.now }: DockerEngineOpt
   "factory.created_at_ms": String(now()),
 });
 
-/** Remove a probe by the random name it was given, which no other object can have. */
-const removeProbe = ({ call }: Client, type: Probed, name: string) =>
+/** Recognize a probe of this instance. It is only ever removed by the ID found here, which cannot pass to another object. */
+function identifyProbe(options: DockerEngineOptions, raw: unknown) {
+  if (!record(raw) || !isEngineId(raw.Id)) return undefined;
+  const labels = record(raw.Config) ? raw.Config.Labels : raw.Labels;
+  const name = Array.isArray(raw.Names) ? raw.Names[0] : raw.Name;
+  if (!record(labels) || typeof name !== "string" || !probeName.test(name)) return undefined;
+  const { "factory.probe": owner, "factory.created_at_ms": created } = probeLabels(options);
+  return labels["factory.probe"] === owner
+    ? { id: raw.Id, name: name.replace("/", ""), ageMs: Number(created) - Number(labels["factory.created_at_ms"]) }
+    : undefined;
+}
+const inspectProbe = ({ call }: Client, type: Probed, ref: string) =>
   type === "networks"
-    ? call("removeNetwork", name, "DELETE", `/networks/${name}`)
-    : call("remove", name, "DELETE", `/containers/${name}?force=1&v=1`);
+    ? call("inspectNetwork", ref, "GET", `/networks/${ref}`)
+    : call("inspectContainer", ref, "GET", `/containers/${ref}/json`);
+const removeProbe = ({ call }: Client, type: Probed, id: string) =>
+  type === "networks"
+    ? call("removeNetwork", id, "DELETE", `/networks/${id}`)
+    : call("remove", id, "DELETE", `/containers/${id}?force=1&v=1`);
 
 /** Remove the probes that a crash of this instance left behind. */
 async function sweep(client: Client, options: DockerEngineOptions): Promise<Outcome<void>> {
-  const { "factory.probe": owner, "factory.created_at_ms": now } = probeLabels(options);
-  const query = `filters=${encodeURIComponent(JSON.stringify({ label: [`factory.probe=${owner}`] }))}`;
+  const label = [`factory.probe=${probeLabels(options)["factory.probe"]}`];
+  const query = `filters=${encodeURIComponent(JSON.stringify({ label }))}`;
   for (const type of ["networks", "containers"] as const) {
     const found =
       type === "networks"
@@ -45,47 +60,48 @@ async function sweep(client: Client, options: DockerEngineOptions): Promise<Outc
     if (!found.ok) return found;
     if (!Array.isArray(found.value)) return io("invalid Docker list");
     for (const item of found.value) {
-      if (!record(item) || !record(item.Labels) || item.Labels["factory.probe"] !== owner) continue;
-      const name = Array.isArray(item.Names) ? item.Names[0] : item.Name;
-      const age = Number(now) - Number(item.Labels["factory.created_at_ms"] ?? Number.NaN);
-      if (typeof name !== "string" || !probeName.test(name) || !(age > staleMs)) continue;
-      const removed = await removeProbe(client, type, name.replace("/", ""));
-      if (!removed.ok && removed.error.kind !== "not_found") return removed;
+      const stale = identifyProbe(options, item);
+      // Checks can overlap, so another one may be removing it too. The next check tries again.
+      if (stale && stale.ageMs > staleMs) await removeProbe(client, type, stale.id);
     }
   }
   return ok(undefined);
 }
 
-/** Create a probe, look at it and remove it, also when the daemon's reply to any step was lost. */
+/** Create a probe, look at it and remove it. One that cannot be recognized is left for a later sweep. */
 async function withProbe(
   client: Client,
+  options: DockerEngineOptions,
   type: Probed,
   create: (name: string) => Promise<Outcome<unknown>>,
-  look: (name: string) => Promise<Outcome<unknown>>,
+  start: (id: string) => Promise<Outcome<unknown>> = async () => ok(undefined),
 ): Promise<Outcome<unknown>> {
   const name = `factory-probe-${randomUUID()}`;
-  const created = await create(name);
+  const reply = await create(name);
+  const created = !reply.ok || (record(reply.value) && isEngineId(reply.value.Id)) ? reply : io("invalid probe ID");
   if (!created.ok && !["io", "unavailable", "timeout"].includes(created.error.kind)) return created;
-  const seen = created.ok ? await look(name) : created;
-  const removed = await removeProbe(client, type, name);
-  // A lost create may never have happened.
-  return removed.ok || (!created.ok && removed.error.kind === "not_found") ? seen : removed;
+  const id = created.ok && record(created.value) ? String(created.value.Id) : undefined;
+  const started = id ? await start(id) : created;
+  // The daemon may have created it before the reply was lost, and then only its name is known.
+  const seen = await inspectProbe(client, type, id ?? name);
+  if (!seen.ok) return id ? seen : created;
+  const probe = identifyProbe(options, seen.value);
+  if (probe?.name !== name || (id && probe.id !== id)) return io("the probe reads back as another object");
+  const removed = await removeProbe(client, type, probe.id);
+  if (!removed.ok) return removed;
+  return started.ok ? seen : started;
 }
 
 async function gateway(client: Client, options: DockerEngineOptions): Promise<Outcome<void>> {
   const { call } = client;
-  const seen = await withProbe(
-    client,
-    "networks",
-    (name) =>
-      call("createNetwork", name, "POST", "/networks/create", {
-        Name: name,
-        Driver: "bridge",
-        Internal: true,
-        Options: isolatedModes,
-        Labels: probeLabels(options),
-      }),
-    (name) => call("inspectNetwork", name, "GET", `/networks/${name}`),
+  const seen = await withProbe(client, options, "networks", (name) =>
+    call("createNetwork", name, "POST", "/networks/create", {
+      Name: name,
+      Driver: "bridge",
+      Internal: true,
+      Options: isolatedModes,
+      Labels: probeLabels(options),
+    }),
   );
   if (!seen.ok) return seen;
   return isolated(seen.value)
@@ -103,6 +119,7 @@ async function probe(client: Client, options: DockerEngineOptions): Promise<Outc
     return io("AppArmor probe requires a trusted local image ID");
   const seen = await withProbe(
     client,
+    options,
     "containers",
     (name) =>
       call("createContainer", image, "POST", `/containers/create?name=${name}`, {
@@ -119,10 +136,7 @@ async function probe(client: Client, options: DockerEngineOptions): Promise<Outc
           LogConfig: { Type: "none" },
         },
       }),
-    async (name) => {
-      const started = await call("startProbe", name, "POST", `/containers/${name}/start`);
-      return started.ok ? call("inspectContainer", name, "GET", `/containers/${name}/json`) : started;
-    },
+    (id) => call("startProbe", id, "POST", `/containers/${id}/start`),
   );
   if (!seen.ok) return seen.error.kind === "start_failed" ? ok([]) : seen;
   if (!record(seen.value) || typeof seen.value.AppArmorProfile !== "string") return io("invalid AppArmor readback");
@@ -185,10 +199,10 @@ export function healthCheck(options: DockerEngineOptions) {
     const { ID, CgroupVersion } = info.value;
     const has = securityOptions(info.value);
     if (typeof ID !== "string" || !ID.trim() || !has) return io("invalid Docker identity or security options");
+    const swept = await sweep(client, options);
+    if (!swept.ok) return swept;
     const key = JSON.stringify([ID, Version, ApiVersion]);
     if (key !== verified) {
-      const swept = await sweep(client, options);
-      if (!swept.ok) return swept;
       const result = await gateway(client, options);
       if (!result.ok) return result;
       verified = key;

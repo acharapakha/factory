@@ -118,12 +118,11 @@ export function networks(options: NetworkOptions) {
 
   /**
    * Everything attached, running or not. The network filter misses a container that was never started,
-   * so the scope's own containers are listed as well.
+   * so those are listed as well, whoever made them.
    */
-  async function attached({ client, id, name, scope }: Network): Promise<Outcome<Map<string, Identity | undefined>>> {
-    const label = Object.entries(memberLabels(instanceId, scope)).map(([key, value]) => `${key}=${value}`);
+  async function attached({ client, id, name }: Network): Promise<Outcome<Map<string, Identity | undefined>>> {
     const found = new Map<string, Identity | undefined>();
-    for (const filters of [{ network: [id] }, { label }]) {
+    for (const filters of [{ network: [id] }, { status: ["created"] }]) {
       const query = encodeURIComponent(JSON.stringify(filters));
       const result = await client.call("listContainers", "", "GET", `/containers/json?all=true&filters=${query}`);
       if (!result.ok) return result;

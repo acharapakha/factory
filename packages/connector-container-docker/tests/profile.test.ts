@@ -121,7 +121,6 @@ function fixture(t: TestContext, policy: ImageClassPolicy = manifest) {
     "/version": { Version: "28.0.0", ApiVersion: "1.48" },
     "/info": { ID: "engine", SecurityOptions: ["name=seccomp"] },
     "/networks/create": { Id: probe },
-    "/networks/probe": network,
     "/networks?filters": [],
     "/containers/json?all=true&filters": [],
     [`/networks/${networkId}`]: network,
@@ -151,7 +150,11 @@ function fixture(t: TestContext, policy: ImageClassPolicy = manifest) {
     },
     transport: async (request) => {
       calls.push(request);
-      const value = routes[request.path.replace(/(filters)=.+$/, "$1").replace(/factory-probe-.+$/, "probe")];
+      if (request.path === "/networks/create") {
+        assert.ok(isRecord(request.body));
+        routes[`/networks/${probe}`] = { ...network, Id: probe, Name: request.body.Name, Labels: request.body.Labels };
+      }
+      const value = routes[request.path.replace(/(filters)=.+$/, "$1")];
       return {
         statusCode:
           request.method === "DELETE" ? 204 : value === undefined ? 404 : request.method === "POST" ? 201 : 200,
@@ -364,7 +367,7 @@ for (const kind of ["sandbox", "resource"] as const) {
     const leaf = kind === "resource" ? data : home;
     const transport = options.transport;
     options.transport = async (request) => {
-      if (request.method === "DELETE" && request.path.startsWith("/networks/factory-probe-")) {
+      if (request.method === "DELETE" && request.path === `/networks/${probe}`) {
         rmSync(leaf, { recursive: true });
         symlinkSync(join(project, "runs/run/journal"), leaf);
       }

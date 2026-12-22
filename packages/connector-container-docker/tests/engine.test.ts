@@ -21,6 +21,8 @@ const modes = {
   "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
   "com.docker.network.bridge.gateway_mode_ipv6": "isolated",
 };
+const isEngineObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 const network = { Internal: true, Options: modes, IPAM: { Config: [{ Subnet: "172.20.0.0/16" }] } };
 const version = { Version: "28.0.0", ApiVersion: "1.48" };
 const info = { ID: "engine", SecurityOptions: ["name=seccomp,profile=builtin"], CgroupVersion: "2" };
@@ -32,6 +34,7 @@ function fixture(
   options: Partial<docker.DockerEngineOptions> = {},
 ) {
   const calls: docker.EngineRequest[] = [];
+  let made: Record<string, unknown> = {};
   const routes: Record<string, () => docker.EngineResponse> = {
     "GET /version": () => reply(version),
     "GET /info": () => reply(info),
@@ -50,7 +53,7 @@ function fixture(
     path
       .replace(/^\/containers\/create\?name=.+$/, "/containers/create")
       .replace(/\?.*filters=.+$/, "?label")
-      .replace(/factory-probe-[a-f0-9-]+/, "probe");
+      .replace(/factory-probe-[a-f0-9-]+|[ab]{64}/, "probe");
   const engine = docker.dockerEngine({
     fs: {
       isSocket: async (path) => !path.endsWith("regular"),
@@ -64,9 +67,21 @@ function fixture(
     ...options,
     transport: async (request) => {
       calls.push(request);
+      if (request.path.startsWith("/networks/create") || request.path.startsWith("/containers/create")) {
+        assert.ok(isEngineObject(request.body));
+        const query = new URL(request.path, "http://local").searchParams;
+        made = { Name: request.body.Name ?? query.get("name"), Labels: request.body.Labels };
+      }
       const route = routes[`${request.method} ${plain(request.path)}`];
       if (!route) throw new Error("unexpected request");
-      return route();
+      const answer = route();
+      if (request.method !== "GET" || !plain(request.path).includes("/probe") || answer.statusCode !== 200)
+        return answer;
+      // The daemon reports a probe with the name and labels it was created with.
+      let text = "";
+      for await (const chunk of answer.body) text += Buffer.from(chunk).toString();
+      const Id = request.path.startsWith("/networks") ? netId : probeId;
+      return reply({ Id, ...made, ...JSON.parse(text) });
     },
   });
   return { engine, calls, paths: () => calls.map((call) => `${call.method} ${plain(call.path)}`) };
@@ -198,34 +213,30 @@ describe("probe recovery", () => {
     const create = `POST /${resource}/create`;
     const suffix = resource === "containers" ? "?force=1&v=1" : "";
     const remove = `DELETE /${resource}/probe${suffix}`;
-    test(`lost ${kind} create replies trigger cleanup by the original name`, async () => {
-      for (const lost of [
-        () => {
-          throw new Error("dropped");
-        },
-        () => ({ statusCode: 201, body: bytes(Buffer.from("{")) }),
-      ]) {
+    test(`lost ${kind} create replies are resolved by name and cleaned up by ID`, async () => {
+      const inspect = `GET /${resource}/probe${resource === "containers" ? "/json" : ""}`;
+      for (const [lost, seen, removed] of [
+        [() => assert.fail("dropped"), {}, true],
+        [() => ({ statusCode: 201, body: bytes(Buffer.from("{")) }), {}, true],
+        [() => reply({}, 201), {}, true],
+        // Whatever has the name now, only a probe with this instance's label may go.
+        [() => assert.fail("dropped"), { Labels: {} }, false],
+        [() => assert.fail("dropped"), undefined, false],
+      ] as const) {
         const { engine, calls } = fixture(
-          {
-            ...armor,
-            [create]: lost,
-            [remove]: () => reply({}, 404),
-          },
+          { ...armor, [create]: lost, [inspect]: () => (seen ? reply(seen) : reply({}, 404)) },
           { probeImageId: image },
         );
         const result = await engine.health();
         assert.equal(result.status, "unavailable");
         assert.notEqual(result.reason, "not_found");
-        const request = calls.find((c) => c.path.startsWith(`/${resource}/create`));
-        assert.ok(request);
-        const name =
-          resource === "containers"
-            ? new URL(request.path, "http://local").searchParams.get("name")
-            : (request.body as { Name: string }).Name;
-        assert.ok(name);
-        assert.match(name, /^factory-probe-[a-f0-9-]+$/);
-        assert.equal(calls.at(-1)?.path, `/${resource}/${name}${suffix}`);
-        assert.equal(calls.at(-1)?.method, "DELETE");
+        const after = calls.slice(calls.findIndex((c) => c.path.startsWith(`/${resource}/create`)) + 1);
+        assert.match(after[0]?.path ?? "", new RegExp(`^/${resource}/factory-probe-[a-f0-9-]{36}`));
+        const id = resource === "networks" ? netId : probeId;
+        assert.deepEqual(
+          after.slice(1).map((c) => `${c.method} ${c.path}`),
+          removed ? [`DELETE /${resource}/${id}${suffix}`] : [],
+        );
       }
     });
     test(`${kind} cleanup failures take precedence over lost create replies`, async () => {
@@ -353,7 +364,11 @@ function execution(
     "POST /exec/job/start": () => ({ statusCode: opts.status ?? 101, contentType: "text/plain", body }),
     "GET /exec/job/json":
       opts.inspectReply ??
-      (() => reply(opts.inspect ?? { Pid: 123, Running: false, ExitCode: 17 }, opts.inspectStatus)),
+      (() =>
+        reply(
+          { ID: "job", ContainerID: "box", ...(opts.inspect ?? { Pid: 123, Running: false, ExitCode: 17 }) },
+          opts.inspectStatus,
+        )),
   });
   const run = (scanner?: OutputScanner, signal?: AbortSignal) =>
     engine.execStream({
@@ -414,6 +429,8 @@ describe("non-TTY exec", () => {
       [200, { Running: true, Pid: 2, ExitCode: 0 }, "invalid_state"],
       [200, { Running: false, Pid: 2, ExitCode: null }, "io"],
       [200, { Running: false, Pid: -1, ExitCode: 0 }, "io"],
+      [200, { ID: "other", Running: false, Pid: 2, ExitCode: 0 }, "io"],
+      [200, { ContainerID: "other", Running: false, Pid: 2, ExitCode: 0 }, "io"],
     ] as const) {
       const job = execution(bytes(), { inspectStatus, inspect });
       assert.equal(failure(await job.run()).kind, expected);
@@ -458,7 +475,7 @@ describe("non-TTY exec", () => {
     const job = execution(bytes(), {
       inspectReply: () => {
         controller.abort();
-        return reply({ Running: false, Pid: 2, ExitCode: 0 });
+        return reply({ ID: "job", ContainerID: "box", Running: false, Pid: 2, ExitCode: 0 });
       },
       confirm: false,
     });

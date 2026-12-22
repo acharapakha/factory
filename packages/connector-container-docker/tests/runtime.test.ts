@@ -64,8 +64,10 @@ class Daemon {
   /** Changes what a container inspection reports. */
   tamper: (container: Json) => void = () => {};
   /** The exit code and output of an exec. The readiness check runs as an exec too. */
-  exec: (cmd: unknown[]) => { code?: number; output?: AsyncIterable<Uint8Array>; running?: boolean } = () => ({});
-  readonly #execs = new Map<string, unknown[]>();
+  exec: (cmd: unknown[]) => { code?: number; output?: AsyncIterable<Uint8Array>; running?: boolean; seen?: Json } =
+    () => ({});
+  readonly #execs = new Map<string, { cmd: unknown[]; container: string }>();
+  readonly #probes = new Set<string>();
   #next = 1;
 
   readonly transport = async (request: EngineRequest) => {
@@ -91,9 +93,11 @@ class Daemon {
     if (kind === "info") return [200, this.info];
     if (kind === "images") return [200, { Id: imageId, Os: "linux", Architecture: "arm64", Config: { Env: imageEnv } }];
     if (kind === "exec") {
-      const run = this.exec(this.#execs.get(key) ?? []);
+      const { cmd = [], container } = this.#execs.get(key) ?? {};
+      const run = this.exec(cmd);
       if (action === "start") return [101, run.output ?? (async function* () {})()];
-      return [200, { Pid: 9, Running: run.running ?? false, ExitCode: run.running ? null : (run.code ?? 0) }];
+      const ended = { Running: run.running ?? false, ExitCode: run.running ? null : (run.code ?? 0) };
+      return [200, { ID: key, ContainerID: container, Pid: 9, ...ended, ...run.seen }];
     }
     const store = kind === "networks" ? this.networks : this.containers;
     if (key === "create") {
@@ -101,6 +105,7 @@ class Daemon {
       const name = `${kind === "networks" ? "" : "/"}${request.Name ?? new URLSearchParams(query).get("name")}`;
       if ([...store.values()].some((item) => item.Name === name)) return [409, {}];
       const Id = (this.#next++).toString(16).padStart(64, "0");
+      if (name.includes("factory-probe-")) this.#probes.add(Id).add(name);
       if (kind === "networks") {
         store.set(Id, { ...request, Id, IPAM: { Config: [{}] }, Containers: {} });
         return [201, { Id }];
@@ -154,14 +159,15 @@ class Daemon {
       const Id = (this.#next++).toString(16).padStart(64, "e");
       const { Cmd } = json(body);
       assert.ok(Array.isArray(Cmd));
-      this.#execs.set(Id, Cmd);
+      this.#execs.set(Id, { cmd: Cmd, container: String(item.Id) });
       return [201, { Id }];
     }
     return [action === "wait" || action === "connect" || action === "disconnect" ? 200 : 204];
   }
 
   /** Everything deleted, except the probes of the health check. */
-  removed = () => this.calls.filter((call) => /^DELETE (?!.*factory-probe-)/.test(call));
+  removed = () =>
+    this.calls.filter((call) => call.startsWith("DELETE") && !this.#probes.has(call.split(/[/?]/)[2] ?? ""));
   did = (prefix: string) => this.calls.some((call) => call.startsWith(prefix));
 }
 
@@ -503,6 +509,24 @@ test("reconciling never removes a container that has started", async (t) => {
   assert.equal(daemon.containers.size, 1);
 });
 
+// Why: another process can start the container between the inspection and the removal. Without force the
+// engine refuses to remove it then.
+test("a mismatched container that starts meanwhile survives reconciliation", async (t) => {
+  const { daemon, runtime, make } = setup(t);
+  const { spec, box } = await sandbox(runtime);
+  const { id } = value(box);
+  const other = make();
+  await other.createSandbox(spec);
+  daemon.tamper = (c) => Object.assign(json(c.HostConfig), { Privileged: true });
+  daemon.on.set(`DELETE /containers/${id}`, ({ path }) => {
+    if (!path.includes("force")) return [409, {}];
+    daemon.containers.delete(id);
+    return [204];
+  });
+  assert.equal((await other.reconcileContainer("box", scope)).ok, false);
+  assert.ok(daemon.containers.has(id));
+});
+
 // Why: the daemon's text can quote a request or a process, in any form and long after the request is forgotten.
 test("no text from the daemon and no foreign label reaches a caller", async (t) => {
   const { daemon, runtime, make } = setup(t);
@@ -543,6 +567,29 @@ test("a forced network removal leaves a foreign container attached", async (t) =
   daemon.on.set("GET /containers/json", () => [200, [{ Id: "c".repeat(64), Labels: {} }]]);
   assert.equal(error(await runtime.removeNetwork(net.id, netScope, { force: true })).kind, "network_in_use");
   assert.ok(!daemon.did("DELETE") && !daemon.did("POST"));
+});
+
+// Why: the engine's network filter leaves out containers that never started, and deleting their network
+// would keep them from ever starting.
+test("a forced network removal finds a foreign container that never started", async (t) => {
+  const { daemon, runtime } = setup(t);
+  const net = value(await runtime.createNetwork({ operationId: "net", scope: netScope }));
+  const foreign = {
+    Id: "c".repeat(64),
+    Name: "/foreign",
+    Labels: {},
+    NetworkSettings: { Networks: { [net.name]: { NetworkID: "" } } },
+  };
+  // Answer each filter as the engine does.
+  daemon.on.set("GET /containers/json", ({ path }) => [
+    200,
+    JSON.stringify(json(JSON.parse(new URLSearchParams(path.split("?")[1]).get("filters") ?? "{}")).status) ===
+    '["created"]'
+      ? [foreign]
+      : [],
+  ]);
+  assert.equal(error(await runtime.removeNetwork(net.id, netScope, { force: true })).kind, "network_in_use");
+  assert.ok(!daemon.did("DELETE"));
 });
 
 // Why: a network can be an orphan in the control state while one of its containers was just kept.
@@ -602,6 +649,16 @@ test("a stop and kill without effect are never reported as a stop", async (t) =>
   assert.equal(error(await runtime.stop(id, scope)).kind, "termination_unconfirmed");
 });
 
+// Why: something can start it again right after the stop, and an answer without an exit code would hide that.
+test("a container seen running after its confirmed stop is not reported as stopped", async (t) => {
+  const { daemon, runtime, id } = await running(t);
+  let looks = 0;
+  daemon.tamper = (c) => {
+    if (daemon.did(`POST /containers/${id}/stop`) && ++looks > 1) json(c.State).Running = true;
+  };
+  assert.equal(error(await runtime.stop(id, scope)).kind, "termination_unconfirmed");
+});
+
 // Why: only the container that was asked to stop can prove that it did.
 for (const [what, change] of [
   ["ID", (c) => Object.assign(c, { Id: "d".repeat(64) })],
@@ -652,6 +709,26 @@ for (const [name, policy, still, outcome, stops] of [
   });
 }
 
+// Why: before its process exists an exec already reads as not running, and it may still start.
+for (const [what, seen] of [
+  ["never started", { Pid: 0, ExitCode: null }],
+  ["has no exit code", { ExitCode: null }],
+  ["is another exec", { ID: "d".repeat(64) }],
+  ["ran in another container", { ContainerID: "d".repeat(64) }],
+] satisfies [string, Json][]) {
+  test(`cancelling cannot call an exec ended that ${what}`, async (t) => {
+    const { daemon, runtime, id, owner } = await resource(t);
+    value(await runtime.start(id, owner));
+    const closed = new AbortController();
+    daemon.exec = () => ({ output: forever(closed.signal), seen });
+    const exec = value(await runtime.exec(id, owner, { argv: ["client"], cancelPolicy: "confirm_only" }));
+    const cancelled = exec.cancel();
+    closed.abort();
+    assert.equal(error(await cancelled).kind, "termination_unconfirmed");
+    assert.equal((await exec.wait()).ok, false);
+  });
+}
+
 // Why: a caller may read only the first line. The rest must not block the exec from finishing.
 test("a reader that stops early does not stall the exec", { timeout: 5000 }, async (t) => {
   const { daemon, runtime, id } = await running(t);
@@ -667,29 +744,45 @@ test("a reader that stops early does not stall the exec", { timeout: 5000 }, asy
 });
 
 // Why: a crash between creating a probe and deleting it leaves an object no other process knows about.
-test("the first health check removes stale probes of this instance and nothing else", async (t) => {
-  const { daemon, runtime, make } = setup(t, { now: () => 10_000_000 });
-  const removal = "DELETE /networks/factory-probe-";
-  daemon.on.set(removal, () => {
+test("health checks remove this instance's probes once they are stale, and nothing else", async (t) => {
+  let now = 10_000_000;
+  const { daemon, runtime, make } = setup(t, { now: () => now });
+  daemon.on.set("DELETE /networks/", () => {
     throw new Error("crashed");
   });
   assert.equal((await runtime.health()).status, "unavailable");
   daemon.on.clear();
-  const [stale] = daemon.networks.values();
-  assert.ok(stale);
-  const copy = (Id: string, change: Json, label: Json) =>
-    daemon.networks.set(Id, {
-      ...stale,
-      Id,
-      Name: `factory-probe-${randomUUID()}`,
-      ...change,
-      Labels: { ...labelsOf(stale), ...label },
-    });
-  labelsOf(stale)["factory.created_at_ms"] = "1";
-  const old = { "factory.created_at_ms": "1" };
-  copy("fresh", {}, { "factory.created_at_ms": "9999999" });
-  copy("foreign", {}, { ...old, "factory.probe": "other" });
-  copy("renamed", { Name: "other" }, old);
-  assert.equal((await make().health()).status, "ok");
-  assert.deepEqual([...daemon.networks.keys()], ["fresh", "foreign", "renamed"]);
+  const [left] = daemon.networks.values();
+  assert.ok(left);
+  const copy = (digit: string, change: Json, label: Json = {}) => {
+    const Id = digit.repeat(64);
+    const Labels = { ...labelsOf(left), ...label };
+    daemon.networks.set(Id, { ...left, Id, Name: `factory-probe-${randomUUID()}`, ...change, Labels });
+    return Id;
+  };
+  const kept = [copy("a", {}, { "factory.probe": "other" }), copy("b", { Name: "other" })];
+  // It may belong to a check that is still running, so it stays until it is old enough.
+  const restarted = make();
+  now += 60_000;
+  assert.equal((await restarted.health()).status, "ok");
+  assert.deepEqual([...daemon.networks.keys()], [left.Id, ...kept]);
+  now += 300_000;
+  assert.equal((await restarted.health()).status, "ok");
+  assert.deepEqual([...daemon.networks.keys()], kept);
+});
+// Why: a name can pass to another container after it was listed. An ID cannot.
+test("a container that took over the name of a stale probe is left alone", async (t) => {
+  const { daemon, runtime } = setup(t, { now: () => 10_000_000 });
+  const Name = `/factory-probe-${randomUUID()}`;
+  const Id = "a".repeat(64);
+  daemon.containers.set(Id, { Id, Name });
+  const stale = {
+    Id: "b".repeat(64),
+    Names: [Name],
+    Labels: { "factory.probe": "local", "factory.created_at_ms": "1" },
+  };
+  daemon.on.set("GET /containers/json", () => [200, [stale]]);
+  assert.equal((await runtime.health()).status, "ok");
+  assert.ok(daemon.did(`DELETE /containers/${stale.Id}`));
+  assert.ok(daemon.containers.has(Id));
 });

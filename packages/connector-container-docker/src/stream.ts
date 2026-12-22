@@ -102,11 +102,18 @@ async function demux(body: AsyncIterable<Uint8Array>, emit: ReturnType<typeof ou
   return stdout.ok ? emit("stderr") : stdout;
 }
 
-async function outcome(client: Client, id: string, signal?: AbortSignal): Promise<Outcome<number>> {
+/** The exit code of an exec, only if it is this exec, it ran and it has ended. */
+export async function execOutcome(
+  client: Client,
+  id: string,
+  containerId: string,
+  signal?: AbortSignal,
+): Promise<Outcome<number>> {
   const inspected = await client.call("inspectExec", id, "GET", `/exec/${id}/json`, undefined, signal);
   if (!inspected.ok) return inspected;
   if (!record(inspected.value)) return io("invalid exec inspection");
-  const { Pid, Running, ExitCode } = inspected.value;
+  const { ID, ContainerID, Pid, Running, ExitCode } = inspected.value;
+  if (ID !== id || ContainerID !== containerId) return io("the exec reads back as another one");
   if (Running === true) return invalidState(id);
   if (Running === false && Pid === 0)
     return fail({ kind: "exec_failed", id, reason: "daemon did not start the process" });
@@ -158,7 +165,7 @@ export function execStreams() {
     const streamed = response.ok
       ? await demux(response.value.body, emit).catch(() => io("exec stream failed"))
       : response;
-    const result = streamed.ok ? await outcome(client, id, signal) : streamed;
+    const result = streamed.ok ? await execOutcome(client, id, containerId, signal) : streamed;
     const rejected = !response.ok && response.error.kind === "invalid_state";
     if (!signal?.aborted && (result.ok || result.error.kind === "exec_failed" || rejected)) return result;
 

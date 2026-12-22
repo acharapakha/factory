@@ -42,4 +42,4 @@ Text from the daemon can quote a request, so none of it is passed on: errors car
 
 ## State
 
-An engine remembers the last verified daemon identity and version and the exec IDs it has started. A runtime also remembers the request behind each container it created. Probe networks and containers are temporary. They carry a `factory.probe` label with the instance, and the first health check of an instance removes its own probes that are older than five minutes.
+An engine remembers the last verified daemon identity and version and the exec IDs it has started. A runtime also remembers the request behind each container it created. Probe networks and containers are temporary. They carry a `factory.probe` label with the instance, and every health check removes those of its own instance that are older than five minutes. A probe is removed only by its ID, after its label and name were checked.
