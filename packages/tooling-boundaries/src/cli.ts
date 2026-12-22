@@ -6,6 +6,7 @@ import { CHECKS, type CheckId } from "./checks.ts";
 import { FIXTURES_DIR, type FixtureMode, runFixtures } from "./fixtures.ts";
 import { formatRun, runGate } from "./gate.ts";
 import { writeGenerated } from "./generate.ts";
+import { protectedSummary } from "./protected.ts";
 import { discover } from "./workspace.ts";
 
 const USAGE = `Usage:
@@ -14,7 +15,9 @@ const USAGE = `Usage:
   boundaries generate [--root <dir>]
       Writes the generated files from the charters. C2 fails when they are stale.
   boundaries fixtures [--isolated | --combined] [--dir <fixtures>]
-      Proves every check still catches its fixtures. Both modes run unless one is named.`;
+      Proves every check still catches its fixtures. Both modes run unless one is named.
+  boundaries protected --base <rev> [--root <dir>]
+      Prints, as Markdown, every protected path changed from <rev> to HEAD and the generated diff.`;
 
 /** The nearest folder at or above `from` that holds pnpm-workspace.yaml, else `from`. */
 function workspaceRoot(from: string): string {
@@ -71,6 +74,17 @@ function main(argv: readonly string[]): number {
     const failed = results.filter((r) => !r.ok).length;
     process.stdout.write(`fixtures ${failed === 0 ? "passed" : `failed: ${failed} of ${results.length}`}\n`);
     return failed === 0 ? 0 : 1;
+  }
+  if (command === "protected") {
+    const { values } = parseArgs({
+      args: [...rest],
+      options: { base: { type: "string" }, root: { type: "string" } },
+    });
+    if (values.base === undefined || values.base.startsWith("-"))
+      return usage("--base needs a revision, such as HEAD^1");
+    const root = values.root === undefined ? workspaceRoot(process.cwd()) : resolve(values.root);
+    process.stdout.write(`${protectedSummary(root, values.base)}\n`);
+    return 0;
   }
   return usage(command === undefined ? "no command" : `unknown command ${command}`);
 }

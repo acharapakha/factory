@@ -1,0 +1,7 @@
+# Fixture: the **/CHARTER.md line is missing, so C10 must fail.
+/packages/tooling-boundaries/** @fixture-owner
+/.dependency-cruiser.cjs @fixture-owner
+/biome.json @fixture-owner
+/packages/contracts/schemas/** @fixture-owner
+/.github/** @fixture-owner
+/evals/** @fixture-owner

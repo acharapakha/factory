@@ -4,7 +4,7 @@ import { emptySections, parseCharter } from "./charter.ts";
 import { DEPENDENCY_FIELDS, DEV_ONLY_KINDS, type Unit } from "./workspace.ts";
 
 /** The checks implemented so far. */
-export const CHECKS = ["C1", "C2", "C9"] as const;
+export const CHECKS = ["C1", "C2", "C9", "C10"] as const;
 export type CheckId = (typeof CHECKS)[number];
 
 /** Every rule each check can report. The fixture runner proves each one with a fixture. */
@@ -22,6 +22,7 @@ export const RULES = {
     "cowrite-table-drift",
   ],
   C9: ["dev-only-in-runtime-deps"],
+  C10: ["protected-glob-unowned"],
 } as const satisfies Record<CheckId, readonly string[]>;
 export type Rule = (typeof RULES)[CheckId][number];
 
