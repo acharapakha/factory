@@ -398,6 +398,14 @@ test("a daemon error cannot repeat a value from the environment", async (t) => {
   daemon.on.set(`POST /containers/${id}/exec`, () => [500, { message: "bad value canary-second" }]);
   const exec = await runtime.exec(id, scope, { argv: ["agent"], env: { FACTORY_RUN_TOKEN: "canary-second" } });
   assert.doesNotMatch(JSON.stringify(exec), /canary/);
+  daemon.on.clear();
+  daemon.on.set("POST /exec/", () => [500, { message: "bad value canary-second" }]);
+  const failing = value(
+    await runtime.exec(id, scope, { argv: ["agent"], env: { FACTORY_RUN_TOKEN: "canary-second" } }),
+  );
+  const ended = await failing.wait();
+  assert.equal(ended.ok, false);
+  assert.doesNotMatch(JSON.stringify(ended), /canary/);
 });
 
 // Why: the daemon rejects a repeated attach or detach, but the caller's request is already met.

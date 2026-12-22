@@ -344,7 +344,8 @@ export function containers(options: ContainerOptions, translator: Translator): O
       const body = translator.exec({ status: "running", operationId, context, handle }, request);
       if (!body.ok) return body;
       if (request.signal?.aborted) return io("exec aborted");
-      const connection = await open([...secretsOf(id), ...envSecrets(body.value.Env)]);
+      const secrets = [...secretsOf(id), ...envSecrets(body.value.Env)];
+      const connection = await open(secrets);
       if (!connection.ok) return connection;
       const reply = await connection.value.call("createExec", id, "POST", `/containers/${id}/exec`, body.value);
       if (!reply.ok) return reply;
@@ -358,7 +359,7 @@ export function containers(options: ContainerOptions, translator: Translator): O
           scanner: request.outputScanner ?? known.scanner,
           oomBefore: seen.exit.oomKillSeen,
           sandbox: context.kind === "sandbox",
-          stream: (stream) => execStreams(secretsOf(id))(async () => ok(client), stream),
+          stream: (stream) => execStreams(secrets)(async () => connection, stream),
           oomKilled: async () => {
             const now = await look(client, id);
             return now.ok ? ok(now.value.exit.oomKillSeen) : now;
