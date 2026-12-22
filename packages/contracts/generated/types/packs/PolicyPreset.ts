@@ -31,7 +31,5 @@ export interface PolicyPreset {
   /**
    * Effect tier overrides may only tighten. The pack validator must enforce this against the baseline effect tiers.
    */
-  tierOverrides: {
-    [k: string]: "T1" | "T2" | "T3" | undefined;
-  };
+  tierOverrides: Readonly<Record<string, "T1" | "T2" | "T3">>;
 }

@@ -29,13 +29,14 @@ export interface WorkTypePackEntry {
     "poc.time_box"?: Duration;
     "channel.ask_deadline"?: Duration;
     "policy.hard_deny"?: Id[];
-    "project.bindings.{role}"?: {
-      [k: string]:
-        | {
-            chain: string[];
-            distinct_provider_from?: string;
-          }
-        | undefined;
-    };
+    "project.bindings.{role}"?: Readonly<
+      Record<
+        string,
+        {
+          chain: string[];
+          distinct_provider_from?: string;
+        }
+      >
+    >;
   };
 }
