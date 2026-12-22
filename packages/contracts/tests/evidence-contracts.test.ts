@@ -1172,6 +1172,18 @@ test("interpretation-citation requires every interpretation on an EvidenceView p
     alteredQuote.violations.map((v) => v.rule),
     ["interpretation-citation"],
   );
+
+  // Split surrogate pairs never match well-formed emoji text.
+  const emojiCitation: contracts.Citation = { ...citation, text: "Ship it 😀" };
+  const loneSurrogateQuote = contracts.validateToolOutput("evidence_read", {
+    entries: [{ ...entry, body: { ...entry.body, quote: "\uD83D" } }],
+    citations: [emojiCitation],
+  });
+  assert.equal(loneSurrogateQuote.ok, false);
+  assert.deepEqual(
+    loneSurrogateQuote.violations.map((v) => v.rule),
+    ["interpretation-citation"],
+  );
 });
 
 // Why: a reported entry must carry at least one evidence item and an unverified entry must carry a non-blank
@@ -1680,17 +1692,36 @@ test("entry-standing derives standing in ledger order across all orders of confi
   }
 
   for (const seq of sequences) {
-    const followUps = seq.map((op, i) => makeFollowUp(op, i + 1));
+    const followUps = seq.map((op, i) => {
+      const before = expectedStanding(seq.slice(0, i));
+      const after = expectedStanding(seq.slice(0, i + 1));
+      const disputed = before === "user_confirmed" && op === "refute";
+      return { ...makeFollowUp(op, i + 1), effective: before !== after || disputed, disputed };
+    });
+    const disputed = followUps.some((f) => f.disputed);
     const want = expectedStanding(seq);
     assert.deepEqual(
-      contracts.checkRules({ ...baseClaim, standing: want, followUps }),
+      contracts.checkRules({ ...baseClaim, standing: want, disputed, followUps }),
       [],
       `sequence [${seq.join(", ")}] should accept derived standing ${want}`,
     );
+    for (const [i, f] of followUps.entries()) {
+      for (const field of ["effective", "disputed"] as const) {
+        const flipped = followUps.with(i, { ...f, [field]: !f[field] });
+        assert.ok(
+          contracts
+            .checkRules({ ...baseClaim, standing: want, disputed, followUps: flipped })
+            .some((v) => v.rule === "entry-standing"),
+          `sequence [${seq.join(", ")}] must reject flipped ${field} at ${i}`,
+        );
+      }
+    }
     for (const other of ALL_STANDINGS) {
       if (other === want) continue;
       assert.ok(
-        contracts.checkRules({ ...baseClaim, standing: other, followUps }).some((v) => v.rule === "entry-standing"),
+        contracts
+          .checkRules({ ...baseClaim, standing: other, disputed, followUps })
+          .some((v) => v.rule === "entry-standing"),
         `sequence [${seq.join(", ")}] must reject standing ${other} (expected ${want})`,
       );
     }
@@ -2090,5 +2121,125 @@ test("entry-standing enforces verified birth check outcome and subject binding w
       citations: [],
     }).ok,
     true,
+  );
+});
+
+// Why: a follow-up that flagged a dispute without changing standing (disputed: true) must leave
+// standing intact and require entry.disputed === true, effective === true, and a non-owner non-confirming
+// follow-up; an owner citation on a page must match the producer's actorId and instanceId.
+test("entry-standing honors followUp.disputed and requires matching owner actorId on EvidenceView pages", () => {
+  const trustedService: contracts.ActorRef = { instanceId: "inst-1", actorId: "checker-1", kind: "service" };
+  const otherHuman: contracts.ActorRef = { instanceId: "inst-1", actorId: "owner-2", kind: "human" };
+
+  const verifiedClaim: contracts.LedgerEntryView = {
+    ref: makeRef("ledger_entry", "ev-200"),
+    body: {
+      variant: "claim",
+      statement: "Build passed.",
+      basis: { variant: "verified", checkId: "chk-200" },
+      evidence: [{ variant: "object", ref: makeRef("artifact", "art-200", "urn:factory:common:Text:1") }],
+    },
+    producer: trustedService,
+    observedAt: "2026-12-22T10:00:00.000Z",
+    committedAt: "2026-12-22T10:00:01.000Z",
+    standing: "verified",
+    disputed: true,
+    followUps: [
+      {
+        entryId: "ev-201",
+        relation: "replaces",
+        authority: "trusted",
+        effective: true,
+        disputed: true,
+        producer: trustedService,
+        observedAt: "2026-12-22T10:01:00.000Z",
+      },
+    ],
+    labels: CLEAN_LABELS,
+  };
+  assert.equal(contracts.validateLedgerEntryView(verifiedClaim), true);
+  assert.deepEqual(contracts.checkRules(verifiedClaim, { projectId: PROJ_1 }), []);
+
+  // Claiming superseded despite disputed: true on the replacement must fail.
+  assert.ok(
+    contracts
+      .checkRules({ ...verifiedClaim, standing: "superseded" }, { projectId: PROJ_1 })
+      .some((v) => v.rule === "entry-standing"),
+  );
+  // Claiming disputed: false on the entry while a follow-up has disputed: true must fail.
+  assert.ok(
+    contracts
+      .checkRules({ ...verifiedClaim, disputed: false }, { projectId: PROJ_1 })
+      .some((v) => v.rule === "entry-standing"),
+  );
+  // Trusted replacement without checkId cannot supersede verified even if disputed is omitted.
+  assert.ok(
+    contracts
+      .checkRules(
+        {
+          ...verifiedClaim,
+          standing: "superseded",
+          disputed: false,
+          followUps: [
+            {
+              entryId: "ev-201",
+              relation: "replaces",
+              authority: "trusted",
+              effective: true,
+              producer: trustedService,
+              observedAt: "2026-12-22T10:01:00.000Z",
+            },
+          ],
+        },
+        { projectId: PROJ_1 },
+      )
+      .some((v) => v.rule === "entry-standing"),
+  );
+
+  // Distinct human actorId citing another human's owner_verbatim citation on a page must fail.
+  const ownerCitation: contracts.Citation = {
+    citationId: "cite-owner-200",
+    projectId: PROJ_1,
+    kind: "owner_verbatim",
+    channel: "cli",
+    text: "Approved.",
+    textDigest: `sha256:${"2".repeat(64)}`,
+    receivedAt: "2026-12-22T10:00:00.000Z",
+    actor: ACTOR_OWNER,
+    labels: CLEAN_LABELS,
+    provenanceRef: "prov-1",
+  };
+  const mismatchedFollowUpEntry: contracts.LedgerEntryView = {
+    ref: makeRef("ledger_entry", "ev-202"),
+    body: {
+      variant: "claim",
+      statement: "Release ready.",
+      basis: { variant: "unverified", verifyBy: "Owner confirmation." },
+      evidence: [],
+    },
+    producer: ACTOR_RUN,
+    observedAt: "2026-12-22T10:00:00.000Z",
+    committedAt: "2026-12-22T10:00:01.000Z",
+    standing: "user_confirmed",
+    disputed: false,
+    followUps: [
+      {
+        entryId: "ev-203",
+        relation: "confirms",
+        authority: "owner",
+        effective: true,
+        producer: otherHuman,
+        observedAt: "2026-12-22T10:01:00.000Z",
+        citationId: ownerCitation.citationId,
+      },
+    ],
+    labels: CLEAN_LABELS,
+  };
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", {
+      entries: [mismatchedFollowUpEntry],
+      citations: [ownerCitation],
+    }).ok,
+    false,
   );
 });
