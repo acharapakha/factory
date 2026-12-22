@@ -219,7 +219,11 @@ importers:
         specifier: workspace:*
         version: link:../../packages/ports
 
-  apps/cli: {}
+  apps/cli:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
 
   apps/migrate:
     dependencies:

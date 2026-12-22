@@ -1,6 +1,9 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { parseArgs } from "node:util";
+import { refusalMessage } from "./refusal-message.ts";
+
+export { commandVerb, createCommands, environmentBinding } from "./commands.ts";
 
 export interface Io {
   readonly input: Readable & { readonly isTTY?: boolean };
@@ -11,9 +14,21 @@ export interface Io {
 /** How a verb ended. The registry prints the declared fields, nothing else, and picks the exit code. */
 export type Outcome =
   | { readonly status: "ok"; readonly data: object; readonly text: string }
-  | { readonly status: "refused"; readonly code: string }
+  | {
+      readonly status: "applied";
+      readonly commandId: string;
+      readonly project: string;
+      readonly result: { readonly kind: string; readonly id: string };
+    }
+  | { readonly status: "declined"; readonly code: string; readonly commandId: string }
+  | {
+      readonly status: "refused";
+      readonly code: string;
+      readonly commandId?: string;
+      readonly projects?: readonly string[] | undefined;
+    }
   | { readonly status: "usage"; readonly message: string }
-  | { readonly status: "pending"; readonly commandId: string };
+  | { readonly status: "pending" | "unknown"; readonly commandId: string };
 
 export interface Verb {
   readonly name: string;
@@ -32,7 +47,7 @@ export interface Verb {
   }): Promise<Outcome>;
 }
 
-const EXIT = { ok: 0, refused: 1, usage: 2, pending: 3 } as const;
+const EXIT = { ok: 0, applied: 0, refused: 1, declined: 1, usage: 2, pending: 3, unknown: 3 } as const;
 
 /** Options every command takes, before the verb or after it. */
 const GLOBALS = {
@@ -158,14 +173,48 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
             if (json) writeLine(io.out, JSON.stringify(outcome.data));
             else writeBlock(io.out, outcome.text);
             break;
+          case "applied": {
+            const {
+              status,
+              commandId,
+              project,
+              result: { kind, id },
+            } = outcome;
+            writeLine(
+              io.out,
+              json
+                ? JSON.stringify({ status, commandId, project, result: { kind, id } })
+                : `Applied: ${commandId} (${project}). Result: ${kind} ${id}.`,
+            );
+            break;
+          }
           case "pending": {
             const { status, commandId } = outcome;
             writeLine(io.out, json ? JSON.stringify({ status, commandId }) : `Pending: ${commandId}`);
             break;
           }
-          case "refused": {
-            const { status, code } = outcome;
-            writeLine(io.err, json ? JSON.stringify({ status, code }) : `factory: refused: ${code}`);
+          case "unknown": {
+            const { status, commandId } = outcome;
+            writeLine(
+              io.out,
+              json
+                ? JSON.stringify({ status, commandId })
+                : `the outcome is unknown, the command may not have arrived; check with "factory command ${commandId}", or send the same command again with the same ID.`,
+            );
+            break;
+          }
+          case "refused":
+          case "declined": {
+            const { status, code, commandId } = outcome;
+            const projects = status === "refused" ? outcome.projects : undefined;
+            const message = refusalMessage(code);
+            const details = [commandId && `Command ${commandId}.`, projects && `Projects: ${projects.join(", ")}.`];
+            writeLine(
+              io.err,
+              json
+                ? JSON.stringify({ status, commandId, code, message, projects })
+                : [`factory: ${status}: ${code}. ${message}`, ...details].filter(Boolean).join(" "),
+            );
             break;
           }
           default:

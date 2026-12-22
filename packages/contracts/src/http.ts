@@ -13,6 +13,8 @@ export interface ClientOptions {
   readonly projectId?: string;
   readonly signal?: AbortSignal;
   readonly onDeprecation?: (notice: string) => void;
+  /** Runs once per call after validation, before the request is sent. A rejection, the call's deadline or its signal stops dispatch. Discovery of versions skips it. */
+  readonly beforeSend?: () => Promise<void>;
 }
 
 export interface CallOptions {
@@ -68,6 +70,7 @@ export function transport({
   projectId,
   signal: clientSignal,
   onDeprecation = console.warn,
+  beforeSend,
 }: ClientOptions) {
   const base = new URL(baseUrl);
   const localHttp = base.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname);
@@ -115,6 +118,18 @@ export function transport({
       headers.set("Factory-Challenge-Id", challengeId);
       headers.set("Factory-Step-Up", proof);
     }
+    const requestBody = body === undefined ? undefined : JSON.stringify(body);
+    if (beforeSend && !bootstrap) {
+      const aborted = Promise.withResolvers<never>();
+      const abort = () => aborted.reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        await Promise.race([beforeSend(), aborted.promise]);
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
+      signal.throwIfAborted();
+    }
     let response: Response;
     try {
       response = await fetch(base.href.replace(/\/$/, "") + path, {
@@ -124,7 +139,7 @@ export function transport({
         credentials: "omit",
         signal,
         ...(noStore ? { cache: "no-store" } : {}),
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(requestBody === undefined ? {} : { body: requestBody }),
       });
     } catch (error) {
       if (!stepUp) throw error;
