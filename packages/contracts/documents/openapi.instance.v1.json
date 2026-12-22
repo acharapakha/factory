@@ -1,0 +1,472 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Factory instance", "version": "1.0.0" },
+  "paths": {
+    "/v1/instance/commands/{commandId}": {
+      "get": {
+        "operationId": "GetMachineCommand",
+        "parameters": [
+          {
+            "name": "commandId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/CommandId_v1" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MachineCommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["originator", "instance_auditor"],
+        "x-factory-scope": "instance",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old"
+        ]
+      }
+    }
+  },
+  "security": [{ "bearer": [] }],
+  "components": {
+    "securitySchemes": { "bearer": { "type": "http", "scheme": "bearer" } },
+    "schemas": {
+      "BootstrapProblem_v1": {
+        "title": "BootstrapProblem",
+        "description": "The authentication and version-negotiation error, served as application/problem+json (RFC 9457). Frozen at major 1 so a client of any age decodes it: it refers to no other family, and the bootstrap-frozen check allows no change but new code values and documentation. Its code is open: a client keeps an unknown code as a string.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "title", "status", "code", "retryable", "correlationId"],
+        "properties": {
+          "type": {
+            "description": "urn:factory:problem:<code>.",
+            "type": "string",
+            "format": "uri",
+            "pattern": "^urn:factory:problem:[A-Za-z][A-Za-z0-9_]{0,63}$"
+          },
+          "title": {
+            "description": "A short summary of the code; the same for every occurrence (RFC 9457 §3.1.3).",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "status": {
+            "description": "The HTTP status of the response that carries it.",
+            "type": "integer",
+            "minimum": 400,
+            "maximum": 599
+          },
+          "code": {
+            "description": "rate_limited is reserved; nothing produces it in major 1.",
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+            "x-factory-open": true,
+            "x-extensible-enum": [
+              "unauthenticated",
+              "client_too_old",
+              "unsupported_version",
+              "invalid_request",
+              "access_denied",
+              "rate_limited"
+            ]
+          },
+          "retryable": { "type": "boolean" },
+          "correlationId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+          "requestedMajor": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "minimumSupportedMajor": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "currentMajor": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "family": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+          "upgradeHint": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "retryAfterMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+        }
+      },
+      "CommandDecline_v1": {
+        "title": "CommandDecline",
+        "description": "Why the consumer of an accepted command declined it (a stale precondition, an invalid transition or a closed target), and the recovery it permits: a reference to it, or explicitly none. Content-free, so a machine receipt carries it too.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "recovery"],
+        "properties": {
+          "code": { "$ref": "#/components/schemas/ProblemCode_v1" },
+          "recovery": {
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "recoveryRef"],
+                "properties": { "variant": { "const": "ref" }, "recoveryRef": { "$ref": "#/components/schemas/Id_v1" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant"],
+                "properties": { "variant": { "const": "none" } }
+              }
+            ]
+          }
+        }
+      },
+      "CommandDisposition_v1": {
+        "title": "CommandDisposition",
+        "description": "The disposition a stored command receipt holds: the states of the command receipt machine that a durably accepted command can be in. The other states (received, checking, rejected, conflict, replayed) are outcomes of one request and are never stored on a receipt; a matching retry returns the stored receipt.",
+        "type": "string",
+        "enum": ["accepted", "applied", "declined"]
+      },
+      "MachineCommandReceipt_v1": {
+        "title": "MachineCommandReceipt",
+        "description": "The stored disposition of an accepted machine command, in a global namespace separate from project receipts. Its key is (instanceId, principalScopeId, commandId); the target machine is part of the normalized input digest, so reusing the key for another target conflicts. Content-free (lint content-free-machine): the request body and any citation are referenced from an authorized tenant, and resultingRef is the resulting operation or workflow as an identifier. A declined receipt records why and the permitted recovery in decline, and only a declined one does; it has no resultingRef (rule receipt-disposition).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "instanceId",
+          "commandId",
+          "principalScopeId",
+          "operationName",
+          "normalizedInputDigest",
+          "originalSchemaId",
+          "actorRef",
+          "acceptedAt",
+          "disposition",
+          "causationRef",
+          "servingBuild"
+        ],
+        "properties": {
+          "instanceId": { "$ref": "#/components/schemas/Id_v1" },
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "principalScopeId": { "$ref": "#/components/schemas/Id_v1" },
+          "operationName": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,127}$" },
+          "normalizedInputDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
+          "originalSchemaId": {
+            "type": "string",
+            "pattern": "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$"
+          },
+          "actorRef": { "$ref": "#/components/schemas/ActorRef_v1" },
+          "acceptedAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "disposition": { "$ref": "#/components/schemas/CommandDisposition_v1" },
+          "decline": { "$ref": "#/components/schemas/CommandDecline_v1" },
+          "resultingRef": { "$ref": "#/components/schemas/Id_v1" },
+          "causationRef": { "$ref": "#/components/schemas/Causation_v1" },
+          "servingBuild": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "ActorRef_v1": {
+        "title": "ActorRef",
+        "description": "Who acted, derived from the authenticated context and never supplied by the caller. Delegation records the originating principal (onBehalfOf) and the intermediary (via) separately.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["instanceId", "actorId", "kind"],
+        "properties": {
+          "instanceId": { "$ref": "#/components/schemas/Id_v1" },
+          "actorId": { "$ref": "#/components/schemas/Id_v1" },
+          "kind": { "type": "string", "enum": ["human", "client", "run", "connector", "service", "instance"] },
+          "onBehalfOf": { "$ref": "#/components/schemas/Id_v1" },
+          "via": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "Causation_v1": {
+        "title": "Causation",
+        "description": "What caused a record: exactly one primary cause, or the root marker for ingress. Supporting observations are referenced separately.",
+        "type": "object",
+        "discriminator": { "propertyName": "variant" },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "commandId", "correlationId"],
+            "properties": {
+              "variant": { "const": "command" },
+              "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+              "correlationId": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "eventId", "correlationId"],
+            "properties": {
+              "variant": { "const": "event" },
+              "eventId": { "$ref": "#/components/schemas/Id_v1" },
+              "correlationId": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "requestId", "correlationId"],
+            "properties": {
+              "variant": { "const": "request" },
+              "requestId": { "$ref": "#/components/schemas/Id_v1" },
+              "correlationId": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "operationId", "correlationId"],
+            "properties": {
+              "variant": { "const": "operation" },
+              "operationId": { "$ref": "#/components/schemas/Id_v1" },
+              "correlationId": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "correlationId"],
+            "properties": { "variant": { "const": "root" }, "correlationId": { "$ref": "#/components/schemas/Id_v1" } }
+          }
+        ]
+      },
+      "CommandId_v1": {
+        "title": "CommandId",
+        "description": "A command's identity (kernel CommandId).",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+        "x-factory-brand": "CommandId"
+      },
+      "Digest_v1": {
+        "title": "Digest",
+        "description": "A SHA-256 digest: \"sha256:\" and 64 lowercase hex digits, over the RFC 8785 canonical JSON of a value or over raw bytes. A field that holds one says which with x-factory-digest.",
+        "type": "string",
+        "pattern": "^sha256:[0-9a-f]{64}$"
+      },
+      "Id_v1": {
+        "title": "Id",
+        "description": "An opaque identifier with no kernel brand. ASCII only, so a digest never depends on Unicode normalization.",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$"
+      },
+      "Instant_v1": {
+        "title": "Instant",
+        "description": "A UTC instant in its one spelling, exactly what Date.prototype.toISOString produces. The wire form is this string, not the kernel Instant (epoch milliseconds).",
+        "type": "string",
+        "format": "date-time",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+      },
+      "Labels_v1": {
+        "title": "Labels",
+        "description": "Integrity and confidentiality labels with their sources. A set label names at least one source, and a cleared label names none (rules sensitive-sources and untrusted-sources in src/rules.ts). No operation clears a label.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["untrusted", "sensitive", "uSources", "sSources"],
+        "properties": {
+          "untrusted": { "type": "boolean" },
+          "sensitive": { "type": "boolean" },
+          "uSources": {
+            "description": "Provenance references that made the content untrusted.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Id_v1" },
+            "uniqueItems": true,
+            "x-factory-set": true
+          },
+          "sSources": {
+            "description": "Sensitive-source references that made the content sensitive.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Id_v1" },
+            "uniqueItems": true,
+            "x-factory-set": true
+          }
+        }
+      },
+      "Problem_v1": {
+        "title": "Problem",
+        "description": "A business error, served as application/problem+json (RFC 9457) and major-versioned with this family. Its type, title, status, code, retryable and correlationId members mean what they mean in the frozen BootstrapProblem, whose open code takes every ProblemCode, so a client of any age reads that core (decodeProblemCore in src/problems.ts). Text that may hold user data travels only in message, as labelled Content.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "title", "status", "code", "retryable", "correlationId"],
+        "properties": {
+          "type": {
+            "description": "urn:factory:problem:<code>.",
+            "type": "string",
+            "format": "uri",
+            "pattern": "^urn:factory:problem:[A-Za-z][A-Za-z0-9_]{0,63}$"
+          },
+          "title": {
+            "description": "A short summary of the code; the same for every occurrence (RFC 9457 §3.1.3).",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "status": {
+            "description": "The HTTP status the code maps to, and the status of the response that carries it.",
+            "type": "integer",
+            "minimum": 400,
+            "maximum": 599
+          },
+          "code": { "$ref": "#/components/schemas/ProblemCode_v1" },
+          "retryable": { "type": "boolean" },
+          "correlationId": { "$ref": "#/components/schemas/Id_v1" },
+          "message": { "$ref": "#/components/schemas/ContentOfText_v1" },
+          "currentRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "retryAfterMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "recovery": {
+            "description": "What the caller may do next.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind"],
+            "properties": {
+              "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+              "permittedAction": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+              "reference": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          }
+        }
+      },
+      "ProblemCode_v1": {
+        "title": "ProblemCode",
+        "description": "The closed error vocabulary every surface shares. Codes are kept verbatim from the designs that own them, mixed casing included. HTTP maps each code to a status (HTTP_STATUS in src/problems.ts); a Temporal activity failure carries the code as its ApplicationFailure type, so a workflow can branch on it.",
+        "type": "string",
+        "enum": [
+          "unauthenticated",
+          "invalid_request",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "attempt_superseded",
+          "access_denied",
+          "project_required",
+          "unroutable",
+          "client_too_old",
+          "unsupported_version",
+          "cursor_expired",
+          "transcript_expired",
+          "MIGRATION_REQUIRED",
+          "runtime_revoked",
+          "AUTH_ISOLATION_UNSUPPORTED",
+          "quarantined",
+          "redacted",
+          "POLICY_STORE_UNAVAILABLE",
+          "FORBIDDEN_AGENT_CONFIG_WRITE",
+          "INVARIANT_FLOOR_VIOLATION",
+          "PRIVILEGED_KEY_UNCITED",
+          "SETTINGS_VALIDATION_FAILED",
+          "EMPTY_ACTIVE_BINDING"
+        ]
+      },
+      "ProjectId_v1": {
+        "title": "ProjectId",
+        "description": "The project an object belongs to (kernel ProjectId). Every project record and every nested reference carries it.",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+        "x-factory-brand": "ProjectId"
+      },
+      "Text_v1": {
+        "title": "Text",
+        "description": "Human-readable text. A field that carries it as content instantiates Content with it as the argument.",
+        "type": "string"
+      },
+      "ContentOfText_v1": {
+        "title": "ContentOfText",
+        "description": "The envelope of every contract that carries content: the value inline or by reference, with its labels, provenance and disclosure scope. A template: a field uses it as x-factory-generic { of: Content, arg: <id> }.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schemaId", "value", "labels", "provenanceRef", "disclosureScopeRef"],
+        "properties": {
+          "schemaId": {
+            "description": "The schema of the content, inline or referenced; each instance pins it to its argument.",
+            "const": "urn:factory:common:Text:1"
+          },
+          "value": {
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "data"],
+                "properties": { "variant": { "const": "inline" }, "data": { "$ref": "#/components/schemas/Text_v1" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "ref"],
+                "properties": {
+                  "variant": { "const": "ref" },
+                  "ref": {
+                    "description": "A reference to a stored object. It carries its project (a reference never crosses projects: rule ref-in-project in src/rules.ts), its labels and its provenance. An opaque ID gives no access.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["projectId", "kind", "id", "schemaId", "labels", "provenanceRef"],
+                    "properties": {
+                      "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+                      "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+                      "id": { "$ref": "#/components/schemas/Id_v1" },
+                      "revision": { "$ref": "#/components/schemas/Id_v1" },
+                      "digest": { "$ref": "#/components/schemas/Digest_v1" },
+                      "schemaId": { "const": "urn:factory:common:Text:1" },
+                      "labels": { "$ref": "#/components/schemas/Labels_v1" },
+                      "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
+                      "released": { "$ref": "#/components/schemas/Id_v1" }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "labels": { "$ref": "#/components/schemas/Labels_v1" },
+          "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
+          "disclosureScopeRef": { "$ref": "#/components/schemas/Id_v1" },
+          "released": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      }
+    }
+  }
+}

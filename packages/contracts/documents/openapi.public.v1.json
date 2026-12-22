@@ -1,0 +1,1024 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Factory public", "version": "1.0.0" },
+  "paths": {
+    "/versions": {
+      "get": {
+        "operationId": "GetVersions",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VersionsResponse_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": { "schema": { "$ref": "#/components/schemas/BootstrapProblem_v1" } }
+            }
+          }
+        },
+        "x-factory-actors": ["public"],
+        "x-factory-scope": "bootstrap",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": ["invalid_request"],
+        "security": []
+      }
+    },
+    "/v1/projects/{projectId}/work/{id}/context": {
+      "get": {
+        "operationId": "GetWorkContext",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } },
+          {
+            "name": "depth",
+            "in": "query",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/WorkContext_v1/properties/depth" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkContext_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "quarantined, redacted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old, transcript_expired",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["reader", "communicator"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "quarantined",
+          "redacted",
+          "transcript_expired"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/work/{id}/spend": {
+      "get": {
+        "operationId": "GetSpend",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/SpendRollup_v1/properties/scope" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SpendRollup_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["usage_reader"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/commands/{commandId}": {
+      "get": {
+        "operationId": "GetCommand",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          {
+            "name": "commandId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/CommandId_v1" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["originator", "auditor"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old"
+        ]
+      }
+    }
+  },
+  "security": [{ "bearer": [] }],
+  "components": {
+    "securitySchemes": { "bearer": { "type": "http", "scheme": "bearer" } },
+    "schemas": {
+      "BootstrapProblem_v1": {
+        "title": "BootstrapProblem",
+        "description": "The authentication and version-negotiation error, served as application/problem+json (RFC 9457). Frozen at major 1 so a client of any age decodes it: it refers to no other family, and the bootstrap-frozen check allows no change but new code values and documentation. Its code is open: a client keeps an unknown code as a string.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "title", "status", "code", "retryable", "correlationId"],
+        "properties": {
+          "type": {
+            "description": "urn:factory:problem:<code>.",
+            "type": "string",
+            "format": "uri",
+            "pattern": "^urn:factory:problem:[A-Za-z][A-Za-z0-9_]{0,63}$"
+          },
+          "title": {
+            "description": "A short summary of the code; the same for every occurrence (RFC 9457 §3.1.3).",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "status": {
+            "description": "The HTTP status of the response that carries it.",
+            "type": "integer",
+            "minimum": 400,
+            "maximum": 599
+          },
+          "code": {
+            "description": "rate_limited is reserved; nothing produces it in major 1.",
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+            "x-factory-open": true,
+            "x-extensible-enum": [
+              "unauthenticated",
+              "client_too_old",
+              "unsupported_version",
+              "invalid_request",
+              "access_denied",
+              "rate_limited"
+            ]
+          },
+          "retryable": { "type": "boolean" },
+          "correlationId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+          "requestedMajor": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "minimumSupportedMajor": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "currentMajor": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "family": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+          "upgradeHint": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "retryAfterMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+        }
+      },
+      "VersionsResponse_v1": {
+        "title": "VersionsResponse",
+        "description": "The answer of the public, unversioned GET /versions: the majors served per family. Frozen at major 1 like BootstrapProblem, so a client of any age can find a major it speaks.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["bootstrap", "families"],
+        "properties": {
+          "bootstrap": { "const": 1 },
+          "families": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["family", "majors", "current", "deprecated"],
+              "properties": {
+                "family": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+                "majors": {
+                  "description": "Every major served, current and deprecated ones included.",
+                  "type": "array",
+                  "items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "x-factory-set": true
+                },
+                "current": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                "deprecated": {
+                  "type": "array",
+                  "items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "uniqueItems": true,
+                  "x-factory-set": true
+                }
+              }
+            }
+          }
+        }
+      },
+      "CommandDecline_v1": {
+        "title": "CommandDecline",
+        "description": "Why the consumer of an accepted command declined it (a stale precondition, an invalid transition or a closed target), and the recovery it permits: a reference to it, or explicitly none. Content-free, so a machine receipt carries it too.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "recovery"],
+        "properties": {
+          "code": { "$ref": "#/components/schemas/ProblemCode_v1" },
+          "recovery": {
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "recoveryRef"],
+                "properties": { "variant": { "const": "ref" }, "recoveryRef": { "$ref": "#/components/schemas/Id_v1" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant"],
+                "properties": { "variant": { "const": "none" } }
+              }
+            ]
+          }
+        }
+      },
+      "CommandDisposition_v1": {
+        "title": "CommandDisposition",
+        "description": "The disposition a stored command receipt holds: the states of the command receipt machine that a durably accepted command can be in. The other states (received, checking, rejected, conflict, replayed) are outcomes of one request and are never stored on a receipt; a matching retry returns the stored receipt.",
+        "type": "string",
+        "enum": ["accepted", "applied", "declined"]
+      },
+      "CommandReceipt_v1": {
+        "title": "CommandReceipt",
+        "description": "The stored disposition of an accepted project command, read with GET /commands/{commandId} or followed on the event stream. Its key is (instanceId, projectId, principalScopeId, commandId); the commandKey derived from that whole key (./digest commandKey) is the command's delivery identity, never the bare commandId. normalizedInputDigest is over { operationName, target, preconditions, payload } after defaults, without transport details, credentials, trace headers or retry counters. A declined receipt records why and the permitted recovery in decline, and only a declined one does; it has no resultingRef (rule receipt-disposition).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "instanceId",
+          "projectId",
+          "commandId",
+          "principalScopeId",
+          "operationName",
+          "normalizedInputDigest",
+          "originalSchemaId",
+          "actor",
+          "acceptedAt",
+          "disposition",
+          "causation",
+          "servingBuild"
+        ],
+        "properties": {
+          "instanceId": { "$ref": "#/components/schemas/Id_v1" },
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "principalScopeId": { "$ref": "#/components/schemas/Id_v1" },
+          "operationName": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,127}$" },
+          "normalizedInputDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
+          "originalSchemaId": {
+            "type": "string",
+            "pattern": "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$"
+          },
+          "actor": { "$ref": "#/components/schemas/ActorRef_v1" },
+          "acceptedAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "disposition": { "$ref": "#/components/schemas/CommandDisposition_v1" },
+          "decline": { "$ref": "#/components/schemas/CommandDecline_v1" },
+          "resultingRef": { "$ref": "#/components/schemas/Ref_v1" },
+          "causation": { "$ref": "#/components/schemas/Causation_v1" },
+          "servingBuild": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "ActorRef_v1": {
+        "title": "ActorRef",
+        "description": "Who acted, derived from the authenticated context and never supplied by the caller. Delegation records the originating principal (onBehalfOf) and the intermediary (via) separately.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["instanceId", "actorId", "kind"],
+        "properties": {
+          "instanceId": { "$ref": "#/components/schemas/Id_v1" },
+          "actorId": { "$ref": "#/components/schemas/Id_v1" },
+          "kind": { "type": "string", "enum": ["human", "client", "run", "connector", "service", "instance"] },
+          "onBehalfOf": { "$ref": "#/components/schemas/Id_v1" },
+          "via": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "Causation_v1": {
+        "title": "Causation",
+        "description": "What caused a record: exactly one primary cause, or the root marker for ingress. Supporting observations are referenced separately.",
+        "type": "object",
+        "discriminator": { "propertyName": "variant" },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "commandId", "correlationId"],
+            "properties": {
+              "variant": { "const": "command" },
+              "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+              "correlationId": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "eventId", "correlationId"],
+            "properties": {
+              "variant": { "const": "event" },
+              "eventId": { "$ref": "#/components/schemas/Id_v1" },
+              "correlationId": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "requestId", "correlationId"],
+            "properties": {
+              "variant": { "const": "request" },
+              "requestId": { "$ref": "#/components/schemas/Id_v1" },
+              "correlationId": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "operationId", "correlationId"],
+            "properties": {
+              "variant": { "const": "operation" },
+              "operationId": { "$ref": "#/components/schemas/Id_v1" },
+              "correlationId": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "correlationId"],
+            "properties": { "variant": { "const": "root" }, "correlationId": { "$ref": "#/components/schemas/Id_v1" } }
+          }
+        ]
+      },
+      "CommandId_v1": {
+        "title": "CommandId",
+        "description": "A command's identity (kernel CommandId).",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+        "x-factory-brand": "CommandId"
+      },
+      "Digest_v1": {
+        "title": "Digest",
+        "description": "A SHA-256 digest: \"sha256:\" and 64 lowercase hex digits, over the RFC 8785 canonical JSON of a value or over raw bytes. A field that holds one says which with x-factory-digest.",
+        "type": "string",
+        "pattern": "^sha256:[0-9a-f]{64}$"
+      },
+      "Id_v1": {
+        "title": "Id",
+        "description": "An opaque identifier with no kernel brand. ASCII only, so a digest never depends on Unicode normalization.",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$"
+      },
+      "Instant_v1": {
+        "title": "Instant",
+        "description": "A UTC instant in its one spelling, exactly what Date.prototype.toISOString produces. The wire form is this string, not the kernel Instant (epoch milliseconds).",
+        "type": "string",
+        "format": "date-time",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+      },
+      "ItemId_v1": {
+        "title": "ItemId",
+        "description": "A work item (kernel ItemId).",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+        "x-factory-brand": "ItemId"
+      },
+      "Labels_v1": {
+        "title": "Labels",
+        "description": "Integrity and confidentiality labels with their sources. A set label names at least one source, and a cleared label names none (rules sensitive-sources and untrusted-sources in src/rules.ts). No operation clears a label.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["untrusted", "sensitive", "uSources", "sSources"],
+        "properties": {
+          "untrusted": { "type": "boolean" },
+          "sensitive": { "type": "boolean" },
+          "uSources": {
+            "description": "Provenance references that made the content untrusted.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Id_v1" },
+            "uniqueItems": true,
+            "x-factory-set": true
+          },
+          "sSources": {
+            "description": "Sensitive-source references that made the content sensitive.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Id_v1" },
+            "uniqueItems": true,
+            "x-factory-set": true
+          }
+        }
+      },
+      "Money_v1": {
+        "title": "Money",
+        "description": "An exact decimal amount with its currency or unit; never a binary floating-point number.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["amount", "currency"],
+        "properties": {
+          "amount": { "type": "string", "pattern": "^-?\\d+(\\.\\d+)?$" },
+          "currency": { "type": "string", "minLength": 1 }
+        }
+      },
+      "Problem_v1": {
+        "title": "Problem",
+        "description": "A business error, served as application/problem+json (RFC 9457) and major-versioned with this family. Its type, title, status, code, retryable and correlationId members mean what they mean in the frozen BootstrapProblem, whose open code takes every ProblemCode, so a client of any age reads that core (decodeProblemCore in src/problems.ts). Text that may hold user data travels only in message, as labelled Content.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "title", "status", "code", "retryable", "correlationId"],
+        "properties": {
+          "type": {
+            "description": "urn:factory:problem:<code>.",
+            "type": "string",
+            "format": "uri",
+            "pattern": "^urn:factory:problem:[A-Za-z][A-Za-z0-9_]{0,63}$"
+          },
+          "title": {
+            "description": "A short summary of the code; the same for every occurrence (RFC 9457 §3.1.3).",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "status": {
+            "description": "The HTTP status the code maps to, and the status of the response that carries it.",
+            "type": "integer",
+            "minimum": 400,
+            "maximum": 599
+          },
+          "code": { "$ref": "#/components/schemas/ProblemCode_v1" },
+          "retryable": { "type": "boolean" },
+          "correlationId": { "$ref": "#/components/schemas/Id_v1" },
+          "message": { "$ref": "#/components/schemas/ContentOfText_v1" },
+          "currentRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "retryAfterMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "recovery": {
+            "description": "What the caller may do next.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind"],
+            "properties": {
+              "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+              "permittedAction": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+              "reference": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          }
+        }
+      },
+      "ProblemCode_v1": {
+        "title": "ProblemCode",
+        "description": "The closed error vocabulary every surface shares. Codes are kept verbatim from the designs that own them, mixed casing included. HTTP maps each code to a status (HTTP_STATUS in src/problems.ts); a Temporal activity failure carries the code as its ApplicationFailure type, so a workflow can branch on it.",
+        "type": "string",
+        "enum": [
+          "unauthenticated",
+          "invalid_request",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "attempt_superseded",
+          "access_denied",
+          "project_required",
+          "unroutable",
+          "client_too_old",
+          "unsupported_version",
+          "cursor_expired",
+          "transcript_expired",
+          "MIGRATION_REQUIRED",
+          "runtime_revoked",
+          "AUTH_ISOLATION_UNSUPPORTED",
+          "quarantined",
+          "redacted",
+          "POLICY_STORE_UNAVAILABLE",
+          "FORBIDDEN_AGENT_CONFIG_WRITE",
+          "INVARIANT_FLOOR_VIOLATION",
+          "PRIVILEGED_KEY_UNCITED",
+          "SETTINGS_VALIDATION_FAILED",
+          "EMPTY_ACTIVE_BINDING"
+        ]
+      },
+      "ProjectId_v1": {
+        "title": "ProjectId",
+        "description": "The project an object belongs to (kernel ProjectId). Every project record and every nested reference carries it.",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+        "x-factory-brand": "ProjectId"
+      },
+      "Ref_v1": {
+        "title": "Ref",
+        "description": "A reference to a stored object. It carries its project (a reference never crosses projects: rule ref-in-project in src/rules.ts), its labels and its provenance. An opaque ID gives no access.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "kind", "id", "schemaId", "labels", "provenanceRef"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+          "id": { "$ref": "#/components/schemas/Id_v1" },
+          "revision": { "$ref": "#/components/schemas/Id_v1" },
+          "digest": { "$ref": "#/components/schemas/Digest_v1" },
+          "schemaId": { "type": "string", "pattern": "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" },
+          "labels": { "$ref": "#/components/schemas/Labels_v1" },
+          "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
+          "released": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "Text_v1": {
+        "title": "Text",
+        "description": "Human-readable text. A field that carries it as content instantiates Content with it as the argument.",
+        "type": "string"
+      },
+      "WorkContext_v1": {
+        "title": "WorkContext",
+        "description": "The briefing for an item at one revision and depth, as get_work_context returns it after the presentation check. Every reference carries its project and labels; labels is their join, so the briefing never reads cleaner than anything it points to (rule context-labels-retained), and its spend is the spend of this item (rule context-item-bound). A reference appears once per list (rule keys-distinct). An expired transcript is expired, distinct from quarantined and redacted, and does not erase the decisions.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "projectId",
+          "itemRef",
+          "asOfRevision",
+          "depth",
+          "status",
+          "summaryRefs",
+          "timelineRefs",
+          "decisions",
+          "artifactRefs",
+          "sessionRefs",
+          "pullRequestRefs",
+          "checkIns",
+          "adrRefs",
+          "knowledgeRefs",
+          "openThreads",
+          "openSteers",
+          "humanSteps",
+          "linkedItems",
+          "spend",
+          "transcriptAvailability",
+          "labels"
+        ],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "itemRef": { "$ref": "#/components/schemas/ItemId_v1" },
+          "asOfRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "depth": { "type": "integer", "minimum": 0, "maximum": 16 },
+          "status": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+          "summaryRefs": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "timelineRefs": {
+            "description": "In timeline order.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "decisions": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "artifactRefs": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "sessionRefs": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "pullRequestRefs": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "checkIns": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "adrRefs": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "knowledgeRefs": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "openThreads": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "openSteers": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "humanSteps": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "linkedItems": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["itemId", "kind"],
+              "properties": {
+                "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+                "kind": { "type": "string", "enum": ["spawned", "blocks", "informs", "revisits", "relates"] }
+              }
+            }
+          },
+          "spend": { "$ref": "#/components/schemas/SpendRollup_v1" },
+          "transcriptAvailability": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["sessionId", "status"],
+              "properties": {
+                "sessionId": { "$ref": "#/components/schemas/Id_v1" },
+                "status": { "type": "string", "enum": ["available", "expired", "quarantined", "redacted"] }
+              }
+            }
+          },
+          "labels": { "$ref": "#/components/schemas/Labels_v1" }
+        }
+      },
+      "MeasurementQuality_v1": {
+        "title": "MeasurementQuality",
+        "description": "The one shared measurement-quality enum. measured is a verified direct measurement; reported is a provider or harness assertion with no independent measurement; estimated is an inferred quantity. Quality, availability and freshness are independent.",
+        "type": "string",
+        "enum": ["measured", "reported", "estimated"]
+      },
+      "SpendRollup_v1": {
+        "title": "SpendRollup",
+        "description": "The spend of an item (own) or of its spawn lineage from that root (chain), at one consistent snapshot (asOfCursor). Members are deduplicated and include the root; an own rollup has the root alone, and every per-item entry and component names a member (rule spend-members). Currencies, units and qualities stay separate (rule keys-distinct). An unavailable cost is listed as an unavailable component, never counted as zero, and a rollup with an unavailable cost, a hidden member or a corrupt cycle is incomplete and says why, so a partial view never passes as a complete total (rule spend-completeness).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "projectId",
+          "rootItemId",
+          "asOfCursor",
+          "scope",
+          "includedItemIds",
+          "byItem",
+          "totalsByCurrency",
+          "quantitiesByUnit",
+          "estimatedComponents",
+          "unavailableComponents",
+          "completeness",
+          "gaps",
+          "evidenceRefs"
+        ],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "rootItemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "asOfCursor": { "$ref": "#/components/schemas/Id_v1" },
+          "scope": { "type": "string", "enum": ["own", "chain"] },
+          "includedItemIds": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/ItemId_v1" }
+          },
+          "byItem": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["itemId", "totalsByCurrency", "quantitiesByUnit"],
+              "properties": {
+                "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+                "totalsByCurrency": { "type": "array", "items": { "$ref": "#/components/schemas/SpendTotal_v1" } },
+                "quantitiesByUnit": { "type": "array", "items": { "$ref": "#/components/schemas/UsageQuantity_v1" } }
+              }
+            }
+          },
+          "totalsByCurrency": { "type": "array", "items": { "$ref": "#/components/schemas/SpendTotal_v1" } },
+          "quantitiesByUnit": { "type": "array", "items": { "$ref": "#/components/schemas/UsageQuantity_v1" } },
+          "estimatedComponents": {
+            "description": "The usage entries whose quantity or cost is estimated.",
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["itemId", "usageId"],
+              "properties": {
+                "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+                "usageId": { "$ref": "#/components/schemas/Id_v1" }
+              }
+            }
+          },
+          "unavailableComponents": {
+            "description": "The usage entries whose cost is unknown; none of them is counted in a total.",
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["itemId", "usageId"],
+              "properties": {
+                "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+                "usageId": { "$ref": "#/components/schemas/Id_v1" }
+              }
+            }
+          },
+          "completeness": { "type": "string", "enum": ["complete", "incomplete"] },
+          "gaps": {
+            "description": "Why the rollup is incomplete; empty exactly when it is complete.",
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "string", "enum": ["unavailable_cost", "hidden_members", "corrupt_cycle"] }
+          },
+          "evidenceRefs": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Id_v1" }
+          }
+        }
+      },
+      "SpendTotal_v1": {
+        "title": "SpendTotal",
+        "description": "A total in one currency at one measurement quality. Totals of different currencies or qualities are never added together, so a list of them is keyed by (currency, measurementQuality) (rule keys-distinct).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["total", "measurementQuality"],
+        "properties": {
+          "total": { "$ref": "#/components/schemas/Money_v1" },
+          "measurementQuality": { "$ref": "#/components/schemas/MeasurementQuality_v1" }
+        }
+      },
+      "UsageQuantity_v1": {
+        "title": "UsageQuantity",
+        "description": "A quantity in one unit at one measurement quality. A list of them is keyed by (unit, measurementQuality) (rule keys-distinct).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["unit", "quantity", "measurementQuality"],
+        "properties": {
+          "unit": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+          "quantity": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "measurementQuality": { "$ref": "#/components/schemas/MeasurementQuality_v1" }
+        }
+      },
+      "ContentOfText_v1": {
+        "title": "ContentOfText",
+        "description": "The envelope of every contract that carries content: the value inline or by reference, with its labels, provenance and disclosure scope. A template: a field uses it as x-factory-generic { of: Content, arg: <id> }.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schemaId", "value", "labels", "provenanceRef", "disclosureScopeRef"],
+        "properties": {
+          "schemaId": {
+            "description": "The schema of the content, inline or referenced; each instance pins it to its argument.",
+            "const": "urn:factory:common:Text:1"
+          },
+          "value": {
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "data"],
+                "properties": { "variant": { "const": "inline" }, "data": { "$ref": "#/components/schemas/Text_v1" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "ref"],
+                "properties": {
+                  "variant": { "const": "ref" },
+                  "ref": {
+                    "description": "A reference to a stored object. It carries its project (a reference never crosses projects: rule ref-in-project in src/rules.ts), its labels and its provenance. An opaque ID gives no access.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["projectId", "kind", "id", "schemaId", "labels", "provenanceRef"],
+                    "properties": {
+                      "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+                      "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+                      "id": { "$ref": "#/components/schemas/Id_v1" },
+                      "revision": { "$ref": "#/components/schemas/Id_v1" },
+                      "digest": { "$ref": "#/components/schemas/Digest_v1" },
+                      "schemaId": { "const": "urn:factory:common:Text:1" },
+                      "labels": { "$ref": "#/components/schemas/Labels_v1" },
+                      "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
+                      "released": { "$ref": "#/components/schemas/Id_v1" }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "labels": { "$ref": "#/components/schemas/Labels_v1" },
+          "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
+          "disclosureScopeRef": { "$ref": "#/components/schemas/Id_v1" },
+          "released": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      }
+    }
+  }
+}

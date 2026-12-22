@@ -1,0 +1,166 @@
+// HTTP declarations through the contracts CLI and the published documents.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+
+const PACKAGE = resolve(import.meta.dirname, "..");
+const CLI = join(PACKAGE, "scripts", "cli.ts");
+const FILE = "http/operations.yaml";
+const stop = "urn:factory:work:StopWork:1";
+const project = "/v1/projects/{projectId}";
+
+function check(from: string, to: string) {
+  const dir = mkdtempSync(join(tmpdir(), "contracts-http-"));
+  try {
+    for (const part of ["schemas", "settings", "http"])
+      cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
+    const text = readFileSync(join(dir, FILE), "utf8");
+    assert.ok(text.includes(from), from);
+    writeFileSync(join(dir, FILE), text.replace(from, to));
+    const r = spawnSync(process.execPath, [CLI, "check", "--only", "http", "--root", dir, "--json"], {
+      encoding: "utf8",
+    });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    const result: unknown = JSON.parse(r.stdout);
+    assert.ok(result && typeof result === "object" && "findings" in result && Array.isArray(result.findings));
+    return result.findings.map((f: unknown) => {
+      assert.ok(f && typeof f === "object" && "rule" in f);
+      return f.rule;
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Why: a placeholder must neither publish a missing contract nor keep a finished one hidden.
+test("pending lasts exactly until the last schema exists", () => {
+  assert.deepEqual(check("    pending: true\n", ""), ["unknown-schema"]);
+  assert.deepEqual(check(stop, "urn:factory:common:Id:1"), ["pending-resolved"]);
+});
+
+// Why: even a pending operation must have its own literal route and unique client name.
+test("command paths cannot dispatch by name, wildcard or duplicate route", () => {
+  for (const path of ["{name}", "{id}", "*", "stop"]) {
+    assert.deepEqual(check("/commands/pause\n", `/commands/${path}\n`), [path === "stop" ? "duplicate-route" : "path"]);
+  }
+  assert.deepEqual(check("operationId: StopWork", "operationId: PauseWork"), ["duplicate-id"]);
+});
+
+// Why: clients must recover every write through the receipt in its own namespace.
+test("a pending mutation must accept asynchronously with the correct receipt", () => {
+  assert.deepEqual(check("status: 202", "status: 200"), ["receipt"]);
+  assert.deepEqual(
+    check(
+      "outputSchemaId: urn:factory:commands:MachineCommandReceipt:1",
+      "outputSchemaId: urn:factory:commands:CommandReceipt:1",
+    ),
+    ["receipt"],
+  );
+});
+
+// Why: authority comes from the authenticated session, even through nested references.
+test("a resolved input cannot give the caller authority", () => {
+  assert.deepEqual(check(`inputSchemaId: ${stop}\n    pending: true`, "inputSchemaId: urn:factory:common:Ref:1"), [
+    "input-authority",
+  ]);
+});
+
+// Why: the pending list is actionable without blocking a clean check or leaking into client discovery.
+test("the gate reports each missing schema and only ready operations are published", () => {
+  const r = spawnSync(process.execPath, [CLI, "check", "--only", "http"], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const rows = readFileSync(join(PACKAGE, FILE), "utf8").split("  - operationId: ").slice(1);
+  assert.equal(rows.length, 33);
+  const pending = rows.filter((row) => row.includes("pending: true"));
+  assert.equal(pending.length, 28);
+  for (const row of pending) {
+    const id = row.split("\n")[0];
+    const schema = row.match(/(?:input|output)SchemaId: (urn:factory:[^\s]+)/)?.[1];
+    assert.ok(id && schema && r.stdout.split("\n").some((line) => line.includes(id) && line.includes(schema)), row);
+  }
+  const read = (file: string) => readFileSync(join(PACKAGE, "documents", file), "utf8");
+  const pub = read("openapi.public.v1.json");
+  const instance = read("openapi.instance.v1.json");
+  for (const [doc, paths] of [
+    [
+      pub,
+      ["/versions", ...["work/{id}/context", "work/{id}/spend", "commands/{commandId}"].map((p) => `${project}/${p}`)],
+    ],
+    [instance, ["/v1/instance/commands/{commandId}"]],
+  ] as const) {
+    const parsed: unknown = JSON.parse(doc);
+    assert.ok(
+      parsed && typeof parsed === "object" && "paths" in parsed && parsed.paths && typeof parsed.paths === "object",
+    );
+    assert.deepEqual(Object.keys(parsed.paths).sort(), [...paths].sort());
+    assert.match(doc, /"scheme": "bearer"/);
+    assert.doesNotMatch(doc, /"\$ref": "(?!#\/components\/schemas\/)/);
+  }
+  assert.match(pub, /"security": \[\]/);
+  assert.match(pub, /"404":/);
+  const ids = (text: string) => [...text.matchAll(/"operationId": "(\w+)"/g)].map((m) => m[1]).sort();
+  assert.deepEqual(ids(read("catalogue.json")), ids(pub + instance));
+});
+
+// Why: a parameter reference into the wrong result would silently publish a dangling JSON pointer.
+test("query parameters must resolve to a field of the declared result", () => {
+  assert.deepEqual(check("urn:factory:usage:SpendRollup:1", "urn:factory:common:Id:1"), ["query"]);
+});
+
+// Why: a template is present but cannot be sent directly or used to defer an operation forever.
+test("pending cannot name an existing template as a missing payload", () => {
+  assert.deepEqual(check(stop, "urn:factory:commands:Command:1"), ["template"]);
+});
+
+// Why: the real writes are pending. Exercise a ready row with a known payload so a command can
+// never bypass the closed envelope or turn acceptance into a synchronous result.
+test("a resolved write publishes the command and validates it before sending", () => {
+  const dir = mkdtempSync(join(tmpdir(), "contracts-write-"));
+  try {
+    for (const part of ["schemas", "settings", "http", "src"])
+      cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
+    symlinkSync(join(PACKAGE, "node_modules"), join(dir, "node_modules"), "dir");
+    const payload = "urn:factory:common:Id:1";
+    const text = readFileSync(join(dir, FILE), "utf8").replace(`${stop}\n    pending: true`, payload);
+    writeFileSync(join(dir, FILE), text);
+    const r = spawnSync(process.execPath, [CLI, "generate", "--root", dir], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const doc = readFileSync(join(dir, "documents/openapi.public.v1.json"), "utf8");
+    assert.match(doc, /"202":/);
+    assert.match(doc, /"\$ref": "#\/components\/schemas\/CommandOfId_v1"/);
+    cpSync(join(PACKAGE, "fixtures/valid/commands/CommandReceipt/accepted-pending.json"), join(dir, "receipt.json"));
+    // Run the temporary package in its own process with a static import of its SDK.
+    const run = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `
+      import assert from "node:assert/strict";
+      import { createClient } from "./src/sdk.ts";
+      import fixture from "./receipt.json" with {type:"json"};
+      const client=createClient({baseUrl:"https://factory.example",token:"example",projectId:"proj-1"});
+      const body={commandId:"cmd-1",schemaId:"${payload}",payload:"item-1"};
+      const receipt={...fixture.value,originalSchemaId:body.schemaId};
+      let calls=0;
+      globalThis.fetch=async (url,init)=>{
+        calls++;
+        assert.equal(init.method,"POST");
+        assert.deepEqual(JSON.parse(init.body),body);
+        return Response.json(receipt,{status:202});
+      };
+      await assert.rejects(client.stopWork("item-1",{...body,actor:"foreign"}),/invalid/i);
+      assert.equal(calls,0);
+      assert.deepEqual(await client.stopWork("item-1",body),receipt);
+    `,
+      ],
+      { cwd: dir, encoding: "utf8" },
+    );
+    assert.equal(run.status, 0, run.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

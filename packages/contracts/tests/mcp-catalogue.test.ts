@@ -19,7 +19,17 @@ function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
 /** A copy of what the tools check reads, to break without touching the real tree. */
 function copyOfPackage(): string {
   const dir = mkdtempSync(join(tmpdir(), "contracts-tools-"));
-  for (const part of ["package.json", "schemas", "settings", "generated", "events", "mcp", "temporal", "documents"]) {
+  for (const part of [
+    "package.json",
+    "schemas",
+    "settings",
+    "generated",
+    "events",
+    "mcp",
+    "http",
+    "temporal",
+    "documents",
+  ]) {
     cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
   }
   return dir;

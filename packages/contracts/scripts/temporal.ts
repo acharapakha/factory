@@ -19,6 +19,7 @@ import type { Finding } from "./checks.ts";
 import { DOCUMENTS, type DocumentSource, formatJson, formatText } from "./documents.ts";
 import { EVENTS_FILE } from "./events.ts";
 import { bundle, expand, lintedSchemas } from "./generate.ts";
+import { catalogueOperations } from "./http.ts";
 import { isTemplate } from "./profile.ts";
 import { type Authored, isJson, isObject, type JsonObject, parseId } from "./schemas.ts";
 import { TOOLS_FILE } from "./tools.ts";
@@ -773,7 +774,7 @@ function renderCatalogue(
     declarations: declEntries,
     events: catalogueEvents(root, schemas),
     tools: catalogueTools(root, schemas),
-    operations: [],
+    operations: catalogueOperations(root, schemas),
     rules: [...RULES].sort(),
   };
   return formatJson(catalogue, CATALOGUE_FILE);

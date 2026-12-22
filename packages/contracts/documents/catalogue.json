@@ -3113,7 +3113,77 @@
     }
   ],
   "tools": [],
-  "operations": [],
+  "operations": [
+    {
+      "operationId": "GetCommand",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/commands/{commandId}",
+      "actors": ["originator", "auditor"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": ["unauthenticated", "invalid_request", "access_denied", "unsupported_version", "client_too_old"],
+      "status": 200,
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "GetMachineCommand",
+      "method": "GET",
+      "path": "/v1/instance/commands/{commandId}",
+      "actors": ["originator", "instance_auditor"],
+      "scope": "instance",
+      "idempotency": "R",
+      "problems": ["unauthenticated", "invalid_request", "access_denied", "unsupported_version", "client_too_old"],
+      "status": 200,
+      "outputSchemaId": "urn:factory:commands:MachineCommandReceipt:1",
+      "outputDigest": "sha256:5781709ffdecbd5ad7ac16ed9d91b7649ec6498f3909cec0ac9b65d3be628fa2"
+    },
+    {
+      "operationId": "GetSpend",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/spend",
+      "actors": ["usage_reader"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": ["unauthenticated", "invalid_request", "access_denied", "unsupported_version", "client_too_old"],
+      "status": 200,
+      "outputSchemaId": "urn:factory:usage:SpendRollup:1",
+      "outputDigest": "sha256:f21980eed9d63367fa78fc991b13ae1054a5975a1f9c5ddb714a0a95585e6944"
+    },
+    {
+      "operationId": "GetVersions",
+      "method": "GET",
+      "path": "/versions",
+      "actors": ["public"],
+      "scope": "bootstrap",
+      "idempotency": "R",
+      "problems": ["invalid_request"],
+      "status": 200,
+      "outputSchemaId": "urn:factory:bootstrap:VersionsResponse:1",
+      "outputDigest": "sha256:88cb9fa70bea52f2c86c7c5414cf3e62ac00fc870018d73ece105919b82a8963"
+    },
+    {
+      "operationId": "GetWorkContext",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/context",
+      "actors": ["reader", "communicator"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "quarantined",
+        "redacted",
+        "transcript_expired"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:evidence:WorkContext:1",
+      "outputDigest": "sha256:3b48d25a0f8d07067b79669c5ce968ff29c372264358517103b60c1601fc29d0"
+    }
+  ],
   "rules": [
     "adoption-from-staged",
     "adoption-keeps-request",
