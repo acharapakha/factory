@@ -1,0 +1,1 @@
+exports.bundlerOptions = { ignoreModules: ["net"] };

@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
+import { renderAllowlists } from "./bundle.ts";
 import { validCharters } from "./charter.ts";
 import { renderPurity } from "./purity.ts";
 import type { Unit } from "./workspace.ts";
@@ -37,7 +38,11 @@ export function render(root: string, units: readonly Unit[]): ReadonlyMap<string
     generatedBy: "boundaries generate, from every CHARTER.md. Do not edit: run boundaries generate",
     units: index,
   };
-  return new Map([[`${GENERATED_DIR}/units.json`, `${JSON.stringify(document, null, 2)}\n`], ...renderPurity()]);
+  return new Map([
+    [`${GENERATED_DIR}/units.json`, `${JSON.stringify(document, null, 2)}\n`],
+    ...renderPurity(),
+    ...renderAllowlists(units, charters),
+  ]);
 }
 
 /** Every path from the root down to `dir` that exists must be a real folder, not a symlink. */

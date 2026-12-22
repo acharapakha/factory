@@ -1,0 +1,10 @@
+{
+  "name": "@fixture/feature-flow",
+  "private": true,
+  "exports": {
+    "./workflows": { "types": "./src/workflows/index.ts", "default": "./src/workflows/main.ts" }
+  },
+  "dependencies": {
+    "@fixture/domain-alpha": "workspace:*"
+  }
+}
