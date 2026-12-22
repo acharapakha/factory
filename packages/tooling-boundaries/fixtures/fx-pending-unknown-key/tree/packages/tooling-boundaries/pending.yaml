@@ -1,0 +1,1 @@
+flow: { calls: [flow.greet.v1] }

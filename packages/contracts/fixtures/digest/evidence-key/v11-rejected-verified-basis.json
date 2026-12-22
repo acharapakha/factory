@@ -1,0 +1,18 @@
+{
+  "description": "Agent input claiming verified basis: rejected before hashing",
+  "input": {
+    "projectId": "proj-1",
+    "assignmentId": "assign-1",
+    "logicalTurnSeq": 1,
+    "input": {
+      "variant": "claim",
+      "statement": "Unit tests pass on the task branch.",
+      "basis": {
+        "variant": "verified",
+        "checkId": "chk-1"
+      },
+      "evidence": []
+    }
+  },
+  "rejected": true
+}

@@ -1,0 +1,23 @@
+schemaVersion: 1
+roleId: validator
+description: Independent verification against the contract; fresh context, read-only, never fixes.
+modelClass: review
+writeAccess: none
+independentContext: true
+quorumEligible: true
+distinctProviderFrom:
+  - lead
+discretionaryEgress: forbidden
+modes:
+  - default
+skills:
+  - code-review
+  - test-audit
+  - security-review
+  - ci-efficiency
+  - ux-review
+  - boundary-enforcement
+tools:
+  - pipeline_send
+  - check_in
+permittedEffectClasses: []

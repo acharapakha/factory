@@ -1,0 +1,12 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:GetWorkContextInput:1
+title: GetWorkContextInput
+description: >-
+  The input of the get_work_context MCP tool: the work item to read within the session's project and one of
+  the three named briefing depths (summary, decisions or full).
+type: object
+additionalProperties: false
+required: [itemId, depth]
+properties:
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  depth: { type: string, enum: [summary, decisions, full] }

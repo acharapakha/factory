@@ -1,0 +1,9 @@
+schemaVersion: 1
+packId: ticket
+version: 0.1.0
+kind: work_type
+description: Planned ticket work type from intake through verified PR merge and closure.
+requiresCorePack: "^0.1.0"
+contents:
+  workTypes:
+    - work-types/ticket.yaml

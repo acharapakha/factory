@@ -1,0 +1,10 @@
+{
+  "value": {
+    "variant": "fact",
+    "statement": "Gate assessed item-1.",
+    "factType": "gate_assessed",
+    "subjectId": "item-1",
+    "evidence": []
+  },
+  "rejectedBy": "schema"
+}
