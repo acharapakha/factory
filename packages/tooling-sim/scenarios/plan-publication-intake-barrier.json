@@ -140,7 +140,8 @@
       "i": "po",
       "e": "overrides_checked",
       "g": {
-        "all_valid": false
+        "all_valid": false,
+        "current_conflicts": true
       },
       "expect": "invalid_override",
       "note": "settings block admission on the new version"
