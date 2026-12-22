@@ -2,7 +2,7 @@
 kind: domain
 name: runs
 purpose: The rules of one agent run, its attempts and its turns, independent of any provider.
-imports: []
+imports: [kernel, contracts]
 external: []
 ---
 
