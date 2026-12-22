@@ -258,15 +258,13 @@ function gateVerdictFindings(node: Node, path: string): Violation[] {
 
 const PIPELINE_APPROVAL_RESOLVED_ID = "urn:factory:pipeline:PipelineApprovalResolved:1";
 
-/**
- * A pipeline approval resolution carries voidCause if and only if state is voided. The missing-cause
- * check applies only to PipelineApprovalResolved, because releases.ApprovalResolved and
- * human-desk.ApprovalRef share the same fields and have no voidCause.
- */
+const SESSION_APPROVAL_RESOLVED_ID = "urn:factory:session:SessionApprovalResolved:1";
+
+// Only pipeline and session resolutions require a cause. Release approvals have no such field.
 function approvalVoidCause(node: Node, path: string, schemaId: string | undefined): Violation[] {
   if (
     typeof node.approvalId !== "string" ||
-    typeof node.scopeDigest !== "string" ||
+    (schemaId !== SESSION_APPROVAL_RESOLVED_ID && typeof node.scopeDigest !== "string") ||
     typeof node.state !== "string" ||
     node.steps !== undefined
   ) {
@@ -281,7 +279,11 @@ function approvalVoidCause(node: Node, path: string, schemaId: string | undefine
       },
     ];
   }
-  if (schemaId === PIPELINE_APPROVAL_RESOLVED_ID && node.state === "voided" && node.voidCause === undefined) {
+  if (
+    (schemaId === PIPELINE_APPROVAL_RESOLVED_ID || schemaId === SESSION_APPROVAL_RESOLVED_ID) &&
+    node.state === "voided" &&
+    node.voidCause === undefined
+  ) {
     return [
       {
         rule: "approval-void-cause",

@@ -152,6 +152,7 @@ export type { IntakeRef } from "./types/intake/IntakeRef.ts";
 export type { LinkedIntakeRequest } from "./types/intake/LinkedIntakeRequest.ts";
 export type { SourceEvent } from "./types/intake/SourceEvent.ts";
 export type { SourceObject } from "./types/intake/SourceObject.ts";
+export type { SubmitIntake } from "./types/intake/SubmitIntake.ts";
 export type { ContractConsumer } from "./types/inventory/ContractConsumer.ts";
 export type { ContractLifecycleState } from "./types/inventory/ContractLifecycleState.ts";
 export type { HistoricalRepresentation } from "./types/inventory/HistoricalRepresentation.ts";
@@ -341,6 +342,7 @@ export type { FailureObservations } from "./types/session/FailureObservations.ts
 export type { FenceReason } from "./types/session/FenceReason.ts";
 export type { JournalRef } from "./types/session/JournalRef.ts";
 export type { JournalRequest } from "./types/session/JournalRequest.ts";
+export type { LaunchContent } from "./types/session/LaunchContent.ts";
 export type { MailboxWakeup } from "./types/session/MailboxWakeup.ts";
 export type { PrepareCommitRequest } from "./types/session/PrepareCommitRequest.ts";
 export type { ProvisionDisposition } from "./types/session/ProvisionDisposition.ts";
@@ -352,6 +354,7 @@ export type { RunOutcome } from "./types/session/RunOutcome.ts";
 export type { RunStart } from "./types/session/RunStart.ts";
 export type { RunTransitionReceipt } from "./types/session/RunTransitionReceipt.ts";
 export type { RunTransitionRequest } from "./types/session/RunTransitionRequest.ts";
+export type { SessionApprovalResolved } from "./types/session/SessionApprovalResolved.ts";
 export type { SessionProbeRequest } from "./types/session/SessionProbeRequest.ts";
 export type { SessionProbeResult } from "./types/session/SessionProbeResult.ts";
 export type { SpawnResolvedSignal } from "./types/session/SpawnResolvedSignal.ts";
@@ -361,6 +364,7 @@ export type { TeardownResult } from "./types/session/TeardownResult.ts";
 export type { TurnAbandonDisposition } from "./types/session/TurnAbandonDisposition.ts";
 export type { TurnAbandonEvent } from "./types/session/TurnAbandonEvent.ts";
 export type { TurnAbandonRequest } from "./types/session/TurnAbandonRequest.ts";
+export type { TurnContent } from "./types/session/TurnContent.ts";
 export type { TurnExecution } from "./types/session/TurnExecution.ts";
 export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
 export type { TurnLoss } from "./types/session/TurnLoss.ts";
@@ -649,6 +653,7 @@ export {
   validateLinkedIntakeRequest,
   validateSourceEvent,
   validateSourceObject,
+  validateSubmitIntake,
 } from "./validators/intake.js";
 export {
   validateContractConsumer,
@@ -864,6 +869,7 @@ export {
   validateFenceReason,
   validateJournalRef,
   validateJournalRequest,
+  validateLaunchContent,
   validateMailboxWakeup,
   validatePrepareCommitRequest,
   validateProvisionDisposition,
@@ -875,6 +881,7 @@ export {
   validateRunStart,
   validateRunTransitionReceipt,
   validateRunTransitionRequest,
+  validateSessionApprovalResolved,
   validateSessionProbeRequest,
   validateSessionProbeResult,
   validateSpawnResolvedSignal,
@@ -884,6 +891,7 @@ export {
   validateTurnAbandonDisposition,
   validateTurnAbandonEvent,
   validateTurnAbandonRequest,
+  validateTurnContent,
   validateTurnExecution,
   validateTurnExecutionResult,
   validateTurnLoss,

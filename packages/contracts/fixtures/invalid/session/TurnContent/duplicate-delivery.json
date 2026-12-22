@@ -1,0 +1,28 @@
+{
+  "value": {
+    "objective": "Check the change.",
+    "messages": [
+      {
+        "deliveryId": "dl-1",
+        "body": "Check the tests.",
+        "labels": {
+          "sensitive": false,
+          "untrusted": true,
+          "uSources": ["source-1"],
+          "sSources": []
+        }
+      },
+      {
+        "deliveryId": "dl-1",
+        "body": "Changed",
+        "labels": {
+          "sensitive": false,
+          "untrusted": true,
+          "uSources": ["source-1"],
+          "sSources": []
+        }
+      }
+    ]
+  },
+  "rejectedBy": "keys-distinct"
+}

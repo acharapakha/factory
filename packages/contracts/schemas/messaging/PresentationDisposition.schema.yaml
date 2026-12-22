@@ -8,16 +8,19 @@ description: >-
   closed and recording the resulting labels. Both objective_only with stripped and presented with
   objectiveStripped are final for this batch and fence. Use the same batch and only the presented
   deliveries. If the objective cannot be shown, return nothing_presented even when mail is available.
-  The workflow abandons the turn without invoking the model.
+  The workflow abandons the turn without invoking the model. For a successful presentation,
+  turnContentDigest covers the final TurnContent after stripping and refusals.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
   - type: object
     additionalProperties: false
-    required: [variant, batchId, presentedDeliveryIds, strippedDeliveryIds, objectiveStripped, refused]
+    required:
+      [variant, batchId, turnContentDigest, presentedDeliveryIds, strippedDeliveryIds, objectiveStripped, refused]
     properties:
       variant: { const: presented }
       batchId: { $ref: "urn:factory:common:Id:1" }
+      turnContentDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
       presentedDeliveryIds:
         description: The presented deliveries in presentation order.
         type: array
@@ -30,10 +33,11 @@ oneOf:
       refused: { type: array, items: { $ref: "urn:factory:messaging:RefusedDelivery:1" } }
   - type: object
     additionalProperties: false
-    required: [variant, batchId, objectiveRef, possiblySeen, stripped, refused]
+    required: [variant, batchId, turnContentDigest, objectiveRef, possiblySeen, stripped, refused]
     properties:
       variant: { const: objective_only }
       batchId: { $ref: "urn:factory:common:Id:1" }
+      turnContentDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
       objectiveRef: { $ref: "urn:factory:common:Id:1" }
       possiblySeen: { type: boolean }
       stripped: { type: boolean }

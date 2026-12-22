@@ -7,10 +7,22 @@ description: >-
   authenticated launch binding before preparing resources. Retry the same preparation on the granted
   host. Changed input for this fence conflicts. The ceiling reference identifies stored policy and
   grants no access.
+  Verify the canonical digest of LaunchContent before use.
 type: object
 additionalProperties: false
 required:
-  [projectId, assignmentId, runId, attemptId, generation, sessionId, provider, assemblyDigest, authorityCeilingRef]
+  [
+    projectId,
+    assignmentId,
+    runId,
+    attemptId,
+    generation,
+    sessionId,
+    provider,
+    assemblyDigest,
+    launchContentDigest,
+    authorityCeilingRef,
+  ]
 properties:
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
   assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
@@ -20,4 +32,5 @@ properties:
   sessionId: { $ref: "urn:factory:common:Id:1" }
   provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
   assemblyDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  launchContentDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
   authorityCeilingRef: { $ref: "urn:factory:common:Id:1" }

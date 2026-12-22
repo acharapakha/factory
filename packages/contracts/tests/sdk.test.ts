@@ -52,6 +52,27 @@ test("the generator passes every operation's response schema with its transport 
   assert.deepEqual(missing, []);
 });
 
+test("intake posts only a ticket reference and optional work type inside the project command", async (t) => {
+  const schemaId = "urn:factory:intake:SubmitIntake:1";
+  const commandId = "cmd-1";
+  assert.ok(validateCommandId(commandId));
+  const body = { commandId, schemaId, payload: { ticketRef: "TASK-17", workType: "bug" } } as const;
+  const receipt = {
+    ...fixture("commands/CommandReceipt/accepted-pending"),
+    operationName: "SubmitIntake",
+    originalSchemaId: schemaId,
+  };
+  const requests = replies(t, Response.json(receipt, { status: 202 }));
+  const client = sdk.createClient(options);
+  const withText = { ...body, payload: { ...body.payload, description: "local text" } };
+  await assert.rejects(client.submitIntake(withText), TypeError);
+  assert.deepEqual(await client.submitIntake(body), receipt);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.url, `${baseUrl}/v1/projects/proj-1/intakes`);
+  assert.equal(requests[0]?.method, "POST");
+  assert.deepEqual(await requests[0]?.json(), body);
+});
+
 // Why: a cached response for a different item or project must never populate the current summary.
 test("the work status client binds the result to the requested project and item", async (t) => {
   const status = waiting.value;
@@ -131,6 +152,7 @@ test("catalogued routes are callable, with scoped paths, queries and one depreca
     "stopWork",
     "submitApprovalDecision",
     "submitAttachInstruction",
+    "submitIntake",
     "submitSteer",
     "updateMachineSettings",
     "updateProjectSettings",

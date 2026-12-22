@@ -1,0 +1,27 @@
+{
+  "value": {
+    "objective": "Check the change.",
+    "messages": [
+      {
+        "deliveryId": "dl-1",
+        "body": "Check the tests.",
+        "labels": {
+          "sensitive": false,
+          "untrusted": true,
+          "uSources": ["source-1"],
+          "sSources": []
+        }
+      },
+      {
+        "deliveryId": "dl-2",
+        "body": "Report failures.",
+        "labels": {
+          "sensitive": false,
+          "untrusted": true,
+          "uSources": ["source-1"],
+          "sSources": []
+        }
+      }
+    ]
+  }
+}

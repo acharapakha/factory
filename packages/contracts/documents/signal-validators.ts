@@ -44,6 +44,7 @@ export const SIGNAL_VALIDATORS: Readonly<Record<SignalName, SignalValidator>> = 
   "releases.healthChanged.v1": (v, ctx) => contractErrors(["urn:factory:releases:HealthChanged:1"], v, ctx),
   "releases.revoked.v1": (v, ctx) => contractErrors(["urn:factory:releases:ReleaseRevoked:1"], v, ctx),
   "releases.rollbackRequested.v1": (v, ctx) => contractErrors(["urn:factory:releases:RollbackRequested:1"], v, ctx),
+  "session.approvalResolved.v1": (v, ctx) => contractErrors(["urn:factory:session:SessionApprovalResolved:1"], v, ctx),
   "session.checkInGate.v1": (v, ctx) => contractErrors(["urn:factory:session:CheckInGateSignal:1"], v, ctx),
   "session.mailboxReady.v1": (v, ctx) => contractErrors(["urn:factory:session:MailboxWakeup:1"], v, ctx),
   "session.runCommand.v1": (v, ctx) => contractErrors(["urn:factory:session:RunCommandSignal:1"], v, ctx),

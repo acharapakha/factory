@@ -5,7 +5,8 @@
     "presentedDeliveryIds": [],
     "strippedDeliveryIds": [],
     "objectiveStripped": false,
-    "refused": []
+    "refused": [],
+    "turnContentDigest": "sha256:5a1a42bafbd3e645eedbb4681093c7ac568f62c3a3f46db55af4f14f9252f9ac"
   },
   "rejectedBy": "schema"
 }

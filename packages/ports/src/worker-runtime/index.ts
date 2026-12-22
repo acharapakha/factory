@@ -83,8 +83,8 @@ export interface SessionProfile {
 }
 
 /**
- * What a session starts or resumes with. Paths are runner-selected container paths. The login and the run
- * token are not part of it.
+ * The CLI starts or resumes on the host. Only the workspace path is inside the container.
+ * Login material and the run token stay out of this spec.
  */
 export interface SessionSpec<V extends RuntimeValues> {
   readonly project: V["project"];
@@ -93,11 +93,14 @@ export interface SessionSpec<V extends RuntimeValues> {
   /** The immutable assembly this session runs. */
   readonly assembly: V["ref"];
   readonly workspace: SessionWorkspace;
-  readonly harnessHome: string;
+  /** Private working directory on the host for this run. */
+  readonly runDir: string;
+  /** Compiled rules and skill index supplied to the CLI. */
+  readonly prompt: string;
   /** The one gateway tool URL. */
   readonly gatewayUrl: string;
-  readonly rulesPath: string;
-  readonly skillsPath: string;
+  /** Local tool server for operations inside this run's container. */
+  readonly workspaceToolsUrl: string;
   readonly profile: SessionProfile;
   /** The original authority ceiling. */
   readonly ceiling: V["ref"];

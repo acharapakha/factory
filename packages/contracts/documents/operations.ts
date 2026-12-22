@@ -730,6 +730,25 @@ export const operations = [
     },
   },
   {
+    operationId: "SubmitIntake",
+    method: "POST",
+    path: "/v1/projects/{projectId}/intakes",
+    scope: "project",
+    status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:intake:SubmitIntake:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:intake:SubmitIntake:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
+  },
+  {
     operationId: "SubmitSteer",
     method: "POST",
     path: "/v1/projects/{projectId}/work/{id}/commands/steer",

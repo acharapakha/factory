@@ -1294,6 +1294,7 @@ const schema44 = {
     "StopWork",
     "SubmitApprovalDecision",
     "SubmitAttachInstruction",
+    "SubmitIntake",
     "SubmitSteer",
     "UpdateProjectSettings",
     "UploadEnrollmentSecret",
