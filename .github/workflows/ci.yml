@@ -2,6 +2,7 @@ name: ci
 # One pipeline, drawn as a graph on the run page:
 #
 #   prepare ──┬── lint
+#             ├── boundaries (charter checks, then the checks' own fixtures)
 #             └── package / <each affected package on a PR, every package on main>:
 #                 typecheck → test → build → smoke
 #   audit (lockfile only, runs at once)
@@ -84,6 +85,24 @@ jobs:
           mode: restore
       - run: pnpm run lint
 
+  boundaries:
+    # Every unit's charter and the boundaries it declares; no path filter, since every
+    # import is in scope. Runs PR-controlled code and fixtures: read-only token, not persisted.
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          mode: restore
+      - run: pnpm run boundaries
+      - run: pnpm run boundaries:fixtures
+
   local-stack:
     # Brings deploy/local up, checks it, takes it down: the signal for compose image bumps.
     needs: prepare
@@ -122,7 +141,7 @@ jobs:
     # The single status to require on main. Skipped stages (no packages, or none
     # affected on a PR) pass; any failure or cancellation fails.
     if: always()
-    needs: [prepare, audit, lint, local-stack, package]
+    needs: [prepare, audit, lint, boundaries, local-stack, package]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
