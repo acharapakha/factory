@@ -1,0 +1,11 @@
+{
+  "name": "@acharapakha/factory-pack-ticket",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Planned ticket work type from intake through verified PR merge and closure.",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "scripts": {
+    "test": "pnpm --filter @acharapakha/factory-contracts run check-pack -- \"$PWD\""
+  }
+}
