@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:Content:1
+description: A template with one parameter.
+type: object
+additionalProperties: false
+required: [data]
+properties:
+  data: { x-factory-param: true }

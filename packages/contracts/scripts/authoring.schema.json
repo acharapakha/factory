@@ -35,6 +35,7 @@
           "properties": { "key": { "type": "string", "minLength": 1 } }
         },
         "x-factory-digest": { "enum": ["canonical", "bytes"] },
+        "x-factory-param": { "const": true },
         "properties": { "type": "object", "additionalProperties": { "$ref": "#/$defs/node" } },
         "patternProperties": { "type": "object", "additionalProperties": { "$ref": "#/$defs/node" } },
         "additionalProperties": { "anyOf": [{ "type": "boolean" }, { "$ref": "#/$defs/node" }] },

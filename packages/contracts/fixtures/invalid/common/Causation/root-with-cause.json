@@ -1,0 +1,8 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "variant": "root",
+    "commandId": "cmd-1",
+    "correlationId": "cor-1"
+  }
+}

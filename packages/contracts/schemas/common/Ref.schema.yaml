@@ -1,0 +1,19 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:Ref:1
+title: Ref
+description: >-
+  A reference to a stored object. It carries its project (a reference never crosses projects: rule
+  ref-in-project in src/rules.ts), its labels and its provenance. An opaque ID gives no access.
+type: object
+additionalProperties: false
+required: [projectId, kind, id, schemaId, labels, provenanceRef]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  kind: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  id: { $ref: "urn:factory:common:Id:1" }
+  revision: { $ref: "urn:factory:common:Id:1" }
+  digest: { $ref: "urn:factory:common:Digest:1" }
+  schemaId: { type: string, pattern: "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" }
+  labels: { $ref: "urn:factory:common:Labels:1" }
+  provenanceRef: { $ref: "urn:factory:common:Id:1" }
+  released: { $ref: "urn:factory:common:Id:1" }

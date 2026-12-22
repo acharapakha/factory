@@ -3,6 +3,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fixtures } from "./fixtures.ts";
 import { freshness } from "./generate.ts";
 import { profile } from "./profile.ts";
 
@@ -56,11 +57,12 @@ const layout: Check = (root) => {
   });
 };
 
-/** Registered checks, in run order. Later tickets add fixtures, digest vectors and the rest. */
+/** Registered checks, in run order. Later tickets add digest vectors and the rest. */
 export const CHECKS: ReadonlyMap<string, Check> = new Map<string, Check>([
   ["layout", layout],
   ["profile", profile],
   ["freshness", freshness],
+  ["fixtures", fixtures],
 ]);
 
 /** Runs the named check, or every check, in order. The caller rejects unknown names first. */

@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:Scope:1
+title: Scope
+description: The project scope of a record; the project is mandatory, the narrower levels are optional.
+type: object
+additionalProperties: false
+required: [projectId]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  traversalId: { $ref: "urn:factory:common:Id:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  sessionId: { $ref: "urn:factory:common:Id:1" }

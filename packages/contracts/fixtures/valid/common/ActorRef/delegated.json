@@ -1,0 +1,9 @@
+{
+  "value": {
+    "instanceId": "inst-1",
+    "actorId": "actor-1",
+    "kind": "run",
+    "onBehalfOf": "actor-0",
+    "via": "actor-9"
+  }
+}

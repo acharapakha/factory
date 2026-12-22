@@ -1,0 +1,12 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:MachineScope:1
+title: MachineScope
+description: >-
+  The scope of a machine operation. It never permits unscoped resolution of project content; content
+  without a project belongs to the reserved _instance tenant.
+type: object
+additionalProperties: false
+required: [instanceId]
+properties:
+  instanceId: { $ref: "urn:factory:common:Id:1" }
+  machineId: { $ref: "urn:factory:common:Id:1" }

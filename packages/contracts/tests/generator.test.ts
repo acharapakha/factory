@@ -17,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import type { ProjectId } from "@acharapakha/factory-kernel";
+import type { ProjectId, TurnSeq } from "@acharapakha/factory-kernel";
 import { type Envelope, type Probe, validateEnvelope, validateProbe } from "../fixtures/generator/generated/index.ts";
 import { bundle, expand, toEsm } from "../scripts/generate.ts";
 import type { Authored } from "../scripts/schemas.ts";
@@ -59,6 +59,7 @@ test("each profile rule fails its own fixture and nothing else", () => {
     "closed-objects",
     "file-name",
     "format-closed",
+    "generic-template",
     "id-matches-path",
     "instant-pattern",
     "keyword-not-allowed",
@@ -89,7 +90,8 @@ test("the test schema set passes the profile and its committed output is fresh",
 });
 
 // Why: the generated validators are the runtime gate; each case is a profile construct the standalone
-// ESM code must still enforce after the rewrite (formats, runtime helpers, discriminator, map keys).
+// ESM code must still enforce after the rewrite (formats through the package's own src/formats.ts,
+// runtime helpers, discriminator, map keys, generic instances, branded counts).
 test("the generated validators accept the valid fixtures and reject each invalid one", () => {
   const present: Probe = { variant: "present", projectId: "p-1" as ProjectId, tags: ["a", "b"] };
   const valid: Envelope = {
@@ -101,6 +103,9 @@ test("the generated validators accept the valid fixtures and reject each invalid
     retryAfterMs: 0,
     labels: { "a-b": "€😀" },
     literal: { "x-factory-open": true, enum: ["a"], $ref: "urn:factory:common:Instant:1" },
+    body: { value: "2026-12-22T10:00:00.000Z", sensitive: false },
+    bodyDigest: `sha256:${"0".repeat(64)}`,
+    turn: 3 as TurnSeq,
   };
   assert.equal(validateEnvelope(valid), true);
   assert.equal(validateProbe(present), true);
@@ -121,6 +126,9 @@ test("the generated validators accept the valid fixtures and reject each invalid
     ["duplicate set entry", { ...valid, probe: { ...present, tags: ["a", "a"] } }, "uniqueItems"],
     ["string too long", { ...valid, probe: { ...present, tags: ["x".repeat(17)] } }, "maxLength"],
     ["absent is not null", { ...valid, source: null }, "type"],
+    ["generic argument", { ...valid, body: { value: "yesterday", sensitive: false } }, "pattern"],
+    ["generic instance is closed", { ...valid, body: { ...valid.body, extra: 1 } }, "additionalProperties"],
+    ["branded count", { ...valid, turn: -1 }, "minimum"],
     ["literal data is exact", { ...valid, literal: { "x-factory-open": true, enum: ["b"] } }, "const"],
   ];
   for (const [name, data, keyword] of invalid) {
@@ -220,24 +228,17 @@ test("generate refuses a root without a schemas folder", () => {
   }
 });
 
-// Why: generics need P03-T05's templates; until then a schema using one must fail, never half-generate.
-test("generate refuses x-factory-generic until the generic templates exist", () => {
+// Why: an instance's name is derived from its template and argument; a clash with an authored shape
+// would silently merge two meanings, so generate must refuse it.
+test("generate refuses a generic instance whose name an authored schema already has", () => {
   withCopyOfSet((dir) => {
-    mkdirSync(join(dir, "schemas", "t"));
     writeFileSync(
-      join(dir, "schemas", "t", "Wrapped.schema.yaml"),
-      [
-        "$schema: https://json-schema.org/draft/2020-12/schema",
-        "$id: urn:factory:t:Wrapped:1",
-        "type: object",
-        "additionalProperties: false",
-        "x-factory-generic: { of: Content, arg: 'urn:factory:common:Instant:1' }",
-        "",
-      ].join("\n"),
+      join(dir, "schemas", "common", "ContentOfInstant.schema.yaml"),
+      "$schema: https://json-schema.org/draft/2020-12/schema\n$id: urn:factory:common:ContentOfInstant:1\ntype: string\n",
     );
     const generated = run(["generate", "--root", dir]);
     assert.equal(generated.code, 2);
-    assert.match(generated.err, /x-factory-generic is not expanded yet/);
+    assert.match(generated.err, /the instance ContentOfInstant clashes with an authored schema/);
   });
 });
 

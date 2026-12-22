@@ -1,0 +1,19 @@
+{
+  "projectId": "proj-1",
+  "value": {
+    "projectId": "proj-1",
+    "kind": "artifact",
+    "id": "art-1",
+    "revision": "rev-2",
+    "digest": "sha256:abababababababababababababababababababababababababababababababab",
+    "schemaId": "urn:factory:common:Labels:1",
+    "labels": {
+      "untrusted": true,
+      "sensitive": true,
+      "uSources": ["prov-1"],
+      "sSources": ["src-1", "src-2"]
+    },
+    "provenanceRef": "prov-1",
+    "released": "rr-1"
+  }
+}

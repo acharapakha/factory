@@ -1,0 +1,22 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:Provenance:1
+title: Provenance
+description: Where content came from. Unknown provenance is untrusted; derived content keeps its parents' labels.
+type: object
+additionalProperties: false
+required: [provenanceId, sourceKind, producer, parentRefs, observedAt, labels]
+properties:
+  provenanceId: { $ref: "urn:factory:common:Id:1" }
+  sourceKind: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  connectorInstanceId: { $ref: "urn:factory:common:Id:1" }
+  sourceObjectId: { $ref: "urn:factory:common:Id:1" }
+  sourceRevision: { $ref: "urn:factory:common:Id:1" }
+  authorshipProofRef: { $ref: "urn:factory:common:Id:1" }
+  producer: { $ref: "urn:factory:common:ActorRef:1" }
+  parentRefs:
+    type: array
+    items: { $ref: "urn:factory:common:Id:1" }
+    uniqueItems: true
+    x-factory-set: true
+  observedAt: { $ref: "urn:factory:common:Instant:1" }
+  labels: { $ref: "urn:factory:common:Labels:1" }

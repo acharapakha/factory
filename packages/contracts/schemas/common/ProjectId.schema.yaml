@@ -1,0 +1,7 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:ProjectId:1
+title: ProjectId
+description: The project an object belongs to (kernel ProjectId). Every project record and every nested reference carries it.
+type: string
+pattern: ^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$
+x-factory-brand: ProjectId

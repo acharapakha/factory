@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:LogicalTurn:1
+title: LogicalTurn
+description: The authoritative identity of a turn. Run, attempt and generation are attributes of its execution, not part of it.
+type: object
+additionalProperties: false
+required: [projectId, assignmentId, logicalTurnSeq]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  logicalTurnSeq: { $ref: "urn:factory:common:TurnSeq:1" }

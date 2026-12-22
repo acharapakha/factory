@@ -20,7 +20,7 @@ import { _, Ajv2020 } from "ajv/dist/2020.js";
 import standaloneModule from "ajv/dist/standalone/index.js";
 import { compile } from "json-schema-to-typescript";
 import type { Finding } from "./checks.ts";
-import { ANNOTATIONS, FORMATS, lintSchemas } from "./profile.ts";
+import { ANNOTATIONS, FORMATS, isTemplate, lintSchemas } from "./profile.ts";
 import { type Authored, isObject, type JsonObject, loadSchemas, mapSchema, parseId } from "./schemas.ts";
 
 // Ajv's standalone module is CommonJS: its module.exports is the function, and `.default` points at it too.
@@ -35,8 +35,8 @@ const KERNEL = "@acharapakha/factory-kernel";
 /**
  * Where the generated validators find the §6.5 format predicates, relative to generated/validators/.
  * The module must provide each name in FORMATS as a `(value: string) => boolean`, either as the default
- * export (a record keyed by format name) or as named exports with those exact names.
- * TODO(P03-T03): src/formats.ts is written by P03-T03; this ticket only points at it.
+ * export (a record keyed by format name) or as named exports with those exact names; src/formats.ts
+ * provides both.
  */
 const FORMATS_MODULE = "../../src/formats.ts";
 
@@ -44,23 +44,73 @@ function idOf(s: Authored): string {
   return String(s.schema.$id);
 }
 
+/** The hand-written generic types (`x-factory-generic`), relative to generated/types/<family>/. */
+const GENERICS_MODULE = "../../../src/generics.ts";
+
+/** The common Ref; inside a generic instance its `schemaId` is pinned to the argument. */
+const REF_ID = /^urn:factory:common:Ref:[1-9][0-9]*$/;
+
+/** Name of the template a generic node instantiates, and its argument's schema ID. */
+function genericOf(node: JsonObject): { readonly of: string; readonly arg: string } | undefined {
+  const g = node["x-factory-generic"];
+  return isObject(g) && typeof g.of === "string" && typeof g.arg === "string" ? { of: g.of, arg: g.arg } : undefined;
+}
+
+function argName(file: string, arg: string): string {
+  const p = parseId(arg);
+  if (p === undefined) throw new GenerationError(`${file}: ${arg} is not a schema URN`);
+  return p.name;
+}
+
 /**
  * Step 3, expand, into the published form:
+ * - a generic (`x-factory-generic: { of: <Template>, arg: <id> }`) becomes a `$ref` to the concrete closed
+ *   schema `urn:factory:<template family>:<Template>Of<Arg>:<template major>`, which is the template with
+ *   its `x-factory-param` node replaced by `$ref: <arg>`, and each common Ref in it inlined with
+ *   `schemaId` pinned to `<arg>`, so a reference cannot stand in for another shape. Templates themselves
+ *   are not published;
  * - a declared map (`x-factory-map` with `additionalProperties: <value>`) becomes
  *   `patternProperties: { <key>: <value> }` with `additionalProperties: false`;
  * - an open enum (`x-factory-open`) keeps its known members as `x-extensible-enum`, the form oasdiff
  *   reads (P03-T01 d), and drops `enum`, so a consumer's validator accepts a member it does not know.
- * `x-factory-generic` needs the generic templates of the `common` family, which P03-T05 writes;
- * until then a schema that uses it fails loudly here rather than generating something partial.
+ * Returns the published schemas followed by the concrete instances, each once.
  */
 export function expand(schemas: readonly Authored[]): Authored[] {
-  return schemas.map((s) => {
-    const schema = mapSchema(s.schema, (node) => {
-      if (node["x-factory-generic"] !== undefined) {
-        throw new GenerationError(
-          `${s.file}: x-factory-generic is not expanded yet; the generic templates arrive with P03-T05`,
-        );
-      }
+  const byId = new Map(schemas.map((s) => [idOf(s), s.schema]));
+  /** Inside an instance, a common Ref may point only at the argument's shape. */
+  const refTo = (refId: string, arg: string): JsonObject | undefined => {
+    const ref = REF_ID.test(refId) ? byId.get(refId) : undefined;
+    if (ref === undefined || !isObject(ref.properties)) return undefined;
+    const { $id: _id, $schema: _schema, title: _title, ...rest } = ref;
+    return { ...rest, properties: { ...ref.properties, schemaId: { const: arg } } };
+  };
+  const templates = new Map(schemas.filter((s) => isTemplate(s.schema)).map((s) => [s.name, s]));
+  const names = new Set(schemas.map((s) => s.name));
+  const instances = new Map<string, Authored>();
+  const instantiate = (file: string, of: string, arg: string): string => {
+    const template = templates.get(of);
+    const t = template === undefined ? undefined : parseId(idOf(template));
+    if (template === undefined || t === undefined) throw new GenerationError(`${file}: no template named ${of}`);
+    const name = `${of}Of${argName(file, arg)}`;
+    const id = `urn:factory:${t.family}:${name}:${t.major}`;
+    if (names.has(name)) throw new GenerationError(`${file}: the instance ${name} clashes with an authored schema`);
+    if (!instances.has(id)) {
+      const body = mapSchema(template.schema, (node) => {
+        if (genericOf(node) !== undefined) {
+          throw new GenerationError(`${template.file}: a template may not instantiate another template`);
+        }
+        if (node["x-factory-param"] === true) return { $ref: arg };
+        return (typeof node.$ref === "string" ? refTo(node.$ref, arg) : undefined) ?? node;
+      });
+      instances.set(id, { ...template, name, schema: { ...body, $id: id, title: name } });
+    }
+    return id;
+  };
+  const publish = (s: Authored): Authored => ({
+    ...s,
+    schema: mapSchema(s.schema, (node) => {
+      const generic = genericOf(node);
+      if (generic !== undefined) return { $ref: instantiate(s.file, generic.of, generic.arg) };
       if (node["x-factory-open"] === true && Array.isArray(node.enum)) {
         const { enum: known, ...rest } = node;
         return { ...rest, "x-extensible-enum": known };
@@ -68,9 +118,10 @@ export function expand(schemas: readonly Authored[]): Authored[] {
       const map = node["x-factory-map"];
       if (!isObject(map) || typeof map.key !== "string" || !isObject(node.additionalProperties)) return node;
       return { ...node, patternProperties: { [map.key]: node.additionalProperties }, additionalProperties: false };
-    });
-    return { ...s, schema };
+    }),
   });
+  const published = schemas.filter((s) => !templates.has(s.name)).map(publish);
+  return [...published, ...[...instances.values()].map(publish)];
 }
 
 /** OpenAPI component name of a schema ID: `<Name>_v<major>` (§8.3 step 4). */
@@ -115,6 +166,14 @@ async function emitTypes(schemas: readonly Authored[]): Promise<Map<string, stri
     };
     const used = new Map<string, string>();
     const prepared = mapSchema(s.schema, (node) => {
+      const generic = genericOf(node);
+      if (generic !== undefined) {
+        const arg = argName(s.file, generic.arg);
+        need(GENERICS_MODULE, generic.of);
+        const p = parseId(generic.arg);
+        if (p !== undefined && (p.family !== s.family || p.name !== s.name)) need(`../${p.family}/${p.name}.ts`, arg);
+        return { tsType: `${generic.of}<${arg}>` };
+      }
       if (typeof node.$ref === "string") {
         const p = parseId(node.$ref);
         if (p === undefined) throw new GenerationError(`${s.file}: ${node.$ref} is not a schema URN`);
@@ -248,28 +307,38 @@ export function toEsm(source: string): string {
   return `${imports.join("")}${body}`;
 }
 
-/** Step 6, validators: one standalone module per family, generated/validators/<family>.js + .d.ts. */
-function emitValidators(schemas: readonly Authored[]): Map<string, string> {
+/**
+ * The Ajv every validator is built with, holding the published schemas. The generator
+ * passes code options and format stubs; the fixtures check passes the real format predicates.
+ */
+export function validatorAjv(
+  schemas: readonly Authored[],
+  options: Pick<ConstructorParameters<typeof Ajv2020>[0] & object, "code" | "formats">,
+): Ajv2020 {
+  const ajv = new Ajv2020({ strict: true, allErrors: true, discriminator: true, ...options });
+  for (const keyword of [...ANNOTATIONS, "x-extensible-enum"]) ajv.addKeyword(keyword);
+  for (const s of schemas) ajv.addSchema(s.schema, idOf(s));
+  return ajv;
+}
+
+/**
+ * Step 6, validators: one standalone module per family, generated/validators/<family>.js + .d.ts.
+ * `schemas` is the published form (instances included); only the `exported` ones get a validator.
+ */
+function emitValidators(schemas: readonly Authored[], exported: readonly Authored[]): Map<string, string> {
   const stub = (): boolean => true; // compile-time only: the code refers to FORMATS_MODULE instead
   // One Ajv per family: its counters (validateN, schemaN) then depend only on what that family's
   // module reaches, so adding a schema elsewhere does not rewrite this family's file.
-  const ajvFor = (): Ajv2020 => {
-    const ajv = new Ajv2020({
-      strict: true,
-      allErrors: true,
-      discriminator: true,
+  const ajvFor = (): Ajv2020 =>
+    validatorAjv(schemas, {
       code: { source: true, esm: true, formats: _`require(${FORMATS_MODULE})` },
       formats: Object.fromEntries(FORMATS.map((f) => [f, stub])),
     });
-    for (const keyword of [...ANNOTATIONS, "x-extensible-enum"]) ajv.addKeyword(keyword);
-    for (const s of schemas) ajv.addSchema(s.schema, idOf(s));
-    return ajv;
-  };
 
   const files = new Map<string, string>();
-  const families = [...new Set(schemas.map((s) => s.family))].sort();
+  const families = [...new Set(exported.map((s) => s.family))].sort();
   for (const family of families) {
-    const members = schemas.filter((s) => s.family === family);
+    const members = exported.filter((s) => s.family === family);
     const exportsMap = Object.fromEntries(members.map((s) => [`validate${s.name}`, idOf(s)]));
     let source: string;
     try {
@@ -357,7 +426,10 @@ function format(files: ReadonlyMap<string, string>): Map<string, string> {
 }
 
 /** Loads and lints once; `undefined` when the profile has findings. */
-function lintedSchemas(root: string): { readonly schemas: readonly Authored[] | undefined; readonly count: number } {
+export function lintedSchemas(root: string): {
+  readonly schemas: readonly Authored[] | undefined;
+  readonly count: number;
+} {
   const loaded = loadSchemas(root);
   const count = loaded.findings.length + lintSchemas(loaded.schemas).length;
   return { schemas: count === 0 ? loaded.schemas : undefined, count };
@@ -365,10 +437,16 @@ function lintedSchemas(root: string): { readonly schemas: readonly Authored[] | 
 
 /** Every generated file, formatted, keyed by its path under generated/. */
 async function generateFrom(schemas: readonly Authored[]): Promise<Map<string, string>> {
-  const authored = [...schemas].sort((a, b) => (idOf(a) < idOf(b) ? -1 : 1));
-  const published = expand(authored);
+  const sorted = [...schemas].sort((a, b) => (idOf(a) < idOf(b) ? -1 : 1));
+  const published = expand(sorted);
   // Types read the authored form: a map's `additionalProperties: <value>` is already the TS index signature.
-  const files = new Map([...(await emitTypes(authored)), ...emitValidators(published), ...emitIndex(authored)]);
+  // Templates get no type and no validator: TS uses the hand-written generic, validators the instances.
+  const authored = sorted.filter((s) => !isTemplate(s.schema));
+  const files = new Map([
+    ...(await emitTypes(authored)),
+    ...emitValidators(published, authored),
+    ...emitIndex(authored),
+  ]);
   return format(files);
 }
 

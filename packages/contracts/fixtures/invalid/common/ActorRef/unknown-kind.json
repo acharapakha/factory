@@ -1,0 +1,10 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "instanceId": "inst-1",
+    "actorId": "actor-1",
+    "kind": "robot",
+    "onBehalfOf": "actor-0",
+    "via": "actor-9"
+  }
+}

@@ -57,7 +57,7 @@ export function mapSchema(node: JsonObject, fn: (node: JsonObject) => JsonObject
 }
 
 /** A parsed YAML value that is plain JSON: YAML's `.nan` and `.inf` are not. */
-function isJson(value: unknown): value is Json {
+export function isJson(value: unknown): value is Json {
   if (value === null || typeof value === "boolean" || typeof value === "string") return true;
   if (typeof value === "number") return Number.isFinite(value);
   if (Array.isArray(value)) return value.every(isJson);
