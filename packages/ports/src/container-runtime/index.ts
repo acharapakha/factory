@@ -56,6 +56,22 @@ export interface OutputScanner {
   }): void;
 }
 
+/**
+ * Trusted policy mapping each sandbox profile class to approved immutable digest references
+ * (`manifest` mode, default in production) or explicitly opted-in local development tags (`local_dev`).
+ */
+export type ImageClassPolicy =
+  | {
+      readonly mode: "manifest";
+      readonly approvedDigests: Readonly<Record<SandboxProfileClass, readonly string[]>>;
+    }
+  | {
+      readonly mode: "local_dev";
+      readonly localTrustedImages: Readonly<
+        Record<SandboxProfileClass, { readonly tag: string; readonly expectedImageId?: string }>
+      >;
+    };
+
 export interface ContainerRuntimeCapabilities {
   readonly port: "container-runtime";
   readonly connector: string;
@@ -112,14 +128,13 @@ export interface ResourceLimits {
   readonly shmBytes: number;
 }
 
-export interface SandboxCreateSpec {
+interface SandboxCreateSpecBase {
   readonly operationId: SafeId;
   readonly scope: Extract<ContainerScope, { readonly kind: "sandbox" }>;
   readonly provider: ProviderKind;
   readonly profileClass: SandboxProfileClass;
-  /** Verified against the connector's trusted image-class policy before creation. */
+  /** Pinned `@sha256:` image reference in production, or a tag matching an explicit `local_dev` trust policy. */
   readonly image: string;
-  readonly authMode: SandboxAuthMode;
   /** Workspace mount policy; exact host paths are derived from the connector's data root and scope. */
   readonly workspace: "isolated_clone" | "none";
   readonly networkId: NetworkId;
@@ -127,11 +142,23 @@ export interface SandboxCreateSpec {
   readonly env: Readonly<Record<string, string>>;
   /** Optional tighter resource limits, never exceeding the sandbox profile ceilings. */
   readonly limits?: Partial<ResourceLimits>;
-  /** Mandatory when `authMode === "token_in_sandbox_exception"`. */
-  readonly outputScanner?: OutputScanner;
   /** Optional one-shot command for structural probes; defaults to the persistent PID 1 keeper. */
   readonly oneshotCommand?: readonly string[];
 }
+
+/**
+ * Closed specification for creating an isolated agent sandbox.
+ * `outputScanner` is required in `token_in_sandbox_exception` mode.
+ */
+export type SandboxCreateSpec =
+  | (SandboxCreateSpecBase & {
+      readonly authMode: "native_isolated";
+      readonly outputScanner?: OutputScanner;
+    })
+  | (SandboxCreateSpecBase & {
+      readonly authMode: "token_in_sandbox_exception";
+      readonly outputScanner: OutputScanner;
+    });
 
 export interface ResourceContainerSpec {
   readonly operationId: SafeId;
@@ -163,6 +190,11 @@ export interface ContainerExit {
   readonly oomKillSeen: boolean;
   /** Redacted engine state error, if any. */
   readonly error: string | null;
+}
+
+/** Confirmed process exit carrying a numeric exit code (never null). */
+export interface ConfirmedContainerExit extends ContainerExit {
+  readonly exitCode: number;
 }
 
 export interface ContainerInfo {
@@ -346,19 +378,57 @@ export interface ContainerRuntime {
   reapOrphans(opts: ReapOptions): Promise<ContainerRuntimeResult<ReapReport>>;
 }
 
-export type NetworkState = "absent" | "creating" | "active" | "removing" | "removed" | "uncertain" | "failed";
+export type NetworkStatus = "absent" | "creating" | "active" | "removing" | "removed" | "uncertain" | "failed";
+
+/** Network lifecycle state retaining scope, verified handle and optional sandbox proxy identity. */
+export type NetworkState =
+  | { readonly status: "absent" }
+  | {
+      readonly status: "creating";
+      readonly operationId: SafeId;
+      readonly scope: NetworkScope;
+      readonly proxyContainerId?: ContainerId;
+    }
+  | {
+      readonly status: "active";
+      readonly operationId: SafeId;
+      readonly handle: NetworkHandle;
+      readonly proxyContainerId?: ContainerId;
+    }
+  | {
+      readonly status: "removing";
+      readonly operationId: SafeId;
+      readonly handle: NetworkHandle;
+      readonly proxyContainerId?: ContainerId;
+    }
+  | { readonly status: "removed" }
+  | {
+      readonly status: "uncertain";
+      readonly operationId: SafeId;
+      readonly scope: NetworkScope;
+      readonly handle?: NetworkHandle;
+      readonly proxyContainerId?: ContainerId;
+    }
+  | {
+      readonly status: "failed";
+      readonly operationId: SafeId;
+      readonly scope: NetworkScope;
+      readonly handle?: NetworkHandle;
+      readonly error?: ContainerRuntimeError;
+    };
 
 export type NetworkEvent =
-  | { readonly type: "create"; readonly spec: NetworkSpec }
-  | { readonly type: "created"; readonly id: NetworkId }
+  | { readonly type: "create"; readonly spec: NetworkSpec; readonly proxyContainerId?: ContainerId }
+  | { readonly type: "created"; readonly handle: NetworkHandle }
   | { readonly type: "connect"; readonly target: NetworkAttachmentTarget }
   | { readonly type: "disconnect"; readonly target: NetworkAttachmentTarget; readonly force: boolean }
-  | { readonly type: "remove"; readonly force: boolean }
+  | { readonly type: "remove"; readonly force: boolean; readonly handle?: NetworkHandle }
   | { readonly type: "removed" }
-  | { readonly type: "fail"; readonly error: ContainerRuntimeError; readonly uncertain: boolean }
-  | { readonly type: "reconcile"; readonly observed: "absent" | "active" | "failed" };
+  | { readonly type: "fail"; readonly error: ContainerRuntimeError; readonly uncertain?: boolean }
+  | { readonly type: "reconcile"; readonly observed: "absent" | "failed" }
+  | { readonly type: "reconcile"; readonly observed: "active"; readonly handle: NetworkHandle };
 
-export type ContainerState =
+export type ContainerStatus =
   | "absent"
   | "validating"
   | "creating"
@@ -372,23 +442,271 @@ export type ContainerState =
   | "uncertain"
   | "failed";
 
+/** Sandbox policy context retained across container lifecycle transitions. */
+export interface SandboxRuntimeContext {
+  readonly kind: "sandbox";
+  readonly scope: Extract<ContainerScope, { readonly kind: "sandbox" }>;
+  readonly provider: ProviderKind;
+  readonly profileClass: SandboxProfileClass;
+  readonly authMode: SandboxAuthMode;
+  readonly hasOutputScanner: boolean;
+}
+
+/** Resource container context retained across container lifecycle transitions. */
+export interface ResourceRuntimeContext {
+  readonly kind: "resource";
+  readonly scope: Extract<ContainerScope, { readonly kind: "resource" }>;
+}
+
+export type ContainerRuntimeContext = SandboxRuntimeContext | ResourceRuntimeContext;
+
+/**
+ * Container lifecycle state retaining container kind, sandbox policy context and verified owned handle.
+ * A handle is populated only after verified creation or reconciliation; removal refuses any state without one.
+ */
+export type ContainerState =
+  | { readonly status: "absent" }
+  | { readonly status: "validating"; readonly operationId: SafeId; readonly context: ContainerRuntimeContext }
+  | { readonly status: "creating"; readonly operationId: SafeId; readonly context: ContainerRuntimeContext }
+  | {
+      readonly status: "created";
+      readonly operationId: SafeId;
+      readonly context: ContainerRuntimeContext;
+      readonly handle: ContainerHandle;
+    }
+  | {
+      readonly status: "starting";
+      readonly operationId: SafeId;
+      readonly context: ContainerRuntimeContext;
+      readonly handle: ContainerHandle;
+    }
+  | {
+      readonly status: "running";
+      readonly operationId: SafeId;
+      readonly context: ContainerRuntimeContext;
+      readonly handle: ContainerHandle;
+    }
+  | {
+      readonly status: "stopping";
+      readonly operationId: SafeId;
+      readonly context: ContainerRuntimeContext;
+      readonly handle: ContainerHandle;
+    }
+  | {
+      readonly status: "exited";
+      readonly operationId: SafeId;
+      readonly context: ContainerRuntimeContext;
+      readonly handle: ContainerHandle;
+      readonly exit?: ConfirmedContainerExit;
+    }
+  | {
+      readonly status: "removing";
+      readonly operationId: SafeId;
+      readonly context: ContainerRuntimeContext;
+      readonly handle: ContainerHandle;
+    }
+  | { readonly status: "removed" }
+  | {
+      readonly status: "uncertain";
+      readonly operationId: SafeId;
+      readonly context: ContainerRuntimeContext;
+      readonly handle?: ContainerHandle;
+    }
+  | {
+      readonly status: "failed";
+      readonly operationId: SafeId;
+      readonly context: ContainerRuntimeContext;
+      readonly handle?: ContainerHandle;
+      readonly error?: ContainerRuntimeError;
+    };
+
 export type ContainerEvent =
-  | { readonly type: "create_sandbox"; readonly spec: SandboxCreateSpec }
+  | { readonly type: "create_sandbox"; readonly spec: SandboxCreateSpec; readonly imagePolicy?: ImageClassPolicy }
   | { readonly type: "create_resource"; readonly spec: ResourceContainerSpec }
-  | { readonly type: "created"; readonly id: ContainerId }
+  | { readonly type: "created"; readonly handle: ContainerHandle }
   | { readonly type: "start" }
   | { readonly type: "started" }
   | { readonly type: "exec"; readonly cmd: ExecSpec }
   | { readonly type: "wait" }
-  | { readonly type: "cancel_exec"; readonly execId: ExecId }
+  | {
+      readonly type: "cancel_exec";
+      readonly execId: ExecId;
+      readonly outcome?: "exited_naturally" | "stop_container";
+      readonly cancelPolicy?: "stop_container" | "confirm_only";
+    }
   | { readonly type: "stop"; readonly timeoutMs: number }
-  | { readonly type: "exited"; readonly exit: ContainerExit }
-  | { readonly type: "remove"; readonly force: boolean }
+  | { readonly type: "exited"; readonly exit: ConfirmedContainerExit }
+  | { readonly type: "remove"; readonly force: boolean; readonly handle?: ContainerHandle }
   | { readonly type: "removed" }
-  | { readonly type: "fail"; readonly error: ContainerRuntimeError; readonly uncertain: boolean }
-  | { readonly type: "reconcile"; readonly observed: "absent" | "created" | "running" | "exited" | "failed" };
+  | { readonly type: "fail"; readonly error: ContainerRuntimeError; readonly uncertain?: boolean }
+  | { readonly type: "reconcile"; readonly observed: "absent" }
+  | {
+      readonly type: "reconcile";
+      readonly observed: "created" | "running" | "exited";
+      readonly handle: ContainerHandle;
+    }
+  | { readonly type: "reconcile"; readonly observed: "failed"; readonly handle?: ContainerHandle };
 
 export type ReapState = "scanning" | "filtering" | "confirming" | "cleaning" | "completed";
+
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const PINNED_IMAGE_REF = /^[^\s\0@]+@sha256:[a-f0-9]{64}$/;
+const SHA256_IMAGE_ID = /^sha256:[a-f0-9]{64}$/;
+const TRANSPORT_RESET_HINT = /\b(econnreset|epipe|etimedout|timeout|timed out|reset|hang up|aborted|closed|eof)\b/i;
+
+const SANDBOX_RUN_ENV_ALLOWLIST: ReadonlySet<string> = new Set([
+  "HTTPS_PROXY",
+  "HTTP_PROXY",
+  "NO_PROXY",
+  "FACTORY_GATEWAY_URL",
+  "FACTORY_RUN_TOKEN",
+]);
+
+const SANDBOX_PROFILE_CLASSES: ReadonlySet<string> = new Set([
+  "sandbox-base",
+  "sandbox-agy",
+  "sandbox-claude",
+  "sandbox-codex",
+]);
+
+const STRICT_SANDBOX_CLASSES: readonly SandboxProfileClass[] = ["sandbox-base", "sandbox-claude", "sandbox-codex"];
+
+const RUNTIME_ERROR_KINDS: ReadonlySet<string> = new Set([
+  "invalid_spec",
+  "policy_violation",
+  "apparmor_profile_missing",
+  "image_not_found",
+  "image_digest_mismatch",
+  "not_found",
+  "conflict",
+  "network_in_use",
+  "invalid_state",
+  "start_failed",
+  "exec_failed",
+  "readback_mismatch",
+  "timeout",
+  "termination_unconfirmed",
+  "output_secret_blocked",
+  "scan_unavailable",
+  "unavailable",
+  "io",
+  "unsupported",
+]);
+
+const SANDBOX_SCOPE_KEYS: ReadonlySet<string> = new Set(["kind", "projectId", "runId", "assignmentId"]);
+const RESOURCE_SCOPE_KEYS: ReadonlySet<string> = new Set(["kind", "projectId", "resourceId"]);
+const SANDBOX_NETWORK_SCOPE_KEYS: ReadonlySet<string> = new Set(["kind", "projectId", "runId"]);
+const RESOURCE_NETWORK_SCOPE_KEYS: ReadonlySet<string> = new Set(["kind", "projectId"]);
+const NETWORK_SPEC_KEYS: ReadonlySet<string> = new Set(["operationId", "scope"]);
+const NETWORK_HANDLE_KEYS: ReadonlySet<string> = new Set(["id", "name", "scope"]);
+const CONTAINER_HANDLE_KEYS: ReadonlySet<string> = new Set(["id", "name", "scope", "imageId"]);
+const MANAGED_TARGET_KEYS: ReadonlySet<string> = new Set(["role", "containerId", "scope"]);
+const PROXY_TARGET_KEYS: ReadonlySet<string> = new Set(["role", "containerId"]);
+const RESOURCE_LIMITS_KEYS: ReadonlySet<string> = new Set(["pids", "memoryBytes", "cpus", "shmBytes"]);
+const RESOURCE_MOUNT_KEYS: ReadonlySet<string> = new Set(["relativeSubpath", "target", "readOnly"]);
+const LOOPBACK_PORT_KEYS: ReadonlySet<string> = new Set(["containerPort", "hostPort"]);
+const CONTAINER_EXIT_KEYS: ReadonlySet<string> = new Set(["exitCode", "oomKillSeen", "error"]);
+const SANDBOX_SPEC_KEYS: ReadonlySet<string> = new Set([
+  "operationId",
+  "scope",
+  "provider",
+  "profileClass",
+  "image",
+  "authMode",
+  "workspace",
+  "networkId",
+  "env",
+  "limits",
+  "outputScanner",
+  "oneshotCommand",
+]);
+const RESOURCE_SPEC_KEYS: ReadonlySet<string> = new Set([
+  "operationId",
+  "scope",
+  "image",
+  "networkId",
+  "command",
+  "env",
+  "mounts",
+  "loopbackPorts",
+  "limits",
+]);
+const EXEC_SPEC_KEYS: ReadonlySet<string> = new Set([
+  "argv",
+  "env",
+  "workdir",
+  "stdin",
+  "outputScanner",
+  "signal",
+  "stopTimeoutMs",
+  "cancelPolicy",
+]);
+const MANIFEST_POLICY_KEYS: ReadonlySet<string> = new Set(["mode", "approvedDigests"]);
+const LOCAL_DEV_POLICY_KEYS: ReadonlySet<string> = new Set(["mode", "localTrustedImages"]);
+const LOCAL_DEV_ENTRY_KEYS: ReadonlySet<string> = new Set(["tag", "expectedImageId"]);
+
+const SANDBOX_CONTEXT_KEYS: ReadonlySet<string> = new Set([
+  "kind",
+  "scope",
+  "provider",
+  "profileClass",
+  "authMode",
+  "hasOutputScanner",
+]);
+const RESOURCE_CONTEXT_KEYS: ReadonlySet<string> = new Set(["kind", "scope"]);
+
+const NETWORK_STATE_KEYS: Readonly<Record<NetworkStatus, ReadonlySet<string>>> = {
+  absent: new Set(["status"]),
+  creating: new Set(["status", "operationId", "scope", "proxyContainerId"]),
+  active: new Set(["status", "operationId", "handle", "proxyContainerId"]),
+  removing: new Set(["status", "operationId", "handle", "proxyContainerId"]),
+  removed: new Set(["status"]),
+  uncertain: new Set(["status", "operationId", "scope", "handle", "proxyContainerId"]),
+  failed: new Set(["status", "operationId", "scope", "handle", "error"]),
+};
+
+const NETWORK_EVENT_KEYS: Readonly<Record<NetworkEvent["type"], ReadonlySet<string>>> = {
+  create: new Set(["type", "spec", "proxyContainerId"]),
+  created: new Set(["type", "handle"]),
+  connect: new Set(["type", "target"]),
+  disconnect: new Set(["type", "target", "force"]),
+  remove: new Set(["type", "force", "handle"]),
+  removed: new Set(["type"]),
+  fail: new Set(["type", "error", "uncertain"]),
+  reconcile: new Set(["type", "observed", "handle"]),
+};
+
+const CONTAINER_STATE_KEYS: Readonly<Record<ContainerStatus, ReadonlySet<string>>> = {
+  absent: new Set(["status"]),
+  validating: new Set(["status", "operationId", "context"]),
+  creating: new Set(["status", "operationId", "context"]),
+  created: new Set(["status", "operationId", "context", "handle"]),
+  starting: new Set(["status", "operationId", "context", "handle"]),
+  running: new Set(["status", "operationId", "context", "handle"]),
+  stopping: new Set(["status", "operationId", "context", "handle"]),
+  exited: new Set(["status", "operationId", "context", "handle", "exit"]),
+  removing: new Set(["status", "operationId", "context", "handle"]),
+  removed: new Set(["status"]),
+  uncertain: new Set(["status", "operationId", "context", "handle"]),
+  failed: new Set(["status", "operationId", "context", "handle", "error"]),
+};
+
+const CONTAINER_EVENT_KEYS: Readonly<Record<ContainerEvent["type"], ReadonlySet<string>>> = {
+  create_sandbox: new Set(["type", "spec", "imagePolicy"]),
+  create_resource: new Set(["type", "spec"]),
+  created: new Set(["type", "handle"]),
+  start: new Set(["type"]),
+  started: new Set(["type"]),
+  exec: new Set(["type", "cmd"]),
+  wait: new Set(["type"]),
+  cancel_exec: new Set(["type", "execId", "outcome", "cancelPolicy"]),
+  stop: new Set(["type", "timeoutMs"]),
+  exited: new Set(["type", "exit"]),
+  remove: new Set(["type", "force", "handle"]),
+  removed: new Set(["type"]),
+  fail: new Set(["type", "error", "uncertain"]),
+  reconcile: new Set(["type", "observed", "handle"]),
+};
 
 function okState<S>(value: S): ContainerRuntimeResult<S> {
   return { ok: true, value };
@@ -402,50 +720,371 @@ function invalidSpec(field: string, reason: string): ContainerRuntimeError {
   return { kind: "invalid_spec", field, reason };
 }
 
+function policyViolation(rule: string, reason: string): ContainerRuntimeError {
+  return { kind: "policy_violation", rule, reason };
+}
+
 function invalidState(id: string, expected: string, actual: string): ContainerRuntimeError {
   return { kind: "invalid_state", id, expected, actual };
 }
 
-function checkSafeId(value: string, field: string): ContainerRuntimeError | null {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function checkClosedKeys(
+  obj: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  prefix: string,
+): ContainerRuntimeError | null {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) {
+      const field = prefix.length > 0 ? `${prefix}.${key}` : key;
+      return invalidSpec(field, "unknown field is not allowed");
+    }
+  }
+  return null;
+}
+
+function checkBoolean(value: unknown, field: string): ContainerRuntimeError | null {
+  return typeof value === "boolean" ? null : invalidSpec(field, "must be a boolean");
+}
+
+function checkSafeId(value: unknown, field: string): ContainerRuntimeError | null {
   return typeof value === "string" && SAFE_ID.test(value) ? null : invalidSpec(field, "must match SAFE_ID");
 }
 
-function checkOpaqueId(value: string, field: string): ContainerRuntimeError | null {
+function checkOpaqueId(value: unknown, field: string): ContainerRuntimeError | null {
   return typeof value === "string" && value.length > 0 && !/\s/.test(value) && !value.includes("\0")
     ? null
     : invalidSpec(field, "must be a non-empty identifier without whitespace or NUL bytes");
 }
 
-function checkContainerScope(scope: ContainerScope, prefix: string): ContainerRuntimeError | null {
+function checkPositiveInt(value: unknown, field: string): ContainerRuntimeError | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
+    ? null
+    : invalidSpec(field, "must be a positive safe integer");
+}
+
+function checkPositiveNumber(value: unknown, field: string): ContainerRuntimeError | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? null
+    : invalidSpec(field, "must be a finite positive number");
+}
+
+function checkNonNegativeNumber(value: unknown, field: string): ContainerRuntimeError | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? null
+    : invalidSpec(field, "must be a finite non-negative number");
+}
+
+function checkContainerScope(scope: unknown, prefix: string): ContainerRuntimeError | null {
+  if (!isPlainObject(scope)) return invalidSpec(prefix, "must be an object");
   if (scope.kind === "sandbox") {
     return (
+      checkClosedKeys(scope, SANDBOX_SCOPE_KEYS, prefix) ??
       checkSafeId(scope.projectId, `${prefix}.projectId`) ??
       checkSafeId(scope.runId, `${prefix}.runId`) ??
       checkSafeId(scope.assignmentId, `${prefix}.assignmentId`)
     );
   }
   if (scope.kind === "resource") {
-    return checkSafeId(scope.projectId, `${prefix}.projectId`) ?? checkSafeId(scope.resourceId, `${prefix}.resourceId`);
+    return (
+      checkClosedKeys(scope, RESOURCE_SCOPE_KEYS, prefix) ??
+      checkSafeId(scope.projectId, `${prefix}.projectId`) ??
+      checkSafeId(scope.resourceId, `${prefix}.resourceId`)
+    );
   }
   return invalidSpec(`${prefix}.kind`, "must be sandbox or resource");
 }
 
-function checkNetworkScope(scope: NetworkScope, prefix: string): ContainerRuntimeError | null {
+function checkNetworkScope(scope: unknown, prefix: string): ContainerRuntimeError | null {
+  if (!isPlainObject(scope)) return invalidSpec(prefix, "must be an object");
   if (scope.kind === "sandbox-network") {
-    return checkSafeId(scope.projectId, `${prefix}.projectId`) ?? checkSafeId(scope.runId, `${prefix}.runId`);
+    return (
+      checkClosedKeys(scope, SANDBOX_NETWORK_SCOPE_KEYS, prefix) ??
+      checkSafeId(scope.projectId, `${prefix}.projectId`) ??
+      checkSafeId(scope.runId, `${prefix}.runId`)
+    );
   }
   if (scope.kind === "resource-network") {
-    return checkSafeId(scope.projectId, `${prefix}.projectId`);
+    return (
+      checkClosedKeys(scope, RESOURCE_NETWORK_SCOPE_KEYS, prefix) ?? checkSafeId(scope.projectId, `${prefix}.projectId`)
+    );
   }
   return invalidSpec(`${prefix}.kind`, "must be sandbox-network or resource-network");
 }
 
-function checkAttachmentTarget(target: NetworkAttachmentTarget): ContainerRuntimeError | null {
-  const idError = checkOpaqueId(target.containerId, "target.containerId");
-  if (idError !== null) return idError;
-  if (target.role === "managed") return checkContainerScope(target.scope, "target.scope");
-  if (target.role === "proxy") return null;
+function networkScopesEqual(a: NetworkScope, b: NetworkScope): boolean {
+  if (a.kind !== b.kind || a.projectId !== b.projectId) return false;
+  if (a.kind === "sandbox-network" && b.kind === "sandbox-network") {
+    return a.runId === b.runId;
+  }
+  return true;
+}
+
+function containerScopesEqual(a: ContainerScope, b: ContainerScope): boolean {
+  if (a.kind !== b.kind || a.projectId !== b.projectId) return false;
+  if (a.kind === "sandbox" && b.kind === "sandbox") {
+    return a.runId === b.runId && a.assignmentId === b.assignmentId;
+  }
+  if (a.kind === "resource" && b.kind === "resource") {
+    return a.resourceId === b.resourceId;
+  }
+  return false;
+}
+
+function checkNetworkHandle(handle: unknown, prefix: string): ContainerRuntimeError | null {
+  if (!isPlainObject(handle)) return invalidSpec(prefix, "must be an object");
+  return (
+    checkClosedKeys(handle, NETWORK_HANDLE_KEYS, prefix) ??
+    checkOpaqueId(handle.id, `${prefix}.id`) ??
+    checkOpaqueId(handle.name, `${prefix}.name`) ??
+    checkNetworkScope(handle.scope, `${prefix}.scope`)
+  );
+}
+
+function networkHandlesEqual(a: NetworkHandle, b: NetworkHandle): boolean {
+  return a.id === b.id && a.name === b.name && networkScopesEqual(a.scope, b.scope);
+}
+
+function checkContainerHandle(handle: unknown, prefix: string): ContainerRuntimeError | null {
+  if (!isPlainObject(handle)) return invalidSpec(prefix, "must be an object");
+  return (
+    checkClosedKeys(handle, CONTAINER_HANDLE_KEYS, prefix) ??
+    checkOpaqueId(handle.id, `${prefix}.id`) ??
+    checkOpaqueId(handle.name, `${prefix}.name`) ??
+    checkContainerScope(handle.scope, `${prefix}.scope`) ??
+    checkOpaqueId(handle.imageId, `${prefix}.imageId`)
+  );
+}
+
+function containerHandlesEqual(a: ContainerHandle, b: ContainerHandle): boolean {
+  return a.id === b.id && a.name === b.name && a.imageId === b.imageId && containerScopesEqual(a.scope, b.scope);
+}
+
+function checkAttachmentTarget(target: unknown): ContainerRuntimeError | null {
+  if (!isPlainObject(target)) return invalidSpec("target", "must be an object");
+  if (target.role === "managed") {
+    return (
+      checkClosedKeys(target, MANAGED_TARGET_KEYS, "target") ??
+      checkOpaqueId(target.containerId, "target.containerId") ??
+      checkContainerScope(target.scope, "target.scope")
+    );
+  }
+  if (target.role === "proxy") {
+    return (
+      checkClosedKeys(target, PROXY_TARGET_KEYS, "target") ?? checkOpaqueId(target.containerId, "target.containerId")
+    );
+  }
   return invalidSpec("target.role", "must be managed or proxy");
+}
+
+function checkAttachmentScopePolicy(
+  networkScope: NetworkScope,
+  proxyContainerId: ContainerId | undefined,
+  target: NetworkAttachmentTarget,
+): ContainerRuntimeError | null {
+  if (target.role === "proxy") {
+    if (networkScope.kind !== "sandbox-network") {
+      return policyViolation("proxy_not_allowed", "proxy attachment is allowed only on sandbox networks");
+    }
+    if (proxyContainerId === undefined || target.containerId !== proxyContainerId) {
+      return policyViolation("proxy_mismatch", "proxy target must match the configured proxyContainerId");
+    }
+    return null;
+  }
+  if (networkScope.kind === "sandbox-network") {
+    if (
+      target.scope.kind !== "sandbox" ||
+      target.scope.projectId !== networkScope.projectId ||
+      target.scope.runId !== networkScope.runId
+    ) {
+      return policyViolation(
+        "network_scope_mismatch",
+        "sandbox network attachments require a sandbox container in the same project and run",
+      );
+    }
+    return null;
+  }
+  if (target.scope.kind !== "resource" || target.scope.projectId !== networkScope.projectId) {
+    return policyViolation(
+      "network_scope_mismatch",
+      "resource network attachments require a resource container in the same project",
+    );
+  }
+  return null;
+}
+
+function checkRuntimeError(error: unknown, prefix: string): ContainerRuntimeError | null {
+  if (!isPlainObject(error)) return invalidSpec(prefix, "must be an error object");
+  if (typeof error.kind !== "string" || !RUNTIME_ERROR_KINDS.has(error.kind)) {
+    return invalidSpec(`${prefix}.kind`, "must be a known ContainerRuntimeError kind");
+  }
+  if (error.kind === "timeout") {
+    if (typeof error.operation !== "string" || error.operation.length === 0) {
+      return invalidSpec(`${prefix}.operation`, "must be a non-empty string");
+    }
+    return checkNonNegativeNumber(error.timeoutMs, `${prefix}.timeoutMs`);
+  }
+  if (error.kind === "io") {
+    if (
+      error.statusCode !== null &&
+      (typeof error.statusCode !== "number" ||
+        !Number.isSafeInteger(error.statusCode) ||
+        error.statusCode < 100 ||
+        error.statusCode > 599)
+    ) {
+      return invalidSpec(`${prefix}.statusCode`, "must be null or an integer HTTP status code");
+    }
+    if (typeof error.message !== "string") {
+      return invalidSpec(`${prefix}.message`, "must be a string");
+    }
+  }
+  return null;
+}
+
+function isUncertainError(error: ContainerRuntimeError): boolean {
+  if (error.kind === "timeout" || error.kind === "termination_unconfirmed" || error.kind === "unavailable") {
+    return true;
+  }
+  if (error.kind === "io") {
+    return (
+      error.statusCode === null ||
+      error.statusCode === 408 ||
+      error.statusCode === 504 ||
+      TRANSPORT_RESET_HINT.test(error.message)
+    );
+  }
+  return false;
+}
+
+function resolveFailOutcome(error: unknown, uncertain: unknown): ContainerRuntimeResult<boolean> {
+  const errCheck = checkRuntimeError(error, "error");
+  if (errCheck !== null) return failError(errCheck);
+  if (uncertain !== undefined && typeof uncertain !== "boolean") {
+    return failError(invalidSpec("uncertain", "must be a boolean when provided"));
+  }
+  const derivedUncertain = isUncertainError(error as ContainerRuntimeError);
+  if (uncertain !== undefined && uncertain !== derivedUncertain) {
+    return failError(
+      invalidSpec(
+        "uncertain",
+        derivedUncertain
+          ? "timeout or transport reset failure must transition to uncertain"
+          : "definitive failure cannot transition to uncertain",
+      ),
+    );
+  }
+  return okState(derivedUncertain);
+}
+
+function safeDiagnosticId(candidate: unknown): string {
+  return typeof candidate === "string" && SAFE_ID.test(candidate) ? candidate : "";
+}
+
+function checkNetworkState(state: unknown): ContainerRuntimeError | null {
+  if (!isPlainObject(state)) return invalidSpec("state", "must be a NetworkState object");
+  const status = state.status;
+  if (typeof status !== "string" || !Object.hasOwn(NETWORK_STATE_KEYS, status)) {
+    return invalidSpec("state.status", "must be a valid NetworkStatus");
+  }
+  const typedStatus = status as NetworkStatus;
+  const closedErr = checkClosedKeys(state, NETWORK_STATE_KEYS[typedStatus], "state");
+  if (closedErr !== null) return closedErr;
+
+  switch (typedStatus) {
+    case "absent":
+    case "removed":
+      return null;
+    case "creating": {
+      const baseErr =
+        checkSafeId(state.operationId, "state.operationId") ?? checkNetworkScope(state.scope, "state.scope");
+      if (baseErr !== null) return baseErr;
+      if (state.proxyContainerId !== undefined) {
+        const proxyErr = checkOpaqueId(state.proxyContainerId, "state.proxyContainerId");
+        if (proxyErr !== null) return proxyErr;
+        if ((state.scope as NetworkScope).kind !== "sandbox-network") {
+          return policyViolation("proxy_not_allowed", "proxyContainerId is allowed only on sandbox networks");
+        }
+      }
+      return null;
+    }
+    case "active":
+    case "removing": {
+      const baseErr =
+        checkSafeId(state.operationId, "state.operationId") ?? checkNetworkHandle(state.handle, "state.handle");
+      if (baseErr !== null) return baseErr;
+      if (state.proxyContainerId !== undefined) {
+        const proxyErr = checkOpaqueId(state.proxyContainerId, "state.proxyContainerId");
+        if (proxyErr !== null) return proxyErr;
+        if ((state.handle as NetworkHandle).scope.kind !== "sandbox-network") {
+          return policyViolation("proxy_not_allowed", "proxyContainerId is allowed only on sandbox networks");
+        }
+      }
+      return null;
+    }
+    case "uncertain": {
+      const baseErr =
+        checkSafeId(state.operationId, "state.operationId") ?? checkNetworkScope(state.scope, "state.scope");
+      if (baseErr !== null) return baseErr;
+      if (state.handle !== undefined) {
+        const handleErr = checkNetworkHandle(state.handle, "state.handle");
+        if (handleErr !== null) return handleErr;
+        if (!networkScopesEqual((state.handle as NetworkHandle).scope, state.scope as NetworkScope)) {
+          return policyViolation("ownership_mismatch", "network handle scope must match state scope");
+        }
+      }
+      if (state.proxyContainerId !== undefined) {
+        const proxyErr = checkOpaqueId(state.proxyContainerId, "state.proxyContainerId");
+        if (proxyErr !== null) return proxyErr;
+        if ((state.scope as NetworkScope).kind !== "sandbox-network") {
+          return policyViolation("proxy_not_allowed", "proxyContainerId is allowed only on sandbox networks");
+        }
+      }
+      return null;
+    }
+    case "failed": {
+      const baseErr =
+        checkSafeId(state.operationId, "state.operationId") ?? checkNetworkScope(state.scope, "state.scope");
+      if (baseErr !== null) return baseErr;
+      if (state.handle !== undefined) {
+        const handleErr = checkNetworkHandle(state.handle, "state.handle");
+        if (handleErr !== null) return handleErr;
+        if (!networkScopesEqual((state.handle as NetworkHandle).scope, state.scope as NetworkScope)) {
+          return policyViolation("ownership_mismatch", "network handle scope must match state scope");
+        }
+      }
+      if (state.error !== undefined) {
+        const errCheck = checkRuntimeError(state.error, "state.error");
+        if (errCheck !== null) return errCheck;
+      }
+      return null;
+    }
+  }
+}
+
+function checkNetworkEventShape(event: unknown): ContainerRuntimeError | null {
+  if (!isPlainObject(event)) return invalidSpec("event", "must be a NetworkEvent object");
+  const type = event.type;
+  if (typeof type !== "string" || !Object.hasOwn(NETWORK_EVENT_KEYS, type)) {
+    return invalidSpec("event.type", "must be a valid NetworkEvent type");
+  }
+  const typedType = type as NetworkEvent["type"];
+  const closedErr = checkClosedKeys(event, NETWORK_EVENT_KEYS[typedType], "event");
+  if (closedErr !== null) return closedErr;
+
+  if (typedType === "disconnect" || typedType === "remove") {
+    const forceErr = checkBoolean(event.force, "force");
+    if (forceErr !== null) return forceErr;
+  }
+  if (typedType === "remove" && event.handle !== undefined) {
+    const handleErr = checkNetworkHandle(event.handle, "handle");
+    if (handleErr !== null) return handleErr;
+  }
+  return null;
 }
 
 function expectedNetworkStates(event: NetworkEvent): string {
@@ -467,20 +1106,17 @@ function expectedNetworkStates(event: NetworkEvent): string {
   }
 }
 
-function safeDiagnosticId(candidate: string): string {
-  return typeof candidate === "string" && SAFE_ID.test(candidate) ? candidate : "";
-}
-
 function networkEventId(event: NetworkEvent): string {
   switch (event.type) {
     case "create":
-      return safeDiagnosticId(event.spec.operationId);
+      return isPlainObject(event.spec) ? safeDiagnosticId(event.spec.operationId) : "";
     case "created":
-      return safeDiagnosticId(event.id);
+      return isPlainObject(event.handle) ? safeDiagnosticId(event.handle.id) : "";
     case "connect":
     case "disconnect":
-      return safeDiagnosticId(event.target.containerId);
+      return isPlainObject(event.target) ? safeDiagnosticId(event.target.containerId) : "";
     case "remove":
+      return isPlainObject(event.handle) ? safeDiagnosticId(event.handle.id) : "";
     case "removed":
     case "fail":
     case "reconcile":
@@ -488,13 +1124,41 @@ function networkEventId(event: NetworkEvent): string {
   }
 }
 
+function checkNetworkSpec(spec: unknown): ContainerRuntimeError | null {
+  if (!isPlainObject(spec)) return invalidSpec("spec", "must be an object");
+  return (
+    checkClosedKeys(spec, NETWORK_SPEC_KEYS, "spec") ??
+    checkSafeId(spec.operationId, "operationId") ??
+    checkNetworkScope(spec.scope, "scope")
+  );
+}
+
 export function transitionNetwork(state: NetworkState, event: NetworkEvent): ContainerRuntimeResult<NetworkState> {
-  switch (state) {
+  const stateErr = checkNetworkState(state);
+  if (stateErr !== null) return failError(stateErr);
+  const eventErr = checkNetworkEventShape(event);
+  if (eventErr !== null) return failError(eventErr);
+
+  switch (state.status) {
     case "absent": {
       if (event.type === "create") {
-        const specError =
-          checkSafeId(event.spec.operationId, "operationId") ?? checkNetworkScope(event.spec.scope, "scope");
-        return specError === null ? okState("creating") : failError(specError);
+        const specErr = checkNetworkSpec(event.spec);
+        if (specErr !== null) return failError(specErr);
+        if (event.proxyContainerId !== undefined) {
+          const proxyErr = checkOpaqueId(event.proxyContainerId, "proxyContainerId");
+          if (proxyErr !== null) return failError(proxyErr);
+          if (event.spec.scope.kind !== "sandbox-network") {
+            return failError(
+              policyViolation("proxy_not_allowed", "proxyContainerId is allowed only on sandbox networks"),
+            );
+          }
+        }
+        return okState({
+          status: "creating",
+          operationId: event.spec.operationId,
+          scope: event.spec.scope,
+          ...(event.proxyContainerId !== undefined ? { proxyContainerId: event.proxyContainerId } : {}),
+        });
       }
       if (event.type === "remove") {
         return failError({ kind: "not_found", resource: "network", id: "" });
@@ -503,30 +1167,82 @@ export function transitionNetwork(state: NetworkState, event: NetworkEvent): Con
     }
     case "creating": {
       if (event.type === "created") {
-        const idError = checkOpaqueId(event.id, "id");
-        return idError === null ? okState("active") : failError(idError);
+        const handleErr = checkNetworkHandle(event.handle, "handle");
+        if (handleErr !== null) return failError(handleErr);
+        if (!networkScopesEqual(event.handle.scope, state.scope)) {
+          return failError(policyViolation("ownership_mismatch", "created network handle does not match scope"));
+        }
+        return okState({
+          status: "active",
+          operationId: state.operationId,
+          handle: event.handle,
+          ...(state.proxyContainerId !== undefined ? { proxyContainerId: state.proxyContainerId } : {}),
+        });
       }
       if (event.type === "fail") {
-        return okState(event.uncertain ? "uncertain" : "failed");
+        const outcome = resolveFailOutcome(event.error, event.uncertain);
+        if (!outcome.ok) return outcome;
+        if (outcome.value) {
+          return okState({
+            status: "uncertain",
+            operationId: state.operationId,
+            scope: state.scope,
+            ...(state.proxyContainerId !== undefined ? { proxyContainerId: state.proxyContainerId } : {}),
+          });
+        }
+        return okState({
+          status: "failed",
+          operationId: state.operationId,
+          scope: state.scope,
+          error: event.error,
+        });
       }
       break;
     }
     case "active": {
       if (event.type === "connect" || event.type === "disconnect") {
-        const targetError = checkAttachmentTarget(event.target);
-        return targetError === null ? okState("active") : failError(targetError);
+        const targetErr = checkAttachmentTarget(event.target);
+        if (targetErr !== null) return failError(targetErr);
+        const policyErr = checkAttachmentScopePolicy(state.handle.scope, state.proxyContainerId, event.target);
+        if (policyErr !== null) return failError(policyErr);
+        return okState(state);
       }
       if (event.type === "remove") {
-        return okState("removing");
+        if (event.handle !== undefined && !networkHandlesEqual(event.handle, state.handle)) {
+          return failError(policyViolation("ownership_mismatch", "remove handle does not match active network handle"));
+        }
+        return okState({
+          status: "removing",
+          operationId: state.operationId,
+          handle: state.handle,
+          ...(state.proxyContainerId !== undefined ? { proxyContainerId: state.proxyContainerId } : {}),
+        });
       }
       break;
     }
     case "removing": {
       if (event.type === "removed") {
-        return okState("removed");
+        return okState({ status: "removed" });
       }
       if (event.type === "fail") {
-        return okState(event.uncertain ? "uncertain" : "failed");
+        const outcome = resolveFailOutcome(event.error, event.uncertain);
+        if (!outcome.ok) return outcome;
+        if (outcome.value) {
+          return okState({
+            status: "uncertain",
+            operationId: state.operationId,
+            scope: state.handle.scope,
+            handle: state.handle,
+            ...(state.proxyContainerId !== undefined ? { proxyContainerId: state.proxyContainerId } : {}),
+          });
+        }
+        return okState({
+          status: "failed",
+          operationId: state.operationId,
+          scope: state.handle.scope,
+          handle: state.handle,
+          error: event.error,
+        });
       }
       break;
     }
@@ -538,8 +1254,41 @@ export function transitionNetwork(state: NetworkState, event: NetworkEvent): Con
     }
     case "uncertain": {
       if (event.type === "reconcile") {
-        if (event.observed === "absent" || event.observed === "active" || event.observed === "failed") {
-          return okState(event.observed);
+        const rawHandle = (event as { readonly handle?: unknown }).handle;
+        if (event.observed === "absent") {
+          if (rawHandle !== undefined) {
+            return failError(invalidSpec("handle", "absent network reconciliation cannot include a handle"));
+          }
+          return okState({ status: "absent" });
+        }
+        if (event.observed === "active") {
+          const handleErr = checkNetworkHandle(rawHandle, "handle");
+          if (handleErr !== null) return failError(handleErr);
+          const handle = rawHandle as NetworkHandle;
+          if (!networkScopesEqual(handle.scope, state.scope)) {
+            return failError(policyViolation("ownership_mismatch", "reconciled network handle does not match scope"));
+          }
+          if (state.handle !== undefined && !networkHandlesEqual(handle, state.handle)) {
+            return failError(
+              policyViolation("ownership_mismatch", "reconciled network handle does not match prior handle"),
+            );
+          }
+          return okState({
+            status: "active",
+            operationId: state.operationId,
+            handle,
+            ...(state.proxyContainerId !== undefined ? { proxyContainerId: state.proxyContainerId } : {}),
+          });
+        }
+        if (event.observed === "failed") {
+          if (rawHandle !== undefined) {
+            return failError(invalidSpec("handle", "failed network reconciliation does not accept a handle"));
+          }
+          return okState({
+            status: "failed",
+            operationId: state.operationId,
+            scope: state.scope,
+          });
         }
         return failError(invalidSpec("observed", "must be absent, active or failed"));
       }
@@ -548,32 +1297,13 @@ export function transitionNetwork(state: NetworkState, event: NetworkEvent): Con
     case "failed":
       break;
   }
-  return failError(invalidState(networkEventId(event), expectedNetworkStates(event), state));
+  return failError(invalidState(networkEventId(event), expectedNetworkStates(event), state.status));
 }
 
-const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-function policyViolation(rule: string, reason: string): ContainerRuntimeError {
-  return { kind: "policy_violation", rule, reason };
-}
-
-function checkPositiveInt(value: number, field: string): ContainerRuntimeError | null {
-  return Number.isSafeInteger(value) && value > 0 ? null : invalidSpec(field, "must be a positive safe integer");
-}
-
-function checkPositiveNumber(value: number, field: string): ContainerRuntimeError | null {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? null
-    : invalidSpec(field, "must be a finite positive number");
-}
-
-function checkNonNegativeNumber(value: number, field: string): ContainerRuntimeError | null {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? null
-    : invalidSpec(field, "must be a finite non-negative number");
-}
-
-function checkPartialLimits(limits: Partial<ResourceLimits>): ContainerRuntimeError | null {
+function checkPartialLimits(limits: unknown): ContainerRuntimeError | null {
+  if (!isPlainObject(limits)) return invalidSpec("limits", "must be an object");
+  const closedErr = checkClosedKeys(limits, RESOURCE_LIMITS_KEYS, "limits");
+  if (closedErr !== null) return closedErr;
   if (limits.pids !== undefined) {
     const err = checkPositiveInt(limits.pids, "limits.pids");
     if (err !== null) return err;
@@ -593,8 +1323,10 @@ function checkPartialLimits(limits: Partial<ResourceLimits>): ContainerRuntimeEr
   return null;
 }
 
-function checkFullLimits(limits: ResourceLimits): ContainerRuntimeError | null {
+function checkFullLimits(limits: unknown): ContainerRuntimeError | null {
+  if (!isPlainObject(limits)) return invalidSpec("limits", "must be an object");
   return (
+    checkClosedKeys(limits, RESOURCE_LIMITS_KEYS, "limits") ??
     checkPositiveInt(limits.pids, "limits.pids") ??
     checkPositiveInt(limits.memoryBytes, "limits.memoryBytes") ??
     checkPositiveNumber(limits.cpus, "limits.cpus") ??
@@ -602,43 +1334,196 @@ function checkFullLimits(limits: ResourceLimits): ContainerRuntimeError | null {
   );
 }
 
-function checkOutputScanner(scanner: OutputScanner, prefix: string): ContainerRuntimeError | null {
-  const overlapErr = checkPositiveInt(scanner.overlapBytes, `${prefix}.overlapBytes`);
+function checkOutputScanner(scanner: unknown, prefix: string): ContainerRuntimeError | null {
+  if (typeof scanner !== "object" || scanner === null || Array.isArray(scanner)) {
+    return invalidSpec(prefix, "must be an OutputScanner object");
+  }
+  const candidate = scanner as { readonly overlapBytes?: unknown; readonly scan?: unknown; readonly onMatch?: unknown };
+  const overlapErr = checkPositiveInt(candidate.overlapBytes, `${prefix}.overlapBytes`);
   if (overlapErr !== null) return overlapErr;
-  return typeof scanner.scan === "function" ? null : invalidSpec(`${prefix}.scan`, "must be a function");
+  if (typeof candidate.scan !== "function") {
+    return invalidSpec(`${prefix}.scan`, "must be a function");
+  }
+  if (candidate.onMatch !== undefined && typeof candidate.onMatch !== "function") {
+    return invalidSpec(`${prefix}.onMatch`, "must be a function when provided");
+  }
+  return null;
 }
 
-function checkEnvMap(env: Readonly<Record<string, string>>, field: string): ContainerRuntimeError | null {
+function checkEnvMap(env: unknown, field: string): ContainerRuntimeError | null {
+  if (!isPlainObject(env)) return invalidSpec(field, "must be a plain object mapping environment keys to strings");
   for (const [key, value] of Object.entries(env)) {
     if (!ENV_KEY.test(key) || typeof value !== "string" || value.includes("\0")) {
-      return invalidSpec(field, "environment keys must be valid identifiers and values must not contain NUL bytes");
+      return invalidSpec(
+        field,
+        "environment keys must be valid identifiers and values must be strings without NUL bytes",
+      );
     }
   }
   return null;
 }
 
-function checkArgv(argv: readonly string[], field: string): ContainerRuntimeError | null {
-  const first = argv[0];
-  if (argv.length === 0 || typeof first !== "string" || first.length === 0) {
+function checkSandboxEnvAllowlist(
+  env: Readonly<Record<string, string>>,
+  authMode: SandboxAuthMode,
+  profileClass: SandboxProfileClass,
+): ContainerRuntimeError | null {
+  const allowClaudeToken = authMode === "token_in_sandbox_exception" && profileClass === "sandbox-claude";
+  for (const key of Object.keys(env)) {
+    if (SANDBOX_RUN_ENV_ALLOWLIST.has(key)) continue;
+    if (key === "CLAUDE_CODE_OAUTH_TOKEN" && allowClaudeToken) continue;
+    return policyViolation(
+      "env_allowlist",
+      `environment key "${key}" is not allowed for ${profileClass} under ${authMode}`,
+    );
+  }
+  return null;
+}
+
+function checkArgv(argv: unknown, field: string): ContainerRuntimeError | null {
+  if (!Array.isArray(argv)) {
+    return invalidSpec(field, "must be an array of strings");
+  }
+  if (argv.length === 0 || !(0 in argv) || typeof argv[0] !== "string" || argv[0].length === 0) {
     return invalidSpec(field, "must contain at least one non-empty argument");
   }
-  for (const arg of argv) {
-    if (typeof arg !== "string" || arg.includes("\0")) {
+  for (let i = 0; i < argv.length; i++) {
+    if (!(i in argv) || typeof argv[i] !== "string" || argv[i].includes("\0")) {
       return invalidSpec(field, "arguments must be strings without NUL bytes");
     }
   }
   return null;
 }
 
+function checkSandboxImage(
+  image: string,
+  profileClass: SandboxProfileClass,
+  imagePolicy: unknown,
+): ContainerRuntimeError | null {
+  if (imagePolicy === undefined) {
+    return PINNED_IMAGE_REF.test(image)
+      ? null
+      : policyViolation(
+          "image_pinning",
+          "sandbox images must be pinned by @sha256 digest unless explicit local_dev image trust is provided",
+        );
+  }
+  if (!isPlainObject(imagePolicy)) {
+    return invalidSpec("imagePolicy", "must be an object");
+  }
+  if (imagePolicy.mode === "manifest") {
+    const closedErr = checkClosedKeys(imagePolicy, MANIFEST_POLICY_KEYS, "imagePolicy");
+    if (closedErr !== null) return closedErr;
+    if (!isPlainObject(imagePolicy.approvedDigests)) {
+      return invalidSpec("imagePolicy.approvedDigests", "must be a map of profile classes to digest lists");
+    }
+    const digestsClosedErr = checkClosedKeys(
+      imagePolicy.approvedDigests,
+      SANDBOX_PROFILE_CLASSES,
+      "imagePolicy.approvedDigests",
+    );
+    if (digestsClosedErr !== null) return digestsClosedErr;
+    const approved = Object.hasOwn(imagePolicy.approvedDigests, profileClass)
+      ? imagePolicy.approvedDigests[profileClass]
+      : undefined;
+    if (!Array.isArray(approved)) {
+      return invalidSpec(`imagePolicy.approvedDigests.${profileClass}`, "must be an array of pinned image digests");
+    }
+    for (const ref of approved) {
+      if (typeof ref !== "string" || !PINNED_IMAGE_REF.test(ref)) {
+        return invalidSpec(`imagePolicy.approvedDigests.${profileClass}`, "entries must be @sha256 pinned image refs");
+      }
+    }
+    if (!PINNED_IMAGE_REF.test(image) || !approved.includes(image)) {
+      return policyViolation("image_trust", `image is not approved for ${profileClass} in manifest policy`);
+    }
+    return null;
+  }
+  if (imagePolicy.mode === "local_dev") {
+    const closedErr = checkClosedKeys(imagePolicy, LOCAL_DEV_POLICY_KEYS, "imagePolicy");
+    if (closedErr !== null) return closedErr;
+    if (!isPlainObject(imagePolicy.localTrustedImages)) {
+      return invalidSpec("imagePolicy.localTrustedImages", "must be a map of profile classes to trusted local entries");
+    }
+    const mapClosedErr = checkClosedKeys(
+      imagePolicy.localTrustedImages,
+      SANDBOX_PROFILE_CLASSES,
+      "imagePolicy.localTrustedImages",
+    );
+    if (mapClosedErr !== null) return mapClosedErr;
+    const entry = Object.hasOwn(imagePolicy.localTrustedImages, profileClass)
+      ? imagePolicy.localTrustedImages[profileClass]
+      : undefined;
+    if (!isPlainObject(entry)) {
+      return policyViolation("image_trust", `no local_dev image entry configured for ${profileClass}`);
+    }
+    const entryClosedErr = checkClosedKeys(
+      entry,
+      LOCAL_DEV_ENTRY_KEYS,
+      `imagePolicy.localTrustedImages.${profileClass}`,
+    );
+    if (entryClosedErr !== null) return entryClosedErr;
+    const tagErr = checkOpaqueId(entry.tag, `imagePolicy.localTrustedImages.${profileClass}.tag`);
+    if (tagErr !== null) return tagErr;
+    if (
+      entry.expectedImageId !== undefined &&
+      (typeof entry.expectedImageId !== "string" || !SHA256_IMAGE_ID.test(entry.expectedImageId))
+    ) {
+      return invalidSpec(
+        `imagePolicy.localTrustedImages.${profileClass}.expectedImageId`,
+        "must be a sha256 image digest when provided",
+      );
+    }
+    if (image !== entry.tag) {
+      return policyViolation("image_trust", `image does not match local_dev trusted tag for ${profileClass}`);
+    }
+    if (profileClass === "sandbox-agy" && typeof entry.expectedImageId === "string") {
+      for (const strictClass of STRICT_SANDBOX_CLASSES) {
+        const strictEntry = Object.hasOwn(imagePolicy.localTrustedImages, strictClass)
+          ? imagePolicy.localTrustedImages[strictClass]
+          : undefined;
+        if (isPlainObject(strictEntry) && strictEntry.expectedImageId === entry.expectedImageId) {
+          return policyViolation(
+            "image_trust",
+            "sandbox-agy expectedImageId must differ from every strict sandbox image class",
+          );
+        }
+      }
+    }
+    return null;
+  }
+  return invalidSpec("imagePolicy.mode", "must be manifest or local_dev");
+}
+
 function hasSocketPath(path: string): boolean {
   return path.split("/").some((segment) => segment.endsWith(".sock"));
 }
 
-function checkSandboxSpec(spec: SandboxCreateSpec): ContainerRuntimeError | null {
-  if (spec.scope.kind !== "sandbox") return invalidSpec("scope.kind", "must be sandbox");
+function checkProviderProfileConsistency(
+  provider: ProviderKind,
+  profileClass: SandboxProfileClass,
+): ContainerRuntimeError | null {
+  if (
+    (profileClass === "sandbox-claude" && provider !== "claude") ||
+    (profileClass === "sandbox-codex" && provider !== "codex") ||
+    (profileClass === "sandbox-agy" && provider !== "agy")
+  ) {
+    return invalidSpec("provider", `provider "${provider}" does not match profileClass "${profileClass}"`);
+  }
+  return null;
+}
+
+function checkSandboxSpec(spec: unknown, imagePolicy: unknown): ContainerRuntimeError | null {
+  if (!isPlainObject(spec)) return invalidSpec("spec", "must be an object");
+  const closedErr = checkClosedKeys(spec, SANDBOX_SPEC_KEYS, "spec");
+  if (closedErr !== null) return closedErr;
+
+  const scopeErr = checkContainerScope(spec.scope, "scope");
+  if (scopeErr !== null) return scopeErr;
+  if ((spec.scope as ContainerScope).kind !== "sandbox") return invalidSpec("scope.kind", "must be sandbox");
+
   const baseErr =
     checkSafeId(spec.operationId, "operationId") ??
-    checkContainerScope(spec.scope, "scope") ??
     checkOpaqueId(spec.image, "image") ??
     checkOpaqueId(spec.networkId, "networkId") ??
     checkEnvMap(spec.env, "env");
@@ -647,14 +1532,13 @@ function checkSandboxSpec(spec: SandboxCreateSpec): ContainerRuntimeError | null
   if (spec.provider !== "claude" && spec.provider !== "codex" && spec.provider !== "agy") {
     return invalidSpec("provider", "must be claude, codex or agy");
   }
-  if (
-    spec.profileClass !== "sandbox-base" &&
-    spec.profileClass !== "sandbox-agy" &&
-    spec.profileClass !== "sandbox-claude" &&
-    spec.profileClass !== "sandbox-codex"
-  ) {
+  if (typeof spec.profileClass !== "string" || !SANDBOX_PROFILE_CLASSES.has(spec.profileClass)) {
     return invalidSpec("profileClass", "must be a supported sandbox profile class");
   }
+  const profileClass = spec.profileClass as SandboxProfileClass;
+  const consistencyErr = checkProviderProfileConsistency(spec.provider, profileClass);
+  if (consistencyErr !== null) return consistencyErr;
+
   if (spec.authMode !== "native_isolated" && spec.authMode !== "token_in_sandbox_exception") {
     return invalidSpec("authMode", "must be native_isolated or token_in_sandbox_exception");
   }
@@ -664,6 +1548,9 @@ function checkSandboxSpec(spec: SandboxCreateSpec): ContainerRuntimeError | null
   if (spec.networkId === "host") {
     return policyViolation("no_host_namespace", "sandbox containers cannot join the host network namespace");
   }
+  const imageErr = checkSandboxImage(spec.image as string, profileClass, imagePolicy);
+  if (imageErr !== null) return imageErr;
+
   if (spec.authMode === "token_in_sandbox_exception" && spec.outputScanner === undefined) {
     return policyViolation("output_scanner_required", "token_in_sandbox_exception requires an OutputScanner");
   }
@@ -671,18 +1558,13 @@ function checkSandboxSpec(spec: SandboxCreateSpec): ContainerRuntimeError | null
     const scannerErr = checkOutputScanner(spec.outputScanner, "outputScanner");
     if (scannerErr !== null) return scannerErr;
   }
-  if (
-    "CLAUDE_CODE_OAUTH_TOKEN" in spec.env &&
-    !(spec.authMode === "token_in_sandbox_exception" && spec.profileClass === "sandbox-claude")
-  ) {
-    return policyViolation(
-      "env_allowlist",
-      "CLAUDE_CODE_OAUTH_TOKEN is allowed only for sandbox-claude under token_in_sandbox_exception",
-    );
-  }
-  if ("CODEX_API_KEY" in spec.env) {
-    return policyViolation("env_allowlist", "CODEX_API_KEY is not allowed in sandbox environment variables");
-  }
+  const envPolicyErr = checkSandboxEnvAllowlist(
+    spec.env as Readonly<Record<string, string>>,
+    spec.authMode,
+    profileClass,
+  );
+  if (envPolicyErr !== null) return envPolicyErr;
+
   if (spec.limits !== undefined) {
     const limitsErr = checkPartialLimits(spec.limits);
     if (limitsErr !== null) return limitsErr;
@@ -694,11 +1576,17 @@ function checkSandboxSpec(spec: SandboxCreateSpec): ContainerRuntimeError | null
   return null;
 }
 
-function checkResourceSpec(spec: ResourceContainerSpec): ContainerRuntimeError | null {
-  if (spec.scope.kind !== "resource") return invalidSpec("scope.kind", "must be resource");
+function checkResourceSpec(spec: unknown): ContainerRuntimeError | null {
+  if (!isPlainObject(spec)) return invalidSpec("spec", "must be an object");
+  const closedErr = checkClosedKeys(spec, RESOURCE_SPEC_KEYS, "spec");
+  if (closedErr !== null) return closedErr;
+
+  const scopeErr = checkContainerScope(spec.scope, "scope");
+  if (scopeErr !== null) return scopeErr;
+  if ((spec.scope as ContainerScope).kind !== "resource") return invalidSpec("scope.kind", "must be resource");
+
   const idErr =
     checkSafeId(spec.operationId, "operationId") ??
-    checkContainerScope(spec.scope, "scope") ??
     checkOpaqueId(spec.image, "image") ??
     checkOpaqueId(spec.networkId, "networkId");
   if (idErr !== null) return idErr;
@@ -718,7 +1606,16 @@ function checkResourceSpec(spec: ResourceContainerSpec): ContainerRuntimeError |
     if (envErr !== null) return envErr;
   }
   if (spec.mounts !== undefined) {
-    for (const mount of spec.mounts) {
+    if (!Array.isArray(spec.mounts)) return invalidSpec("mounts", "must be an array");
+    for (let i = 0; i < spec.mounts.length; i++) {
+      if (!(i in spec.mounts) || !isPlainObject(spec.mounts[i])) {
+        return invalidSpec(`mounts[${i}]`, "must be a mount object");
+      }
+      const mount = spec.mounts[i] as Record<string, unknown>;
+      const mountClosedErr = checkClosedKeys(mount, RESOURCE_MOUNT_KEYS, `mounts[${i}]`);
+      if (mountClosedErr !== null) return mountClosedErr;
+      const readOnlyErr = checkBoolean(mount.readOnly, "mounts.readOnly");
+      if (readOnlyErr !== null) return readOnlyErr;
       if (
         typeof mount.relativeSubpath !== "string" ||
         mount.relativeSubpath.length === 0 ||
@@ -751,13 +1648,28 @@ function checkResourceSpec(spec: ResourceContainerSpec): ContainerRuntimeError |
     }
   }
   if (spec.loopbackPorts !== undefined) {
-    for (const port of spec.loopbackPorts) {
-      if (!Number.isSafeInteger(port.containerPort) || port.containerPort < 1 || port.containerPort > 65_535) {
+    if (!Array.isArray(spec.loopbackPorts)) return invalidSpec("loopbackPorts", "must be an array");
+    for (let i = 0; i < spec.loopbackPorts.length; i++) {
+      if (!(i in spec.loopbackPorts) || !isPlainObject(spec.loopbackPorts[i])) {
+        return invalidSpec(`loopbackPorts[${i}]`, "must be a loopback port object");
+      }
+      const port = spec.loopbackPorts[i] as Record<string, unknown>;
+      const portClosedErr = checkClosedKeys(port, LOOPBACK_PORT_KEYS, `loopbackPorts[${i}]`);
+      if (portClosedErr !== null) return portClosedErr;
+      if (
+        typeof port.containerPort !== "number" ||
+        !Number.isSafeInteger(port.containerPort) ||
+        port.containerPort < 1 ||
+        port.containerPort > 65_535
+      ) {
         return invalidSpec("loopbackPorts.containerPort", "must be an integer port between 1 and 65535");
       }
       if (
         port.hostPort !== undefined &&
-        (!Number.isSafeInteger(port.hostPort) || port.hostPort < 1 || port.hostPort > 65_535)
+        (typeof port.hostPort !== "number" ||
+          !Number.isSafeInteger(port.hostPort) ||
+          port.hostPort < 1 ||
+          port.hostPort > 65_535)
       ) {
         return invalidSpec("loopbackPorts.hostPort", "must be an integer port between 1 and 65535");
       }
@@ -766,23 +1678,194 @@ function checkResourceSpec(spec: ResourceContainerSpec): ContainerRuntimeError |
   return null;
 }
 
-function checkExecSpec(cmd: ExecSpec): ContainerRuntimeError | null {
+function checkExecSpec(cmd: unknown, context: ContainerRuntimeContext): ContainerRuntimeError | null {
+  if (!isPlainObject(cmd)) return invalidSpec("cmd", "must be an ExecSpec object");
+  const closedErr = checkClosedKeys(cmd, EXEC_SPEC_KEYS, "cmd");
+  if (closedErr !== null) return closedErr;
+
   const argvErr = checkArgv(cmd.argv, "argv");
   if (argvErr !== null) return argvErr;
+
   if (cmd.env !== undefined) {
     const envErr = checkEnvMap(cmd.env, "env");
     if (envErr !== null) return envErr;
+    if (context.kind === "sandbox") {
+      const policyErr = checkSandboxEnvAllowlist(
+        cmd.env as Readonly<Record<string, string>>,
+        context.authMode,
+        context.profileClass,
+      );
+      if (policyErr !== null) return policyErr;
+    }
   }
-  if (cmd.workdir !== undefined && (!cmd.workdir.startsWith("/") || cmd.workdir.includes("\0"))) {
+  if (
+    cmd.workdir !== undefined &&
+    (typeof cmd.workdir !== "string" || !cmd.workdir.startsWith("/") || cmd.workdir.includes("\0"))
+  ) {
     return invalidSpec("workdir", "must be an absolute container path without NUL bytes");
+  }
+  if (cmd.stdin !== undefined) {
+    const isUint8 = cmd.stdin instanceof Uint8Array;
+    const isAsyncIterable =
+      typeof cmd.stdin === "object" &&
+      cmd.stdin !== null &&
+      typeof (cmd.stdin as { readonly [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === "function";
+    if (!isUint8 && !isAsyncIterable) {
+      return invalidSpec("stdin", "must be a Uint8Array or AsyncIterable<Uint8Array>");
+    }
+  }
+  if (cmd.signal !== undefined) {
+    if (
+      typeof cmd.signal !== "object" ||
+      cmd.signal === null ||
+      typeof (cmd.signal as { readonly aborted?: unknown }).aborted !== "boolean"
+    ) {
+      return invalidSpec("signal", "must be an AbortSignal");
+    }
   }
   if (cmd.stopTimeoutMs !== undefined) {
     const timeoutErr = checkNonNegativeNumber(cmd.stopTimeoutMs, "stopTimeoutMs");
     if (timeoutErr !== null) return timeoutErr;
   }
+  if (cmd.cancelPolicy !== undefined && cmd.cancelPolicy !== "stop_container" && cmd.cancelPolicy !== "confirm_only") {
+    return invalidSpec("cancelPolicy", "must be stop_container or confirm_only");
+  }
   if (cmd.outputScanner !== undefined) {
     const scannerErr = checkOutputScanner(cmd.outputScanner, "outputScanner");
     if (scannerErr !== null) return scannerErr;
+  }
+  if (
+    context.kind === "sandbox" &&
+    context.authMode === "token_in_sandbox_exception" &&
+    cmd.outputScanner === undefined &&
+    !context.hasOutputScanner
+  ) {
+    return policyViolation("output_scanner_required", "token_in_sandbox_exception requires an OutputScanner for exec");
+  }
+  return null;
+}
+
+function checkConfirmedExit(exit: unknown, prefix: string): ContainerRuntimeError | null {
+  if (!isPlainObject(exit)) return invalidSpec(prefix, "must be a ContainerExit object");
+  const closedErr = checkClosedKeys(exit, CONTAINER_EXIT_KEYS, prefix);
+  if (closedErr !== null) return closedErr;
+  if (typeof exit.exitCode !== "number" || !Number.isSafeInteger(exit.exitCode) || exit.exitCode < 0) {
+    return invalidSpec(`${prefix}.exitCode`, "must be a confirmed non-negative integer exit code");
+  }
+  const oomErr = checkBoolean(exit.oomKillSeen, `${prefix}.oomKillSeen`);
+  if (oomErr !== null) return oomErr;
+  if (exit.error !== null && (typeof exit.error !== "string" || exit.error.includes("\0"))) {
+    return invalidSpec(`${prefix}.error`, "must be null or a string without NUL bytes");
+  }
+  return null;
+}
+
+function checkContainerContext(context: unknown, prefix: string): ContainerRuntimeError | null {
+  if (!isPlainObject(context)) return invalidSpec(prefix, "must be a ContainerRuntimeContext object");
+  if (context.kind === "sandbox") {
+    const closedErr = checkClosedKeys(context, SANDBOX_CONTEXT_KEYS, prefix);
+    if (closedErr !== null) return closedErr;
+    const scopeErr = checkContainerScope(context.scope, `${prefix}.scope`);
+    if (scopeErr !== null) return scopeErr;
+    if ((context.scope as ContainerScope).kind !== "sandbox") {
+      return invalidSpec(`${prefix}.scope.kind`, "must be sandbox");
+    }
+    if (context.provider !== "claude" && context.provider !== "codex" && context.provider !== "agy") {
+      return invalidSpec(`${prefix}.provider`, "must be claude, codex or agy");
+    }
+    if (typeof context.profileClass !== "string" || !SANDBOX_PROFILE_CLASSES.has(context.profileClass)) {
+      return invalidSpec(`${prefix}.profileClass`, "must be a supported sandbox profile class");
+    }
+    const consistencyErr = checkProviderProfileConsistency(
+      context.provider,
+      context.profileClass as SandboxProfileClass,
+    );
+    if (consistencyErr !== null) return consistencyErr;
+    if (context.authMode !== "native_isolated" && context.authMode !== "token_in_sandbox_exception") {
+      return invalidSpec(`${prefix}.authMode`, "must be native_isolated or token_in_sandbox_exception");
+    }
+    return checkBoolean(context.hasOutputScanner, `${prefix}.hasOutputScanner`);
+  }
+  if (context.kind === "resource") {
+    const closedErr = checkClosedKeys(context, RESOURCE_CONTEXT_KEYS, prefix);
+    if (closedErr !== null) return closedErr;
+    const scopeErr = checkContainerScope(context.scope, `${prefix}.scope`);
+    if (scopeErr !== null) return scopeErr;
+    if ((context.scope as ContainerScope).kind !== "resource") {
+      return invalidSpec(`${prefix}.scope.kind`, "must be resource");
+    }
+    return null;
+  }
+  return invalidSpec(`${prefix}.kind`, "must be sandbox or resource");
+}
+
+function checkContainerState(state: unknown): ContainerRuntimeError | null {
+  if (!isPlainObject(state)) return invalidSpec("state", "must be a ContainerState object");
+  const status = state.status;
+  if (typeof status !== "string" || !Object.hasOwn(CONTAINER_STATE_KEYS, status)) {
+    return invalidSpec("state.status", "must be a valid ContainerStatus");
+  }
+  const typedStatus = status as ContainerStatus;
+  const closedErr = checkClosedKeys(state, CONTAINER_STATE_KEYS[typedStatus], "state");
+  if (closedErr !== null) return closedErr;
+
+  if (typedStatus === "absent" || typedStatus === "removed") return null;
+
+  const baseErr =
+    checkSafeId(state.operationId, "state.operationId") ?? checkContainerContext(state.context, "state.context");
+  if (baseErr !== null) return baseErr;
+
+  const context = state.context as ContainerRuntimeContext;
+  const requiresHandle =
+    typedStatus === "created" ||
+    typedStatus === "starting" ||
+    typedStatus === "running" ||
+    typedStatus === "stopping" ||
+    typedStatus === "exited" ||
+    typedStatus === "removing";
+
+  if (requiresHandle) {
+    const handleErr = checkContainerHandle(state.handle, "state.handle");
+    if (handleErr !== null) return handleErr;
+    if (!containerScopesEqual((state.handle as ContainerHandle).scope, context.scope)) {
+      return policyViolation("ownership_mismatch", "container handle scope must match state scope");
+    }
+  } else if (state.handle !== undefined) {
+    const handleErr = checkContainerHandle(state.handle, "state.handle");
+    if (handleErr !== null) return handleErr;
+    if (!containerScopesEqual((state.handle as ContainerHandle).scope, context.scope)) {
+      return policyViolation("ownership_mismatch", "container handle scope must match state scope");
+    }
+  }
+
+  if (typedStatus === "exited" && state.exit !== undefined) {
+    const exitErr = checkConfirmedExit(state.exit, "state.exit");
+    if (exitErr !== null) return exitErr;
+  }
+  if (typedStatus === "failed" && state.error !== undefined) {
+    const errCheck = checkRuntimeError(state.error, "state.error");
+    if (errCheck !== null) return errCheck;
+  }
+  return null;
+}
+
+function checkContainerEventShape(event: unknown): ContainerRuntimeError | null {
+  if (!isPlainObject(event)) return invalidSpec("event", "must be a ContainerEvent object");
+  const type = event.type;
+  if (typeof type !== "string" || !Object.hasOwn(CONTAINER_EVENT_KEYS, type)) {
+    return invalidSpec("event.type", "must be a valid ContainerEvent type");
+  }
+  const typedType = type as ContainerEvent["type"];
+  const closedErr = checkClosedKeys(event, CONTAINER_EVENT_KEYS[typedType], "event");
+  if (closedErr !== null) return closedErr;
+
+  if (typedType === "remove") {
+    const forceErr = checkBoolean(event.force, "force");
+    if (forceErr !== null) return forceErr;
+    if (event.handle !== undefined) {
+      const handleErr = checkContainerHandle(event.handle, "handle");
+      if (handleErr !== null) return handleErr;
+    }
   }
   return null;
 }
@@ -808,7 +1891,9 @@ function expectedContainerStates(event: ContainerEvent): string {
     case "exited":
       return "starting | running | stopping";
     case "remove":
-      return event.force ? "running | stopping | created | exited | failed | uncertain" : "created | exited | failed";
+      return event.force === true
+        ? "running | stopping | created | exited | failed | uncertain"
+        : "created | exited | failed";
     case "removed":
       return "removing";
     case "fail":
@@ -822,18 +1907,19 @@ function containerEventId(event: ContainerEvent): string {
   switch (event.type) {
     case "create_sandbox":
     case "create_resource":
-      return safeDiagnosticId(event.spec.operationId);
+      return isPlainObject(event.spec) ? safeDiagnosticId(event.spec.operationId) : "";
     case "created":
-      return safeDiagnosticId(event.id);
+      return isPlainObject(event.handle) ? safeDiagnosticId(event.handle.id) : "";
     case "cancel_exec":
       return safeDiagnosticId(event.execId);
+    case "remove":
+      return isPlainObject(event.handle) ? safeDiagnosticId(event.handle.id) : "";
     case "start":
     case "started":
     case "exec":
     case "wait":
     case "stop":
     case "exited":
-    case "remove":
     case "removed":
     case "fail":
     case "reconcile":
@@ -841,113 +1927,313 @@ function containerEventId(event: ContainerEvent): string {
   }
 }
 
+function verifyRemoveHandle(
+  stateHandle: ContainerHandle | undefined,
+  eventHandle: ContainerHandle | undefined,
+): ContainerRuntimeError | null {
+  if (stateHandle === undefined) {
+    return policyViolation("ownership_unverified", "cannot remove a container without a verified owned handle");
+  }
+  if (eventHandle !== undefined && !containerHandlesEqual(eventHandle, stateHandle)) {
+    return policyViolation("ownership_mismatch", "remove handle does not match verified container handle");
+  }
+  return null;
+}
+
 export function transitionContainer(
   state: ContainerState,
   event: ContainerEvent,
 ): ContainerRuntimeResult<ContainerState> {
-  switch (state) {
+  const stateErr = checkContainerState(state);
+  if (stateErr !== null) return failError(stateErr);
+  const eventErr = checkContainerEventShape(event);
+  if (eventErr !== null) return failError(eventErr);
+
+  switch (state.status) {
     case "absent": {
       if (event.type === "create_sandbox") {
-        const specErr = checkSandboxSpec(event.spec);
-        return specErr === null ? okState("creating") : failError(specErr);
+        const specErr = checkSandboxSpec(event.spec, event.imagePolicy);
+        if (specErr !== null) return failError(specErr);
+        return okState({
+          status: "creating",
+          operationId: event.spec.operationId,
+          context: {
+            kind: "sandbox",
+            scope: event.spec.scope,
+            provider: event.spec.provider,
+            profileClass: event.spec.profileClass,
+            authMode: event.spec.authMode,
+            hasOutputScanner: event.spec.outputScanner !== undefined,
+          },
+        });
       }
       if (event.type === "create_resource") {
         const specErr = checkResourceSpec(event.spec);
-        return specErr === null ? okState("creating") : failError(specErr);
+        if (specErr !== null) return failError(specErr);
+        return okState({
+          status: "creating",
+          operationId: event.spec.operationId,
+          context: {
+            kind: "resource",
+            scope: event.spec.scope,
+          },
+        });
       }
       break;
     }
     case "validating":
     case "creating": {
       if (event.type === "created") {
-        const idErr = checkOpaqueId(event.id, "id");
-        return idErr === null ? okState("created") : failError(idErr);
+        const handleErr = checkContainerHandle(event.handle, "handle");
+        if (handleErr !== null) return failError(handleErr);
+        if (!containerScopesEqual(event.handle.scope, state.context.scope)) {
+          return failError(policyViolation("ownership_mismatch", "created container handle does not match scope"));
+        }
+        return okState({
+          status: "created",
+          operationId: state.operationId,
+          context: state.context,
+          handle: event.handle,
+        });
       }
       if (event.type === "fail") {
-        return okState(event.uncertain ? "uncertain" : "failed");
+        const outcome = resolveFailOutcome(event.error, event.uncertain);
+        if (!outcome.ok) return outcome;
+        if (outcome.value) {
+          return okState({
+            status: "uncertain",
+            operationId: state.operationId,
+            context: state.context,
+          });
+        }
+        return okState({
+          status: "failed",
+          operationId: state.operationId,
+          context: state.context,
+          error: event.error,
+        });
       }
       break;
     }
     case "created": {
       if (event.type === "start") {
-        return okState("starting");
+        return okState({
+          status: "starting",
+          operationId: state.operationId,
+          context: state.context,
+          handle: state.handle,
+        });
       }
       if (event.type === "stop") {
         const timeoutErr = checkNonNegativeNumber(event.timeoutMs, "timeoutMs");
-        return timeoutErr === null ? okState("created") : failError(timeoutErr);
+        return timeoutErr === null ? okState(state) : failError(timeoutErr);
       }
       if (event.type === "remove") {
-        return okState("removing");
+        const ownershipErr = verifyRemoveHandle(state.handle, event.handle);
+        if (ownershipErr !== null) return failError(ownershipErr);
+        return okState({
+          status: "removing",
+          operationId: state.operationId,
+          context: state.context,
+          handle: state.handle,
+        });
       }
       break;
     }
     case "starting": {
       if (event.type === "started") {
-        return okState("running");
+        return okState({
+          status: "running",
+          operationId: state.operationId,
+          context: state.context,
+          handle: state.handle,
+        });
       }
       if (event.type === "exited") {
-        return okState("exited");
+        const exitErr = checkConfirmedExit(event.exit, "exit");
+        if (exitErr !== null) return failError(exitErr);
+        return okState({
+          status: "exited",
+          operationId: state.operationId,
+          context: state.context,
+          handle: state.handle,
+          exit: event.exit,
+        });
       }
       if (event.type === "fail") {
-        return okState(event.uncertain ? "uncertain" : "failed");
+        const outcome = resolveFailOutcome(event.error, event.uncertain);
+        if (!outcome.ok) return outcome;
+        if (outcome.value) {
+          return okState({
+            status: "uncertain",
+            operationId: state.operationId,
+            context: state.context,
+            handle: state.handle,
+          });
+        }
+        return okState({
+          status: "failed",
+          operationId: state.operationId,
+          context: state.context,
+          handle: state.handle,
+          error: event.error,
+        });
       }
       break;
     }
     case "running": {
       if (event.type === "exec") {
-        const execErr = checkExecSpec(event.cmd);
-        return execErr === null ? okState("running") : failError(execErr);
+        const execErr = checkExecSpec(event.cmd, state.context);
+        return execErr === null ? okState(state) : failError(execErr);
       }
       if (event.type === "wait") {
-        return okState("running");
+        return okState(state);
       }
       if (event.type === "exited") {
-        return okState("exited");
+        const exitErr = checkConfirmedExit(event.exit, "exit");
+        if (exitErr !== null) return failError(exitErr);
+        return okState({
+          status: "exited",
+          operationId: state.operationId,
+          context: state.context,
+          handle: state.handle,
+          exit: event.exit,
+        });
       }
       if (event.type === "cancel_exec") {
         const idErr = checkOpaqueId(event.execId, "execId");
-        return idErr === null ? okState("stopping") : failError(idErr);
+        if (idErr !== null) return failError(idErr);
+        if (event.outcome !== undefined && event.outcome !== "exited_naturally" && event.outcome !== "stop_container") {
+          return failError(invalidSpec("outcome", "must be exited_naturally or stop_container"));
+        }
+        if (
+          event.cancelPolicy !== undefined &&
+          event.cancelPolicy !== "stop_container" &&
+          event.cancelPolicy !== "confirm_only"
+        ) {
+          return failError(invalidSpec("cancelPolicy", "must be stop_container or confirm_only"));
+        }
+        if (
+          state.context.kind === "resource" &&
+          event.outcome === "exited_naturally" &&
+          event.cancelPolicy !== "stop_container"
+        ) {
+          return okState(state);
+        }
+        return okState({
+          status: "stopping",
+          operationId: state.operationId,
+          context: state.context,
+          handle: state.handle,
+        });
       }
       if (event.type === "stop") {
         const timeoutErr = checkNonNegativeNumber(event.timeoutMs, "timeoutMs");
-        return timeoutErr === null ? okState("stopping") : failError(timeoutErr);
+        if (timeoutErr !== null) return failError(timeoutErr);
+        return okState({
+          status: "stopping",
+          operationId: state.operationId,
+          context: state.context,
+          handle: state.handle,
+        });
       }
-      if (event.type === "remove" && event.force) {
-        return okState("removing");
+      if (event.type === "remove" && event.force === true) {
+        const ownershipErr = verifyRemoveHandle(state.handle, event.handle);
+        if (ownershipErr !== null) return failError(ownershipErr);
+        return okState({
+          status: "removing",
+          operationId: state.operationId,
+          context: state.context,
+          handle: state.handle,
+        });
       }
       break;
     }
     case "stopping": {
       if (event.type === "exited") {
-        return okState("exited");
+        const exitErr = checkConfirmedExit(event.exit, "exit");
+        if (exitErr !== null) return failError(exitErr);
+        return okState({
+          status: "exited",
+          operationId: state.operationId,
+          context: state.context,
+          handle: state.handle,
+          exit: event.exit,
+        });
       }
-      if (event.type === "remove" && event.force) {
-        return okState("removing");
+      if (event.type === "remove" && event.force === true) {
+        const ownershipErr = verifyRemoveHandle(state.handle, event.handle);
+        if (ownershipErr !== null) return failError(ownershipErr);
+        return okState({
+          status: "removing",
+          operationId: state.operationId,
+          context: state.context,
+          handle: state.handle,
+        });
       }
       if (event.type === "fail") {
-        return okState(event.uncertain ? "uncertain" : "failed");
+        const outcome = resolveFailOutcome(event.error, event.uncertain);
+        if (!outcome.ok) return outcome;
+        if (outcome.value) {
+          return okState({
+            status: "uncertain",
+            operationId: state.operationId,
+            context: state.context,
+            handle: state.handle,
+          });
+        }
+        return okState({
+          status: "failed",
+          operationId: state.operationId,
+          context: state.context,
+          handle: state.handle,
+          error: event.error,
+        });
       }
       break;
     }
     case "exited": {
       if (event.type === "wait") {
-        return okState("exited");
+        return okState(state);
       }
       if (event.type === "stop") {
         const timeoutErr = checkNonNegativeNumber(event.timeoutMs, "timeoutMs");
-        return timeoutErr === null ? okState("exited") : failError(timeoutErr);
+        return timeoutErr === null ? okState(state) : failError(timeoutErr);
       }
       if (event.type === "remove") {
-        return okState("removing");
+        const ownershipErr = verifyRemoveHandle(state.handle, event.handle);
+        if (ownershipErr !== null) return failError(ownershipErr);
+        return okState({
+          status: "removing",
+          operationId: state.operationId,
+          context: state.context,
+          handle: state.handle,
+        });
       }
       break;
     }
     case "removing": {
       if (event.type === "removed") {
-        return okState("removed");
+        return okState({ status: "removed" });
       }
       if (event.type === "fail") {
-        return okState(event.uncertain ? "uncertain" : "failed");
+        const outcome = resolveFailOutcome(event.error, event.uncertain);
+        if (!outcome.ok) return outcome;
+        if (outcome.value) {
+          return okState({
+            status: "uncertain",
+            operationId: state.operationId,
+            context: state.context,
+            handle: state.handle,
+          });
+        }
+        return okState({
+          status: "failed",
+          operationId: state.operationId,
+          context: state.context,
+          handle: state.handle,
+          error: event.error,
+        });
       }
       break;
     }
@@ -955,28 +2241,94 @@ export function transitionContainer(
       break;
     case "uncertain": {
       if (event.type === "reconcile") {
-        if (
-          event.observed === "absent" ||
-          event.observed === "created" ||
-          event.observed === "running" ||
-          event.observed === "exited" ||
-          event.observed === "failed"
-        ) {
-          return okState(event.observed);
+        const rawHandle = (event as { readonly handle?: unknown }).handle;
+        if (event.observed === "absent") {
+          if (rawHandle !== undefined) {
+            return failError(invalidSpec("handle", "absent container reconciliation cannot include a handle"));
+          }
+          return okState({ status: "absent" });
+        }
+        if (event.observed === "created" || event.observed === "running" || event.observed === "exited") {
+          const handleErr = checkContainerHandle(rawHandle, "handle");
+          if (handleErr !== null) return failError(handleErr);
+          const handle = rawHandle as ContainerHandle;
+          if (!containerScopesEqual(handle.scope, state.context.scope)) {
+            return failError(policyViolation("ownership_mismatch", "reconciled container handle does not match scope"));
+          }
+          if (state.handle !== undefined && !containerHandlesEqual(handle, state.handle)) {
+            return failError(
+              policyViolation("ownership_mismatch", "reconciled container handle does not match prior handle"),
+            );
+          }
+          return okState({
+            status: event.observed,
+            operationId: state.operationId,
+            context: state.context,
+            handle,
+          });
+        }
+        if (event.observed === "failed") {
+          if (rawHandle !== undefined) {
+            const handleErr = checkContainerHandle(rawHandle, "handle");
+            if (handleErr !== null) return failError(handleErr);
+            const handle = rawHandle as ContainerHandle;
+            if (!containerScopesEqual(handle.scope, state.context.scope)) {
+              return failError(
+                policyViolation("ownership_mismatch", "reconciled container handle does not match scope"),
+              );
+            }
+            if (state.handle !== undefined && !containerHandlesEqual(handle, state.handle)) {
+              return failError(
+                policyViolation("ownership_mismatch", "reconciled container handle does not match prior handle"),
+              );
+            }
+            return okState({
+              status: "failed",
+              operationId: state.operationId,
+              context: state.context,
+              handle,
+            });
+          }
+          return okState({
+            status: "failed",
+            operationId: state.operationId,
+            context: state.context,
+          });
         }
         return failError(invalidSpec("observed", "must be absent, created, running, exited or failed"));
       }
-      if (event.type === "remove" && event.force) {
-        return okState("removing");
+      if (event.type === "remove") {
+        if (state.handle === undefined) {
+          return failError(
+            policyViolation("ownership_unverified", "cannot remove an uncertain container without a verified handle"),
+          );
+        }
+        if (event.force === true) {
+          const ownershipErr = verifyRemoveHandle(state.handle, event.handle);
+          if (ownershipErr !== null) return failError(ownershipErr);
+          return okState({
+            status: "removing",
+            operationId: state.operationId,
+            context: state.context,
+            handle: state.handle,
+          });
+        }
       }
       break;
     }
     case "failed": {
       if (event.type === "remove") {
-        return okState("removing");
+        const ownershipErr = verifyRemoveHandle(state.handle, event.handle);
+        if (ownershipErr !== null) return failError(ownershipErr);
+        return okState({
+          status: "removing",
+          operationId: state.operationId,
+          context: state.context,
+          handle: state.handle as ContainerHandle,
+        });
       }
       break;
     }
   }
-  return failError(invalidState(containerEventId(event), expectedContainerStates(event), state));
+  return failError(invalidState(containerEventId(event), expectedContainerStates(event), state.status));
 }
