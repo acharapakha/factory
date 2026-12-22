@@ -3,12 +3,13 @@ $id: urn:factory:session:QuotaPollRequest:1
 title: QuotaPollRequest
 $comment: "lifecycle: draft."
 description: >-
-  Poll the selected provider account after verifying it against the project and attempt binding.
+  Poll only the provider account authorized for this project and binding on the designated quota host.
+  Verify the binding under workflow control. No slot or active attempt is required. Polling grants no
+  access to run content.
 type: object
 additionalProperties: false
-required: [projectId, fence, provider, providerAccountRef]
+required: [projectId, provider, providerAccountRef]
 properties:
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
-  fence: { $ref: "urn:factory:common:Fence:1" }
   provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
   providerAccountRef: { $ref: "urn:factory:common:Id:1" }

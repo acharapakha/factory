@@ -1,6 +1,9 @@
 {
   "value": {
     "variant": "binding_exhausted",
+    "hostId": "quota-host",
+    "provider": "provider-a",
+    "providerAccountRef": "acct-1",
     "skipped": [
       {
         "profileId": "prof-1",

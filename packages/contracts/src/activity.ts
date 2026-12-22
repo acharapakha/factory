@@ -100,9 +100,6 @@ const ACTIVITY_PAIR_CHECKS: {
     if (!sameTurn(input.logicalTurn, output.logicalTurn)) {
       return ["batch belongs to another logicalTurn"];
     }
-    if (output.variant !== "empty" && input.replacesBatchId === output.batchId) {
-      return ["replacement reused the stripped batchId"];
-    }
     if (output.variant !== "empty" && input.objectiveRef !== undefined && input.objectiveRef !== output.objectiveRef) {
       return ["bound objectiveRef differs from the requested objective"];
     }
