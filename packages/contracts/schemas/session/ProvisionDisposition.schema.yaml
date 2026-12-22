@@ -4,7 +4,8 @@ title: ProvisionDisposition
 $comment: "lifecycle: draft."
 description: >-
   A prepared session echoes the launch fence and returns only the digest of the host-generated token.
-  Control binds it before launch. A lost secret requires a new attempt.
+  Control binds it before launch. A lost secret requires a new attempt. cliDigest identifies
+  the host executable and sandboxImageDigest identifies the workspace image.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
@@ -19,18 +20,20 @@ oneOf:
         credentialIsolationEvidenceRef,
         adapterVersion,
         cliVersion,
-        cliImageDigest,
+        cliDigest,
+        sandboxImageDigest,
         tokenHash,
       ]
     properties:
       variant: { const: ready }
       fence: { $ref: "urn:factory:common:Fence:1" }
       sessionId: { $ref: "urn:factory:common:Id:1" }
-      credentialProbe: { type: string, enum: [isolated, readable_compensated] }
+      credentialProbe: { const: isolated }
       credentialIsolationEvidenceRef: { $ref: "urn:factory:common:Id:1" }
       adapterVersion: { $ref: "urn:factory:common:Id:1" }
       cliVersion: { $ref: "urn:factory:common:Id:1" }
-      cliImageDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+      cliDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+      sandboxImageDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
       tokenHash: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
       nativeResume: { type: boolean }
   - type: object

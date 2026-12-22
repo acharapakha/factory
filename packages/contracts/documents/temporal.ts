@@ -164,6 +164,7 @@ import type { RunOutcome } from "../generated/types/session/RunOutcome.ts";
 import type { RunStart } from "../generated/types/session/RunStart.ts";
 import type { RunTransitionReceipt } from "../generated/types/session/RunTransitionReceipt.ts";
 import type { RunTransitionRequest } from "../generated/types/session/RunTransitionRequest.ts";
+import type { SessionApprovalResolved } from "../generated/types/session/SessionApprovalResolved.ts";
 import type { SessionProbeRequest } from "../generated/types/session/SessionProbeRequest.ts";
 import type { SessionProbeResult } from "../generated/types/session/SessionProbeResult.ts";
 import type { SpawnResolvedSignal } from "../generated/types/session/SpawnResolvedSignal.ts";
@@ -597,6 +598,7 @@ export const signalNames = [
   "releases.healthChanged.v1",
   "releases.revoked.v1",
   "releases.rollbackRequested.v1",
+  "session.approvalResolved.v1",
   "session.checkInGate.v1",
   "session.mailboxReady.v1",
   "session.runCommand.v1",
@@ -642,6 +644,7 @@ export interface AllSignals {
   readonly "releases.healthChanged.v1": HealthChanged;
   readonly "releases.revoked.v1": ReleaseRevoked;
   readonly "releases.rollbackRequested.v1": RollbackRequested;
+  readonly "session.approvalResolved.v1": SessionApprovalResolved;
   readonly "session.checkInGate.v1": CheckInGateSignal;
   readonly "session.mailboxReady.v1": MailboxWakeup;
   readonly "session.runCommand.v1": RunCommandSignal;
@@ -756,6 +759,10 @@ export const signals = {
   "releases.rollbackRequested.v1": { kind: "signal", name: "releases.rollbackRequested.v1" } as SignalDefinition<
     "releases.rollbackRequested.v1",
     RollbackRequested
+  >,
+  "session.approvalResolved.v1": { kind: "signal", name: "session.approvalResolved.v1" } as SignalDefinition<
+    "session.approvalResolved.v1",
+    SessionApprovalResolved
   >,
   "session.checkInGate.v1": { kind: "signal", name: "session.checkInGate.v1" } as SignalDefinition<
     "session.checkInGate.v1",

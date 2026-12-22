@@ -768,6 +768,12 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "logicalTurn",
   },
   {
+    id: "session.approvalResolved.v1",
+    kind: "signal",
+    callers: ["humanDesk.dispatcher"],
+    identity: "operationKey",
+  },
+  {
     id: "session.bindRunToken.v1",
     kind: "activity",
     execution: "control",
