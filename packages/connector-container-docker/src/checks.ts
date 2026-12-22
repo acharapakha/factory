@@ -4,10 +4,9 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ContainerScope, ImageClassPolicy, SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
 import { isolated } from "./health.ts";
+import { ownedNetwork, violation } from "./ownership.ts";
 import { invalid } from "./profile.ts";
 import { type Client, fail, io, type Outcome, ok, record } from "./transport.ts";
-
-export const violation = (rule: string, reason: string) => fail({ kind: "policy_violation", rule, reason });
 
 interface Bind {
   Type: "bind";
@@ -95,23 +94,19 @@ export async function mounts(
   }
 }
 
+/** Both kinds of container may join only their own project's network, and a sandbox only its run's. */
 export async function verifyNetwork(client: Client, instance: string, id: string, scope: ContainerScope) {
-  const result = await client.call("inspectNetwork", id, "GET", `/networks/${id}`);
-  if (!result.ok) return result;
-  const net = result.value;
-  if (
-    !record(net) ||
-    net.Id !== id ||
-    net.Driver !== "bridge" ||
-    !record(net.Labels) ||
-    net.Labels["factory.managed"] !== "true" ||
-    net.Labels["factory.instance"] !== instance ||
-    net.Labels["factory.kind"] !== `${scope.kind}-network` ||
-    net.Labels["factory.project_id"] !== scope.projectId ||
-    (scope.kind === "sandbox" && net.Labels["factory.run_id"] !== scope.runId)
-  )
-    return violation("ownership_mismatch", "expected the managed network for this scope");
-  if (scope.kind === "sandbox" && !isolated(net))
+  const { projectId } = scope;
+  const net = await ownedNetwork(
+    client,
+    instance,
+    id,
+    scope.kind === "sandbox"
+      ? { kind: "sandbox-network", projectId, runId: scope.runId }
+      : { kind: "resource-network", projectId },
+  );
+  if (!net.ok) return net;
+  if (scope.kind === "sandbox" && !isolated(net.value))
     return violation("isolatedGateway", "expected an internal network without a gateway");
   return ok(undefined);
 }

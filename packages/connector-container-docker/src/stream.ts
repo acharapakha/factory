@@ -3,6 +3,7 @@ import {
   type LogChunk,
   type OutputScanner,
   SAFE_ID,
+  SCAN_UNAVAILABLE_REASON,
 } from "@acharapakha/factory-ports/container-runtime";
 import { type Client, fail, invalidState, io, type Outcome, ok, record, redact } from "./transport.ts";
 
@@ -11,13 +12,14 @@ export interface ExecStreamOptions {
   readonly containerId: string;
   readonly signal?: AbortSignal;
   readonly scanner?: OutputScanner;
+  readonly stdin?: AsyncIterable<Uint8Array> | Uint8Array;
   onOutput(chunk: LogChunk): void | Promise<void>;
   /** Supplied by the owner of the scoped container. Resolves only after termination is confirmed. */
   terminate(): Promise<Outcome<CancelResult>>;
 }
 
 type Channel = LogChunk["stream"];
-const unavailable = (id: string) => fail({ kind: "scan_unavailable", id, reason: "output scan unavailable" });
+const unavailable = (id: string) => fail({ kind: "scan_unavailable", id, reason: SCAN_UNAVAILABLE_REASON });
 const aborted = () => io("exec stream aborted");
 
 function output(options: ExecStreamOptions, values: readonly string[], overlap: number) {
@@ -58,17 +60,12 @@ function output(options: ExecStreamOptions, values: readonly string[], overlap: 
 }
 
 /** Decode the wire incrementally. Never allocate from the daemon's declared frame length. */
-async function demux(
-  body: AsyncIterable<Uint8Array>,
-  options: ExecStreamOptions,
-  emit: ReturnType<typeof output>,
-): Promise<Outcome<void>> {
+export async function* frames(body: AsyncIterable<Uint8Array>): AsyncGenerator<LogChunk, void> {
   const header = Buffer.alloc(8);
   let filled = 0;
   let remaining = 0;
   let stream: Channel = "stdout";
   for await (const bytes of body) {
-    if (options.signal?.aborted) return aborted();
     let offset = 0;
     while (offset < bytes.length) {
       if (!remaining) {
@@ -78,23 +75,28 @@ async function demux(
         filled += n;
         if (filled < 8) continue;
         if ((header[0] !== 1 && header[0] !== 2) || header.readUIntBE(1, 3) !== 0)
-          return io("invalid Docker stream header");
+          throw new Error("invalid Docker stream header");
         stream = header[0] === 1 ? "stdout" : "stderr";
         remaining = header.readUInt32BE(4);
         filled = 0;
         continue;
       }
       const n = Math.min(remaining, bytes.length - offset);
-      const result = await emit(stream, bytes.subarray(offset, offset + n));
-      if (!result.ok) return result;
+      yield { stream, chunk: bytes.subarray(offset, offset + n) };
       offset += n;
       remaining -= n;
     }
   }
-  if (filled || remaining) return io("truncated Docker stream");
+  if (filled || remaining) throw new Error("truncated Docker stream");
+}
+
+async function demux(body: AsyncIterable<Uint8Array>, emit: ReturnType<typeof output>): Promise<Outcome<void>> {
+  for await (const { stream, chunk } of frames(body)) {
+    const result = await emit(stream, chunk);
+    if (!result.ok) return result;
+  }
   const stdout = await emit("stdout");
-  if (!stdout.ok) return stdout;
-  return emit("stderr");
+  return stdout.ok ? emit("stderr") : stdout;
 }
 
 async function outcome(client: Client, id: string, signal?: AbortSignal): Promise<Outcome<number>> {
@@ -121,7 +123,7 @@ async function outcome(client: Client, id: string, signal?: AbortSignal): Promis
 export function execStreams(values: readonly string[]) {
   const started = new Set<string>();
   return async (connect: () => Promise<Outcome<Client>>, options: ExecStreamOptions): Promise<Outcome<number>> => {
-    const { id, containerId, scanner, signal } = options;
+    const { id, containerId, scanner, signal, stdin } = options;
     if (typeof id !== "string" || typeof containerId !== "string" || !SAFE_ID.test(id) || !SAFE_ID.test(containerId))
       return fail({ kind: "invalid_spec", field: "id", reason: "invalid exec or container identifier" });
     if (signal?.aborted) return aborted();
@@ -142,9 +144,16 @@ export function execStreams(values: readonly string[]) {
     if (started.has(id)) return invalidState(id);
     const client = connection.value;
     started.add(id);
-    const response = await client.startExec(id, signal);
+    const response = await client.open("startExec", id, {
+      method: "POST",
+      path: `/exec/${id}/start`,
+      body: { Detach: false, Tty: false },
+      upgrade: true,
+      ...(signal && { signal }),
+      ...(stdin !== undefined && { stdin }),
+    });
     const streamed = response.ok
-      ? await demux(response.value.body, options, emit).catch(() => io("exec stream failed"))
+      ? await demux(response.value.body, emit).catch(() => io("exec stream failed"))
       : response;
     const result = streamed.ok ? await outcome(client, id, signal) : streamed;
     const rejected = !response.ok && response.error.kind === "invalid_state";

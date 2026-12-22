@@ -10,25 +10,34 @@ external: []
 
 # connector-container-docker (module)
 
-Local Docker Engine client for the container-runtime port.
+Runs sandboxes and resource containers on a local Docker Engine behind the container-runtime port.
 
 ## Boundary
 
 The connector owns socket selection, daemon health probes, response mapping, exec framing and output scanning.
-It imports its own port and Node built-ins. The host supplies trusted configuration and the scanner.
-The runtime owns scope checks, exec creation and confirmation of container termination.
+It owns the Docker form of every request, its read-back, ownership labels, readiness and confirmed termination.
+It imports its own port and Node built-ins. The host supplies trusted configuration and the scanner, prepares the private directories that are mounted, and decides which managed objects are orphans.
 
 ## Interface
 
+- `dockerRuntime(options)` returns the port's `ContainerRuntime`, or an error if the sandbox profile or an option is invalid.
+  - `proxyContainerId` names the only container outside this connector that may join a sandbox network.
+  - `LogOptions.since` is in Unix seconds.
+- `dockerProfile(options)` turns a checked specification into Docker request bodies. It creates nothing.
 - `dockerEngine(options).health()` checks the engine version and live bridge isolation. It reports enforced AppArmor profiles or, if the policy folder is unreadable, tests `sandbox-agy` with a trusted local `probeImageId` containing `/bin/true`.
-- `execStream` starts an already authorized exec once, delivers stdout and stderr to `onOutput` and returns the inspected exit code. The caller supplies `terminate` to confirm termination on abort or stream failure.
-- `daemonAnswer` maps transport responses to port results. Tests substitute `transport` and `fs` to run without Docker.
+- `dockerEngine(options).execStream` starts an already authorized exec once, delivers stdout and stderr to `onOutput` and returns the inspected exit code. The caller supplies `terminate` to confirm termination on abort or stream failure.
+- `daemonAnswer` maps transport responses to port results. `httpTransport` is the default transport. Tests wrap or replace it, and substitute `fs` to run without Docker.
+
+`pnpm run conformance` runs the port's conformance suite against a real engine. It needs the images from `images/build.sh`.
 
 ## Threat model
 
 Only a local Unix socket is accepted. An explicit `socketPath` takes precedence over `env.DOCKER_HOST`, then local socket discovery. The connector does not consult the process environment or Docker configuration.
-Diagnostics redact `sensitiveValues` and HTTP credentials. Each output stream retains a separate overlap until scanned. The host must size that overlap to cover the longest encoded secret.
+The daemon is not trusted to keep what it was sent. Every container is compared with its request after create, before start and after start, and a sandbox network must read back without a gateway. A container that differs is removed or stopped.
+Every operation on an existing object takes its full ID and checks every ownership label first. Removing a network never detaches a container that belongs to someone else.
+An exec runs only in a container that this instance created and verified. After a restart, the new instance can inspect, stop and remove older containers but not run anything in them.
+Diagnostics redact `sensitiveValues`, environment values and HTTP credentials. Each output stream retains a separate overlap until scanned. The host must size that overlap to cover the longest encoded secret.
 
 ## State
 
-An engine remembers the last verified daemon identity and version and the exec IDs it has started. Probe networks and containers are temporary.
+An engine remembers the last verified daemon identity and version and the exec IDs it has started. A runtime also remembers the request behind each container it created. Probe networks and containers are temporary.

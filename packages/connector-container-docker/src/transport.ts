@@ -1,8 +1,9 @@
+import { once } from "node:events";
 import { promises as fs } from "node:fs";
 import { request } from "node:http";
 import { userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { addAbortSignal } from "node:stream";
+import { addAbortSignal, type Duplex } from "node:stream";
 import type { ContainerRuntimeError, ContainerRuntimeResult } from "@acharapakha/factory-ports/container-runtime";
 
 export type Outcome<T> = ContainerRuntimeResult<T>;
@@ -19,6 +20,8 @@ export interface EngineRequest {
   readonly body?: unknown;
   readonly signal?: AbortSignal;
   readonly upgrade?: boolean;
+  /** Sent after an upgrade, then the write side is closed. */
+  readonly stdin?: AsyncIterable<Uint8Array> | Uint8Array;
 }
 
 export interface EngineResponse {
@@ -89,7 +92,22 @@ export async function resolveSocket(options: DockerEngineOptions): Promise<Outco
   return ok(path);
 }
 
-export const httpTransport: EngineTransport = ({ socketPath, method, path, body, signal, upgrade }) =>
+// A process may exit without reading its input, so a closed socket ends the copy quietly.
+// A failing source destroys the socket: a half-sent input must not look complete.
+async function send(stdin: AsyncIterable<Uint8Array> | Uint8Array, socket: Duplex) {
+  try {
+    for await (const chunk of stdin instanceof Uint8Array ? [stdin] : stdin) {
+      if (socket.destroyed) return;
+      if (!socket.write(chunk)) await Promise.race([once(socket, "drain"), once(socket, "close")]);
+    }
+    socket.end();
+  } catch {
+    socket.destroy(new Error("exec input failed"));
+  }
+}
+
+/** The default transport. Exported so a caller can wrap it. */
+export const httpTransport: EngineTransport = ({ socketPath, method, path, body, signal, upgrade, stdin }) =>
   new Promise((resolve, reject) => {
     const data = body === undefined ? undefined : JSON.stringify(body);
     const req = request({
@@ -114,6 +132,7 @@ export const httpTransport: EngineTransport = ({ socketPath, method, path, body,
       if (head.length) socket.unshift(head);
       if (signal) addAbortSignal(signal, socket);
       resolve({ statusCode: 101, body: socket });
+      if (stdin !== undefined) void send(stdin, socket);
     });
     req.end(data);
   });
@@ -127,10 +146,15 @@ const success = {
   createContainer: [201],
   createNetwork: [201],
   removeNetwork: [204],
+  connectNetwork: [200],
+  disconnectNetwork: [200],
+  listContainers: [200],
+  listNetworks: [200],
   start: [204, 304],
   startProbe: [204],
   stop: [204, 304],
   kill: [204],
+  wait: [200],
   remove: [204],
   createExec: [201],
   startExec: [101, 200],
@@ -194,10 +218,7 @@ async function interpret(
     if (operation !== "version" && operation !== "info")
       return fail({
         kind: "not_found",
-        resource:
-          operation === "inspectNetwork" || operation === "removeNetwork" || operation === "createNetwork"
-            ? "network"
-            : "container",
+        resource: operation.endsWith("Network") ? "network" : "container",
         id,
       });
   }
@@ -229,7 +250,7 @@ function isTimeout(error: unknown): boolean {
   return error instanceof Error && error.name === "TimeoutError";
 }
 
-async function readJson(response: EngineResponse): Promise<Outcome<unknown>> {
+export async function readJson(response: EngineResponse): Promise<Outcome<unknown>> {
   try {
     const chunks: Uint8Array[] = [];
     let size = 0;
@@ -285,13 +306,14 @@ async function bounded<T>(
 
 export function client(options: DockerEngineOptions, socketPath: string) {
   const transport = options.transport ?? httpTransport;
-  function send<T>(
+  function exchange<T>(
     operation: Operation,
     id: string,
     request: Omit<EngineRequest, "socketPath">,
     read: (response: EngineResponse) => Promise<Outcome<T>>,
+    extraMs = 0,
   ): Promise<Outcome<T>> {
-    return bounded(operation, options.timeoutMs ?? defaultTimeoutMs, request.signal, async (signal) => {
+    return bounded(operation, (options.timeoutMs ?? defaultTimeoutMs) + extraMs, request.signal, async (signal) => {
       const response = await transport({ ...request, socketPath, signal });
       const reply = await interpret(operation, id, response, options.sensitiveValues);
       return reply.ok ? read(reply.value) : reply;
@@ -305,25 +327,16 @@ export function client(options: DockerEngineOptions, socketPath: string) {
     path: string,
     body?: unknown,
     signal?: AbortSignal,
+    extraMs?: number,
   ): Promise<Outcome<unknown>> {
-    return send(operation, id, { method, path, body, ...(signal && { signal }) }, readJson);
+    return exchange(operation, id, { method, path, body, ...(signal && { signal }) }, readJson, extraMs);
   }
 
-  function startExec(id: string, signal?: AbortSignal) {
-    return send(
-      "startExec",
-      id,
-      {
-        method: "POST",
-        path: `/exec/${id}/start`,
-        body: { Detach: false, Tty: false },
-        upgrade: true,
-        ...(signal && { signal }),
-      },
-      async (response) => ok(response),
-    );
+  /** The deadline covers only the headers. The caller reads the body for as long as it lasts. */
+  function open(operation: Operation, id: string, request: Omit<EngineRequest, "socketPath">) {
+    return exchange(operation, id, request, async (response) => ok(response));
   }
-  return { call, startExec };
+  return { call, open };
 }
 export type Client = ReturnType<typeof client>;
 

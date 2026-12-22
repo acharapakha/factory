@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ContainerRuntimeHealth } from "@acharapakha/factory-ports/container-runtime";
 import { type Client, type DockerEngineOptions, fail, hostFiles, io, type Outcome, ok, record } from "./transport.ts";
 
-const modes = {
+export const isolatedModes = {
   "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
   "com.docker.network.bridge.gateway_mode_ipv6": "isolated",
 };
@@ -11,7 +11,7 @@ export function isolated(value: unknown): boolean {
   if (!record(value) || value.Internal !== true || !record(value.Options) || !record(value.IPAM)) return false;
   const { Options, IPAM } = value;
   return (
-    Object.entries(modes).every(([key, mode]) => Options[key] === mode) &&
+    Object.entries(isolatedModes).every(([key, mode]) => Options[key] === mode) &&
     Array.isArray(IPAM.Config) &&
     IPAM.Config.length > 0 &&
     IPAM.Config.every((entry: unknown) => record(entry) && !("Gateway" in entry))
@@ -42,7 +42,7 @@ async function gateway({ call }: Client): Promise<Outcome<void>> {
       Name: name,
       Driver: "bridge",
       Internal: true,
-      Options: modes,
+      Options: isolatedModes,
     }),
     () => call("removeNetwork", name, "DELETE", `/networks/${name}`),
   );
@@ -122,6 +122,17 @@ async function profiles(client: Client, options: DockerEngineOptions, enabled: b
   }
 }
 
+/** Look up a security feature in the daemon's info, or nothing if the list cannot be trusted. */
+export function securityOptions(info: Record<string, unknown>) {
+  const { SecurityOptions } = info;
+  if (
+    !Array.isArray(SecurityOptions) ||
+    !SecurityOptions.every((option: unknown) => typeof option === "string" && /^name=[\w.-]+(?:,|$)/.test(option))
+  )
+    return undefined;
+  return (name: string) => SecurityOptions.some((option: string) => option.split(",")[0] === `name=${name}`);
+}
+
 export function healthCheck(options: DockerEngineOptions) {
   let verified: string | undefined;
   return async (client: Client): Promise<Outcome<ContainerRuntimeHealth>> => {
@@ -142,15 +153,9 @@ export function healthCheck(options: DockerEngineOptions) {
     const info = await client.call("info", "", "GET", "/info");
     if (!info.ok) return info;
     if (!record(info.value)) return io("invalid Docker info");
-    const { ID, SecurityOptions, CgroupVersion } = info.value;
-    if (
-      typeof ID !== "string" ||
-      !ID.trim() ||
-      !Array.isArray(SecurityOptions) ||
-      !SecurityOptions.every((option: unknown) => typeof option === "string" && /^name=[\w.-]+(?:,|$)/.test(option))
-    )
-      return io("invalid Docker identity or security options");
-    const has = (name: string) => SecurityOptions.some((option: string) => option.split(",")[0] === `name=${name}`);
+    const { ID, CgroupVersion } = info.value;
+    const has = securityOptions(info.value);
+    if (typeof ID !== "string" || !ID.trim() || !has) return io("invalid Docker identity or security options");
     const key = JSON.stringify([ID, Version, ApiVersion]);
     if (key !== verified) {
       const result = await gateway(client);
