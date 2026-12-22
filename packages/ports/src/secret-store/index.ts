@@ -1,5 +1,6 @@
 // The secret-store port: named secrets, read whole, written atomically, listed by name only.
-// No imports: ports have no runtime dependencies. The only runtime value is the name grammar.
+// No imports: ports have no runtime dependencies. The only runtime values are the name grammar
+// and the placeholder.
 
 /**
  * A secret name: one or more segments joined by `/`, for example `provider/claude/main`.
@@ -13,10 +14,14 @@ export type SecretName = string;
 /** The grammar of {@link SecretName}, for connectors and callers that check a name before use. */
 export const SECRET_NAME = /^[a-z0-9][a-z0-9._-]{0,127}(\/[a-z0-9][a-z0-9._-]{0,127})*$/;
 
+/** What every rendering of a {@link Secret} prints instead of its value. */
+export const SECRET_PLACEHOLDER = "[secret]";
+
 /**
  * A secret value as `get` returns it. Only `reveal` and `revealText` give the value out:
- * `toString`, `toJSON`, template literals and `util.inspect` print a fixed placeholder,
- * so a value that reaches a log line, an error or a serialised object never shows.
+ * `String()`, template literals and `util.inspect` print exactly {@link SECRET_PLACEHOLDER},
+ * and `JSON.stringify` the placeholder as a JSON string, so a value that reaches a log line,
+ * an error or a serialised object never shows.
  */
 export interface Secret {
   /** A fresh copy of the bytes; changing it does not change the secret. */
@@ -48,7 +53,21 @@ export type SecretStoreError =
 export type SecretStoreResult<T> =
   { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: SecretStoreError };
 
+/** What a connector declares about itself. Every secret-store connector puts atomically. */
+export interface SecretStoreCapabilities {
+  readonly port: "secret-store";
+  /** The connector's unit name, for example `connector-secrets-file`. */
+  readonly connector: string;
+  readonly atomicPut: true;
+}
+
+/** Whether the store can serve calls now. `reason` names a cause and never a value. */
+export type SecretStoreHealth = { readonly status: "ok" } | { readonly status: "unavailable"; readonly reason: string };
+
 export interface SecretStore {
+  capabilities(): SecretStoreCapabilities;
+  /** Checks the storage the way every call does, without reading or writing a secret. */
+  health(): Promise<SecretStoreHealth>;
   /** The whole value stored under `name`. */
   get(name: SecretName): Promise<SecretStoreResult<Secret>>;
   /**

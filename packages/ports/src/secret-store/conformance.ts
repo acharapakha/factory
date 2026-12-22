@@ -5,7 +5,13 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import { inspect } from "node:util";
-import type { Secret, SecretStore, SecretStoreError, SecretStoreResult } from "./index.ts";
+import {
+  SECRET_PLACEHOLDER,
+  type Secret,
+  type SecretStore,
+  type SecretStoreError,
+  type SecretStoreResult,
+} from "./index.ts";
 
 /** A fresh, empty store, and how to dispose of whatever backs it. */
 export interface ConformanceStore {
@@ -17,6 +23,32 @@ const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
 
 /** A value no connector would print by accident: unique, and easy to search for. */
 const CANARY = "conformance-canary-7f3a9c1e5b";
+/** A binary value, not valid UTF-8, so it can only leak as bytes, hex or base64. */
+const BINARY = Uint8Array.from([
+  0xde, 0xad, 0xbe, 0xef, 0x00, 0xff, 0x13, 0x37, 0x42, 0x99, 0x01, 0x80, 0x7f, 0xc3, 0x28,
+]);
+
+/** Every form in which `bytes` could appear in text: as text, hex, base64 and a list of numbers. */
+function forms(bytes: Uint8Array): string[] {
+  const buffer = Buffer.from(bytes);
+  const numbers = [...bytes].map(String);
+  return [
+    buffer.toString("utf8"),
+    buffer.toString("hex"),
+    buffer.toString("hex").toUpperCase(),
+    buffer.toString("base64"),
+    buffer.toString("base64url"),
+    numbers.join(", "),
+    numbers.join(","),
+  ];
+}
+const LEAKS = [...forms(encode(CANARY)), ...forms(BINARY)].filter((form) => form.length >= 8);
+
+/** Fails when `text` holds either canary in any of its forms. */
+function assertNoLeak(text: string, what: string): void {
+  const leak = LEAKS.find((form) => text.includes(form));
+  assert.equal(leak, undefined, `${what} holds a value: ${text.slice(0, 200)}`);
+}
 
 function value<T>(result: SecretStoreResult<T>): T {
   if (!result.ok) assert.fail(`expected success, got ${JSON.stringify(result.error)}`);
@@ -124,13 +156,15 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
       value(await store.put("a/one", CANARY));
       const names = value(await store.list());
       assert.deepEqual(names, ["a/one", "a/two", "b"]);
-      for (const rendering of renderings(names)) assert.ok(!rendering.includes(CANARY));
+      for (const rendering of renderings(names)) assertNoLeak(rendering, "a rendering of list()");
     });
 
     // Why: a name is a path inside the store; one that escapes it, or hides, must never be used.
     test("a name outside the grammar is refused before any read or write", async () => {
       const store = await fresh();
-      for (const name of ["", "/abs", "../up", "a/../b", "a//b", ".hidden", "a/.hidden", "a/", "Upper", "a b"]) {
+      const long = "x".repeat(129);
+      const names = ["", "/abs", "../up", "a/../b", "a//b", ".hidden", "a/.hidden", "a/", "Upper", "a b"];
+      for (const name of [...names, "a\0b", "a\\b", "a\\..\\b", long, `ok/${long}`, "a\nb"]) {
         assert.deepEqual(failure(await store.get(name)), { kind: "invalid_name", name }, `get ${name}`);
         assert.deepEqual(failure(await store.put(name, CANARY)), { kind: "invalid_name", name }, `put ${name}`);
       }
@@ -180,14 +214,35 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
       assert.ok(seen.length > 0);
     });
 
-    // Why: a secret that reaches a log line, an error or a serialised object must show a placeholder, not the value.
-    test("a secret never renders its value", async () => {
+    // Why: a secret that reaches a log line, an error or a serialised object must show the placeholder, not the value.
+    test("a secret renders as exactly the placeholder, text or binary", async () => {
       const store = await fresh();
       value(await store.put("canary", CANARY));
-      const secret: Secret = value(await store.get("canary"));
-      for (const rendering of renderings(secret)) assert.ok(!rendering.includes(CANARY), rendering);
-      for (const rendering of renderings(new Error("wrapped", { cause: secret })))
-        assert.ok(!rendering.includes(CANARY), rendering);
+      value(await store.put("binary", BINARY));
+      for (const name of ["canary", "binary"]) {
+        const secret: Secret = value(await store.get(name));
+        assert.equal(String(secret), SECRET_PLACEHOLDER);
+        assert.equal(`${secret}`, SECRET_PLACEHOLDER);
+        assert.equal(JSON.stringify(secret), JSON.stringify(SECRET_PLACEHOLDER));
+        assert.equal(inspect(secret), SECRET_PLACEHOLDER);
+        for (const rendering of [...renderings(secret), ...renderings(new Error("wrapped", { cause: secret }))])
+          assertNoLeak(rendering, `a rendering of ${name}`);
+      }
+    });
+
+    // Why: callers and registries read what a connector declares; every secret-store connector puts atomically.
+    test("capabilities name the port and atomic put", async () => {
+      const store = await fresh();
+      const capabilities = store.capabilities();
+      assert.equal(capabilities.port, "secret-store");
+      assert.equal(capabilities.atomicPut, true);
+      assert.match(capabilities.connector, /^[a-z][a-z0-9-]*$/);
+    });
+
+    // Why: health is how the factory learns, before a run, that the store can serve; a fresh store can.
+    test("a fresh store is healthy", async () => {
+      const store = await fresh();
+      assert.deepEqual(await store.health(), { status: "ok" });
     });
 
     // Why: logs leave the process; no operation, failed or not, may write a value to them or into an error.
@@ -198,12 +253,15 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
         seen.push(await store.put("canary", CANARY));
         seen.push(await store.put("canary", encode(CANARY)));
         seen.push(await store.get("canary"));
+        seen.push(await store.put("binary", BINARY));
+        seen.push(await store.get("binary"));
         seen.push(await store.list());
+        seen.push(await store.health());
         seen.push(await store.put("../escape", CANARY));
         seen.push(await store.get("missing"));
       });
-      assert.ok(!output.includes(CANARY), "the output holds the value");
-      for (const rendering of seen.flatMap(renderings)) assert.ok(!rendering.includes(CANARY), rendering);
+      assertNoLeak(output, "the output");
+      for (const rendering of seen.flatMap(renderings)) assertNoLeak(rendering, "a result");
     });
   });
 }
