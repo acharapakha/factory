@@ -12,7 +12,7 @@ machines: [authorization, approval]
 
 Evaluates an identity against a policy revision, assigns risk tiers, joins and propagates labels (untrusted, sensitive), computes reach, and runs the authorization and approval machines. Compiles a policy into the rules that enforcers load. It exists so every permission decision is made in one place and only enforced elsewhere.
 
-So far it holds the label rules, the presentation check, the authorization and approval machines and step-scope matching; the rest of the interface arrives with the units that need it.
+So far it holds the label rules, the presentation check, the authorization and approval machines, step-scope matching, reach, the decision matrices, tiers and the compiled policy; the rest of the interface arrives with the units that need it.
 
 ## Boundary
 
@@ -50,6 +50,18 @@ Entry `.` only. `Labels`, `Provenance`, `Destination` and `ReleaseReceipt` are t
 - `causeOf(causes: readonly [UntrustedCause, ...UntrustedCause[]]): CauseClass`: `baseline_only`, `pinned_dependencies_only`, `accepted_history_only`, `third_party_content`, or `mixed`, for measuring what taint costs. The caller maps each untrusted source to its cause kind from the stored provenance.
 - Types: `StepFacts`, `InvocationRow`, `InvocationKey`, `IdentityCheck`, `Requirement`, `Approver`, `DenialReason`, `RejectionReason`, `VoidCause`, `ContextFacts` (`labels`, `discretionaryEgress`), `CapabilityId`, `TrustSources`, `TaintConfig` (`pinnedDependencies`, `publicSources`), `AuthorshipProof` (`proofRef`, `connectorInstanceId`, `sourceObjectId`, `sourceRevision`, `authorAccountId`), `AccessGrants` (`sensitive`), `ReleasedCopy` (`receipt`, `payloadDigest`, `destination`), `Presentation`, `UntrustedCause`, `CauseClass`.
 - Labels never clear. Unknown is treated as untrusted.
+
+Reach, matrices, tiers and compiled policy (`EffectDeclaration` and `ToolCatalogueEntry` are the `contracts` types):
+
+- `reachOf(decl: EffectDeclaration, live: LiveFacts): Reach`: the wider of the declared floor and the live facts. A destination not verified inside the boundary is `outside`. Every fact present in `live` is evaluated, whether the declaration names it or not, so a manifest that omits a fact never lowers reach. A fact named in `decl.live_facts` that is absent, `unknown`, or a name this domain does not know gives `project_active` (an unknown executor trigger gives the declared `on_unknown`, clamped to at least `project_active`). A delivery into a context whose discretionary egress is present or unknown is `outside`. A triggered path (workflow job, webhook, integration) is contained only when its runner is listed, its probe is current and its destinations stay inside, all proven.
+- `checkDeclaration(input: unknown): Result<EffectDeclaration, string[]>`: accepts a connector's declaration only when it is well formed and its `on_unknown` is no weaker than `project_active`.
+- `confidentialityCell(proposer: Labels, reach: Reach, effect: EffectShape): ConfidentialityCell` and `integrityCell(changeSet: Labels, shipping: boolean): IntegrityCell`: the two decision matrices, cell for cell. The human-free `destination_check` applies only to an inert, non-shipping effect of an untrusted and sensitive proposer. A sensitive delivery into a context with discretionary egress takes `release_path`.
+- `tierHandling(tier: Tier): TierHandling` and `decide(tier, confidentiality, integrity): Decision`: tier and floors compose by taking the stricter; a floor needs an approval from an untainted principal and never lowers a tier, and a shipping change goes to the owner whether its change set is untrusted or not.
+- `deterministicEligible(decl: EffectDeclaration, source: ValueSource): Eligibility`: eligible only when all six conditions hold; otherwise it names the failing ones.
+- `outageSafe(tool: ToolCatalogueEntry): boolean`: admitted on a cached policy only when flagged, on the closed outage list, local, with no stored content, approval, rendering or effect, only read or recorded evidence, and a run audience.
+- `compile(values: PolicyValues, floor: HardDenyFloor): CompiledPolicy`: takes the resolved policy values (resolution and widening gates happen before) and never drops an entry: the hard-deny list is the floor's and the values' together, and the protected paths add the catalogue default too, each once and sorted.
+- `matchProtected(paths: readonly string[], rules: readonly string[]): ProtectedHit[]`: every rule each changed path hits. `**` spans segments (any character but `/`, control characters included), `*` and `?` stay within one. Rule and path are folded to one spelling first (NFKC and case folding), so an equivalent spelling cannot slip past. A path that is not a plain relative path is a hit, and a rule that is not a plain relative glob (anchored, a directory form, `..`, edge whitespace) or uses other glob syntax covers every path.
+- Types: `Reach`, `Fact`, `LiveFacts`, `TriggeredPath`, `EffectShape`, `ConfidentialityCell`, `IntegrityCell`, `Tier`, `TierHandling`, `ApprovalLevel`, `Decision`, `ValueSource`, `DeterministicConditionNumber`, `Eligibility`, `PolicyValues`, `HardDenyFloor`, `CompiledPolicy`, `ProtectedHit`; `widerReach`.
 
 ## State
 
