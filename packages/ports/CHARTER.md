@@ -26,6 +26,8 @@ entries:
   - ./lease-store/conformance
   - ./resource-provider
   - ./resource-provider/conformance
+  - ./comms
+  - ./comms/conformance
 ---
 
 # ports (module)
@@ -99,6 +101,14 @@ The typed contracts the factory uses for any product a user might swap: trackers
 - `./lease-store/conformance` checks resource lifecycle, bundle atomicity and lock order, capacity, project isolation, request and heartbeat replay, deadline boundaries and atomic transition effects. Its connector fixture controls time and observes committed effects.
 - `./resource-provider` declares control-side resource hooks and issues non-secret references to generation-fenced access. Revocation must stop the live holder before reset can verify clean state.
 - `./resource-provider/conformance` checks fencing through live access, scoped registered hooks, and refused or ambiguous resets. Its connector fixture probes actual holder access and observes reset effects.
+- `./comms`: the `Comms<Body>` effect port, one owner notice through one channel binding. `Body` is the notice's structured content in its labelled envelope; the feature and each connector bind it to the generated contract type.
+  - The caller owns the durable `CommsOperation`: the target (project, binding, binding revision, target reference, recipient), notice key, step key, entry and its revision, input digest and render digest. It hands all of it to `send` and to `probe`, so a connector keeps no memory and a restart changes no answer.
+  - `capabilities()` declares the channel's flags, `maxBytes` of plain text and its `owner_notice` effect declaration. `health()` is `ok` only while a notice could be sent.
+  - `liveFacts(target)` reports what was observed, unsafe and `unknown` values included, and refuses another target. It never carries a reach: policy computes that.
+  - `render(destination, notice, labels)` accepts only an inert destination of its own binding, refuses a plain text over `maxBytes` instead of cutting it, and only ever adds labels, sources and provenance. The digest covers every field of the result. The bytes hold no text labelled untrusted or sensitive.
+  - `send(operation, rendered)` observes the binding again and refuses unless every fact is proven safe and the notice is the pinned one. The delivery reference follows the whole operation. `uncertain` means the notice may have been sent, and only a probe settles it; every other error means that this call sent nothing.
+  - `probe(operation, observation)` compares what the caller just read with the pinned operation. A failed read or an unsafe binding is a failure, never an absence.
+- `./comms/conformance`: `commsConformance(label, open)` registers the suite for a factory that opens a fixture for any target, and `commsCases(open)` returns the same cases for testing the suite itself. The fixture controls what the connector observes and plants a login that must never come back out. A connector that dispatches also exposes its channel, so the suite can count deliveries and lose replies; for one that does not, the lost-reply case is skipped by name. Reach and step states are left to the policy and effects domains.
 - Other ports join as entries when the parts that need them land.
 
 ## State

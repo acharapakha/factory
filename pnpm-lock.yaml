@@ -231,6 +231,15 @@ importers:
         specifier: 6.0.0
         version: 6.0.0
 
+  packages/connector-comms-cli:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+
   packages/connector-container-docker:
     dependencies:
       '@acharapakha/factory-ports':
