@@ -19,7 +19,12 @@
     "@acharapakha/factory-kernel": "workspace:*",
     "@biomejs/biome": "^2.6.11",
     "@swc/core": "^1.16.32",
+    "@temporalio/worker": "^1.28.0",
+    "@temporalio/workflow": "^1.28.0",
     "ajv": "^8.20.0",
     "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "pg": "^8.23.1"
   }
 }

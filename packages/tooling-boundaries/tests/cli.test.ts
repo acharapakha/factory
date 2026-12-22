@@ -91,10 +91,18 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
     "fx-workflow-client-import",
     "fx-workflow-dynamic-import",
     "fx-purity-not-wired",
+    "fx-bundle-direct-pg",
+    "fx-bundle-reexported-pg",
+    "fx-bundle-barrel-activity",
+    "fx-bundle-dynamic-name",
+    "fx-bundle-ignore-modules",
+    "fx-bundle-fetch-client",
   ]) {
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));
   }
+  // The type-only import of pg is erased by the bundler, so it passes C7 (C3 and C4 reject it).
+  assert.match(run.stdout, /^ok {3}ok-bundle-type-only-pg \[isolated\] C7 alone: passed$/m);
 });
 
 // Why: the runner is what keeps the gate honest; it must fail when a fixture stops
@@ -126,7 +134,7 @@ test("check prints one line per finding and the same finding as JSON, and exits 
     );
     assert.match(
       text.stdout,
-      /^boundaries failed: C1 passed \(7 units\), C2 failed, C4 passed \(7 units\), C9 failed, C10 passed \(7 units\)$/m,
+      /^boundaries failed: C1 passed \(8 units\), C2 failed, C4 passed \(8 units\), C9 failed, C10 passed \(8 units\)$/m,
     );
 
     const json = boundaries("check", "--only", "C9", "--json", "--root", dir);
@@ -350,5 +358,21 @@ test("C4 fails as not wired when biome.json switches a purity rule off for a zon
       run.stdout,
       /^C4 purity-not-wired biome\.json: the purity rules do not apply: unflagged domain-global \(packages\/domain-canary\/src\/canary\.ts:2\)\. /m,
     );
+  });
+});
+
+// Why: C7 has its own command and CI step because it bundles real code; `check` must
+// leave it out, and `bundle` must report what the bundle holds outside the allowlist.
+test("bundle runs C7 alone and check leaves it out", () => {
+  withCopy(join(FIXTURES, "clean"), (dir) => {
+    cpSync(join(FIXTURES, "fx-bundle-fetch-client/tree"), dir, { recursive: true });
+    const bundle = boundaries("bundle", "--root", dir);
+    assert.equal(bundle.status, 1);
+    assert.match(
+      bundle.stdout,
+      /^C7 module-not-allowed packages\/feature-flow\/src\/workflows\/index\.ts: the workflow bundle holds packages\/platform-db\/src\/http\.ts, /m,
+    );
+    assert.match(bundle.stdout, /^boundaries failed: C7 failed$/m);
+    assert.doesNotMatch(boundaries("check", "--root", dir).stdout, /C7/);
   });
 });
