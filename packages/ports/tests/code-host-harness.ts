@@ -40,7 +40,7 @@ const THIRD_SHA256 = "4444444444444444444444444444444444444444444444444444444444
 const MERGED_SHA256 = "3333333333333333333333333333333333333333333333333333333333333333";
 
 const CANARY_TOKEN = "ghs_conformanceCanaryToken987654321";
-const CANARY_WEBHOOK_SECRET = "whsec_conformanceCanaryWebhookSecret12345";
+const CANARY_WEBHOOK_SECRET = "canary-webhook-secret-for-conformance-tests";
 const CANARY_KEY_BYTES = Uint8Array.from([
   0xca, 0xfe, 0xba, 0xbe, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc,
 ]);
