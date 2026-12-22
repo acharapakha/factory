@@ -1,5 +1,5 @@
 /// <reference path="./pg.d.ts" />
-// Internal: a callback runs only statements declared in statements.ts. No package entry hands out a transaction.
+// Internal: a callback runs only statements declared in statements/. No package entry hands out a transaction.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type ActorRef, validateActorRef } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
@@ -16,6 +16,10 @@ import { authorities, isDeclared, isForCallbacks, type Statement, seal } from ".
 
 export interface Tx {
   query<P extends readonly unknown[], R>(statement: Statement<P, R>, ...values: P): Promise<readonly R[]>;
+}
+
+export interface ProjectTx extends Tx {
+  duringWrite<T>(write: (tx: Tx) => Promise<T>): Promise<T>;
 }
 
 /**
@@ -127,7 +131,7 @@ export function connect(options: Options) {
   async function transact<H extends { readonly readOnly: boolean }, T>(
     scope: string,
     bind: (run: Tx["query"]) => Promise<H>,
-    fn: (tx: Tx, held: H) => Promise<T>,
+    fn: (tx: ProjectTx, held: H) => Promise<T>,
   ): Promise<T> {
     const outer = nested.getStore();
     if (outer) throw outer();
@@ -196,7 +200,22 @@ export function connect(options: Options) {
       return result;
     };
 
-    const outcome = await nested.run(poison, async () => fn({ query }, held)).then(ok, err<unknown>);
+    // Repository bookkeeping continues on the outer handle after the business write ends.
+    async function duringWrite<Value>(write: (tx: Tx) => Promise<Value>) {
+      let open = true;
+      const scoped: Tx = {
+        query: (statement, ...values) => (open ? query(statement, ...values) : Promise.reject(poison())),
+      };
+      try {
+        const value = await write(Object.freeze(scoped));
+        if (unfinished > 0) throw poison();
+        return value;
+      } finally {
+        open = false;
+      }
+    }
+
+    const outcome = await nested.run(poison, async () => fn({ query, duringWrite }, held)).then(ok, err<unknown>);
     if (unfinished > 0) poison();
     await last;
     if (is("poisoned")) {

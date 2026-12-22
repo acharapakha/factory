@@ -59,3 +59,17 @@ tables:
       outcome: smallint
       observed_at: instant
     key: [id]
+  command_receipts: { owner: platform, scope: tenant }
+  inbox: { owner: platform, scope: tenant }
+  outbox: { owner: platform, scope: tenant }
+  activity_results: { owner: platform, scope: tenant }
+  aggregate_revisions: { owner: platform, scope: tenant }
+  feed_heads: { owner: platform, scope: tenant }
+  label_heads: { owner: platform, scope: tenant }
+  context_label_events: { owner: platform, scope: tenant }
+  provenance_records: { owner: platform, scope: tenant }
+  content_nodes: { owner: platform, scope: tenant }
+  entry_inputs: { owner: platform, scope: tenant }
+  artifacts: { owner: platform, scope: tenant }
+  ledger_entries: { owner: platform, scope: tenant }
+  fact_feed: { owner: platform, scope: tenant }
