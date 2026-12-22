@@ -91,6 +91,7 @@ export const RULES = [
   "run-transition-bound",
   "run-transition-source",
   "run-start-bound",
+  "successor-run-bound",
   "slot-grant",
   "turn-adoption",
   "turn-journal",
@@ -2829,6 +2830,19 @@ function runTransitionBound(node: Readonly<Record<string, unknown>>, path: strin
   return [{ rule: "run-transition-bound", path: `${path}/workflowId`, what: "workflowId must name this run" }];
 }
 
+/** A confirmation and the outcome that records it name a different successor run. */
+function successorRunBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { runId, successorRunId } = node;
+  if (typeof successorRunId === "string" && successorRunId !== runId) return [];
+  return [
+    {
+      rule: "successor-run-bound",
+      path: `${path}/successorRunId`,
+      what: "successorRunId must name a different run",
+    },
+  ];
+}
+
 /** A journal can supply a checkpoint only for its own sealed turn and original attempt. */
 function journalRules(node: Readonly<Record<string, unknown>>): RuleViolation[] {
   if (node.variant !== "found") return [];
@@ -2853,6 +2867,15 @@ function journalRules(node: Readonly<Record<string, unknown>>): RuleViolation[] 
 
 function sessionRules(node: Readonly<Record<string, unknown>>, schemaId: string | undefined): RuleViolation[] {
   switch (schemaId) {
+    case "urn:factory:session:SuccessorStartedSignal:1":
+      return successorRunBound(node, "");
+    case "urn:factory:session:RunOutcome:1":
+      if (node.variant === "superseded" && node.cause === "successor_started") return successorRunBound(node, "");
+      break;
+    case "urn:factory:context:RecordSummaryRequest:1":
+      if (isRecord(node.outcome) && node.outcome.variant === "superseded" && node.outcome.cause === "successor_started")
+        return successorRunBound(node.outcome, "/outcome");
+      break;
     case "urn:factory:session:RunTransitionRequest:1":
       if ([node.causation, node.commandKey, node.causeRef].filter((source) => source !== undefined).length !== 1)
         return [

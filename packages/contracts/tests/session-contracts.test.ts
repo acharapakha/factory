@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { type ActivityHandler, implementActivity, validateContract } from "../src/index.ts";
+import { type ActivityHandler, checkSignal, implementActivity, validateContract } from "../src/index.ts";
 import type { ActivityName } from "../src/temporal.ts";
 
 function fixture(path: string): Record<string, unknown> {
@@ -19,6 +19,47 @@ const receipt = fixture("session/AssemblyReceipt/basic");
 const ready = fixture("session/ProvisionDisposition/ready");
 const fence = { runId: "run-1", attemptId: "att-1", generation: 3 };
 const turn = { projectId: "proj-1", assignmentId: "asg-1", logicalTurnSeq: 7 };
+
+// The parent must be able to deduplicate a resume and the old run must never accept itself as its successor.
+test("the successor signals carry the resume identity and distinguish the two runs", () => {
+  const scope = { projectId: turn.projectId, assignmentId: turn.assignmentId, runId: fence.runId };
+  const requested = { ...scope, commandKey: "cae98261-419a-5f33-a220-a257a451fe09" };
+  const started = { ...scope, successorRunId: "run-2" };
+  assert.deepEqual(checkSignal("pipeline.successorRequested.v1", requested), requested);
+  assert.deepEqual(checkSignal("session.successorStarted.v1", started), started);
+  assert.throws(() => checkSignal("pipeline.successorRequested.v1", scope), { code: "invalid_signal" });
+  assert.throws(() => checkSignal("session.successorStarted.v1", { ...started, successorRunId: scope.runId }), {
+    code: "invalid_signal",
+  });
+  assert.throws(() => checkSignal("session.successorStarted.v1", started, { projectId: "elsewhere" }), {
+    code: "invalid_signal",
+  });
+});
+
+// The parent must distinguish a recorded successor from a failover for which it still has to start one.
+test("supersession by a started successor requires a different run ID", () => {
+  const schema = "urn:factory:session:RunOutcome:1";
+  const outcome = { variant: "superseded", runId: fence.runId };
+  assert.ok(validateContract(schema, { ...outcome, cause: "failover_decided" }).ok);
+  const started = { ...outcome, cause: "successor_started" };
+  assert.ok(!validateContract(schema, started).ok);
+  assert.ok(!validateContract(schema, { ...started, successorRunId: fence.runId }).ok);
+  assert.ok(validateContract(schema, { ...started, successorRunId: "run-2" }).ok);
+  const summary = fixture("context/RecordSummaryRequest/base");
+  assert.ok(!validateContract("urn:factory:context:RecordSummaryRequest:1", { ...summary, outcome: started }).ok);
+});
+
+// If commit wins the race, the abandonment reply must supply the exact lookup for the committed turn.
+test("an already committed abandonment can be followed by readTurn", async () => {
+  const input = fixture("session/TurnAbandonRequest/basic");
+  const incomplete = { variant: "already_committed", logicalTurn: input.logicalTurn };
+  const committed = fixture("session/CommittedTurn/basic");
+  await assert.rejects(call("session.abandonTurn.v1", incomplete)(input), { code: "contract_violation" });
+  const result = await call("session.abandonTurn.v1", { ...incomplete, checkpointId: committed.checkpointId })(input);
+  assert.ok(result && typeof result === "object" && "logicalTurn" in result && "checkpointId" in result);
+  const readTurn = call("session.readTurn.v1", committed);
+  assert.deepEqual(await readTurn({ logicalTurn: result.logicalTurn, checkpointId: result.checkpointId }), committed);
+});
 
 // A caller cannot supply a resolved assembly, an authorization decision or a wider ceiling.
 test("only selectors reach the assembly handler and all refusal details survive history", async () => {

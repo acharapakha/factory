@@ -64,6 +64,7 @@ import type { OwnerCommand } from "../generated/types/pipeline/OwnerCommand.ts";
 import type { OwnerCommandDisposition } from "../generated/types/pipeline/OwnerCommandDisposition.ts";
 import type { PipelineApprovalResolved } from "../generated/types/pipeline/PipelineApprovalResolved.ts";
 import type { SpawnRequestedSignal } from "../generated/types/pipeline/SpawnRequestedSignal.ts";
+import type { SuccessorRequestedSignal } from "../generated/types/pipeline/SuccessorRequestedSignal.ts";
 import type { TransitionRecordReceipt } from "../generated/types/pipeline/TransitionRecordReceipt.ts";
 import type { TransitionRecordRequest } from "../generated/types/pipeline/TransitionRecordRequest.ts";
 import type { CreateProjectRequest } from "../generated/types/projects/CreateProjectRequest.ts";
@@ -153,6 +154,7 @@ import type { RunStart } from "../generated/types/session/RunStart.ts";
 import type { RunTransitionReceipt } from "../generated/types/session/RunTransitionReceipt.ts";
 import type { RunTransitionRequest } from "../generated/types/session/RunTransitionRequest.ts";
 import type { SpawnResolvedSignal } from "../generated/types/session/SpawnResolvedSignal.ts";
+import type { SuccessorStartedSignal } from "../generated/types/session/SuccessorStartedSignal.ts";
 import type { TeardownRequest } from "../generated/types/session/TeardownRequest.ts";
 import type { TeardownResult } from "../generated/types/session/TeardownResult.ts";
 import type { TurnAbandonDisposition } from "../generated/types/session/TurnAbandonDisposition.ts";
@@ -545,6 +547,7 @@ export const signalNames = [
   "pipeline.runtimeRevoked.v1",
   "pipeline.snapshotActivated.v1",
   "pipeline.spawnRequested.v1",
+  "pipeline.successorRequested.v1",
   "pipeline.validatorRequested.v1",
   "releases.approvalResolved.v1",
   "releases.exposureChanged.v1",
@@ -557,6 +560,7 @@ export const signalNames = [
   "session.runFenced.v1",
   "session.snapshotActivated.v1",
   "session.spawnResolved.v1",
+  "session.successorStarted.v1",
 ] as const;
 export type SignalName = (typeof signalNames)[number];
 
@@ -587,6 +591,7 @@ export interface AllSignals {
   readonly "pipeline.runtimeRevoked.v1": ReleaseRevoked;
   readonly "pipeline.snapshotActivated.v1": SettingsSnapshotActivatedEvent;
   readonly "pipeline.spawnRequested.v1": SpawnRequestedSignal;
+  readonly "pipeline.successorRequested.v1": SuccessorRequestedSignal;
   readonly "pipeline.validatorRequested.v1": ValidatorRequestedSignal;
   readonly "releases.approvalResolved.v1": ApprovalResolved;
   readonly "releases.exposureChanged.v1": ExposureChanged;
@@ -599,6 +604,7 @@ export interface AllSignals {
   readonly "session.runFenced.v1": RunFence;
   readonly "session.snapshotActivated.v1": SettingsSnapshotActivatedEvent;
   readonly "session.spawnResolved.v1": SpawnResolvedSignal;
+  readonly "session.successorStarted.v1": SuccessorStartedSignal;
 }
 
 /** Typed signal definitions keyed by declared name. */
@@ -675,6 +681,10 @@ export const signals = {
     "pipeline.spawnRequested.v1",
     SpawnRequestedSignal
   >,
+  "pipeline.successorRequested.v1": { kind: "signal", name: "pipeline.successorRequested.v1" } as SignalDefinition<
+    "pipeline.successorRequested.v1",
+    SuccessorRequestedSignal
+  >,
   "pipeline.validatorRequested.v1": { kind: "signal", name: "pipeline.validatorRequested.v1" } as SignalDefinition<
     "pipeline.validatorRequested.v1",
     ValidatorRequestedSignal
@@ -722,6 +732,10 @@ export const signals = {
   "session.spawnResolved.v1": { kind: "signal", name: "session.spawnResolved.v1" } as SignalDefinition<
     "session.spawnResolved.v1",
     SpawnResolvedSignal
+  >,
+  "session.successorStarted.v1": { kind: "signal", name: "session.successorStarted.v1" } as SignalDefinition<
+    "session.successorStarted.v1",
+    SuccessorStartedSignal
   >,
 } as const;
 

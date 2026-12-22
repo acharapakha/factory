@@ -1,0 +1,8 @@
+{
+  "value": {
+    "variant": "superseded",
+    "runId": "run-1",
+    "cause": "successor_started"
+  },
+  "rejectedBy": "successor-run-bound"
+}
