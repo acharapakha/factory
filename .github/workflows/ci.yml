@@ -7,6 +7,8 @@ name: ci
 #                 typecheck → test → build → smoke
 #   audit (lockfile only, runs at once)
 #   prepare ── local-stack (only when deploy/local, dependabot.yml or this file changed)
+#   prepare ── images (only when images/ or this file changed): build the sandbox images,
+#              start each with its container profile and check it from inside
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
 #   run built and smoke-tested, when its version is not on npm yet)
 #                                          all of them ── ci-ok (the one required check)
@@ -35,6 +37,7 @@ jobs:
       packages: ${{ steps.discover.outputs.packages }}
       releases: ${{ steps.discover.outputs.releases }}
       local-stack: ${{ steps.changes.outputs.local-stack }}
+      images: ${{ steps.changes.outputs.images }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,13 +53,18 @@ jobs:
           # PRs run only the packages the change affects (and their dependents); main runs all.
           since: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
       - id: changes
-        # The local stack job runs only when its files (or what drives it) changed.
+        # The local stack and images jobs run only when their files (or what drives them) changed.
         run: |
           git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
           if grep -qE '^(deploy/local/|\.github/dependabot\.yml$|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
             echo "local-stack=true" >> "$GITHUB_OUTPUT"
           else
             echo "local-stack=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qE '^(images/|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
+            echo "images=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "images=false" >> "$GITHUB_OUTPUT"
           fi
 
   audit:
@@ -125,6 +133,34 @@ jobs:
       - if: always()
         run: pnpm stack:down --volumes
 
+  images:
+    # Sandbox images (P04 §7): build all four locally on the runner (nothing is pushed),
+    # then start each with images/sandbox-base/profile.json and check it from inside.
+    # No credential of any kind is used: the test supplies placeholders only.
+    needs: prepare
+    if: needs.prepare.outputs.images == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          mode: restore
+      - run: shellcheck images/build.sh images/sandbox-base/sandbox-entry
+      - run: pnpm exec tsc -p images
+      - name: audit the pinned CLI lockfiles
+        run: |
+          for dir in images/sandbox-claude images/sandbox-codex; do
+            (cd "$dir" && npm audit --audit-level low)
+          done
+      - run: images/build.sh
+      - run: node --test images/test/sandbox.test.ts
+      - name: image sizes
+        if: always()
+        run: docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep '^sandbox-' | tee -a "$GITHUB_STEP_SUMMARY"
+
   package:
     needs: prepare
     if: needs.prepare.outputs.packages != '[]'
@@ -141,7 +177,7 @@ jobs:
     # The single status to require on main. Skipped stages (no packages, or none
     # affected on a PR) pass; any failure or cancellation fails.
     if: always()
-    needs: [prepare, audit, lint, boundaries, local-stack, package]
+    needs: [prepare, audit, lint, boundaries, local-stack, images, package]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

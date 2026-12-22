@@ -64,10 +64,10 @@ runs:
         all="$(echo "$packages" | jq length)"
         if [ -n "$SINCE" ]; then
           # A file inside a package's folder is scoped by pnpm below. Files that change no
-          # package's result: docs, Markdown at the root, the local stack (its own job) and
-          # dependabot.yml. Any other file (lockfile, root package.json, tsconfig.base.json,
-          # .nvmrc, turbo.json, CI, a folder under packages/ that is not a package) can
-          # change every package, so it keeps the full matrix.
+          # package's result: docs, Markdown at the root, the local stack and the sandbox
+          # images (each has its own job) and dependabot.yml. Any other file (lockfile, root
+          # package.json, tsconfig.base.json, .nvmrc, turbo.json, CI, a folder under packages/
+          # that is not a package) can change every package, so it keeps the full matrix.
           # No "|| true" here: if listing the changed files fails, the step fails.
           changed="$(git diff --name-only "$SINCE" HEAD)"
           global="$(
@@ -76,7 +76,7 @@ runs:
               | $changed | split("\n")[]
               | select(. != "")
               | select(. as $f | $dirs | any(. as $d | $f | startswith($d)) | not)
-              | select(test("^(docs/|deploy/local/|[^/]+\\.md$|\\.github/dependabot\\.yml$)") | not)'
+              | select(test("^(docs/|deploy/local/|images/|[^/]+\\.md$|\\.github/dependabot\\.yml$)") | not)'
           )"
           if [ -n "$global" ]; then
             echo "Full matrix: these changed files are outside every package:"
