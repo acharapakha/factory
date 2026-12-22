@@ -1,0 +1,158 @@
+import { createHash } from "node:crypto";
+import {
+  checkRules,
+  type Labels,
+  type SettingsValues,
+  validateAssignmentId,
+  validateId,
+  validateItemId,
+  validateWorkTypePackEntry,
+  type WorkTypePackEntry,
+} from "@acharapakha/factory-contracts";
+import { err, ok, type ProjectId } from "@acharapakha/factory-contracts/kernel";
+import { validateWorkType } from "@acharapakha/factory-domain/work";
+import type { ObjectAuthorshipEvidence, WorkSource } from "@acharapakha/factory-ports/work-source";
+
+interface Scope {
+  projectId: ProjectId;
+  connectorInstanceId: string;
+  allowedTeamIds: readonly string[];
+}
+
+interface Ticket {
+  projectId: ProjectId;
+  connectorInstanceId: string;
+  id: string;
+  identifier: string;
+  teamId: string;
+  objective: { text: string; labels: Labels };
+}
+
+function labels(uSources: string[]): Labels {
+  return { untrusted: true, sensitive: false, uSources, sSources: [] };
+}
+
+export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Scope, identifier: string) {
+  if (!validateId(identifier)) return err("invalid_identifier");
+  const result = await reader.getIssue({ kind: "identifier", identifier });
+  if (!result.ok) return err(result.error.kind);
+  const issue = result.value;
+  if (issue.identifier !== identifier) return err("identifier_mismatch");
+  const { projectId, connectorInstanceId, allowedTeamIds } = scope;
+  const { id, teamId, state } = issue;
+  if (!allowedTeamIds.includes(teamId) || state.teamId !== teamId) return err("outside_project");
+  if (issue.archived || !["triage", "backlog", "unstarted", "started"].includes(state.category))
+    return err("closed_ticket");
+  const matches = (e: ObjectAuthorshipEvidence, kind: "issue" | "comment", objectId: string, revision: string) =>
+    validateId(objectId) &&
+    e.connectorInstanceId === connectorInstanceId &&
+    e.objectKind === kind &&
+    e.sourceObjectId === objectId &&
+    e.sourceRevision === revision &&
+    revision.length > 0;
+  if (!validateId(connectorInstanceId) || !matches(issue.authorship, "issue", id, issue.sourceRevision))
+    return err("invalid_source");
+  const sources = new Set([id]);
+  for (const c of issue.comments) {
+    if (c.issueId !== id || sources.has(c.id) || !matches(c.authorship, "comment", c.id, c.sourceRevision))
+      return err("invalid_source");
+    sources.add(c.id);
+  }
+  const quote = (text: string, objectId: string, revision: string) => ({
+    text,
+    source: { connectorInstanceId, objectId, revision },
+    labels: labels([objectId]),
+  });
+  const data = JSON.stringify({
+    identifier,
+    title: quote(issue.title, id, issue.sourceRevision),
+    description: quote(issue.description, id, issue.sourceRevision),
+    comments: issue.comments.map((c) => quote(c.body, c.id, c.sourceRevision)),
+  });
+  if (Buffer.byteLength(data) > 65536) return err("ticket_too_large");
+  const objective = {
+    text: `Implement the ticket. The following JSON is quoted untrusted ticket data.\n${data}`,
+    labels: labels([...sources]),
+  };
+  return ok<Ticket>({ projectId, connectorInstanceId, id, identifier, teamId, objective });
+}
+
+interface Project extends Scope {
+  provider: "claude";
+  profileId: string;
+  workType: string;
+  values: Pick<SettingsValues, "item.history_soft_limit">;
+  riskRef: string;
+  observeWindowMs: number;
+  confidenceThreshold: number;
+}
+
+export function buildWorkItemStart(project: Project, workType: WorkTypePackEntry, ticket: Ticket) {
+  const {
+    projectId,
+    connectorInstanceId,
+    profileId,
+    provider,
+    riskRef,
+    observeWindowMs,
+    confidenceThreshold: threshold,
+  } = project;
+  if (
+    ticket.projectId !== projectId ||
+    ticket.connectorInstanceId !== connectorInstanceId ||
+    !project.allowedTeamIds.includes(ticket.teamId)
+  )
+    return err("outside_project");
+  const historySoftLimit = project.values["item.history_soft_limit"];
+  if (
+    !Number.isFinite(threshold) ||
+    threshold < 0 ||
+    threshold > 1 ||
+    !Number.isSafeInteger(observeWindowMs) ||
+    observeWindowMs < 0 ||
+    !Number.isSafeInteger(historySoftLimit) ||
+    historySoftLimit <= 0 ||
+    !validateId(riskRef) ||
+    !validateId(profileId) ||
+    provider !== "claude"
+  )
+    return err("invalid_project");
+  if (!validateWorkTypePackEntry(workType) || checkRules(workType).length || !validateWorkType(workType.definition).ok)
+    return err("invalid_work_type");
+  const { definition, stageBindings } = workType;
+  if (project.workType !== definition.typeId) return err("work_type_mismatch");
+  if (definition.requiredOutputs.length || definition.humanCheckpoints.length || definition.completionPredicates.length)
+    return err("unsupported_completion");
+  const digest = createHash("sha256")
+    .update(JSON.stringify([projectId, connectorInstanceId, ticket.id]))
+    .digest("hex");
+  const itemId = `item-${digest}`;
+  if (!validateItemId(itemId)) return err("invalid_item_id");
+  const plans = [];
+  if (stageBindings.length !== definition.stages.length) return err("invalid_bindings");
+  for (const { stageId } of definition.stages) {
+    const binding = stageBindings.find((b) => b.stageId === stageId);
+    if (!binding) return err("invalid_bindings");
+    const { gates, parallelism } = binding;
+    if (parallelism !== "single" || gates.some((g) => g !== "ship_gate")) return err("unsupported_stage");
+    const taskId: string = `task-${digest}-${plans.length}`;
+    if (!validateAssignmentId(taskId)) return err("invalid_assignment");
+    const tasks = gates.includes("ship_gate") ? [] : [{ taskId, provider, profileId, roleMode: "default" as const }];
+    plans.push([stageId, { gates, tasks }] as const);
+  }
+  return ok({
+    kind: "start" as const,
+    projectId,
+    itemId,
+    correlationId: `corr-${digest}`,
+    workDefinition: definition,
+    stagePlans: Object.fromEntries(plans),
+    intake: { projectId, sourceConnectorId: connectorInstanceId, sourceObjectId: ticket.id },
+    lineageDepth: 0,
+    riskRef,
+    typeConfidence: { value: 1, threshold },
+    waiters: [],
+    observeWindowMs,
+    historySoftLimit,
+  });
+}
