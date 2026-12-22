@@ -10,6 +10,16 @@ import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { diff, type ResolutionInputs, resolve } from "@acharapakha/factory-domain/settings";
 import { isAlias, isMap, isNode, isScalar, LineCounter, parseDocument, visit } from "yaml";
 
+export { type Packs, type RuntimeFacts, repositoryPath, SERVED_TOOLS } from "../release.ts";
+export {
+  type SetupHost,
+  type SetupInput,
+  SetupRefused,
+  SetupStepFailed,
+  serviceIdentities,
+  setUpProject,
+} from "../store.ts";
+
 const fields = ["projectId", "provider", "profileId", "workType", "allowedTeamIds", "configuration", "settings"];
 function mapping(input: unknown): input is Record<string, unknown> {
   return typeof input === "object" && input !== null && !Array.isArray(input);

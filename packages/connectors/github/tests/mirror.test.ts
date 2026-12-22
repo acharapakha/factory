@@ -127,7 +127,13 @@ test("the login reaches neither an argument, nor the copy, nor a local step", as
   for (const { args, env: given } of seen) {
     for (const secret of secrets) assert.ok(!args.join(" ").includes(secret));
     const remote = args.includes("clone") || args.includes("fetch");
-    assert.equal(Object.values(given).join(" ").includes(secrets[1] ?? ""), remote, args.join(" "));
+    assert.equal(
+      Object.values(given)
+        .join(" ")
+        .includes(secrets[1] ?? ""),
+      remote,
+      args.join(" "),
+    );
     if (remote) assert.equal(given.GIT_ALLOW_PROTOCOL, "https");
   }
 });

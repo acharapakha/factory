@@ -47,7 +47,7 @@ function settings({ host, port, database }: Connection, user: Role, secret: Secr
 
 const createClient = (...login: Parameters<typeof settings>) => new Client(settings(...login));
 
-export function createPool(login: Login & { readonly max: number }, role: Service) {
+export function createPool(login: Login & { readonly max: number }, role: Role) {
   return new Pool({ ...settings(login, role, login.password), max: login.max });
 }
 

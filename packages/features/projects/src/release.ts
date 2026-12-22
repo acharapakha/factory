@@ -1,0 +1,117 @@
+import { join } from "node:path";
+import type {
+  CommonPackDefaults,
+  ComponentRef,
+  Digest,
+  RoleDefinition,
+  RuntimeManifest,
+  ToolCatalogueEntry,
+  WorkTypePackEntry,
+} from "@acharapakha/factory-contracts";
+import { checkRules, validateRuntimeManifest } from "@acharapakha/factory-contracts";
+import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
+
+/** The factory tools a run can call. Every other tool the packs name is denied to the project. */
+export const SERVED_TOOLS: readonly string[] = [
+  "evidence_read",
+  "get_work_context",
+  "pipeline_read",
+  "record_evidence",
+];
+
+export interface Packs {
+  readonly common: CommonPackDefaults;
+  readonly roles: readonly RoleDefinition[];
+  readonly workTypes: readonly WorkTypePackEntry[];
+}
+
+/** Hard-deny entries for what the packs add to a run and nothing serves yet: other tools, and every skill. */
+export function unservedEntries({ common, roles, workTypes }: Packs): string[] {
+  const stages = workTypes.flatMap(({ stageBindings }) => stageBindings);
+  const from = (lists: readonly (readonly string[])[]) => [...new Set(lists.flat())].sort();
+  const skills = from([
+    common.commonSkills,
+    ...[...roles, ...stages].map((x) => x.skills),
+    ...workTypes.map((w) => w.workTypeSkills),
+  ]);
+  const tools = from([
+    common.commonTools,
+    ...[...roles, ...stages].map((x) => x.tools),
+    ...workTypes.map((w) => w.workTypeTools),
+  ]);
+  return [
+    ...skills.map((name) => `skill:${name}`),
+    ...tools.filter((name) => !SERVED_TOOLS.includes(name)).map((name) => `tool:${name}`),
+  ];
+}
+
+/** What is installed on this host, as its connectors read it. */
+export interface RuntimeFacts {
+  readonly adapterVersion: string;
+  /** Covers model, effort and tools, so another model gives another release. */
+  readonly configDigest: Digest;
+  readonly cliVersion: string;
+  readonly cliDigest: Digest;
+  readonly sandboxImageDigest: Digest;
+}
+
+/** The same facts give the same release ID. */
+export function runtimeManifest(
+  profileId: string,
+  facts: RuntimeFacts,
+  catalogue: readonly ToolCatalogueEntry[],
+): RuntimeManifest {
+  const component = (kind: string, family: string, version: string, bytes: Digest, contractRefs: string[] = []) =>
+    ({
+      kind,
+      family,
+      version,
+      digest: bytes,
+      sourceRevision: "installed",
+      provenanceRef: "project-setup",
+      contractRefs,
+    }) satisfies ComponentRef;
+  const tools = SERVED_TOOLS.map((name) => {
+    const entry = catalogue.find((tool) => tool.name === name);
+    if (!entry) throw new Error("A served tool is missing from the catalogue");
+    const bytes = digest({ ...entry } satisfies Record<string, unknown> as JsonValue);
+    return component("tool", name, entry.version, bytes, [entry.inputSchemaId, entry.outputSchemaId]);
+  });
+  const sandboxImage = component(
+    "sandbox_image",
+    "sandbox",
+    facts.sandboxImageDigest.slice(7, 19),
+    facts.sandboxImageDigest,
+  );
+  const adapter = component("adapter", "runtime-claude", facts.adapterVersion, facts.configDigest);
+  const cli = component("cli", "claude", facts.cliVersion, facts.cliDigest);
+  const content = {
+    cohort: { variant: "stable" as const },
+    components: [sandboxImage, adapter, cli, ...tools],
+    skills: [],
+    tools,
+    sandboxImage,
+    // Nothing was tested or probed here. The session host checks the login's isolation before each start.
+    profiles: [
+      {
+        profileId,
+        provider: "claude",
+        adapter,
+        cli,
+        capabilityRef: "claude-host",
+        credentialProbeRef: "checked-at-session-start",
+      },
+    ],
+    providerAlternatives: [],
+    compatibilityRef: "first-release",
+    compatibilityEvidenceRefs: ["not-tested"],
+  };
+  const manifestId = `runtime-${digest(content).slice(7, 39)}`;
+  const manifest: unknown = { manifestId, ...content, digest: digest({ manifestId, ...content }) };
+  if (!validateRuntimeManifest(manifest) || checkRules(manifest).length > 0) throw new Error("Invalid runtime release");
+  return manifest;
+}
+
+/** The host's bare copy of one repository. Two projects never share one, even with the same repository ID. */
+export const repositoryPath = (dataRoot: string, projectId: string, repoId: string) =>
+  join(dataRoot, "sources", projectId, repoId);

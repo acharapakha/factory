@@ -1,0 +1,190 @@
+import {
+  type ActorRef,
+  type SettingsSnapshotResult,
+  validateDigest,
+  validateProjectId,
+  validateSettingsSnapshotResult,
+} from "@acharapakha/factory-contracts";
+import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
+import type { ProjectContext } from "../bindings.ts";
+import { grantKind, instanceProject, lifecycle } from "../directory.ts";
+import * as sql from "../statements/projects.ts";
+import { active } from "../statements/releases.ts";
+import { connect, type Options, principalKey, type Tx } from "../transaction.ts";
+import { rejectNul, repository } from "./activity.ts";
+
+export type { OwnerLayer, ProjectSetup, StoredSetup } from "../statements/projects.ts";
+
+/** What the operator set up for this project. Undefined for a project that was made another way. */
+export async function readProjectSetup(ctx: ProjectContext): Promise<sql.StoredSetup | undefined> {
+  return repository(ctx).run(async (tx) => (await tx.query(sql.readSetup))[0]);
+}
+
+export async function readActiveRelease(ctx: ProjectContext) {
+  return repository(ctx).run(async (tx) => (await tx.query(active))[0]);
+}
+
+/**
+ * - `not_owner`: the installation or the project belongs to another login.
+ * - `identity_closed`: access of the owner or a service was closed. Setup never opens it again.
+ * - `file_changed`: the project is active and was set up from another file.
+ * - `not_available`: a reserved, suspended or archived project, or one that was made another way.
+ * - `incomplete`: a stored result is missing, so the project can't become active.
+ */
+export class ProvisionError extends Error {
+  readonly code: "invalid" | "not_owner" | "identity_closed" | "file_changed" | "not_available" | "incomplete";
+  constructor(code: ProvisionError["code"]) {
+    super(`Project setup ${code}`);
+    this.name = "ProvisionError";
+    this.code = code;
+  }
+}
+
+export interface ProjectIdentities {
+  readonly projectId: ProjectId;
+  readonly owner: ActorRef;
+  /** Each service gets member access to this project and nothing else. */
+  readonly services: readonly ActorRef[];
+}
+export interface ProjectClaim extends ProjectIdentities {
+  readonly setup: sql.ProjectSetup;
+  /** Of the whole project file. */
+  readonly digest: string;
+}
+export type ProjectTag = keyof typeof lifecycle;
+export interface ProjectPosition {
+  readonly projectId: ProjectId;
+  readonly tag: ProjectTag;
+  readonly step?: string;
+}
+export interface ResolvedSettings {
+  readonly snapshot: SettingsSnapshotResult;
+  readonly ownerLayer: sql.OwnerLayer;
+}
+export type ProjectDirectory = Omit<ReturnType<typeof openDirectory>, "close">;
+
+/** Changes who may open a project. It needs the login that owns the schema, which no service holds. */
+export function openDirectory(options: Options) {
+  const { close, transact } = connect(options, "factory_migrator");
+
+  function identities({ projectId, owner, services }: ProjectIdentities) {
+    const ownerKey = owner.kind === "human" ? principalKey(owner) : undefined;
+    const members = services.map((service) => (service.kind === "service" ? principalKey(service) : undefined));
+    if (!validateProjectId(projectId) || projectId === instanceProject || !ownerKey)
+      throw new ProvisionError("invalid");
+    return {
+      ownerKey,
+      members: members.map((member) => {
+        if (!member) throw new ProvisionError("invalid");
+        return member;
+      }),
+    };
+  }
+
+  async function verify(run: Tx["query"], projectId: string, ownerKey: string, members: readonly string[]) {
+    for (const [key, project, kind] of [
+      [ownerKey, instanceProject, grantKind.owner],
+      [ownerKey, projectId, grantKind.owner],
+      ...members.map((member) => [member, projectId, grantKind.member] as const),
+    ] as const)
+      if (!(await run(sql.liveGrant, key, project, kind))[0]) throw new ProvisionError("identity_closed");
+  }
+
+  /** Every write runs before the callback, because a callback can't run these statements. */
+  async function write<T>(projectId: string, change: (run: Tx["query"]) => Promise<T>): Promise<T> {
+    let refusal: unknown;
+    try {
+      return await transact(
+        projectId,
+        async (run) => {
+          await run(sql.lockDirectory);
+          const result = await change(run).catch((error: unknown) => {
+            refusal = error;
+            throw error;
+          });
+          return { readOnly: false, result };
+        },
+        async (_tx, { result }) => result,
+      );
+    } catch (error) {
+      throw refusal instanceof ProvisionError ? refusal : error;
+    }
+  }
+
+  return {
+    close,
+
+    /** Makes the project with its identities, or finds it. A repeated claim changes nothing. */
+    async claim(input: ProjectClaim): Promise<ProjectPosition> {
+      const claim = structuredClone(input);
+      const { projectId, setup, digest } = claim;
+      const { ownerKey, members } = identities(claim);
+      if (!sql.validSetup(setup) || !validateDigest(digest)) throw new ProvisionError("invalid");
+      rejectNul(setup);
+      return write(projectId, async (run) => {
+        if ((await run(sql.foreignOwner, ownerKey))[0]) throw new ProvisionError("not_owner");
+        const [row] = await run(sql.projectRow, projectId);
+        const [stored] = await run(sql.storedSetup);
+        if (row) {
+          if (!row.standard || !stored || row.tag === "suspended" || row.tag === "archived")
+            throw new ProvisionError("not_available");
+          if (row.tag === "active" && stored.digest !== digest) throw new ProvisionError("file_changed");
+        } else await run(sql.insertProject, projectId);
+        await run(sql.addPrincipal, ownerKey);
+        for (const project of [instanceProject, projectId]) await run(sql.addGrant, ownerKey, project, grantKind.owner);
+        for (const member of members) {
+          await run(sql.addPrincipal, member);
+          await run(sql.addGrant, member, projectId, grantKind.member);
+        }
+        await verify(run, projectId, ownerKey, members);
+        if (stored?.digest !== digest) await run(sql.saveSetup, projectId, JSON.stringify(setup), digest.slice(7));
+        const step = stored?.failedStep;
+        return { projectId, tag: row?.tag ?? "provisioning", ...(step === undefined ? {} : { step }) };
+      });
+    },
+
+    /**
+     * Moves the project along its lifecycle. `next` is the settings domain's rule for the stored state. A project
+     * becomes active only while every identity is open and its settings and release are stored.
+     */
+    async move(
+      input: ProjectIdentities,
+      next: (state: ProjectPosition) => ProjectPosition,
+      settings?: ResolvedSettings,
+    ): Promise<ProjectPosition> {
+      const { projectId } = input;
+      const { ownerKey, members } = identities(input);
+      if (
+        settings !== undefined &&
+        (!validateSettingsSnapshotResult(settings.snapshot) ||
+          settings.snapshot.effectiveScope.projectId !== projectId ||
+          !sql.validOwnerLayer(settings.ownerLayer))
+      )
+        throw new ProvisionError("invalid");
+      return write(projectId, async (run) => {
+        const [row] = await run(sql.projectRow, projectId);
+        const [stored] = await run(sql.storedSetup);
+        if (!row || !stored) throw new ProvisionError("not_available");
+        const step = stored.failedStep;
+        const from: ProjectPosition = { projectId, tag: row.tag, ...(step === undefined ? {} : { step }) };
+        const to = next(from);
+        if (to.projectId !== projectId || !Object.hasOwn(lifecycle, to.tag)) throw new ProvisionError("invalid");
+        if (to.tag === "active") {
+          await verify(run, projectId, ownerKey, members);
+          if (!(settings ?? stored.snapshot) || !(await run(active))[0]) throw new ProvisionError("incomplete");
+        }
+        if (to.tag !== from.tag) await run(sql.moveProject, projectId, lifecycle[to.tag]);
+        const failed = to.tag === "provisioning_failed" ? (to.step ?? null) : null;
+        const same = !settings || stored.snapshot?.snapshotRef.id === settings.snapshot.snapshotRef.id;
+        if (failed !== (step ?? null) || !same)
+          await run(
+            sql.finishStep,
+            failed,
+            settings ? JSON.stringify(settings.snapshot) : null,
+            settings ? JSON.stringify(settings.ownerLayer) : null,
+          );
+        return to;
+      });
+    },
+  };
+}

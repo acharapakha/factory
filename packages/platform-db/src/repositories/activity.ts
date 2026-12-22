@@ -35,8 +35,11 @@ export function repository(ctx: ProjectContext) {
   return bound;
 }
 
-export function openRepositories(options: Options) {
-  const store = openStore(options);
+export const openRepositories = (options: Options) => openRepositoriesFor(openStore(options));
+
+export function openRepositoriesFor(
+  store: Pick<ReturnType<typeof openStore>, "close" | "resolveScope" | "withProjectTx">,
+) {
   return {
     close: store.close,
     async resolveScope(principal: ActorRef | ClientPrincipal, ref: string) {

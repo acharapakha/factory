@@ -3,7 +3,7 @@ kind: platform
 name: db
 purpose: Database migrations, service readiness, project-scoped transactions, command receipts and outbox delivery.
 imports: [kernel, contracts]
-entries: [".", "./migrate"]
+entries: [".", "./migrate", "./provision"]
 external:
   - { name: pg, verdict: direct, reason: PostgreSQL sessions and catalog queries }
   - { name: yaml, verdict: direct, reason: Read the table registry }
@@ -15,8 +15,8 @@ Opens database transactions bound to one project and one authorized caller, and 
 
 ## Boundary
 
-- **Owns** the transaction, command receipt, outbox dispatch, and outbox wake machines and their generated transition tables. It owns the table registry, migrations, role and catalog checks, service admission on a checked connection, the scoped transaction, the directory check it starts with, and the operator audit.
-- **Does not own** business writes, policy decisions, authentication, changes to the directory, or workflow execution.
+- **Owns** the transaction, command receipt, outbox dispatch, and outbox wake machines and their generated transition tables. It owns the table registry, migrations, role and catalog checks, service admission on a checked connection, the scoped transaction, the directory check it starts with, the operator audit, and the directory rows of a project that the operator sets up.
+- **Does not own** business writes, policy decisions, authentication, other changes to the directory, or workflow execution.
 - **May import** `kernel`, `contracts`, the PostgreSQL driver and the YAML parser.
 
 ## Interface
@@ -25,6 +25,10 @@ Opens database transactions bound to one project and one authorized caller, and 
 - `openRepositories(options)` exposes `resolveScope` and `close`. Resolve a context from an authenticated actor or verified client principal. The caller handles authentication and policy. Only the original context works.
 - `recordActivity(context, { workflowId, effectSeq, operation, input }, write)` calls `write` with inbox and label operations. Return a JSON `result` and optional `entries`, `artifacts` and `intents`. List every producing context in the nonempty `contexts` of each entry and artifact. Include all contexts raised in this transaction. Use `labelCursor()` after raising labels. A retry returns the saved result. A changed operation or input fails with `IDEMPOTENCY_CONFLICT`. A tool observation takes its identity from the logical turn and validated input. A fact uses its stable event ID. `listPositions(context)` gives the committed order. `readLedger(context, after, limit)` reads up to 100 bodies in that order, starting strictly after the given position. Start at zero.
 - `acceptCommand(context, request)` needs an authenticated client principal. Supply normalized target, preconditions and payload. The receipt and its dispatch commit together. Matching retries receive the stored receipt.
+- `readProjectSetup(context)` gives what the operator set up: the choices of the project file, the settings snapshot, and the owner's settings layer. Services can't open the reserved project that holds this layer, so they get the copy made for their project. `readActiveRelease(context)` gives the active release and its revision.
+- `./provision` is only for the operator's setup command. No service may import it. The boundary check doesn't enforce that yet, but no service holds the login the directory needs.
+  - `openDirectory(options)` uses the `factory_migrator` login, which no service holds. `claim(...)` writes the project in `provisioning`, the owner, the services and their grants, or finds them. The owner gets an owner grant on the project and on the reserved project, a service a member grant on the project only. A closed principal or grant is refused and never opened again. `move(identities, next, settings?)` changes the lifecycle by the caller's rule and refuses `active` while an identity is closed or the snapshot or release is missing.
+  - `openSetupRepositories(options)` uses the `factory_app` login and opens a project in `provisioning` for its owner alone.
 - `./migrate` is reserved for migration composition. `migrationPlan(extraExpansions?)` takes reviewed code only. It validates the registry and keys, generates forced project policies and checksums, and exposes history inspection, readiness and `run`. Only compatible expansions and resumable copies are supported. Old readers keep their tables. An unsupported rollback returns `RECOVERY_PLAN_REQUIRED`. Other failures stop migration without publishing driver errors.
 
 ### Internal: transactions
@@ -33,7 +37,7 @@ No entry exports these, and `tests/entries.test.ts` fails when one does. The liv
 
 `src/statements/` holds every statement a transaction can send. A callback runs one with `tx.query(statement, ...values)`. The runner recognises the declared object itself, so a copy, other text or a statement built at run time is refused before anything is sent. Opening the first pool ends declaration.
 
-Add an area's expansion to `src/migrations/index.ts` and its table owners and readers to the registry. Declare column rights in the expansion. A later expansion can add a scoped index, column grant, deferred insert trigger or routine and replace a routine by schema, name and argument types. Include its SQL and catalog facts. Under `src/statements/`, only core, delivery, evidence, settings, items, citations, ledger, releases and capacity may call `declare`. Declare one reviewed SQL command per top-level constant with parameter types and a row decoder. `declareForLiveProofOnly` is for `tests/postgres.ts`, and no other file may use it. Export the repository's functions, never the transaction. Review that each text is one command, does not control the transaction and does not write the directory, a grant or the audit. Statements that do are declared `private` there. Only the check at the start of a transaction and the operator audit run them, and a callback cannot.
+Add an area's expansion to `src/migrations/index.ts` and its table owners and readers to the registry. Declare column rights in the expansion. A later expansion can add a scoped index, column grant, deferred insert trigger or routine and replace a routine by schema, name and argument types. Include its SQL and catalog facts. Under `src/statements/`, only core, delivery, evidence, settings, items, citations, ledger, releases, capacity and projects may call `declare`. Declare one reviewed SQL command per top-level constant with parameter types and a row decoder. `declareForLiveProofOnly` is for `tests/postgres.ts`, and no other file may use it. Export the repository's functions, never the transaction. Review that each text is one command, does not control the transaction and does not write the directory, a grant or the audit. Statements that do are declared `private` there. Only the check at the start of a transaction, the operator audit and the project directory run them, and a callback cannot.
 
 Inside `src/repositories/`, bind an area's operations once with `recordActivityWith((tx, projectId) => operations)` from `activity.ts`. Export the returned function. Its arguments are `(context, request, write)`, as for `recordActivity`. The callback receives the frozen operations under `ops.area`, alongside `consume`, `labelCursor`, `raiseContextLabels` and `readLedger(after, limit)`. Only the binder receives the transaction. For example, `export const recordItem = recordActivityWith((tx, projectId) => ({ save: (item: Item) => saveItem(tx, projectId, item) }))`. The area write and its returned facts commit or roll back together. The binder and callback run only for a new activity.
 
@@ -51,13 +55,13 @@ Inside `src/repositories/`, bind an area's operations once with `recordActivityW
 
 Global tables hold numbers, IDs, digests and times only. A principal's key is the SHA-256 digest of the canonical JSON of `{ instanceId, kind, actorId }`. A connector's row in `connector_bindings` uses the same key and gives it exactly one project. Its grants are not read.
 
-| Column                      | Values                                                                                                     |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `projects.kind`             | 1 standard, 2 evaluation, 3 instance (only the reserved project)                                           |
-| `projects.lifecycle`        | 1 provisioning, 2 active, 3 suspended, 4 archived, 5 provisioning_failed. 1 and 5 do not open.             |
-| `project_grants.grant_kind` | 1 owner, 2 member, 3 operator. The reserved project opens only for an owner, never through `auditedAdmin`. |
-| `state`                     | 1 live, 2 closed                                                                                           |
-| `admin_audit`               | `action`: 1 read. `reason`: 1 incident, 2 history. `outcome`: 1 intent, 2 completed, 3 failed              |
+| Column                      | Values                                                                                                                   |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `projects.kind`             | 1 standard, 2 evaluation, 3 instance (only the reserved project)                                                         |
+| `projects.lifecycle`        | 1 provisioning, 2 active, 3 suspended, 4 archived, 5 provisioning_failed. 1 and 5 open for nobody but the setup command. |
+| `project_grants.grant_kind` | 1 owner, 2 member, 3 operator. The reserved project opens only for an owner, never through `auditedAdmin`.               |
+| `state`                     | 1 live, 2 closed                                                                                                         |
+| `admin_audit`               | `action`: 1 read. `reason`: 1 incident, 2 history. `outcome`: 1 intent, 2 completed, 3 failed                            |
 
 Raise `revision` with every change to a grant or binding. `factory_app` may update only `version` and `revision`, which its row locks need.
 

@@ -28,6 +28,19 @@ export { listCitations, recordCitation } from "./repositories/citations.ts";
 export type { Artifact, LedgerEntry } from "./repositories/evidence.ts";
 export { readItem, readStageOutputs, recordItemTransition } from "./repositories/items.ts";
 export type { Intent } from "./repositories/outbox.ts";
+export {
+  type OwnerLayer,
+  type ProjectClaim,
+  type ProjectDirectory,
+  type ProjectIdentities,
+  type ProjectPosition,
+  type ProjectSetup,
+  ProvisionError,
+  type ResolvedSettings,
+  readActiveRelease,
+  readProjectSetup,
+  type StoredSetup,
+} from "./repositories/projects.ts";
 export { acceptCommand } from "./repositories/receipts.ts";
 export {
   type RuntimeProfile,

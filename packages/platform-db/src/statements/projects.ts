@@ -1,0 +1,155 @@
+import {
+  type ProjectConfiguration,
+  type SettingsSnapshotResult,
+  type SettingsValues,
+  validateDigest,
+  validateId,
+  validateProjectConfiguration,
+  validateSettingsPatchForUser,
+  validateSettingsSnapshotResult,
+} from "@acharapakha/factory-contracts";
+import { grantKind, instanceProject, lifecycle, live, projectKind } from "../directory.ts";
+import { declare } from "./declare.ts";
+
+/** The choices of the project file that services read later. */
+export interface ProjectSetup {
+  readonly provider: "claude";
+  readonly profileId: string;
+  readonly workType: string;
+  readonly allowedTeamIds: readonly string[];
+  readonly configuration: ProjectConfiguration;
+}
+
+/** The owner's settings as they were read for this project. Services can't open the reserved project they live in. */
+export interface OwnerLayer {
+  readonly layer: "user";
+  readonly subjectId: string;
+  readonly values: Partial<SettingsValues>;
+  readonly revision: number;
+  readonly hash: string;
+}
+
+const mapping = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+export function validOwnerLayer(value: unknown): value is OwnerLayer {
+  return (
+    mapping(value) &&
+    value.layer === "user" &&
+    validateId(value.subjectId) &&
+    Number.isSafeInteger(value.revision) &&
+    validateDigest(value.hash) &&
+    validateSettingsPatchForUser(value.values)
+  );
+}
+
+export function validSetup(value: unknown): value is ProjectSetup {
+  if (!mapping(value) || Object.keys(value).length !== 5) return false;
+  const { provider, profileId, workType, allowedTeamIds, configuration } = value;
+  return (
+    provider === "claude" &&
+    validateId(profileId) &&
+    validateId(workType) &&
+    Array.isArray(allowedTeamIds) &&
+    allowedTeamIds.length > 0 &&
+    allowedTeamIds.every((team) => validateId(team)) &&
+    validateProjectConfiguration(configuration)
+  );
+}
+
+export interface StoredSetup {
+  readonly setup: ProjectSetup;
+  readonly digest: string;
+  readonly failedStep: string | undefined;
+  readonly snapshot: SettingsSnapshotResult | undefined;
+  readonly ownerLayer: OwnerLayer | undefined;
+}
+
+const read =
+  "select setup,encode(setup_digest,'hex') as digest,failed_step,snapshot,owner_layer from public.project_setups";
+function stored(row: Readonly<Record<string, unknown>>): StoredSetup {
+  const { setup, digest, failed_step: failedStep, snapshot, owner_layer: ownerLayer } = row;
+  if (
+    !validSetup(setup) ||
+    typeof digest !== "string" ||
+    (failedStep !== null && !validateId(failedStep)) ||
+    (snapshot !== null && !validateSettingsSnapshotResult(snapshot)) ||
+    (ownerLayer !== null && !validOwnerLayer(ownerLayer))
+  )
+    throw new Error("Invalid project setup");
+  return {
+    setup,
+    digest: `sha256:${digest}`,
+    failedStep: failedStep ?? undefined,
+    snapshot: snapshot ?? undefined,
+    ownerLayer: ownerLayer ?? undefined,
+  };
+}
+export const readSetup = declare<[], StoredSetup>("callback", read, stored);
+
+// Everything below changes who may open a project. Only the operator's entry runs it.
+export const lockDirectory = declare<[], void>(
+  "private",
+  "select pg_advisory_xact_lock(hashtextextended('project-directory', 1))",
+  () => {},
+);
+const names = Object.keys(lifecycle) as (keyof typeof lifecycle)[];
+export const projectRow = declare<[string], { standard: boolean; tag: keyof typeof lifecycle }>(
+  "private",
+  "select kind,lifecycle from public.projects where id=$1 for update",
+  (row) => {
+    const tag = names.find((name) => lifecycle[name] === row.lifecycle);
+    if (!tag) throw new Error("Invalid project");
+    return { standard: row.kind === projectKind.standard, tag };
+  },
+);
+export const insertProject = declare<[string], void>(
+  "private",
+  `insert into public.projects values ($1,${projectKind.standard},${lifecycle.provisioning},1)`,
+  () => {},
+);
+export const moveProject = declare<[string, number], boolean>(
+  "private",
+  "update public.projects set lifecycle=$2,version=version+1 where id=$1 returning true",
+  () => true,
+);
+// A closed row stays closed: a conflict changes nothing, and the check after it refuses.
+export const addPrincipal = declare<[string], void>(
+  "private",
+  `insert into public.principals values (decode($1,'hex'),${live},1) on conflict do nothing`,
+  () => {},
+);
+export const addGrant = declare<[string, string, number], void>(
+  "private",
+  `insert into public.project_grants values (decode($1,'hex'),$2,$3,${live},1) on conflict do nothing`,
+  () => {},
+);
+export const liveGrant = declare<[string, string, number], boolean>(
+  "private",
+  `select 1 from public.project_grants g join public.principals p on p.id=g.principal_id
+   where g.principal_id=decode($1,'hex') and g.target_project_id=$2 and g.grant_kind=$3
+     and g.state=${live} and p.state=${live}`,
+  () => true,
+);
+/** Whether another identity already owns this installation. A closed owner still counts. */
+export const foreignOwner = declare<[string], boolean>(
+  "private",
+  `select 1 from public.project_grants where target_project_id='${instanceProject}'
+     and grant_kind=${grantKind.owner} and principal_id<>decode($1,'hex') limit 1`,
+  () => true,
+);
+export const storedSetup = declare<[], StoredSetup>("private", `${read} for update`, stored);
+export const saveSetup = declare<[string, string, string], void>(
+  "private",
+  `insert into public.project_setups values ($1,$2,decode($3,'hex'),null,null,null,clock_timestamp())
+   on conflict (project_id) do update set setup=excluded.setup,setup_digest=excluded.setup_digest,
+     snapshot=null,owner_layer=null,updated_at=excluded.updated_at`,
+  () => {},
+);
+export const finishStep = declare<[string | null, string | null, string | null], boolean>(
+  "private",
+  `update public.project_setups set failed_step=$1,snapshot=coalesce($2::jsonb,snapshot),
+     owner_layer=coalesce($3::jsonb,owner_layer),updated_at=clock_timestamp()
+   returning true`,
+  () => true,
+);

@@ -108,6 +108,7 @@ tables:
   stage_runtime_pins: { owner: platform, scope: tenant }
   capacity_pools: { owner: platform, scope: tenant }
   capacity_reservations: { owner: platform, scope: tenant }
+  project_setups: { owner: projects, scope: tenant }
 co_writes:
   activity: session.commitTurn
   owner: messaging
