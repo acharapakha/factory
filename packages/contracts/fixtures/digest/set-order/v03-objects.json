@@ -1,0 +1,21 @@
+{
+  "vector": "v03-objects",
+  "description": "A set of objects is sorted by each element's canonical form (here the digest key sorts first), not by source key order",
+  "function": "sortSet+digest",
+  "input": [
+    {
+      "variant": "diff",
+      "ref": "artifact-2",
+      "digest": "sha256:df087996d45b03e7eb8c133c0298fd98d35113fca26aaba58612fef3cc212cad"
+    },
+    {
+      "variant": "check_result",
+      "ref": "artifact-1",
+      "digest": "sha256:20f65c28671b40937c5bf23acc7c6f37e5a5ec0622e347b57685725df5ba9e50"
+    }
+  ],
+  "expect": {
+    "canonical": "[{\"digest\":\"sha256:20f65c28671b40937c5bf23acc7c6f37e5a5ec0622e347b57685725df5ba9e50\",\"ref\":\"artifact-1\",\"variant\":\"check_result\"},{\"digest\":\"sha256:df087996d45b03e7eb8c133c0298fd98d35113fca26aaba58612fef3cc212cad\",\"ref\":\"artifact-2\",\"variant\":\"diff\"}]",
+    "digest": "sha256:167fb714fa370642aaae81a021fdcc527695977ce3ba866368c622b68b018e6f"
+  }
+}

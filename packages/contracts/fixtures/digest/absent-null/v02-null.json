@@ -1,0 +1,13 @@
+{
+  "vector": "v02-null",
+  "description": "The same field present as null, where null is a stated value: differs from v01",
+  "function": "digest",
+  "input": {
+    "id": "x-1",
+    "revision": null
+  },
+  "expect": {
+    "canonical": "{\"id\":\"x-1\",\"revision\":null}",
+    "digest": "sha256:d2035890930dd991c6b7072cb0e23a85f0d0d18772b78025f98c2d9abf36f03a"
+  }
+}

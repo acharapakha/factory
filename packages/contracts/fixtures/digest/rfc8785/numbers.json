@@ -1,0 +1,161 @@
+{
+  "source": "RFC 8785 Appendix B",
+  "vectors": [
+    {
+      "ieee754": "0000000000000000",
+      "expect": {
+        "canonical": "0"
+      }
+    },
+    {
+      "ieee754": "8000000000000000",
+      "expect": {
+        "canonical": "0"
+      }
+    },
+    {
+      "ieee754": "0000000000000001",
+      "expect": {
+        "canonical": "5e-324"
+      }
+    },
+    {
+      "ieee754": "8000000000000001",
+      "expect": {
+        "canonical": "-5e-324"
+      }
+    },
+    {
+      "ieee754": "7fefffffffffffff",
+      "expect": {
+        "canonical": "1.7976931348623157e+308"
+      }
+    },
+    {
+      "ieee754": "ffefffffffffffff",
+      "expect": {
+        "canonical": "-1.7976931348623157e+308"
+      }
+    },
+    {
+      "ieee754": "4340000000000000",
+      "expect": {
+        "canonical": "9007199254740992"
+      }
+    },
+    {
+      "ieee754": "c340000000000000",
+      "expect": {
+        "canonical": "-9007199254740992"
+      }
+    },
+    {
+      "ieee754": "4430000000000000",
+      "expect": {
+        "canonical": "295147905179352830000"
+      }
+    },
+    {
+      "ieee754": "7fffffffffffffff",
+      "expect": {
+        "rejected": true
+      }
+    },
+    {
+      "ieee754": "7ff0000000000000",
+      "expect": {
+        "rejected": true
+      }
+    },
+    {
+      "ieee754": "44b52d02c7e14af5",
+      "expect": {
+        "canonical": "9.999999999999997e+22"
+      }
+    },
+    {
+      "ieee754": "44b52d02c7e14af6",
+      "expect": {
+        "canonical": "1e+23"
+      }
+    },
+    {
+      "ieee754": "44b52d02c7e14af7",
+      "expect": {
+        "canonical": "1.0000000000000001e+23"
+      }
+    },
+    {
+      "ieee754": "444b1ae4d6e2ef4e",
+      "expect": {
+        "canonical": "999999999999999700000"
+      }
+    },
+    {
+      "ieee754": "444b1ae4d6e2ef4f",
+      "expect": {
+        "canonical": "999999999999999900000"
+      }
+    },
+    {
+      "ieee754": "444b1ae4d6e2ef50",
+      "expect": {
+        "canonical": "1e+21"
+      }
+    },
+    {
+      "ieee754": "3eb0c6f7a0b5ed8c",
+      "expect": {
+        "canonical": "9.999999999999997e-7"
+      }
+    },
+    {
+      "ieee754": "3eb0c6f7a0b5ed8d",
+      "expect": {
+        "canonical": "0.000001"
+      }
+    },
+    {
+      "ieee754": "41b3de4355555553",
+      "expect": {
+        "canonical": "333333333.3333332"
+      }
+    },
+    {
+      "ieee754": "41b3de4355555554",
+      "expect": {
+        "canonical": "333333333.33333325"
+      }
+    },
+    {
+      "ieee754": "41b3de4355555555",
+      "expect": {
+        "canonical": "333333333.3333333"
+      }
+    },
+    {
+      "ieee754": "41b3de4355555556",
+      "expect": {
+        "canonical": "333333333.3333334"
+      }
+    },
+    {
+      "ieee754": "41b3de4355555557",
+      "expect": {
+        "canonical": "333333333.33333343"
+      }
+    },
+    {
+      "ieee754": "becbf647612f3696",
+      "expect": {
+        "canonical": "-0.0000033333333333333333"
+      }
+    },
+    {
+      "ieee754": "43143ff3c1cb0959",
+      "expect": {
+        "canonical": "1424953923781206.2"
+      }
+    }
+  ]
+}

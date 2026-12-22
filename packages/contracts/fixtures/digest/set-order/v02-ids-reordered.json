@@ -1,0 +1,10 @@
+{
+  "vector": "v02-ids-reordered",
+  "description": "The same ID set in another order: same digest as v01",
+  "function": "sortSet+digest",
+  "input": ["delivery-2", "delivery-1", "delivery-3"],
+  "expect": {
+    "canonical": "[\"delivery-1\",\"delivery-2\",\"delivery-3\"]",
+    "digest": "sha256:e4a021f96d39a3963f778bbe21f293f16d01fb743bc19b25d5d70c7c2bf98dc7"
+  }
+}
