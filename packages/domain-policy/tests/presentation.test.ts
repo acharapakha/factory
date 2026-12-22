@@ -4,7 +4,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Labels } from "@acharapakha/factory-contracts";
-import { type ContextFacts, joinLabels, type Presentation, presentationCheck } from "../src/index.ts";
+import {
+  type AccessGrants,
+  type ContextFacts,
+  joinLabels,
+  type Presentation,
+  presentationCheck,
+} from "../src/index.ts";
 import {
   ALL_LABELS,
   covers,
@@ -26,16 +32,20 @@ const breaksI1 = (c: ContextFacts): boolean =>
 
 const withoutS = (l: Labels): Labels => ({ ...l, sensitive: false, sSources: [] });
 
-const GRANTS: readonly (readonly string[])[] = [[], ["grant-9"]];
+/** `undefined` is access not resolved, distinct from resolved with no sensitive grant. */
+const GRANTS: readonly (readonly string[] | undefined)[] = [undefined, [], ["grant-9"]];
+const NONE: AccessGrants = { sensitive: [] };
 
+/** The receipt covers the copy's own sensitive sources, so an honoured release removes all of its S. */
 function check(
   recipient: ContextFacts,
   content: Labels,
   release: ReleaseCase | undefined,
-  grants: readonly string[],
+  grants: readonly string[] | undefined,
 ): Presentation {
-  const released = release === undefined ? undefined : { receipt: RECEIPT, ...RELEASE_CASES[release] };
-  return presentationCheck(recipient, content, released, { sensitive: grants });
+  const receipt = { ...RECEIPT, sourceLabels: content };
+  const released = release === undefined ? undefined : { receipt, ...RELEASE_CASES[release] };
+  return presentationCheck(recipient, content, released, grants === undefined ? undefined : { sensitive: grants });
 }
 
 test("presentationCheck is exhaustive over labels × egress × released-match × access, and never breaks I1", () => {
@@ -52,9 +62,9 @@ test("presentationCheck is exhaustive over labels × egress × released-match ×
             const honoured = release !== undefined && HONOURED.has(release);
             const granted: Labels = {
               untrusted: false,
-              sensitive: grants.length > 0,
+              sensitive: (grants ?? []).length > 0,
               uSources: [],
-              sSources: [...grants],
+              sSources: [...(grants ?? [])],
             };
             const received = joinLabels(honoured ? withoutS(content) : content, granted);
 
@@ -69,7 +79,10 @@ test("presentationCheck is exhaustive over labels × egress × released-match ×
             );
             assert.ok(!breaksI1(result.after), `I1 broken: ${at}`);
 
-            const needsRevoke = result.after.labels.untrusted && result.after.labels.sensitive && egress.length > 0;
+            // Unresolved access fails closed: no discretionary egress survives it, whatever the labels.
+            const needsRevoke =
+              egress.length > 0 &&
+              (grants === undefined || (result.after.labels.untrusted && result.after.labels.sensitive));
             if (needsRevoke) {
               assert.equal(result.kind, "strip", at);
               assert.ok(result.kind === "strip");
@@ -89,7 +102,7 @@ test("S content reaching a U researcher with egress: egress is revoked first, un
   assert.equal(stripped.kind, "strip");
   assert.deepEqual(stripped.after.labels, joinLabels(U, S));
 
-  const released = presentationCheck(researcher, S, { receipt: RECEIPT, ...RELEASE_CASES.exact });
+  const released = presentationCheck(researcher, S, { receipt: RECEIPT, ...RELEASE_CASES.exact }, NONE);
   assert.equal(released.kind, "present");
   assert.deepEqual(released.after, researcher);
 });
@@ -97,21 +110,69 @@ test("S content reaching a U researcher with egress: egress is revoked first, un
 test("a released copy is honoured only at its exact destination and audience", () => {
   const researcher: ContextFacts = { labels: U, discretionaryEgress: ["web_fetch"] };
   for (const name of RELEASE_NAMES) {
-    const result = presentationCheck(researcher, S, { receipt: RECEIPT, ...RELEASE_CASES[name] });
+    const result = presentationCheck(researcher, S, { receipt: RECEIPT, ...RELEASE_CASES[name] }, NONE);
     const honoured = HONOURED.has(name);
     assert.equal(result.kind, honoured ? "present" : "strip", name);
     assert.equal(result.after.labels.sensitive, !honoured, name);
   }
   // A receipt whose own audience is not its destination's binds nothing.
   const unbound = { ...RECEIPT, audience: `sha256:${"d".repeat(64)}` as const };
-  const result = presentationCheck(researcher, S, { ...RELEASE_CASES.exact, receipt: unbound });
+  const result = presentationCheck(researcher, S, { ...RELEASE_CASES.exact, receipt: unbound }, NONE);
   assert.equal(result.kind, "strip");
+});
+
+test("unknown consequences never authorize a release, on the receipt or on the delivery", () => {
+  const researcher: ContextFacts = { labels: U, discretionaryEgress: ["web_fetch"] };
+  const unknown = { ...RELEASE_CASES.exact.destination, triggersExecutor: "unknown" } as const;
+  const cases = {
+    "receipt and delivery unknown": { receipt: { ...RECEIPT, destination: unknown }, destination: unknown },
+    "receipt unknown": { receipt: { ...RECEIPT, destination: unknown }, destination: RELEASE_CASES.exact.destination },
+    "delivery unknown": { receipt: RECEIPT, destination: unknown },
+  };
+  for (const [name, c] of Object.entries(cases)) {
+    const result = presentationCheck(researcher, S, { ...c, payloadDigest: RELEASE_CASES.exact.payloadDigest }, NONE);
+    assert.equal(result.kind, "strip", name);
+    assert.equal(result.after.labels.sensitive, true, name);
+  }
+});
+
+test("a release removes only the sensitive sources its receipt covers", () => {
+  const researcher: ContextFacts = { labels: U, discretionaryEgress: ["web_fetch"] };
+  const twoSources: Labels = { untrusted: false, sensitive: true, uSources: [], sSources: ["grant-1", "grant-2"] };
+  const exact = RELEASE_CASES.exact;
+  // The receipt covers grant-1 only (a subset); the copy also carries grant-2, which it never released.
+  const subset = presentationCheck(researcher, twoSources, { receipt: RECEIPT, ...exact }, NONE);
+  assert.equal(subset.kind, "strip");
+  assert.deepEqual(subset.after.labels.sSources, ["grant-2"]);
+  // An extra source added to a copy whose receipt covered it all: the extra one stays.
+  const covering = { ...RECEIPT, sourceLabels: { ...US, sSources: ["grant-1", "grant-2"] } };
+  const extra: Labels = { ...twoSources, sSources: ["grant-1", "grant-2", "grant-3"] };
+  const added = presentationCheck(researcher, extra, { receipt: covering, ...exact }, NONE);
+  assert.equal(added.kind, "strip");
+  assert.deepEqual(added.after.labels.sSources, ["grant-3"]);
+  // Fully covered: nothing sensitive is seeded.
+  const full = presentationCheck(researcher, twoSources, { receipt: covering, ...exact }, NONE);
+  assert.equal(full.kind, "present");
+  assert.equal(full.after.labels.sensitive, false);
+});
+
+test("access not resolved is not the same as no grants: it strips egress", () => {
+  const researcher: ContextFacts = { labels: U, discretionaryEgress: ["web_fetch"] };
+  const resolved = presentationCheck(researcher, U, undefined, NONE);
+  assert.equal(resolved.kind, "present");
+  const unresolved = presentationCheck(researcher, U);
+  assert.equal(unresolved.kind, "strip");
+  assert.ok(unresolved.kind === "strip");
+  assert.deepEqual(unresolved.revoke, ["web_fetch"]);
+  assert.deepEqual(unresolved.after.labels, U, "it strips egress without inventing a label");
+  // With no egress held there is nothing to strip.
+  assert.equal(presentationCheck({ labels: U, discretionaryEgress: [] }, U).kind, "present");
 });
 
 test("a released copy still carries U, and a researcher sensitive by access loses its egress on receiving it", () => {
   // Private context given to the researcher by mistake: S by access, still holding egress.
   const misprovisioned: ContextFacts = { labels: S, discretionaryEgress: ["web_fetch"] };
-  const result = presentationCheck(misprovisioned, US, { receipt: RECEIPT, ...RELEASE_CASES.exact });
+  const result = presentationCheck(misprovisioned, US, { receipt: RECEIPT, ...RELEASE_CASES.exact }, NONE);
   assert.equal(result.kind, "strip");
   assert.deepEqual(result.after.labels, US);
 });

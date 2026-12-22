@@ -2,8 +2,9 @@
 // the join is a semilattice join that never lowers a label, and every operation built on it inherits that.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Labels } from "@acharapakha/factory-contracts";
+import type { Labels, Provenance } from "@acharapakha/factory-contracts";
 import {
+  type AuthorshipProof,
   type ContextFacts,
   capabilitiesToRevoke,
   contextAfterReceive,
@@ -64,26 +65,56 @@ test("snapshotLabels is the join of the parents and the change set, and never cl
 const STRICT: TaintConfig = { pinnedDependencies: "untrusted", publicSources: [] };
 const TRUST = ["acct-owner"];
 
-test("labelOnIngest: only an owner-authored revision with proof from a trusted account is not untrusted", () => {
+test("labelOnIngest: only a proof bound to this exact revision, object and trusted author lifts U", () => {
   for (const sourceKind of ["owner_channel", "owner_verified_tracker"]) {
-    const revision = { sourceKind, authorshipProofRef: "proof-1", sourceObjectId: "issue-1", sourceRevision: "rev-1" };
+    const revision = {
+      sourceKind,
+      authorshipProofRef: "proof-1",
+      connectorInstanceId: "tracker-1",
+      sourceObjectId: "issue-1",
+      sourceRevision: "rev-1",
+    };
     const owner = { instanceId: "inst-1", actorId: "acct-owner", kind: "human" } as const;
-    assert.equal(labelOnIngest(provenance(revision), TRUST, STRICT).untrusted, false, `${sourceKind} with proof`);
-    const { authorshipProofRef: _p, ...noProof } = revision;
+    const proof: AuthorshipProof = {
+      proofRef: "proof-1",
+      connectorInstanceId: "tracker-1",
+      sourceObjectId: "issue-1",
+      sourceRevision: "rev-1",
+      authorAccountId: "acct-owner",
+    };
+    assert.equal(labelOnIngest(provenance(revision), TRUST, STRICT, proof).untrusted, false, `${sourceKind} proven`);
+    const { authorshipProofRef: _p, ...noProofRef } = revision;
     const { sourceObjectId: _o, ...noObject } = revision;
     const { sourceRevision: _r, ...noRevision } = revision;
-    const refused = {
-      "no proof": provenance(noProof),
-      "no source object": provenance(noObject),
-      "no source revision": provenance(noRevision),
-      "account not trusted": provenance(revision),
-      "not a human": provenance({ ...revision, producer: { ...owner, kind: "connector" } }),
-      "relayed via another actor": provenance({ ...revision, producer: { ...owner, via: "bot-1" } }),
-      "on behalf of another actor": provenance({ ...revision, producer: { ...owner, onBehalfOf: "acct-other" } }),
+    const { connectorInstanceId: _c, ...noConnector } = revision;
+    // Each case keeps everything else valid, so the one substitution is what refuses it.
+    const refused: Record<string, [Provenance, AuthorshipProof | undefined, readonly string[]]> = {
+      "no proof record": [provenance(revision), undefined, TRUST],
+      "provenance names no proof": [provenance(noProofRef), proof, TRUST],
+      "provenance names no object": [provenance(noObject), proof, TRUST],
+      "provenance names no revision": [provenance(noRevision), proof, TRUST],
+      "provenance names no connector": [provenance(noConnector), proof, TRUST],
+      "another proof": [provenance(revision), { ...proof, proofRef: "proof-2" }, TRUST],
+      "proof for another object": [provenance(revision), { ...proof, sourceObjectId: "issue-2" }, TRUST],
+      "proof for another revision": [provenance(revision), { ...proof, sourceRevision: "rev-2" }, TRUST],
+      "proof from another connector": [provenance(revision), { ...proof, connectorInstanceId: "tracker-2" }, TRUST],
+      "proof for another author": [provenance(revision), { ...proof, authorAccountId: "acct-other" }, TRUST],
+      "another trusted producer": [
+        provenance({ ...revision, producer: { ...owner, actorId: "acct-owner-2" } }),
+        proof,
+        [...TRUST, "acct-owner-2"],
+      ],
+      "author not trusted": [provenance(revision), proof, ["acct-other"]],
+      "not a human": [provenance({ ...revision, producer: { ...owner, kind: "connector" } }), proof, TRUST],
+      "relayed via another actor": [provenance({ ...revision, producer: { ...owner, via: "bot-1" } }), proof, TRUST],
+      "on behalf of another actor": [
+        provenance({ ...revision, producer: { ...owner, onBehalfOf: "acct-other" } }),
+        proof,
+        TRUST,
+      ],
     };
-    for (const [why, p] of Object.entries(refused)) {
-      const trust = why === "account not trusted" ? ["acct-other"] : TRUST;
-      const labels = labelOnIngest(p, trust, STRICT);
+    for (const [why, [p, record, trust]] of Object.entries(refused)) {
+      const labels = labelOnIngest(p, [...trust], STRICT, record);
       assert.equal(labels.untrusted, true, `${sourceKind}, ${why}`);
       assert.deepEqual(labels.uSources, ["prov-1"], `${sourceKind}, ${why}: the provenance is the source`);
     }
@@ -134,7 +165,17 @@ test("labelOnIngest never lowers the labels the provenance already carries", () 
         sourceRevision: "rev-1",
         connectorInstanceId: "conn-1",
       });
-      assert.ok(covers(labelOnIngest(p, TRUST, lenient), labels), `${sourceKind} lowered ${JSON.stringify(labels)}`);
+      const proof = {
+        proofRef: "proof-1",
+        connectorInstanceId: "conn-1",
+        sourceObjectId: "issue-1",
+        sourceRevision: "rev-1",
+        authorAccountId: "acct-owner",
+      };
+      assert.ok(
+        covers(labelOnIngest(p, TRUST, lenient, proof), labels),
+        `${sourceKind} lowered ${JSON.stringify(labels)}`,
+      );
     }
 });
 

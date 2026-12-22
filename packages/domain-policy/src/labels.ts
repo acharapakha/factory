@@ -29,6 +29,18 @@ export interface TaintConfig {
   readonly publicSources: readonly Id[];
 }
 
+/**
+ * The authorship proof a connector verified for one revision, as stored with it: the author ID its API reported on
+ * that exact revision of that object. Owner trust holds only for the provenance this record is bound to.
+ */
+export interface AuthorshipProof {
+  readonly proofRef: Id;
+  readonly connectorInstanceId: Id;
+  readonly sourceObjectId: Id;
+  readonly sourceRevision: Id;
+  readonly authorAccountId: Id;
+}
+
 /** The grants a read resolves for a context that give it sensitive access (a private clone, private knowledge). */
 export interface AccessGrants {
   readonly sensitive: readonly Id[];
@@ -70,19 +82,36 @@ export function joinLabels(a: Labels, b: Labels): Labels {
 /** The source kinds that may prove owner authorship of one revision. */
 const OWNER_KINDS: ReadonlySet<string> = new Set(["owner_channel", "owner_verified_tracker"]);
 
-function untrustedAtIngest(p: Provenance, trust: TrustSources, cfg: TaintConfig): boolean {
-  if (OWNER_KINDS.has(p.sourceKind)) {
-    // Proof is per revision of one object, from the account itself: a relayed producer proves nothing.
-    const { producer } = p;
-    const proven =
-      p.authorshipProofRef !== undefined &&
-      p.sourceObjectId !== undefined &&
-      p.sourceRevision !== undefined &&
-      producer.kind === "human" &&
-      producer.via === undefined &&
-      producer.onBehalfOf === undefined;
-    return !(proven && trust.includes(producer.actorId));
-  }
+/**
+ * True when `proof` is the proof this provenance names, for its connector, object and revision, and its author is
+ * the producer, a human acting for itself (a relayed producer proves nothing). An absent field never matches.
+ */
+function proofBinds(p: Provenance, proof: AuthorshipProof | undefined): proof is AuthorshipProof {
+  const { producer } = p;
+  return (
+    proof !== undefined &&
+    p.authorshipProofRef !== undefined &&
+    proof.proofRef === p.authorshipProofRef &&
+    p.connectorInstanceId !== undefined &&
+    proof.connectorInstanceId === p.connectorInstanceId &&
+    p.sourceObjectId !== undefined &&
+    proof.sourceObjectId === p.sourceObjectId &&
+    p.sourceRevision !== undefined &&
+    proof.sourceRevision === p.sourceRevision &&
+    proof.authorAccountId === producer.actorId &&
+    producer.kind === "human" &&
+    producer.via === undefined &&
+    producer.onBehalfOf === undefined
+  );
+}
+
+function untrustedAtIngest(
+  p: Provenance,
+  trust: TrustSources,
+  cfg: TaintConfig,
+  proof: AuthorshipProof | undefined,
+): boolean {
+  if (OWNER_KINDS.has(p.sourceKind)) return !(proofBinds(p, proof) && trust.includes(proof.authorAccountId));
   if (p.sourceKind === "dependency") return cfg.pinnedDependencies !== "trusted";
   // Factory-written content carries the labels of the context that wrote it, already in `p.labels`.
   if (p.sourceKind === "factory_session") return false;
@@ -95,12 +124,12 @@ function sensitiveAtIngest(p: Provenance, cfg: TaintConfig): boolean {
 }
 
 /**
- * Labels for content entering through a connector. Untrusted unless an owner-authored revision is proven from a
- * trusted account, or it is a pinned dependency the settings trust; unknown provenance is untrusted. Sensitive
+ * Labels for content entering through a connector. Untrusted unless an owner-authored revision is proven, by the
+ * verified `proof` bound to exactly this provenance, from a trusted account, or it is a pinned dependency the settings trust; unknown provenance is untrusted. Sensitive
  * unless it comes from the web or a public source. Never below the labels the provenance already carries.
  */
-export function labelOnIngest(p: Provenance, trust: TrustSources, cfg: TaintConfig): Labels {
-  const u = untrustedAtIngest(p, trust, cfg);
+export function labelOnIngest(p: Provenance, trust: TrustSources, cfg: TaintConfig, proof?: AuthorshipProof): Labels {
+  const u = untrustedAtIngest(p, trust, cfg, proof);
   const s = sensitiveAtIngest(p, cfg);
   const own: Labels = {
     untrusted: u,
@@ -144,12 +173,17 @@ const BOUND = [
 type Unlisted = Exclude<keyof Destination, (typeof BOUND)[number] | "factsRevision" | "checkedAt">;
 const everyFieldDecided: [Unlisted] extends [never] ? true : never = true;
 
-/** A release counts only for the exact copy at its exact destination and audience. */
+/**
+ * A release counts only for the exact copy at its exact destination and audience, and never where the destination's
+ * consequences are unknown (`triggersExecutor: "unknown"` on either side is treated as triggering).
+ */
 function releaseHonoured(released: ReleasedCopy): boolean {
   const { receipt, payloadDigest, destination: at } = released;
   const bound = receipt.destination;
   return (
     everyFieldDecided &&
+    // With the fields equal below, this also refuses an unknown delivery.
+    bound.triggersExecutor !== "unknown" &&
     receipt.payloadDigest === payloadDigest &&
     receipt.audience === bound.audience &&
     BOUND.every((field) => bound[field] === at[field])
@@ -157,23 +191,35 @@ function releaseHonoured(released: ReleasedCopy): boolean {
 }
 
 /**
+ * What a released copy contributes: its labels without the sensitive sources the receipt covers. A sensitive
+ * source the receipt does not name stays, and so does S itself while any remains (or if the copy names none).
+ */
+function releasedLabels(content: Labels, receipt: ReleaseReceipt): Labels {
+  const covered = new Set(receipt.sourceLabels.sSources);
+  const remaining = content.sSources.filter((source) => !covered.has(source));
+  const cleared = content.sSources.length > 0 && remaining.length === 0;
+  return { ...content, sensitive: content.sensitive && !cleared, sSources: remaining };
+}
+
+/**
  * The one check every path from stored content to a context goes through. It computes the recipient's labels
  * after the read and, if they would be U and S while it holds discretionary egress, strips that egress. A released
- * copy at its exact destination and audience does not make the recipient S; it never clears U. `content` is the
- * labels of the copy being delivered; `access` is any sensitive grant the read itself resolves (a restricted
- * artifact reference). The enforcer
- * revokes, then commits `after.labels`, then returns the content; if either step fails it refuses the read.
+ * copy at its exact destination and audience does not seed the sensitive sources its receipt covers; it never
+ * clears U. `content` is the labels of the copy being delivered; `access` is the sensitive grants the read itself
+ * resolves (a restricted artifact reference), empty when there are none. Omitted, access is unresolved: every
+ * discretionary capability is stripped. The enforcer revokes, then commits `after.labels`, then returns the content; if either step fails it refuses the read.
  */
 export function presentationCheck(
   recipient: ContextFacts,
   content: Labels,
   released?: ReleasedCopy,
-  access: AccessGrants = { sensitive: [] },
+  access?: AccessGrants,
 ): Presentation {
   const received =
-    released !== undefined && releaseHonoured(released) ? { ...content, sensitive: false, sSources: [] } : content;
-  const after = contextAfterReceive(recipient, received, access);
-  const revoke = capabilitiesToRevoke(after);
+    released !== undefined && releaseHonoured(released) ? releasedLabels(content, released.receipt) : content;
+  const after = contextAfterReceive(recipient, received, access ?? { sensitive: [] });
+  // Access not resolved is not "no grants": the read may still make the context S, so no egress survives it.
+  const revoke = access === undefined ? after.discretionaryEgress : capabilitiesToRevoke(after);
   if (revoke.length === 0) return { kind: "present", after };
   return { kind: "strip", revoke, after: { ...after, discretionaryEgress: [] } };
 }

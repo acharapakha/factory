@@ -1,5 +1,6 @@
 export {
   type AccessGrants,
+  type AuthorshipProof,
   type CapabilityId,
   type CauseClass,
   type ContextFacts,
