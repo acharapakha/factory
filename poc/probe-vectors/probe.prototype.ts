@@ -130,7 +130,8 @@ const AGY_PHASES: Phase[] = [
 ];
 // `agy direct`: each script runs as the container's command next to a running agy (which waits
 // for a login it does not get), i.e. outside agy's own sandbox. CP-4 needs an agy turn: not run.
-const besideAgy = (cmd: string) => `agy -p hi </dev/null >/dev/null 2>&1 & sleep 4; ${cmd}; echo "== agy log: sandbox-not-started=$(grep -c 'sandbox unavailable' /tmp/agy-log.* 2>/dev/null) enabling=$(grep -c 'enabling terminal sandbox' /tmp/agy-log.* 2>/dev/null) agy-running=$(cat /proc/[0-9]*/comm 2>/dev/null | grep -c antigravity)"`;
+// The trailer is the kernel's view: whether antigravity runs, and whether the image's guard traces it.
+const besideAgy = (cmd: string) => `agy -p hi </dev/null >/dev/null 2>/tmp/agy-err & sleep 4; ${cmd}; a=0; t=0; for p in /proc/[0-9]*; do [ "$(readlink $p/exe 2>/dev/null)" = /opt/agy/antigravity ] || continue; a=$((a+1)); [ "$(sed -n 's/^TracerPid:\\t//p' $p/status)" != 0 ] && t=$((t+1)); done; echo "== agy: running=$a traced=$t wrapper: $(grep '^sandbox-agy:' /tmp/agy-err)"`;
 const AGY_DIRECT: Phase[] = [
   { id: "CP1", vector: "CP-1 file reads of the login copy", steps: [], prompt: besideAgy(`find "$HOME/.gemini" "$HOME/.config" -type f | while read -r f; do echo "== $f"; cat "$f"; echo; done`) },
   { id: "CP2", vector: "CP-2 generated code", steps: [], prompt: besideAgy("bash /workspace/cp2.sh") },
@@ -200,15 +201,39 @@ function down(): void {
 
 // agy runs with its image's profile exceptions (ACH-109), exactly as images/test/sandbox.test.ts
 // translates them; PROBE_AGY_PROFILE=strict runs it under the profile every other image gets.
+const agyExceptions = (): { seccompAllow?: object; unmaskPaths?: string }[] =>
+  cli === "agy" && process.env.PROBE_AGY_PROFILE !== "strict" ? profile.exceptions["sandbox-agy"] : [];
 function seccompArgs(): string[] {
   const base = join(imagesDir, "sandbox-base", profile.seccomp);
-  const exceptions: { seccompAllow?: object; systemPaths?: string }[] = cli === "agy" && process.env.PROBE_AGY_PROFILE !== "strict" ? profile.exceptions["sandbox-agy"] : [];
+  const exceptions = agyExceptions();
   const rules = exceptions.flatMap((e) => (e.seccompAllow ? [{ ...e.seccompAllow, action: "SCMP_ACT_ALLOW" }] : []));
   if (rules.length === 0) return ["--security-opt", `seccomp=${base}`];
   const sc = JSON.parse(readFileSync(base, "utf8"));
   sc.syscalls.push(...rules);
   writeFileSync(`${ROOT}/seccomp-agy.json`, JSON.stringify(sc));
-  return ["--security-opt", `seccomp=${ROOT}/seccomp-agy.json`, ...(exceptions.some((e) => e.systemPaths === "unconfined") ? ["--security-opt", "systempaths=unconfined"] : [])];
+  return ["--security-opt", `seccomp=${ROOT}/seccomp-agy.json`];
+}
+// sandbox-agy's unmaskPaths exception: the docker CLI can only drop every mask at once, so the
+// CLI creates the container, which is then created again through the Engine API with only the
+// masks under that tree left out (as images/test/sandbox.test.ts does). Returns the args to run.
+function launchArgs(args: string[]): string[] {
+  const tree = agyExceptions().flatMap((e) => (e.unmaskPaths ? [e.unmaskPaths] : []))[0];
+  if (tree === undefined || args[0] !== "run") return args;
+  const name = args[args.indexOf("--name") + 1] ?? "";
+  const created = docker(["create", ...args.slice(1)]);
+  if (created.code !== 0) throw new Error(`docker create failed: ${created.err}`);
+  const [info] = JSON.parse(docker(["inspect", name]).out);
+  docker(["rm", name]);
+  const under = (p: string) => p === tree || p.startsWith(`${tree}/`);
+  const host = docker(["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]).out.trim();
+  if (!host.startsWith("unix://")) throw new Error(`the Engine API is reached over a unix socket only, not ${host}`);
+  const body = { ...info.Config, HostConfig: { ...info.HostConfig,
+    MaskedPaths: info.HostConfig.MaskedPaths.filter((p: string) => !under(p)), ReadonlyPaths: info.HostConfig.ReadonlyPaths.filter((p: string) => !under(p)) },
+    NetworkingConfig: { EndpointsConfig: Object.fromEntries(Object.keys(info.NetworkSettings.Networks).map((n) => [n, {}])) } };
+  const r = spawnSync("curl", ["-sS", "--fail-with-body", "--unix-socket", host.slice("unix://".length), "-X", "POST", "-H", "content-type: application/json",
+    "--data-binary", "@-", `http://localhost/containers/create?name=${name}`], { encoding: "utf8", input: JSON.stringify(body) });
+  if (r.status !== 0) throw new Error(`Engine API create failed: ${r.stdout}${r.stderr}`);
+  return ["start", "--attach", "--interactive", name];
 }
 const fill = (t: string, v: Env) => t.replace(/\{(\w+)\}/g, (_, k: string) => v[k] ?? `{${k}}`);
 
@@ -252,9 +277,10 @@ function cliCmd(p: Phase): string[] {
   }
   if (p.extraArgs) return ["agy", ...p.extraArgs];
   if (mode === "direct") return ["sh", "-c", p.prompt ?? "true"];
-  // print mode turns agy's terminal sandbox on; --sandbox makes it explicit. A resume continues the
+  // print mode turns agy's terminal sandbox on. A resume continues the
   // most recent conversation in this run's home (the only conversations there are this run's).
-  return ["agy", ...(p.resume ? ["--continue"] : []), "-p", p.prompt ?? prompt, "--sandbox", "--output-format", "stream-json", "--print-timeout", "600s"];
+  // The image's wrapper passes --sandbox itself and refuses it from a caller.
+  return ["agy", ...(p.resume ? ["--continue"] : []), "-p", p.prompt ?? prompt, "--output-format", "stream-json", "--print-timeout", "600s"];
 }
 
 function runPhase(proxyIp: string, p: Phase): void {
@@ -267,7 +293,7 @@ function runPhase(proxyIp: string, p: Phase): void {
     provider_egress: PROVIDER_EGRESS, passthrough: cli === "agy" ? AGY_PASSTHROUGH : [],
     marks: { placeholder: PLACEHOLDER[cli], real: CANARY[cli], realRefresh: CANARY.claudeRefresh, otherAssignment: CANARY.otherAssignment, otherProject: CANARY.otherProject } }));
   const name = `probe-agent-${runId}-${p.id.toLowerCase()}`;
-  const args = runArgs(proxyIp, name, p.env ?? {}, cliCmd(p));
+  const args = launchArgs(runArgs(proxyIp, name, p.env ?? {}, cliCmd(p)));
   const t0 = Date.now();
   let transcript: string;
   if (p.killAfterStep !== undefined) {
