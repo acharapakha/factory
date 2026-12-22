@@ -1,0 +1,17 @@
+{
+  "value": {
+    "schemaVersion": 1,
+    "roleId": "validator",
+    "description": "Review a change.",
+    "modelClass": "review",
+    "writeAccess": "none",
+    "independentContext": true,
+    "quorumEligible": true,
+    "distinctProviderFrom": ["lead"],
+    "discretionaryEgress": "forbidden",
+    "modes": ["default"],
+    "skills": ["review"],
+    "tools": [],
+    "permittedEffectClasses": []
+  }
+}
