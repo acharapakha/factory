@@ -2,6 +2,12 @@
   "generatedBy": "boundaries generate, from every CHARTER.md. Do not edit: run boundaries generate",
   "units": [
     {
+      "dir": "packages/connector-github",
+      "kind": "connector",
+      "name": "github",
+      "package": "@acharapakha/factory-connector-github"
+    },
+    {
       "dir": "packages/connector-secrets-file",
       "kind": "connector",
       "name": "secrets-file",
