@@ -162,6 +162,10 @@
         "reason": "Inside its new namespaces the sandbox server makes / private and mounts a tmpfs and a fresh proc; without mount agy logs 'mount / private: operation not permitted'. With every capability dropped, a mount in the container's own namespaces still fails; only one in a namespace the caller owns succeeds. Not narrowed by flags: the flags agy uses per command are not measured without a login."
       },
       {
+        "appArmor": "sandbox-agy",
+        "reason": "On a host with AppArmor, Docker's default profile denies every mount (EACCES, measured on an Ubuntu CI runner), so agy's sandbox cannot start. sandbox-agy/apparmor is that default profile with only `deny mount,` turned into `mount,`; the host loads it before a run. Docker ignores the option on a host without AppArmor."
+      },
+      {
         "systemPaths": "unconfined",
         "reason": "The kernel refuses a new proc mount in a user namespace while anything is mounted over the visible /proc (each /proc mask and read-only path alone gives 'mount proc: operation not permitted'), so every masked and read-only /proc path must go. The /sys masks are not needed by agy and could stay through the Engine API's MaskedPaths, but the docker CLI the runtime uses can only drop them all together."
       }

@@ -176,6 +176,8 @@ jobs:
             (cd "$dir" && npm audit --audit-level low)
           done
       - run: images/build.sh
+      - name: load sandbox-agy's AppArmor profile (profile.json exceptions)
+        run: sudo apparmor_parser -r -W images/sandbox-agy/apparmor
       - run: node --test images/test/sandbox.test.ts
       - name: image sizes
         if: always()
