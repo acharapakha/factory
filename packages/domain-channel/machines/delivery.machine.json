@@ -99,6 +99,11 @@
       "from": "presented",
       "event": "policy_refuses",
       "to": "refused"
+    },
+    {
+      "from": "held",
+      "event": "policy_refuses",
+      "to": "refused"
     }
   ]
 }

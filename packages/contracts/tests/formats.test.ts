@@ -2,13 +2,14 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formats } from "../src/index.ts";
+import { epochMilliseconds, formats } from "../src/index.ts";
 
 // Why: date-time is the instant's single spelling; a second accepted spelling (an offset, no
 // milliseconds) or an impossible date would give one moment two digests.
 test("date-time accepts only real UTC instants in the toISOString spelling", () => {
   const ok = formats["date-time"];
   assert.equal(ok("2026-02-28T23:59:59.999Z"), true);
+  assert.equal(epochMilliseconds("1970-01-01T00:00:01.234Z"), 1234);
   for (const bad of [
     "2026-02-30T00:00:00.000Z",
     "2026-01-01T24:00:00.000Z",
@@ -16,6 +17,7 @@ test("date-time accepts only real UTC instants in the toISOString spelling", () 
     "2026-01-01T01:00:00.000+01:00",
   ]) {
     assert.equal(ok(bad), false, bad);
+    assert.equal(epochMilliseconds(bad), undefined, bad);
   }
 });
 
