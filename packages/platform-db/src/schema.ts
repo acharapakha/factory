@@ -122,8 +122,14 @@ function validateFacts(step: Expansion, known: Map<string, Table>, routines: Map
   }
   for (const fact of facts) {
     const [kind, subject, schema, name, args, role, op] = fact;
-    if (kind === "grant" && (subject === "table" || subject === "view"))
-      requireValid(!migrations.some((m) => name && Object.hasOwn(m.tables, name)));
+    if (kind === "grant" && name && migrations.some((m) => Object.hasOwn(m.tables, name))) {
+      requireValid(subject !== "table" && subject !== "view");
+      if (subject === "column") {
+        const table = known.get(name);
+        requireValid(table && args && Object.hasOwn(table.columns, args));
+        requireValid(op === "SELECT" || table.rights?.some((right) => right.insert || right.update));
+      }
+    }
     if (kind === "index") {
       const index = /^CREATE INDEX [a-z][a-z0-9_]* ON public\.([a-z][a-z0-9_]*) USING btree \(project_id[,)]/.exec(
         schema ?? "",

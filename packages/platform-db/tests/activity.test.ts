@@ -6,6 +6,8 @@ import { resolveTestSettings } from "@acharapakha/factory-testkit";
 import { Pool } from "pg";
 import {
   openRepositories,
+  readItem,
+  readStageOutputs,
   recordActivity,
   recordCitation,
   recordItemTransition,
@@ -150,6 +152,15 @@ test("NUL in a request, result or key is named before sending the value", async 
   assert.ok(sent.every((q) => q.includes("activity_results") && !q.startsWith("update")));
 });
 
+const placement = {
+  workflowId: "narrow",
+  effectSeq: 1,
+  machineId: "host",
+  resolvedAt: "2026-01-01T00:00:00.000Z",
+  labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
+  provenanceRef: "origin",
+};
+
 // A stored array must reach jsonb as JSON, and the snapshot must contain exactly what the domain resolved.
 test("settings preserve domain values and bind policy and operational hashes separately", async (t) => {
   const saved: unknown[] = [];
@@ -159,14 +170,6 @@ test("settings preserve domain values and bind policy and operational hashes sep
     if (sql.startsWith("insert into public.settings_snapshots")) saved.push(...params);
     return [];
   });
-  const placement = {
-    workflowId: "resolve",
-    effectSeq: 1,
-    machineId: "host",
-    resolvedAt: "2026-01-01T00:00:00.000Z",
-    labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
-    provenanceRef: "origin",
-  };
   const request = { scope: { projectId: ctx.projectId }, applyPoint: "next_stage" } as const;
   const output = await recordSnapshot(ctx, placement, request, resolveTestSettings);
   const expected = resolveTestSettings({});
@@ -186,6 +189,75 @@ test("settings preserve domain values and bind policy and operational hashes sep
     recordSnapshot(ctx, placement, { ...request, expectedSnapshotRef: output.snapshotRef }, resolveTestSettings),
     /pins unsupported/,
   );
+});
+
+// A caller can supply a dynamic map, but only the authenticated scope can select project policy.
+test("snapshot subjects cannot replace project policy or name unknown layers", async (t) => {
+  const ctx = await session(t, (sql) => (sql.startsWith("select") ? [] : [{}]));
+  const request = { scope: { projectId: ctx.projectId }, applyPoint: "next_stage" } as const;
+  for (const key of ["project", "user", "machine", "unknown", "constructor"]) {
+    const subjects = { stage: "build", [key]: "other" };
+    await assert.rejects(
+      recordSnapshot(ctx, { ...placement, subjects }, request, resolveTestSettings),
+      /Invalid local layer/,
+    );
+  }
+});
+
+// An absent narrow layer cannot suppress a project read or change the retry identity.
+test("undefined selectors are omitted when reading layers", async (t) => {
+  const reads: unknown[] = [];
+  const ctx = await session(t, (sql, params) => {
+    if (sql.includes("from public.settings_layers")) reads.push(params);
+    return sql.startsWith("select") ? [] : [{}];
+  });
+  const request = { scope: { projectId: ctx.projectId }, applyPoint: "next_stage" } as const;
+  await recordSnapshot(ctx, { ...placement, subjects: { work_type: undefined } }, request, resolveTestSettings);
+  assert.deepEqual(reads, [["project", ctx.projectId]]);
+});
+
+// A replay must identify the selection even when neither stage has a stored layer yet.
+test("changing snapshot subjects conflicts before resolution", async (t) => {
+  let stored: unknown;
+  let hash: unknown;
+  const ctx = await session(t, (sql, params) => {
+    if (sql.includes("from public.activity_results")) return stored ? [stored] : [];
+    if (sql.startsWith("insert into public.activity_results")) hash = params[4];
+    if (sql.startsWith("update public.activity_results"))
+      stored = { operation: "settings.snapshot.v1", input_digest: hash, result: JSON.parse(String(params[2])) };
+    return sql.startsWith("select") ? [] : [{}];
+  });
+  const request = { scope: { projectId: ctx.projectId }, applyPoint: "next_stage" } as const;
+  const save = (stage: string) =>
+    recordSnapshot(ctx, { ...placement, subjects: { stage } }, request, resolveTestSettings);
+  const original = await save("build");
+  await assert.rejects(save("ship"), /IDEMPOTENCY_CONFLICT/);
+  assert.deepEqual(
+    await recordSnapshot(
+      ctx,
+      { ...placement, subjects: { stage: "build", role: undefined } },
+      request,
+      resolveTestSettings,
+    ),
+    original,
+  );
+});
+
+// RLS hides missing tenant predicates in ordinary reads. Inspect the commands the driver receives.
+test("item reads join each relation on project and local identity", async (t) => {
+  const sent: string[] = [];
+  const ctx = await session(t, (sql) => {
+    sent.push(sql);
+    return [];
+  });
+  await readItem(ctx, "one");
+  await readStageOutputs(ctx, "one");
+  const [item, outputs] = sent;
+  assert.ok(item && outputs);
+  assert.match(item, /e\.project_id\s*=\s*i\.project_id/);
+  assert.match(item, /l\.project_id\s*=\s*i\.project_id/);
+  assert.match(outputs, /o\.project_id\s*=\s*i\.project_id/);
+  assert.match(outputs, /a\.project_id\s*=\s*latest\.project_id/);
 });
 
 // A machine patch can smuggle an unrelated policy key even when its operational keys are valid.
@@ -293,6 +365,13 @@ test("the transition fact preserves its scoped request and projection change", a
     recordItemTransition(ctx, { ...request, workflowId: "wi/two" }, { expectedRevision: 0 }, fact),
     /Invalid item transition/,
   );
+  // Omitting the domain rule cannot bypass the wait check.
+  const sourceItemId = "parent";
+  assert.ok(validateItemId(sourceItemId));
+  const links = [
+    { projectId: ctx.projectId, sourceItemId, targetItemId: itemId, kind: "blocks" as const, evidenceRef: "cause" },
+  ];
+  await assert.rejects(recordItemTransition(ctx, request, { expectedRevision: 0, links }, fact), /Missing wait rule/);
   assert.deepEqual(await recordItemTransition(ctx, request, { expectedRevision: 0 }, fact), {
     itemId,
     revision: 1,
@@ -306,4 +385,41 @@ test("the transition fact preserves its scoped request and projection change", a
     data: { schemaId: "urn:factory:pipeline:TransitionRecordRequest:1", value: request },
     evidence: [],
   });
+});
+
+// The result save must not silently wait for an operation the callback left behind.
+test("an unfinished inbox operation aborts the activity", async (t) => {
+  const ctx = await session(t, (sql) => (sql.startsWith("select") ? [] : [{}]));
+  const request = { workflowId: "wf", effectSeq: 1, operation: "save", input: {} };
+  await assert.rejects(
+    recordActivity(ctx, request, async (ops) => {
+      void ops.consume("reader", "event");
+      return { result: 1 };
+    }),
+    /Transaction rejected/,
+  );
+});
+
+// A caller may retain the operations and hide their errors while the result is being saved.
+test("an inbox call during result storage is refused and aborts the activity", async (t) => {
+  let late: (() => Promise<boolean>) | undefined;
+  let refusal: Promise<void> | undefined;
+  const sent: string[] = [];
+  const ctx = await session(t, (sql) => {
+    sent.push(sql);
+    if (sql.startsWith("update public.activity_results") && late)
+      refusal = assert.rejects(late(), /Transaction rejected/);
+    return sql.startsWith("select") ? [] : [{}];
+  });
+  const request = { workflowId: "wf", effectSeq: 1, operation: "save", input: {} };
+  await assert.rejects(
+    recordActivity(ctx, request, async (ops) => {
+      late = () => ops.consume("reader", "event");
+      return { result: 1 };
+    }),
+    /Transaction rejected/,
+  );
+  assert.ok(refusal);
+  await refusal;
+  assert.ok(sent.every((sql) => !sql.includes("public.inbox")));
 });
