@@ -172,6 +172,15 @@ export function bundle(schemas: readonly Authored[]): Record<string, JsonObject>
   return out;
 }
 
+/**
+ * Types JSON Schema cannot spell, by schema ID: the TS type a schema's module declares instead of the
+ * one json-schema-to-typescript derives (it reads any pattern as plain string). Each holds the pattern it
+ * spells, and a schema whose pattern differs fails generation, so the type cannot drift from the wire.
+ */
+const SPELLED: ReadonlyMap<string, { readonly pattern: string; readonly ts: string }> = new Map([
+  ["urn:factory:common:Digest:1", { pattern: "^sha256:[0-9a-f]{64}$", ts: "`sha256:${string}`" }],
+]);
+
 /** Step 5, types: one module per schema, generated/types/<family>/<Name>.ts. */
 async function emitTypes(schemas: readonly Authored[]): Promise<Map<string, string>> {
   const files = new Map<string, string>();
@@ -187,7 +196,12 @@ async function emitTypes(schemas: readonly Authored[]): Promise<Map<string, stri
       imports.set(module, names);
     };
     const used = new Map<string, string>();
+    const spelled = SPELLED.get(idOf(s));
+    if (spelled !== undefined && s.schema.pattern !== spelled.pattern) {
+      throw new GenerationError(`${s.file}: its TS type spells the pattern ${spelled.pattern}; change both together`);
+    }
     const prepared = mapSchema(s.schema, (node) => {
+      if (spelled !== undefined && node === s.schema) return { ...node, tsType: spelled.ts };
       const generic = genericOf(node);
       if (generic !== undefined) {
         const arg = argName(s.file, generic.arg);
