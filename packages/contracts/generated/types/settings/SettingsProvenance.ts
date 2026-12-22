@@ -60,6 +60,8 @@ export interface SettingsProvenance {
   "communicator.live_checkin": SettingsKeyProvenance;
   "spend.warn_thresholds": SettingsKeyProvenance;
   "spend.hard_cap": SettingsKeyProvenance;
+  "session.skills": SettingsKeyProvenance;
+  "session.tools": SettingsKeyProvenance;
   "check_in.triggers": SettingsKeyProvenance;
   "human_step.remind_schedule": SettingsKeyProvenance;
   "machine.providers.claude.cli_version": SettingsKeyProvenance;

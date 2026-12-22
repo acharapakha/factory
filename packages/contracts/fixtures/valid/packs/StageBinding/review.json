@@ -1,0 +1,19 @@
+{
+  "value": {
+    "stageId": "review",
+    "primaryRole": "validator",
+    "allowedDetourRoles": [],
+    "parallelism": "single",
+    "gates": ["validator"],
+    "hostedCiPolicy": "none",
+    "skills": [],
+    "tools": [],
+    "permittedEffectClasses": [],
+    "checkInTriggers": {
+      "everyTurns": 2,
+      "everyMinutes": 3,
+      "sameFailureRepeats": 2,
+      "spendPercent": 100
+    }
+  }
+}

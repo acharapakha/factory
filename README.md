@@ -32,7 +32,8 @@ The defaults need no setup. Once it is up: Temporal UI at <http://localhost:8080
 
 - **Settings:** to change ports or the dev-only credentials, copy `deploy/local/.env.example` to `deploy/local/.env`. Shell variables override it.
 - **Several checkouts:** give each its own `COMPOSE_PROJECT_NAME` and ports. Otherwise they share one set of containers and volumes.
-- **Dev only:** Temporal connects as the Postgres superuser, which is acceptable only for a local stack.
+- **Postgres roles:** each service has its own least-privilege role. An existing volume moves to them, with its data, on the next `pnpm stack:up`.
+- **Dev only:** every password has a public default, which is acceptable only for a local stack.
 
 Skills and the tools they call live in [acharapakha/skills](https://github.com/acharapakha/skills).
 
