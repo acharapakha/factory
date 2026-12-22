@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -20,7 +21,8 @@ import { test } from "node:test";
 import type { ProjectId, TurnSeq } from "@acharapakha/factory-kernel";
 import { type Envelope, type Probe, validateEnvelope, validateProbe } from "../fixtures/generator/generated/index.ts";
 import { bundle, expand, toEsm } from "../scripts/generate.ts";
-import type { Authored } from "../scripts/schemas.ts";
+import { isTemplate } from "../scripts/profile.ts";
+import { type Authored, isObject, loadSchemas } from "../scripts/schemas.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "scripts", "cli.ts");
@@ -154,6 +156,46 @@ test("a generic instance's schemaId must be its argument's schema ID", () => {
     validateEnvelope.errors?.map((e) => `${e.instancePath} ${e.keyword}`),
     ["/body/schemaId const"],
   );
+});
+
+// Why: the pinning must hold for this package's own templates, not only the test set's: a command or
+// event instance whose schemaId could name another schema would let a payload pass as the wrong shape.
+test("every template of this package that declares a schemaId publishes it pinned in its instances", () => {
+  const own = loadSchemas(PACKAGE).schemas;
+  const withId = own.filter(
+    (s) => isTemplate(s.schema) && isObject(s.schema.properties) && "schemaId" in s.schema.properties,
+  );
+  assert.deepEqual(withId.map((s) => s.name).sort(), ["Command", "FactEvent", "MachineCommand", "MachineFactEvent"]);
+  const arg = "urn:factory:common:Text:1";
+  const user: Authored = {
+    file: "schemas/t/User.schema.yaml",
+    family: "t",
+    name: "User",
+    schema: {
+      $id: "urn:factory:t:User:1",
+      type: "object",
+      additionalProperties: false,
+      properties: Object.fromEntries(withId.map((s) => [s.name, { "x-factory-generic": { of: s.name, arg } }])),
+    },
+  };
+  for (const s of withId) {
+    const instance = expand([...own, user]).find((e) => e.name === `${s.name}OfText`);
+    const props = instance?.schema.properties;
+    assert.ok(isObject(props), s.name);
+    assert.equal(isObject(props.schemaId) ? props.schemaId.const : undefined, arg, s.name);
+  }
+});
+
+// Why: the Digest type is spelled by hand beside its schema's pattern; if the pattern changes alone,
+// the type would silently describe another wire format, so generation must refuse.
+test("generate refuses a Digest schema whose pattern no longer matches its spelled type", () => {
+  withCopyOfSet((dir) => {
+    const file = join(dir, "schemas", "common", "Digest.schema.yaml");
+    writeFileSync(file, readFileSync(file, "utf8").replace("^sha256:[0-9a-f]{64}$", "^sha512:[0-9a-f]{128}$"));
+    const generated = run(["generate", "--root", dir]);
+    assert.equal(generated.code, 2);
+    assert.match(generated.err, /its TS type spells the pattern \^sha256:\[0-9a-f\]\{64\}\$; change both together/);
+  });
 });
 
 // Why: freshness is the A5 §10 gate that stops hand edits and forgotten regenerations.
