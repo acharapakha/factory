@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import type { TestContext } from "node:test";
+import {
+  type ToolCatalogueEntry,
+  validateFence,
+  validateItemId,
+  validateProjectId,
+  type WorkContext,
+} from "@acharapakha/factory-contracts";
+import { digestBytes } from "@acharapakha/factory-contracts/digest";
+import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { type Admission, type GatewayOptions, serveGateway } from "@acharapakha/factory-features/gateway/api";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+
+function identity() {
+  const projectId = "project";
+  const itemId = "item";
+  const fence = { runId: "run", attemptId: "attempt", generation: 2 };
+  assert.ok(validateProjectId(projectId) && validateItemId(itemId) && validateFence(fence));
+  return { projectId, itemId, fence };
+}
+const { projectId, itemId, fence } = identity();
+export const token = randomBytes(32).toString("base64url");
+const hash = digestBytes(Buffer.from(token));
+export const superseded = randomBytes(32).toString("base64url");
+
+export function entry(name: string): ToolCatalogueEntry {
+  return {
+    name,
+    version: "1.0.0",
+    inputSchemaId: `urn:factory:tools:Input:1`,
+    outputSchemaId: "urn:factory:tools:Output:1",
+    audience: "run",
+    actors: ["run"],
+    effects: [],
+    idempotency: ["R"],
+    labels: ["D"],
+    reach: ["local"],
+    owner: "context",
+    requiredScope: "context.read",
+    failures: ["access_denied"],
+    outageSafe: false,
+  };
+}
+
+export const names = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
+export function run(tools = names, hardDeny: string[] = []): Admission {
+  return {
+    assembly: {
+      projectId,
+      itemId,
+      runId: fence.runId,
+      attemptId: fence.attemptId,
+      resolvedComponents: tools.map((family) => ({
+        kind: "tool",
+        family,
+        version: "1.0.0",
+        digest: hash,
+        contractRefs: [],
+        provenanceRef: "source",
+        sourceRevision: "one",
+      })),
+      toolSchemaRefs: ["urn:factory:tools:Input:1", "urn:factory:tools:Output:1"],
+    },
+    fence,
+    hardDeny,
+  };
+}
+
+export const briefing: WorkContext = {
+  projectId,
+  itemRef: itemId,
+  asOfRevision: "one",
+  depth: "summary",
+  status: "open",
+  entries: [],
+  approvals: [],
+  omitted: [],
+  summaryRefs: [],
+  timelineRefs: [],
+  decisions: [],
+  artifactRefs: [],
+  sessionRefs: [],
+  pullRequestRefs: [],
+  checkIns: [],
+  adrRefs: [],
+  knowledgeRefs: [],
+  openThreads: [],
+  openSteers: [],
+  humanSteps: [],
+  linkedItems: [],
+  transcriptAvailability: [],
+  labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
+};
+export const claim = {
+  variant: "claim",
+  statement: "Ready",
+  basis: { variant: "unverified", verifyBy: "Run the tests" },
+  evidence: [],
+};
+
+export function options(current = run()) {
+  return {
+    async admit(digest) {
+      if (digest === digestBytes(Buffer.from(superseded))) return err("attempt_superseded");
+      return digest === hash ? ok(current) : err("invalid_token");
+    },
+    catalogue: [...names, "pipeline_send"].map(entry),
+    scanner: { scan: async () => ok([]) },
+    handlers: {
+      get_work_context: async () => ok(briefing),
+      pipeline_read: async () => ok({ items: [] }),
+      record_evidence: async () =>
+        ok({ variant: "committed", evidenceId: "entry", factRef: "fact", committedAt: "2026-01-01T00:00:00.000Z" }),
+      evidence_read: async () => ok({ entries: [], citations: [] }),
+    },
+  } satisfies GatewayOptions;
+}
+
+export async function listen(t: TestContext, opts: GatewayOptions = options()) {
+  const server = await serveGateway(opts);
+  t.after(() => server.close());
+  return server.url;
+}
+
+export async function connect(t: TestContext, opts: GatewayOptions = options()) {
+  const url = await listen(t, opts);
+  const client = new Client({ name: "test-host", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }),
+  );
+  return client;
+}
