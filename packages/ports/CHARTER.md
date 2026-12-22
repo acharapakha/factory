@@ -8,6 +8,8 @@ external: []
 entries:
   - ./secret-store
   - ./secret-store/conformance
+  - ./worker-runtime
+  - ./worker-runtime/conformance
 ---
 
 # ports (module)
@@ -32,6 +34,13 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - A `Secret` gives its value only through `reveal()` (bytes) and `revealText()`; `String()`, template literals and `util.inspect` print exactly `SECRET_PLACEHOLDER`, and `JSON.stringify` prints it as a JSON string.
   - The result type repeats kernel's `Result` shape, since ports have no runtime dependencies; a shared port result type is a later change.
 - `./secret-store/conformance`: `secretStoreConformance(label, open)` registers the suite every secret-store connector must pass, given a factory for a fresh, empty store. It covers round trips, replacement, `not_found`, sorted name-only listing, the name grammar (including NUL, backslash and over-long names), racing puts, a get racing puts, exact placeholders, capabilities, health, and that no value leaks as text, hex, base64 or bytes into output, results or errors.
+- `./worker-runtime`: the `WorkerRuntime` port, one provider's agent run as a session, one turn at a time.
+  - `RuntimeValues` names the wire values the port carries and does not define (project, assignment, fence, labels, references, account, quota, capability and probe projections, session reference). The feature and each connector bind them to the generated `contracts` types (`testkit` proves one binding); the port copies no schema.
+  - `WorkerRuntime<V>`: `provider`, `capabilities()`, `health()` (`ready` or `unavailable` with a safe check ID), `probe(input)`, `start(spec)`, `resume(ref, spec)` and an optional `pollQuota(account)`. `start` and `resume` send nothing to the model.
+  - `SessionHandle<V>`: `turn(input)` yields `RuntimeEvent`s, `interrupt(reason)` and `close()`. A handle takes one turn; a second `turn` fails closed; `interrupt` and `close` repeat harmlessly.
+  - `RuntimeEvent`: `session.started` first, then `assistant.text`, paired `tool.requested` and `tool.completed`, `usage` (an unreported count is absent, never zero), `rate_limit_observed`, and exactly one terminal event last: `turn.completed`, `turn.limit` or `error`. Details are fixed codes (`REASON_CODE`), never raw output.
+  - `RuntimeFault(errorClass, reason)` is the only failure a method throws before streaming; classes are `transient`, `auth`, `adapter_incompatible` and `fatal`.
+- `./worker-runtime/conformance`: `workerRuntimeConformance(label, open)` registers the suite every worker-runtime connector must pass, given a factory for a runtime over synthetic pipes (`ConformanceRuntime`: the runtime, a spec, a session reference, a turn input, `play(scenario)` to arm what the next launch delivers, `launches()`). It covers event order and one terminal, frames split at every byte, a limit, a second result, a resume with another native ID, an unpaired tool result, deceptive text, an unknown frame, a truncated stream, no launch on start or resume, a single-use handle, interrupt and close, cancel during launch, and provider, health and capabilities. `workerRuntimeCases(open)` gives the same cases one by one and `orderProblem(events)` the order check, so tests can show a faulty runtime fails.
 - Other ports join as entries when the parts that need them land.
 
 ## State

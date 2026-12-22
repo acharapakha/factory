@@ -1,0 +1,106 @@
+// Black-box tests of the worker-runtime port through its two entry points, on synthetic pipes only.
+
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { type RuntimeEvent, RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
+import {
+  type OpenRuntime,
+  orderProblem,
+  workerRuntimeCases,
+  workerRuntimeConformance,
+} from "@acharapakha/factory-ports/worker-runtime/conformance";
+import { type Fault, type Framing, openStandIn, type StandInValues } from "./fixtures/stand-in.ts";
+
+const FRAMINGS: readonly Framing[] = ["lines", "length-prefixed"];
+
+for (const framing of FRAMINGS) workerRuntimeConformance(`stand-in, ${framing}`, async () => openStandIn(framing));
+
+describe("the suite catches a runtime that lacks a check", () => {
+  const open =
+    (framing: Framing, fault: Fault): OpenRuntime<StandInValues> =>
+    async () =>
+      openStandIn(framing, [fault]);
+
+  // Why: a case that no faulty runtime fails proves nothing; each missing check must fail the case that guards it.
+  const guards: readonly (readonly [Fault, string])[] = [
+    ["accepts_second_result", "a second result"],
+    ["accepts_any_native_id", "another native session ID"],
+    ["accepts_unpaired_tool", "a tool result without its request"],
+    ["skips_unknown_frames", "an unknown frame"],
+    ["completes_on_early_end", "the stream ending before a result"],
+    ["decodes_each_chunk_alone", "split at every byte boundary"],
+    ["obeys_text", "looks like a result"],
+    ["reuses_handle", "a second turn"],
+    ["repeat_interrupt_throws", "interrupting a running turn"],
+    ["repeat_close_throws", "interrupting a running turn"],
+    ["ignores_interrupt", "interrupting a running turn"],
+    ["ignores_interrupt", "cancelling during launch"],
+    ["launches_early", "start and resume launch nothing"],
+  ];
+  for (const [fault, caseName] of guards)
+    test(`${fault} fails the case on ${caseName}`, async () => {
+      const found = workerRuntimeCases(open("lines", fault)).find((candidate) => candidate.name.includes(caseName));
+      assert.ok(found, `no case is named after ${caseName}`);
+      await assert.rejects(found.run());
+    });
+});
+
+describe("orderProblem", () => {
+  const started: RuntimeEvent<StandInValues> = { type: "session.started", nativeSessionId: "n", cliVersion: "1" };
+  const done: RuntimeEvent<StandInValues> = { type: "turn.completed", stopReason: "end" };
+  const call: RuntimeEvent<StandInValues> = { type: "tool.requested", tool: "read", callId: "c" };
+  const result: RuntimeEvent<StandInValues> = { type: "tool.completed", tool: "read", callId: "c", status: "ok" };
+
+  // Why: the host relies on these rules to accept an event stream; each broken stream must name its problem.
+  const bad: readonly (readonly [string, readonly RuntimeEvent<StandInValues>[]])[] = [
+    ["no event", []],
+    ["a missing start", [{ type: "assistant.text", text: "x" }, done]],
+    ["a second start", [started, started, done]],
+    ["no terminal event", [started]],
+    ["an event after the terminal one", [started, done, { type: "assistant.text", text: "x" }]],
+    ["two terminal events", [started, done, done]],
+    ["a result without a request", [started, result, done]],
+    ["a repeated call ID", [started, call, result, call, done]],
+    ["a completion with a call still open", [started, call, done]],
+    ["a negative count", [started, { type: "usage", inputTokens: -1, quality: "exact" }, done]],
+    ["a fractional count", [started, { type: "usage", outputTokens: 1.5, quality: "exact" }, done]],
+    [
+      "a limit with prose for a detail",
+      [started, { type: "turn.limit", kind: "rate", resetsAt: null, detail: "Too many" }],
+    ],
+    [
+      "a limit with a reset that is no instant",
+      [started, { type: "turn.limit", kind: "rate", resetsAt: "soon", detail: "cap" }],
+    ],
+    ["an error with prose for a detail", [started, { type: "error", errorClass: "fatal", detail: "boom: /home/x" }]],
+  ];
+  for (const [name, events] of bad)
+    test(`rejects ${name}`, () => {
+      assert.notEqual(orderProblem(events), undefined);
+    });
+
+  test("accepts a whole turn, a refusal before the first frame, and an exact reset", () => {
+    assert.equal(
+      orderProblem([started, call, result, { type: "usage", inputTokens: 0, quality: "exact" }, done]),
+      undefined,
+    );
+    assert.equal(orderProblem([{ type: "error", errorClass: "auth", detail: "login_missing" }]), undefined);
+    assert.equal(
+      orderProblem([
+        started,
+        { type: "turn.limit", kind: "quota", resetsAt: "2026-01-01T00:00:00.000Z", detail: "cap" },
+      ]),
+      undefined,
+    );
+  });
+});
+
+describe("RuntimeFault", () => {
+  // Why: a fault is thrown across the host boundary; its message must be only a fixed code, never provider output.
+  test("carries a class and a fixed reason code, and refuses prose", () => {
+    const fault = new RuntimeFault("auth", "login_missing");
+    assert.equal(fault.message, "login_missing");
+    assert.equal(fault.errorClass, "auth");
+    assert.throws(() => new RuntimeFault("fatal", "token sk-123 rejected"), RangeError);
+  });
+});
