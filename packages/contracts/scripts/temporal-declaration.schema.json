@@ -78,6 +78,9 @@
       "enum": [
         "logicalTurn",
         "commandId",
+        "commandKey",
+        "commandKeyOrCauseRef",
+        "commandKeyOrTriggerRef",
         "operationKey",
         "stepKey",
         "stepNoticeSeq",
