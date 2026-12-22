@@ -1,5 +1,5 @@
 {
-  "vector": "v07-a6-view",
+  "vector": "v07-view-mapped",
   "description": "The view of v01 under the alternate field names (stepKey, effectClass, target), mapped by toApprovalStepScope: same digest as v01",
   "function": "toApprovalStepScope+stepScopeDigest",
   "input": {

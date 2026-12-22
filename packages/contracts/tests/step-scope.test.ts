@@ -76,8 +76,8 @@ test("all ten step-scope vectors give their expected digest or are rejected", ()
       "v04-changed-evidence",
       "v05-key-order",
       "v06-conditions-order",
-      "v07-a6-view",
-      "v08-a6-view-hashed-directly",
+      "v07-view-mapped",
+      "v08-view-hashed-directly",
       "v09-includes-own-digest",
       "v10-unicode-audience",
     ],
@@ -98,12 +98,12 @@ test("all ten step-scope vectors give their expected digest or are rejected", ()
 test("the vectors relate as the rule requires", () => {
   const d1 = expected("v01-base");
   assert.equal(expected("v05-key-order"), d1);
-  assert.equal(expected("v07-a6-view"), d1);
+  assert.equal(expected("v07-view-mapped"), d1);
   for (const differs of [
     "v02-artifact-revision",
     "v04-changed-evidence",
     "v06-conditions-order",
-    "v08-a6-view-hashed-directly",
+    "v08-view-hashed-directly",
     "v10-unicode-audience",
   ]) {
     assert.notEqual(expected(differs), d1, differs);
@@ -132,7 +132,7 @@ test("the entry type refuses a stepScopeDigest field", () => {
 // Why: an input that names two step identities (a view field and the entry field it maps to), or
 // carries an undefined field, must fail with the one error callers catch, never hash quietly.
 test("ambiguous or undefined fields are refused with InvalidStepScope", () => {
-  const v07 = vectors.get("v07-a6-view");
+  const v07 = vectors.get("v07-view-mapped");
   if (v07?.function !== "toApprovalStepScope+stepScopeDigest") throw new Error("v07 is not a view vector");
   const twoIds = { ...v07.input, stepId: "deploy" };
   assert.throws(() => toApprovalStepScope(twoIds), /stepId/);

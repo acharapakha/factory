@@ -32,7 +32,7 @@ test("uri accepts absolute URIs only", () => {
 
 // Why: a UUID has one spelling (lowercase, hyphenated), so it never hashes two ways.
 test("uuid accepts the lowercase hyphenated form only", () => {
-  assert.equal(formats.uuid("0190a6e2-7c1b-7d3e-9f00-123456789abc"), true);
-  assert.equal(formats.uuid("0190A6E2-7C1B-7D3E-9F00-123456789ABC"), false);
-  assert.equal(formats.uuid("0190a6e27c1b7d3e9f00123456789abc"), false);
+  assert.equal(formats.uuid("0190b7e2-7c1b-7d3e-9f00-123456789abc"), true);
+  assert.equal(formats.uuid("0190B7E2-7C1B-7D3E-9F00-123456789ABC"), false);
+  assert.equal(formats.uuid("0190b7e27c1b7d3e9f00123456789abc"), false);
 });

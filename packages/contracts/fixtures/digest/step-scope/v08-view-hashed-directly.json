@@ -1,5 +1,5 @@
 {
-  "vector": "v08-a6-view-hashed-directly",
+  "vector": "v08-view-hashed-directly",
   "description": "The same view hashed directly with digest(): must differ from v01, which is why only stepScopeDigest is called",
   "function": "digest",
   "input": {
