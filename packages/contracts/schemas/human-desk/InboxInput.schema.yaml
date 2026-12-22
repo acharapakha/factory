@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:InboxInput:1
+title: InboxInput
+$comment: "lifecycle: draft."
+description: >-
+  Read open entries or all history. Page size defaults to 25.
+type: object
+additionalProperties: false
+properties:
+  state: { type: string, enum: [open, all] }
+  limit: { type: integer, minimum: 1, maximum: 100 }
+  cursor: { type: string, pattern: "^[A-Za-z0-9_-]{1,512}$" }
+  snapshotId: { $ref: "urn:factory:common:Id:1" }

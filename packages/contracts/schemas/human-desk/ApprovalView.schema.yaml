@@ -1,0 +1,60 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:ApprovalView:1
+title: ApprovalView
+$comment: "lifecycle: draft."
+description: >-
+  One frozen scope and evidence bundle, with visible links to earlier and later approvals.
+  Every step names the bundle operation. The bundle carries no aggregate digest or mapping from
+  evidenceRefs to members. The producer must verify the canonical bundle against scope.evidenceDigest
+  and resolve evidence membership before offering approval. T3 approval requires step-up.
+type: object
+additionalProperties: false
+required:
+  [
+    projectId,
+    entryId,
+    revision,
+    scope,
+    state,
+    bundle,
+    title,
+    consequences,
+    stepUpRequired,
+    actions,
+    labels,
+    provenanceRef,
+    disclosureScopeRef,
+  ]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  entryId: { $ref: "urn:factory:common:Id:1" }
+  revision: { $ref: "urn:factory:common:Id:1" }
+  scope: { $ref: "urn:factory:security:ApprovalScope:1" }
+  state: { type: string, enum: [pending, approved, denied, expired, voided, consumed] }
+  bundle: { $ref: "urn:factory:security:ApprovalEvidenceBundle:1" }
+  title: { type: string, minLength: 1, maxLength: 65536 }
+  consequences:
+    type: object
+    additionalProperties: false
+    required: [approve, deny]
+    properties:
+      approve: { type: string, minLength: 1, maxLength: 65536 }
+      deny: { type: string, minLength: 1, maxLength: 65536 }
+      return: { type: string, minLength: 1, maxLength: 65536 }
+  assessmentRef: { $ref: "urn:factory:common:Id:1" }
+  stepUpRequired: { type: boolean }
+  actions: { type: array, items: { $ref: "urn:factory:human-desk:DeskAction:1" } }
+  withdrawal:
+    type: object
+    additionalProperties: false
+    required: [eligible, startedSteps]
+    properties:
+      eligible: { type: boolean }
+      reason: { const: already_started }
+      startedSteps: { type: array, items: { $ref: "urn:factory:common:Id:1" } }
+  voidCause: { type: string, enum: [digest_changed, policy_tightened, revoked, item_cancelled, target_changed] }
+  previousApprovalId: { $ref: "urn:factory:common:Id:1" }
+  successorApprovalId: { $ref: "urn:factory:common:Id:1" }
+  labels: { $ref: "urn:factory:common:Labels:1" }
+  provenanceRef: { $ref: "urn:factory:common:Id:1" }
+  disclosureScopeRef: { $ref: "urn:factory:common:Id:1" }

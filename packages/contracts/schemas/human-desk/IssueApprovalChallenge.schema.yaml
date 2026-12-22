@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:IssueApprovalChallenge:1
+title: IssueApprovalChallenge
+$comment: "lifecycle: draft."
+description: >-
+  Request a session challenge for the displayed scope.
+type: object
+additionalProperties: false
+required: [expectedDigest]
+properties:
+  expectedDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }

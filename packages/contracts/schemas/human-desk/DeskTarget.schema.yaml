@@ -1,0 +1,20 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:DeskTarget:1
+title: DeskTarget
+$comment: "lifecycle: draft."
+description: >-
+  The reviewed destination of a control or instruction.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: item }
+  - type: object
+    additionalProperties: false
+    required: [variant, runId]
+    properties:
+      variant: { const: run }
+      runId: { $ref: "urn:factory:common:RunId:1" }

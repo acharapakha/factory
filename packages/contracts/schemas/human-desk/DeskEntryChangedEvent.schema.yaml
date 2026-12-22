@@ -1,0 +1,12 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:DeskEntryChangedEvent:1
+title: DeskEntryChangedEvent
+$comment: "lifecycle: draft."
+description: >-
+  Invalidate one entry and read it again under current authorization.
+type: object
+additionalProperties: false
+required: [entryId, revision]
+properties:
+  entryId: { $ref: "urn:factory:common:Id:1" }
+  revision: { $ref: "urn:factory:common:Id:1" }

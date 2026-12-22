@@ -1,0 +1,35 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:DeskAction:1
+title: DeskAction
+$comment: "lifecycle: draft."
+description: >-
+  A command the reader may offer after review. Availability grants no authority.
+  Include the operation's required revision or digest. AnswerAsk targets the question's pipeline and
+  uses the question entry revision. Withdrawal never requires step-up.
+type: object
+additionalProperties: false
+required: [operationId, targetId, stepUpRequired]
+properties:
+  operationId:
+    {
+      type: string,
+      enum:
+        [
+          AskDesk,
+          AnswerAsk,
+          DiscardDraft,
+          SubmitSteer,
+          PauseWork,
+          StopWork,
+          ResumeWork,
+          CancelWork,
+          IssueApprovalChallenge,
+          SubmitApprovalDecision,
+          WithdrawApproval,
+          HumanReport,
+        ],
+    }
+  targetId: { $ref: "urn:factory:common:Id:1" }
+  expectedRevision: { $ref: "urn:factory:common:Id:1" }
+  expectedDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  stepUpRequired: { type: boolean }

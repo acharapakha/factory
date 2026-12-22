@@ -1,0 +1,113 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:DeskBody:1
+title: DeskBody
+$comment: "lifecycle: draft."
+description: >-
+  The content of a desk entry. Delivery and compliance are independent.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, level, title, text, causeRef]
+    properties:
+      variant: { const: notice }
+      level: { type: string, enum: [badge, notify] }
+      title: { type: string, minLength: 1, maxLength: 65536 }
+      text: { type: string, minLength: 1, maxLength: 65536 }
+      causeRef: { $ref: "urn:factory:common:Id:1" }
+      nextCheckAt: { $ref: "urn:factory:common:Instant:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, askId, pipelineId, messageId, text, options, allowText, searchedRefs]
+    properties:
+      variant: { const: question }
+      askId: { $ref: "urn:factory:common:Id:1" }
+      pipelineId: { $ref: "urn:factory:common:Id:1" }
+      messageId: { $ref: "urn:factory:common:Id:1" }
+      text: { type: string, minLength: 1, maxLength: 65536 }
+      options: { type: array, maxItems: 64, items: { $ref: "urn:factory:human-desk:DeskOption:1" } }
+      allowText: { type: boolean }
+      blocks: { type: boolean }
+      searchedRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" } }
+      proposedDefault: { type: string, minLength: 1, maxLength: 4096 }
+      rationale: { type: string, minLength: 1, maxLength: 65536 }
+  - type: object
+    additionalProperties: false
+    required: [variant, text, citationRef]
+    properties:
+      variant: { const: prompt }
+      text: { type: string, minLength: 1, maxLength: 65536 }
+      citationRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, asOf, asOfRevision, claims, pendingRunIds, checkState]
+    properties:
+      variant: { const: response }
+      asOf: { $ref: "urn:factory:common:Instant:1" }
+      asOfRevision: { $ref: "urn:factory:common:Id:1" }
+      claims: { type: array, items: { $ref: "urn:factory:human-desk:DeskClaim:1" } }
+      pendingRunIds: { type: array, items: { $ref: "urn:factory:common:RunId:1" } }
+      checkState: { type: string, enum: [stored_only, waiting, current, partial, unavailable] }
+  - type: object
+    additionalProperties: false
+    required: [variant, askId, messageId, text, citationRef]
+    properties:
+      variant: { const: answer }
+      askId: { $ref: "urn:factory:common:Id:1" }
+      messageId: { $ref: "urn:factory:common:Id:1" }
+      text: { type: string, minLength: 1, maxLength: 65536 }
+      citationRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, draftId, state, citationRef, interpretation, baseRevision, reviewedThrough, conflicts, target]
+    properties:
+      variant: { const: draft }
+      draftId: { $ref: "urn:factory:common:Id:1" }
+      state: { type: string, enum: [drafted, confirmed, abandoned, posted, held_stale] }
+      citationRef: { $ref: "urn:factory:common:Id:1" }
+      interpretation: { type: string, minLength: 1, maxLength: 65536 }
+      baseRevision: { $ref: "urn:factory:common:Id:1" }
+      reviewedThrough: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      conflicts: { type: array, items: { $ref: "urn:factory:common:Id:1" } }
+      target: { $ref: "urn:factory:human-desk:DeskTarget:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, messageId, text, confirmedAt, sequence, deliveryStates, compliance, evidenceRefs]
+    properties:
+      variant: { const: steer }
+      messageId: { $ref: "urn:factory:common:Id:1" }
+      text: { type: string, minLength: 1, maxLength: 65536 }
+      confirmedAt: { $ref: "urn:factory:common:Instant:1" }
+      sequence: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      deliveryStates: { type: array, items: { $ref: "urn:factory:messaging:DeliveryState:1" } }
+      compliance: { type: string, enum: [open, satisfied, disputed, superseded] }
+      evidenceRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" } }
+      supersedes: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, view]
+    properties:
+      variant: { const: approval }
+      view: { $ref: "urn:factory:human-desk:ApprovalView:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, stepId, noticeSeq, state, instructions, plain]
+    properties:
+      variant: { const: human_step }
+      stepId: { $ref: "urn:factory:common:Id:1" }
+      noticeSeq: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      state: { type: string, enum: [preparing, with_human, reported, verifying, done, cancelled] }
+      instructions: { $ref: "urn:factory:human-desk:Instructions:1" }
+      plain: { type: string, minLength: 1, maxLength: 65536 }
+      diagnosis: { $ref: "urn:factory:human-desk:ObservationDiagnosis:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, stepId, reportId, outcome, disposition, reportRef]
+    properties:
+      variant: { const: report }
+      stepId: { $ref: "urn:factory:common:Id:1" }
+      reportId: { $ref: "urn:factory:common:Id:1" }
+      outcome: { type: string, enum: [done, failed, unsure] }
+      disposition: { type: string, enum: [accepted, late_report, report_while_checking] }
+      reportRef: { $ref: "urn:factory:human-desk:StepReportRef:1" }

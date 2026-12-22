@@ -1,0 +1,12 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:DeskThread:1
+title: DeskThread
+$comment: "lifecycle: draft."
+description: >-
+  The work item and, for a run conversation, its exact run.
+type: object
+additionalProperties: false
+required: [itemId]
+properties:
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
