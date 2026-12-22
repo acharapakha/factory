@@ -191,6 +191,9 @@ importers:
       '@types/node':
         specifier: ^26.6.12
         version: 26.6.12
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
       turbo:
         specifier: ^2.11.17
         version: 2.11.17
@@ -225,6 +228,12 @@ importers:
       yaml:
         specifier: 2.9.1
         version: 2.9.1
+
+  packages/connector-linear:
+    dependencies:
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
 
   packages/connector-secrets-file:
     dependencies:
