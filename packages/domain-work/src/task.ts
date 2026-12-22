@@ -2,17 +2,18 @@
 // machines/task.machine.json; the transition table is generated from it.
 
 import type { Id, LeaseDeniedSignal } from "@acharapakha/factory-contracts";
-import type { AssignmentId, ItemId, RunId, Transition } from "@acharapakha/factory-kernel";
-import type { LinkedResume, WorkEffect } from "./effects.ts";
-import { type Builder, type InvalidTransition, machine, type Next } from "./machine.ts";
 import {
-  type EventOf,
-  type FromOf,
-  type TaskGuard,
-  type TaskTransitionId,
-  type ToOf,
-  taskStep,
-} from "./machines/task.generated.ts";
+  type AssignmentId,
+  type Builders,
+  type InvalidTransition,
+  type ItemId,
+  machine,
+  type RunId,
+  type Step,
+  type Transition,
+} from "@acharapakha/factory-kernel";
+import type { LinkedResume, WorkEffect } from "./effects.ts";
+import { type TaskGuard, type TaskTransitionId, taskStep } from "./machines/task.generated.ts";
 
 /** Fields of every state in which the task has a run. */
 interface WithRun {
@@ -85,11 +86,10 @@ export type TaskEvent =
   | { readonly type: "linked_superseded"; readonly by: readonly ItemId[] }
   | { readonly type: "linked_ended_unresolved" };
 
-type Build<K extends TaskTransitionId> = Builder<TaskState, TaskEvent, WorkEffect, FromOf<K>, EventOf<K>, ToOf<K>>;
 type Waiting = Exclude<Extract<TaskState, WithRun>, { readonly tag: "running" }>;
 
 /** Entering a wait releases the turn slot and either releases or transfers run leases. */
-function wait<S extends Waiting>(state: S): Next<S, WorkEffect> {
+function wait<S extends Waiting>(state: S): Step<S, WorkEffect> {
   const slot: WorkEffect = { kind: "release_turn_slot", assignmentId: state.assignmentId };
   const leases: WorkEffect =
     state.tag === "waiting_human_step" && state.verificationHold === true
@@ -113,7 +113,7 @@ function releaseVerification(
 }
 
 /** Leaving a wait: back to ready, keeping the run for the next start. */
-const resume = (s: WithRun): Next<Extract<TaskState, { tag: "ready" }>, WorkEffect> => ({
+const resume = (s: WithRun): Step<Extract<TaskState, { tag: "ready" }>, WorkEffect> => ({
   state: { tag: "ready", ...at(s), linkedResume: null, leaseDenial: null },
   effects: [],
 });
@@ -130,7 +130,7 @@ function cancel(s: Exclude<TaskState, { tag: "done" | "failed" | "cancelled" }>)
 
 const at = (s: WithRun): WithRun => ({ assignmentId: s.assignmentId, runId: s.runId });
 
-const build: { [K in TaskTransitionId]: Build<K> } = {
+const build: Builders<TaskState, TaskEvent, WorkEffect, TaskTransitionId> = {
   "pending.deps_satisfied.ready": (s) => ({
     state: { tag: "ready", assignmentId: s.assignmentId, runId: null, linkedResume: null, leaseDenial: null },
     effects: [],

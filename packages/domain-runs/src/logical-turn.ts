@@ -1,7 +1,12 @@
 // The `turns` row of one logical turn: reserved before presentation, then committed or abandoned.
 import type { Digest } from "@acharapakha/factory-contracts";
-import type { Transition } from "@acharapakha/factory-kernel";
-import { type Builders, type EachType, type InvalidTransition, machine } from "./machine.ts";
+import {
+  type Builders,
+  type EachType,
+  type InvalidTransition,
+  machine,
+  type Transition,
+} from "@acharapakha/factory-kernel";
 import {
   type LogicalTurnGuard,
   type LogicalTurnTransitionId,
