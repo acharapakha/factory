@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { type ActivityHandler, implementActivity, validateContract } from "../src/index.ts";
+import { verifyLaunchContent, verifyTurnContent } from "../src/digest.ts";
+import {
+  type ActivityHandler,
+  checkSignal,
+  implementActivity,
+  validateAssemblyReceipt,
+  validateContract,
+  validateTurnExecution,
+} from "../src/index.ts";
 import { type ActivityName, hostQueue } from "../src/temporal.ts";
 
 function fixture(path: string): Record<string, unknown> {
@@ -13,6 +21,44 @@ function call(name: ActivityName, output: unknown) {
   const handler = (async () => output) as ActivityHandler<typeof name>;
   return implementActivity(name, handler).run as (input: unknown) => Promise<unknown>;
 }
+
+test("content fetched outside history must match the launch and the exact presentation", () => {
+  const receipt = fixture("session/AssemblyReceipt/basic");
+  const launch = fixture("session/LaunchContent/clone");
+  assert.ok(validateAssemblyReceipt(receipt));
+  assert.ok(verifyLaunchContent(receipt, launch));
+  assert.equal(verifyLaunchContent(receipt, { ...launch, rules: "replaced" }), false);
+
+  const execution = fixture("session/TurnExecution/basic");
+  const content = fixture("session/TurnContent/mail");
+  assert.ok(validateTurnExecution(execution));
+  assert.ok(verifyTurnContent(execution, content));
+  assert.equal(verifyTurnContent(execution, { ...content, objective: "replaced" }), false);
+  assert.equal(verifyTurnContent({ ...execution, deliveryIds: execution.deliveryIds.toReversed() }, content), false);
+  assert.equal(verifyTurnContent({ ...execution, deliveryIds: [] }, content), false);
+});
+
+test("only a committed approval request identifies the approval the run awaits", () => {
+  const committed = fixture("session/CommittedTurn/approval");
+  const id = "urn:factory:session:CommittedTurn:1";
+  assert.ok(validateContract(id, committed).ok);
+  delete committed.approvalId;
+  assert.equal(validateContract(id, committed).ok, false);
+  assert.equal(validateContract(id, { ...committed, approvalId: "approval-1", turnOutcome: "continue" }).ok, false);
+});
+
+test("run approval signals require a cause exactly for a void", () => {
+  const resolution = { projectId: "proj-1", assignmentId: "asg-1", runId: "run-1", approvalId: "approval-1" };
+  const signal = "session.approvalResolved.v1";
+  for (const state of ["approved", "denied", "expired"]) {
+    assert.equal(checkSignal(signal, { ...resolution, state }).state, state);
+    assert.throws(() => checkSignal(signal, { ...resolution, state, voidCause: "revoked" }), {
+      code: "invalid_signal",
+    });
+  }
+  assert.throws(() => checkSignal(signal, { ...resolution, state: "voided" }), { code: "invalid_signal" });
+  assert.equal(checkSignal(signal, { ...resolution, state: "voided", voidCause: "revoked" }).voidCause, "revoked");
+});
 
 const request = fixture("session/AssemblyRequest/fresh");
 const receipt = fixture("session/AssemblyReceipt/basic");
@@ -320,9 +366,13 @@ test("stripped objectives reach execution on their original batch with exactly t
     assert.deepEqual(retryKey("messaging.bindBatch.v1", request), [logicalTurn, fence]);
     assert.deepEqual(await call("messaging.bindBatch.v1", bound)(request), bound);
     assert.deepEqual(await call("messaging.present.v1", disposition)(input), disposition);
+    assert.ok("turnContentDigest" in disposition);
     const result = { ...fixture("session/TurnExecutionResult/completed"), consumedDeliveryIds: deliveryIds };
     assert.deepEqual(
-      await call("session.runTurn.v1", result)({ ...input, objectiveRef, possiblySeen, deliveryIds }),
+      await call(
+        "session.runTurn.v1",
+        result,
+      )({ ...input, objectiveRef, possiblySeen, deliveryIds, turnContentDigest: disposition.turnContentDigest }),
       result,
     );
   }

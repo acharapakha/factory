@@ -1,0 +1,17 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:SessionApprovalResolved:1
+title: SessionApprovalResolved
+$comment: "lifecycle: draft."
+description: A final decision for the approval awaited by a run. Only a void carries a cause.
+type: object
+additionalProperties: false
+required: [projectId, assignmentId, runId, approvalId, state]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  approvalId: { $ref: "urn:factory:common:Id:1" }
+  state: { type: string, enum: [approved, denied, expired, voided] }
+  voidCause:
+    type: string
+    enum: [digest_changed, policy_tightened, revoked, item_cancelled, target_changed]

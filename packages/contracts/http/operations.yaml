@@ -55,7 +55,6 @@ operations:
       ]
     status: 202
     inputSchemaId: urn:factory:intake:SubmitIntake:1
-    pending: true
     outputSchemaId: urn:factory:commands:CommandReceipt:1
 
   - operationId: GetWorkStatus
