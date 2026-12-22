@@ -1,4 +1,4 @@
-// The settings key catalogue (spec §13): loads settings/keys.yaml, runs the §13.4 checks, and emits the
+// The settings key catalogue: loads settings/keys.yaml, runs the catalogue checks, and emits the
 // generated settings schemas (published form) with their TypeScript, written here directly because
 // template keys are beyond json-schema-to-typescript. Dev-only.
 
@@ -308,7 +308,7 @@ function tsMapKey(arity: number): string {
   return arity === 1 ? "string" : `\`${Array.from({ length: arity }, () => part).join(".")}\``;
 }
 
-// ---------- the checks of §13.4 ----------
+// ---------- the catalogue checks ----------
 
 const RANK: ReadonlyMap<string, number> = new Map(LAYERS.map((l, i) => [l, i]));
 const rank = (l: string): number => RANK.get(l) ?? -1;

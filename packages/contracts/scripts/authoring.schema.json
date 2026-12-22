@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:factory:meta:AuthoringSchema:1",
   "title": "AuthoringSchema",
-  "description": "The authoring meta-schema: what every schemas/<family>/<Name>.schema.yaml file must be before the profile lint runs (spec §6, §8.3 step 1). It checks the root and the shape of each x-factory annotation; the profile lint checks the keywords.",
+  "description": "The authoring meta-schema: what every schemas/<family>/<Name>.schema.yaml file must be before the profile lint runs (the wire profile; the generator's load step). It checks the root and the shape of each x-factory annotation; the profile lint checks the keywords.",
   "type": "object",
   "required": ["$schema", "$id"],
   "properties": {

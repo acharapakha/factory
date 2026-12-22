@@ -1,4 +1,4 @@
-// The wire profile (spec §6): the authoring meta-schema, the §6.1 lint rules, and schema validity
+// The wire profile: the authoring meta-schema, the allowed-keyword lint rules, and schema validity
 // (every $ref resolves; the $id matches the file, which also makes it unique). Dev-only.
 
 import { readFileSync } from "node:fs";
@@ -11,10 +11,10 @@ import { settingsIds } from "./settings-ids.ts";
 
 export const DIALECT = "https://json-schema.org/draft/2020-12/schema";
 
-/** The closed format list (§6.5). */
+/** The closed format list. */
 export const FORMATS = ["date-time", "uri", "uuid"] as const;
 
-/** The x-factory annotations (§6.3); Ajv registers each as annotation-only. */
+/** The x-factory annotations; Ajv registers each as annotation-only. */
 export const ANNOTATIONS = [
   "x-factory-brand",
   "x-factory-generic",
@@ -25,7 +25,7 @@ export const ANNOTATIONS = [
   "x-factory-param",
 ] as const;
 
-/** Keywords allowed anywhere (§6.1, left column), apart from those with rules of their own. */
+/** Keywords allowed anywhere (the profile's allowed list), apart from those with rules of their own. */
 const ALLOWED = new Set<string>([
   "$id",
   "$schema",
@@ -67,10 +67,10 @@ const OWN_RULE: ReadonlyMap<string, string> = new Map([
 
 const FORMAT_SET: ReadonlySet<string> = new Set(FORMATS);
 
-/** §6.4: an instant has exactly the spelling of Date.prototype.toISOString. */
+/** Value rule: an instant has exactly the spelling of Date.prototype.toISOString. */
 export const INSTANT_PATTERN = "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$";
 
-/** §6.4: an opaque identifier, ASCII only. */
+/** Value rule: an opaque identifier, ASCII only. */
 export const ID_PATTERN = "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$";
 
 /** Integers are bounded to ±(2^53−1) (I-JSON, RFC 7493). */
@@ -108,7 +108,7 @@ export function isTemplate(schema: JsonObject): boolean {
   return paramCount(schema) > 0;
 }
 
-/** What a union node may hold beside its variants (§6.2). */
+/** What a union node may hold beside its variants (tagged unions). */
 const UNION_KEYS: ReadonlySet<string> = new Set([
   "$schema",
   "$id",
@@ -135,7 +135,7 @@ function at(path: string): string {
   return path === "" ? "the root" : path;
 }
 
-/** The §6.1 rules over one schema node and, recursively, its subschemas. */
+/** The allowed-keyword rules over one schema node and, recursively, its subschemas. */
 function lintNode(
   node: JsonObject,
   path: string,
@@ -166,7 +166,7 @@ function lintNode(
       report(
         "keyword-not-allowed",
         `${where} uses ${key}, which is outside the wire profile`,
-        "Express the shape with the keywords §6.1 allows",
+        "Express the shape with the keywords the profile allows",
       );
     }
   }
@@ -293,7 +293,7 @@ function lintNode(
   for (const [childPath, child] of subschemas(node, path)) lintNode(child, childPath, false, report);
 }
 
-/** Each annotation sits where §6.3 says it means something. */
+/** Each annotation sits where the profile says it means something. */
 function lintPlacement(
   node: JsonObject,
   where: string,
@@ -329,7 +329,7 @@ function lintPlacement(
   }
 }
 
-/** A oneOf is a union of closed objects, each tagged by a distinct `variant` const (§6.2). */
+/** A oneOf is a union of closed objects, each tagged by a distinct `variant` const. */
 function lintUnion(node: JsonObject, path: string, report: (rule: string, what: string, fix: string) => void): void {
   const fix =
     'Tag each variant: a closed object with required "variant" and properties.variant.const, plus discriminator: { propertyName: variant }';
@@ -385,7 +385,7 @@ function generics(node: JsonObject, path: string): [string, string][] {
 }
 
 /**
- * Meta-schema, §6.1 rules and validity for loaded schemas. `external` holds the IDs of schemas the
+ * Meta-schema, allowed-keyword rules and validity for loaded schemas. `external` holds the IDs of schemas the
  * generator derives itself (the settings catalogue), which authored schemas may refer to.
  */
 export function lintSchemas(schemas: readonly Authored[], external: ReadonlySet<string> = new Set()): Finding[] {

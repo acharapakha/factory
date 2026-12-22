@@ -1,5 +1,5 @@
 // Starts each sandbox image with images/sandbox-base/profile.json, as the container runtime
-// will, and checks from inside what an agent would see (P04-T01 done-when, P04 §7).
+// will, and checks from inside what an agent would see (the image acceptance criteria and the container profile requirements).
 // A host-side observer stands for every service on the Docker host; any packet it sees from
 // a sandbox is an escape. Needs docker and the images built by images/build.sh (<name>:local).
 import assert from "node:assert/strict";
@@ -367,10 +367,10 @@ for (const image of IMAGES) {
         gatewayUrl: "http://192.0.2.10:8443/mcp",
       };
 
-      // Why: this is P04-T01's done-when. Each property is the sandbox boundary an agent
-      // must not cross (§7): a root uid, a writable root, any capability, setuid paths,
-      // a resolver for chosen names (SR-09), an inherited environment (SR-01) or an
-      // extra mount (A8 §3.5) would each open a credential vector of §8.
+      // Why: these are the image acceptance criteria. Each property is the sandbox boundary an agent
+      // must not cross: a root uid, a writable root, any capability, setuid paths,
+      // a resolver for chosen names, an inherited environment or an
+      // extra mount of the harness home would each open a credential exposure path.
       test(`${mode}: the profile holds from inside the container`, () => {
         const workspace = dir(join(root, "runs", runId, "workspace"));
         const home = dir(join(root, "homes", image, assignmentId));
@@ -506,7 +506,7 @@ for (const image of IMAGES) {
       });
     }
 
-    // Why: "no setuid binaries" (§7, AG-25). Scanned as root over the whole image, so no
+    // Why: "no setuid binaries" (container profile). Scanned as root over the whole image, so no
     // unreadable directory can hide one, and find must finish without an error.
     test("no setuid or setgid file anywhere in the image", () => {
       const scan = docker([
@@ -529,7 +529,7 @@ for (const image of IMAGES) {
   });
 }
 
-// Why: SR-05 and vector 5. A resumed claude must not run code the agent planted for it in
+// Why: an agent must not change its CLI's config. A resumed claude must not run code the agent planted for it in
 // any settings source it can write: MCP servers in ~/.claude.json (user and project scope)
 // or the workspace's .mcp.json, and hooks or an apiKeyHelper in the user, project and
 // local settings files. Each runs outside the tool permissions. `claude mcp list` starts

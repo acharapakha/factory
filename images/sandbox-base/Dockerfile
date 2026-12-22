@@ -1,4 +1,4 @@
-# Sandbox base (P04 §7): Node 26 slim, one non-root user, no setuid or setgid binaries.
+# Sandbox base (container profile requirements): Node 26 slim, one non-root user, no setuid or setgid binaries.
 # Nothing secret is ever copied in: credentials, homes and the CA bundle are mounted per run.
 # Dependabot bumps this digest (docker ecosystem); it is the multi-arch index digest.
 FROM node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e

@@ -1,4 +1,4 @@
-# sandbox-claude (P04 §7): sandbox-base plus the Claude Code CLI, pinned by version and
+# sandbox-claude (container profile requirements): sandbox-base plus the Claude Code CLI, pinned by version and
 # integrity (package-lock.json; `npm ci` fails on any mismatch), auto-update off.
 ARG BASE=sandbox-base:local
 FROM ${BASE}

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Config rewrite hook (P04 §7, SR-05, vector 5). Every process start in a sandbox goes
+# Config rewrite hook: an agent must not change its CLI's sandbox or permission config. Every process start in a sandbox goes
 # through this entrypoint, a resume included. It overwrites each CLI config file listed
 # under /etc/factory/harness (read-only, part of the image) at the same path in $HOME, so
 # an agent's edits to its own settings, MCP config or sandbox flags never outlive the
