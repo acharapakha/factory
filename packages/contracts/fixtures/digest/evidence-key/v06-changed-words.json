@@ -1,0 +1,31 @@
+{
+  "description": "Changed words in statement without clientCallId: both evidenceId and digest differ from v01",
+  "input": {
+    "projectId": "proj-1",
+    "assignmentId": "assign-1",
+    "logicalTurnSeq": 1,
+    "input": {
+      "variant": "claim",
+      "statement": "Unit tests failed on one fixture.",
+      "basis": {
+        "variant": "reported"
+      },
+      "evidence": [
+        {
+          "variant": "command",
+          "command": "pnpm test",
+          "exitCode": 0,
+          "excerpt": "12 passed",
+          "output": {
+            "kind": "artifact",
+            "id": "art-1"
+          }
+        }
+      ]
+    }
+  },
+  "keyCanonical": "[\"proj-1\",\"assign-1\",1,\"record_evidence\",[\"content\",\"sha256:9be943d42345053f46b4601b5cb67cd4171cec47832432fa0fa409248168b081\"]]",
+  "digestCanonical": "{\"body\":{\"basis\":{\"variant\":\"reported\"},\"evidence\":[{\"command\":\"pnpm test\",\"excerpt\":\"12 passed\",\"exitCode\":0,\"output\":{\"id\":\"art-1\",\"kind\":\"artifact\"},\"variant\":\"command\"}],\"statement\":\"Unit tests failed on one fixture.\",\"variant\":\"claim\"},\"evidenceId\":\"f7c578a3-202a-568a-aed5-28a09574f4e4\",\"schemaId\":\"urn:factory:tools:RecordEvidenceInput:1\"}",
+  "evidenceId": "f7c578a3-202a-568a-aed5-28a09574f4e4",
+  "digest": "sha256:453b93476c80a663f2cb45ceab2571639d10da1a892db31ed87a6c67d088e9ff"
+}

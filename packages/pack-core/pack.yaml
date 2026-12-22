@@ -1,0 +1,20 @@
+schemaVersion: 1
+packId: core
+version: 0.1.0
+kind: core
+description: Core factory defaults, roles, policy presets, and built-in secret incident work type.
+contents:
+  commonDefaults: defaults/common.yaml
+  roles:
+    - roles/lead.yaml
+    - roles/researcher.yaml
+    - roles/architect.yaml
+    - roles/validator.yaml
+    - roles/communicator.yaml
+  policyPresets:
+    - policy/presets/observe.yaml
+    - policy/presets/restricted.yaml
+    - policy/presets/supervised.yaml
+    - policy/presets/standard.yaml
+  workTypes:
+    - work-types/secret-incident.yaml

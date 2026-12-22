@@ -1,0 +1,37 @@
+schemaVersion: 1
+presetId: restricted
+description: Strict isolation denying external writes, discretionary egress, hosted decisioning, and untrusted comments.
+widenRelativeToSupervised: false
+denyAllExternalWrites: true
+egressProfile: code_host_and_registries_only
+policyValues:
+  project.ship_gate.policy: always_ask
+  ci.tainted_mode: deny
+  research.sensitive_web: deny
+  policy.research.mode: code_only
+  policy.approval.t2_quorum_allowed: false
+  approvals.approver: owner
+  taint.pinned_dependencies: untrusted
+  secrets.on_detect: quarantine
+workSettingValues:
+  project.attach.interactive_allowed: false
+  project.intake.untrusted_comments: ignore
+extraHardDeny:
+  - effect:git_push
+  - effect:open_pr
+  - effect:update_pr
+  - effect:merge
+  - effect:deploy
+  - effect:plan_publication
+  - effect:artifact_publish
+  - effect:tracker_update
+  - effect:release
+  - tool:propose_git_push
+  - tool:propose_open_pr
+  - tool:propose_plan_publication
+  - tool:propose_artifact_publish
+  - tool:propose_deploy
+  - tool:propose_release
+  - decide:hosted
+  - egress:discretionary
+tierOverrides: {}

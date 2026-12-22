@@ -1,0 +1,130 @@
+{
+  "id": "entry-standing-lifecycle",
+  "source": "ledger-entry-rules",
+  "title": "Entry standing progression, owner protection, suggestions and racing corrections",
+  "instances": {
+    "claim": {
+      "m": "entry_standing"
+    },
+    "owner_decision": {
+      "m": "entry_standing"
+    },
+    "suggestion_ok": {
+      "m": "entry_standing"
+    },
+    "suggestion_no": {
+      "m": "entry_standing"
+    },
+    "raced": {
+      "m": "entry_standing"
+    }
+  },
+  "steps": [
+    {
+      "note": "an agent claim rises from unverified to reported, verified, then user_confirmed, and resists non-owner challenges"
+    },
+    {
+      "i": "claim",
+      "e": "record_unverified",
+      "expect": "unverified"
+    },
+    {
+      "i": "claim",
+      "e": "evidence_added",
+      "expect": "reported"
+    },
+    {
+      "i": "claim",
+      "e": "check_passed",
+      "expect": "verified"
+    },
+    {
+      "i": "claim",
+      "e": "owner_confirms",
+      "expect": "user_confirmed"
+    },
+    {
+      "i": "claim",
+      "e": "disputed",
+      "expect": "user_confirmed",
+      "note": "a weaker contradiction leaves user_confirmed standing and flags a dispute"
+    },
+    {
+      "i": "claim",
+      "e": "owner_replaces",
+      "expect": "superseded",
+      "note": "only the owner can supersede a user_confirmed entry"
+    },
+    {
+      "note": "an owner decision starts user_confirmed and can be refuted only by the owner"
+    },
+    {
+      "i": "owner_decision",
+      "e": "record_owner",
+      "expect": "user_confirmed"
+    },
+    {
+      "i": "owner_decision",
+      "e": "disputed",
+      "expect": "user_confirmed"
+    },
+    {
+      "i": "owner_decision",
+      "e": "owner_rejects",
+      "expect": "refuted"
+    },
+    {
+      "note": "suggestions start pending and move to accepted or rejected on owner action"
+    },
+    {
+      "i": "suggestion_ok",
+      "e": "record_suggestion",
+      "expect": "pending"
+    },
+    {
+      "i": "suggestion_ok",
+      "e": "owner_confirms",
+      "expect": "accepted"
+    },
+    {
+      "i": "suggestion_no",
+      "e": "record_suggestion",
+      "expect": "pending"
+    },
+    {
+      "i": "suggestion_no",
+      "e": "owner_rejects",
+      "expect": "rejected"
+    },
+    {
+      "note": "a verified entry refuted by a failed check reaches refuted"
+    },
+    {
+      "i": "raced",
+      "e": "record_verified",
+      "expect": "verified"
+    },
+    {
+      "i": "raced",
+      "e": "check_failed",
+      "expect": "refuted"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "A user_confirmed entry accepts only owner events and disputed",
+      "verdict": "holds",
+      "why": "user_confirmed has no transition for check_failed or replaced"
+    },
+    {
+      "text": "A disputed contradiction leaves the standing unchanged",
+      "verdict": "holds",
+      "why": "every disputed transition is a self-loop"
+    },
+    {
+      "text": "Accepted, rejected, refuted and superseded are final",
+      "verdict": "holds",
+      "why": "final states have no outgoing transitions"
+    }
+  ]
+}
