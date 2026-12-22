@@ -530,13 +530,23 @@ function observationOrigin(node: Readonly<Record<string, unknown>>, path: string
   if (isLedgerEntryView(node) && isRecord(node.body) && isRecord(node.producer)) {
     return bodyOriginViolations(node.producer, node.body, path, undefined);
   }
-  if (
-    typeof node.citationId === "string" &&
-    typeof node.text === "string" &&
-    node.kind === "owner_verbatim" &&
-    !isHumanOwner(node.actor)
-  ) {
-    return [{ rule: "observation-origin", path, what: "an owner_verbatim citation must be authored by a human owner" }];
+  if (typeof node.citationId === "string" && typeof node.text === "string" && node.kind === "owner_verbatim") {
+    const out: RuleViolation[] = [];
+    if (!isHumanOwner(node.actor)) {
+      out.push({
+        rule: "observation-origin",
+        path,
+        what: "an owner_verbatim citation must be authored by a human owner",
+      });
+    }
+    if (!OWNER_CHANNELS.has(node.channel)) {
+      out.push({
+        rule: "observation-origin",
+        path,
+        what: `an owner_verbatim citation must come from an authenticated owner channel, not ${String(node.channel)}`,
+      });
+    }
+    return out;
   }
   return [];
 }
@@ -584,14 +594,17 @@ function isLedgerEntryView(node: Readonly<Record<string, unknown>>): boolean {
   );
 }
 
+/** Authenticated owner channels that may carry an owner_verbatim citation (never a tracker or third-party source). */
+const OWNER_CHANNELS: ReadonlySet<unknown> = new Set(["cli", "web", "ios", "macos", "api"]);
+
 /** A human owner acting for themselves (never a run, service, connector, client, or delegated actor). */
 function isHumanOwner(actor: unknown): boolean {
   return isRecord(actor) && actor.kind === "human" && actor.onBehalfOf === undefined;
 }
 
-/** Whether a citation record is an owner_verbatim citation authored by a human owner. */
+/** Whether a citation record is an owner_verbatim citation from an authenticated owner channel authored by a human owner. */
 function isOwnerVerbatimCitation(citation: Readonly<Record<string, unknown>>): boolean {
-  return citation.kind === "owner_verbatim" && isHumanOwner(citation.actor);
+  return citation.kind === "owner_verbatim" && isHumanOwner(citation.actor) && OWNER_CHANNELS.has(citation.channel);
 }
 
 type RecordedStanding =
@@ -612,13 +625,66 @@ interface StandingLookup {
   readonly entriesById?: ReadonlyMap<string, Readonly<Record<string, unknown>>>;
 }
 
-/** Whether a citation ID, if resolved on the page, is an owner_verbatim citation authored by a human owner. */
+/**
+ * Whether a citation ID resolves to an owner_verbatim citation from an authenticated owner channel authored
+ * by a human owner. When checking a page (citationsById is provided), a missing citation is refused.
+ */
 function isValidOwnerCitation(
   citationId: string,
   citationsById: ReadonlyMap<string, Readonly<Record<string, unknown>>> | undefined,
 ): boolean {
-  const cited = citationsById?.get(citationId);
-  return cited === undefined || isOwnerVerbatimCitation(cited);
+  if (citationsById === undefined) return true;
+  const cited = citationsById.get(citationId);
+  return cited !== undefined && isOwnerVerbatimCitation(cited);
+}
+
+/** Collects the referenced IDs from an entry's own evidence items (citation, object, command output, test report). */
+function evidenceItemIds(evidence: unknown): ReadonlySet<string> {
+  const ids = new Set<string>();
+  if (!Array.isArray(evidence)) return ids;
+  for (const item of evidence) {
+    if (!isRecord(item)) continue;
+    if (item.variant === "citation" && typeof item.citationId === "string") {
+      ids.add(item.citationId);
+    } else if (item.variant === "object" && isRef(item.ref) && typeof item.ref.id === "string") {
+      ids.add(item.ref.id);
+    } else if (item.variant === "command" && isRef(item.output) && typeof item.output.id === "string") {
+      ids.add(item.output.id);
+    } else if (item.variant === "test" && isRef(item.report) && typeof item.report.id === "string") {
+      ids.add(item.report.id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Whether a verified birth check, when present on the page, satisfies check binding: with confirms it passed
+ * and its subject is the target; with refutes it failed and its subject is the target; otherwise it passed
+ * and its subject is one of the entry's own evidence items.
+ */
+function isValidVerifiedBirthCheck(
+  checkId: string,
+  body: Readonly<Record<string, unknown>>,
+  entriesById: ReadonlyMap<string, Readonly<Record<string, unknown>>> | undefined,
+): boolean {
+  const checkEntry = entriesById?.get(checkId);
+  if (checkEntry === undefined) return true;
+  if (!isRecord(checkEntry.body) || !isRecord(checkEntry.producer)) return false;
+  if (checkEntry.body.variant !== "fact" || !isTrustedMachine(checkEntry.producer)) return false;
+  const follows = isRecord(body.follows) ? body.follows : undefined;
+  if (follows !== undefined && (follows.relation === "confirms" || follows.relation === "refutes")) {
+    const expectedOutcome = follows.relation === "refutes" ? "failed" : "passed";
+    return (
+      typeof follows.entryId === "string" &&
+      checkEntry.body.outcome === expectedOutcome &&
+      checkEntry.body.subjectId === follows.entryId
+    );
+  }
+  return (
+    checkEntry.body.outcome === "passed" &&
+    typeof checkEntry.body.subjectId === "string" &&
+    evidenceItemIds(body.evidence).has(checkEntry.body.subjectId)
+  );
 }
 
 /** Whether a check ID, if resolved on the page, is a trusted machine fact with the required outcome and target. */
@@ -662,7 +728,7 @@ function deriveStanding(
       if (
         !isTrustedMachine(producer) ||
         typeof body.basis.checkId !== "string" ||
-        !isValidCheckFact(body.basis.checkId, undefined, "passed", lookup.entriesById)
+        !isValidVerifiedBirthCheck(body.basis.checkId, body, lookup.entriesById)
       ) {
         return undefined;
       }
@@ -801,12 +867,19 @@ function entryStanding(node: Readonly<Record<string, unknown>>, path: string): R
       if (isRecord(entry.body.basis) && entry.body.basis.variant === "owner") {
         const cid = entry.body.basis.citationId;
         const cited = typeof cid === "string" ? citationsById.get(cid) : undefined;
-        if (cited !== undefined && !isOwnerVerbatimCitation(cited)) {
+        if (cited === undefined) {
           badRef = true;
           out.push({
             rule: "entry-standing",
             path: where,
-            what: `owner basis names citation ${String(cid)}, which is not an owner_verbatim citation authored by a human owner`,
+            what: `owner basis names citation ${String(cid)}, which is missing from citations`,
+          });
+        } else if (!isOwnerVerbatimCitation(cited)) {
+          badRef = true;
+          out.push({
+            rule: "entry-standing",
+            path: where,
+            what: `owner basis names citation ${String(cid)}, which is not an owner_verbatim citation from an authenticated owner channel authored by a human owner`,
           });
         }
       }
@@ -814,12 +887,19 @@ function entryStanding(node: Readonly<Record<string, unknown>>, path: string): R
         entry.followUps.forEach((f: unknown, j) => {
           if (!isRecord(f) || f.authority !== "owner" || typeof f.citationId !== "string") return;
           const cited = citationsById.get(f.citationId);
-          if (cited !== undefined && !isOwnerVerbatimCitation(cited)) {
+          if (f.effective === true && cited === undefined) {
             badRef = true;
             out.push({
               rule: "entry-standing",
               path: `${where}/followUps/${j}`,
-              what: `owner follow-up names citation ${f.citationId}, which is not an owner_verbatim citation authored by a human owner`,
+              what: `effective owner follow-up names citation ${f.citationId}, which is missing from citations`,
+            });
+          } else if (cited !== undefined && !isOwnerVerbatimCitation(cited)) {
+            badRef = true;
+            out.push({
+              rule: "entry-standing",
+              path: `${where}/followUps/${j}`,
+              what: `owner follow-up names citation ${f.citationId}, which is not an owner_verbatim citation from an authenticated owner channel authored by a human owner`,
             });
           }
         });
@@ -1076,6 +1156,12 @@ function keySpecs(node: Readonly<Record<string, unknown>>): KeySpec[] {
       ["approvals", ["ref.projectId", "ref.kind", "ref.id", "ref.revision"]],
       ["omitted", ["section"]],
     );
+  }
+  if (Array.isArray(node.entries) && Array.isArray(node.citations)) {
+    specs.push(["citations", ["citationId"]], ["entries", ["ref.id"]]);
+  }
+  if (isLedgerEntryView(node)) {
+    specs.push(["followUps", ["entryId"]]);
   }
   for (const [field, list] of Object.entries(node)) {
     // A list of references: one entry per stored object and revision, whatever labels each copy carries.

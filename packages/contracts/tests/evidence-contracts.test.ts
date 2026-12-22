@@ -1696,3 +1696,399 @@ test("entry-standing derives standing in ledger order across all orders of confi
     }
   }
 });
+
+// Why: on an EvidenceView page, an owner basis or an effective owner follow-up must carry its citation in
+// page.citations; a missing citation must be refused rather than silently accepted.
+test("entry-standing refuses EvidenceView entries whose owner basis or effective owner follow-up citation is missing", () => {
+  const ownerCitation: contracts.Citation = {
+    citationId: "cite-owner-miss-1",
+    projectId: PROJ_1,
+    kind: "owner_verbatim",
+    channel: "cli",
+    text: "Approved.",
+    textDigest: `sha256:${"e".repeat(64)}`,
+    receivedAt: "2026-12-22T10:00:00.000Z",
+    actor: ACTOR_OWNER,
+    labels: CLEAN_LABELS,
+    provenanceRef: "prov-1",
+  };
+
+  const confirmedByFollowUp: contracts.LedgerEntryView = {
+    ref: makeRef("ledger_entry", "ev-90"),
+    body: {
+      variant: "claim",
+      statement: "Release is ready.",
+      basis: { variant: "unverified", verifyBy: "Owner confirmation." },
+      evidence: [],
+    },
+    producer: ACTOR_RUN,
+    observedAt: "2026-12-22T10:00:00.000Z",
+    committedAt: "2026-12-22T10:00:01.000Z",
+    standing: "user_confirmed",
+    disputed: false,
+    followUps: [
+      {
+        entryId: "ev-91",
+        relation: "confirms",
+        authority: "owner",
+        effective: true,
+        producer: ACTOR_OWNER,
+        observedAt: "2026-12-22T10:01:00.000Z",
+        citationId: "cite-owner-miss-1",
+      },
+    ],
+    labels: CLEAN_LABELS,
+  };
+
+  const ownerBirth: contracts.LedgerEntryView = {
+    ref: makeRef("ledger_entry", "ev-92"),
+    body: {
+      variant: "decision",
+      statement: "Freeze deploys on Friday.",
+      basis: { variant: "owner", citationId: "cite-owner-miss-1" },
+      rationale: "Owner policy.",
+      evidence: [],
+    },
+    producer: ACTOR_OWNER,
+    observedAt: "2026-12-22T10:00:00.000Z",
+    committedAt: "2026-12-22T10:00:01.000Z",
+    standing: "user_confirmed",
+    disputed: false,
+    followUps: [],
+    labels: CLEAN_LABELS,
+  };
+
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", { entries: [confirmedByFollowUp], citations: [ownerCitation] }).ok,
+    true,
+  );
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", { entries: [confirmedByFollowUp], citations: [] }).ok,
+    false,
+    "missing citation for effective owner follow-up must be refused",
+  );
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", { entries: [ownerBirth], citations: [ownerCitation] }).ok,
+    true,
+  );
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", { entries: [ownerBirth], citations: [] }).ok,
+    false,
+    "missing citation for owner birth basis must be refused",
+  );
+});
+
+// Why: only authenticated owner channels may carry an owner_verbatim citation; tracker and any other
+// non-owner channel must be refused even when actor is a human owner.
+test("owner_verbatim citations require an authenticated owner channel and refuse tracker and other channels", () => {
+  const baseCitation: contracts.Citation = {
+    citationId: "cite-chan-1",
+    projectId: PROJ_1,
+    kind: "owner_verbatim",
+    channel: "cli",
+    text: "Ship it.",
+    textDigest: `sha256:${"f".repeat(64)}`,
+    receivedAt: "2026-12-22T10:00:00.000Z",
+    actor: ACTOR_OWNER,
+    labels: CLEAN_LABELS,
+    provenanceRef: "prov-1",
+  };
+
+  for (const ch of ["cli", "web", "ios", "macos", "api"]) {
+    assert.deepEqual(
+      contracts.checkRules({ ...baseCitation, channel: ch }),
+      [],
+      `authenticated owner channel ${ch} should be accepted`,
+    );
+  }
+  for (const bad of ["tracker", "github", "email", "paste"]) {
+    assert.ok(
+      contracts.checkRules({ ...baseCitation, channel: bad }).some((v) => v.rule === "observation-origin"),
+      `non-owner channel ${bad} must be refused for owner_verbatim`,
+    );
+  }
+
+  const confirmed: contracts.LedgerEntryView = {
+    ref: makeRef("ledger_entry", "ev-95"),
+    body: {
+      variant: "claim",
+      statement: "Ship approved.",
+      basis: { variant: "unverified", verifyBy: "Owner confirmation." },
+      evidence: [],
+    },
+    producer: ACTOR_RUN,
+    observedAt: "2026-12-22T10:00:00.000Z",
+    committedAt: "2026-12-22T10:00:01.000Z",
+    standing: "user_confirmed",
+    disputed: false,
+    followUps: [
+      {
+        entryId: "ev-96",
+        relation: "confirms",
+        authority: "owner",
+        effective: true,
+        producer: ACTOR_OWNER,
+        observedAt: "2026-12-22T10:01:00.000Z",
+        citationId: "cite-chan-1",
+      },
+    ],
+    labels: CLEAN_LABELS,
+  };
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", {
+      entries: [confirmed],
+      citations: [{ ...baseCitation, channel: "tracker" }],
+    }).ok,
+    false,
+    "tracker-origin owner_verbatim citation must not substantiate user_confirmed",
+  );
+});
+
+// Why: duplicate citation IDs, duplicate entry IDs on a page, and duplicate follow-up entry IDs allow
+// conflicting records to shadow one another and must be refused.
+test("keys-distinct refuses duplicate citation IDs, duplicate entry IDs, and duplicate followUp entry IDs", () => {
+  const ownerCitation: contracts.Citation = {
+    citationId: "cite-dup-1",
+    projectId: PROJ_1,
+    kind: "owner_verbatim",
+    channel: "cli",
+    text: "Confirmed.",
+    textDigest: `sha256:${"1".repeat(64)}`,
+    receivedAt: "2026-12-22T10:00:00.000Z",
+    actor: ACTOR_OWNER,
+    labels: CLEAN_LABELS,
+    provenanceRef: "prov-1",
+  };
+  const thirdPartyDup: contracts.Citation = {
+    ...ownerCitation,
+    kind: "quoted_third_party",
+    channel: "tracker",
+    actor: { instanceId: "inst-1", actorId: "linear-1", kind: "connector" },
+    labels: { untrusted: true, sensitive: false, uSources: ["prov-2"], sSources: [] },
+    provenanceRef: "prov-2",
+  };
+  const entryA: contracts.LedgerEntryView = {
+    ref: makeRef("ledger_entry", "ev-dup-1"),
+    body: {
+      variant: "claim",
+      statement: "Build passed.",
+      basis: { variant: "unverified", verifyBy: "Run CI." },
+      evidence: [],
+    },
+    producer: ACTOR_RUN,
+    observedAt: "2026-12-22T10:00:00.000Z",
+    committedAt: "2026-12-22T10:00:01.000Z",
+    standing: "unverified",
+    disputed: false,
+    followUps: [],
+    labels: CLEAN_LABELS,
+  };
+
+  assert.ok(
+    contracts
+      .checkRules({ entries: [entryA], citations: [thirdPartyDup, ownerCitation] })
+      .some((v) => v.rule === "keys-distinct"),
+    "duplicate citationId on a page must be refused",
+  );
+  assert.ok(
+    contracts.checkRules({ entries: [entryA, entryA], citations: [] }).some((v) => v.rule === "keys-distinct"),
+    "duplicate entry ref.id on a page must be refused",
+  );
+  const dupFollowUp: contracts.LedgerEntryView = {
+    ...entryA,
+    standing: "user_confirmed",
+    followUps: [
+      {
+        entryId: "fu-dup-1",
+        relation: "confirms",
+        authority: "owner",
+        effective: true,
+        producer: ACTOR_OWNER,
+        observedAt: "2026-12-22T10:01:00.000Z",
+        citationId: "cite-dup-1",
+      },
+      {
+        entryId: "fu-dup-1",
+        relation: "confirms",
+        authority: "owner",
+        effective: false,
+        producer: ACTOR_OWNER,
+        observedAt: "2026-12-22T10:02:00.000Z",
+        citationId: "cite-dup-1",
+      },
+    ],
+  };
+  assert.ok(
+    contracts.checkRules(dupFollowUp).some((v) => v.rule === "keys-distinct"),
+    "duplicate followUp entryId must be refused",
+  );
+});
+
+// Why: a verified birth check present on the page must bind to the entry's follows target with the matching
+// outcome (passed for confirms, failed for refutes) or, otherwise, pass for one of the entry's own evidence items.
+test("entry-standing enforces verified birth check outcome and subject binding when the check is on the page", () => {
+  const trustedService: contracts.ActorRef = { instanceId: "inst-1", actorId: "checker-1", kind: "service" };
+
+  const makeCheck = (id: string, subjectId: string, outcome: "passed" | "failed"): contracts.LedgerEntryView => ({
+    ref: makeRef("ledger_entry", id),
+    body: {
+      variant: "fact",
+      statement: `Check ${outcome} on ${subjectId}.`,
+      factType: "ci_check",
+      subjectId,
+      outcome,
+      evidence: [],
+    },
+    producer: trustedService,
+    observedAt: "2026-12-22T10:00:30.000Z",
+    committedAt: "2026-12-22T10:00:31.000Z",
+    disputed: false,
+    followUps: [],
+    labels: CLEAN_LABELS,
+  });
+
+  // 1. Verified correction refuting ev-1: requires failed check with subjectId === "ev-1".
+  const refutingCorrection: contracts.LedgerEntryView = {
+    ref: makeRef("ledger_entry", "ev-100"),
+    body: {
+      variant: "correction",
+      statement: "Original claim is false.",
+      reason: "Verification check failed.",
+      basis: { variant: "verified", checkId: "chk-100" },
+      follows: { entryId: "ev-1", relation: "refutes" },
+      evidence: [],
+    },
+    producer: trustedService,
+    observedAt: "2026-12-22T10:01:00.000Z",
+    committedAt: "2026-12-22T10:01:01.000Z",
+    standing: "verified",
+    disputed: false,
+    followUps: [],
+    labels: CLEAN_LABELS,
+  };
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", {
+      entries: [refutingCorrection, makeCheck("chk-100", "ev-1", "failed")],
+      citations: [],
+    }).ok,
+    true,
+    "verified refuting correction with failed check on target must pass",
+  );
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", {
+      entries: [refutingCorrection, makeCheck("chk-100", "ev-1", "passed")],
+      citations: [],
+    }).ok,
+    false,
+    "verified refuting correction with passed check must be refused",
+  );
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", {
+      entries: [refutingCorrection, makeCheck("chk-100", "ev-other", "failed")],
+      citations: [],
+    }).ok,
+    false,
+    "verified refuting correction with check on wrong target must be refused",
+  );
+
+  // 2. Verified claim confirming ev-1: requires passed check with subjectId === "ev-1".
+  const confirmingClaim: contracts.LedgerEntryView = {
+    ref: makeRef("ledger_entry", "ev-101"),
+    body: {
+      variant: "claim",
+      statement: "Original claim holds.",
+      basis: { variant: "verified", checkId: "chk-101" },
+      follows: { entryId: "ev-1", relation: "confirms" },
+      evidence: [],
+    },
+    producer: trustedService,
+    observedAt: "2026-12-22T10:01:00.000Z",
+    committedAt: "2026-12-22T10:01:01.000Z",
+    standing: "verified",
+    disputed: false,
+    followUps: [],
+    labels: CLEAN_LABELS,
+  };
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", {
+      entries: [confirmingClaim, makeCheck("chk-101", "ev-1", "passed")],
+      citations: [],
+    }).ok,
+    true,
+  );
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", {
+      entries: [confirmingClaim, makeCheck("chk-101", "ev-1", "failed")],
+      citations: [],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", {
+      entries: [confirmingClaim, makeCheck("chk-101", "ev-other", "passed")],
+      citations: [],
+    }).ok,
+    false,
+  );
+
+  // 3. Verified claim without confirms/refutes: requires passed check whose subjectId is one of its own evidence items.
+  const standaloneClaimEmptyEvidence: contracts.LedgerEntryView = {
+    ref: makeRef("ledger_entry", "ev-102"),
+    body: {
+      variant: "claim",
+      statement: "Artifact matches build.",
+      basis: { variant: "verified", checkId: "chk-102" },
+      evidence: [],
+    },
+    producer: trustedService,
+    observedAt: "2026-12-22T10:01:00.000Z",
+    committedAt: "2026-12-22T10:01:01.000Z",
+    standing: "verified",
+    disputed: false,
+    followUps: [],
+    labels: CLEAN_LABELS,
+  };
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", {
+      entries: [standaloneClaimEmptyEvidence, makeCheck("chk-102", "art-1", "passed")],
+      citations: [],
+    }).ok,
+    false,
+    "verified claim with empty evidence must be refused when its check is on the page",
+  );
+
+  const standaloneClaimWithEvidence: contracts.LedgerEntryView = {
+    ...standaloneClaimEmptyEvidence,
+    body: {
+      variant: "claim",
+      statement: "Artifact matches build.",
+      basis: { variant: "verified", checkId: "chk-102" },
+      evidence: [{ variant: "object", ref: makeRef("artifact", "art-1", "urn:factory:common:Text:1") }],
+    },
+  };
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", {
+      entries: [standaloneClaimWithEvidence, makeCheck("chk-102", "art-1", "passed")],
+      citations: [],
+    }).ok,
+    true,
+    "verified claim with passed check on its own evidence item must pass",
+  );
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", {
+      entries: [standaloneClaimWithEvidence, makeCheck("chk-102", "art-other", "passed")],
+      citations: [],
+    }).ok,
+    false,
+    "verified claim with passed check on an unrelated subject must be refused",
+  );
+
+  // 4. When the check is not on the page, the entry is still accepted (proven when written).
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", {
+      entries: [standaloneClaimWithEvidence],
+      citations: [],
+    }).ok,
+    true,
+  );
+});

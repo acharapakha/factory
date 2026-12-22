@@ -7391,7 +7391,7 @@ const schema76 = {
   $id: "urn:factory:evidence:LedgerEntryView:1",
   title: "LedgerEntryView",
   description:
-    "A ledger entry as read, with its derived standing, dispute flag and follow-up trail. Machine fact entries have no standing; every other entry kind carries one (rule entry-standing).",
+    "A ledger entry as read, with its derived standing, dispute flag and follow-up trail. Machine fact entries have no standing; every other entry kind carries one (rule entry-standing). Entries in followUps are in ledger order, which the producer of the page guarantees; a check that is not on the page was proven when the entry was written.",
   type: "object",
   additionalProperties: false,
   required: ["ref", "body", "producer", "observedAt", "committedAt", "disputed", "followUps", "labels"],

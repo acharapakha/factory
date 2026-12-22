@@ -7,7 +7,7 @@ import type { EntryStanding } from "../evidence/EntryStanding.ts";
 import type { EvidenceBody } from "../evidence/EvidenceBody.ts";
 
 /**
- * A ledger entry as read, with its derived standing, dispute flag and follow-up trail. Machine fact entries have no standing; every other entry kind carries one (rule entry-standing).
+ * A ledger entry as read, with its derived standing, dispute flag and follow-up trail. Machine fact entries have no standing; every other entry kind carries one (rule entry-standing). Entries in followUps are in ledger order, which the producer of the page guarantees; a check that is not on the page was proven when the entry was written.
  */
 export interface LedgerEntryView {
   ref: Ref;

@@ -359,7 +359,7 @@
       "family": "evidence",
       "name": "LedgerEntryView",
       "major": 1,
-      "digest": "sha256:c38f917a2144484d80db496eae1569e37222064744a662848c8b8f4d4f5ebcf5"
+      "digest": "sha256:3eeda47b9f952be125291fcaf68fea83f95e2f713baa30371ef6d41307117430"
     },
     "urn:factory:evidence:Observation:1": {
       "family": "evidence",
@@ -1469,7 +1469,7 @@
       "family": "tools",
       "name": "EvidenceView",
       "major": 1,
-      "digest": "sha256:ec591706708e1971daa179e49144bdf6b06157592bd1909f2a0a898cb5c30f0f"
+      "digest": "sha256:8454f4a3ef70dd0b6c9319818ad37ed36a471b79f6cc0156f82da328f9a80713"
     },
     "urn:factory:tools:GetWorkContextInput:1": {
       "family": "tools",
@@ -3204,7 +3204,7 @@
       "inputSchemaId": "urn:factory:tools:EvidenceReadInput:1",
       "inputDigest": "sha256:b69b1f17be903698b16a59939fa04d9240ab13653a563548396c91e276a2d49e",
       "outputSchemaId": "urn:factory:tools:EvidenceView:1",
-      "outputDigest": "sha256:ec591706708e1971daa179e49144bdf6b06157592bd1909f2a0a898cb5c30f0f",
+      "outputDigest": "sha256:8454f4a3ef70dd0b6c9319818ad37ed36a471b79f6cc0156f82da328f9a80713",
       "outageSafe": false
     },
     {
