@@ -7,7 +7,7 @@ imports: [kernel, contracts]
 external:
   - { name: yaml, verdict: direct, reason: "read work-type packs in tests", dev: true }
 entries: ["."]
-machines: [intake_record, item, stage_traversal, task, follow_up]
+machines: [intake_record, item, stage_traversal, task, follow_up, check_in_trigger, check_in_action]
 ---
 
 # domain-work (domain)
@@ -16,13 +16,14 @@ Decides how a work item moves: which intake records may be admitted, which stage
 
 ## Boundary
 
-- **Owns:** intake records and admission, items, stage traversals, tasks (assignments), follow-up proposals, edge counters and caps, item links and lineage depth, joins.
+- **Owns:** intake records and admission, items, stage traversals, tasks (assignments), follow-up proposals, edge counters and caps, item links and lineage depth, joins, check-in gates.
 - **Does not own:** runs and turns (`domain-runs`), effect operations and receipts (`domain-effects`), gate verdicts (`domain-decisions`; they arrive here as events), leases (`domain-leases`), steer messages (`domain-channel`), the work-type data itself (packs).
-- **May import:** `kernel`, `contracts` (types only so far). Pure: no I/O, no Temporal, no SQL, no clock, randomness or locale (check C4). Generated work transitions use the kernel transition helper.
+- **May import:** `kernel`, `contracts` (types and check-in input validation). Pure: no I/O, no Temporal, no SQL, no clock, randomness or locale (check C4). Generated work transitions use the kernel transition helper.
 
 ## Interface
 
 - `intakeTransition`, `itemTransition`, `stageTransition`, `taskTransition`, `followUpTransition`: each a kernel `Transition<State, Event, WorkEffect, InvalidTransition>` over its machine, with the state and event unions exported beside it. An event a state does not accept, or one whose guards all fail, returns `{ rejected: "invalid_transition", state, event }`, never a silent no-op. A state carries only its own data; guards are computed from the state and the event.
+- `checkInTriggerTransition` collects against one designated turn and a fixed cutoff, marks the head ready for assessment, and invalidates collection or assessment on cancellation. `checkInActionTransition` applies a single assessment or verified owner decision. Advice applies only after its scoped acceptance. The interpreter retains the queue, serializes gate and item events, and verifies the authority of host observations and receipts.
 - Exported beside them: the value types their states and events carry (`IntakeRecordRef`, `TraversalRef`, `WorkTypeRef`, `FollowUpProposal`, outcomes and reasons) and `InvalidTransition`.
 - `WorkEffect`: the closed union of what a transition asks the interpreter to do. Activities (admission and stage runtime selection, fencing a traversal's runs, creating assignments, requesting gates, a check-in assessment, voiding approvals, admitting a linked follow-up), Rule W releases (each task wait releases the turn slot and either releases run leases or transfers them to a declared verification step, which releases them on exit), cancels of tasks, runs and human steps, a signal to each linked waiter, an event for the item, the observe-window timer, and facts (`WorkFact`, such as the wait-for edge of a queued lease) recorded beside the transition.
 - Cancel reaches every child: a cancelled item emits `cancel_task` for each open task its `human_cancel` event names, and voids its approvals; a cancelled task emits `cancel_run` for its run and `cancel_human_step` for an open human step.
@@ -38,7 +39,7 @@ Decides how a work item moves: which intake records may be admitted, which stage
 
 ## State
 
-Machines `intake_record`, `item`, `stage_traversal`, `task` and `follow_up`: the files in `machines/`, with their transition tables generated into `src/machines/` by `sim gen`. Nothing is stored here; the interpreting workflow holds the states.
+Machines `intake_record`, `item`, `stage_traversal`, `task`, `follow_up`, `check_in_trigger` and `check_in_action`: the files in `machines/`, with their transition tables generated into `src/machines/` by `sim gen`. Nothing is stored here; the interpreting workflow holds the states.
 
 ## Language
 
