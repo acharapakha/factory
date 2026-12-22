@@ -10,19 +10,34 @@ test("no package entry opens a transaction", () => {
   assert.deepEqual(manifest.exports, { ".": "./src/index.ts", "./migrate": "./src/migrate.ts" });
   assert.deepEqual(Object.keys(root), [
     "acceptCommand",
+    "admitCapacitySlot",
     "listCitations",
     "listPositions",
+    "listUsageEntries",
     "openRepositories",
+    "readCapacityPools",
     "readItem",
+    "readItemManifest",
     "readLedger",
+    "readQuotaState",
+    "readRuntimeProfile",
     "readSettingsLayer",
     "readStageOutputs",
+    "readStageRuntime",
     "readiness",
     "recordActivity",
+    "recordCapacityPool",
     "recordCitation",
+    "recordItemManifest",
     "recordItemTransition",
+    "recordQuotaObservation",
+    "recordRuntimeRelease",
     "recordSettingsLayer",
     "recordSnapshot",
+    "recordStageRuntime",
+    "recordUsageEntry",
+    "releaseCapacitySlot",
+    "revokeRuntimeRelease",
   ]);
   assert.deepEqual(Object.keys(migrate), ["migrationPlan"]);
 });
@@ -37,7 +52,10 @@ test("only statement modules declare SQL and only the live suite uses the proof 
     if (!path.endsWith(".ts") || path === "tests/entries.test.ts") continue;
     const source = readFileSync(new URL(path, base), "utf8");
     if (/["'][^"']*\/declare\.ts["']/.test(source)) {
-      assert.match(path, /^src\/statements\/(core|delivery|evidence|settings|items|citations|ledger)\.ts$/);
+      assert.match(
+        path,
+        /^src\/statements\/(core|delivery|evidence|settings|items|citations|ledger|releases|capacity)\.ts$/,
+      );
       declarations.push(path);
     }
     if (source.replace(/export \{[^}]*\} from "\.\/declare\.ts";/g, "").includes("declareForLiveProofOnly"))
