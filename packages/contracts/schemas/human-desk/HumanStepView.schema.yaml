@@ -1,0 +1,62 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:HumanStepView:1
+title: HumanStepView
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Response of GET /v1/projects/{projectId}/human-steps/{id}: state, instructions, paged reports,
+  last verification observation, next check time and paged waiting tasks. Requires a human assignee
+  and instructions whenever the step waits for the person (rule human-step-view).
+type: object
+additionalProperties: false
+required: [stepId, projectId, state, recipe, assignee, reports, waiters, createdAt]
+properties:
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  state:
+    type: string
+    enum: [preparing, with_human, reported, verifying, done, cancelled]
+  recipe: { $ref: "urn:factory:human-desk:HumanStepRecipe:1" }
+  assignee: { $ref: "urn:factory:common:ActorRef:1" }
+  instructions: { $ref: "urn:factory:human-desk:Instructions:1" }
+  reports:
+    type: object
+    additionalProperties: false
+    required: [items]
+    properties:
+      items:
+        type: array
+        maxItems: 100
+        items:
+          type: object
+          additionalProperties: false
+          required: [reportId, outcome, text, disposition, receivedAt]
+          properties:
+            reportId: { $ref: "urn:factory:common:Id:1" }
+            outcome: { type: string, enum: [done, failed, unsure] }
+            text: { type: string, minLength: 1, maxLength: 8192 }
+            outputCitationRef: { $ref: "urn:factory:common:Id:1" }
+            disposition: { type: string, enum: [accepted, late_report, report_while_checking] }
+            receivedAt: { $ref: "urn:factory:common:Instant:1" }
+      nextCursor: { type: string, pattern: "^[A-Za-z0-9_-]{1,512}$" }
+  lastObservation: { $ref: "urn:factory:human-desk:ExternalObservation:1" }
+  nextCheckAt: { $ref: "urn:factory:common:Instant:1" }
+  waiters:
+    type: object
+    additionalProperties: false
+    required: [items]
+    properties:
+      items:
+        type: array
+        maxItems: 200
+        items:
+          type: object
+          additionalProperties: false
+          required: [assignmentId, itemId]
+          properties:
+            assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+            itemId: { $ref: "urn:factory:common:ItemId:1" }
+            endedAs: { type: string, enum: [done, cancelled] }
+      nextCursor: { type: string, pattern: "^[A-Za-z0-9_-]{1,512}$" }
+  createdAt: { $ref: "urn:factory:common:Instant:1" }
+  closedReason: { type: string, enum: [item_cancelled, owner_cancelled] }

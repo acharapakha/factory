@@ -1,0 +1,19 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:RecordStepReceipt:1
+title: RecordStepReceipt
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Result of humanDesk.recordStep.v1: the recorded fact reference, the count of waiters notified, and the
+  commit timestamp.
+type: object
+additionalProperties: false
+required: [stepId, factRef, notifiedWaiters, recordedAt]
+properties:
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  factRef: { $ref: "urn:factory:common:Id:1" }
+  notifiedWaiters:
+    type: integer
+    minimum: 0
+    maximum: 9007199254740991
+  recordedAt: { $ref: "urn:factory:common:Instant:1" }

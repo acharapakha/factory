@@ -1,0 +1,17 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:HumanStepRefusal:1
+title: HumanStepRefusal
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Typed refusal returned when a human step cannot be opened or joined, covering unsupported steps,
+  invalid parameters, detected secrets and prior owner cancellation. Carries closed codes only,
+  with no free text; the message is rendered where it is shown.
+type: object
+additionalProperties: false
+required: [refused, reason]
+properties:
+  refused: { const: true }
+  reason:
+    type: string
+    enum: [unsupported_step, invalid_parameters, secret_detected, declined_by_owner]

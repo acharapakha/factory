@@ -1,0 +1,11 @@
+{
+  "value": {
+    "leaseId": "lease-1",
+    "resourceIds": ["res-1"],
+    "leaseGeneration": 1,
+    "itemId": "item-1",
+    "assignmentId": "asgn-1",
+    "verificationRef": "step-1",
+    "holdDeadline": "2026-12-22T14:00:00.000Z"
+  }
+}

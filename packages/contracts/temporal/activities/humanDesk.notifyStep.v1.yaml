@@ -6,7 +6,7 @@ callers:
   - humanDesk.HumanStepWorkflow
 input: urn:factory:human-desk:StepNotificationRequest:1
 output: urn:factory:human-desk:StepNotificationReceipt:1
-identity: stepKey
+identity: stepNoticeSeq
 authority: workflowControl
 evidence:
   - HumanStepNotified
