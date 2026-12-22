@@ -32,6 +32,8 @@ export type { RunId } from "./types/common/RunId.ts";
 export type { Scope } from "./types/common/Scope.ts";
 export type { Text } from "./types/common/Text.ts";
 export type { TurnSeq } from "./types/common/TurnSeq.ts";
+export type { RecordSummaryRequest } from "./types/context/RecordSummaryRequest.ts";
+export type { RecordSummaryResult } from "./types/context/RecordSummaryResult.ts";
 export type { EffectOperation } from "./types/effects/EffectOperation.ts";
 export type { EffectProposal } from "./types/effects/EffectProposal.ts";
 export type { EffectStep } from "./types/effects/EffectStep.ts";
@@ -118,6 +120,7 @@ export type { ReviewedPlan } from "./types/publication/ReviewedPlan.ts";
 export type { ReviewedPlanRef } from "./types/publication/ReviewedPlanRef.ts";
 export type { DivergenceReport } from "./types/recovery/DivergenceReport.ts";
 export type { IngestionDisposition } from "./types/recovery/IngestionDisposition.ts";
+export type { IngestRequest } from "./types/recovery/IngestRequest.ts";
 export type { ReconciliationScope } from "./types/recovery/ReconciliationScope.ts";
 export type { AdmissionScope } from "./types/releases/AdmissionScope.ts";
 export type { ApprovalResolved } from "./types/releases/ApprovalResolved.ts";
@@ -167,6 +170,7 @@ export type { QuarantineRequest } from "./types/remediation/QuarantineRequest.ts
 export type { RebuildDerivedRequest } from "./types/remediation/RebuildDerivedRequest.ts";
 export type { RemediationDisposition } from "./types/remediation/RemediationDisposition.ts";
 export type { RotationVerificationRequest } from "./types/remediation/RotationVerificationRequest.ts";
+export type { SecretDetectedEvent } from "./types/remediation/SecretDetectedEvent.ts";
 export type { TombstoneRequest } from "./types/remediation/TombstoneRequest.ts";
 export type { LeaseReleaseDisposition } from "./types/resources/LeaseReleaseDisposition.ts";
 export type { LeaseReleaseRequest } from "./types/resources/LeaseReleaseRequest.ts";
@@ -293,6 +297,7 @@ export {
   validateText,
   validateTurnSeq,
 } from "./validators/common.js";
+export { validateRecordSummaryRequest, validateRecordSummaryResult } from "./validators/context.js";
 export {
   validateEffectOperation,
   validateEffectProposal,
@@ -399,6 +404,7 @@ export {
 export {
   validateDivergenceReport,
   validateIngestionDisposition,
+  validateIngestRequest,
   validateReconciliationScope,
 } from "./validators/recovery.js";
 export {
@@ -452,6 +458,7 @@ export {
   validateRebuildDerivedRequest,
   validateRemediationDisposition,
   validateRotationVerificationRequest,
+  validateSecretDetectedEvent,
   validateTombstoneRequest,
 } from "./validators/remediation.js";
 export { validateLeaseReleaseDisposition, validateLeaseReleaseRequest } from "./validators/resources.js";

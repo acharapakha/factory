@@ -1,8 +1,11 @@
 {
   "value": {
+    "variant": "detect",
     "projectId": "proj-1",
-    "targetRef": "art-1",
-    "reason": "secret leaked",
+    "detectionId": "det-1",
+    "ruleId": "anthropic-oauth-token",
+    "targets": ["ev-1"],
+    "outsideCopies": [],
     "causation": {
       "variant": "command",
       "commandId": "cmd-1",

@@ -1,10 +1,10 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:recovery:DivergenceReport:1
 title: DivergenceReport
-$comment: >-
-  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
 description: >-
-  The result of recovery.checkDivergence.v1: the scope is consistent, or flagged with at least one divergence, each naming its check and subject. A report never changes control state.
+  The result of recovery.checkDivergence.v1: the scope is consistent (with no unread checks), flagged with
+  at least one divergence (and any checks that did not finish), or incomplete when no divergence was found
+  but at least one check could not be read. A report never changes control state.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
@@ -15,6 +15,12 @@ oneOf:
       variant: { const: consistent }
       scope: { $ref: "urn:factory:recovery:ReconciliationScope:1" }
       checkedAt: { $ref: "urn:factory:common:Instant:1" }
+      unread:
+        type: array
+        maxItems: 0
+        uniqueItems: true
+        x-factory-set: true
+        items: { type: string, enum: [R-1, R-2, R-4, R-5, R-6, R-7, R-9, R-10] }
   - type: object
     additionalProperties: false
     required: [variant, scope, checkedAt, divergences]
@@ -31,5 +37,23 @@ oneOf:
           required: [divergenceId, check, subjectId]
           properties:
             divergenceId: { $ref: "urn:factory:common:Id:1" }
-            check: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+            check: { type: string, enum: [R-1, R-2, R-4, R-5, R-6, R-7, R-9, R-10] }
             subjectId: { $ref: "urn:factory:common:Id:1" }
+      unread:
+        type: array
+        uniqueItems: true
+        x-factory-set: true
+        items: { type: string, enum: [R-1, R-2, R-4, R-5, R-6, R-7, R-9, R-10] }
+  - type: object
+    additionalProperties: false
+    required: [variant, scope, checkedAt, unread]
+    properties:
+      variant: { const: incomplete }
+      scope: { $ref: "urn:factory:recovery:ReconciliationScope:1" }
+      checkedAt: { $ref: "urn:factory:common:Instant:1" }
+      unread:
+        type: array
+        minItems: 1
+        uniqueItems: true
+        x-factory-set: true
+        items: { type: string, enum: [R-1, R-2, R-4, R-5, R-6, R-7, R-9, R-10] }

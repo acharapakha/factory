@@ -1,0 +1,16 @@
+{
+  "value": {
+    "variant": "detect",
+    "projectId": "proj-1",
+    "detectionId": "det-1",
+    "ruleId": "anthropic-oauth-token",
+    "targets": [],
+    "outsideCopies": [],
+    "causation": {
+      "variant": "command",
+      "commandId": "cmd-1",
+      "correlationId": "cor-1"
+    }
+  },
+  "rejectedBy": "quarantine-targets"
+}

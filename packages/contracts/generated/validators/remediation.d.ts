@@ -3,6 +3,7 @@ import type { QuarantineRequest } from "../types/remediation/QuarantineRequest.t
 import type { RebuildDerivedRequest } from "../types/remediation/RebuildDerivedRequest.ts";
 import type { RemediationDisposition } from "../types/remediation/RemediationDisposition.ts";
 import type { RotationVerificationRequest } from "../types/remediation/RotationVerificationRequest.ts";
+import type { SecretDetectedEvent } from "../types/remediation/SecretDetectedEvent.ts";
 import type { TombstoneRequest } from "../types/remediation/TombstoneRequest.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
@@ -15,4 +16,5 @@ export declare const validateQuarantineRequest: Validator<QuarantineRequest>;
 export declare const validateRebuildDerivedRequest: Validator<RebuildDerivedRequest>;
 export declare const validateRemediationDisposition: Validator<RemediationDisposition>;
 export declare const validateRotationVerificationRequest: Validator<RotationVerificationRequest>;
+export declare const validateSecretDetectedEvent: Validator<SecretDetectedEvent>;
 export declare const validateTombstoneRequest: Validator<TombstoneRequest>;

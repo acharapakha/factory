@@ -8,9 +8,10 @@
     "divergences": [
       {
         "divergenceId": "div-1",
-        "check": "orphan_receipt",
-        "subjectId": "op-1"
+        "check": "R-1",
+        "subjectId": "item-1"
       }
-    ]
+    ],
+    "unread": ["R-10"]
   }
 }

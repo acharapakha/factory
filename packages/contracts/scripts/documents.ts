@@ -34,10 +34,14 @@ function findUp(from: string, name: string): string {
 export function formatText(input: string, file: string): string {
   const biome = createRequire(import.meta.url).resolve("@biomejs/biome/bin/biome");
   const config = findUp(import.meta.dirname, "biome.json");
-  const r = spawnSync(process.execPath, [biome, "format", "--config-path", config, `--stdin-file-path=${file}`], {
-    input,
-    encoding: "utf8",
-  });
+  const r = spawnSync(
+    process.execPath,
+    [biome, "check", "--write", "--config-path", config, `--stdin-file-path=${file}`],
+    {
+      input,
+      encoding: "utf8",
+    },
+  );
   if (r.status !== 0) throw new Error(`biome format failed on ${file}: ${r.stderr || r.stdout}`);
   return r.stdout;
 }

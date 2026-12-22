@@ -1,0 +1,12 @@
+{
+  "value": {
+    "variant": "contain",
+    "projectId": "proj-1",
+    "detectionId": "det-1",
+    "causation": {
+      "variant": "command",
+      "commandId": "cmd-2",
+      "correlationId": "cor-1"
+    }
+  }
+}

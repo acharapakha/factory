@@ -17,6 +17,16 @@
         }
       }
     },
+    "fact.remediation.secret_detected.v1": {
+      "address": "project.{projectId}.remediation.secret_detected.v1",
+      "description": "Internal fact subject of factory.remediation.secret_detected.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": {
+        "factory.remediation.secret_detected.v1": {
+          "$ref": "#/components/messages/factory.remediation.secret_detected.v1"
+        }
+      }
+    },
     "projectEvents": {
       "address": "/v1/projects/{projectId}/events",
       "description": "The public server-sent event stream of a project's committed facts, after authorization. Each event's id: field is its StreamCursor; a client resumes with Last-Event-ID, and an expired cursor is answered with cursor_expired and a fresh StreamSnapshot.",
@@ -24,6 +34,9 @@
       "messages": {
         "factory.settings.snapshot_activated.v1": {
           "$ref": "#/components/messages/factory.settings.snapshot_activated.v1"
+        },
+        "factory.remediation.secret_detected.v1": {
+          "$ref": "#/components/messages/factory.remediation.secret_detected.v1"
         }
       }
     },
@@ -46,11 +59,22 @@
         { "$ref": "#/channels/fact.settings.snapshot_activated.v1/messages/factory.settings.snapshot_activated.v1" }
       ]
     },
+    "publish.factory.remediation.secret_detected.v1": {
+      "action": "send",
+      "summary": "remediation publishes each committed factory.remediation.secret_detected.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.remediation.secret_detected.v1" },
+      "messages": [
+        { "$ref": "#/channels/fact.remediation.secret_detected.v1/messages/factory.remediation.secret_detected.v1" }
+      ]
+    },
     "streamProjectEvents": {
       "action": "send",
       "summary": "The API streams each permitted fact to a subscribed client.",
       "channel": { "$ref": "#/channels/projectEvents" },
-      "messages": [{ "$ref": "#/channels/projectEvents/messages/factory.settings.snapshot_activated.v1" }]
+      "messages": [
+        { "$ref": "#/channels/projectEvents/messages/factory.settings.snapshot_activated.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.remediation.secret_detected.v1" }
+      ]
     },
     "wake": {
       "action": "send",
@@ -241,6 +265,21 @@
             "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
             "topic": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}$" },
             "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" }
+          }
+        }
+      },
+      "SecretDetectedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "SecretDetectedEvent",
+          "description": "The payload of the remediation.secret_detected.v1 event: identifies a secret detection, its rule, and the number of marked targets, with no secret or record content.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["detectionId", "ruleId", "targetCount"],
+          "properties": {
+            "detectionId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "ruleId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "targetCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
           }
         }
       },
@@ -495,6 +534,59 @@
             "data": { "$ref": "#/components/schemas/SettingsSnapshotActivatedEvent_v1/schema" }
           }
         }
+      },
+      "FactEventOfSecretDetectedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfSecretDetectedEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:remediation:SecretDetectedEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/SecretDetectedEvent_v1/schema" }
+          }
+        }
       }
     },
     "messages": {
@@ -507,6 +599,16 @@
         "x-factory-aggregate": "settings",
         "x-factory-producer": "settings",
         "x-factory-consumers": ["pipeline", "session", "gateway", "proxy", "scheduling"]
+      },
+      "factory.remediation.secret_detected.v1": {
+        "name": "factory.remediation.secret_detected.v1",
+        "summary": "A secret detection quarantined targets and awaits owner notification.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfSecretDetectedEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "remediation",
+        "x-factory-producer": "remediation",
+        "x-factory-consumers": ["human-desk"]
       },
       "WakeMessage": {
         "name": "WakeMessage",

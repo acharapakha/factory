@@ -1,0 +1,7 @@
+{
+  "value": {
+    "detectionId": "det-1",
+    "ruleId": "anthropic-oauth-token",
+    "targetCount": 2
+  }
+}

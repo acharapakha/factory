@@ -55,6 +55,7 @@ export const RULES = [
   "usage-correction",
   "tool-privileged",
   "correction-chain",
+  "quarantine-targets",
   ...WORK_RULES,
 ] as const;
 export type RuleName = (typeof RULES)[number];
@@ -1190,6 +1191,26 @@ function fieldValues(value: unknown, field: string): [string, string][] {
   return out;
 }
 
+/** A quarantine detect request must name at least one stored target or outside copy. */
+function quarantineTargets(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    node.variant !== "detect" ||
+    typeof node.detectionId !== "string" ||
+    !Array.isArray(node.targets) ||
+    !Array.isArray(node.outsideCopies)
+  ) {
+    return [];
+  }
+  if (node.targets.length > 0 || node.outsideCopies.length > 0) return [];
+  return [
+    {
+      rule: "quarantine-targets",
+      path,
+      what: "a quarantine detect request must name at least one target or outside copy",
+    },
+  ];
+}
+
 function pointer(key: string): string {
   return key.replaceAll("~", "~0").replaceAll("/", "~1");
 }
@@ -1260,6 +1281,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...toolAudience(node, path),
       ...usageCorrection(node, path),
       ...toolPrivileged(node, path),
+      ...quarantineTargets(node, path),
       ...workRules(node, path, context.meter),
     ]) {
       out.push(violation);

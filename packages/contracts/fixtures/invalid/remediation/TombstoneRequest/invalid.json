@@ -1,7 +1,9 @@
 {
   "value": {
     "projectId": "proj-1",
-    "targetRef": "art-1",
+    "detectionId": "det-1",
+    "entryId": "ev-1",
+    "reasonCode": "secret_leak",
     "causation": {
       "variant": "command",
       "commandId": "cmd-1",

@@ -1,7 +1,9 @@
 {
   "value": {
+    "variant": "clear",
     "projectId": "proj-1",
-    "targetRef": "art-1",
+    "detectionId": "det-1",
+    "approvalId": "app-1",
     "reason": "",
     "causation": {
       "variant": "command",

@@ -1,8 +1,12 @@
 {
   "value": {
     "projectId": "proj-1",
-    "credentialRef": "cred-1",
-    "rotatedAt": "not-an-instant"
+    "detectionId": "det-1",
+    "causation": {
+      "variant": "command",
+      "commandId": "cmd-1",
+      "correlationId": "cor-1"
+    }
   },
   "rejectedBy": "schema"
 }

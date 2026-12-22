@@ -1,14 +1,34 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:remediation:RemediationDisposition:1
 title: RemediationDisposition
-$comment: >-
-  lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
-  Result of a remediation activity: the remediation record ID, state and completion timestamp.
+  Result of a remediation activity: the remediation record ID, current secret remediation state, completion
+  timestamp, affected run IDs, ledger entries still to tombstone, and optional rotation check outcome.
 type: object
 additionalProperties: false
-required: [remediationId, state, completedAt]
+required: [remediationId, state, completedAt, affectedRunIds, remaining]
 properties:
   remediationId: { $ref: "urn:factory:common:Id:1" }
-  state: { type: string, enum: [applied, verified, pending] }
+  state:
+    type: string
+    enum:
+      - clean
+      - quarantined
+      - contained
+      - rotated_verified
+      - tombstoned
+      - derived_rebuilt
+      - closed
+      - cleared_false_positive
   completedAt: { $ref: "urn:factory:common:Instant:1" }
+  affectedRunIds:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:RunId:1" }
+  remaining:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }
+  rotation: { type: string, enum: [verified, still_active] }
