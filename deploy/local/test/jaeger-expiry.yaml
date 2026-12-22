@@ -1,0 +1,6 @@
+# Exercise idle expiry in CI without exposing a retention override in the stack.
+services:
+  jaeger:
+    environment:
+      TRACE_TTL: 60s
+      TRACE_MAINTENANCE: 10s

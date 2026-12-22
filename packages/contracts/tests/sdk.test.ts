@@ -31,12 +31,20 @@ test("only ready routes are callable, with scoped paths, queries and one depreca
   const notices: string[] = [];
   const client = sdk.createClient({ ...options, onDeprecation: (notice: string) => notices.push(notice) });
   assert.deepEqual(Object.keys(client).sort(), [
+    "acquireLease",
     "awaitDisposition",
+    "forceReleaseLease",
     "getCommand",
+    "getLeaseQueuePosition",
     "getMachineCommand",
     "getSpend",
     "getVersions",
     "getWorkContext",
+    "listLeases",
+    "registerResource",
+    "releaseLease",
+    "renewLease",
+    "retireResource",
   ]);
   const headers = { Deprecation: "@1800000000", Sunset: "Fri, 01 Jan 2027 00:00:00 GMT" };
   const requests = replies(

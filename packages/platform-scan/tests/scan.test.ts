@@ -2,16 +2,18 @@
 // pinned binary (fetched and checksum-verified by scripts/fetch-gitleaks.ts).
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { FACTORY_RULE_IDS, type Finding, openScanner, type Scanner } from "../src/index.ts";
+import { types } from "node:util";
+import { runInNewContext } from "node:vm";
+import { FACTORY_RULE_IDS, type Finding, openScanner, type TrustedScanner } from "../src/index.ts";
 import { binaryPath, NEAR_MISSES, PLACEHOLDER, PROVIDER_TOKENS } from "./support/fixtures.ts";
 
 const text = (value: string): Uint8Array => new TextEncoder().encode(value);
 
-async function scanner(limits?: Parameters<typeof openScanner>[0]["limits"]): Promise<Scanner> {
+async function scanner(limits?: Parameters<typeof openScanner>[0]["limits"]): Promise<TrustedScanner> {
   const opened = await openScanner(limits === undefined ? { binaryPath } : { binaryPath, limits });
   assert.ok(opened.ok, `openScanner failed: ${JSON.stringify(opened)}`);
   return opened.value;
@@ -84,6 +86,197 @@ describe("provider token formats", () => {
 
   test("clean input gives no findings", async () => {
     assert.deepEqual(await findings("nothing to see here\n"), []);
+  });
+
+  test("scan accepts Uint8Arrays from another realm", async () => {
+    const bytes: unknown = runInNewContext("new Uint8Array([65])");
+    assert.ok(types.isUint8Array(bytes));
+    assert.deepEqual(await (await scanner()).scan(bytes), { ok: true, value: [] });
+  });
+});
+
+describe("extractSecret", () => {
+  const token = PROVIDER_TOKENS["google-oauth-refresh-token"];
+  const input = `first line\nkey: ${token} after\n`;
+
+  async function firstFinding(source: string): Promise<Finding> {
+    const [finding] = await findings(source);
+    assert.ok(finding);
+    return finding;
+  }
+
+  // The match includes a delimiter. Only the capture belongs in the store, even after a later audited read.
+  test("a saved finding delivers only the secret until the asynchronous write finishes", async () => {
+    const finding = structuredClone(await firstFinding(input));
+    const bytes = text(input);
+    const seen: Uint8Array[] = [];
+    const result = await (await scanner()).extractSecret(bytes, finding, async (secret) => {
+      await Promise.resolve();
+      assert.equal(secret.buffer.byteLength, secret.byteLength);
+      assert.ok(Buffer.from(token).equals(secret));
+      seen.push(secret);
+    });
+    assert.deepEqual(result, { ok: true, value: undefined });
+    assert.equal(seen.length, 1);
+    assert.ok(seen[0]?.every((byte) => byte === 0));
+    assert.ok(Buffer.from(input).equals(bytes));
+  });
+
+  test("the temporary workspace is gone before the consumer starts", async () => {
+    const finding = await firstFinding(input);
+    const dir = mkdtempSync(join(tmpdir(), "platform-scan-test-"));
+    const previous = process.env.TMPDIR;
+    process.env.TMPDIR = dir;
+    try {
+      let contents: string[] | undefined;
+      const result = await (await scanner()).extractSecret(text(input), finding, () => {
+        contents = readdirSync(dir);
+      });
+      assert.ok(result.ok);
+      assert.deepEqual(contents, []);
+    } finally {
+      if (previous === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previous;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("transferring the secret buffer fails consumption", async () => {
+    const finding = await firstFinding(input);
+    const result = await (await scanner()).extractSecret(text(input), finding, (secret) => {
+      const moved = structuredClone(secret, { transfer: [secret.buffer] });
+      moved.fill(0);
+    });
+    assert.deepEqual(result, { ok: false, error: { kind: "consume-failed" } });
+  });
+
+  // A store may reject with the value itself. Neither the rejection nor live bytes may escape.
+  test("a rejected write clears the buffer and hides the cause", async () => {
+    const finding = await firstFinding(input);
+    const seen: Uint8Array[] = [];
+    const result = await (await scanner()).extractSecret(text(input), finding, async (secret) => {
+      seen.push(secret);
+      throw secret;
+    });
+    assert.deepEqual(result, { ok: false, error: { kind: "consume-failed" } });
+    assert.ok(seen[0]?.every((byte) => byte === 0));
+  });
+
+  // The secret store also reports failed writes as results.
+  test("an unsuccessful store result cannot count as containment", async () => {
+    const finding = await firstFinding(input);
+    const result = await (await scanner()).extractSecret(text(input), finding, async (secret) => ({
+      ok: false,
+      error: secret,
+    }));
+    assert.deepEqual(result, { ok: false, error: { kind: "consume-failed" } });
+  });
+
+  async function refused(source: string | Uint8Array, finding: Finding): Promise<void> {
+    const bytes = typeof source === "string" ? text(source) : source;
+    let called = false;
+    const result = await (await scanner()).extractSecret(bytes, finding, () => {
+      called = true;
+    });
+    assert.equal(called, false);
+    assert.deepEqual(result, { ok: false, error: { kind: "extraction-refused" } });
+  }
+
+  // A position alone cannot distinguish a replacement of exactly the same length.
+  test("a changed input with the same rule and span is refused", async () => {
+    await refused(input.replace("FAKE", "EDIT"), await firstFinding(input));
+  });
+
+  // An audited read may no longer own its bytes after transferring the buffer.
+  test("missing input bytes give a refusal without throwing", async () => {
+    const bytes = new TextEncoder().encode(input);
+    bytes.buffer.transfer();
+    await refused(bytes, await firstFinding(input));
+  });
+
+  async function delivers(source: string, finding: Finding, expected: string): Promise<void> {
+    // The report has room for one of these captures and its length, never both captures.
+    const trusted = await scanner({ maxReportBytes: Buffer.byteLength(expected) + 10 });
+    const matches: boolean[] = [];
+    const result = await trusted.extractSecret(text(source), finding, (secret) => {
+      matches.push(Buffer.from(expected).equals(secret));
+    });
+    assert.deepEqual(result, { ok: true, value: undefined });
+    assert.deepEqual(matches, [true]);
+  }
+
+  const other = token.replace("FAKE", "EDIT");
+  test("two secrets on different lines each deliver only their own bytes", async () => {
+    const source = `key: ${token}\nkey: ${other}\n`;
+    const [first, second] = await findings(source);
+    assert.ok(first && second);
+    await delivers(source, first, token);
+    await delivers(source, second, other);
+  });
+
+  // Both decoded matches have the coordinates of the entire base64 block.
+  const encodedPair = (second: string) => Buffer.from(`key: ${token}\nkey: ${second}\n`).toString("base64");
+
+  test("two rules at the same coordinates each deliver their own capture", async () => {
+    const access = PROVIDER_TOKENS["google-oauth-access-token"];
+    const source = encodedPair(access);
+    const found = await findings(source);
+    const refreshFinding = found.find((f) => f.rule === "google-oauth-refresh-token");
+    const accessFinding = found.find((f) => f.rule === "google-oauth-access-token");
+    assert.ok(refreshFinding && accessFinding);
+    assert.deepEqual(refreshFinding, { ...accessFinding, rule: refreshFinding.rule });
+    await delivers(source, refreshFinding, token);
+    await delivers(source, accessFinding, access);
+  });
+
+  test("different captures for the same rule and coordinates are refused", async () => {
+    const source = encodedPair(other);
+    await refused(source, await firstFinding(source));
+  });
+
+  test("identical captures for the same rule and coordinates are delivered once", async () => {
+    const source = encodedPair(token);
+    await delivers(source, await firstFinding(source), token);
+  });
+
+  test("a multiline capture preserves embedded newlines and multibyte text", async () => {
+    const label = ["RSA", "PRIVATE", "KEY"].join(" ");
+    const capture = `-----BEGIN ${label}-----\n${"FAKE".repeat(45)}\né\n${"FAKE".repeat(45)}\n-----END ${label}-----`;
+    const source = `${capture}\n`;
+    await delivers(source, await firstFinding(source), capture);
+  });
+
+  // A nearby match does not establish the reported location.
+  test("no match at the requested location is refused", async () => {
+    const finding = await firstFinding(input);
+    await refused(input, { ...finding, endColumn: finding.endColumn + 1 });
+  });
+
+  // A rule at the same coordinates cannot stand in for the one that raised the finding.
+  test("a different rule is refused", async () => {
+    await refused(input, { ...(await firstFinding(input)), rule: "jwt" });
+  });
+
+  // The caller can reuse a mutable finding while the engine is running.
+  test("changing a mismatched finding during extraction cannot authorize it", async () => {
+    const original = await firstFinding(input);
+    const changed = { ...original, startColumn: original.startColumn + 1 };
+    let called = false;
+    const pending = (await scanner()).extractSecret(text(input), changed, () => {
+      called = true;
+    });
+    changed.startColumn = original.startColumn;
+    assert.equal((await pending).ok, false);
+    assert.equal(called, false);
+  });
+
+  // A change in the scanning rules can leave this particular match unchanged.
+  test("a finding from another scan configuration is refused", async () => {
+    const result = await (await scanner({ maxDecodeDepth: 1 })).scan(text(input));
+    assert.ok(result.ok);
+    const [finding] = result.value;
+    assert.ok(finding);
+    await refused(input, finding);
   });
 });
 
