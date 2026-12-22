@@ -14,8 +14,10 @@
     "./human-desk/activities": "./human-desk/src/activities/index.ts",
     "./human-desk/workflows": "./human-desk/src/workflows/index.ts",
     "./pipeline/workflows": "./pipeline/src/workflows/index.ts",
+    "./promotion/activities": "./promotion/src/activities/index.ts",
     "./recovery/activities": "./recovery/src/activities/index.ts",
     "./resources/activities": "./resources/src/activities/index.ts",
+    "./scheduling/activities": "./scheduling/src/activities/index.ts",
     "./settings/activities": "./settings/src/activities/index.ts",
     "./session/activities/host": "./session/src/activities/host/index.ts",
     "./session/workflows": "./session/src/workflows/index.ts",
@@ -36,6 +38,7 @@
     "@temporalio/workflow": "^1.28.0"
   },
   "devDependencies": {
+    "@acharapakha/factory-testkit": "workspace:*",
     "@modelcontextprotocol/client": "2.6.0",
     "@temporalio/testing": "^1.28.0",
     "@temporalio/worker": "^1.28.0",

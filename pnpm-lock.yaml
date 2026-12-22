@@ -357,6 +357,9 @@ importers:
         specifier: ^1.28.0
         version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
     devDependencies:
+      '@acharapakha/factory-testkit':
+        specifier: workspace:*
+        version: link:../testkit
       '@modelcontextprotocol/client':
         specifier: 2.6.0
         version: 2.6.0
@@ -468,6 +471,9 @@ importers:
       '@acharapakha/factory-ports':
         specifier: workspace:*
         version: link:../ports
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
 
   packages/tooling:
     dependencies:

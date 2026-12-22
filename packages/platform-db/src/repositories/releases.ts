@@ -286,3 +286,15 @@ export async function readRuntimeProfile(
     return release?.manifest.profiles.find((profile) => profile.profileId === profileId);
   });
 }
+
+/** The release with this runtime manifest, or the active one. A revoked release is returned and says so. */
+export async function readRuntimeRelease(ctx: ProjectContext, runtimeManifestRef?: string) {
+  if (runtimeManifestRef !== undefined && !validateId(runtimeManifestRef))
+    throw new Error("Invalid runtime release query");
+  return repository(ctx).run(async (tx) => {
+    const releaseId = runtimeManifestRef === undefined ? (await tx.query(sql.active))[0]?.releaseId : null;
+    if (releaseId === undefined) return undefined;
+    const [release] = await tx.query(sql.release, releaseId, runtimeManifestRef ?? null);
+    return release && { releaseId: release.releaseId, manifest: release.manifest, revoked: release.reason !== null };
+  });
+}

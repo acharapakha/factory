@@ -1,0 +1,299 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { type TestContext, test } from "node:test";
+import {
+  type AssemblyReceipt,
+  type AssemblyRefusal,
+  type AssemblyRequest,
+  type LaunchContent,
+  validateCommonPackDefaults,
+  validateItemId,
+  validateRoleDefinition,
+  validateSessionAssembly,
+  validateToolCatalogueEntry,
+  validateWorkTypePackEntry,
+} from "@acharapakha/factory-contracts";
+import { digest, digestBytes, verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
+import { filterAuthorizedTools } from "@acharapakha/factory-domain/policy";
+import {
+  fenceAttempt,
+  openRepositories,
+  recordItemManifest,
+  recordItemTransition,
+  recordRuntimeRelease,
+  recordSettingsLayer,
+  recordSnapshot,
+  recordStageRuntime,
+  revokeRuntimeRelease,
+} from "@acharapakha/factory-platform-db";
+import { aFence, aLogicalTurn, aRelease, resolveTestSettings, testRunRules } from "@acharapakha/factory-testkit";
+import { liveProject } from "@acharapakha/factory-testkit/postgres";
+import { parse } from "yaml";
+import { type AssemblyHost, recordAssembly } from "../src/activities/assembly.ts";
+
+const now = "2026-01-01T00:00:00.000Z";
+const labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };
+const packages = new URL("../../../", import.meta.url);
+const read = (path: string) => readFileSync(new URL(path, packages), "utf8");
+function checked<T>(value: unknown, valid: (value: unknown) => value is T): T {
+  assert.ok(valid(value));
+  return value;
+}
+const common = checked(parse(read("packs/pack-core/defaults/common.yaml")), validateCommonPackDefaults);
+const lead = checked(parse(read("packs/pack-core/roles/lead.yaml")), validateRoleDefinition);
+const ticket = checked(parse(read("packs/pack-ticket/work-types/ticket-first.yaml")), validateWorkTypePackEntry);
+const packs = { common, roles: [lead], workTypes: [ticket] };
+const { tools }: { tools: unknown[] } = JSON.parse(read("contracts/documents/mcp-catalogue.v1.json"));
+const catalogue = tools.map((entry) => checked(entry, validateToolCatalogueEntry));
+/** The gateway's handlers. The gateway refuses every other tool. */
+const served = ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"];
+const unserved = lead.tools.map((name) => `tool:${name}`);
+const skills = [...new Set([...common.commonSkills, ...lead.skills, ...ticket.stageBindings.flatMap((s) => s.skills)])];
+const workspace = { repository: "repo", baseRevision: "a".repeat(40) };
+
+interface Facts {
+  model?: string;
+  image?: string;
+  skill?: string;
+  deny?: readonly string[];
+  servedTools?: readonly string[];
+}
+
+/** A project with one item in its first stage. Only the named facts differ between two of them. */
+async function setup(t: TestContext, facts: Facts = {}) {
+  const { model = "model", image = "image", skill = "first", deny = unserved, servedTools = served } = facts;
+  const { projectId, actor, options } = await liveProject("assembly");
+  const db = openRepositories(options);
+  t.after(() => db.close());
+  const scope = await db.resolveScope(actor, projectId);
+  assert.ok(scope.ok);
+  const context = scope.value;
+  const itemId = "item";
+  assert.ok(validateItemId(itemId));
+  const denied = skills.filter((name) => name !== "implement").map((name) => `skill:${name}`);
+  await recordSettingsLayer(
+    context,
+    { workflowId: "setup", effectSeq: 0 },
+    {
+      layer: "project",
+      subjectId: projectId,
+      expectedRevision: 0,
+      effectiveFrom: now,
+      values: { "policy.hard_deny": [...deny, ...denied] },
+    },
+  );
+  const release = aRelease({ image, skills: { implement: skill }, tools: [...served, ...lead.tools] });
+  await recordRuntimeRelease(context, { workflowId: "setup", effectSeq: 1 }, release);
+  const { components, manifestId: runtimeManifestRef } = release.manifest;
+  const [workflowBuild, , pack] = components;
+  assert.ok(workflowBuild && pack);
+  await recordItemManifest(
+    context,
+    { projectId, itemId, admissionId: "admission", workType: ticket.definition.typeId, riskRef: "risk" },
+    {
+      projectId,
+      itemId,
+      manifestId: "manifest",
+      admittedReleaseRef: release.releaseId,
+      workflowBuild,
+      pack,
+      effectiveWorkDefinitionRef: "work",
+      contractMajors: {},
+      cohort: { variant: "stable" },
+      followPolicyRef: "pinned",
+      admittedAt: now,
+    },
+  );
+  // A fact from an unknown source has to carry the untrusted label.
+  const untrusted = { ...labels, untrusted: true, uSources: ["source"] };
+  const causation = { variant: "root", correlationId: "root" } as const;
+  await recordItemTransition(
+    context,
+    { projectId, itemId, workflowId: "wi/item", effectSeq: 1, fromState: "received", toState: "running", causation },
+    {
+      expectedRevision: 0,
+      workType: ticket.definition.typeId,
+      manifestId: "manifest",
+      enter: { stageId: "implement", traversalId: "stage" },
+    },
+    {
+      eventId: "started",
+      contexts: [{ kind: "item", id: itemId }],
+      labels: untrusted,
+      provenance: {
+        provenanceId: "source",
+        sourceKind: "unknown",
+        producer: actor,
+        parentRefs: [],
+        observedAt: now,
+        labels: untrusted,
+      },
+      causation,
+      servingBuild: "test",
+    },
+  );
+  await recordStageRuntime(
+    context,
+    {
+      projectId,
+      itemId,
+      traversalId: "stage",
+      itemManifestRef: "manifest",
+      workflowId: "wi/item",
+      effectSeq: 2,
+      trigger: { variant: "stage_entered" },
+    },
+    { stageRuntimeRef: "stage", settingsSnapshotRef: "settings", pinnedAt: now },
+  );
+
+  const files = new Map<string, unknown>();
+  const current = { model };
+  const host: AssemblyHost = {
+    context,
+    packs,
+    catalogue,
+    servedTools,
+    workspace: async () => workspace,
+    snapshot(identity, request) {
+      const profile = { provider: "claude", model: current.model, effort: "high", modelClass: "coding" } as const;
+      const values = { "user.model_profiles.{id}": { main: profile } };
+      return recordSnapshot(
+        context,
+        {
+          ...identity,
+          machineId: "mac",
+          resolvedAt: now,
+          labels,
+          provenanceRef: "settings",
+          user: { layer: "user", subjectId: "owner", revision: 1, values, hash: digest(values) },
+        },
+        request,
+        resolveTestSettings,
+      );
+    },
+    artifacts: {
+      async put(project, bytes, expected) {
+        const stored = digestBytes(bytes);
+        assert.equal(project, projectId);
+        assert.equal(stored, expected);
+        files.set(stored, JSON.parse(Buffer.from(bytes).toString()));
+        return { ok: true, value: { projectId: project, digest: stored, size: bytes.byteLength } };
+      },
+    },
+  };
+  const attempt = async (sessionId: string, attemptId = sessionId): Promise<AssemblyRequest> => {
+    const { runId, attemptId: checked } = aFence({ runId: "run", attemptId });
+    const fence = await fenceAttempt(
+      context,
+      { projectId, runId, variant: "new_attempt", attemptId: checked, requestId: attemptId },
+      testRunRules,
+    );
+    return {
+      projectId,
+      itemId,
+      traversalId: "stage",
+      assignmentId: aLogicalTurn().assignmentId,
+      fence,
+      runtimeManifestRef,
+      selectionRevision: 0,
+      sessionId,
+      provider: "claude",
+      profileId: "main",
+      roleMode: "default",
+      purpose: "standard",
+    };
+  };
+  return { context, host, files, current, attempt, assemble: recordAssembly(host).run };
+}
+
+function assembled(result: AssemblyReceipt | AssemblyRefusal) {
+  assert.ok(!("refused" in result), JSON.stringify(result));
+  return result;
+}
+
+// The host reads the content by its digest before it has a token, so the digest must follow every input it runs.
+test("the same facts give the same launch digest, and another skill, model or image gives another", async (t) => {
+  const { attempt, assemble, files } = await setup(t);
+  const request = await attempt("session");
+  const receipt = assembled(await assemble(request));
+  files.clear();
+  assert.deepEqual(await assemble(request), receipt);
+  const expected: LaunchContent = {
+    workspace,
+    model: "model",
+    effort: "high",
+    sandboxImageDigest: aRelease().manifest.sandboxImage.digest,
+    skills: [{ skillId: "implement", digest: digest(["skill", "first"]) }],
+    rules: "",
+  };
+  const content = verifyLaunchContent(receipt, files.get(receipt.launchContentDigest));
+  assert.ok(content);
+  assert.deepEqual({ ...content, rules: "" }, expected);
+  assert.match(content.rules, /Commit the finished change/);
+  const assembly = files.get(receipt.assemblyDigest);
+  assert.ok(validateSessionAssembly(assembly));
+  assert.equal(assembly.profileId, "main");
+
+  const launch = async (facts: Facts) => {
+    const other = await setup(t, facts);
+    return assembled(await other.assemble(await other.attempt("session"))).launchContentDigest;
+  };
+  assert.equal(await launch({}), receipt.launchContentDigest);
+  for (const change of [{ model: "other" }, { image: "other" }, { skill: "other" }])
+    assert.notEqual(await launch(change), receipt.launchContentDigest, JSON.stringify(change));
+});
+
+// A tool the gateway drops in silence, or one the host's check doesn't expect, would leave the agent without it.
+test("the tools of a session are exactly those the gateway serves, and any other is refused", async (t) => {
+  const { attempt, assemble, files } = await setup(t);
+  const assembly = files.get(assembled(await assemble(await attempt("session"))).assemblyDigest);
+  assert.ok(validateSessionAssembly(assembly));
+  const names = assembly.resolvedComponents.filter(({ kind }) => kind === "tool").map(({ family }) => family);
+  assert.deepEqual(names.toSorted(), served);
+  const offered = filterAuthorizedTools(assembly, { hardDeny: [] }, catalogue, new Set(served));
+  assert.deepEqual(offered, { ok: true, value: served });
+
+  const missing = (tool: string) => ({ variant: "missing_tool_entry", tool });
+  const open = await setup(t, { deny: [] });
+  const refused = { refused: true, errors: lead.tools.toSorted().map(missing) };
+  const request = await open.attempt("session");
+  assert.deepEqual(await open.assemble(request), refused);
+  assert.deepEqual(await open.assemble(request), refused);
+  assert.equal(open.files.size, 0);
+  const fewer = await setup(t, { servedTools: served.slice(1) });
+  assert.deepEqual(await fewer.assemble(await fewer.attempt("session")), {
+    refused: true,
+    errors: [missing("evidence_read")],
+  });
+});
+
+// A resumed session holds files made from the first assembly, and a revocation has to stop it all the same.
+test("a resumed session keeps its first assembly until the release is revoked", async (t) => {
+  const { attempt, assemble, context, current, files } = await setup(t);
+  const receipt = assembled(await assemble(await attempt("session")));
+  const { assemblyDigest: resumeFromDigest, launchContentDigest } = receipt;
+  current.model = "changed";
+  const second = await attempt("session", "second");
+  const resumed = assembled(await assemble({ ...second, resumeFromDigest }));
+  assert.deepEqual(resumed, { ...receipt, attemptId: second.fence.attemptId, generation: second.fence.generation });
+  assert.notEqual(assembled(await assemble(await attempt("fresh"))).launchContentDigest, launchContentDigest);
+
+  await assert.rejects(assemble(second), /attempt_superseded/);
+  const unknown = { ...(await attempt("unknown")), resumeFromDigest };
+  await assert.rejects(assemble(unknown), /never assembled/);
+
+  await revokeRuntimeRelease(
+    context,
+    { workflowId: "revoke", effectSeq: 0 },
+    { releaseId: "first", reason: "unsafe", revokedAt: now },
+  );
+  files.clear();
+  const variants = async (request: AssemblyRequest) => {
+    const result = await assemble(request);
+    assert.ok("refused" in result);
+    return result.errors.map(({ variant }) => variant);
+  };
+  assert.deepEqual(await variants(await attempt("late")), ["revoked_component"]);
+  assert.deepEqual(await variants({ ...(await attempt("session", "third")), resumeFromDigest }), ["runtime_revoked"]);
+  assert.equal(files.size, 0);
+});
