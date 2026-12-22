@@ -163,3 +163,81 @@ test("a property named require is data in generated files only", () => {
     assert.equal(written.status, 1);
   });
 });
+
+// Why: privilege follows the entry file through export aliases and re-exports. Only the
+// server binding that composes the capability may take it from platform-db.
+for (const [entry, app, forbidden, source] of [
+  [
+    "admin",
+    "worker",
+    "packages/feature-pipeline/src/api/index.ts",
+    'export { db as audit } from "@fixture/platform-db/alias";',
+  ],
+  ["migrate", "migrate", "apps/api/src/main.ts", 'void import("@fixture/platform-db/migrate");'],
+  [
+    "bindings",
+    "api",
+    "packages/feature-pipeline/src/activities/index.ts",
+    'import type { db } from "@fixture/platform-db/bindings";',
+  ],
+  ["admin", "worker", "packages/platform-db/src/index.ts", 'export * from "./admin.ts";'],
+] as const) {
+  test(`C3 confines platform-db/${entry} even from ${forbidden}`, () => {
+    withTree(undefined, (root) => {
+      const db = join(root, "packages/platform-db");
+      const target = `./src/${entry}.ts`;
+      const exports = {
+        ".": "./src/index.ts",
+        [`./${entry}`]: target,
+        "./alias": { types: target, default: "./src/index.ts" },
+      };
+      writeFileSync(join(db, "package.json"), JSON.stringify({ name: "@fixture/platform-db", exports }));
+      writeFileSync(join(db, target), "export const db = 1;\n");
+      for (const name of new Set([app, "api"])) {
+        const dir = join(root, "apps", name);
+        mkdirSync(join(dir, "src/bindings"), { recursive: true });
+        writeFileSync(join(dir, "CHARTER.md"), `---\nkind: app\nname: ${name}\npurpose: Server fixture.\n---\n`);
+        writeFileSync(
+          join(dir, "package.json"),
+          JSON.stringify({ name: `@fixture/${name}`, dependencies: { "@fixture/platform-db": "workspace:*" } }),
+        );
+      }
+      linkWorkspace(root);
+      writeFileSync(join(root, "apps", app, "src/bindings/db.ts"), `import "@fixture/platform-db/${entry}";\n`);
+      const control = boundaries("check", "--only", "C3", "--root", root);
+      assert.equal(control.status, 0, control.stdout);
+      writeFileSync(join(root, forbidden), source);
+      const run = boundaries("check", "--only", "C3", "--root", root);
+      assert.ok(run.stdout.startsWith(`C3 import-matrix ${forbidden}: `), run.stdout);
+      assert.equal(run.status, 1);
+    });
+  });
+}
+
+// Why: a dependency alias or a helper under tests must not put a driver in production.
+test("C3 confines a driver re-export once production imports a test helper", () => {
+  withTree("fx-domain-alias-import", (root) => {
+    const dir = join(root, "packages/domain-alpha");
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "tests/pool.ts"), 'export { Pool } from "db";\n');
+    writeFileSync(join(dir, "src/index.ts"), "export {};\n");
+    const control = boundaries("check", "--only", "C3", "--root", root);
+    assert.equal(control.status, 0, control.stdout);
+    writeFileSync(join(dir, "src/index.ts"), 'export * from "../tests/pool.ts";\n');
+    const run = boundaries("check", "--only", "C3", "--root", root);
+    assert.match(run.stdout, /^C3 import-matrix packages\/domain-alpha\/tests\/pool.ts: /m);
+    assert.equal(run.status, 1);
+  });
+});
+
+// Why: the ordinary activity zone may use the scoped store, never a raw pool.
+test("C3 rejects a direct pg import from an activity", () => {
+  withTree("fx-host-shared-pg", (root) => {
+    const src = join(root, "packages/feature-pipeline/src");
+    writeFileSync(join(src, "shared/pool.ts"), "export const pool = 1;\n");
+    writeFileSync(join(src, "activities/index.ts"), 'import "pg";\n');
+    const run = boundaries("check", "--only", "C3", "--root", root);
+    assert.match(run.stdout, /^C3 import-matrix packages\/feature-pipeline\/src\/activities\/index.ts: /m);
+    assert.equal(run.status, 1);
+  });
+});

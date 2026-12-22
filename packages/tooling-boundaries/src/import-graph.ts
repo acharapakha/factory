@@ -1,7 +1,7 @@
 import type { ICruiseResult } from "dependency-cruiser";
 import type { CharterFrontMatter } from "./charter.ts";
-import type { Finding, Rule } from "./checks.ts";
-import type { Unit } from "./workspace.ts";
+import { dependencySource, type Finding, type Rule } from "./checks.ts";
+import { DEPENDENCY_FIELDS, DEV_ONLY_KINDS, type Unit } from "./workspace.ts";
 
 /**
  * The part of C3 that walks the import graph dependency-cruiser built, for what its
@@ -195,15 +195,47 @@ const FIX: Partial<Record<Rule, string>> = {
   "no-circular": "Break the cycle: move the shared part into one of the files, or make one import type-only",
 };
 
+/** Check both the subpath and the file. Another export may alias a privileged target. */
+function databaseEntry(from: Charted, db: Unit, edge: Edge): string | undefined {
+  for (const entry of ["admin", "migrate", "bindings"]) {
+    const targets = db.manifest.exportTargets?.[`./${entry}`] ?? [];
+    const named = edge.specifier === `${db.manifest.name}/${entry}`;
+    if (!named && !targets.some((target) => edge.to === `${db.dir}/${target.replace(/^\.\//, "")}`)) continue;
+    const composition =
+      from.charter.kind === "app" &&
+      from.charter.bin === undefined &&
+      /^src\/(main|bindings\/[^/]+)\.ts$/.test(edge.from.slice(from.unit.dir.length + 1));
+    const app = entry === "admin" ? "worker" : entry === "migrate" ? "migrate" : undefined;
+    if (!composition || !named || (app !== undefined && from.unit.folder !== app))
+      return `imports ${edge.to}. Use platform-db/${entry} only from ${app ?? "server"} composition`;
+  }
+  return undefined;
+}
+
+/** The fixture installer, like an unhoisted install, can leave an npm alias in the path. */
+function driver(unit: Unit, edge: Edge): string | undefined {
+  const pkg = thirdParty(edge);
+  if (!pkg) return undefined;
+  if (pkg === "pg" || pkg === "kysely") return pkg;
+  for (const field of [...DEPENDENCY_FIELDS, "devDependencies"] as const) {
+    const spec = unit.manifest[field]?.[pkg];
+    if (spec === undefined) continue;
+    const source = dependencySource(pkg, spec);
+    if (source.from === "registry" && (source.name === "pg" || source.name === "kysely")) return source.name;
+  }
+  return undefined;
+}
+
 interface GraphContext {
   readonly units: readonly Unit[];
   readonly charters: ReadonlyMap<string, CharterFrontMatter>;
   readonly edges: readonly Edge[];
+  readonly typeEdges: readonly Edge[];
   /** `from\0to` of every edge the dependency-cruiser rules already reported: never reported twice. */
   readonly reported: ReadonlySet<string>;
 }
 
-export function checkGraph({ units, charters, edges, reported }: GraphContext): Finding[] {
+export function checkGraph({ units, charters, edges, typeEdges, reported }: GraphContext): Finding[] {
   const findings: Finding[] = [];
   const charted = units.flatMap((unit): Charted[] => {
     const charter = charters.get(unit.dir);
@@ -236,6 +268,8 @@ export function checkGraph({ units, charters, edges, reported }: GraphContext): 
   }
 
   const production = runtimeImported(edges);
+  const isTest = (from: Charted, edge: Edge): boolean =>
+    TEST.test(edge.from.slice(from.unit.dir.length + 1)) && !production.has(edge.from);
   // The cruised files a target names; a `*` target names every file it matches.
   const files = new Set(edges.flatMap((edge) => [edge.from, edge.to]));
   const matching = (path: string): string[] => {
@@ -265,7 +299,7 @@ export function checkGraph({ units, charters, edges, reported }: GraphContext): 
       from,
       zones: reached.length === 0 ? ZONES : ZONES.filter((zone) => reached.includes(zone)),
       // A test file keeps its allowance only while no production code imports it.
-      test: TEST.test(edge.from.slice(from.unit.dir.length + 1)) && !production.has(edge.from),
+      test: isTest(from, edge),
     };
     const rule = verdict(position, to, pkg);
     if (rule !== undefined) {
@@ -330,6 +364,27 @@ export function checkGraph({ units, charters, edges, reported }: GraphContext): 
           flag("ports-no-runtime", edge, `imports ${edge.to} at run time. ${FIX["ports-no-runtime"]}`);
       }
     }
+  }
+
+  // Check privileged targets under both export conditions, including type-only re-exports.
+  const db = charted.find(({ unit }) => unit.folder === "platform-db");
+  if (db) {
+    for (const edge of [...fresh, ...typeEdges]) {
+      if (!edge.to.startsWith(`${db.unit.dir}/`) || reported.has(key(edge))) continue;
+      const from = unitOf(edge.from);
+      if (!from || (from === db && isTest(from, edge))) continue;
+      const problem = databaseEntry(from, db.unit, edge);
+      if (problem) flag("import-matrix", edge, problem);
+    }
+  }
+
+  // A driver is a runtime dependency. Prefer a more specific zone finding on the same edge.
+  for (const edge of fresh) {
+    if (erased(edge) || !edge.to.startsWith("node_modules/")) continue;
+    const from = unitOf(edge.from);
+    if (!from || from === db || DEV_ONLY_KINDS.has(from.charter.kind) || isTest(from, edge)) continue;
+    const pkg = driver(from.unit, edge);
+    if (pkg) flag("import-matrix", edge, `imports ${pkg} at runtime. Use platform-db instead of a database driver`);
   }
 
   findings.push(...runtimeCycles(edges, (path) => unitOf(path) !== undefined));

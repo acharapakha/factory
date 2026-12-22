@@ -1,49 +1,12 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { parse } from "yaml";
-import { type CharterFrontMatter, type CoWrite, validCharters } from "./charter.ts";
+import { type CharterFrontMatter, validCharters } from "./charter.ts";
 import { dependencySource, dependencyUnit, type Finding, type Rule } from "./checks.ts";
 import { staleFiles } from "./generate.ts";
+import { PLATFORM, REGISTRY, readRegistry, registryRights } from "./registry.ts";
 import { DEPENDENCY_FIELDS, DEV_ONLY_KINDS, type Kind, type Unit } from "./workspace.ts";
 
-/** The persistence registry, from the workspace root. `platform-db` owns it; C2 only reads it. */
-export const REGISTRY = "packages/platform-db/schema/tables.yaml";
-
-/** The owner the registry gives platform-appended tables. */
-const PLATFORM = "platform";
-
-interface Registry {
-  /** Table name to its owning feature, or `platform`. */
-  readonly owners: ReadonlyMap<string, string>;
-  readonly coWrite?: Omit<CoWrite, "reason">;
-}
-
-const isStrings = (value: unknown): value is string[] =>
-  Array.isArray(value) && value.every((v) => typeof v === "string");
-
-/** Reads the fields C2 compares: `tables.<name>.owner` and the one `co_writes` entry. Any other shape throws. */
-function readRegistry(path: string): Registry {
-  const data: unknown = parse(readFileSync(path, "utf8"));
-  const get = (from: unknown, key: string): unknown =>
-    typeof from === "object" && from !== null ? Reflect.get(from, key) : undefined;
-  const tables = get(data, "tables");
-  if (typeof tables !== "object" || tables === null || Array.isArray(tables))
-    throw new Error(`${REGISTRY}: "tables" must map each table to { owner }`);
-  const owners = new Map<string, string>();
-  for (const [table, entry] of Object.entries(tables)) {
-    const owner = get(entry, "owner");
-    if (typeof owner !== "string") throw new Error(`${REGISTRY}: table ${table} has no owner`);
-    owners.set(table, owner);
-  }
-  const coWrite = get(data, "co_writes");
-  if (coWrite === undefined) return { owners };
-  const activity = get(coWrite, "activity");
-  const coTables = get(coWrite, "tables");
-  const owner = get(coWrite, "owner");
-  if (typeof activity !== "string" || !isStrings(coTables) || typeof owner !== "string")
-    throw new Error(`${REGISTRY}: "co_writes" must have activity, tables and owner`);
-  return { owners, coWrite: { activity, tables: coTables, owner } };
-}
+export { REGISTRY };
 
 const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
   new Set(a).size === new Set(b).size && a.every((x) => b.includes(x));
@@ -270,18 +233,21 @@ function checkTables(
     }
     return findings;
   }
-  const registry = readRegistry(path);
+  const registry = readRegistry(root, findings);
+  if (!registry) return findings;
+  const rights = registryRights(registry, charters, findings);
 
   for (const { file, charter } of all) {
     const tables = charter.tables;
-    if (charter.kind !== "feature" && (tables?.owns !== undefined || coWriters.some((c) => c.file === file)))
+    if (charter.kind !== "feature" && tables !== undefined)
       add(
         "tables-drift",
         file,
-        `a ${charter.kind} unit declares owns or co_writes, but only features own or co-write tables. Move them to the owning feature`,
+        `a ${charter.kind} unit declares tables. Declare rights in the feature and delegate connector operations in the registry`,
       );
     if (charter.kind === "feature") {
-      const registered = [...registry.owners].filter(([, owner]) => owner === charter.name).map(([t]) => t);
+      const allowed = rights.get(charter.name);
+      const registered = allowed?.owns ?? [];
       const owns = tables?.owns ?? [];
       if (!sameSet(owns, registered))
         add(
@@ -289,34 +255,38 @@ function checkTables(
           file,
           `owns [${list(owns)}], but ${REGISTRY} gives ${charter.name} [${list(registered)}]. Make tables.owns match the registry`,
         );
+      for (const right of ["reads", "appends"] as const) {
+        const denied = (tables?.[right] ?? []).filter((name) => !allowed?.[right].has(name));
+        if (denied.length > 0)
+          add(
+            "tables-drift",
+            file,
+            `${right} [${list(denied)}] without permission. Request only rights granted by ${REGISTRY}`,
+          );
+      }
     }
-    const notPlatform = (tables?.appends ?? []).filter((t) => registry.owners.get(t) !== PLATFORM);
-    if (notPlatform.length > 0)
-      add(
-        "tables-drift",
-        file,
-        `appends [${list(notPlatform)}], which ${REGISTRY} does not list as platform-appended. Append only to platform tables`,
-      );
-    const unknown = (tables?.reads ?? []).filter((t) => !registry.owners.has(t));
-    if (unknown.length > 0)
-      add(
-        "tables-drift",
-        file,
-        `reads [${list(unknown)}], which ${REGISTRY} does not list. Read only registered tables`,
-      );
   }
 
-  const expected = registry.coWrite;
+  const expected = registry.co_writes;
   const [only] = coWriters;
   if (coWriters.length === 1 && only !== undefined) {
     const { activity, tables, owner } = only.coWrite;
     const feature = activity.split(".")[0];
-    const foreign = tables.filter((t) => registry.owners.get(t) !== owner);
+    const foreign = tables.filter((t) => registry.tables[t]?.owner !== owner || registry.tables[t]?.scope !== "tenant");
+    const zone = only.charter.activities;
+    const implemented = zone === "none" ? [] : (zone?.implements ?? []);
+    const contract = `${activity}.v1`;
     if (foreign.length > 0)
       add(
         "cowrite-table-drift",
         only.file,
-        `co_writes [${list(foreign)}] for ${owner}, but ${REGISTRY} does not register them as owned by ${owner}. Co-write only tables the named owner owns`,
+        `co_writes [${list(foreign)}] for ${owner}, but ${REGISTRY} does not register them as tenant tables of ${owner}. Co-write only tenant tables the named owner owns`,
+      );
+    else if (implemented.some((id) => id.startsWith(`${activity}.`) && id !== contract))
+      add(
+        "cowrite-table-drift",
+        only.file,
+        `declares another version of ${activity}. Only ${contract} can receive the co-write`,
       );
     else if (feature !== only.charter.name)
       add(
@@ -338,16 +308,11 @@ function checkTables(
           : `co_writes is ${activity} on [${list(tables)}] for ${owner}, but ${REGISTRY} records ${expected.activity} on [${list(expected.tables)}] for ${expected.owner}. Make them match`,
       );
   }
-  // The registry's exception must be declared once its feature exists.
-  const holder = expected?.activity.split(".")[0];
-  if (coWriters.length === 0 && holder !== undefined) {
-    const declaring = all.find(({ charter }) => charter.kind === "feature" && charter.name === holder);
-    if (declaring !== undefined)
-      add(
-        "cowrite-table-drift",
-        declaring.file,
-        `${REGISTRY} records the co-write ${expected?.activity ?? ""}, but this charter does not declare it. Add tables.co_writes as the registry records it`,
-      );
-  }
+  if (coWriters.length === 0 && expected !== undefined)
+    add(
+      "cowrite-table-drift",
+      REGISTRY,
+      `records ${expected.activity} without its feature declaration. Declare the co-write in that feature's charter`,
+    );
   return findings;
 }
