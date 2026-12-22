@@ -147,3 +147,15 @@ test("coverage counts transitions that share source, event and target separately
     assert.match(run.stdout, /\| pair \| 1\/2 \|\n/);
   });
 });
+
+// Why: only the simulator's own rejection of this event in this state proves the step; a message
+// that merely contains the words (here, in an unknown event's name) is a different failure.
+test("an expected rejection must name the step's state and event", async () => {
+  await withWorkspace((root) => {
+    const tricky = '{ "i": "lt", "e": "x does not accept y", "reject": true }';
+    setUp(root, readFileSync(SCENARIO, "utf8").replace('{ "i": "lt", "e": "commit", "reject": true }', tricky));
+    const run = sim("scenarios", "--root", root);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(run.stdout, /lt\(logical_turn\): !! UNEXPECTED: step 1: unknown event "x does not accept y"/);
+  });
+});

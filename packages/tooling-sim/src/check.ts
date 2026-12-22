@@ -5,6 +5,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Finding, staleness } from "./generate.ts";
+import { parseJsonStrict } from "./machine.ts";
 import { statechart } from "./statechart.ts";
 import { discover, relPath } from "./workspace.ts";
 
@@ -86,16 +87,13 @@ export async function check(root: string): Promise<CheckRun> {
   ];
   for (const { path, kind } of scanned) {
     const rel = relPath(root, path);
-    let json: unknown;
-    try {
-      json = JSON.parse(readFileSync(path, "utf8"));
-    } catch (error) {
-      const why = error instanceof Error ? error.message : String(error);
-      findings.push({ file: rel, rule: kind, detail: `not valid JSON, so its text cannot be checked: ${why}` });
+    const json = parseJsonStrict(readFileSync(path, "utf8"));
+    if (!json.ok) {
+      findings.push({ file: rel, rule: kind, detail: `${json.error}; its text cannot be checked` });
       continue;
     }
     // Scan the decoded text, keys included, so an escaped reference reads as what it is.
-    const hits = [...new Set(decodedText(json).flatMap(privateText))];
+    const hits = [...new Set(decodedText(json.value).flatMap(privateText))];
     if (hits.length > 0) findings.push({ file: rel, rule: "public-text", detail: `remove ${hits.join(", ")}` });
   }
 

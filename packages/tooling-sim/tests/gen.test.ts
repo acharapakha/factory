@@ -269,3 +269,18 @@ test("a scenario that is not valid JSON fails sim check", async () => {
     assert.match(checked.stdout, /broken\.json: scenario-file: not valid JSON/);
   });
 });
+
+// Why: a JSON parser keeps only the last of two equal keys, so text in the earlier one would be
+// neither checked nor used; a machine file with a repeated key is refused.
+test("a machine file with a repeated key fails sim check and sim gen", async () => {
+  await withWorkspace((root) => {
+    placeMachine(root, MACHINES, "logical_turn");
+    const file = join(root, MACHINES, "logical_turn.machine.json");
+    const raw = readFileSync(file, "utf8").replace('"description": ', '"description": "see A9.md",\n  "description": ');
+    writeFileSync(file, raw);
+    const checked = sim("check", "--root", root);
+    assert.equal(checked.status, 1);
+    assert.match(checked.stdout, /logical_turn\.machine\.json: machine-file: repeated key "description"/);
+    assert.equal(sim("gen", "--root", root).status, 1);
+  });
+});

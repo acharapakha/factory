@@ -3,7 +3,7 @@
 
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
-import { MACHINE_NAME, parseMachine } from "./machine.ts";
+import { MACHINE_NAME, parseJsonStrict, parseMachine } from "./machine.ts";
 import { renderMachine } from "./render.ts";
 import {
   discover,
@@ -30,13 +30,8 @@ export function readMachine(file: MachineFile): ReturnType<typeof parseMachine> 
   if (!MACHINE_NAME.test(file.name)) {
     return { ok: false, error: `the name "${file.name}" is not snake_case (letters a-z, digits, _)` };
   }
-  let json: unknown;
-  try {
-    json = JSON.parse(readFileSync(file.path, "utf8"));
-  } catch (error) {
-    return { ok: false, error: `not valid JSON: ${error instanceof Error ? error.message : String(error)}` };
-  }
-  return parseMachine(json);
+  const json = parseJsonStrict(readFileSync(file.path, "utf8"));
+  return json.ok ? parseMachine(json.value) : json;
 }
 
 interface Plan {

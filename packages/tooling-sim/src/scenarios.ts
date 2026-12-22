@@ -5,7 +5,7 @@
 
 import { readFileSync } from "node:fs";
 import { readMachine } from "./generate.ts";
-import type { Machine } from "./machine.ts";
+import { type Machine, parseJsonStrict } from "./machine.ts";
 import { transitionIds } from "./render.ts";
 import { type Guards, parseScenario, type RowKey, type Scenario, type Step } from "./scenario.ts";
 import { statechart } from "./statechart.ts";
@@ -148,8 +148,16 @@ function writeRow(ctx: Ctx, I: Live, event: string, to: string, lines: string[],
   }
 }
 
-const guardArgs = (g: Guards): string[] => Object.entries(g).flatMap(([k, v]) => ["--guard", `${k}=${v}`]);
 const lastLine = (out: string): string => out.trim().split("\n").pop() ?? "";
+
+/** The simulator's own refusal of `event` in `state`, as its last line states it for a one-event run. */
+function rejectedBy(out: string, state: string, event: string): boolean {
+  return lastLine(out).startsWith(
+    `statechart: step 1: state ${JSON.stringify(state)} does not accept event ${JSON.stringify(event)};`,
+  );
+}
+
+const guardArgs = (g: Guards): string[] => Object.entries(g).flatMap(([k, v]) => ["--guard", `${k}=${v}`]);
 
 /**
  * The id of the transition the tool took: the first for this state and event, in file order,
@@ -273,7 +281,7 @@ async function runScenario(
       writeRow(ctx, I, st.e, to, lines, res);
     } else {
       const msg = lastLine(r.out).replace(/^statechart: /, "");
-      if (st.reject === true && /does not accept/.test(r.out)) {
+      if (st.reject === true && r.code === 1 && rejectedBy(r.out, I.state, st.e)) {
         res.expectedReject++;
         const note = st.note === undefined ? "" : `   # ${st.note}`;
         lines.push(
@@ -332,7 +340,7 @@ async function transitionsOf({ file, machine: m }: Loaded): Promise<TransitionRu
   let rejectionOk = true;
   if (rejected !== undefined) {
     const r = await statechart(["simulate", file.path, rejected.event, "--from", rejected.state]);
-    rejectionOk = r.code === 1 && /does not accept/.test(r.out);
+    rejectionOk = r.code === 1 && rejectedBy(r.out, rejected.state, rejected.event);
     rejection = rejectionOk ? `\`${rejected.event}\` in \`${rejected.state}\` rejected` : `UNEXPECTED: ${r.out.trim()}`;
   }
   return {
@@ -364,14 +372,12 @@ export async function runScenarios(root: string): Promise<ScenariosRun> {
   const scenarios: { rel: string; s: Scenario }[] = [];
   for (const path of ws.scenarios) {
     const rel = relPath(root, path);
-    let json: unknown;
-    try {
-      json = JSON.parse(readFileSync(path, "utf8"));
-    } catch (error) {
-      errors.push(`${rel}: scenario-file: not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+    const json = parseJsonStrict(readFileSync(path, "utf8"));
+    if (!json.ok) {
+      errors.push(`${rel}: scenario-file: ${json.error}`);
       continue;
     }
-    const parsed = parseScenario(json);
+    const parsed = parseScenario(json.value);
     if (parsed.ok) scenarios.push({ rel, s: parsed.value });
     else errors.push(`${rel}: scenario-file: ${parsed.error}`);
   }

@@ -107,3 +107,53 @@ export function camel(name: string): string {
   const p = pascal(name);
   return p.slice(0, 1).toLowerCase() + p.slice(1);
 }
+
+/**
+ * Object keys that appear twice in one object of a JSON text, which must already parse.
+ * `JSON.parse` keeps only the last of them, so the earlier value would go unread and unchecked.
+ */
+export function repeatedKeys(text: string): string[] {
+  const repeated: string[] = [];
+  const objects: Set<string>[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "{") objects.push(new Set());
+    else if (c === "}") objects.pop();
+    else if (c === "[")
+      objects.push(new Set()); // arrays hold no keys; the set keeps the stack aligned
+    else if (c === "]") objects.pop();
+    else if (c === '"') {
+      let end = i + 1;
+      while (text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      const token = text.slice(i, end + 1);
+      let next = end + 1;
+      while (/\s/.test(text[next] ?? "")) next++;
+      const keys = objects.at(-1);
+      if (text[next] === ":" && keys !== undefined) {
+        const key: unknown = JSON.parse(token);
+        if (typeof key === "string") {
+          if (keys.has(key)) repeated.push(key);
+          keys.add(key);
+        }
+      }
+      i = end + 1;
+      continue;
+    }
+    i++;
+  }
+  return [...new Set(repeated)];
+}
+
+/** `JSON.parse`, refusing a text with a repeated key. */
+export function parseJsonStrict(text: string): Parsed<unknown> {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    return { ok: false, error: `not valid JSON: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  const keys = repeatedKeys(text);
+  if (keys.length > 0) return { ok: false, error: `repeated key ${keys.map((k) => JSON.stringify(k)).join(", ")}` };
+  return { ok: true, value };
+}
