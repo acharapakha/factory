@@ -1,0 +1,51 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:security:EffectDeclaration:1
+title: EffectDeclaration
+description: >-
+  What a connector declares for one effect class. reach_floor is a minimum that live facts may only raise.
+  caller_controlled is required, so an empty list is always explicit. Unknown executor consequences are never
+  classified below project_active. absenceAuthoritativeAfter is the settle time after which the probe may
+  report an authoritative absence, or never.
+type: object
+additionalProperties: false
+required:
+  [
+    effectClass,
+    reach_floor,
+    shipping,
+    caller_controlled,
+    live_facts,
+    triggers_executor,
+    absenceAuthoritativeAfter,
+    tier,
+  ]
+properties:
+  effectClass: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  reach_floor: { type: string, enum: [local, project_inert, project_active, outside] }
+  shipping: { type: boolean }
+  caller_controlled:
+    description: The payload fields the caller may set freely; empty only when written as [].
+    type: array
+    items: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+    uniqueItems: true
+    x-factory-set: true
+  live_facts:
+    type: array
+    items: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+    uniqueItems: true
+    x-factory-set: true
+  triggers_executor:
+    type: object
+    additionalProperties: false
+    required: [probe, on_unknown]
+    properties:
+      probe: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+      on_unknown: { type: string, enum: [project_active, outside] }
+  probe: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  absenceAuthoritativeAfter:
+    description: >-
+      A Duration (the pattern of common Duration, repeated because the profile has no untagged union), or never
+      when absence can never be established.
+    type: string
+    pattern: ^([0-9]+(ms|s|m|h|d|mo)|never)$
+  tier: { type: string, enum: [T0, T1, T2, T3] }

@@ -1,0 +1,7 @@
+{
+  "value": {
+    "variant": "present_conflicting",
+    "targetRef": "repo-1",
+    "differenceRef": "diff-2"
+  }
+}

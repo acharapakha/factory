@@ -2,9 +2,14 @@
 // workflow and domain code, which may import ".", cannot reach node:crypto through it.
 
 import { createHash } from "node:crypto";
-import { Ajv2020, type ValidateFunction } from "ajv/dist/2020.js";
+import type { ApprovalStepScope } from "../generated/types/security/ApprovalStepScope.ts";
+import type { StepTarget } from "../generated/types/security/StepTarget.ts";
+import { validateApprovalStepScope } from "../generated/validators/security.js";
 import { canonicalJson, type JsonValue, plainJson } from "./canonical.ts";
 
+export type { ApprovalStepScope } from "../generated/types/security/ApprovalStepScope.ts";
+export type { DeterministicCondition } from "../generated/types/security/DeterministicCondition.ts";
+export type { StepTarget } from "../generated/types/security/StepTarget.ts";
 export { canonicalInstant, canonicalJson, type JsonValue, sortSet } from "./canonical.ts";
 
 /** `sha256:` and 64 lowercase hex digits. */
@@ -24,36 +29,9 @@ export function digest(value: JsonValue): Digest {
 //
 // stepScopeDigest = sha256(JCS(the ApprovalStepScope entry without stepScopeDigest)), including
 // evidenceDigest and artifactRevision when present; absent optional fields are omitted, never
-// null. No other unit computes it: callers call stepScopeDigest or compare stored values.
-//
-// Provisional: the ApprovalStepScope schema below stands in for the generated one until the
-// security schema family owns it. The vectors in fixtures/digest/step-scope must stay
-// byte-identical when it moves.
-
-/** A deterministic condition a step's final check evaluates, such as "hosted CI green on this head". */
-export type DeterministicCondition = {
-  readonly variant: string;
-  readonly parameters?: { readonly [name: string]: string };
-};
-
-/** What a step acts on. */
-export type TargetRef = { readonly system: string; readonly object: string; readonly revision?: string };
-
-/** One step of an approval: what that step, and no other, is authorized to do. */
-export type ApprovalStepScope = {
-  readonly operationKey: string;
-  readonly stepId: string;
-  readonly action: string;
-  readonly targetRef: TargetRef;
-  readonly audience: Digest;
-  readonly finalRepresentationDigest: Digest;
-  readonly artifactRevision?: string;
-  readonly evidenceDigest: Digest;
-  readonly conditions: readonly DeterministicCondition[];
-  readonly maximumInvocations: number;
-  /** Keys the step's invocation record. Computed only by `stepScopeDigest`. */
-  readonly stepScopeDigest: Digest;
-};
+// null. No other unit computes it: callers call stepScopeDigest or compare stored values. The
+// entry is checked by the security family's generated validator; the vectors in
+// fixtures/digest/step-scope pin the rule.
 
 /**
  * The same entry under other field names (`stepKey` = `stepId`, `effectClass` = `action`,
@@ -62,7 +40,7 @@ export type ApprovalStepScope = {
 export type StepScopeView = Omit<ApprovalStepScope, "stepId" | "action" | "targetRef" | "stepScopeDigest"> & {
   readonly stepKey: string;
   readonly effectClass: string;
-  readonly target: TargetRef;
+  readonly target: StepTarget;
   readonly stepScopeDigest?: Digest;
 };
 
@@ -76,82 +54,33 @@ export class InvalidStepScope extends Error {
   }
 }
 
-const ID = { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" } as const;
-const DIGEST = { type: "string", pattern: "^sha256:[0-9a-f]{64}$" } as const;
-const TEXT = { type: "string", minLength: 1 } as const;
-
-const ENTRY_PROPERTIES = {
-  operationKey: ID,
-  stepId: ID,
-  action: ID,
-  targetRef: {
-    type: "object",
-    properties: { system: ID, object: TEXT, revision: TEXT },
-    required: ["system", "object"],
-    additionalProperties: false,
-  },
-  audience: DIGEST,
-  finalRepresentationDigest: DIGEST,
-  artifactRevision: TEXT,
-  evidenceDigest: DIGEST,
-  conditions: {
-    type: "array",
-    items: {
-      type: "object",
-      properties: {
-        variant: ID,
-        parameters: { type: "object", additionalProperties: { type: "string" } },
-      },
-      required: ["variant"],
-      additionalProperties: false,
-    },
-  },
-  maximumInvocations: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
-} as const;
-const ENTRY_REQUIRED = [
-  "operationKey",
-  "stepId",
-  "action",
-  "targetRef",
-  "audience",
-  "finalRepresentationDigest",
-  "evidenceDigest",
-  "conditions",
-  "maximumInvocations",
-];
-
-const ajv = new Ajv2020({ strict: true, allErrors: true });
-const validateEntry = ajv.compile({
-  type: "object",
-  properties: ENTRY_PROPERTIES,
-  required: ENTRY_REQUIRED,
-  additionalProperties: false,
-});
-const validateStored = ajv.compile({
-  type: "object",
-  properties: { ...ENTRY_PROPERTIES, stepScopeDigest: DIGEST },
-  required: [...ENTRY_REQUIRED, "stepScopeDigest"],
-  additionalProperties: false,
-});
+/** Stands in for the digest field, which the hashed entry leaves out, while the stored schema checks the rest. */
+const NO_DIGEST: Digest = `sha256:${"0".repeat(64)}`;
 
 function isJsonObject(value: JsonValue): value is { readonly [key: string]: JsonValue } {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
- * A plain-data snapshot of the entry, checked against the schema. Validation and hashing both use
- * this snapshot, so hidden properties or serialization hooks cannot make them see different data.
+ * A plain-data snapshot of an entry, checked against the generated ApprovalStepScope schema: with its
+ * stored digest when `stored`, otherwise with none (a `stepScopeDigest` field is then refused).
+ * Validation and hashing both use this snapshot, so hidden properties or serialization hooks cannot
+ * make them see different data.
  */
-function checked(validate: ValidateFunction, value: unknown): JsonValue {
+function checked(value: unknown, stored: boolean): { readonly [key: string]: JsonValue } {
   let snapshot: JsonValue;
   try {
     snapshot = plainJson(value);
   } catch (e) {
     throw new InvalidStepScope([e instanceof Error ? e.message : String(e)]);
   }
-  if (validate(snapshot)) return snapshot;
+  if (!isJsonObject(snapshot)) throw new InvalidStepScope(["/ must be object"]);
+  if (!stored && Object.hasOwn(snapshot, "stepScopeDigest")) {
+    throw new InvalidStepScope(["/ must NOT have additional properties: stepScopeDigest"]);
+  }
+  if (validateApprovalStepScope(stored ? snapshot : { ...snapshot, stepScopeDigest: NO_DIGEST })) return snapshot;
   throw new InvalidStepScope(
-    (validate.errors ?? []).map((e) => {
+    (validateApprovalStepScope.errors ?? []).map((e) => {
       const extra: unknown = e.params.additionalProperty;
       const text = `${e.instancePath || "/"} ${e.message ?? "is invalid"}`;
       return typeof extra === "string" ? `${text}: ${extra}` : text;
@@ -161,15 +90,13 @@ function checked(validate: ValidateFunction, value: unknown): JsonValue {
 
 /** The step-scope digest of an entry. Throws `InvalidStepScope` before hashing an invalid entry. */
 export function stepScopeDigest(entry: Omit<ApprovalStepScope, "stepScopeDigest">): Digest {
-  return digest(checked(validateEntry, entry));
+  return digest(checked(entry, false));
 }
 
 /** Whether a stored entry's `stepScopeDigest` equals the digest recomputed from the entry. */
 export function verifyStepScopeDigest(entry: ApprovalStepScope): boolean {
-  const snapshot = checked(validateStored, entry);
-  if (!isJsonObject(snapshot)) throw new InvalidStepScope(["/ is not an object"]);
-  const { stepScopeDigest: stored, ...rest } = snapshot;
-  return digest(checked(validateEntry, rest)) === stored;
+  const { stepScopeDigest: stored, ...rest } = checked(entry, true);
+  return digest(rest) === stored;
 }
 
 /**

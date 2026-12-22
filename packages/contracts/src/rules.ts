@@ -3,7 +3,20 @@
 // them wherever they accept such a value.
 
 /** The rules, by the names findings and the catalogue use. */
-export const RULES = ["sensitive-sources", "untrusted-sources", "ref-in-project", "content-labels-retained"] as const;
+export const RULES = [
+  "sensitive-sources",
+  "untrusted-sources",
+  "ref-in-project",
+  "content-labels-retained",
+  "evidence-labels-retained",
+  "partial-disposition",
+  "step-invocation-key",
+  "final-check-result",
+  "release-receipt-bound",
+  "steps-distinct",
+  "approval-kind",
+  "step-target-bound",
+] as const;
 export type RuleName = (typeof RULES)[number];
 
 /** One broken rule, at a JSON pointer into the checked value. */
@@ -59,16 +72,200 @@ function retainedLabels(node: Readonly<Record<string, unknown>>, path: string): 
   const ref = isRecord(value) && value.variant === "ref" ? value.ref : undefined;
   const inner = isRecord(ref) ? ref.labels : undefined;
   if (!isRecord(labels) || !isRecord(inner)) return [];
-  const lost: string[] = [];
-  for (const [flag, sources] of LABEL_PAIRS) {
-    if (inner[flag] === true && labels[flag] !== true) lost.push(flag);
-    const have = new Set(Array.isArray(labels[sources]) ? labels[sources] : []);
-    const want = Array.isArray(inner[sources]) ? inner[sources] : [];
-    for (const source of want) if (!have.has(source)) lost.push(`${sources} ${String(source)}`);
-  }
+  const lost = droppedLabels(labels, inner);
   if (lost.length === 0) return [];
   return [
     { rule: "content-labels-retained", path, what: `the envelope's labels drop the reference's ${lost.join(", ")}` },
+  ];
+}
+
+/** The labels (with sources) that `inner` sets and `outer` lacks, as "untrusted", "uSources prov-1", …. */
+function droppedLabels(outer: Readonly<Record<string, unknown>>, inner: Readonly<Record<string, unknown>>): string[] {
+  const lost: string[] = [];
+  for (const [flag, sources] of LABEL_PAIRS) {
+    if (inner[flag] === true && outer[flag] !== true) lost.push(flag);
+    const have = new Set(Array.isArray(outer[sources]) ? outer[sources] : []);
+    const want = Array.isArray(inner[sources]) ? inner[sources] : [];
+    for (const source of want) if (!have.has(source)) lost.push(`${sources} ${String(source)}`);
+  }
+  return lost;
+}
+
+/**
+ * An evidence bundle (`labels` beside `items` of `{ ref }`) keeps the labels of every artifact it
+ * references, so the approver is never shown evidence as cleaner than it is.
+ */
+function bundleLabels(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { labels, items } = node;
+  if (!isRecord(labels) || !Array.isArray(items)) return [];
+  const out: RuleViolation[] = [];
+  items.forEach((item: unknown, i) => {
+    const ref = isRecord(item) ? item.ref : undefined;
+    const inner = isRecord(ref) ? ref.labels : undefined;
+    if (!isRecord(inner)) return;
+    const lost = droppedLabels(labels, inner);
+    if (lost.length > 0) {
+      out.push({
+        rule: "evidence-labels-retained",
+        path,
+        what: `the bundle's labels drop item ${i}'s ${lost.join(", ")}`,
+      });
+    }
+  });
+  return out;
+}
+
+/** The operation states in which some step may have been applied, so the operation says exactly which. */
+const PARTIAL_STATES: ReadonlySet<string> = new Set([
+  "needs_owner",
+  "compensating",
+  "compensated",
+  "superseded_by_route",
+  "abandoned",
+]);
+
+/** An effect operation (`operationState` beside `steps`) has a partialDisposition exactly in PARTIAL_STATES. */
+function partialDisposition(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const state = node.operationState;
+  if (typeof state !== "string" || !Array.isArray(node.steps)) return [];
+  const violation = (what: string): RuleViolation[] => [{ rule: "partial-disposition", path, what }];
+  const disposition = node.partialDisposition;
+  if (disposition === undefined) {
+    return PARTIAL_STATES.has(state)
+      ? violation(
+          `operationState ${state} needs a partialDisposition listing applied, not-applied and unresolved steps`,
+        )
+      : [];
+  }
+  if (!PARTIAL_STATES.has(state)) {
+    return violation(`operationState ${state} applied nothing, but partialDisposition is present`);
+  }
+  if (!isRecord(disposition)) return [];
+  // The three lists partition the operation's steps: each step in exactly one list, no unknown step.
+  const steps = new Set(node.steps.map((step: unknown) => (isRecord(step) ? step.stepId : undefined)));
+  const seen = new Set<unknown>();
+  for (const list of ["appliedStepIds", "notAppliedStepIds", "unresolvedStepIds"] as const) {
+    const ids: unknown = disposition[list];
+    for (const id of Array.isArray(ids) ? ids : []) {
+      if (!steps.has(id)) return violation(`partialDisposition.${list} names ${String(id)}, which is not a step`);
+      if (seen.has(id)) return violation(`partialDisposition lists step ${String(id)} more than once`);
+      seen.add(id);
+    }
+  }
+  const missing = [...steps].filter((id) => !seen.has(id));
+  if (missing.length > 0) return violation(`partialDisposition leaves out step ${missing.map(String).join(", ")}`);
+  return [];
+}
+
+/**
+ * An authorization state (`state` beside `stepId` and `policyRevision`) under an approval names the approval and
+ * its own step scope together, and has an invocation state only then: the invocation record is keyed by
+ * (approvalId, stepScopeDigest). Keyed by the approval alone, one step's grant could be replayed for another.
+ */
+function invocationKey(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (typeof node.state !== "string" || node.stepId === undefined || node.policyRevision === undefined) return [];
+  const violation = (what: string): RuleViolation[] => [{ rule: "step-invocation-key", path, what }];
+  const approval = node.approvalId !== undefined;
+  if (approval && node.stepScopeDigest === undefined) {
+    return violation("approvalId has no stepScopeDigest to key its invocation record");
+  }
+  if (approval && node.stepScopeDigest === node.scopeDigest) {
+    return violation("stepScopeDigest equals the approval-wide scopeDigest, which every step of a gate shares");
+  }
+  if (approval) return [];
+  if (node.stepScopeDigest !== undefined) return violation("stepScopeDigest has no approvalId");
+  if (node.scopeDigest !== undefined) return violation("scopeDigest has no approvalId");
+  if (node.invocationState !== undefined) {
+    return violation("invocationState needs the (approvalId, stepScopeDigest) of its invocation record");
+  }
+  return [];
+}
+
+/** The fields of a final check; `allowed` needs every one true. */
+const FINAL_CHECKS = [
+  "generationValid",
+  "targetPreconditionsMatch",
+  "digestMatches",
+  "audienceMatches",
+  "conditionsSatisfied",
+  "revocationClear",
+  "approvalValid",
+] as const;
+
+/**
+ * A final check that failed a field is never `allowed`. A denial may hold every field: the invocation
+ * allowance and current restrictions have no field of their own (a replay at the scope's limit is denied).
+ */
+function finalCheckResult(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (node.result !== "allowed" || typeof node.conditionsSatisfied !== "boolean") return [];
+  const failed = FINAL_CHECKS.filter((name) => node[name] === false);
+  if (failed.length === 0) return [];
+  return [{ rule: "final-check-result", path, what: `result is allowed but ${failed.join(", ")} failed` }];
+}
+
+/** A release receipt (`payloadDigest` beside `destination`) is bound to its destination's audience. */
+function releaseBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { destination, audience } = node;
+  if (node.payloadDigest === undefined || !isRecord(destination) || typeof audience !== "string") return [];
+  if (destination.audience === audience) return [];
+  return [
+    {
+      rule: "release-receipt-bound",
+      path,
+      what: `audience ${audience} is not the destination's audience ${String(destination.audience)}`,
+    },
+  ];
+}
+
+/**
+ * The steps of an operation or an approval (`steps` of objects with a `stepId`) are distinct: no two
+ * share a (operationKey, stepId) identity, so one step can never hold two independent grants or receipts.
+ */
+function stepsDistinct(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!Array.isArray(node.steps)) return [];
+  const seen = new Set<string>();
+  const out: RuleViolation[] = [];
+  node.steps.forEach((step: unknown, i) => {
+    if (!isRecord(step) || typeof step.stepId !== "string") return;
+    const key = JSON.stringify([step.operationKey ?? node.operationKey ?? null, step.stepId]);
+    if (seen.has(key)) {
+      out.push({ rule: "steps-distinct", path: `${path}/steps/${i}`, what: `step ${step.stepId} appears twice` });
+    }
+    seen.add(key);
+  });
+  return out;
+}
+
+/**
+ * An approval's kind decides its shape (`kind` beside `steps` and `scopeDigest`): an action approval covers
+ * exactly one step and expires; a gate has no action kind and no time expiry. So a release, which is an
+ * action, cannot pass as a gate.
+ */
+function approvalKind(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { kind, steps } = node;
+  if ((kind !== "action" && kind !== "gate") || !Array.isArray(steps) || node.scopeDigest === undefined) return [];
+  const violation = (what: string): RuleViolation[] => [{ rule: "approval-kind", path, what }];
+  if (kind === "gate") {
+    if (node.actionKind !== undefined) return violation("a gate approval has an actionKind");
+    if (node.expiresAt !== undefined) return violation("a gate approval has an expiresAt; gates never expire by time");
+    return [];
+  }
+  if (steps.length !== 1) return violation(`an action approval covers ${steps.length} steps, not exactly one`);
+  if (node.expiresAt === undefined) return violation("an action approval has no expiresAt");
+  return [];
+}
+
+/** An effect step (`receiptState` beside `destination`) acts on its destination's target. */
+function stepTargetBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { destination, targetRef } = node;
+  if (node.receiptState === undefined || !isRecord(destination) || typeof targetRef !== "string") return [];
+  if (destination.targetRef === targetRef) return [];
+  return [
+    {
+      rule: "step-target-bound",
+      path,
+      what: `targetRef ${targetRef} is not the destination's target ${String(destination.targetRef)}`,
+    },
   ];
 }
 
@@ -95,10 +292,13 @@ function pointer(key: string): string {
 }
 
 /**
- * Runs every rule over `value` and everything inside it. Labels are recognised by their fields
- * (`sensitive` with `sSources`, `untrusted` with `uSources`), a Content envelope by `labels` beside a
- * `value` of variant `ref`, and a project ID by its `projectId` field: one value never spans two
- * projects, wherever in it (ancestor, sibling, array) the project IDs sit.
+ * Runs every rule over `value` and everything inside it. Each shape is recognised by its fields:
+ * labels by `sensitive` with `sSources` and `untrusted` with `uSources`; a Content envelope by `labels`
+ * beside a `value` of variant `ref`; an evidence bundle by `labels` beside `items`; an effect operation
+ * by `operationState` beside `steps`; an authorization state by `state` beside `stepId` and
+ * `policyRevision`; a final check by its `result` and `conditionsSatisfied`; a release receipt by
+ * `payloadDigest` beside `destination`; and a project ID by its `projectId` field: one value never spans
+ * two projects, wherever in it (ancestor, sibling, array) the project IDs sit.
  */
 export function checkRules(value: unknown, context: RuleContext = {}): RuleViolation[] {
   const out: RuleViolation[] = [];
@@ -110,7 +310,18 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       return;
     }
     if (!isRecord(node)) return;
-    out.push(...labelRules(node, path), ...retainedLabels(node, path));
+    out.push(
+      ...labelRules(node, path),
+      ...retainedLabels(node, path),
+      ...bundleLabels(node, path),
+      ...partialDisposition(node, path),
+      ...invocationKey(node, path),
+      ...finalCheckResult(node, path),
+      ...releaseBound(node, path),
+      ...stepsDistinct(node, path),
+      ...approvalKind(node, path),
+      ...stepTargetBound(node, path),
+    );
     for (const [key, child] of Object.entries(node)) visit(child, `${path}/${pointer(key)}`);
   };
   visit(value, "");

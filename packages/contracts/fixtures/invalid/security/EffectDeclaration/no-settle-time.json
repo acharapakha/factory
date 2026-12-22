@@ -1,0 +1,16 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "effectClass": "git_push",
+    "reach_floor": "project_inert",
+    "shipping": false,
+    "caller_controlled": [],
+    "live_facts": ["repo_visibility", "audience", "triggers_executor", "integrations"],
+    "triggers_executor": {
+      "probe": "workflow_triggers_for_ref",
+      "on_unknown": "project_active"
+    },
+    "probe": "ref_equals_sha",
+    "tier": "T1"
+  }
+}

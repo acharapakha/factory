@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:effects:ReceiptState:1
+title: ReceiptState
+description: >-
+  The state of one effect step's receipt, exactly the states of the effect_step machine. Authorization
+  substates (allowed, approval_pending, rechecking) are not receipt states: the receipt stays proposed.
+type: string
+enum: [proposed, authorized, denied, dispatching, observed, uncertain, reconciling, needs_owner, verified, abandoned]

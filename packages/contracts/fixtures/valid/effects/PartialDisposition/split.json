@@ -1,0 +1,9 @@
+{
+  "value": {
+    "appliedStepIds": ["push"],
+    "notAppliedStepIds": ["merge"],
+    "unresolvedStepIds": [],
+    "cause": "step.condition_unmet",
+    "evidenceRefs": ["ev-1"]
+  }
+}

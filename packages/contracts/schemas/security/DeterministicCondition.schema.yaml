@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:security:DeterministicCondition:1
+title: DeterministicCondition
+description: >-
+  A condition trusted code evaluates from closed values in a step's final check, such as "hosted CI green on
+  this head". An unmet condition denies the step without voiding the approval.
+type: object
+additionalProperties: false
+required: [variant]
+properties:
+  variant: { $ref: "urn:factory:common:Id:1" }
+  parameters:
+    type: object
+    description: Named string parameters; any name, as the condition defines it.
+    x-factory-map: { key: "^[\\s\\S]*$" }
+    additionalProperties: { type: string }

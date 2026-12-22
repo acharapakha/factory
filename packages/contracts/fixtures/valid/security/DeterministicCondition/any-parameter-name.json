@@ -1,0 +1,10 @@
+{
+  "value": {
+    "variant": "ci_green",
+    "parameters": {
+      "head-sha": "0123456789abcdef0123456789abcdef01234567",
+      "": "empty name",
+      "é": "non-ASCII name"
+    }
+  }
+}

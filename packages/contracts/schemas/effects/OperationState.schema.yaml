@@ -1,0 +1,6 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:effects:OperationState:1
+title: OperationState
+description: The state of an effect operation, exactly the states of the effect_operation machine.
+type: string
+enum: [planned, in_progress, complete, refused, needs_owner, compensating, compensated, superseded_by_route, abandoned]

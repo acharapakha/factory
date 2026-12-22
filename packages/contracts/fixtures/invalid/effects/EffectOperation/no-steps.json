@@ -1,0 +1,14 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "operationId": "op-1",
+    "projectId": "proj-1",
+    "operationKey": "ship-abc",
+    "effectClass": "git_push",
+    "inputDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "proposalRef": "prop-1",
+    "onPartial": "complete_forward",
+    "operationState": "planned",
+    "steps": []
+  }
+}

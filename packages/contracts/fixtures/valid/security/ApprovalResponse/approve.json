@@ -1,0 +1,9 @@
+{
+  "value": {
+    "commandId": "cmd-1",
+    "approvalId": "appr-1",
+    "expectedDigest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+    "decision": "approve",
+    "stepUpEvidenceRef": "su-1"
+  }
+}

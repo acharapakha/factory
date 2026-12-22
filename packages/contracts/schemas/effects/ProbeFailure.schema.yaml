@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:effects:ProbeFailure:1
+title: ProbeFailure
+description: A probe that could not observe its target; the form of unavailable. It never counts as absent.
+type: object
+additionalProperties: false
+required: [code, retryable]
+properties:
+  code: { type: string, pattern: "^[A-Za-z][A-Za-z0-9_]{0,63}$" }
+  retryable: { type: boolean }
+  observationRef: { $ref: "urn:factory:common:Id:1" }

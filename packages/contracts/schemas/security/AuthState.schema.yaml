@@ -1,0 +1,36 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:security:AuthState:1
+title: AuthState
+description: >-
+  The current authorization of one effect step (writer broker). Under an approval it names the approval and
+  its step scope together: invocationState is the state of the invocation record keyed by (approvalId,
+  stepScopeDigest), never by the approval-wide scopeDigest (rule step-invocation-key in src/rules.ts).
+type: object
+additionalProperties: false
+required: [operationKey, stepId, policyRevision, state]
+properties:
+  operationKey: { $ref: "urn:factory:common:Id:1" }
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  approvalId: { $ref: "urn:factory:common:Id:1" }
+  scopeDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  stepScopeDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  policyRevision: { $ref: "urn:factory:common:Id:1" }
+  state:
+    description: The state of the authorization machine.
+    type: string
+    enum:
+      [
+        received,
+        rejected,
+        identified,
+        evaluated,
+        det_checking,
+        allowed,
+        approval_pending,
+        rechecking,
+        authorized,
+        denied,
+        consumed,
+      ]
+  invocationState: { type: string, enum: [reserved, consumed, released] }
+  finalCheckRef: { $ref: "urn:factory:common:Id:1" }

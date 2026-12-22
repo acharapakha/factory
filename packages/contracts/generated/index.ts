@@ -21,6 +21,26 @@ export type { RequestIdentity } from "./types/common/RequestIdentity.ts";
 export type { RunId } from "./types/common/RunId.ts";
 export type { Scope } from "./types/common/Scope.ts";
 export type { TurnSeq } from "./types/common/TurnSeq.ts";
+export type { EffectOperation } from "./types/effects/EffectOperation.ts";
+export type { EffectStep } from "./types/effects/EffectStep.ts";
+export type { OperationState } from "./types/effects/OperationState.ts";
+export type { PartialDisposition } from "./types/effects/PartialDisposition.ts";
+export type { ProbeFailure } from "./types/effects/ProbeFailure.ts";
+export type { ProbeResult } from "./types/effects/ProbeResult.ts";
+export type { ReceiptState } from "./types/effects/ReceiptState.ts";
+export type { StepDisposition } from "./types/effects/StepDisposition.ts";
+export type { AcceptedRevision } from "./types/security/AcceptedRevision.ts";
+export type { ApprovalEvidenceBundle } from "./types/security/ApprovalEvidenceBundle.ts";
+export type { ApprovalResponse } from "./types/security/ApprovalResponse.ts";
+export type { ApprovalScope } from "./types/security/ApprovalScope.ts";
+export type { ApprovalStepScope } from "./types/security/ApprovalStepScope.ts";
+export type { AuthorityContext } from "./types/security/AuthorityContext.ts";
+export type { AuthState } from "./types/security/AuthState.ts";
+export type { DeterministicCondition } from "./types/security/DeterministicCondition.ts";
+export type { EffectDeclaration } from "./types/security/EffectDeclaration.ts";
+export type { FinalCheck } from "./types/security/FinalCheck.ts";
+export type { ReleaseReceipt } from "./types/security/ReleaseReceipt.ts";
+export type { StepTarget } from "./types/security/StepTarget.ts";
 export {
   validateActorRef,
   validateAssignmentId,
@@ -46,3 +66,27 @@ export {
   validateScope,
   validateTurnSeq,
 } from "./validators/common.js";
+export {
+  validateEffectOperation,
+  validateEffectStep,
+  validateOperationState,
+  validatePartialDisposition,
+  validateProbeFailure,
+  validateProbeResult,
+  validateReceiptState,
+  validateStepDisposition,
+} from "./validators/effects.js";
+export {
+  validateAcceptedRevision,
+  validateApprovalEvidenceBundle,
+  validateApprovalResponse,
+  validateApprovalScope,
+  validateApprovalStepScope,
+  validateAuthorityContext,
+  validateAuthState,
+  validateDeterministicCondition,
+  validateEffectDeclaration,
+  validateFinalCheck,
+  validateReleaseReceipt,
+  validateStepTarget,
+} from "./validators/security.js";

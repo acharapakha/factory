@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:effects:PartialDisposition:1
+title: PartialDisposition
+description: >-
+  What an operation that stopped short applied: the exact applied, not-applied and unresolved steps, why it
+  stopped, and the evidence for each list.
+type: object
+additionalProperties: false
+required: [appliedStepIds, notAppliedStepIds, unresolvedStepIds, cause, evidenceRefs]
+properties:
+  appliedStepIds: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  notAppliedStepIds: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  unresolvedStepIds: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  cause: { $ref: "urn:factory:common:Id:1" }
+  evidenceRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
