@@ -1,26 +1,27 @@
 {
-  "description": "Step-up challenge for one owner approval response: a one-time code bound to the approval digest, with a limit on failed attempts",
+  "description": "A challenge accepts one committed proof. An owner lock cancels every open challenge for that owner.",
   "initial": "issued",
-  "states": ["issued", "verified", "locked", "expired", "cancelled"],
-  "final": ["verified", "locked", "expired", "cancelled"],
-  "events": ["code_submitted", "ttl_elapsed", "approval_closed"],
+  "states": ["issued", "verified", "expired", "cancelled"],
+  "final": ["verified", "expired", "cancelled"],
+  "events": ["proof_received", "verification_failed", "ttl_elapsed", "approval_closed"],
   "transitions": [
     {
       "from": "issued",
-      "event": "code_submitted",
+      "event": "proof_received",
       "to": "verified",
-      "guard": "code_valid_unused_digest_matches"
+      "guard": "proof_matches"
     },
     {
       "from": "issued",
-      "event": "code_submitted",
-      "to": "issued",
-      "guard": "attempts_left"
+      "event": "verification_failed",
+      "to": "cancelled",
+      "guard": "owner_locked_or_challenge_closed"
     },
     {
       "from": "issued",
-      "event": "code_submitted",
-      "to": "locked"
+      "event": "verification_failed",
+      "to": "expired",
+      "guard": "challenge_expired"
     },
     {
       "from": "issued",

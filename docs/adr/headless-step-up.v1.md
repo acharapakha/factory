@@ -41,7 +41,7 @@ High-risk approvals (ADR-0029) and privileged settings writes (ADR-0009, ADR-002
 ## Consequences
 
 - Headless CLI and API deployments can enforce T3 step-up without extra client infrastructure.
-- Pending work (not yet wired in `main`): aligning `domain-policy` (which does not yet record committed, method-tagged connector outcomes); late-answer evidence recording; caller wiring for session and subject checks, challenge cancellation and default connector selection; persistent `StepUpStore` with a restart-stable monotonic clock; `human-desk` persistence and lockout notices; CLI enrollment (`factory stepup enroll`); and typed subject discrimination beyond `approvalId`.
+- Pending work (not yet wired in `main`): late-answer evidence recording; caller wiring for session and subject checks, challenge cancellation and default connector selection; persistent `StepUpStore` with a restart-stable monotonic clock; `human-desk` persistence and lockout notices; CLI enrollment (`factory stepup enroll`); and typed subject discrimination beyond `approvalId`.
 
 ## Seam or foundational
 
