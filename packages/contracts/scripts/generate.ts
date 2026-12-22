@@ -178,7 +178,7 @@ export function bundle(schemas: readonly Authored[]): Record<string, JsonObject>
  * spells, and a schema whose pattern differs fails generation, so the type cannot drift from the wire.
  */
 const SPELLED: ReadonlyMap<string, { readonly pattern: string; readonly ts: string }> = new Map([
-  ["urn:factory:common:Digest:1", { pattern: "^sha256:[0-9a-f]{64}$", ts: "`sha256:${string}`" }],
+  ["urn:factory:common:Digest:1", { pattern: "^sha256:[0-9a-f]{64}$", ts: `\`sha256:\${string}\`` }],
 ]);
 
 /** Step 5, types: one module per schema, generated/types/<family>/<Name>.ts. */

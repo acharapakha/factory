@@ -18,7 +18,6 @@ export type { DeterministicCondition } from "../generated/types/security/Determi
 export type { StepTarget } from "../generated/types/security/StepTarget.ts";
 export { canonicalInstant, canonicalJson, type JsonValue, sortSet } from "./canonical.ts";
 
-
 /** The digest of raw bytes, with no canonicalization. */
 export function digestBytes(bytes: Uint8Array): Digest {
   return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
