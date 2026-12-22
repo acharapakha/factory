@@ -1,343 +1,164 @@
-import type {
-  CommonPackDefaults,
-  PolicyPreset,
-  RoleDefinition,
-  RuleViolation,
-  SettingsValues,
-  ToolCatalogueEntry,
-  WorkTypePackEntry,
-} from "@acharapakha/factory-contracts";
-import {
-  checkRules,
-  validateCommonPackDefaults,
-  validatePolicyPreset,
-  validateRoleDefinition,
-  validateSettingsPatch,
-  validateToolCatalogueEntry,
-  validateWorkTypePackEntry,
-} from "@acharapakha/factory-contracts";
+import * as C from "@acharapakha/factory-contracts";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
-import { isPlainObject, validateBindingChains } from "./bindings.ts";
-import { clonePlain, deepFreeze, MANDATORY_FLOOR_IDS } from "./resolve.ts";
+import { collectUnique, isPlainObject, validateBindingChains } from "./bindings.ts";
+import { clonePlain, deepFreeze, deepSame, MANDATORY_FLOOR_IDS } from "./resolve.ts";
 
-export interface CorePack {
-  readonly common: CommonPackDefaults;
-  readonly roles: readonly RoleDefinition[];
-  readonly presets: readonly PolicyPreset[];
-  readonly tools?: readonly ToolCatalogueEntry[];
+export type CorePack = {
+  readonly common: C.CommonPackDefaults;
+  readonly roles: readonly C.RoleDefinition[];
+  readonly presets: readonly C.PolicyPreset[];
+  readonly tools?: readonly C.ToolCatalogueEntry[];
   readonly knownWorkTypeIds?: readonly string[];
-}
-
-export type ProjectOverrides = Partial<SettingsValues>;
-
-export interface OverrideConflict {
-  readonly path: string;
-  readonly rule: string;
-  readonly what: string;
-}
+};
+export type ProjectOverrides = Partial<C.SettingsValues>;
+export type OverrideConflict = { readonly path: string; readonly rule: string; readonly what: string };
 
 const brand: unique symbol = Symbol("ValidatedOverrides");
-const inspectToken: unique symbol = Symbol("inspectValidatedOverrides");
-
-function deepSame(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => deepSame(v, b[i]));
-  if (isPlainObject(a) && isPlainObject(b)) {
-    const ka = Object.keys(a);
-    const kb = Object.keys(b);
-    return ka.length === kb.length && ka.every((k) => Object.hasOwn(b, k) && deepSame(a[k], b[k]));
-  }
-  return false;
-}
+const token: unique symbol = Symbol("inspectValidatedOverrides");
 
 export class ValidatedOverrides {
-  readonly #source: WorkTypePackEntry;
-  readonly #composed: WorkTypePackEntry;
-
-  constructor(key: typeof brand, source: WorkTypePackEntry, composed: WorkTypePackEntry) {
-    if (key !== brand) throw new Error("only validatePackOverrides constructs ValidatedOverrides");
-    this.#source = deepFreeze(clonePlain(source));
-    this.#composed = deepFreeze(clonePlain(composed));
+  readonly #src: C.WorkTypePackEntry;
+  readonly #out: C.WorkTypePackEntry;
+  constructor(key: typeof brand, src: C.WorkTypePackEntry, out: C.WorkTypePackEntry) {
+    if (key !== brand) throw new Error("unvalidated");
+    this.#src = deepFreeze(clonePlain(src));
+    this.#out = deepFreeze(clonePlain(out));
   }
-
-  [inspectToken](entry: WorkTypePackEntry): WorkTypePackEntry | undefined {
-    return deepSame(entry, this.#source) ? this.#composed : undefined;
+  [token](entry: C.WorkTypePackEntry): C.WorkTypePackEntry | undefined {
+    return deepSame(entry, this.#src) ? this.#out : undefined;
   }
 }
 
-function sameSet(a: readonly string[], b: readonly string[]): boolean {
-  const sa = new Set(a);
-  return sa.size === a.length && sa.size === b.length && b.every((x) => sa.has(x));
-}
+const fail = (path: string, rule: string, what: string) => err([{ path, rule, what }] as const);
+const isPos = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
+const okPreset = (p: unknown): p is C.PolicyPreset => C.validatePolicyPreset(p) && C.checkRules(p).length === 0;
+const okTool = (t: unknown): t is C.ToolCatalogueEntry =>
+  C.validateToolCatalogueEntry(t) && C.checkRules(t).length === 0;
+const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
+  new Set(a).size === a.length && new Set(b).size === a.length && b.every((x) => a.includes(x));
+const rolesOf = (e: C.WorkTypePackEntry): string[] =>
+  [
+    ...new Set([
+      ...e.stageBindings.flatMap((s) => [s.primaryRole, ...s.allowedDetourRoles]),
+      ...e.definition.edges.flatMap((x) => (x.to.variant === "task" ? [x.to.role] : [])),
+    ]),
+  ].sort();
 
-function requiredRolesOf(entry: WorkTypePackEntry): string[] {
-  const out = new Set<string>();
-  for (const stage of entry.stageBindings) {
-    out.add(stage.primaryRole);
-    for (const r of stage.allowedDetourRoles) out.add(r);
-  }
-  for (const edge of entry.definition.edges) {
-    if (edge.to.variant === "task") out.add(edge.to.role);
-  }
-  return [...out].sort();
-}
-
-/** Validates project settings overrides against a work-type entry and core pack without dropping unknown caps. */
 export function validatePackOverrides(
-  entry: WorkTypePackEntry,
-  corePack: CorePack,
-  overrides: ProjectOverrides,
+  entry: C.WorkTypePackEntry,
+  core: CorePack,
+  ov: ProjectOverrides,
 ): Result<ValidatedOverrides, readonly OverrideConflict[]> {
-  if (!validateWorkTypePackEntry(entry)) {
-    return err([{ path: "/", rule: "schema", what: "invalid WorkTypePackEntry" }]);
-  }
-  const baseViolations = checkRules(entry);
-  if (baseViolations.length > 0) {
-    return err(baseViolations.map((v) => ({ path: v.path || "/", rule: v.rule, what: v.what })));
-  }
+  if (!C.validateWorkTypePackEntry(entry)) return fail("/", "schema", "entry");
+  const baseV = C.checkRules(entry);
+  if (baseV.length > 0) return err(baseV.map((v) => ({ path: v.path || "/", rule: v.rule, what: v.what })));
+  if (!isPlainObject(core) || !C.validateCommonPackDefaults(core.common) || C.checkRules(core.common).length > 0)
+    return fail("/corePack/common", "pack-core-complete", "common");
+  if (MANDATORY_FLOOR_IDS.some((id) => !core.common.hardDenyFloor.includes(id)))
+    return fail("/corePack/common/hardDenyFloor", "pack-floor-complete", "floor");
+  const roles = collectUnique<string, C.RoleDefinition>(core.roles, C.validateRoleDefinition, (r) => r.roleId);
+  const presets = collectUnique(core.presets, okPreset, (p) => p.presetId);
+  const tools =
+    core.tools === undefined
+      ? new Map<string, C.ToolCatalogueEntry>()
+      : collectUnique(core.tools, okTool, (t) => t.name);
   if (
-    !isPlainObject(corePack) ||
-    !validateCommonPackDefaults(corePack.common) ||
-    checkRules(corePack.common).length > 0
-  ) {
-    return err([{ path: "/corePack/common", rule: "pack-core-complete", what: "invalid core pack defaults" }]);
-  }
-  if (MANDATORY_FLOOR_IDS.some((id) => !corePack.common.hardDenyFloor.includes(id))) {
-    return err([
-      { path: "/corePack/common/hardDenyFloor", rule: "pack-floor-complete", what: "missing mandatory floor denial" },
-    ]);
-  }
-  const roles = new Map<string, RoleDefinition>();
-  if (!Array.isArray(corePack.roles) || !corePack.roles.every(validateRoleDefinition)) {
-    return err([{ path: "/corePack/roles", rule: "pack-core-complete", what: "invalid core pack roles" }]);
-  }
-  for (const r of corePack.roles) roles.set(r.roleId, r);
-  const presets = new Map<PolicyPreset["presetId"], PolicyPreset>();
+    roles?.size !== 5 ||
+    !presets ||
+    !sameSet([...presets.keys()], ["observe", "restricted", "supervised", "standard"])
+  )
+    return fail("/corePack", "pack-core-complete", "core");
+  if (!tools) return fail("/corePack/tools", "pack-tools-exist", "tools");
   if (
-    !Array.isArray(corePack.presets) ||
-    !corePack.presets.every((p) => validatePolicyPreset(p) && checkRules(p).length === 0)
-  ) {
-    return err([{ path: "/corePack/presets", rule: "pack-core-complete", what: "invalid core pack presets" }]);
-  }
-  for (const p of corePack.presets) presets.set(p.presetId, p);
-  if (roles.size !== 5 || !sameSet([...presets.keys()], ["observe", "restricted", "supervised", "standard"])) {
-    return err([{ path: "/corePack", rule: "pack-core-complete", what: "incomplete core pack roles or presets" }]);
-  }
-
-  const tools = new Map<string, ToolCatalogueEntry>();
-  if (corePack.tools !== undefined) {
-    if (
-      !Array.isArray(corePack.tools) ||
-      !corePack.tools.every(
-        (t) =>
-          validateToolCatalogueEntry(t) &&
-          checkRules(t).length === 0 &&
-          !tools.has(t.name) &&
-          Boolean(tools.set(t.name, t)),
-      )
-    ) {
-      return err([{ path: "/corePack/tools", rule: "pack-tools-exist", what: "invalid tool catalogue" }]);
-    }
-  }
-
-  if (
-    !isPlainObject(overrides) ||
-    Object.values(overrides).some((v) => v === null || (isPlainObject(v) && Object.values(v).includes(null)))
-  ) {
-    return err([
-      { path: "/", rule: "settings-schema", what: "stored project overrides must be plain non-null values" },
-    ]);
-  }
+    !isPlainObject(ov) ||
+    Object.values(ov).some((v) => v === null || (isPlainObject(v) && Object.values(v).includes(null)))
+  )
+    return fail("/", "settings-schema", "null");
 
   const conflicts: OverrideConflict[] = [];
-  const rawCaps = overrides["work_type.{id}.loop_caps.{edge}"];
-  if (rawCaps !== undefined) {
-    if (!isPlainObject(rawCaps)) {
-      conflicts.push({
-        path: "/work_type.{id}.loop_caps.{edge}",
-        rule: "settings-schema",
-        what: "loop caps must be a map",
-      });
-    } else {
-      for (const [compound, cap] of Object.entries(rawCaps)) {
-        if (typeof cap !== "number" || !Number.isSafeInteger(cap) || cap < 1) {
-          conflicts.push({
-            path: `/work_type.{id}.loop_caps.{edge}/${compound}`,
-            rule: "work-edges",
-            what: "loop cap must be a positive safe integer",
-          });
-        }
-      }
-    }
-  }
-  const rawMax = overrides["limits.max_transitions"];
-  if (rawMax !== undefined && (typeof rawMax !== "number" || !Number.isSafeInteger(rawMax) || rawMax < 1)) {
-    conflicts.push({
-      path: "/limits.max_transitions",
-      rule: "work-graph",
-      what: "max_transitions must be a positive safe integer",
-    });
-  }
-  if (conflicts.length === 0 && !validateSettingsPatch(overrides)) {
-    return err([{ path: "/", rule: "settings-schema", what: "project overrides failed settings schema validation" }]);
-  }
+  const bad = (path: string, rule: string, what: string) => conflicts.push({ path, rule, what });
+  const rawCaps = ov["work_type.{id}.loop_caps.{edge}"];
+  const rawMax = ov["limits.max_transitions"];
+  if (rawCaps !== undefined && !isPlainObject(rawCaps))
+    bad("/work_type.{id}.loop_caps.{edge}", "settings-schema", "map");
+  if (rawMax !== undefined && !isPos(rawMax)) bad("/limits.max_transitions", "work-graph", "limit");
 
-  const typeId = entry.definition.typeId;
-  const edgeMap = new Map(entry.definition.edges.map((e) => [e.edgeId, e]));
-  const capUpdates = new Map<string, number>();
-
-  if (rawCaps !== undefined && isPlainObject(rawCaps)) {
-    for (const [compound, cap] of Object.entries(rawCaps)) {
-      const parts = compound.split(".");
-      const [wtId, edgeId, extra] = parts;
-      if (wtId === undefined || edgeId === undefined || extra !== undefined || wtId === "" || edgeId === "") {
-        conflicts.push({
-          path: `/work_type.{id}.loop_caps.{edge}/${compound}`,
-          rule: "work-edges",
-          what: "malformed loop cap key",
-        });
-        continue;
-      }
-      if (corePack.knownWorkTypeIds !== undefined && !corePack.knownWorkTypeIds.includes(wtId)) {
-        conflicts.push({
-          path: `/work_type.{id}.loop_caps.{edge}/${compound}`,
-          rule: "unknown-work-type",
-          what: `unknown work type ${wtId}`,
-        });
-        continue;
-      }
-      if (wtId !== typeId) continue;
-      const target = edgeMap.get(edgeId);
-      if (target === undefined || target.cap === undefined || target.onCap === undefined) {
-        conflicts.push({
-          path: `/work_type.{id}.loop_caps.{edge}/${compound}`,
-          rule: "work-edges",
-          what: `${edgeId} is not an existing capped edge`,
-        });
-        continue;
-      }
-      if (typeof cap === "number" && Number.isSafeInteger(cap) && cap >= 1) capUpdates.set(edgeId, cap);
-    }
+  const byId = new Map(entry.definition.edges.map((e) => [e.edgeId, e]));
+  const caps = new Map<string, number>();
+  for (const [k, cap] of Object.entries(isPlainObject(rawCaps) ? rawCaps : {})) {
+    const [wt, eid, ex] = k.split(".");
+    const p = `/work_type.{id}.loop_caps.{edge}/${k}`;
+    const edge = eid !== undefined ? byId.get(eid) : undefined;
+    if (!isPos(cap) || !wt || !eid || ex !== undefined) bad(p, "work-edges", k);
+    else if (core.knownWorkTypeIds && !core.knownWorkTypeIds.includes(wt)) bad(p, "unknown-work-type", wt);
+    else if (wt === entry.definition.typeId && (edge?.cap === undefined || edge.onCap === undefined))
+      bad(p, "work-edges", eid);
+    else if (wt === entry.definition.typeId) caps.set(eid, cap);
   }
-
+  if (conflicts.length === 0 && !C.validateSettingsPatch(ov)) return fail("/", "settings-schema", "patch");
   if (
     !sameSet(
       entry.stageBindings.map((s) => s.stageId),
       entry.definition.stages.map((s) => s.stageId),
     )
-  ) {
-    conflicts.push({
-      path: "/stageBindings",
-      rule: "pack-stage-bindings",
-      what: "stageBindings do not match definition stages",
-    });
-  }
-  for (const r of requiredRolesOf(entry)) {
-    if (!roles.has(r)) conflicts.push({ path: "/stageBindings", rule: "pack-role-exists", what: `unknown role ${r}` });
-  }
+  )
+    bad("/stageBindings", "pack-stage-bindings", "stages");
+  for (const r of rolesOf(entry)) if (!roles.has(r)) bad("/stageBindings", "pack-role-exists", r);
 
-  const floor = new Set<string>(corePack.common.hardDenyFloor);
-  const presetId = overrides["policy.preset"] ?? corePack.common.defaultPolicyPreset;
-  const preset = presets.get(presetId);
-  const effectiveDeny = new Set<string>([
+  const floor = new Set<string>(core.common.hardDenyFloor);
+  const preset = presets.get(ov["policy.preset"] ?? core.common.defaultPolicyPreset);
+  const deny = new Set<string>([
     ...floor,
     ...(preset?.extraHardDeny ?? []),
     ...(entry.settingsDefaults?.["policy.hard_deny"] ?? []),
-    ...(overrides["policy.hard_deny"] ?? []),
+    ...(ov["policy.hard_deny"] ?? []),
   ]);
-
-  if (overrides["session.tools"] !== undefined) {
-    for (const [idx, toolName] of overrides["session.tools"].entries()) {
-      if (effectiveDeny.has(`tool:${toolName}`) && !floor.has(`tool:${toolName}`)) continue;
-      const tool = tools.get(toolName);
-      if (tool === undefined || tool.audience !== "run" || floor.has(`tool:${toolName}`)) {
-        conflicts.push({
-          path: `/session.tools/${idx}`,
-          rule: "pack-tools-exist",
-          what: `${toolName} is unknown, denied or unavailable to runs`,
-        });
-        continue;
-      }
-      for (const [sIdx, stage] of entry.stageBindings.entries()) {
-        const primary = roles.get(stage.primaryRole);
-        if (primary === undefined) continue;
-        const writeViolation = primary.writeAccess === "none" && toolName.startsWith("propose_");
-        const effectViolation = tool.effects.some(
-          (ef) =>
-            floor.has(`effect:${ef}`) ||
-            !entry.definition.permittedEffectClasses.includes(ef) ||
-            !primary.permittedEffectClasses.includes(ef) ||
-            !stage.permittedEffectClasses.includes(ef),
-        );
-        if (writeViolation || effectViolation) {
-          conflicts.push({
-            path: `/session.tools/${idx}/stageBindings/${sIdx}`,
-            rule: "pack-tool-permissions",
-            what: `${toolName} exceeds stage ${stage.stageId} or role ${primary.roleId} permissions`,
-          });
-        }
-      }
+  for (const [i, name] of (ov["session.tools"] ?? []).entries()) {
+    if (deny.has(`tool:${name}`) && !floor.has(`tool:${name}`)) continue;
+    const t = tools.get(name);
+    if (t?.audience !== "run" || floor.has(`tool:${name}`)) {
+      bad(`/session.tools/${i}`, "pack-tools-exist", name);
+      continue;
+    }
+    for (const [si, st] of entry.stageBindings.entries()) {
+      const role = roles.get(st.primaryRole);
+      const okEf = (ef: C.ToolCatalogueEntry["effects"][number]) =>
+        !floor.has(`effect:${ef}`) &&
+        entry.definition.permittedEffectClasses.includes(ef) &&
+        Boolean(role?.permittedEffectClasses.includes(ef)) &&
+        st.permittedEffectClasses.includes(ef);
+      if (role && ((role.writeAccess === "none" && name.startsWith("propose_")) || !t.effects.every(okEf)))
+        bad(`/session.tools/${i}/stageBindings/${si}`, "pack-tool-permissions", name);
     }
   }
-
-  if (Object.hasOwn(overrides, "project.bindings.{role}")) {
-    const bindingCheck = validateBindingChains({
-      bindings: overrides["project.bindings.{role}"] ?? {},
-      profiles: overrides["user.model_profiles.{id}"] ?? {},
-      requiredRoles: requiredRolesOf(entry),
-      roles: corePack.roles,
+  if (Object.hasOwn(ov, "project.bindings.{role}")) {
+    const bc = validateBindingChains({
+      bindings: ov["project.bindings.{role}"] ?? {},
+      profiles: ov["user.model_profiles.{id}"] ?? {},
+      requiredRoles: rolesOf(entry),
+      roles: core.roles,
     });
-    if (!bindingCheck.ok) {
-      conflicts.push({
-        path: "/project.bindings.{role}",
-        rule: bindingCheck.error.code,
-        what: `invalid role bindings (${bindingCheck.error.code})`,
-      });
-    }
+    if (!bc.ok) bad("/project.bindings.{role}", bc.error.code, bc.error.code);
   }
-
-  const composed: WorkTypePackEntry = {
+  const edges = entry.definition.edges.map((e) =>
+    caps.has(e.edgeId) ? { ...clonePlain(e), cap: caps.get(e.edgeId) as number } : clonePlain(e),
+  );
+  const limits = { ...clonePlain(entry.definition.limits), ...(isPos(rawMax) ? { maxTransitions: rawMax } : {}) };
+  const out: C.WorkTypePackEntry = {
     ...clonePlain(entry),
-    definition: {
-      ...clonePlain(entry.definition),
-      edges: entry.definition.edges.map((e) => {
-        const updatedCap = capUpdates.get(e.edgeId);
-        return updatedCap !== undefined ? { ...clonePlain(e), cap: updatedCap } : clonePlain(e);
-      }),
-      limits: {
-        ...clonePlain(entry.definition.limits),
-        ...(rawMax !== undefined ? { maxTransitions: rawMax } : {}),
-      },
-    },
+    definition: { ...clonePlain(entry.definition), edges, limits },
   };
-
-  if (!validateWorkTypePackEntry(composed)) {
-    conflicts.push({ path: "/definition", rule: "schema", what: "composed entry failed schema validation" });
-  } else {
-    for (const v of checkRules(composed)) {
-      conflicts.push({ path: v.path || "/definition", rule: v.rule, what: v.what });
-    }
-  }
-
-  if (conflicts.length > 0) return err(conflicts);
-  return ok(new ValidatedOverrides(brand, entry, composed));
+  if (!C.validateWorkTypePackEntry(out)) bad("/definition", "schema", "composed");
+  else for (const v of C.checkRules(out)) bad(v.path || "/definition", v.rule, v.what);
+  return conflicts.length > 0 ? err(conflicts) : ok(new ValidatedOverrides(brand, entry, out));
 }
 
-/** Applies previously validated project overrides to the matching work-type pack entry. */
 export function applyWorkTypeOverrides(
-  entry: WorkTypePackEntry,
-  overrides: ValidatedOverrides,
-): Result<WorkTypePackEntry, readonly RuleViolation[]> {
-  if (!(overrides instanceof ValidatedOverrides) || !validateWorkTypePackEntry(entry)) {
-    return err([{ rule: "work-refs-resolve", path: "/", what: "invalid entry or unvalidated overrides token" }]);
-  }
-  const composed = overrides[inspectToken](entry);
-  if (composed === undefined) {
-    return err([
-      { rule: "work-refs-resolve", path: "/", what: "overrides were validated against a different work-type entry" },
-    ]);
-  }
-  const violations = checkRules(composed);
-  if (violations.length > 0) return err(violations);
-  return ok(composed);
+  entry: C.WorkTypePackEntry,
+  ov: ValidatedOverrides,
+): Result<C.WorkTypePackEntry, readonly C.RuleViolation[]> {
+  const out = ov instanceof ValidatedOverrides && C.validateWorkTypePackEntry(entry) ? ov[token](entry) : undefined;
+  if (!out) return err([{ rule: "work-refs-resolve", path: "/", what: "invalid" }]);
+  const v = C.checkRules(out);
+  return v.length > 0 ? err(v) : ok(out);
 }
