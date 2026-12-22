@@ -17,3 +17,12 @@ export {
   type TrustSources,
   type UntrustedCause,
 } from "./labels.ts";
+export {
+  checkDeclaration,
+  type Fact,
+  type LiveFacts,
+  type Reach,
+  reachOf,
+  type TriggeredPath,
+  widerReach,
+} from "./reach.ts";
