@@ -1,0 +1,34 @@
+schemaVersion: 1
+roleId: lead
+description: Primary implementation and coordination role on a task branch.
+modelClass: coding
+writeAccess: task_branch
+independentContext: false
+quorumEligible: false
+discretionaryEgress: forbidden
+modes:
+  - default
+skills:
+  - implement
+  - tdd
+  - least-change
+  - state-modeling
+  - domain-boundaries
+  - repo-ingest
+  - handoff
+tools:
+  - pipeline_send
+  - pipeline_ask
+  - check_in
+  - usage_get
+permittedEffectClasses:
+  - git_push
+  - open_pr
+  - update_pr
+  - merge
+  - tombstone
+  - deploy
+  - plan_publication
+  - artifact_publish
+  - tracker_update
+  - release
