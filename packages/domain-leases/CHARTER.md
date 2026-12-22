@@ -16,7 +16,7 @@ Decides when leases change hands and when a resource can serve its next waiter.
 ## Boundary
 
 - **Owns** lease and resource transitions, canonical resource ordering, and grant selection for eligible waiters.
-- **May import** kernel and contracts. The caller supplies scoped state, trusted time, authorization evidence and provider results.
+- **May import** kernel and contracts. The caller supplies scoped state, trusted time, authorization evidence and provider results. The verification lease machine uses the kernel transition helper.
 - **Does not own** authentication, provider calls, persistence, fact publication, or wait-for cycle detection.
 
 ## Interface
