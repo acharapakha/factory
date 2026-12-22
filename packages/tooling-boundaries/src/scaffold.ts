@@ -19,6 +19,20 @@ const FEATURE_ZONES = {
 type FeatureEntry = keyof typeof FEATURE_ZONES;
 const isFeatureEntry = (entry: string): entry is FeatureEntry => Object.hasOwn(FEATURE_ZONES, entry);
 
+/**
+ * The workflow SDK a workflow zone's generated calls.ts imports, at the range this tool uses, so a
+ * scaffolded zone declares it in package.json and the charter as the import rules require.
+ */
+const SDK = "@temporalio/workflow";
+function sdkRange(): string {
+  const manifest: unknown = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const dependencies =
+    typeof manifest === "object" && manifest !== null ? Reflect.get(manifest, "dependencies") : undefined;
+  const range = typeof dependencies === "object" && dependencies !== null ? Reflect.get(dependencies, SDK) : undefined;
+  if (typeof range !== "string") throw new Error(`this tool's package.json does not depend on ${SDK}`);
+  return range;
+}
+
 /** Kinds that are always one package with a fixed folder name. */
 const BARE_KINDS: ReadonlySet<Kind> = new Set<Kind>(["kernel", "contracts", "ports", "testkit"]);
 
@@ -195,6 +209,7 @@ export function scaffold(root: string, unit: NewUnit): Result<string, string> {
   insideWorkspace(root, target);
 
   const { exports, scripts, sources, charter } = shape.value;
+  const zone = Object.hasOwn(exports, "./workflows");
   const license = rootLicense(root);
   const manifest = {
     name: packageName,
@@ -205,8 +220,12 @@ export function scaffold(root: string, unit: NewUnit): Result<string, string> {
     type: "module",
     ...(Object.keys(exports).length === 0 ? {} : { exports }),
     ...(Object.keys(scripts).length === 0 ? {} : { scripts }),
+    ...(zone ? { dependencies: { [SDK]: sdkRange() } } : {}),
   };
-  const frontMatter = { kind, name, purpose, imports: [], external: [], ...charter };
+  const external = zone
+    ? [{ name: SDK, verdict: "direct", reason: "the workflow SDK its generated calls.ts uses" }]
+    : [];
+  const frontMatter = { kind, name, purpose, imports: [], external, ...charter };
   const files = new Map<string, string>([
     ["package.json", `${JSON.stringify(manifest, null, 2)}\n`],
     [

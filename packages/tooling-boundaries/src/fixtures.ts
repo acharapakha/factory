@@ -10,6 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -107,6 +108,23 @@ function regenerate(root: string, overlay: string, removed: readonly string[]): 
 const PACKAGE_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
 
 /**
+ * The workflow SDK as this tool installs it. Its stub re-exports the real one, entry by entry, so
+ * a fixture's workflow zone bundles (C7) against the SDK while C3 still sees a declared package.
+ */
+const SDK = "@temporalio/workflow";
+const require = createRequire(import.meta.url);
+
+/** The SDK's exported entries other than patterns, each with the real file it resolves to. */
+function sdkEntries(): { key: string; file: string }[] {
+  const manifest: unknown = JSON.parse(readFileSync(require.resolve(`${SDK}/package.json`), "utf8"));
+  const exports = typeof manifest === "object" && manifest !== null ? Reflect.get(manifest, "exports") : undefined;
+  if (typeof exports !== "object" || exports === null) return [];
+  return Object.keys(exports)
+    .filter((key) => !key.includes("*") && !key.endsWith(".json"))
+    .map((key) => ({ key, file: require.resolve(key === "." ? SDK : `${SDK}/${key.slice(2)}`) }));
+}
+
+/**
  * A registry package as a stub in pnpm's store layout (`node_modules/.pnpm/<name>@stub/...`):
  * only its root entry, so an import of it resolves and an import of a subpath does not.
  */
@@ -115,15 +133,17 @@ function stubPackage(root: string, name: string): string {
   const path = join(root, dir);
   if (existsSync(path)) return dir;
   mkdirSync(path, { recursive: true });
-  const manifest = {
-    name,
-    version: "0.0.0",
-    type: "module",
-    exports: { ".": { types: "./index.d.ts", default: "./index.js" } },
-  };
+  const entries = name === SDK ? sdkEntries() : [{ key: ".", file: "" }];
+  const exports: Record<string, { types: string; default: string }> = {};
+  for (const [index, { key, file }] of entries.entries()) {
+    const base = index === 0 ? "index" : `entry${index}`;
+    exports[key] = { types: `./${base}.d.ts`, default: `./${base}.js` };
+    const body = file === "" ? "export {};\n" : `export * from ${JSON.stringify(file)};\n`;
+    writeFileSync(join(path, `${base}.js`), body);
+    writeFileSync(join(path, `${base}.d.ts`), body);
+  }
+  const manifest = { name, version: "0.0.0", type: "module", exports };
   writeFileSync(join(path, "package.json"), `${JSON.stringify(manifest)}\n`);
-  writeFileSync(join(path, "index.js"), "export {};\n");
-  writeFileSync(join(path, "index.d.ts"), "export {};\n");
   return dir;
 }
 

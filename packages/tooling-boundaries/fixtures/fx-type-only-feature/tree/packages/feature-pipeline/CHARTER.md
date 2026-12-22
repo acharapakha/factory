@@ -11,6 +11,7 @@ host_activities:
   imports: [kernel]
 api:
   imports: [platform-db, feature-session]
+external: [{ name: "@temporalio/workflow", verdict: direct, reason: "the workflow SDK its generated calls.ts uses" }]
 ---
 
 # pipeline (feature)
