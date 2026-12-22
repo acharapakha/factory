@@ -307,30 +307,48 @@ function problemRules(node: Readonly<Record<string, unknown>>, path: string): Ru
   return out;
 }
 
-/**
- * The fence that `later` holds is newer than `earlier`: always another attempt, and within one run a higher
- * generation. Generations of different runs are not comparable.
- */
-function fenceAdvances(earlier: unknown, later: unknown): string | undefined {
-  if (!isRecord(earlier) || !isRecord(later)) return undefined;
-  if (later.attemptId === earlier.attemptId) {
-    return `attempt ${String(later.attemptId)} adopts its own row; only a replacement attempt adopts`;
-  }
+/** Within one run, the later fence has a higher generation; generations of different runs have no order. */
+function fenceAdvances(
+  earlier: Readonly<Record<string, unknown>>,
+  later: Readonly<Record<string, unknown>>,
+): string | undefined {
   if (earlier.runId !== later.runId) return undefined;
   const [from, to] = [earlier.generation, later.generation];
-  if (typeof from !== "number" || typeof to !== "number") return undefined;
-  if (to <= from) return `generation ${to} of run ${String(later.runId)} is not newer than generation ${from}`;
+  if (typeof from !== "number" || typeof to !== "number" || to > from) return undefined;
+  return `generation ${to} of run ${String(later.runId)} is not newer than generation ${from}`;
+}
+
+/**
+ * What is wrong with a fence history (originating fence first, then each adopting fence), or undefined. Each fence
+ * is another attempt than every earlier one; a run the history has left never comes back (it is terminal); within
+ * a run the generation rises. Generations of different runs have no order, so the history, not a comparison, is
+ * what refuses a superseded run.
+ */
+function historyFault(fences: readonly unknown[]): string | undefined {
+  for (let i = 1; i < fences.length; i += 1) {
+    const [previous, fence] = [fences[i - 1], fences[i]];
+    if (!isRecord(previous) || !isRecord(fence)) return undefined;
+    const earlier = fences.slice(0, i).filter(isRecord);
+    if (earlier.some((f) => f.attemptId === fence.attemptId)) {
+      return `attempt ${String(fence.attemptId)} already held the row; only a replacement attempt adopts`;
+    }
+    if (previous.runId !== fence.runId && earlier.some((f) => f.runId === fence.runId)) {
+      return `run ${String(fence.runId)} adopts the row after leaving it for run ${String(previous.runId)}`;
+    }
+    const what = fenceAdvances(previous, fence);
+    if (what !== undefined) return what;
+  }
   return undefined;
 }
 
 /**
- * A staged request (`originatingFence` beside `requestIdentity`) adopted within the same run records a newer fence
- * of another attempt. A stale attempt that adopted the row could publish under a superseded fence.
+ * A staged request (`originatingFence` beside `adoptedFences`) has a valid adoption history. A stale attempt or a
+ * superseded run that adopted the row could publish under a fence that is no longer current.
  */
 function stagedFence(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
-  if (node.requestIdentity === undefined || node.adoptedFence === undefined) return [];
-  const what = fenceAdvances(node.originatingFence, node.adoptedFence);
-  return what === undefined ? [] : [{ rule: "fence-advances", path, what: `adoptedFence: ${what}` }];
+  if (!Array.isArray(node.adoptedFences) || node.originatingFence === undefined) return [];
+  const what = historyFault([node.originatingFence, ...node.adoptedFences]);
+  return what === undefined ? [] : [{ rule: "fence-advances", path, what: `adoptedFences: ${what}` }];
 }
 
 /**
@@ -523,14 +541,15 @@ function sameJson(a: unknown, b: unknown): boolean {
   return a === b;
 }
 
-/** The fields adoption-keeps-request leaves to the other two rules: the state, and the fence adoption records. */
-const ADOPTION_FIELDS: ReadonlySet<string> = new Set(["state", "adoptedFence"]);
+/** The fields adoption-keeps-request compares apart: the state, and the history adoption extends. */
+const ADOPTION_FIELDS: ReadonlySet<string> = new Set(["state", "adoptedFences"]);
 
 /**
- * Compares a stored staged request with the form an adoption would store. Adoption takes a still-staged row and
- * changes nothing but adoptedFence. A row may be adopted again in a later recovery, but only by a strictly newer
- * fence: another attempt than every earlier one and a higher generation within a run. A row changes run at most
- * once; after that only the run holding it adopts it again, so a run it has left never does (rules adoption-from-staged, adoption-keeps-request, fence-advances). Both rows have passed their schema check.
+ * Compares a stored staged request with the form an adoption would store. Adoption takes a still-staged row,
+ * changes nothing else, and extends its fence history by exactly one fence (rules adoption-from-staged,
+ * adoption-keeps-request, fence-advances). A row may be adopted again by later recoveries, in this run or a
+ * successor's; the history refuses a stale attempt and a run the row has left. Both rows have passed their schema
+ * check and the single-value rules.
  */
 export function checkStagedAdoption(stored: StagedRequest, adopted: StagedRequest): RuleViolation[] {
   const out: RuleViolation[] = [];
@@ -545,23 +564,19 @@ export function checkStagedAdoption(stored: StagedRequest, adopted: StagedReques
   const after: Readonly<Record<string, unknown>> = { ...adopted };
   const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
   const changed = [...keys].filter((key) => !ADOPTION_FIELDS.has(key) && !sameJson(before[key], after[key]));
+  const [history, next] = [stored.adoptedFences, adopted.adoptedFences];
+  const kept = history.every((fence, i) => sameJson(fence, next[i]));
+  if (!kept) changed.push("adoptedFences (its history is rewritten or truncated)");
   if (changed.length > 0) {
     out.push({ rule: "adoption-keeps-request", path: "", what: `adoption changes ${changed.join(", ")}` });
   }
-  const next = adopted.adoptedFence;
-  const earlier = [stored.originatingFence, ...(stored.adoptedFence === undefined ? [] : [stored.adoptedFence])];
-  // Generations count per run, so fences of different runs have no order. A row keeps only its originating and
-  // latest fence; it may therefore change run once, and after that only the run holding it adopts it again.
-  // Otherwise a run the row passed through and left (now terminal) could not be told from a new one.
-  const latest = stored.adoptedFence ?? stored.originatingFence;
-  const moved = latest.runId !== stored.originatingFence.runId;
-  const what =
-    next === undefined || earlier.some((fence) => sameJson(fence, next))
-      ? "adoption records no new adoptedFence"
-      : moved && next.runId !== latest.runId
-        ? `run ${next.runId} adopts a row that already moved from run ${stored.originatingFence.runId} to run ${latest.runId}; only run ${latest.runId} adopts it again`
-        : earlier.map((fence) => fenceAdvances(fence, next)).find((v) => v !== undefined);
-  if (what !== undefined) out.push({ rule: "fence-advances", path: "/adoptedFence", what });
+  if (kept && next.length !== history.length + 1) {
+    out.push({
+      rule: "fence-advances",
+      path: "/adoptedFences",
+      what: `adoption adds ${next.length - history.length} fences to the history, not exactly one`,
+    });
+  }
   return out;
 }
 

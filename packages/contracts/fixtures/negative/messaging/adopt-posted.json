@@ -18,6 +18,7 @@
       "attemptId": "att-1",
       "generation": 0
     },
+    "adoptedFences": [],
     "dispositionRef": "cp-1"
   },
   "adopted": {
@@ -37,11 +38,13 @@
       "attemptId": "att-1",
       "generation": 0
     },
-    "adoptedFence": {
-      "runId": "run-1",
-      "attemptId": "att-2",
-      "generation": 1
-    },
+    "adoptedFences": [
+      {
+        "runId": "run-1",
+        "attemptId": "att-2",
+        "generation": 1
+      }
+    ],
     "dispositionRef": "cp-1"
   }
 }

@@ -7495,17 +7495,17 @@ const schema103 = {
   $id: "urn:factory:messaging:StagedRequest:1",
   title: "StagedRequest",
   description:
-    "A request a turn has staged but not yet published. Its identity, input digest, proposal and originating fence never change; adoption by a replacement attempt only records the adopting fence, which is newer than every earlier fence of the same run (rule fence-advances in src/rules.ts; checkStagedAdoption compares a stored row with its adopted form). Posting or abandonment keeps the row for the retry horizon.",
+    "A request a turn has staged but not yet published. Its identity, input digest, proposal and originating fence never change. adoptedFences is the append-only history of the fences that adopted it, oldest first, the last one current: each adoption is by another attempt than every earlier fence, never by a run the row has left, and within the current run by a higher generation (rule fence-advances in src/rules.ts; checkStagedAdoption compares a stored row with its adopted form). Posting or abandonment keeps the row for the retry horizon.",
   type: "object",
   additionalProperties: false,
-  required: ["requestIdentity", "inputDigest", "proposalRef", "state", "originatingFence"],
+  required: ["requestIdentity", "inputDigest", "proposalRef", "state", "originatingFence", "adoptedFences"],
   properties: {
     requestIdentity: { $ref: "urn:factory:common:RequestIdentity:1" },
     inputDigest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
     proposalRef: { $ref: "urn:factory:common:Id:1" },
     state: { type: "string", enum: ["staged", "posted", "abandoned"] },
     originatingFence: { $ref: "urn:factory:common:Fence:1" },
-    adoptedFence: { $ref: "urn:factory:common:Fence:1" },
+    adoptedFences: { type: "array", items: { $ref: "urn:factory:common:Fence:1" }, uniqueItems: true },
     dispositionRef: { $ref: "urn:factory:common:Id:1" },
   },
 };
@@ -7599,6 +7599,21 @@ function validate45(
       }
       errors++;
     }
+    if (data.adoptedFences === undefined) {
+      const err5 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "adoptedFences" },
+        message: "must have required property '" + "adoptedFences" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err5];
+      } else {
+        vErrors.push(err5);
+      }
+      errors++;
+    }
     for (const key0 in data) {
       if (
         !(
@@ -7607,11 +7622,11 @@ function validate45(
           key0 === "proposalRef" ||
           key0 === "state" ||
           key0 === "originatingFence" ||
-          key0 === "adoptedFence" ||
+          key0 === "adoptedFences" ||
           key0 === "dispositionRef"
         )
       ) {
-        const err5 = {
+        const err6 = {
           instancePath,
           schemaPath: "#/additionalProperties",
           keyword: "additionalProperties",
@@ -7619,9 +7634,9 @@ function validate45(
           message: "must NOT have additional properties",
         };
         if (vErrors === null) {
-          vErrors = [err5];
+          vErrors = [err6];
         } else {
-          vErrors.push(err5);
+          vErrors.push(err6);
         }
         errors++;
       }
@@ -7644,7 +7659,7 @@ function validate45(
       let data1 = data.inputDigest;
       if (typeof data1 === "string") {
         if (!pattern38.test(data1)) {
-          const err6 = {
+          const err7 = {
             instancePath: instancePath + "/inputDigest",
             schemaPath: "urn:factory:common:Digest:1/pattern",
             keyword: "pattern",
@@ -7652,14 +7667,14 @@ function validate45(
             message: 'must match pattern "' + "^sha256:[0-9a-f]{64}$" + '"',
           };
           if (vErrors === null) {
-            vErrors = [err6];
+            vErrors = [err7];
           } else {
-            vErrors.push(err6);
+            vErrors.push(err7);
           }
           errors++;
         }
       } else {
-        const err7 = {
+        const err8 = {
           instancePath: instancePath + "/inputDigest",
           schemaPath: "urn:factory:common:Digest:1/type",
           keyword: "type",
@@ -7667,9 +7682,9 @@ function validate45(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err7];
+          vErrors = [err8];
         } else {
-          vErrors.push(err7);
+          vErrors.push(err8);
         }
         errors++;
       }
@@ -7678,7 +7693,7 @@ function validate45(
       let data2 = data.proposalRef;
       if (typeof data2 === "string") {
         if (!pattern4.test(data2)) {
-          const err8 = {
+          const err9 = {
             instancePath: instancePath + "/proposalRef",
             schemaPath: "urn:factory:common:Id:1/pattern",
             keyword: "pattern",
@@ -7686,34 +7701,16 @@ function validate45(
             message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
           };
           if (vErrors === null) {
-            vErrors = [err8];
+            vErrors = [err9];
           } else {
-            vErrors.push(err8);
+            vErrors.push(err9);
           }
           errors++;
         }
       } else {
-        const err9 = {
+        const err10 = {
           instancePath: instancePath + "/proposalRef",
           schemaPath: "urn:factory:common:Id:1/type",
-          keyword: "type",
-          params: { type: "string" },
-          message: "must be string",
-        };
-        if (vErrors === null) {
-          vErrors = [err9];
-        } else {
-          vErrors.push(err9);
-        }
-        errors++;
-      }
-    }
-    if (data.state !== undefined) {
-      let data3 = data.state;
-      if (typeof data3 !== "string") {
-        const err10 = {
-          instancePath: instancePath + "/state",
-          schemaPath: "#/properties/state/type",
           keyword: "type",
           params: { type: "string" },
           message: "must be string",
@@ -7725,8 +7722,26 @@ function validate45(
         }
         errors++;
       }
-      if (!(data3 === "staged" || data3 === "posted" || data3 === "abandoned")) {
+    }
+    if (data.state !== undefined) {
+      let data3 = data.state;
+      if (typeof data3 !== "string") {
         const err11 = {
+          instancePath: instancePath + "/state",
+          schemaPath: "#/properties/state/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err11];
+        } else {
+          vErrors.push(err11);
+        }
+        errors++;
+      }
+      if (!(data3 === "staged" || data3 === "posted" || data3 === "abandoned")) {
+        const err12 = {
           instancePath: instancePath + "/state",
           schemaPath: "#/properties/state/enum",
           keyword: "enum",
@@ -7734,9 +7749,9 @@ function validate45(
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
-          vErrors = [err11];
+          vErrors = [err12];
         } else {
-          vErrors.push(err11);
+          vErrors.push(err12);
         }
         errors++;
       }
@@ -7755,25 +7770,69 @@ function validate45(
         errors = vErrors.length;
       }
     }
-    if (data.adoptedFence !== undefined) {
-      if (
-        !validate21(data.adoptedFence, {
-          instancePath: instancePath + "/adoptedFence",
-          parentData: data,
-          parentDataProperty: "adoptedFence",
-          rootData,
-          dynamicAnchors,
-        })
-      ) {
-        vErrors = vErrors === null ? validate21.errors : vErrors.concat(validate21.errors);
-        errors = vErrors.length;
+    if (data.adoptedFences !== undefined) {
+      let data5 = data.adoptedFences;
+      if (Array.isArray(data5)) {
+        const len0 = data5.length;
+        for (let i0 = 0; i0 < len0; i0++) {
+          if (
+            !validate21(data5[i0], {
+              instancePath: instancePath + "/adoptedFences/" + i0,
+              parentData: data5,
+              parentDataProperty: i0,
+              rootData,
+              dynamicAnchors,
+            })
+          ) {
+            vErrors = vErrors === null ? validate21.errors : vErrors.concat(validate21.errors);
+            errors = vErrors.length;
+          }
+        }
+        let i1 = data5.length;
+        let j0;
+        if (i1 > 1) {
+          outer0: for (; i1--; ) {
+            for (j0 = i1; j0--; ) {
+              if (func0(data5[i1], data5[j0])) {
+                const err13 = {
+                  instancePath: instancePath + "/adoptedFences",
+                  schemaPath: "#/properties/adoptedFences/uniqueItems",
+                  keyword: "uniqueItems",
+                  params: { i: i1, j: j0 },
+                  message: "must NOT have duplicate items (items ## " + j0 + " and " + i1 + " are identical)",
+                };
+                if (vErrors === null) {
+                  vErrors = [err13];
+                } else {
+                  vErrors.push(err13);
+                }
+                errors++;
+                break outer0;
+              }
+            }
+          }
+        }
+      } else {
+        const err14 = {
+          instancePath: instancePath + "/adoptedFences",
+          schemaPath: "#/properties/adoptedFences/type",
+          keyword: "type",
+          params: { type: "array" },
+          message: "must be array",
+        };
+        if (vErrors === null) {
+          vErrors = [err14];
+        } else {
+          vErrors.push(err14);
+        }
+        errors++;
       }
     }
     if (data.dispositionRef !== undefined) {
-      let data6 = data.dispositionRef;
-      if (typeof data6 === "string") {
-        if (!pattern4.test(data6)) {
-          const err12 = {
+      let data7 = data.dispositionRef;
+      if (typeof data7 === "string") {
+        if (!pattern4.test(data7)) {
+          const err15 = {
             instancePath: instancePath + "/dispositionRef",
             schemaPath: "urn:factory:common:Id:1/pattern",
             keyword: "pattern",
@@ -7781,14 +7840,14 @@ function validate45(
             message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
           };
           if (vErrors === null) {
-            vErrors = [err12];
+            vErrors = [err15];
           } else {
-            vErrors.push(err12);
+            vErrors.push(err15);
           }
           errors++;
         }
       } else {
-        const err13 = {
+        const err16 = {
           instancePath: instancePath + "/dispositionRef",
           schemaPath: "urn:factory:common:Id:1/type",
           keyword: "type",
@@ -7796,15 +7855,15 @@ function validate45(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err13];
+          vErrors = [err16];
         } else {
-          vErrors.push(err13);
+          vErrors.push(err16);
         }
         errors++;
       }
     }
   } else {
-    const err14 = {
+    const err17 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -7812,9 +7871,9 @@ function validate45(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err14];
+      vErrors = [err17];
     } else {
-      vErrors.push(err14);
+      vErrors.push(err17);
     }
     errors++;
   }

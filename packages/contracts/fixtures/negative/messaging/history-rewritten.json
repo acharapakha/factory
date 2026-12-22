@@ -1,6 +1,6 @@
 {
-  "description": "Run 1 to run 2 to run 3, then run 2 again: the stored row is held by run 3 and a fence of the superseded run 2 adopts it",
-  "rejectedBy": "fence-advances",
+  "description": "An adoption that replaces the earlier adopting fence instead of appending",
+  "rejectedBy": "adoption-keeps-request",
   "stored": {
     "requestIdentity": {
       "logicalTurn": {
@@ -18,11 +18,13 @@
       "attemptId": "att-1",
       "generation": 0
     },
-    "adoptedFence": {
-      "runId": "run-3",
-      "attemptId": "att-7",
-      "generation": 0
-    }
+    "adoptedFences": [
+      {
+        "runId": "run-2",
+        "attemptId": "att-5",
+        "generation": 0
+      }
+    ]
   },
   "adopted": {
     "requestIdentity": {
@@ -41,10 +43,17 @@
       "attemptId": "att-1",
       "generation": 0
     },
-    "adoptedFence": {
-      "runId": "run-2",
-      "attemptId": "att-6",
-      "generation": 4
-    }
+    "adoptedFences": [
+      {
+        "runId": "run-4",
+        "attemptId": "att-9",
+        "generation": 0
+      },
+      {
+        "runId": "run-3",
+        "attemptId": "att-7",
+        "generation": 0
+      }
+    ]
   }
 }

@@ -16,10 +16,12 @@
       "attemptId": "att-1",
       "generation": 0
     },
-    "adoptedFence": {
-      "runId": "run-2",
-      "attemptId": "att-5",
-      "generation": 0
-    }
+    "adoptedFences": [
+      {
+        "runId": "run-2",
+        "attemptId": "att-5",
+        "generation": 0
+      }
+    ]
   }
 }

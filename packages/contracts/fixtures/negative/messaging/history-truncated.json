@@ -1,6 +1,6 @@
 {
-  "description": "A row already moved to run 2 moves again to run 3, which would lose run 2 from its history",
-  "rejectedBy": "fence-advances",
+  "description": "An adoption that drops the latest adopting fence from the history",
+  "rejectedBy": "adoption-keeps-request",
   "stored": {
     "requestIdentity": {
       "logicalTurn": {
@@ -18,11 +18,18 @@
       "attemptId": "att-1",
       "generation": 0
     },
-    "adoptedFence": {
-      "runId": "run-2",
-      "attemptId": "att-5",
-      "generation": 0
-    }
+    "adoptedFences": [
+      {
+        "runId": "run-2",
+        "attemptId": "att-5",
+        "generation": 0
+      },
+      {
+        "runId": "run-3",
+        "attemptId": "att-7",
+        "generation": 0
+      }
+    ]
   },
   "adopted": {
     "requestIdentity": {
@@ -41,10 +48,12 @@
       "attemptId": "att-1",
       "generation": 0
     },
-    "adoptedFence": {
-      "runId": "run-3",
-      "attemptId": "att-7",
-      "generation": 0
-    }
+    "adoptedFences": [
+      {
+        "runId": "run-2",
+        "attemptId": "att-5",
+        "generation": 0
+      }
+    ]
   }
 }

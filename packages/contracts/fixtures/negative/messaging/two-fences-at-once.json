@@ -1,5 +1,5 @@
 {
-  "description": "A second adoption under a fence older than the first adopter's",
+  "description": "An adoption that appends two fences at once",
   "rejectedBy": "fence-advances",
   "stored": {
     "requestIdentity": {
@@ -18,11 +18,7 @@
       "attemptId": "att-1",
       "generation": 0
     },
-    "adoptedFence": {
-      "runId": "run-1",
-      "attemptId": "att-3",
-      "generation": 2
-    }
+    "adoptedFences": []
   },
   "adopted": {
     "requestIdentity": {
@@ -41,10 +37,17 @@
       "attemptId": "att-1",
       "generation": 0
     },
-    "adoptedFence": {
-      "runId": "run-1",
-      "attemptId": "att-2",
-      "generation": 1
-    }
+    "adoptedFences": [
+      {
+        "runId": "run-2",
+        "attemptId": "att-5",
+        "generation": 0
+      },
+      {
+        "runId": "run-3",
+        "attemptId": "att-7",
+        "generation": 0
+      }
+    ]
   }
 }

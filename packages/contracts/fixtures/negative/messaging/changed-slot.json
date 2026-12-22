@@ -17,7 +17,8 @@
       "runId": "run-1",
       "attemptId": "att-1",
       "generation": 0
-    }
+    },
+    "adoptedFences": []
   },
   "adopted": {
     "requestIdentity": {
@@ -36,10 +37,12 @@
       "attemptId": "att-1",
       "generation": 0
     },
-    "adoptedFence": {
-      "runId": "run-1",
-      "attemptId": "att-2",
-      "generation": 1
-    }
+    "adoptedFences": [
+      {
+        "runId": "run-1",
+        "attemptId": "att-2",
+        "generation": 1
+      }
+    ]
   }
 }

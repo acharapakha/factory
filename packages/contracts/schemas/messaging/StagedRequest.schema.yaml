@@ -3,17 +3,21 @@ $id: urn:factory:messaging:StagedRequest:1
 title: StagedRequest
 description: >-
   A request a turn has staged but not yet published. Its identity, input digest, proposal and originating fence never
-  change; adoption by a replacement attempt only records the adopting fence, which is newer than every earlier fence
-  of the same run (rule fence-advances in src/rules.ts; checkStagedAdoption compares a stored row with its adopted
-  form). Posting or abandonment keeps the row for the retry horizon.
+  change. adoptedFences is the append-only history of the fences that adopted it, oldest first, the last one current:
+  each adoption is by another attempt than every earlier fence, never by a run the row has left, and within the
+  current run by a higher generation (rule fence-advances in src/rules.ts; checkStagedAdoption compares a stored row
+  with its adopted form). Posting or abandonment keeps the row for the retry horizon.
 type: object
 additionalProperties: false
-required: [requestIdentity, inputDigest, proposalRef, state, originatingFence]
+required: [requestIdentity, inputDigest, proposalRef, state, originatingFence, adoptedFences]
 properties:
   requestIdentity: { $ref: "urn:factory:common:RequestIdentity:1" }
   inputDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
   proposalRef: { $ref: "urn:factory:common:Id:1" }
   state: { type: string, enum: [staged, posted, abandoned] }
   originatingFence: { $ref: "urn:factory:common:Fence:1" }
-  adoptedFence: { $ref: "urn:factory:common:Fence:1" }
+  adoptedFences:
+    type: array
+    items: { $ref: "urn:factory:common:Fence:1" }
+    uniqueItems: true
   dispositionRef: { $ref: "urn:factory:common:Id:1" }
