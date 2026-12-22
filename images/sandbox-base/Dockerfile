@@ -21,6 +21,25 @@ RUN apt-get update \
 # The config rewrite hook: every process start goes through it (profile.json `entrypoint`).
 COPY --chmod=0755 sandbox-entry /usr/local/bin/sandbox-entry
 
+# pnpm, so that an agent can install a repository's packages: one program, without an install script. A repository
+# that pins another version gets it from the registry. Bump: the version, and both sha512 values from dist.integrity
+# (base64) of https://registry.npmjs.org/@pnpm%2fexe.linux-{x64,arm64}/<version>
+ARG TARGETARCH
+ARG PNPM_VERSION=12.30.1
+ARG PNPM_SHA512_AMD64=58c3f0230b0a7b1eddd721dc26df9c6da0d5ddc82a1b6ea455fdfed03e2593451b8dd3f08b63a94e1da58fb5da782f722ef718e329b0c0368ae8ff932eb3f969
+ARG PNPM_SHA512_ARM64=dd28802b2e83e3e16cee3cb7c4d21d2f56edd4083d0c3f0ae45181844579a2e3195c9f1705c04476a66b772a70a14debe7c9bf9ddf6acbda5191a3309daa5e46
+RUN case "$TARGETARCH" in \
+      amd64) name=exe.linux-x64; sum=$PNPM_SHA512_AMD64 ;; \
+      arm64) name=exe.linux-arm64; sum=$PNPM_SHA512_ARM64 ;; \
+      *) echo "unsupported arch: $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+ && node -e 'fetch(process.argv[1]).then(async r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); process.stdout.write(Buffer.from(await r.arrayBuffer())); })' \
+      "https://registry.npmjs.org/@pnpm/${name}/-/${name}-${PNPM_VERSION}.tgz" > /tmp/pnpm.tgz \
+ && echo "$sum  /tmp/pnpm.tgz" | sha512sum -c - \
+ && tar -xzf /tmp/pnpm.tgz -C /usr/local/bin --strip-components=1 --no-same-owner package/pnpm \
+ && rm /tmp/pnpm.tgz \
+ && pnpm --version
+
 ENV HOME=/home/sandbox LANG=C.UTF-8
 USER 10001:10001
 WORKDIR /workspace

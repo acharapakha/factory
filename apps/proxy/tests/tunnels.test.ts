@@ -1,0 +1,360 @@
+// The proxy as a run's container uses it, on loopback. Names resolve to made-up addresses, and every connection to
+// the outside goes to a local listener that keeps what it got.
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { connect, createServer, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Duplex } from "node:stream";
+import { type TestContext, test } from "node:test";
+import { connect as connectTls } from "node:tls";
+
+const token = "made-up-run-token";
+const host = "registry.example.com";
+const publicAddress = "93.184.215.14";
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+const run = (hosts: readonly string[], more: object = {}) => ({
+  tokenSha256: sha256(token),
+  proxyAddress: "127.0.0.1",
+  hosts,
+  ...more,
+});
+
+/** What a TLS client sends first when it asks for this name. */
+async function greeting(servername: string | undefined): Promise<Buffer> {
+  const sent = Promise.withResolvers<Buffer>();
+  const wire = new Duplex({
+    read() {},
+    write(chunk: Buffer, _encoding, done) {
+      sent.resolve(chunk);
+      done();
+    },
+  });
+  const client = connectTls({ socket: wire, ...(servername !== undefined && { servername }) });
+  client.on("error", () => {});
+  const bytes = await sent.promise;
+  client.destroy();
+  return bytes;
+}
+
+/** Runs in the proxy's own process. It reports every lookup, connection and log line in order. */
+const program = `
+  import { connect } from "node:net";
+  import { startProxy } from "./src/bindings/tunnels.ts";
+  const { addresses, outside, ...options } = JSON.parse(process.argv[1]);
+  const proxy = await startProxy({
+    ...options,
+    host: "127.0.0.1",
+    port: 0,
+    log: (entry) => process.send({ entry }),
+    resolve: async (name) => {
+      process.send({ resolved: name });
+      return addresses[name] ?? ["${publicAddress}"];
+    },
+    dial: (address) => {
+      process.send({ dialled: address });
+      return connect(outside, "127.0.0.1");
+    },
+  });
+  process.send({ port: proxy.address().port });
+`;
+interface Message {
+  readonly entry?: Readonly<Record<string, unknown>>;
+  readonly resolved?: string;
+  readonly dialled?: string;
+  readonly port?: number;
+}
+
+async function setup(
+  t: TestContext,
+  options: { runs?: unknown; addresses?: Record<string, readonly string[]>; openingMs?: number } = {},
+) {
+  const folder = mkdtempSync(join(tmpdir(), "proxy-"));
+  const settingsFile = join(folder, "settings.json");
+  const write = (runs: unknown) => {
+    writeFileSync(`${settingsFile}.new`, typeof runs === "string" ? runs : JSON.stringify({ version: 1, runs }));
+    renameSync(`${settingsFile}.new`, settingsFile);
+  };
+  write(options.runs ?? [run([host])]);
+
+  const reached: Socket[] = [];
+  const outside = createServer((socket) => {
+    socket.on("error", () => {});
+    reached.push(socket);
+    socket.pipe(socket);
+  });
+  outside.listen(0, "127.0.0.1");
+  await once(outside, "listening");
+  const address = outside.address();
+  assert.ok(address !== null && typeof address === "object");
+
+  const { addresses = {}, openingMs } = options;
+  const child = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      program,
+      JSON.stringify({ settingsFile, addresses, outside: address.port, ...(openingMs && { openingMs }) }),
+    ],
+    { cwd: new URL("../", import.meta.url), env: {}, stdio: ["ignore", "ignore", "inherit", "ipc"] },
+  );
+  const messages: Message[] = [];
+  const waiting = new Set<() => void>();
+  child.on("message", (message: Message) => {
+    messages.push(message);
+    for (const check of waiting) check();
+  });
+  t.after(async () => {
+    const closed = once(child, "close");
+    child.kill();
+    await closed;
+    for (const socket of reached) socket.destroy();
+    outside.close();
+    rmSync(folder, { recursive: true });
+  });
+
+  /** The first value that `find` gives, from what has been reported or will be. */
+  const reported = <T>(find: () => T | undefined) =>
+    new Promise<T>((done) => {
+      const check = () => {
+        const found = find();
+        if (found === undefined) return;
+        waiting.delete(check);
+        done(found);
+      };
+      waiting.add(check);
+      check();
+    });
+  const lines = () => messages.flatMap(({ entry }) => (entry ? [entry] : []));
+  /** The answers so far, once there are this many. Every lookup and connection before them is reported by then. */
+  const answers = (count: number) =>
+    reported(() => {
+      const found = lines().flatMap(({ answer }) => (answer === undefined ? [] : [answer]));
+      return found.length >= count ? found : undefined;
+    });
+  const line = (part: Readonly<Record<string, unknown>>) =>
+    reported(() => lines().find((entry) => Object.entries(part).every(([key, value]) => entry[key] === value)));
+  const port = await reported(() => messages.find((message) => message.port !== undefined)?.port);
+  const resolved = () => messages.flatMap((message) => message.resolved ?? []);
+  const dialled = () => messages.flatMap((message) => message.dialled ?? []);
+
+  async function ask(target = `${host}:443`, login: string | null = `${token}:`) {
+    const socket = connect(port, "127.0.0.1");
+    socket.on("error", () => {});
+    const auth = login === null ? "" : `Proxy-Authorization: Basic ${Buffer.from(login).toString("base64")}\r\n`;
+    socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${auth}\r\n`);
+    t.after(() => socket.destroy());
+    const [reply] = await once(socket, "data");
+    return { socket, status: Number(/^HTTP\/1\.1 (\d+)/.exec(String(reply))?.[1]) };
+  }
+  /** A tunnel that is open and has carried the greeting both ways. */
+  async function tunnel() {
+    const { socket, status } = await ask();
+    assert.equal(status, 200);
+    socket.write(await greeting(host));
+    await once(socket, "data");
+    return socket;
+  }
+  return { ask, tunnel, write, answers, line, lines, dialled, resolved, reached, port };
+}
+
+/** The greeting with one more extension, all lengths corrected. */
+function withExtension(hello: Buffer, type: number, content: Buffer): Buffer {
+  const extension = Buffer.alloc(4 + content.length);
+  extension.writeUInt16BE(type, 0);
+  extension.writeUInt16BE(content.length, 2);
+  content.copy(extension, 4);
+  const out = Buffer.concat([hello, extension]);
+  let at = 5 + 4 + 34;
+  at += 1 + (hello[at] ?? 0);
+  at += 2 + hello.readUInt16BE(at);
+  at += 1 + (hello[at] ?? 0);
+  out.writeUInt16BE(hello.readUInt16BE(at) + extension.length, at);
+  out.writeUInt16BE(hello.readUInt16BE(3) + extension.length, 3);
+  out.writeUIntBE(hello.readUIntBE(6, 3) + extension.length, 6, 3);
+  return out;
+}
+
+test("a listed host is reached with the bytes unchanged, and only host, size and answer are logged", async (t) => {
+  const { ask, answers, dialled, lines } = await setup(t);
+  const { socket, status } = await ask();
+  assert.equal(status, 200);
+  const sent = Buffer.concat([await greeting(host), Buffer.from("private body")]);
+  // In pieces, since a network may split a greeting anywhere.
+  for (const part of [sent.subarray(0, 3), sent.subarray(3, 90), sent.subarray(90)]) socket.write(part);
+  let echo = Buffer.alloc(0);
+  for await (const chunk of socket) {
+    echo = Buffer.concat([echo, chunk]);
+    if (echo.length === sent.length) break;
+  }
+  assert.deepEqual(echo, sent);
+  assert.deepEqual(await answers(1), ["done"]);
+  assert.deepEqual(dialled(), [publicAddress]);
+  assert.deepEqual(lines(), [
+    { settings: "applied", runs: 1, closed: 0 },
+    { host, sent: sent.length, received: sent.length, answer: "done" },
+  ]);
+});
+
+// Why: these are the ways out that aren't on the list; none may cause a lookup or a connection.
+test("everything but a listed host on port 443 is refused before a lookup", async (t) => {
+  const { ask, answers, dialled, resolved, port } = await setup(t);
+  const targets = [
+    "example.com:443",
+    `sub.${host}:443`,
+    `${host}.:443`,
+    `${host}:80`,
+    "93.184.215.14:443",
+    "[::1]:443",
+    "localhost:443",
+    host,
+  ];
+  for (const target of targets) assert.equal((await ask(target)).status, 403, target);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 405);
+  await answers(targets.length + 1);
+  assert.deepEqual([resolved(), dialled()], [[], []]);
+});
+
+// Why: the token alone must not work from another run's network, nor the network without the token.
+test("a connection without this run's token or from another run's network is refused", async (t) => {
+  const other = "another-run-token";
+  const { ask, answers, resolved } = await setup(t, {
+    runs: [run([host]), run([host], { tokenSha256: sha256(other), proxyAddress: "192.168.97.2" })],
+  });
+  const logins = [null, ":", "wrong:", `:${token}`, `${token}:password`, token, `${other}:`];
+  for (const login of logins) assert.equal((await ask(undefined, login)).status, 407, String(login));
+  await answers(logins.length);
+  assert.deepEqual(resolved(), []);
+  assert.equal((await ask()).status, 200);
+});
+
+// Why: a listed name whose owner points it at this machine or its network would open the inside.
+test("a host with any private address is refused", async (t) => {
+  const inside = [
+    "127.0.0.1",
+    "10.1.2.3",
+    "172.31.0.1",
+    "192.168.1.1",
+    "169.254.169.254",
+    "100.64.0.1",
+    "0.0.0.0",
+    "224.0.0.1",
+    "255.255.255.255",
+    "::1",
+    "::ffff:10.0.0.1",
+  ];
+  const addresses = Object.fromEntries(inside.map((address, i) => [`h${i}.example.com`, [publicAddress, address]]));
+  const { ask, answers, dialled } = await setup(t, {
+    runs: [run([...Object.keys(addresses), "none.example.com"])],
+    addresses: { ...addresses, "none.example.com": [] },
+  });
+  for (const [name, [, address]] of Object.entries(addresses))
+    assert.equal((await ask(`${name}:443`)).status, 403, address);
+  assert.equal((await ask("none.example.com:443")).status, 502);
+  await answers(inside.length + 1);
+  assert.deepEqual(dialled(), []);
+});
+
+// Why: many hosts share one address, so the name in the greeting decides who really answers.
+test("a greeting that doesn't name exactly the requested host never leaves", async (t) => {
+  const { ask, answers, dialled, reached } = await setup(t);
+  const good = await greeting(host);
+  const name = Buffer.from(host);
+  const second = Buffer.concat([Buffer.from([0, name.length + 3, 0, 0, name.length]), name]);
+  const cases: Record<string, Buffer> = {
+    "another name": await greeting("example.com"),
+    "no name": await greeting(undefined),
+    "a second name": withExtension(await greeting("example.com"), 0, second),
+    "an encrypted greeting": withExtension(good, 0xfe0d, Buffer.alloc(8)),
+    "not TLS": Buffer.from("GET / HTTP/1.1\r\n\r\n"),
+    "a field that is too long": Buffer.concat([good.subarray(0, 43), Buffer.from([255]), good.subarray(44)]),
+  };
+  for (const bytes of Object.values(cases)) {
+    const { socket } = await ask();
+    socket.write(bytes);
+    await once(socket, "close");
+  }
+  const names = Object.keys(cases);
+  const found = await answers(names.length);
+  assert.deepEqual(
+    Object.fromEntries(names.map((name, i) => [name, found[i]])),
+    Object.fromEntries(names.map((name) => [name, "wrong_greeting"])),
+  );
+  assert.deepEqual(dialled(), []);
+  // The same change with a harmless extension passes, so the cases above fail for their own reason.
+  const { socket } = await ask();
+  socket.write(withExtension(good, 0xabcd, Buffer.alloc(8)));
+  await once(socket, "data");
+  assert.equal(reached.length, 1);
+});
+
+// Why: such connections would add up until no other run gets one.
+test("a caller that never sends its greeting is closed", async (t) => {
+  const { ask, answers } = await setup(t, { openingMs: 50 });
+  const { socket } = await ask();
+  await once(socket, "close");
+  assert.deepEqual(await answers(1), ["timed_out"]);
+});
+
+// Why: a connection that stays open would keep a way out that the settings already took away.
+test("taking a host off the list closes its open connections, and the log says so afterwards", async (t) => {
+  const kept = "kept.example.com";
+  const { tunnel, ask, write, line, lines, reached } = await setup(t, { runs: [run([host, kept])] });
+  const socket = await tunnel();
+  const other = await ask(`${kept}:443`);
+  assert.ok(reached[0]);
+  const closed = [once(socket, "close"), once(reached[0], "close")];
+  write([run([kept])]);
+  await line({ settings: "applied", closed: 1 });
+  assert.deepEqual(
+    lines().map(({ answer, settings }) => answer ?? settings),
+    ["applied", "host_removed", "applied"],
+  );
+  await Promise.all(closed);
+  assert.equal((await ask()).status, 403);
+  assert.equal(other.socket.destroyed, false);
+  const ended = once(other.socket, "close");
+  write([]);
+  await line({ settings: "applied", runs: 0, closed: 1 });
+  await ended;
+});
+
+// Why: a typing mistake must close the way out, not keep or widen the old one.
+test("settings that can't be read allow nothing", async (t) => {
+  const { tunnel, write, line, ask } = await setup(t);
+  const socket = await tunnel();
+  const closed = once(socket, "close");
+  write("{");
+  await line({ settings: "refused", runs: 0, closed: 1 });
+  await closed;
+  for (const bad of [
+    "",
+    [run(["*.example.com"])],
+    [run(["REGISTRY.example.com"])],
+    [run(["93.184.215.14"])],
+    [run([host], { note: "" })],
+    [run([host], { tokenSha256: token })],
+    [run([host], { proxyAddress: "" })],
+    [run([host], { hosts: host })],
+  ]) {
+    write([run([host])]);
+    assert.equal((await ask()).status, 200);
+    write(bad);
+    assert.equal((await ask()).status, 407, JSON.stringify(bad));
+  }
+});
+
+// Why: a wrong start must be seen at once, since the runs only notice that nothing gets out.
+test("the process says why it doesn't start", () => {
+  const { status, stderr } = spawnSync(process.execPath, ["src/main.ts"], {
+    cwd: new URL("../", import.meta.url),
+    env: { FACTORY_PROXY_SETTINGS: "settings.json" },
+    encoding: "utf8",
+  });
+  assert.equal(stderr, "Proxy stopped: FACTORY_PROXY_SETTINGS must be an absolute path\n");
+  assert.equal(status, 1);
+});

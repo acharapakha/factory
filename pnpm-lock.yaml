@@ -231,6 +231,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/platform-db
 
+  apps/proxy: {}
+
   packages/connectors:
     dependencies:
       '@acharapakha/factory-contracts':
