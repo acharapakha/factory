@@ -113,7 +113,7 @@ function main(argv: readonly string[]): number {
     }
     for (const line of writeGenerated(root, units.value)) process.stdout.write(`${line}\n`);
     process.stdout.write(
-      "Next: run pnpm install, then write the charter's empty sections (boundaries check names them).\n",
+      "Next: run pnpm install, then replace the charter's placeholder text with what the unit is.\n",
     );
     return 0;
   }

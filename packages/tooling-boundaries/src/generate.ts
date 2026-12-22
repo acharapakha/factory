@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
+import { err, ok, type Result } from "@acharapakha/factory-kernel";
 import { validCharters } from "./charter.ts";
 import type { Unit } from "./workspace.ts";
 
@@ -36,6 +37,19 @@ export function render(root: string, units: readonly Unit[]): ReadonlyMap<string
     units: index,
   };
   return new Map([[`${GENERATED_DIR}/units.json`, `${JSON.stringify(document, null, 2)}\n`]]);
+}
+
+/** Every path from the root down to `dir` that exists must be a real folder, not a symlink. */
+export function refuseSymlinks(root: string, dir: string): Result<void, string> {
+  const parts = dir.split("/");
+  for (let i = 1; i <= parts.length; i++) {
+    const path = parts.slice(0, i).join("/");
+    // A dangling symlink counts too: lstat, not exists.
+    const stat = lstatSync(join(root, path), { throwIfNoEntry: false });
+    if (stat === undefined) return ok(undefined);
+    if (stat.isSymbolicLink()) return err(`${path} is a symlink; files are written only through real folders`);
+  }
+  return ok(undefined);
 }
 
 /** Throws unless the nearest existing folder at or above `path` is inside the workspace, symlinks resolved. */
@@ -82,6 +96,9 @@ export function staleFiles(root: string, units: readonly Unit[]): { path: string
 /** Writes the generated files and removes any other file in the generated folder. Returns what changed. */
 export function writeGenerated(root: string, units: readonly Unit[]): string[] {
   const expected = render(root, units);
+  // A symlinked ancestor would move the removals below into another folder.
+  const real = refuseSymlinks(root, GENERATED_DIR);
+  if (!real.ok) throw new Error(real.error);
   insideWorkspace(root, join(root, GENERATED_DIR));
   mkdirSync(join(root, GENERATED_DIR), { recursive: true });
   const changed: string[] = [];

@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
 import { stringify } from "yaml";
 import { requiredSections } from "./charter.ts";
-import { insideWorkspace } from "./generate.ts";
+import { GENERATED_DIR, insideWorkspace, refuseSymlinks, staleFiles } from "./generate.ts";
 import { discover, KINDS, type Kind, placementOf, workspaceAreas } from "./workspace.ts";
 
 /** Every workspace package is named after its folder under this prefix. */
@@ -120,10 +120,26 @@ function folderOf(kind: Kind, name: string): string {
   return BARE_KINDS.has(kind) ? `packages/${kind}` : `packages/${kind}-${name}`;
 }
 
-/** Each required part of the charter body as an empty heading, for C1 to name until it is written. */
-function charterBody(folder: string, kind: Kind): string {
-  return [`# ${folder} (${kind})`, ...requiredSections(kind).map((section) => `## ${section}`)].join("\n\n");
+/** What each required section says until someone writes it: true of the empty package. */
+const SECTION_TEXT: Readonly<Record<string, string>> = {
+  Boundary: "Owns nothing yet. It may import only what its front matter lists in `imports` and `external`.",
+  State: "none",
+  Language: "none yet",
+};
+
+/** The charter body: the title with the purpose, and every required section with text C1 accepts. */
+function charterBody(folder: string, kind: Kind, purpose: string, entries: readonly string[]): string {
+  // "Purpose:" keeps a purpose that starts with `#` or a code fence from becoming markdown structure.
+  const interfaceText =
+    entries.length === 0 ? "none yet" : entries.map((entry) => `- \`${entry}\`: empty so far.`).join("\n");
+  const sections = requiredSections(kind).map(
+    (section) => `## ${section}\n\n${section === "Interface" ? interfaceText : (SECTION_TEXT[section] ?? "none")}`,
+  );
+  return [`# ${folder} (${kind})`, `Purpose: ${purpose}`, ...sections].join("\n\n");
 }
+
+/** The feature name the persistence registry gives platform-appended tables. */
+const RESERVED_FEATURE = "platform";
 
 /** The license of the workspace root, which every package carries. */
 function rootLicense(root: string): string | undefined {
@@ -135,8 +151,7 @@ function rootLicense(root: string): string | undefined {
 
 /**
  * Creates a unit's package in the shape its kind takes: `package.json`, `tsconfig.json`,
- * one empty source file per entry, and a charter whose front matter is valid and whose
- * sections are empty headings. Every input is checked before anything is written; an
+ * one empty source file per entry, and a charter that passes every check as it stands. Every input is checked before anything is written; an
  * existing folder is never touched. Returns the new unit's path from the workspace root.
  */
 export function scaffold(root: string, unit: NewUnit): Result<string, string> {
@@ -144,6 +159,8 @@ export function scaffold(root: string, unit: NewUnit): Result<string, string> {
   if (!isKind(kind)) return err(`unknown kind ${JSON.stringify(kind)}; kinds: ${KINDS.join(", ")}`);
   if (!NAME.test(name)) return err(`name ${JSON.stringify(name)} is not lower-case words joined by -`);
   if (BARE_KINDS.has(kind) && name !== kind) return err(`a ${kind} unit is named ${kind}`);
+  if (kind === "feature" && name === RESERVED_FEATURE)
+    return err(`a feature may not be named ${RESERVED_FEATURE}: the table registry uses it for platform tables`);
   const purpose = unit.purpose.trim();
   if (purpose === "" || /[\p{Cc}\p{Cf}]/u.test(purpose)) return err("--purpose must be one line of text");
   const shape = shapeOf(kind, unit.entries);
@@ -158,10 +175,21 @@ export function scaffold(root: string, unit: NewUnit): Result<string, string> {
   if (!areas.ok) return areas;
   if (!areas.value.includes(area))
     return err(`pnpm-workspace.yaml has no ${area}/* pattern, so ${dir} would not be a package`);
+  // Before discovery, which would follow a symlinked area.
+  for (const each of new Set([...areas.value, dir, GENERATED_DIR])) {
+    const real = refuseSymlinks(root, each);
+    if (!real.ok) return real;
+  }
   const units = discover(root);
   if (!units.ok) return units;
-  const clash = units.value.find((u) => u.folder === folder);
+  const clash = units.value.find((u) => u.folder.toLowerCase() === folder.toLowerCase());
   if (clash !== undefined) return err(`${clash.dir} already uses the folder name ${folder}; folder names are unique`);
+  const packageName = `${PACKAGE_PREFIX}${folder}`;
+  const named = units.value.find((u) => u.manifest.name === packageName);
+  if (named !== undefined) return err(`${named.dir} is already named ${packageName}`);
+  // `new` regenerates the generated folder afterwards; a file there it did not write is refused, not deleted.
+  const foreign = staleFiles(root, units.value).find((file) => file.why === "is not a generated file");
+  if (foreign !== undefined) return err(`${foreign.path} ${foreign.why}; move it out of the generated folder first`);
   const target = join(root, dir);
   if (existsSync(target)) return err(`${dir} already exists`);
   insideWorkspace(root, target);
@@ -169,7 +197,7 @@ export function scaffold(root: string, unit: NewUnit): Result<string, string> {
   const { exports, scripts, sources, charter } = shape.value;
   const license = rootLicense(root);
   const manifest = {
-    name: `${PACKAGE_PREFIX}${folder}`,
+    name: packageName,
     version: "0.0.0",
     private: true,
     description: purpose,
@@ -181,7 +209,10 @@ export function scaffold(root: string, unit: NewUnit): Result<string, string> {
   const frontMatter = { kind, name, purpose, imports: [], external: [], ...charter };
   const files = new Map<string, string>([
     ["package.json", `${JSON.stringify(manifest, null, 2)}\n`],
-    ["CHARTER.md", `---\n${stringify(frontMatter, { lineWidth: 0 })}---\n\n${charterBody(folder, kind)}\n`],
+    [
+      "CHARTER.md",
+      `---\n${stringify(frontMatter, { lineWidth: 0 })}---\n\n${charterBody(folder, kind, purpose, Object.keys(exports))}\n`,
+    ],
   ]);
   const code = [...Object.values(exports), ...sources];
   if (code.length > 0) {

@@ -10,6 +10,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -50,42 +51,42 @@ const UNITS: readonly { args: readonly string[]; dir: string }[] = [
   { args: ["app", "worker"], dir: "apps/worker" },
 ];
 
-/** Writes text into every empty part of a scaffolded charter body. */
-function fill(path: string): void {
-  writeFileSync(path, readFileSync(path, "utf8").replace(/^(#{1,2} .+)$/gm, "$1\n\nnone"));
-}
-
-// Why: the ticket's proof. A new unit of any kind starts in the shape C2 and C9 accept,
-// and C1 names exactly the charter parts left to write; once written, the gate passes.
-test("a scaffolded unit fails only C1 on its unfilled sections, and passes once they are filled", () => {
+// Why: the ticket's proof. A new unit of any kind starts in a shape every check accepts,
+// untouched: a package that fails the gate the moment it exists would only teach people
+// to edit the scaffold by hand before committing.
+test("a scaffolded unit of every kind passes every check untouched", () => {
   withClean((dir) => {
     for (const unit of UNITS) {
       const run = boundaries("new", ...unit.args, "--purpose", "A test unit.", "--root", dir);
       assert.equal(run.status, 0, `${unit.args.join(" ")}: ${run.stderr}`);
       assert.match(run.stdout, new RegExp(`^created ${unit.dir}$`, "m"));
     }
-
     const check = boundaries("check", "--root", dir);
-    assert.equal(check.status, 1);
-    const lines = check.stdout.trimEnd().split("\n");
-    // C1 fails; every other check passes.
-    assert.match(lines.at(-1) ?? "", /^boundaries failed: C1 failed(, C\d+ passed \(\d+ units\))+$/);
-    const findings = lines.slice(0, -1);
-    for (const line of findings) assert.match(line, /^C1 section-empty \S+\/CHARTER\.md: /);
-    for (const unit of UNITS) {
-      const named = findings.filter((line) => line.startsWith(`C1 section-empty ${unit.dir}/CHARTER.md: `));
-      assert.ok(named.length >= 4, `${unit.dir}: ${named.length} findings`);
-    }
-    assert.ok(
-      findings.includes(
-        'C1 section-empty packages/domain-beta/CHARTER.md: "## Language" is empty. Write the section; "none" is allowed',
-      ),
-    );
-
-    for (const unit of UNITS) fill(join(dir, unit.dir, "CHARTER.md"));
-    const done = boundaries("check", "--root", dir);
-    assert.equal(done.status, 0, done.stdout);
+    assert.match(check.stdout, /^boundaries passed: C1 passed \(\d+ units\)(, C\d+ passed \(\d+ units\))+\n$/);
+    assert.equal(check.status, 0);
   });
+});
+
+// Why: the scaffold is a template others diff against; the same command must give the same bytes.
+test("the same command scaffolds the same files", () => {
+  const snapshot = (): Map<string, string> => {
+    let files = new Map<string, string>();
+    withClean((dir) => {
+      const run = boundaries("new", "feature", "intake", "--purpose", "A test unit.", "--root", dir);
+      assert.equal(run.status, 0, run.stderr);
+      const base = join(dir, "packages/feature-intake");
+      files = new Map(
+        readdirSync(base, { recursive: true, encoding: "utf8" })
+          .filter((path) => statSync(join(base, path)).isFile())
+          .sort()
+          .map((path) => [path, readFileSync(join(base, path), "utf8")]),
+      );
+    });
+    return files;
+  };
+  const first = snapshot();
+  assert.ok(first.size >= 6, `${first.size} files`);
+  assert.deepEqual(snapshot(), first);
 });
 
 // Why: names and text come from the command line and land in YAML, JSON and paths; bad
@@ -105,6 +106,8 @@ test("new refuses bad kinds, names, purposes and existing folders, and writes no
       ["ports", "ports"],
       ["domain", "gamma", "--purpose", "two\nlines"],
       ["domain", "gamma", "--purpose", "  "],
+      // The persistence registry names platform-appended tables with this owner.
+      ["feature", "platform"],
     ];
     for (const args of cases) {
       const purpose = args.includes("--purpose") ? [] : ["--purpose", "A test unit."];
@@ -127,24 +130,74 @@ test("a purpose with YAML and JSON syntax stays plain text", () => {
     assert.equal(run.status, 0, run.stderr);
     const manifest: unknown = JSON.parse(readFileSync(join(dir, "packages/domain-beta/package.json"), "utf8"));
     assert.equal(Reflect.get(Object(manifest), "description"), purpose);
-    fill(join(dir, "packages/domain-beta/CHARTER.md"));
     assert.equal(boundaries("check", "--root", dir).status, 0);
   });
 });
 
-// Why: `new` writes files; a symlinked area folder must not let it write outside the workspace.
-test("new refuses an area folder that points outside the workspace", () => {
-  const outside = mkdtempSync(join(tmpdir(), "boundaries-outside-"));
-  try {
-    withClean((dir) => {
-      rmSync(join(dir, "apps"), { recursive: true });
-      symlinkSync(outside, join(dir, "apps"), "dir");
-      const run = boundaries("new", "app", "worker", "--purpose", "A test unit.", "--root", dir);
-      assert.equal(run.status, 1);
-      assert.match(run.stderr, /leaves the workspace/);
-      assert.deepEqual(readdirSync(outside), []);
-    });
-  } finally {
-    rmSync(outside, { recursive: true, force: true });
-  }
+// Why: a symlink inside the workspace (apps → packages) would put a unit where its kind
+// does not belong, and discovery would read the same packages twice; `new` refuses any
+// symlinked folder on its path before it reads or writes anything.
+test("new refuses a symlinked folder on its path, even one inside the workspace", () => {
+  withClean((dir) => {
+    rmSync(join(dir, "apps"), { recursive: true });
+    symlinkSync("packages", join(dir, "apps"), "dir");
+    const before = readdirSync(join(dir, "packages")).sort();
+    const run = boundaries("new", "app", "worker", "--purpose", "A test unit.", "--root", dir);
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /^boundaries: apps is a symlink/);
+    assert.deepEqual(readdirSync(join(dir, "packages")).sort(), before);
+  });
+});
+
+// Why: `new` regenerates the generated folder; a file there that the generator did not
+// write is someone's, so it is refused before anything is created, never deleted.
+test("new refuses to run over an unexpected file in the generated folder", () => {
+  withClean((dir) => {
+    const extra = join(dir, "packages/tooling-boundaries/generated/notes.md");
+    writeFileSync(extra, "mine\n");
+    const run = boundaries("new", "domain", "beta", "--purpose", "A test unit.", "--root", dir);
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /generated\/notes\.md is not a generated file/);
+    assert.equal(readFileSync(extra, "utf8"), "mine\n");
+    assert.ok(!existsSync(join(dir, "packages/domain-beta")));
+  });
+});
+
+// Why: folder and package names are identities. A folder that differs only in case is the
+// same folder on macOS and Windows, and a package already named what the new one would
+// be named breaks the workspace link; both are refused before anything is written.
+test("new refuses a case-only folder clash and a package name already taken", () => {
+  withClean((dir) => {
+    cpSync(join(dir, "packages/domain-alpha"), join(dir, "packages/domain-Beta"), { recursive: true });
+    const caseOnly = boundaries("new", "domain", "beta", "--purpose", "A test unit.", "--root", dir);
+    assert.equal(caseOnly.status, 1);
+    assert.match(caseOnly.stderr, /packages\/domain-Beta already uses the folder name domain-beta/);
+    rmSync(join(dir, "packages/domain-Beta"), { recursive: true });
+
+    const manifest = join(dir, "packages/domain-alpha/package.json");
+    writeFileSync(
+      manifest,
+      readFileSync(manifest, "utf8").replace(/"name": "[^"]+"/, '"name": "@acharapakha/factory-domain-gamma"'),
+    );
+    const taken = boundaries("new", "domain", "gamma", "--purpose", "A test unit.", "--root", dir);
+    assert.equal(taken.status, 1);
+    assert.match(taken.stderr, /packages\/domain-alpha is already named @acharapakha\/factory-domain-gamma/);
+    assert.ok(!existsSync(join(dir, "packages/domain-gamma")));
+  });
+});
+
+// Why: generate removes files it did not write from the generated folder; a symlinked
+// ancestor would aim those removals at another folder.
+test("generate refuses a symlinked folder above the generated folder", () => {
+  withClean((dir) => {
+    const moved = join(dir, "packages/elsewhere");
+    cpSync(join(dir, "packages/tooling-boundaries"), moved, { recursive: true });
+    writeFileSync(join(moved, "generated/keep.md"), "mine\n");
+    rmSync(join(dir, "packages/tooling-boundaries"), { recursive: true });
+    symlinkSync("elsewhere", join(dir, "packages/tooling-boundaries"), "dir");
+    const run = boundaries("generate", "--root", dir);
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /^boundaries: packages\/tooling-boundaries is a symlink/);
+    assert.equal(readFileSync(join(moved, "generated/keep.md"), "utf8"), "mine\n");
+  });
 });
