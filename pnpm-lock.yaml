@@ -380,6 +380,10 @@ importers:
       '@acharapakha/factory-kernel':
         specifier: workspace:*
         version: link:../kernel
+    devDependencies:
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
 
   packages/feature-session:
     dependencies:
