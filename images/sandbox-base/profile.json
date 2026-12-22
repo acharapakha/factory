@@ -58,7 +58,7 @@
     }
   },
   "environment": {
-    "$comment": "Allowlist only; the parent environment is never inherited, since every CLI passes it through to the agent's shell. A container's environment is exactly: image (base plus its own; '*' = any value) + run + placeholders[mode][image] (proxy_injected: variables whose placeholder values the proxy swaps for the real credential, the proxy-injected credential mode) + runtime (set by the container runtime itself).",
+    "$comment": "Allowlist only; the parent environment is never inherited, since every CLI passes it through to the agent's shell. A container's environment is exactly: image (base plus its own; '*' = any value) + run + placeholders[mode][image] (proxy_injected: variables whose placeholder values the proxy swaps for the real credential) + runtime (set by the container runtime itself).",
     "image": {
       "sandbox-agy": {
         "AGY_CLI_DISABLE_AUTO_UPDATE": "true"
