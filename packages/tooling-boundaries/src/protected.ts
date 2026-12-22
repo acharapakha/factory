@@ -19,6 +19,8 @@ export const PROTECTED_GLOBS = [
   "packages/contracts/published/**",
   "packages/contracts/scripts/frozen.ts",
   "packages/contracts/settings/keys.yaml",
+  "packages/contracts/src/rules-pack.ts",
+  "packages/pack-core/**",
   "scripts/public-text.ts",
   ".github/**",
   "evals/**",
@@ -33,13 +35,46 @@ interface OwnersLine {
   readonly line: number;
   readonly pattern: string;
   readonly owners: readonly string[];
+  readonly invalid: readonly string[];
+}
+
+const GH_USER = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
+const GH_TEAM = /^[A-Za-z0-9](?:[A-Za-z0-9]|[-_](?=[A-Za-z0-9])){0,99}$/;
+const EMAIL_LOCAL = /^[A-Za-z0-9_%+-]+(?:\.[A-Za-z0-9_%+-]+)*$/;
+const DNS_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+const DNS_TLD = /^(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{1,59})$/;
+
+function isCodeowner(token: string): boolean {
+  if (token.startsWith("@")) {
+    const handle = token.slice(1);
+    const parts = handle.split("/");
+    if (parts.length === 1) return GH_USER.test(handle);
+    if (parts.length === 2) return GH_USER.test(parts[0] ?? "") && GH_TEAM.test(parts[1] ?? "");
+    return false;
+  }
+  if (token.length > 254) return false;
+  const parts = token.split("@");
+  if (parts.length !== 2) return false;
+  const [local = "", domain = ""] = parts;
+  if (local.length === 0 || local.length > 64 || !EMAIL_LOCAL.test(local)) return false;
+  if (domain.length === 0 || domain.length > 253) return false;
+  const labels = domain.split(".");
+  const tld = labels.at(-1);
+  return labels.length >= 2 && tld !== undefined && labels.every((l) => DNS_LABEL.test(l)) && DNS_TLD.test(tld);
 }
 
 function parseCodeowners(text: string): OwnersLine[] {
   return text.split("\n").flatMap((raw, index): OwnersLine[] => {
-    const [pattern, ...owners] = raw.replace(/#.*$/, "").trim().split(/\s+/);
+    const [pattern, ...tokens] = raw.replace(/#.*$/, "").trim().split(/\s+/);
     if (pattern === undefined || pattern === "") return [];
-    return [{ line: index + 1, pattern, owners: owners.filter((o) => o.includes("@")) }];
+    return [
+      {
+        line: index + 1,
+        pattern,
+        owners: tokens.filter(isCodeowner),
+        invalid: tokens.filter((t) => !isCodeowner(t)),
+      },
+    ];
   });
 }
 
@@ -72,16 +107,27 @@ export function checkProtectedOwners(root: string): Finding[] {
     const own = lines.filter((l) => isLineFor(glob, l.pattern)).at(-1);
     if (own === undefined) {
       add(`protected glob ${glob} has no line. Add "${glob.startsWith("**/") ? glob : `/${glob}`} <owner>"`);
-    } else if (own.owners.length === 0) {
-      add(`line ${own.line} "${own.pattern}" names no owner for protected glob ${glob}. Add an owner`);
     } else {
       firstProtected = Math.min(firstProtected, own.line);
+      if (own.invalid.length > 0) {
+        add(
+          `line ${own.line} "${own.pattern}" names malformed owner ${own.invalid.join(", ")} for protected glob ${glob}. Use @user, @org/team or an email address`,
+        );
+      } else if (own.owners.length === 0) {
+        add(`line ${own.line} "${own.pattern}" names no owner for protected glob ${glob}. Add an owner`);
+      }
     }
   }
   for (const l of lines) {
-    if (l.line > firstProtected && l.owners.length === 0 && !PROTECTED_GLOBS.some((g) => isLineFor(g, l.pattern))) {
+    if (
+      l.line > firstProtected &&
+      (l.owners.length === 0 || l.invalid.length > 0) &&
+      !PROTECTED_GLOBS.some((g) => isLineFor(g, l.pattern))
+    ) {
       add(
-        `line ${l.line} "${l.pattern}" has no owner and comes after a protected line, so it can remove that line's owner. Move it above the protected lines`,
+        l.invalid.length > 0
+          ? `line ${l.line} "${l.pattern}" names malformed owner ${l.invalid.join(", ")} after a protected line, so it can break that line's owner. Fix the owner or move it above the protected lines`
+          : `line ${l.line} "${l.pattern}" has no owner and comes after a protected line, so it can remove that line's owner. Move it above the protected lines`,
       );
     }
   }
