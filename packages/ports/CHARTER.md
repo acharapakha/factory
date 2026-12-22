@@ -8,6 +8,8 @@ external: []
 entries:
   - ./secret-store
   - ./secret-store/conformance
+  - ./code-host
+  - ./code-host/conformance
 ---
 
 # ports (module)
@@ -32,6 +34,14 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - A `Secret` gives its value only through `reveal()` (bytes) and `revealText()`; `String()`, template literals and `util.inspect` print exactly `SECRET_PLACEHOLDER`, and `JSON.stringify` prints it as a JSON string.
   - The result type repeats kernel's `Result` shape, since ports have no runtime dependencies; a shared port result type is a later change.
 - `./secret-store/conformance`: `secretStoreConformance(label, open)` registers the suite every secret-store connector must pass, given a factory for a fresh, empty store. It covers round trips, replacement, `not_found`, sorted name-only listing, the name grammar (including NUL, backslash and over-long names), racing puts, a get racing puts, exact placeholders, capabilities, health, and that no value leaks as text, hex, base64 or bytes into output, results or errors.
+- `./code-host`: the `CodeHost` effect port.
+  - `capabilities()` declares the port, the connector, non-human service authentication, SHA-256 repository support, branch-protection verification support, and whether per-revision edit authorship is proven; `manifest()` returns the four effect declarations (`git_push`, `open_pr`, `update_pr`, and `merge` with `reach_floor: "project_active"`, `shipping: true`, and `absenceAuthoritativeAfter: "never"`); `health(repo?)` reports `ok` or `unavailable` naming no secret.
+  - `render(req)` deterministically renders a pull request payload against a strict `Destination` and mandatory `proposerLabels`, rejects spoofed factory markers, strips remote images, raw HTML and external links for untrusted-and-sensitive content, and returns a canonical SHA-256 representation digest.
+  - `liveFacts(target)` returns uncached `repo_visibility`, `audience`, `triggers_executor`, `integrations`, `ref_state`, `branch_protection`, `checks_on_head` and `pr_state`, failing closed to `unknown` whenever enumeration or access verification is incomplete.
+  - `pushBranch(req)`, `openPr(req)`, `updatePr(req)` and `mergePr(req)` perform atomic compare-and-swap pushes (40-hex SHA-1 and 64-hex SHA-256), pull request writes, and pre-checked merges (refusing co-author trailers and exploratory `poc/*` merges or protected-branch pull requests); `probeRef`, `probePr` and `probeMerge` return `CodeHostProbeOutcome` (`CodeHostProbeObservation` or `CodeHostProbeFailure { code, retryable, reason }`).
+  - `getChecks`, `getPr`, `listPrReviews` and `listPrComments` read commit check summaries and pull request provenance with explicit `RevisionAuthorship` (`proven` or `unknown`); `verifyPocBranchProtection` audits required status-check protection for exploratory `poc/*` branches; `verifyWebhook` verifies `X-Hub-Signature-256` in constant time and normalizes events without mutating state.
+  - Errors belong to the `CodeHostError` union (`invalid_spec`, `policy_violation`, `auth_failed`, `permission_denied`, `not_found`, `conflict`, `precondition_failed`, `rate_limited`, `ambiguous`, `unavailable`, `webhook_invalid`, `unsupported`) and carry no secret value.
+- `./code-host/conformance`: `codeHostConformance(label, open)` registers the black-box conformance suite every code-host connector must pass: capabilities and health, manifest floors and reach facts, deterministic `render` and untrusted-and-sensitive sanitization, atomic ref push and `probeRef`, exploratory `poc/*` refusal and protection audit, pull request lifecycle and duplicate-open reconciliation, pre-merge integrity and post-merge drift probes, uncached `liveFacts` and fail-closed authorship, constant-time webhook verification, and zero secret leakage across output, receipts, probes and errors.
 - Other ports join as entries when the parts that need them land.
 
 ## State

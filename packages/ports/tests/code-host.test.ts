@@ -1,0 +1,1072 @@
+// Black-box tests of the code-host port contract and conformance suite through its exported entries.
+
+import assert from "node:assert/strict";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { describe, test } from "node:test";
+import {
+  type CheckEntry,
+  type ChecksOverallStatus,
+  type ChecksSummary,
+  CODE_HOST_REACH_FACTS,
+  type CodeHost,
+  type CodeHostDestination,
+  type CodeHostEffectDeclaration,
+  type CodeHostResult,
+  type CodeHostWebhookEvent,
+  GIT_BRANCH_NAME,
+  GIT_OBJECT_ID,
+  POC_BRANCH_NAME,
+  type PrComment,
+  type ProbeFieldMismatch,
+  type PrReview,
+  type RenderedBody,
+  type RenderRequest,
+  type RevisionAuthorship,
+  SHA256_DIGEST,
+  type Sha256Digest,
+  type StrippedConstructKind,
+} from "@acharapakha/factory-ports/code-host";
+import { type ConformanceCodeHost, codeHostConformance } from "@acharapakha/factory-ports/code-host/conformance";
+
+const SHA1 = "0123456789abcdef0123456789abcdef01234567";
+const SHA256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const NEXT_SHA256 = "1111111111111111111111111111111111111111111111111111111111111111";
+const SECOND_SHA256 = "2222222222222222222222222222222222222222222222222222222222222222";
+
+const DESTINATION_KEYS = new Set([
+  "effectClass",
+  "connectorInstanceId",
+  "targetRef",
+  "audience",
+  "reach",
+  "shipping",
+  "triggersExecutor",
+  "factsRevision",
+  "checkedAt",
+]);
+
+const REQUIRED_DESTINATION_KEYS = [
+  "effectClass",
+  "targetRef",
+  "audience",
+  "reach",
+  "shipping",
+  "triggersExecutor",
+  "factsRevision",
+  "checkedAt",
+] as const;
+
+function prRepresentationDigest(pr: {
+  readonly head: string;
+  readonly base: string;
+  readonly title: string;
+  readonly body: string;
+}): Sha256Digest {
+  // RFC 8785 JCS key order for { head, base, title, body } is alphabetical by UTF-16 code units.
+  const canonical = JSON.stringify({ base: pr.base, body: pr.body, head: pr.head, title: pr.title });
+  return `sha256:${createHash("sha256").update(canonical, "utf8").digest("hex")}`;
+}
+
+function validDestination(dest: CodeHostDestination): boolean {
+  for (const key of Object.keys(dest)) {
+    if (!DESTINATION_KEYS.has(key)) return false;
+  }
+  for (const key of REQUIRED_DESTINATION_KEYS) {
+    if (Reflect.get(dest, key) === undefined) return false;
+  }
+  return (
+    typeof dest.effectClass === "string" &&
+    (dest.connectorInstanceId === undefined || typeof dest.connectorInstanceId === "string") &&
+    typeof dest.targetRef === "string" &&
+    typeof dest.audience === "string" &&
+    (dest.reach === "local" ||
+      dest.reach === "project_inert" ||
+      dest.reach === "project_active" ||
+      dest.reach === "outside") &&
+    typeof dest.shipping === "boolean" &&
+    (dest.triggersExecutor === "yes" || dest.triggersExecutor === "no" || dest.triggersExecutor === "unknown") &&
+    typeof dest.factsRevision === "string" &&
+    typeof dest.checkedAt === "string"
+  );
+}
+
+function referenceRender(req: RenderRequest): CodeHostResult<RenderedBody> {
+  if (!validDestination(req.destination)) {
+    return { ok: false, error: { kind: "invalid_spec", field: "destination", reason: "invalid Destination shape" } };
+  }
+  if (typeof req.proposerLabels?.untrusted !== "boolean" || typeof req.proposerLabels?.sensitive !== "boolean") {
+    return {
+      ok: false,
+      error: { kind: "invalid_spec", field: "proposerLabels", reason: "proposerLabels booleans are mandatory" },
+    };
+  }
+  const normalize = (text: string): string =>
+    text
+      .replaceAll("\r\n", "\n")
+      .split("\n")
+      .map((line) => line.replace(/[ \t]+$/g, ""))
+      .join("\n");
+
+  const title = normalize(req.payload.title);
+  let body = normalize(req.payload.body);
+  if (/<!--\s*factory:/i.test(title) || /<!--\s*factory:/i.test(body)) {
+    return {
+      ok: false,
+      error: { kind: "policy_violation", rule: "spoofed_step_marker", reason: "caller factory markers are forbidden" },
+    };
+  }
+
+  const stripped = new Set<StrippedConstructKind>();
+  if (req.proposerLabels.untrusted && req.proposerLabels.sensitive) {
+    const withoutMdImages = body.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
+    if (withoutMdImages !== body) {
+      stripped.add("markdown_image");
+      body = withoutMdImages;
+    }
+    const withoutHtml = body.replace(/<\/?[a-zA-Z][^>]*>/g, "");
+    if (withoutHtml !== body) {
+      stripped.add("raw_html");
+      body = withoutHtml;
+    }
+    const withoutLinks = body.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/gi, "$1");
+    if (withoutLinks !== body) {
+      stripped.add("external_link");
+      body = withoutLinks;
+    }
+    const withoutAutolinks = body.replace(/https?:\/\/\S+/gi, "[external-url-removed]");
+    if (withoutAutolinks !== body) {
+      stripped.add("autolink");
+      body = withoutAutolinks;
+    }
+  }
+
+  const digest = prRepresentationDigest({ head: req.payload.head, base: req.payload.base, title, body });
+  return {
+    ok: true,
+    value: {
+      kind: "pr",
+      head: req.payload.head,
+      base: req.payload.base,
+      title,
+      body,
+      digest,
+      safe: true,
+      stripped: [...stripped],
+    },
+  };
+}
+
+const CANARY_TOKEN = "ghs_conformanceCanaryToken987654321";
+const CANARY_WEBHOOK_SECRET = "whsec_conformanceCanaryWebhookSecret12345";
+const CANARY_KEY_BYTES = Uint8Array.from([
+  0xca, 0xfe, 0xba, 0xbe, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc,
+]);
+
+function headerCaseInsensitive(
+  headers: Readonly<Record<string, string | readonly string[] | undefined>>,
+  target: string,
+): string | undefined {
+  const lower = target.toLowerCase();
+  for (const [key, val] of Object.entries(headers)) {
+    if (key.toLowerCase() === lower) {
+      return typeof val === "string" ? val : val?.[0];
+    }
+  }
+  return undefined;
+}
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function buildManifest(): readonly CodeHostEffectDeclaration[] {
+  const trigger = { probe: "workflow_triggers_for_ref", on_unknown: "project_active" } as const;
+  return [
+    {
+      effectClass: "git_push",
+      reach_floor: "project_inert",
+      shipping: false,
+      caller_controlled: [],
+      live_facts: [...CODE_HOST_REACH_FACTS],
+      triggers_executor: { ...trigger },
+      probe: "ref_equals_sha",
+      absenceAuthoritativeAfter: "never",
+      tier: "T1",
+    },
+    {
+      effectClass: "open_pr",
+      reach_floor: "project_inert",
+      shipping: false,
+      caller_controlled: [],
+      live_facts: [...CODE_HOST_REACH_FACTS],
+      triggers_executor: { ...trigger },
+      probe: "pr_exists_matching",
+      absenceAuthoritativeAfter: "never",
+      tier: "T1",
+    },
+    {
+      effectClass: "update_pr",
+      reach_floor: "project_inert",
+      shipping: false,
+      caller_controlled: [],
+      live_facts: [...CODE_HOST_REACH_FACTS],
+      triggers_executor: { ...trigger },
+      probe: "pr_matches_digest",
+      absenceAuthoritativeAfter: "never",
+      tier: "T1",
+    },
+    {
+      effectClass: "merge",
+      reach_floor: "project_active",
+      shipping: true,
+      caller_controlled: [],
+      live_facts: [...CODE_HOST_REACH_FACTS],
+      triggers_executor: { ...trigger },
+      probe: "pr_merged_at_sha",
+      absenceAuthoritativeAfter: "never",
+      tier: "T2",
+    },
+  ];
+}
+
+const MERGED_SHA256 = "3333333333333333333333333333333333333333333333333333333333333333";
+
+interface StoredPr {
+  prNumber: number;
+  state: "open" | "closed";
+  merged: boolean;
+  draft: boolean;
+  headRef: string;
+  headSha: string;
+  baseRef: string;
+  baseSha: string;
+  title: string;
+  body: string;
+  mergeCommitSha: string | null;
+  createdAtIso: string;
+  updatedAtIso: string;
+  mergedAtIso: string | null;
+}
+
+function summarizeChecks(headSha: string, entries: readonly CheckEntry[]): ChecksSummary {
+  if (entries.length === 0) return { headSha, overall: "none", entries: [] };
+  let overall: ChecksOverallStatus = "green";
+  for (const entry of entries) {
+    if (entry.status !== "completed" || entry.conclusion === "pending" || entry.conclusion === null) {
+      if (overall !== "failed") overall = "pending";
+    } else if (entry.conclusion !== "success" && entry.conclusion !== "neutral" && entry.conclusion !== "skipped") {
+      overall = "failed";
+    }
+  }
+  return { headSha, overall, entries: [...entries] };
+}
+
+async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
+  const repo = { owner: "acme", name: "widget", defaultBranch: "main" } as const;
+  const refs = new Map<string, string>([[repo.defaultBranch, SHA256]]);
+  const prs = new Map<number, StoredPr>();
+  const reviewsByPr = new Map<number, PrReview[]>();
+  const commentsByPr = new Map<number, PrComment[]>();
+  const checksBySha = new Map<string, readonly CheckEntry[]>();
+  let nextPrNumber = 1;
+  let pocProtection: {
+    requiredCheckOnDefaultBranch: string | null;
+    appCanBypass: boolean;
+    guardWorkflowOnDefaultBranch: boolean;
+  } = {
+    requiredCheckOnDefaultBranch: "poc-merge-guard",
+    appCanBypass: false,
+    guardWorkflowOnDefaultBranch: true,
+  };
+
+  const isProtectedBranch = (branch: string, extra?: readonly string[]): boolean =>
+    branch === repo.defaultBranch || (extra ?? []).includes(branch);
+
+  const digestOfPr = (pr: Pick<StoredPr, "headRef" | "baseRef" | "title" | "body">): Sha256Digest =>
+    prRepresentationDigest({ head: pr.headRef, base: pr.baseRef, title: pr.title, body: pr.body });
+
+  const unprovenAuthorship = (sourceObjectId: string, author: `github:user:${number}`): RevisionAuthorship => ({
+    status: "unknown",
+    connectorInstanceId: "github-main",
+    sourceObjectId,
+    reportedAuthorAccountId: author,
+    reason: "per_revision_authorship_unproven",
+  });
+
+  const host: CodeHost = {
+    capabilities: () => ({
+      port: "code-host",
+      connector: "connector-reference-fake",
+      authKind: "github_app",
+      supportsSha256Repos: true,
+      supportsBranchProtectionCheck: true,
+      supportsPerRevisionEditAuthorship: false,
+    }),
+    manifest: buildManifest,
+    health: async () => ({ status: "ok", appId: "1001", installationId: "2002" }),
+    render: referenceRender,
+    liveFacts: async (target) => {
+      const refSha = refs.get(target.branch);
+      const pr = target.prNumber !== undefined ? prs.get(target.prNumber) : undefined;
+      return {
+        ok: true,
+        value: {
+          checkedAtMs: Date.now(),
+          repo_visibility: {
+            status: "known",
+            visibility: "private",
+            ownerType: "Organization",
+            defaultBranch: repo.defaultBranch,
+          },
+          audience: { status: "known", members: [], teams: [], appInstallations: [] },
+          triggers_executor: { status: "known", triggeredJobs: [] },
+          integrations: { status: "known", webhooks: [], appInstallations: [] },
+          ref_state:
+            refSha !== undefined
+              ? { status: "known", state: "present", sha: refSha }
+              : { status: "known", state: "absent" },
+          branch_protection: {
+            status: "known",
+            branch: target.baseBranch ?? repo.defaultBranch,
+            protected: true,
+            requiredStatusChecks:
+              pocProtection.requiredCheckOnDefaultBranch !== null ? [pocProtection.requiredCheckOnDefaultBranch] : [],
+            strictRequiredStatusChecks: true,
+            requirePullRequest: true,
+            requireCodeOwnerReviews: true,
+            bypassActorIds: pocProtection.appCanBypass ? ["app:1001"] : [],
+          },
+          checks_on_head:
+            target.headSha !== undefined
+              ? {
+                  status: "known",
+                  checks: summarizeChecks(target.headSha, checksBySha.get(target.headSha) ?? []),
+                }
+              : { status: "not_applicable" },
+          pr_state:
+            target.prNumber === undefined
+              ? { status: "not_applicable" }
+              : pr === undefined
+                ? { status: "unknown", reason: "unverified_404" }
+                : {
+                    status: "known",
+                    pr: {
+                      prNumber: pr.prNumber,
+                      state: pr.state,
+                      merged: pr.merged,
+                      draft: pr.draft,
+                      headRef: pr.headRef,
+                      headSha: pr.headSha,
+                      baseRef: pr.baseRef,
+                      baseSha: pr.baseSha,
+                      title: pr.title,
+                      body: pr.body,
+                      representationDigest: digestOfPr(pr),
+                    },
+                  },
+        },
+      };
+    },
+    pushBranch: async (req) => {
+      if (!GIT_BRANCH_NAME.test(req.branch)) {
+        return { ok: false, error: { kind: "invalid_spec", field: "branch", reason: "invalid branch name" } };
+      }
+      if (!GIT_OBJECT_ID.test(req.headSha)) {
+        return { ok: false, error: { kind: "invalid_spec", field: "headSha", reason: "invalid object ID" } };
+      }
+      if (req.expectedOldSha !== null && !GIT_OBJECT_ID.test(req.expectedOldSha)) {
+        return { ok: false, error: { kind: "invalid_spec", field: "expectedOldSha", reason: "invalid object ID" } };
+      }
+      if ((req.workType === "poc" || req.branchPolicy === "poc_only") && !POC_BRANCH_NAME.test(req.branch)) {
+        return {
+          ok: false,
+          error: { kind: "policy_violation", rule: "poc_branch_required", reason: "exploratory push requires poc/*" },
+        };
+      }
+      const current = refs.get(req.branch) ?? null;
+      if (current !== req.expectedOldSha) {
+        return {
+          ok: false,
+          error: {
+            kind: "precondition_failed",
+            expected: req.expectedOldSha ?? "absent",
+            actual: current ?? "absent",
+            reason: "stale ref lease",
+          },
+        };
+      }
+      refs.set(req.branch, req.headSha);
+      return { ok: true, value: { branch: req.branch, headSha: req.headSha, previousSha: current } };
+    },
+    probeRef: async (req) => {
+      if (!GIT_BRANCH_NAME.test(req.branch) || !GIT_OBJECT_ID.test(req.expectedSha)) {
+        return { ok: false, failure: { code: "invalid_spec", retryable: false, reason: "invalid ref or SHA" } };
+      }
+      const now = Date.now();
+      const actual = refs.get(req.branch) ?? null;
+      if (actual === null) {
+        return {
+          ok: true,
+          result: {
+            variant: "absent",
+            authoritative: false,
+            observedAt: now,
+            evidence: { probe: "ref_equals_sha", observedAtMs: now, branch: req.branch, headSha: null },
+          },
+        };
+      }
+      if (actual === req.expectedSha) {
+        return {
+          ok: true,
+          result: {
+            variant: "present_matching",
+            targetId: `refs/heads/${req.branch}`,
+            evidence: { probe: "ref_equals_sha", observedAtMs: now, branch: req.branch, headSha: actual },
+          },
+        };
+      }
+      return {
+        ok: true,
+        result: {
+          variant: "present_conflicting",
+          targetId: `refs/heads/${req.branch}`,
+          difference: {
+            summary: "remote branch SHA differs from expected",
+            mismatches: [{ field: "headSha", expected: req.expectedSha, actual }],
+          },
+          evidence: { probe: "ref_equals_sha", observedAtMs: now, branch: req.branch, headSha: actual },
+        },
+      };
+    },
+    openPr: async (req) => {
+      if (
+        (req.head.startsWith("poc/") || req.pocRefDetected === true || req.mergePolicy === "forbidden") &&
+        isProtectedBranch(req.base, req.protectedBranches)
+      ) {
+        return {
+          ok: false,
+          error: {
+            kind: "policy_violation",
+            rule: "poc_pr_to_protected_forbidden",
+            reason: "exploratory branches cannot open PRs into protected branches",
+          },
+        };
+      }
+      if (!SHA256_DIGEST.test(req.expectedRepresentationDigest)) {
+        return {
+          ok: false,
+          error: { kind: "invalid_spec", field: "expectedRepresentationDigest", reason: "invalid sha256 digest" },
+        };
+      }
+      const actualDigest = prRepresentationDigest({
+        head: req.head,
+        base: req.base,
+        title: req.title,
+        body: req.body,
+      });
+      if (actualDigest !== req.expectedRepresentationDigest) {
+        return {
+          ok: false,
+          error: {
+            kind: "precondition_failed",
+            expected: req.expectedRepresentationDigest,
+            actual: actualDigest,
+            reason: "PR representation digest mismatch",
+          },
+        };
+      }
+      const headSha = refs.get(req.head) ?? null;
+      if (headSha === null || headSha !== req.expectedHeadSha) {
+        return {
+          ok: false,
+          error: {
+            kind: "precondition_failed",
+            expected: req.expectedHeadSha,
+            actual: headSha ?? "absent",
+            reason: "head ref SHA mismatch",
+          },
+        };
+      }
+      const existing = [...prs.values()].find(
+        (p) => p.state === "open" && p.headRef === req.head && p.baseRef === req.base,
+      );
+      if (existing !== undefined) {
+        return {
+          ok: false,
+          error: { kind: "ambiguous", operation: "open_pr", reason: "pr_already_exists_reconcile" },
+        };
+      }
+      const baseSha = refs.get(req.base) ?? SHA256;
+      const prNumber = nextPrNumber++;
+      const nowIso = "2026-12-22T12:00:00.000Z";
+      const created: StoredPr = {
+        prNumber,
+        state: "open",
+        merged: false,
+        draft: req.draft === true,
+        headRef: req.head,
+        headSha,
+        baseRef: req.base,
+        baseSha,
+        title: req.title,
+        body: req.body,
+        mergeCommitSha: null,
+        createdAtIso: nowIso,
+        updatedAtIso: nowIso,
+        mergedAtIso: null,
+      };
+      prs.set(prNumber, created);
+      return {
+        ok: true,
+        value: {
+          prNumber,
+          url: `https://code.example/${repo.owner}/${repo.name}/pull/${prNumber}`,
+          state: "open",
+          head: created.headRef,
+          headSha: created.headSha,
+          base: created.baseRef,
+          baseSha: created.baseSha,
+          representationDigest: actualDigest,
+        },
+      };
+    },
+    updatePr: async (req) => {
+      if (
+        (req.head.startsWith("poc/") || req.pocRefDetected === true || req.mergePolicy === "forbidden") &&
+        isProtectedBranch(req.base, req.protectedBranches)
+      ) {
+        return {
+          ok: false,
+          error: {
+            kind: "policy_violation",
+            rule: "poc_pr_to_protected_forbidden",
+            reason: "exploratory branches cannot target protected branches",
+          },
+        };
+      }
+      const pr = prs.get(req.prNumber);
+      if (pr === undefined) {
+        return { ok: false, error: { kind: "not_found", resource: "pr", ref: String(req.prNumber) } };
+      }
+      if (pr.state !== "open" || pr.merged) {
+        return {
+          ok: false,
+          error: { kind: "precondition_failed", expected: "open", actual: pr.state, reason: "PR is not open" },
+        };
+      }
+      const headSha = refs.get(req.head) ?? pr.headSha;
+      if (headSha !== req.expectedHeadSha) {
+        return {
+          ok: false,
+          error: {
+            kind: "precondition_failed",
+            expected: req.expectedHeadSha,
+            actual: headSha,
+            reason: "head SHA mismatch",
+          },
+        };
+      }
+      const actualDigest = prRepresentationDigest({
+        head: req.head,
+        base: req.base,
+        title: req.title,
+        body: req.body,
+      });
+      if (actualDigest !== req.expectedRepresentationDigest) {
+        return {
+          ok: false,
+          error: {
+            kind: "precondition_failed",
+            expected: req.expectedRepresentationDigest,
+            actual: actualDigest,
+            reason: "PR representation digest mismatch",
+          },
+        };
+      }
+      pr.headRef = req.head;
+      pr.headSha = headSha;
+      pr.baseRef = req.base;
+      pr.title = req.title;
+      pr.body = req.body;
+      return {
+        ok: true,
+        value: {
+          prNumber: pr.prNumber,
+          url: `https://code.example/${repo.owner}/${repo.name}/pull/${pr.prNumber}`,
+          state: pr.state,
+          head: pr.headRef,
+          headSha: pr.headSha,
+          base: pr.baseRef,
+          baseSha: pr.baseSha,
+          representationDigest: actualDigest,
+        },
+      };
+    },
+    probePr: async (req) => {
+      const now = Date.now();
+      const pr =
+        req.prNumber !== undefined
+          ? prs.get(req.prNumber)
+          : [...prs.values()].find((p) => p.headRef === req.head && p.baseRef === req.base);
+      if (pr === undefined) {
+        return {
+          ok: true,
+          result: {
+            variant: "absent",
+            authoritative: false,
+            observedAt: now,
+            evidence: { probe: "pr_exists_matching", observedAtMs: now },
+          },
+        };
+      }
+      const actualDigest = digestOfPr(pr);
+      const mismatches: ProbeFieldMismatch[] = [];
+      if (pr.headSha !== req.expectedHeadSha) {
+        mismatches.push({ field: "headSha", expected: req.expectedHeadSha, actual: pr.headSha });
+      }
+      if (pr.baseRef !== req.base) {
+        mismatches.push({ field: "baseRef", expected: req.base, actual: pr.baseRef });
+      }
+      if (actualDigest !== req.expectedRepresentationDigest) {
+        mismatches.push({
+          field: "representationDigest",
+          expected: req.expectedRepresentationDigest,
+          actual: actualDigest,
+        });
+      }
+      const evidence = {
+        probe: req.prNumber !== undefined ? ("pr_matches_digest" as const) : ("pr_exists_matching" as const),
+        observedAtMs: now,
+        prNumber: pr.prNumber,
+        headSha: pr.headSha,
+        baseRef: pr.baseRef,
+        baseSha: pr.baseSha,
+        representationDigest: actualDigest,
+      };
+      const targetId = `${repo.owner}/${repo.name}#${pr.prNumber}`;
+      if (mismatches.length > 0) {
+        return {
+          ok: true,
+          result: {
+            variant: "present_conflicting",
+            targetId,
+            difference: { summary: "PR state differs from expected", mismatches },
+            evidence,
+          },
+        };
+      }
+      return { ok: true, result: { variant: "present_matching", targetId, evidence } };
+    },
+    mergePr: async (req) => {
+      if (/co-authored-by:/i.test(req.commitTitle ?? "") || /co-authored-by:/i.test(req.commitMessage ?? "")) {
+        return {
+          ok: false,
+          error: {
+            kind: "policy_violation",
+            rule: "co_author_trailer_forbidden",
+            reason: "co-author trailers refused",
+          },
+        };
+      }
+      if (req.pocRefDetected === true || req.mergePolicy === "forbidden") {
+        return {
+          ok: false,
+          error: { kind: "policy_violation", rule: "poc_merge_forbidden", reason: "exploratory branch merge refused" },
+        };
+      }
+      const pr = prs.get(req.prNumber);
+      if (pr === undefined) {
+        return { ok: false, error: { kind: "not_found", resource: "pr", ref: String(req.prNumber) } };
+      }
+      if (pr.headRef.startsWith("poc/")) {
+        return {
+          ok: false,
+          error: { kind: "policy_violation", rule: "poc_merge_forbidden", reason: "poc/* head merge refused" },
+        };
+      }
+      if (pr.state !== "open" || pr.draft || pr.merged) {
+        return {
+          ok: false,
+          error: { kind: "precondition_failed", expected: "open_non_draft", actual: pr.state },
+        };
+      }
+      if (pr.headSha !== req.expectedHeadSha) {
+        return {
+          ok: false,
+          error: { kind: "precondition_failed", expected: req.expectedHeadSha, actual: pr.headSha },
+        };
+      }
+      const liveBaseSha = refs.get(pr.baseRef) ?? pr.baseSha;
+      if (pr.baseRef !== req.expectedBaseRef || liveBaseSha !== req.expectedBaseSha) {
+        return {
+          ok: false,
+          error: {
+            kind: "precondition_failed",
+            expected: `${req.expectedBaseRef}@${req.expectedBaseSha}`,
+            actual: `${pr.baseRef}@${liveBaseSha}`,
+            reason: "base_sha_moved",
+          },
+        };
+      }
+      const actualDigest = digestOfPr(pr);
+      if (actualDigest !== req.expectedPrRepresentationDigest) {
+        return {
+          ok: false,
+          error: {
+            kind: "precondition_failed",
+            expected: req.expectedPrRepresentationDigest,
+            actual: actualDigest,
+            reason: "pr_representation_changed",
+          },
+        };
+      }
+      const summary = summarizeChecks(req.expectedHeadSha, checksBySha.get(req.expectedHeadSha) ?? []);
+      const allRequiredGreen =
+        summary.overall === "green" &&
+        req.requiredChecksOnHead.every((required) =>
+          summary.entries.some(
+            (e) =>
+              e.name === required &&
+              e.status === "completed" &&
+              (e.conclusion === "success" || e.conclusion === "neutral" || e.conclusion === "skipped"),
+          ),
+        );
+      if (!allRequiredGreen) {
+        return {
+          ok: false,
+          error: {
+            kind: "precondition_failed",
+            expected: "green",
+            actual: summary.overall,
+            reason: "ci_not_green_on_head",
+          },
+        };
+      }
+      pr.merged = true;
+      pr.state = "closed";
+      pr.mergeCommitSha = MERGED_SHA256;
+      pr.mergedAtIso = "2026-12-22T12:05:00.000Z";
+      refs.set(pr.baseRef, MERGED_SHA256);
+      return {
+        ok: true,
+        value: {
+          prNumber: pr.prNumber,
+          merged: true,
+          mergeCommitSha: MERGED_SHA256,
+          headSha: pr.headSha,
+          baseRef: pr.baseRef,
+          representationDigest: actualDigest,
+        },
+      };
+    },
+    probeMerge: async (req) => {
+      const now = Date.now();
+      const pr = prs.get(req.prNumber);
+      if (pr === undefined || (!pr.merged && pr.state === "open")) {
+        return {
+          ok: true,
+          result: {
+            variant: "absent",
+            authoritative: false,
+            observedAt: now,
+            evidence: { probe: "pr_merged_at_sha", observedAtMs: now, prNumber: req.prNumber, merged: false },
+          },
+        };
+      }
+      const actualDigest = digestOfPr(pr);
+      const mismatches: ProbeFieldMismatch[] = [];
+      if (!pr.merged) {
+        mismatches.push({ field: "merged", expected: "true", actual: "false" });
+      }
+      if (pr.headSha !== req.expectedHeadSha) {
+        mismatches.push({ field: "headSha", expected: req.expectedHeadSha, actual: pr.headSha });
+      }
+      if (pr.baseRef !== req.expectedBaseRef) {
+        mismatches.push({ field: "baseRef", expected: req.expectedBaseRef, actual: pr.baseRef });
+      }
+      if (req.expectedBaseSha !== undefined && pr.baseSha !== req.expectedBaseSha) {
+        mismatches.push({ field: "baseSha", expected: req.expectedBaseSha, actual: pr.baseSha });
+      }
+      if (actualDigest !== req.expectedPrRepresentationDigest) {
+        mismatches.push({
+          field: "representationDigest",
+          expected: req.expectedPrRepresentationDigest,
+          actual: actualDigest,
+        });
+      }
+      const evidence = {
+        probe: "pr_merged_at_sha" as const,
+        observedAtMs: now,
+        prNumber: pr.prNumber,
+        headSha: pr.headSha,
+        baseRef: pr.baseRef,
+        baseSha: pr.baseSha,
+        mergeCommitSha: pr.mergeCommitSha,
+        merged: pr.merged,
+        representationDigest: actualDigest,
+      };
+      const targetId = `${repo.owner}/${repo.name}#${pr.prNumber}`;
+      if (mismatches.length > 0) {
+        return {
+          ok: true,
+          result: {
+            variant: "present_conflicting",
+            targetId,
+            difference: { summary: "post-merge state differs from approved scope", mismatches },
+            evidence,
+          },
+        };
+      }
+      return { ok: true, result: { variant: "present_matching", targetId, evidence } };
+    },
+    getChecks: async (_repo, sha) => {
+      if (!GIT_OBJECT_ID.test(sha)) {
+        return { ok: false, error: { kind: "invalid_spec", field: "sha", reason: "invalid object ID" } };
+      }
+      return { ok: true, value: summarizeChecks(sha, checksBySha.get(sha) ?? []) };
+    },
+    getPr: async (_repo, prNumber) => {
+      const pr = prs.get(prNumber);
+      if (pr === undefined) {
+        return { ok: false, error: { kind: "not_found", resource: "pr", ref: String(prNumber) } };
+      }
+      return {
+        ok: true,
+        value: {
+          prNumber: pr.prNumber,
+          url: `https://code.example/${repo.owner}/${repo.name}/pull/${pr.prNumber}`,
+          state: pr.state,
+          merged: pr.merged,
+          draft: pr.draft,
+          headRef: pr.headRef,
+          headSha: pr.headSha,
+          baseRef: pr.baseRef,
+          baseSha: pr.baseSha,
+          title: pr.title,
+          body: pr.body,
+          authorId: "github:user:101",
+          createdAtIso: pr.createdAtIso,
+          updatedAtIso: pr.updatedAtIso,
+          mergedAtIso: pr.mergedAtIso,
+          authorship: unprovenAuthorship(`pr:${pr.prNumber}`, "github:user:101"),
+        },
+      };
+    },
+    listPrReviews: async (_repo, prNumber) => {
+      if (!prs.has(prNumber)) {
+        return { ok: false, error: { kind: "not_found", resource: "pr", ref: String(prNumber) } };
+      }
+      return { ok: true, value: [...(reviewsByPr.get(prNumber) ?? [])] };
+    },
+    listPrComments: async (_repo, prNumber) => {
+      if (!prs.has(prNumber)) {
+        return { ok: false, error: { kind: "not_found", resource: "pr", ref: String(prNumber) } };
+      }
+      return { ok: true, value: [...(commentsByPr.get(prNumber) ?? [])] };
+    },
+    verifyPocBranchProtection: async (_repo, policy) => {
+      const checkName = policy.pocGuardCheckName ?? "poc-merge-guard";
+      const missing: string[] = [];
+      if (pocProtection.requiredCheckOnDefaultBranch !== checkName) missing.push("missing_required_status_check");
+      if (pocProtection.appCanBypass) missing.push("app_can_bypass_protection");
+      if (!pocProtection.guardWorkflowOnDefaultBranch) missing.push("missing_guard_workflow");
+      if (missing.length > 0) {
+        return { ok: true, value: { status: "not_enforced", missingReasons: missing } };
+      }
+      return {
+        ok: true,
+        value: {
+          status: "enforced",
+          mechanism: "required_status_check",
+          checkName,
+          rulesetOrProtectionId: "ruleset-1",
+        },
+      };
+    },
+    verifyWebhook: async (input) => {
+      const signatureHeader = headerCaseInsensitive(input.headers, "x-hub-signature-256");
+      const event = headerCaseInsensitive(input.headers, "x-github-event");
+      const deliveryId = headerCaseInsensitive(input.headers, "x-github-delivery") ?? "";
+      if (signatureHeader === undefined || event === undefined || !/^sha256=[0-9a-f]{64}$/.test(signatureHeader)) {
+        return { ok: false, error: { kind: "webhook_invalid", reason: "missing or malformed signature header" } };
+      }
+      const rawBytes =
+        typeof input.rawBody === "string" ? Buffer.from(input.rawBody, "utf8") : Buffer.from(input.rawBody);
+      const expected = createHmac("sha256", CANARY_WEBHOOK_SECRET).update(rawBytes).digest();
+      const provided = Buffer.from(signatureHeader.slice("sha256=".length), "hex");
+      if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+        return { ok: false, error: { kind: "webhook_invalid", reason: "signature mismatch" } };
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawBytes.toString("utf8"));
+      } catch {
+        return { ok: false, error: { kind: "webhook_invalid", reason: "invalid JSON body" } };
+      }
+      if (!isPlainRecord(parsed)) {
+        return { ok: false, error: { kind: "webhook_invalid", reason: "webhook payload must be an object" } };
+      }
+      if (event === "push") {
+        const ref = typeof parsed.ref === "string" ? parsed.ref : "";
+        const beforeSha = typeof parsed.before === "string" ? parsed.before : null;
+        const afterSha = typeof parsed.after === "string" ? parsed.after : null;
+        const forced = parsed.forced === true;
+        const normalized: CodeHostWebhookEvent = {
+          kind: "push",
+          deliveryId,
+          repo,
+          ref,
+          beforeSha,
+          afterSha,
+          forced,
+        };
+        return { ok: true, value: normalized };
+      }
+      return { ok: true, value: { kind: "ignored", event, deliveryId } };
+    },
+  };
+  return {
+    host,
+    repo,
+    mirrorPath: "/virtual/mirror.git",
+    baseSha: SHA256,
+    nextSha: NEXT_SHA256,
+    secondSha: SECOND_SHA256,
+    canarySecrets: [CANARY_TOKEN, CANARY_WEBHOOK_SECRET, CANARY_KEY_BYTES],
+    signWebhook: (rawBody) => {
+      const bytes = typeof rawBody === "string" ? Buffer.from(rawBody, "utf8") : Buffer.from(rawBody);
+      return `sha256=${createHmac("sha256", CANARY_WEBHOOK_SECRET).update(bytes).digest("hex")}`;
+    },
+    setChecksOnSha: async (sha, entries) => {
+      checksBySha.set(sha, [...entries]);
+    },
+    mutateRemotePr: async (prNumber, patch) => {
+      const pr = prs.get(prNumber);
+      if (pr === undefined) return;
+      if (patch.title !== undefined) pr.title = patch.title;
+      if (patch.body !== undefined) pr.body = patch.body;
+      if (patch.headSha !== undefined) pr.headSha = patch.headSha;
+      if (patch.baseRef !== undefined) pr.baseRef = patch.baseRef;
+      if (patch.baseSha !== undefined) {
+        pr.baseSha = patch.baseSha;
+        refs.set(pr.baseRef, patch.baseSha);
+      }
+      if (patch.merged !== undefined) pr.merged = patch.merged;
+      if (patch.mergeCommitSha !== undefined) pr.mergeCommitSha = patch.mergeCommitSha;
+    },
+    setPocProtection: async (state) => {
+      pocProtection = { ...state };
+    },
+    seedPrDiscussion: async (prNumber) => {
+      reviewsByPr.set(prNumber, [
+        {
+          reviewId: "rev-1",
+          prNumber,
+          state: "COMMENTED",
+          body: "Looks reasonable",
+          commitSha: NEXT_SHA256,
+          authorId: "github:user:202",
+          submittedAt: "2026-12-22T12:03:00.000Z",
+          authorship: unprovenAuthorship(`review:rev-1`, "github:user:202"),
+        },
+      ]);
+      commentsByPr.set(prNumber, [
+        {
+          commentId: "cmt-1",
+          prNumber,
+          kind: "issue_comment",
+          body: "Checking details",
+          authorId: "github:user:303",
+          createdAtIso: "2026-12-22T12:04:00.000Z",
+          updatedAtIso: "2026-12-22T12:04:00.000Z",
+          authorship: unprovenAuthorship(`comment:cmt-1`, "github:user:303"),
+        },
+      ]);
+    },
+    dispose: async () => {},
+  };
+}
+
+codeHostConformance("reference fake", openReferenceCodeHost);
+
+describe("code-host grammars", () => {
+  // Why: connectors and callers validate git object IDs before invoking git or REST APIs so both SHA-1 and SHA-256 repos work while malformed or flag-like strings fail closed.
+  test("GIT_OBJECT_ID accepts 40-hex SHA-1 and 64-hex SHA-256 lowercase object IDs only", () => {
+    assert.match(SHA1, GIT_OBJECT_ID);
+    assert.match(SHA256, GIT_OBJECT_ID);
+    for (const invalid of [
+      "",
+      "0123456789abcdef0123456789abcdef0123456",
+      "0123456789abcdef0123456789abcdef012345678",
+      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde",
+      "0123456789ABCDEF0123456789abcdef01234567",
+      "g123456789abcdef0123456789abcdef01234567",
+      "--upload-pack=evil",
+      `${SHA1}\n`,
+    ]) {
+      assert.doesNotMatch(invalid, GIT_OBJECT_ID, invalid);
+    }
+  });
+
+  // Why: branch names cross into git CLI refspecs and REST URLs; option flags, refs/ prefixes, traversal sequences and lock suffixes must be rejected before execution.
+  test("GIT_BRANCH_NAME accepts valid short branch names and rejects unsafe ref forms", () => {
+    for (const valid of ["main", "feat/port-code-host", "release/v1.2.3_rc-1", "refs-cleanup", "poc/spike-1"]) {
+      assert.match(valid, GIT_BRANCH_NAME, valid);
+    }
+    for (const invalid of [
+      "",
+      "-option",
+      "feat/-option",
+      "--mirror",
+      ".hidden",
+      "feat/.hidden",
+      "feat/./bar",
+      "feat/trailing.",
+      "/leading-slash",
+      "trailing-slash/",
+      "double//slash",
+      "parent..escape",
+      "reflog@{0}",
+      "branch.lock",
+      "feat/sub.lock/bar",
+      "refs/heads/main",
+      "space in name",
+      "nul\0byte",
+      "line\nbreak",
+    ]) {
+      assert.doesNotMatch(invalid, GIT_BRANCH_NAME, invalid);
+    }
+  });
+
+  // Why: exploratory proof-of-concept work is confined to lowercase poc/* branches and must reject traversal or lock tricks under poc/.
+  test("POC_BRANCH_NAME accepts lowercase poc/* branches and rejects non-poc or malformed refs", () => {
+    for (const valid of ["poc/spike", "poc/session-assembly", "poc/team/v1.0_test-2"]) {
+      assert.match(valid, POC_BRANCH_NAME, valid);
+    }
+    for (const invalid of [
+      "main",
+      "poc",
+      "poc/",
+      "POC/upper",
+      "poc/Upper",
+      "poc/-flag",
+      "poc/.hidden",
+      "poc/trailing.",
+      "poc/sub.lock/bar",
+      "poc/a..b",
+      "poc/a//b",
+      "poc/x.lock",
+      "feat/poc/x",
+    ]) {
+      assert.doesNotMatch(invalid, POC_BRANCH_NAME, invalid);
+    }
+  });
+
+  // Why: pre-approval and final-check digests must match the canonical sha256:<64 lowercase hex> wire format.
+  test("SHA256_DIGEST accepts canonical sha256 digests and rejects non-canonical encodings", () => {
+    assert.match(`sha256:${SHA256}`, SHA256_DIGEST);
+    for (const invalid of ["", SHA256, `sha256:${SHA1}`, `SHA256:${SHA256}`, `sha256:${SHA256.toUpperCase()}`]) {
+      assert.doesNotMatch(invalid, SHA256_DIGEST, invalid);
+    }
+  });
+});
