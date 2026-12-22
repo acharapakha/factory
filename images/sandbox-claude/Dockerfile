@@ -6,8 +6,7 @@ USER root
 COPY package.json package-lock.json /opt/claude-code/
 # The postinstall step links the platform binary; the install tree stays root-owned and
 # the root filesystem is read-only at run time, so the CLI cannot replace itself either.
-RUN cd /opt/claude-code \
- && npm ci --omit=dev --no-audit --no-fund \
+RUN npm ci --prefix /opt/claude-code --omit=dev --no-audit --no-fund \
  && npm cache clean --force \
  && ln -s /opt/claude-code/node_modules/.bin/claude /usr/local/bin/claude \
  && claude --version

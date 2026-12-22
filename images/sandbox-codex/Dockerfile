@@ -5,8 +5,7 @@ ARG BASE=sandbox-base:local
 FROM ${BASE}
 USER root
 COPY package.json package-lock.json /opt/codex/
-RUN cd /opt/codex \
- && npm ci --omit=dev --no-audit --no-fund --ignore-scripts \
+RUN npm ci --prefix /opt/codex --omit=dev --no-audit --no-fund --ignore-scripts \
  && npm cache clean --force \
  && ln -s /opt/codex/node_modules/.bin/codex /usr/local/bin/codex \
  && codex --version
