@@ -1,0 +1,18 @@
+{
+  "value": {
+    "note": {
+      "value": {
+        "variant": "inline",
+        "data": "hello"
+      },
+      "labels": {
+        "untrusted": false,
+        "sensitive": false,
+        "uSources": [],
+        "sSources": []
+      },
+      "provenanceRef": "prov-1",
+      "disclosureScopeRef": "disc-1"
+    }
+  }
+}

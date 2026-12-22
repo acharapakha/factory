@@ -1,0 +1,29 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:inventory:HistoricalRepresentation:1
+title: HistoricalRepresentation
+description: >-
+  A retained representation of the retiring major and what keeps it readable: a historical reader, a
+  tested pure conversion, or nothing yet (unread), which blocks retirement.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, schemaId, readerRef]
+    properties:
+      variant: { const: reader }
+      schemaId: { type: string, pattern: "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" }
+      readerRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, schemaId, conversionRef]
+    properties:
+      variant: { const: conversion }
+      schemaId: { type: string, pattern: "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" }
+      conversionRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, schemaId]
+    properties:
+      variant: { const: unread }
+      schemaId: { type: string, pattern: "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" }

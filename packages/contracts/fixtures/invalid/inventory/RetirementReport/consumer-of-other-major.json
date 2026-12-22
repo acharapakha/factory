@@ -1,0 +1,40 @@
+{
+  "rejectedBy": "retirement-consumers-bound",
+  "value": {
+    "family": "work",
+    "major": 1,
+    "candidateRelease": "rel-3",
+    "publicWindowCheck": "passed",
+    "liveConsumers": [
+      {
+        "family": "work",
+        "major": 2,
+        "consumerKind": "workflow",
+        "consumerRef": "wf-9",
+        "projectScopeRef": "scope-1",
+        "lifecycleState": "internal_only",
+        "adapterRef": "adapter-1",
+        "lastVerifiedAt": "2026-12-22T10:00:00.000Z"
+      }
+    ],
+    "historicalRepresentations": [
+      {
+        "variant": "reader",
+        "schemaId": "urn:factory:work:WorkStatus:1",
+        "readerRef": "reader-1"
+      },
+      {
+        "variant": "conversion",
+        "schemaId": "urn:factory:work:WorkItem:1",
+        "conversionRef": "conv-1"
+      },
+      {
+        "variant": "unread",
+        "schemaId": "urn:factory:work:Ballot:1"
+      }
+    ],
+    "compatibilityEvidenceRefs": ["ev-1"],
+    "unresolvedDependencies": ["dep-1"],
+    "decision": "blocked"
+  }
+}

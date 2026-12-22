@@ -1,0 +1,8 @@
+{
+  "value": {
+    "variant": "machine",
+    "instanceId": "inst-1",
+    "principalScopeId": "principal-1",
+    "commandId": "cmd-1"
+  }
+}

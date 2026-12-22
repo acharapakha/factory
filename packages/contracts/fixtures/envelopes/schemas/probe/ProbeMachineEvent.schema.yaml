@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:probe:ProbeMachineEvent:1
+description: Holds one MachineFactEvent instance over Tick.
+type: object
+additionalProperties: false
+required: [event]
+properties:
+  event: { x-factory-generic: { of: MachineFactEvent, arg: "urn:factory:probe:Tick:1" } }

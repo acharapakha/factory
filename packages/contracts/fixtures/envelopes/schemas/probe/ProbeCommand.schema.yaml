@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:probe:ProbeCommand:1
+description: Holds one Command instance over Tick.
+type: object
+additionalProperties: false
+required: [command]
+properties:
+  command: { x-factory-generic: { of: Command, arg: "urn:factory:probe:Tick:1" } }

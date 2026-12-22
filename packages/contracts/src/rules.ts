@@ -29,6 +29,14 @@ export const RULES = [
   "delivery-state",
   "adoption-keeps-request",
   "adoption-from-staged",
+  "instance-consistent",
+  "command-supersedes-other",
+  "event-correlation",
+  "event-version-consistent",
+  "event-labels-retained",
+  "retirement-decision",
+  "retirement-consumers-bound",
+  "consumers-distinct",
 ] as const;
 export type RuleName = (typeof RULES)[number];
 
@@ -580,8 +588,138 @@ export function checkStagedAdoption(stored: StagedRequest, adopted: StagedReques
   return out;
 }
 
+/** A command (`commandId` beside `schemaId` and `payload`) that supersedes names another command. */
+function supersedesOther(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (node.payload === undefined || typeof node.schemaId !== "string" || typeof node.commandId !== "string") return [];
+  if (node.supersedesCommandId !== node.commandId) return [];
+  return [{ rule: "command-supersedes-other", path, what: `command ${node.commandId} supersedes itself` }];
+}
+
+/** The causation of an event: `causation` on a project event, `causationRef` on a machine event. */
+function causationOf(node: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> | undefined {
+  const c = node.causation ?? node.causationRef;
+  return isRecord(c) ? c : undefined;
+}
+
+/** An event (`eventId` beside `correlationId`) carries one correlation: its causation's. */
+function eventCorrelation(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const causation = causationOf(node);
+  if (typeof node.eventId !== "string" || causation === undefined || typeof node.correlationId !== "string") return [];
+  if (causation.correlationId === node.correlationId) return [];
+  return [
+    {
+      rule: "event-correlation",
+      path,
+      what: `correlationId ${node.correlationId} is not the causation's ${String(causation.correlationId)}`,
+    },
+  ];
+}
+
+const TYPE_MAJOR = /\.v([1-9][0-9]*)$/;
+const ID_MAJOR = /:([1-9][0-9]*)$/;
+const VERSION_MAJOR = /^(0|[1-9][0-9]*)\./;
+
+/** An event (`eventId` beside `type`, `schemaId` and `schemaVersion`) names one major in all three. */
+function eventVersion(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { eventId, type, schemaId, schemaVersion } = node;
+  if (typeof eventId !== "string" || typeof type !== "string") return [];
+  if (typeof schemaId !== "string" || typeof schemaVersion !== "string") return [];
+  const majors = [TYPE_MAJOR.exec(type)?.[1], ID_MAJOR.exec(schemaId)?.[1], VERSION_MAJOR.exec(schemaVersion)?.[1]];
+  if (majors.every((m) => m === majors[0])) return [];
+  return [
+    {
+      rule: "event-version-consistent",
+      path,
+      what: `type ${type}, schemaId ${schemaId} and schemaVersion ${schemaVersion} name different majors`,
+    },
+  ];
+}
+
+/** Every labels object inside a value (`sensitive` beside `sSources`), at any depth, with its pointer. */
+function nestedLabels(value: unknown, path: string): [string, Readonly<Record<string, unknown>>][] {
+  if (Array.isArray(value)) return value.flatMap((child, i) => nestedLabels(child, `${path}/${i}`));
+  if (!isRecord(value)) return [];
+  const own: [string, Readonly<Record<string, unknown>>][] =
+    typeof value.sensitive === "boolean" && Array.isArray(value.sSources) ? [[path, value]] : [];
+  return [...own, ...Object.entries(value).flatMap(([k, child]) => nestedLabels(child, `${path}/${pointer(k)}`))];
+}
+
+/**
+ * A project event (`eventId` beside `labels` and `data`) is labelled at least as the data it carries: every
+ * label set anywhere in `data` (a content envelope, a reference, a nested record) is set on the envelope with
+ * all its sources, so a subscriber filtering on the envelope never sees content as cleaner than it is.
+ */
+function eventLabels(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { labels } = node;
+  if (typeof node.eventId !== "string" || !isRecord(labels) || !("data" in node)) return [];
+  const out: RuleViolation[] = [];
+  for (const [at, inner] of nestedLabels(node.data, `${path}/data`)) {
+    const lost = droppedLabels(labels, inner);
+    if (lost.length > 0) {
+      out.push({ rule: "event-labels-retained", path, what: `the event's labels drop ${at}'s ${lost.join(", ")}` });
+    }
+  }
+  return out;
+}
+
+/**
+ * A retirement report (`decision` beside `liveConsumers`) decides retire only when all three retirement checks
+ * pass (out of the public window, no live consumer, every retained representation readable) and nothing is
+ * unresolved; a missing or stale inventory source is an unresolved dependency.
+ */
+function retirementDecision(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { decision, liveConsumers, historicalRepresentations, unresolvedDependencies } = node;
+  if (decision !== "retire" || !Array.isArray(liveConsumers)) return [];
+  const blockers: string[] = [];
+  if (node.publicWindowCheck !== "passed") blockers.push("the public window check did not pass");
+  if (liveConsumers.length > 0) blockers.push(`${liveConsumers.length} live consumer(s) remain`);
+  const unread = Array.isArray(historicalRepresentations)
+    ? historicalRepresentations.filter((r: unknown) => isRecord(r) && r.variant === "unread").length
+    : 0;
+  if (unread > 0) blockers.push(`${unread} retained representation(s) have no reader or conversion`);
+  if (Array.isArray(unresolvedDependencies) && unresolvedDependencies.length > 0) {
+    blockers.push(`${unresolvedDependencies.length} dependency(ies) are unresolved`);
+  }
+  if (blockers.length === 0) return [];
+  return [{ rule: "retirement-decision", path, what: `decision is retire but ${blockers.join(", ")}` }];
+}
+
+/**
+ * The live consumers of a retirement report are consumers of its family and major, each once by
+ * (consumerKind, consumerRef, projectScopeRef): a consumer of another major cannot be counted, and one
+ * consumer cannot be listed twice with different states.
+ */
+function retirementConsumers(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { family, major, liveConsumers } = node;
+  if (node.decision === undefined || typeof family !== "string" || !Array.isArray(liveConsumers)) return [];
+  const out: RuleViolation[] = [];
+  const seen = new Set<string>();
+  liveConsumers.forEach((c: unknown, i) => {
+    if (!isRecord(c)) return;
+    const at = `${path}/liveConsumers/${i}`;
+    if (c.family !== family || c.major !== major) {
+      out.push({
+        rule: "retirement-consumers-bound",
+        path: at,
+        what: `the consumer is of ${String(c.family)} v${String(c.major)}, not the report's ${family} v${String(major)}`,
+      });
+    }
+    const key = JSON.stringify([c.consumerKind, c.consumerRef, c.projectScopeRef ?? null]);
+    if (seen.has(key)) {
+      out.push({ rule: "consumers-distinct", path: at, what: `consumer ${String(c.consumerRef)} is listed twice` });
+    }
+    seen.add(key);
+  });
+  return out;
+}
+
 /** Every `projectId` string in a value, in document order, with its pointer. */
 function projectIds(value: unknown): [string, string][] {
+  return fieldValues(value, "projectId");
+}
+
+/** Every string value of a field in a value, in document order, with its pointer. */
+function fieldValues(value: unknown, field: string): [string, string][] {
   const out: [string, string][] = [];
   const visit = (node: unknown, path: string): void => {
     if (Array.isArray(node)) {
@@ -591,7 +729,8 @@ function projectIds(value: unknown): [string, string][] {
       return;
     }
     if (!isRecord(node)) return;
-    if (typeof node.projectId === "string") out.push([path, node.projectId]);
+    const own = node[field];
+    if (typeof own === "string") out.push([path, own]);
     for (const [key, child] of Object.entries(node)) visit(child, `${path}/${pointer(key)}`);
   };
   visit(value, "");
@@ -641,6 +780,12 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...messageLabels(node, path),
       ...askDeadline(node, path),
       ...deliveryState(node, path),
+      ...supersedesOther(node, path),
+      ...eventCorrelation(node, path),
+      ...eventVersion(node, path),
+      ...eventLabels(node, path),
+      ...retirementDecision(node, path),
+      ...retirementConsumers(node, path),
     );
     for (const [key, child] of Object.entries(node)) visit(child, `${path}/${pointer(key)}`);
   };
@@ -655,6 +800,17 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
         rule: "ref-in-project",
         path,
         what: `projectId ${id} is not the project ${project} (from ${source})`,
+      });
+    }
+  }
+  const instances = fieldValues(value, "instanceId");
+  const [firstInstance] = instances;
+  for (const [path, id] of instances) {
+    if (firstInstance !== undefined && id !== firstInstance[1]) {
+      out.push({
+        rule: "instance-consistent",
+        path,
+        what: `instanceId ${id} is not the instance ${firstInstance[1]} (from ${firstInstance[0] || "the root"})`,
       });
     }
   }

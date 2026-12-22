@@ -1,0 +1,29 @@
+{
+  "rejectedBy": "retirement-decision",
+  "value": {
+    "family": "work",
+    "major": 1,
+    "candidateRelease": "rel-3",
+    "publicWindowCheck": "passed",
+    "liveConsumers": [],
+    "historicalRepresentations": [
+      {
+        "variant": "reader",
+        "schemaId": "urn:factory:work:WorkStatus:1",
+        "readerRef": "reader-1"
+      },
+      {
+        "variant": "conversion",
+        "schemaId": "urn:factory:work:WorkItem:1",
+        "conversionRef": "conv-1"
+      },
+      {
+        "variant": "unread",
+        "schemaId": "urn:factory:work:Ballot:1"
+      }
+    ],
+    "compatibilityEvidenceRefs": ["ev-1"],
+    "unresolvedDependencies": [],
+    "decision": "retire"
+  }
+}

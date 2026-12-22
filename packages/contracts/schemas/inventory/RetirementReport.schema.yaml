@@ -1,0 +1,43 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:inventory:RetirementReport:1
+title: RetirementReport
+description: >-
+  The compatibility report the release preflight reads before retiring a contract family and major. The
+  three retirement checks are independent: the major has left the public window, no live consumer remains
+  and every retained representation stays readable. decision retire needs all three and no unresolved
+  dependency (rule retirement-decision); every live consumer is of this family and major
+  (rule retirement-consumers-bound) and appears once (rule consumers-distinct).
+type: object
+additionalProperties: false
+required:
+  - family
+  - major
+  - candidateRelease
+  - publicWindowCheck
+  - liveConsumers
+  - historicalRepresentations
+  - compatibilityEvidenceRefs
+  - unresolvedDependencies
+  - decision
+properties:
+  family: { type: string, pattern: "^[a-z][a-z0-9-]*$" }
+  major: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  candidateRelease: { $ref: "urn:factory:common:Id:1" }
+  publicWindowCheck: { type: string, enum: [passed, failed] }
+  liveConsumers:
+    type: array
+    items: { $ref: "urn:factory:inventory:ContractConsumer:1" }
+  historicalRepresentations:
+    type: array
+    items: { $ref: "urn:factory:inventory:HistoricalRepresentation:1" }
+  compatibilityEvidenceRefs:
+    type: array
+    items: { $ref: "urn:factory:common:Id:1" }
+    uniqueItems: true
+    x-factory-set: true
+  unresolvedDependencies:
+    type: array
+    items: { $ref: "urn:factory:common:Id:1" }
+    uniqueItems: true
+    x-factory-set: true
+  decision: { type: string, enum: [retire, blocked] }

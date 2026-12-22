@@ -1,0 +1,27 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:commands:CommandReceiptKey:1
+title: CommandReceiptKey
+description: >-
+  The whole key of a command receipt: project (instanceId, projectId, principalScopeId, commandId) or
+  machine (instanceId, principalScopeId, commandId). commandKey in ./digest is a UUIDv5 over its canonical
+  form, variant included, so two principals, two projects or the two namespaces never share a key.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, instanceId, projectId, principalScopeId, commandId]
+    properties:
+      variant: { const: project }
+      instanceId: { $ref: "urn:factory:common:Id:1" }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
+      principalScopeId: { $ref: "urn:factory:common:Id:1" }
+      commandId: { $ref: "urn:factory:common:CommandId:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, instanceId, principalScopeId, commandId]
+    properties:
+      variant: { const: machine }
+      instanceId: { $ref: "urn:factory:common:Id:1" }
+      principalScopeId: { $ref: "urn:factory:common:Id:1" }
+      commandId: { $ref: "urn:factory:common:CommandId:1" }

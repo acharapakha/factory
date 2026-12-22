@@ -1,0 +1,21 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:commands:Command:1
+title: Command
+description: >-
+  A project command: one logical intent, identified by commandId within the caller's principal scope. A
+  template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The
+  caller never supplies an actor, project, generation, label or approval; those come from the
+  authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never
+  itself (rule command-supersedes-other).
+type: object
+additionalProperties: false
+required: [commandId, schemaId, payload]
+properties:
+  commandId: { $ref: "urn:factory:common:CommandId:1" }
+  schemaId:
+    description: The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.
+    type: string
+    pattern: "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$"
+  expectedRevision: { $ref: "urn:factory:common:Id:1" }
+  supersedesCommandId: { $ref: "urn:factory:common:CommandId:1" }
+  payload: { x-factory-param: true }

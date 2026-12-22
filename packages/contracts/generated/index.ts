@@ -1,5 +1,9 @@
 export type { BootstrapProblem } from "./types/bootstrap/BootstrapProblem.ts";
 export type { VersionsResponse } from "./types/bootstrap/VersionsResponse.ts";
+export type { CommandDisposition } from "./types/commands/CommandDisposition.ts";
+export type { CommandReceipt } from "./types/commands/CommandReceipt.ts";
+export type { CommandReceiptKey } from "./types/commands/CommandReceiptKey.ts";
+export type { MachineCommandReceipt } from "./types/commands/MachineCommandReceipt.ts";
 export type { ActorRef } from "./types/common/ActorRef.ts";
 export type { AssignmentId } from "./types/common/AssignmentId.ts";
 export type { AttemptId } from "./types/common/AttemptId.ts";
@@ -34,6 +38,13 @@ export type { ProbeFailure } from "./types/effects/ProbeFailure.ts";
 export type { ProbeResult } from "./types/effects/ProbeResult.ts";
 export type { ReceiptState } from "./types/effects/ReceiptState.ts";
 export type { StepDisposition } from "./types/effects/StepDisposition.ts";
+export type { Aggregate } from "./types/events/Aggregate.ts";
+export type { StreamCursor } from "./types/events/StreamCursor.ts";
+export type { StreamSnapshot } from "./types/events/StreamSnapshot.ts";
+export type { ContractConsumer } from "./types/inventory/ContractConsumer.ts";
+export type { ContractLifecycleState } from "./types/inventory/ContractLifecycleState.ts";
+export type { HistoricalRepresentation } from "./types/inventory/HistoricalRepresentation.ts";
+export type { RetirementReport } from "./types/inventory/RetirementReport.ts";
 export type { Delivery } from "./types/messaging/Delivery.ts";
 export type { DeliveryState } from "./types/messaging/DeliveryState.ts";
 export type { Message } from "./types/messaging/Message.ts";
@@ -81,6 +92,12 @@ export type { SettingsValues } from "./types/settings/SettingsValues.ts";
 export type { SettingsWriteCommand } from "./types/settings/SettingsWriteCommand.ts";
 export { validateBootstrapProblem, validateVersionsResponse } from "./validators/bootstrap.js";
 export {
+  validateCommandDisposition,
+  validateCommandReceipt,
+  validateCommandReceiptKey,
+  validateMachineCommandReceipt,
+} from "./validators/commands.js";
+export {
   validateActorRef,
   validateAssignmentId,
   validateAttemptId,
@@ -118,6 +135,13 @@ export {
   validateReceiptState,
   validateStepDisposition,
 } from "./validators/effects.js";
+export { validateAggregate, validateStreamCursor, validateStreamSnapshot } from "./validators/events.js";
+export {
+  validateContractConsumer,
+  validateContractLifecycleState,
+  validateHistoricalRepresentation,
+  validateRetirementReport,
+} from "./validators/inventory.js";
 export {
   validateDelivery,
   validateDeliveryState,
