@@ -51,4 +51,4 @@ export {
 } from "./routing.ts";
 export { type StageEvent, type StageState, stageTransition, type TraversalOutcome } from "./stage-traversal.ts";
 export { type TaskEvent, type TaskFailure, type TaskOutcome, type TaskState, taskTransition } from "./task.ts";
-export { type DefinitionError, type ValidWorkType, validateWorkType, type WorkTypeDefinition } from "./work-type.ts";
+export { type DeepReadonly, type DefinitionError, type ValidWorkType, validateWorkType } from "./work-type.ts";
