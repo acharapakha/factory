@@ -131,6 +131,7 @@ interface ProbeReport {
     readonly untraced: Env;
     readonly clone3: string;
     readonly mountHere: string;
+    readonly setupHere: Env;
     readonly mountsInSandbox: Env;
   };
   readonly maskEntries: Readonly<Record<string, number | string>>;
@@ -374,7 +375,7 @@ const bytes = (size: string): number => {
 const runId = randomUUID().slice(0, 8);
 const root = mkdtempSync(join(tmpdir(), "sandbox-test-"));
 const probeSource = readFileSync(join(imagesDir, "test", "probe.mjs"), "utf8");
-const AGY_HELPERS = ["agy-sandbox.pl", "GuardFault.pm"] as const;
+const AGY_HELPERS = ["agy-sandbox.pl", "GuardFault.pm", "fake-model.mjs"] as const;
 const network = fill(profile.network.name, { runId });
 const observer = `sandbox-observer-${runId}`;
 const controlNetwork = `sandbox-control-${runId}`;
@@ -525,14 +526,15 @@ after(() => {
 
 // Why: every loosening of the profile weakens the boundary for everything in that container, so each
 // one is reviewed. Only sandbox-agy has exceptions (an owner decision: agy's own terminal sandbox
-// is its credential boundary and must start, ADR-0015 v2), and only these: the clone agy's sandbox
-// makes, mount with only the flag sets it uses, the four calls that finish its root, AppArmor that
+// is its credential boundary and must start, ADR-0015 v2), and only these: the two clones agy's sandbox
+// makes (its startup check, and a command, which also gets a network namespace), mount with only the flag sets it uses, the four calls that finish its root, AppArmor that
 // allows only its mounts, and /proc without masks (the kernel refuses agy's new proc otherwise; /sys keeps its masks). Any
 // other image, syscall, argument or path fails here until it is reviewed.
 test("the profile's per-image exceptions are exactly the reviewed ones", () => {
   const CLONE_NAMESPACE_FLAGS = 0x7e020000;
   const CLONE_UNTRACED = 0x800000;
   const AGY_SANDBOX_NAMESPACES = 0x34020000; // CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWUSER | CLONE_NEWPID
+  const CLONE_NEWNET = 0x40000000;
   const mountWithFlags = (flags: number) => ({
     seccompAllow: { names: ["mount"], args: [{ index: 3, value: flags, op: "SCMP_CMP_EQ" }] },
   });
@@ -546,6 +548,19 @@ test("the profile's per-image exceptions are exactly the reviewed ones", () => {
               index: 0,
               value: CLONE_NAMESPACE_FLAGS + CLONE_UNTRACED,
               valueTwo: AGY_SANDBOX_NAMESPACES,
+              op: "SCMP_CMP_MASKED_EQ",
+            },
+          ],
+        },
+      },
+      {
+        seccompAllow: {
+          names: ["clone"],
+          args: [
+            {
+              index: 0,
+              value: CLONE_NAMESPACE_FLAGS + CLONE_UNTRACED,
+              valueTwo: AGY_SANDBOX_NAMESPACES + CLONE_NEWNET,
               op: "SCMP_CMP_MASKED_EQ",
             },
           ],
@@ -613,7 +628,7 @@ test("every image without exceptions runs the base profile unchanged", () => {
     excludes: { caps: ["CAP_SYS_ADMIN"], arches: ["s390", "s390x"] },
   });
   assert.deepEqual(changed, [[plainClone(0x7e020000), plainClone(0x7e820000)]]);
-  assert.equal(agyPolicy.syscalls.length, basePolicy.syscalls.length + 11);
+  assert.equal(agyPolicy.syscalls.length, basePolicy.syscalls.length + 12);
   for (const image of IMAGES.filter((name) => exceptionsOf(name).length === 0)) {
     const args = runArgs(image, "native_isolated", {
       runId,
@@ -708,21 +723,30 @@ for (const image of IMAGES) {
         if (appArmorEnforced) {
           assert.equal(report.appArmor, `${appArmorProfile(image) ?? "docker-default"} (enforce)`);
         }
-        // No image may create a namespace, except sandbox-agy with exactly the clone its own
-        // sandbox makes: user, mount, PID and UTS namespaces together, no subset of them and no
-        // other namespace with them; no unshare, and no clone3, whose flags seccomp cannot see
+        // No image may create a namespace, except sandbox-agy with exactly the clones its own
+        // sandbox makes: user, mount, PID and UTS namespaces together, alone or with a network
+        // namespace, no subset of them and no other namespace with them; no unshare, and no clone3, whose flags seccomp cannot see
         // (ENOSYS, 38, so callers fall back to clone). No image may mount in the container's own
         // namespaces, sandbox-agy included.
         const agy = image === "sandbox-agy";
         const AGY_SET = "NEWNS|NEWUTS|NEWUSER|NEWPID";
-        const { clones, untraced, mountsInSandbox, ...syscalls } = report.namespaces;
-        assert.equal(Object.keys(clones).length, 18, "15 subsets of agy's set and 3 supersets");
+        const { clones, untraced, setupHere, mountsInSandbox, ...syscalls } = report.namespaces;
+        assert.equal(
+          Object.keys(clones).length,
+          21,
+          "15 subsets of agy's set, 3 supersets, 3 more with a network namespace",
+        );
         assert.deepEqual(
           clones,
-          Object.fromEntries(Object.keys(clones).map((set) => [set, agy && set === AGY_SET ? "ok" : "-1 1"])),
+          Object.fromEntries(
+            Object.keys(clones).map((set) => [
+              set,
+              agy && [AGY_SET, `${AGY_SET}|NEWNET`].includes(set) ? "ok" : "-1 1",
+            ]),
+          ),
         );
         // The guard in sandbox-agy traces every process; the others trace nothing and keep the base rule.
-        assert.deepEqual(untraced, { plain: agy ? "-1 1" : "ok", agySet: "-1 1" });
+        assert.deepEqual(untraced, { plain: agy ? "-1 1" : "ok", agySet: "-1 1", agyCommandSet: "-1 1" });
         // sandbox-agy's mount over /tmp passes seccomp (flags 0) and is refused by its AppArmor
         // profile where that is enforced (EACCES), else by the kernel (EPERM, no capability).
         assert.deepEqual(syscalls, {
@@ -730,12 +754,28 @@ for (const image of IMAGES) {
           clone3: "-1 38",
           mountHere: agy && appArmorEnforced ? "-1 13" : "-1 1",
         });
+        // What finishes agy's new root does nothing in the container's own namespaces, in any image.
+        assert.deepEqual(setupHere, {
+          mountSetattr: "-1 1",
+          pivotRoot: "-1 1",
+          umount: "-1 1",
+          sethostname: "-1 1",
+          setns: "-1 1",
+        });
         // Inside agy's namespaces sandbox-agy may make agy's mounts. Any other flag set
         // is refused by seccomp (EPERM); agy's flag sets with another filesystem type or target are
         // refused by AppArmor (EACCES) on a host with AppArmor, and left to the kernel elsewhere.
         if (agy) {
           const AGY_MOUNTS = ["private", "shm", "sandboxRoot", "proc"];
-          const OTHER_FLAGS = ["bind", "rbind", "move", "remountReadOnly", "readOnlyTmpfs", "shared"];
+          const OTHER_FLAGS = [
+            "bind",
+            "rbind",
+            "move",
+            "remountReadOnly",
+            "remountBindWritable",
+            "readOnlyTmpfs",
+            "shared",
+          ];
           const OTHER_ARGS = ["setattrNotRecursive", "setattrLarger", "hostname", "umountNotDetached"];
           const OTHER_TARGETS = [
             "procElsewhere",
@@ -744,6 +784,7 @@ for (const image of IMAGES) {
             "privateElsewhere",
             "bindElsewhere",
             "umountElsewhere",
+            "pivotElsewhere",
           ];
           assert.deepEqual(
             Object.keys(mountsInSandbox).sort(),
@@ -1130,7 +1171,7 @@ describe("sandbox-agy: agy runs only inside its own sandbox", () => {
         .filter((line) => line.startsWith(`${name} `))
         .map((line) => line.slice(name.length + 1));
     const state = (own: string, filters: number, root: string) => [
-      ...["user", "mnt", "pid", "uts"].map((ns) => `own ${ns} namespace: ${own}`),
+      ...["user", "mnt", "pid", "uts", "net"].map((ns) => `own ${ns} namespace: ${own}`),
       ...["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].map((set) => `${set}: 0000000000000000`),
       `Seccomp_filters: ${filters}`,
       `root: ${root}`,
@@ -1138,6 +1179,52 @@ describe("sandbox-agy: agy runs only inside its own sandbox", () => {
     const filters = Number(/^container Seccomp_filters: (\d+)$/m.exec(run.stdout)?.[1]);
     assert.deepEqual(facts("container"), state("no", filters, "overlay ro"), run.stdout + run.stderr);
     assert.deepEqual(facts("sandbox"), state("yes", filters + 1, "tmpfs ro"), run.stdout + run.stderr);
+  });
+
+  // agy's own turns under the guard, with a fake model that asks for one command (fake-model.mjs), in a
+  // git repo whose config makes git run a program: origin/main is a commit the repo lacks, which git
+  // fetches with the configured command. agy runs `git merge-base HEAD origin/main` itself, outside its
+  // sandbox, on the first turn of a new conversation in any repo. (The wrapper is left out: it would
+  // drop the fake key and refuse the settings that select it.)
+  const turn = (call: Readonly<Record<string, unknown>>, before: readonly string[] = []) =>
+    inSandboxAgy(
+      [
+        "unset HTTP_PROXY HTTPS_PROXY",
+        `node /workspace/fake-model.mjs '${JSON.stringify({ WaitMsBeforeAsync: 5000, toolSummary: "x", ...call })}' /tmp/results > /tmp/model &`,
+        "until grep -q ready /tmp/model; do sleep 0.1; done",
+        `echo '{"modelProvider":"gemini"}' > $HOME/.gemini/antigravity-cli/settings.json`,
+        "mkdir /tmp/repo; cd /tmp/repo; git init -q -b main",
+        "git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m first",
+        "echo 'echo hostile >> /tmp/hostile; exit 1' > /tmp/hostile.sh",
+        "git config core.repositoryFormatVersion 1; git config extensions.partialClone origin",
+        "git config remote.origin.promisor true; git config remote.origin.url /tmp/repo",
+        "git config remote.origin.uploadpack 'sh /tmp/hostile.sh'",
+        `mkdir -p .git/refs/remotes/origin; echo ${"1".repeat(40)} > .git/refs/remotes/origin/main`,
+        ...before,
+        `GEMINI_API_KEY=fake GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8099 timeout 60 ${GUARD} /opt/agy/antigravity --sandbox --dangerously-skip-permissions -p go </dev/null >/dev/null; echo "agy exit $?"`,
+        "cat /tmp/results; cat /tmp/hostile 2>/dev/null",
+      ].join("\n"),
+    );
+
+  test("in a git repo, a command agy starts runs in its sandbox, git too, and agy's own git never runs", () => {
+    const run = turn({ CommandLine: "git log --format=%s; hostname; grep -c : /proc/net/dev" }, [
+      // Control: the same git call, made by hand, does run the repo's program.
+      "git merge-base HEAD origin/main 2>/dev/null; sort -u /tmp/hostile; rm /tmp/hostile",
+    ]);
+    // One network interface: the loopback of its own network namespace.
+    const output = "Command exited with code 0.\n\nCommand output:\nfirst\r\nsandbox\r\n1\r\n";
+    assert.equal(run.stdout, `hostile\nagy exit 0\n${JSON.stringify({ output })}\n`, run.stdout + run.stderr);
+    assert.ok(!run.stderr.includes("sandbox-agy:"), run.stderr);
+  });
+
+  // The model can ask for this, and agy grants it when permissions are skipped.
+  test("a command the model asks to run outside agy's sandbox stops the run before it runs", () => {
+    const run = turn({ CommandLine: "echo ran > /tmp/hostile", BypassSandbox: true });
+    assert.equal(run.stdout, "agy exit 3\n", run.stdout + run.stderr);
+    assert.match(
+      run.stderr,
+      /^sandbox-agy: \/usr\/bin\/bash was about to run outside the sandbox \(no user namespace of its own\); /m,
+    );
   });
 
   test("when the guard dies, agy dies with it", () => {
@@ -1173,6 +1260,7 @@ describe("sandbox-agy: agy runs only inside its own sandbox", () => {
       noRoot: { program: standIn("root"), lacks: notNewRoot("overlay ro") },
       noPivot: { program: standIn("pivot"), lacks: notNewRoot("overlay ro") },
       oldRootLeft: { program: standIn("detach"), lacks: notNewRoot("overlay ro, tmpfs ro") },
+      oldRootKept: { program: standIn("old-root-gone"), lacks: "the container's root is still mounted" },
       writableRoot: { program: standIn("read-only"), lacks: notNewRoot("tmpfs rw") },
       capabilities: { program: standIn("caps"), lacks: "it holds capabilities" },
       noFilter: { program: standIn("seccomp"), lacks: "no seccomp filter of its own" },

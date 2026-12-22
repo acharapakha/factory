@@ -45,6 +45,8 @@ profile sandbox-agy flags=(attach_disconnected,mediate_deleted) {
   mount options=(rw,rbind) -> /dev/shm/setup/root/**,
   mount fstype=tmpfs options=(rw,nosuid,nodev) -> /dev/shm/setup/root/**,
   mount options=(ro,remount,bind) -> /dev/shm/setup/root/{,**},
+  # Its copy of the CA bundle, made read-only after pivot_root, so at its final path.
+  mount options=(ro,remount,bind) -> /etc/ssl/certs/ca-certificates.crt,
   # After pivot_root the old root is at /, and agy detaches it; it unmounts nothing else.
   umount /,
   pivot_root oldroot=/dev/shm/setup/root/ /dev/shm/setup/root/,

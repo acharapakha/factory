@@ -1,12 +1,13 @@
 #!/usr/bin/perl
 # sandbox-agy's guard: `guard <program> [args]` runs the program traced (ptrace), with every
 # process and thread under it. When a process is about to run any program but <program> itself,
-# it must be inside a finished sandbox; if it is not, the guard kills everything it traces.
+# it must be inside a finished sandbox; if it is not, the guard kills everything it traces. (git is
+# the exception: only that git is killed; see $git below.)
 # sandbox-agy/agy runs `guard /opt/agy/antigravity --sandbox ...`: agy builds each sandbox by
 # running its own binary in new namespaces, so only that binary may run before the sandbox is
 # done, and a command agy starts outside its sandbox, or in one half built, never runs.
 # "Finished" is the end state of agy's own setup, measured with strace on agy 1.6.1. In order: new
-# user, mount, PID and UTS namespaces; a new root filled and made read-only; pivot_root and
+# user, mount, PID, UTS and network namespaces; a new root filled and made read-only; pivot_root and
 # detaching the old root; every capability dropped; agy's seccomp filter, last. The guard checks
 # each of them (unfinished() below). The container already sets no_new_privs, so that proves
 # nothing and is not checked.
@@ -34,6 +35,10 @@ my ($program, @args) = @ARGV;
 refuse('usage: guard /absolute/program [args]') unless defined $program && $program =~ m{^/};
 # The program is known by its file (device and inode), whatever path a sandbox shows it under.
 my $allowed = file_id($program) // refuse("cannot find $program: $!");
+# agy runs git itself, outside its sandbox, to describe the repo it works in. The agent can write that
+# repo, and its config can make git run any program, so this git must not run either. But it is
+# ordinary, and agy goes on without its answer: only that git is killed, at its exec like any other.
+my $git = file_id('/usr/bin/git');
 my $SYS_PTRACE = $PTRACE_NR{ (POSIX::uname())[4] } or refuse('unsupported architecture');
 my %own = view('self') or refuse("cannot read this process's own state: $!");
 
@@ -53,7 +58,7 @@ sub slurp {
 sub view {
   my ($pid) = @_;
   my %view = (exe => file_id("/proc/$pid/exe") // return);
-  $view{$_} = readlink("/proc/$pid/ns/$_") // return for qw(user mnt pid uts);
+  $view{$_} = readlink("/proc/$pid/ns/$_") // return for qw(user mnt pid uts net);
   my $status = slurp("/proc/$pid/status") // return;
   ($view{filters}) = $status =~ /^Seccomp_filters:\s*(\d+)$/m or return;
   my @caps = $status =~ /^Cap(?:Inh|Prm|Eff|Bnd|Amb):\s*([0-9a-f]+)$/mg;
@@ -62,20 +67,25 @@ sub view {
   # Every mount at the process's /, as "<type> <ro or rw>": two of them when the old root is still there.
   my $mounts = slurp("/proc/$pid/mountinfo") // return;
   $view{root} = join ', ', map { m{^\d+ \d+ \S+ \S+ / (r[ow])\S* .*?- (\S+) } ? "$2 $1" : () } split /\n/, $mounts;
+  # Every mount it can see, as "<device> <path mounted>", and the one at /.
+  $view{mounts} = { map { m{^\d+ \d+ (\S+ \S+) } ? ($1 => 1) : () } split /\n/, $mounts };
+  ($view{mounted_root}) = $mounts =~ m{^\d+ \d+ (\S+ \S+) / }m or return;
   return %view;
 }
 
 # The first part of agy's sandbox setup the process lacks, or undef when the sandbox is finished.
 sub unfinished {
   my (%p) = @_;
-  for my $ns (qw(user mnt pid uts)) { return "no $ns namespace of its own" if $p{$ns} eq $own{$ns} }
+  for my $ns (qw(user mnt pid uts net)) { return "no $ns namespace of its own" if $p{$ns} eq $own{$ns} }
   return "its root is not one new read-only tmpfs but: $p{root}" unless $p{root} eq 'tmpfs ro';
+  return "the container's root is still mounted" if exists $p{mounts}{ $own{mounted_root} };
   return 'it holds capabilities' if $p{caps};
   return 'no seccomp filter of its own' unless $p{filters} > $own{filters};
   return;
 }
 
-# Tracees that could not be read or resumed, most likely because they were just killed: pid => [why,
+# Tracees that could not be read or resumed, most likely because they were just killed, or that the
+# guard killed: pid => [why,
 # when to give up]. Only the kernel's own report, from waitpid, shows that one ended (or stopped
 # anew) and clears it. The guard keeps serving the others meanwhile, since a dying process may need
 # them reaped first. Without a report in time the process may still be there: the run is stopped.
@@ -128,6 +138,11 @@ while (1) {
       next;
     }
     if ($view{exe} ne $allowed && defined(my $lacks = unfinished(%view))) {
+      if (defined $git && $view{exe} eq $git) {
+        kill 'KILL', $pid;
+        $doubtful{$pid} = [ "cannot end git, process $pid, outside the sandbox", time + $REPORT_WITHIN ];
+        next;
+      }
       my $exe = readlink("/proc/$pid/exe") // "process $pid";
       stop_all("$exe was about to run outside the sandbox ($lacks)");
     }

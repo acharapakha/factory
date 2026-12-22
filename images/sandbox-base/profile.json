@@ -162,7 +162,21 @@
             }
           ]
         },
-        "reason": "agy starts its sandbox server with clone(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS). Of the namespace flags (mask 0x7e020000) exactly that set (0x34020000) is allowed: dropping any one of the four makes agy log 'cannot create the sandbox's user namespace ... EPERM'; the cgroup, IPC and network flags are not needed and stay denied, and so does unshare. CLONE_UNTRACED (0x00800000) is in the mask too, so it is refused with that set."
+        "reason": "agy starts its sandbox server with clone(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS). Of the namespace flags (mask 0x7e020000) exactly that set (0x34020000) is allowed: dropping any one of the four makes agy log 'cannot create the sandbox's user namespace ... EPERM'; the cgroup and IPC flags are not needed and stay denied, and so does unshare; the network flag is allowed only in the next entry's set. CLONE_UNTRACED (0x00800000) is in the mask too, so it is refused with that set."
+      },
+      {
+        "seccompAllow": {
+          "names": ["clone"],
+          "args": [
+            {
+              "index": 0,
+              "value": 2122448896,
+              "valueTwo": 1946288128,
+              "op": "SCMP_CMP_MASKED_EQ"
+            }
+          ]
+        },
+        "reason": "The sandbox agy starts for a command has the same four namespaces and a network one: exactly 0x74020000, CLONE_NEWNET added (strace of a turn agy takes with a fake model; its startup check does not use it). Without it agy answers every command with 'fork/exec /opt/agy/antigravity: operation not permitted', and its sandboxAllowNetwork setting does not change that. The new network namespace has no way out, only a loopback; its cost is that a process that makes one is root over it, which opens the kernel's network configuration to it. CLONE_UNTRACED is refused with this set too."
       },
       {
         "seccompNarrow": {
