@@ -64,19 +64,24 @@ function pair(name: string): Pair {
   return found[1];
 }
 
-// Why: adoption by a replacement attempt keeps the request and its digest and only records the newer
-// adopting fence; a correct adoption, and a later one by a still newer attempt, must not be refused.
-test("an adoption that keeps the row and records a newer fence passes", () => {
+// Why: adoption by a replacement attempt keeps the row and only records the newer adopting fence. A later
+// recovery may adopt the row again, but only by a strictly newer fence: the same or an older one is refused.
+test("an adoption, and a re-adoption, pass only under a strictly newer fence", () => {
   const staged = read(join(VALID, "staged.json"));
   const adopted = read(join(VALID, "adopted-by-new-attempt.json"));
   assert.deepEqual(checkStagedAdoption(staged, adopted), []);
   const older = pair("re-adopt-by-older-fence");
   assert.deepEqual(checkStagedAdoption(older.adopted, older.stored), []);
+  assert.deepEqual(
+    checkStagedAdoption(older.stored, older.adopted).map((v) => v.rule),
+    ["fence-advances"],
+  );
+  assert.deepEqual(
+    checkStagedAdoption(older.stored, older.stored).map((v) => v.rule),
+    ["fence-advances"],
+  );
 });
 
-// Why: a changed digest, a swapped proposal or slot, adopting a posted or abandoned row, or an adoption by a
-// predecessor run or a stale fence would publish something other than what the turn staged. Each pair passes its
-// schema and every single-value rule, so only the adoption check, and only its named rule, refuses it.
 test("each negative adoption pair is refused by exactly its named rule", () => {
   assert.ok(pairs.length >= 3);
   for (const [name, pair] of pairs) {

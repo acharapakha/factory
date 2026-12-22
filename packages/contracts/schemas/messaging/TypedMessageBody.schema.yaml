@@ -5,7 +5,7 @@ description: >-
   The body of a message, tagged with its kind; the tag equals the message's kind (rule message-body-kind in
   src/rules.ts). Supporting, searched and output references travel as the message's artifactRefs, never inside the
   body. A steer names the revision it was written against, so a stale relay is flagged before posting, and the
-  steer it supersedes; both are kept. Only the fields the design names are here; the channel parts add the rest as new versions.
+  steer it supersedes; both are kept. Only a confirmed steer is posted. Only the fields the design names are here; the channel parts add the rest as new versions.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
@@ -86,7 +86,7 @@ oneOf:
       variant: { const: steer }
       text: { type: string, minLength: 1, maxLength: 65536 }
       baseRevision: { $ref: "urn:factory:common:Id:1" }
-      confirmed: { type: boolean }
+      confirmed: { const: true }
       supersedes: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false

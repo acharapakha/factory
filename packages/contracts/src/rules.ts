@@ -307,15 +307,19 @@ function problemRules(node: Readonly<Record<string, unknown>>, path: string): Ru
   return out;
 }
 
-/** The fence that `later` holds is newer than `earlier`: within one run, a higher generation of another attempt. */
+/**
+ * The fence that `later` holds is newer than `earlier`: always another attempt, and within one run a higher
+ * generation. Generations of different runs are not comparable.
+ */
 function fenceAdvances(earlier: unknown, later: unknown): string | undefined {
-  if (!isRecord(earlier) || !isRecord(later) || earlier.runId !== later.runId) return undefined;
-  const [from, to] = [earlier.generation, later.generation];
-  if (typeof from !== "number" || typeof to !== "number") return undefined;
-  if (to <= from) return `generation ${to} of run ${String(later.runId)} is not newer than generation ${from}`;
+  if (!isRecord(earlier) || !isRecord(later)) return undefined;
   if (later.attemptId === earlier.attemptId) {
     return `attempt ${String(later.attemptId)} adopts its own row; only a replacement attempt adopts`;
   }
+  if (earlier.runId !== later.runId) return undefined;
+  const [from, to] = [earlier.generation, later.generation];
+  if (typeof from !== "number" || typeof to !== "number") return undefined;
+  if (to <= from) return `generation ${to} of run ${String(later.runId)} is not newer than generation ${from}`;
   return undefined;
 }
 
@@ -364,6 +368,9 @@ const IDENTITY_SENDERS: ReadonlyMap<unknown, ReadonlySet<unknown>> = new Map([
   ["system", new Set(["service", "instance"])],
 ]);
 
+/** The kinds only the owner sends: a relay is recorded in `from.via` and never makes a run's message the owner's. */
+const OWNER_KINDS: ReadonlySet<unknown> = new Set(["steer", "human_step_report"]);
+
 /** The inline data of a Content envelope, or undefined for a reference. */
 function inlineData(content: unknown): Readonly<Record<string, unknown>> | undefined {
   const value = isRecord(content) ? content.value : undefined;
@@ -378,7 +385,8 @@ function isMessage(node: Readonly<Record<string, unknown>>): boolean {
 
 /**
  * A message's kind matches its identity: a system kind only under a system identity of that kind, whose cause is
- * the body's ask or delivery; and each identity has its own senders (IDENTITY_SENDERS). Otherwise a participant
+ * the body's ask or delivery; a steer or human step report only under an owner identity; and each identity has its
+ * own senders (IDENTITY_SENDERS). Otherwise a participant
  * could forge a no_answer or an owner steer, or mint a second notice for one cause.
  */
 function messageIdentity(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
@@ -390,6 +398,9 @@ function messageIdentity(node: Readonly<Record<string, unknown>>, path: string):
   }
   if (identity.variant !== "system" && SYSTEM_KINDS.has(kind)) {
     return violation(`a ${String(identity.variant)} identity carries the system kind ${String(kind)}`);
+  }
+  if (OWNER_KINDS.has(kind) && identity.variant !== "owner") {
+    return violation(`a ${String(kind)} comes only from the owner, not under a ${String(identity.variant)} identity`);
   }
   const senders = IDENTITY_SENDERS.get(identity.variant);
   if (senders !== undefined && !senders.has(node.from.kind)) {
@@ -512,14 +523,14 @@ function sameJson(a: unknown, b: unknown): boolean {
   return a === b;
 }
 
-/** The fields of a staged row that adoption never changes. */
-const STAGED_FIXED = ["requestIdentity", "inputDigest", "proposalRef", "originatingFence"] as const;
+/** The fields adoption-keeps-request leaves to the other two rules: the state, and the fence adoption records. */
+const ADOPTION_FIELDS: ReadonlySet<string> = new Set(["state", "adoptedFence"]);
 
 /**
- * Compares a stored staged request with the form an adoption would store. Adoption takes a still-staged row,
- * keeps its identity, input digest, proposal and originating fence, and records an adopting fence newer than the
- * row's earlier ones, never from a run the row has left (rules adoption-from-staged, adoption-keeps-request, fence-advances). Both rows have passed
- * their schema check.
+ * Compares a stored staged request with the form an adoption would store. Adoption takes a still-staged row and
+ * changes nothing but adoptedFence. A row may be adopted again in a later recovery, but only by a strictly newer
+ * fence: another attempt than every earlier one, a higher generation within a run, and never a run the row has
+ * left (rules adoption-from-staged, adoption-keeps-request, fence-advances). Both rows have passed their schema check.
  */
 export function checkStagedAdoption(stored: StagedRequest, adopted: StagedRequest): RuleViolation[] {
   const out: RuleViolation[] = [];
@@ -530,7 +541,10 @@ export function checkStagedAdoption(stored: StagedRequest, adopted: StagedReques
       what: `adoption moves a ${stored.state} row to ${adopted.state}; only a staged row is adopted`,
     });
   }
-  const changed = STAGED_FIXED.filter((key) => !sameJson(stored[key], adopted[key]));
+  const before: Readonly<Record<string, unknown>> = { ...stored };
+  const after: Readonly<Record<string, unknown>> = { ...adopted };
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+  const changed = [...keys].filter((key) => !ADOPTION_FIELDS.has(key) && !sameJson(before[key], after[key]));
   if (changed.length > 0) {
     out.push({ rule: "adoption-keeps-request", path: "", what: `adoption changes ${changed.join(", ")}` });
   }

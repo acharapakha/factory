@@ -1027,7 +1027,7 @@ const schema47 = {
   $id: "urn:factory:messaging:Message:1",
   title: "Message",
   description:
-    "A posted message. Its kind and sender match its identity (a run speaks only through a turn identity, the owner from a human or client session, and only the platform sends a system kind, whose cause is the body's ask or delivery: rule message-identity) and its body (rule message-body-kind). Its body's labels keep the labels and sources of every artifact it references (rule message-labels-retained). An agent-addressed question has an absolute ask deadline, and only a question has one (rule ask-deadline). The whole message, including every reference, belongs to its project (rule ref-in-project).",
+    "A posted message. Its kind and sender match its identity (a run speaks only through a turn identity, the owner from a human or client session, and only the platform sends a system kind, whose cause is the body's ask or delivery; a steer or human step report comes only under an owner identity, and a relay is only from.via: rule message-identity) and its body (rule message-body-kind). Its body's labels keep the labels and sources of every artifact it references (rule message-labels-retained). An agent-addressed question has an absolute ask deadline, and only a question has one (rule ask-deadline). The whole message, including every reference, belongs to its project (rule ref-in-project).",
   type: "object",
   additionalProperties: false,
   required: [
@@ -2454,7 +2454,7 @@ const schema71 = {
   $id: "urn:factory:messaging:TypedMessageBody:1",
   title: "TypedMessageBody",
   description:
-    "The body of a message, tagged with its kind; the tag equals the message's kind (rule message-body-kind in src/rules.ts). Supporting, searched and output references travel as the message's artifactRefs, never inside the body. A steer names the revision it was written against, so a stale relay is flagged before posting, and the steer it supersedes; both are kept. Only the fields the design names are here; the channel parts add the rest as new versions.",
+    "The body of a message, tagged with its kind; the tag equals the message's kind (rule message-body-kind in src/rules.ts). Supporting, searched and output references travel as the message's artifactRefs, never inside the body. A steer names the revision it was written against, so a stale relay is flagged before posting, and the steer it supersedes; both are kept. Only a confirmed steer is posted. Only the fields the design names are here; the channel parts add the rest as new versions.",
   type: "object",
   discriminator: { propertyName: "variant" },
   oneOf: [
@@ -2541,7 +2541,7 @@ const schema71 = {
         variant: { const: "steer" },
         text: { type: "string", minLength: 1, maxLength: 65536 },
         baseRevision: { $ref: "urn:factory:common:Id:1" },
-        confirmed: { type: "boolean" },
+        confirmed: { const: true },
         supersedes: { $ref: "urn:factory:common:Id:1" },
       },
     },
@@ -4255,13 +4255,13 @@ function validate34(
             }
           }
           if (data.confirmed !== undefined) {
-            if (typeof data.confirmed !== "boolean") {
+            if (true !== data.confirmed) {
               const err100 = {
                 instancePath: instancePath + "/confirmed",
-                schemaPath: "#/oneOf/10/properties/confirmed/type",
-                keyword: "type",
-                params: { type: "boolean" },
-                message: "must be boolean",
+                schemaPath: "#/oneOf/10/properties/confirmed/const",
+                keyword: "const",
+                params: { allowedValue: true },
+                message: "must be equal to constant",
               };
               if (vErrors === null) {
                 vErrors = [err100];

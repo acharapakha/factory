@@ -41,6 +41,7 @@
       "runId": "run-1",
       "attemptId": "att-2",
       "generation": 1
-    }
+    },
+    "dispositionRef": "cp-1"
   }
 }

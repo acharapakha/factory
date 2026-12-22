@@ -2,7 +2,7 @@ import type { Id } from "../common/Id.ts";
 import type { RedirectDisposition } from "../messaging/RedirectDisposition.ts";
 
 /**
- * The body of a message, tagged with its kind; the tag equals the message's kind (rule message-body-kind in src/rules.ts). Supporting, searched and output references travel as the message's artifactRefs, never inside the body. A steer names the revision it was written against, so a stale relay is flagged before posting, and the steer it supersedes; both are kept. Only the fields the design names are here; the channel parts add the rest as new versions.
+ * The body of a message, tagged with its kind; the tag equals the message's kind (rule message-body-kind in src/rules.ts). Supporting, searched and output references travel as the message's artifactRefs, never inside the body. A steer names the revision it was written against, so a stale relay is flagged before posting, and the steer it supersedes; both are kept. Only a confirmed steer is posted. Only the fields the design names are here; the channel parts add the rest as new versions.
  */
 export type TypedMessageBody =
   | {
@@ -59,7 +59,7 @@ export type TypedMessageBody =
       variant: "steer";
       text: string;
       baseRevision: Id;
-      confirmed: boolean;
+      confirmed: true;
       supersedes?: Id;
     }
   | {
