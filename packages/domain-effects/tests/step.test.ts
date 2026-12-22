@@ -20,6 +20,8 @@ const failOnce = [
 test("a definite failure retries within three attempts and goes to the owner on the third", () => {
   const second = step(fresh, [...failOnce, ...failOnce]);
   assert.deepEqual(second.state, { tag: "proposed", stepKey: "push", attempts: 2 });
+  // Each rejected call gives its reserved invocation back, or the retry's final check would find none left.
+  assert.deepEqual(second.effects.at(-1), { type: "release_authority", stepKey: "push" });
   assert.equal(DEFAULT_BUDGET.dispatchAttempts, 3);
   const third = step(second.state, failOnce);
   assert.deepEqual(third.state, { tag: "needs_owner", stepKey: "push", attempts: 3, cause: "retry_budget_spent" });

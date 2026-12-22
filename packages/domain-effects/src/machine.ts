@@ -2,9 +2,17 @@
 // per transition, and one rejection path. Each domain machine passes its own table, guards and builders.
 
 import { err, ok, type Transition } from "@acharapakha/factory-kernel";
-import type { EventOf, FromOf, ToOf } from "./machines/effect_step.generated.ts";
 
 export type Rejection = "invalid_transition";
+
+// The id parsers every generated table declares; one copy here serves every machine of the domain.
+type FromOf<Id> = Id extends `${infer F}.${string}.${string}` ? F : never;
+type EventOf<Id> = Id extends `${string}.${infer E}.${string}` ? E : never;
+type ToOf<Id> = Id extends `${string}.${string}.${infer T}.when_${string}`
+  ? T
+  : Id extends `${string}.${string}.${infer T}`
+    ? T
+    : never;
 
 /**
  * One builder per transition id: it receives only the state the transition leaves and the event it fires on,

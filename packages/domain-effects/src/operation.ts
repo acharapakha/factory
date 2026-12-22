@@ -34,13 +34,21 @@ export type OperationPlan =
   | ({ readonly tag: "in_progress" } & Core)
   | ({ readonly tag: "complete" } & Core)
   | ({ readonly tag: "refused" } & Core)
-  | ({ readonly tag: "needs_owner" } & Stopped)
+  | ({ readonly tag: "needs_owner"; readonly waitingFor: OwnerWait } & Stopped)
   | ({ readonly tag: "superseded_by_route" } & Stopped)
   | ({ readonly tag: "abandoned"; readonly decisionRef: Id } & Stopped)
   | ({ readonly tag: "compensating"; readonly compensationKey: OperationKey } & Stopped)
   | ({ readonly tag: "compensated"; readonly compensationKey: OperationKey } & Stopped);
 
 export type OwnerDecision = "adopt" | "retry" | "abandon";
+
+/**
+ * Why the operation waits for the owner. Only a wait for steps' own owner decisions ends when those steps
+ * are decided; a denial or a cancellation needs an `owner_resolved` for the operation itself.
+ */
+export type OwnerWait = "step_owner" | "denied" | "cancelled";
+const WAIT_RANK: Readonly<Record<OwnerWait, number>> = { step_owner: 0, denied: 1, cancelled: 2 };
+const stronger = (a: OwnerWait, b: OwnerWait): OwnerWait => (WAIT_RANK[a] >= WAIT_RANK[b] ? a : b);
 
 export type OperationEvent =
   | { readonly type: "dispatch_started" }
@@ -54,18 +62,32 @@ export type OperationEvent =
   | { readonly type: "compensate_started"; readonly compensationKey: OperationKey }
   | { readonly type: "compensation_verified" };
 
-/** Where each step stands: verified is applied; never dispatched, or provably not applied, is not applied. */
+/** Whether a step is provably not applied: never dispatched, denied, or every attempt rejected before any mutation. */
+function notApplied(receipt: StepState): boolean {
+  switch (receipt.tag) {
+    case "proposed":
+    case "authorized":
+    case "denied":
+      return true;
+    case "needs_owner":
+    case "abandoned":
+      return receipt.cause === "retry_budget_spent";
+    default:
+      return false;
+  }
+}
+
+/** Where each step stands: verified is applied; provably not applied is not applied; anything else is unresolved. */
 export function partialState(steps: readonly PlannedStep[]): PartialState {
   const applied: StepKey[] = [];
-  const notApplied: StepKey[] = [];
+  const unapplied: StepKey[] = [];
   const unresolved: StepKey[] = [];
   for (const { stepKey, receipt } of steps) {
     if (receipt.tag === "verified") applied.push(stepKey);
-    else if (receipt.tag === "proposed" || receipt.tag === "authorized" || receipt.tag === "denied")
-      notApplied.push(stepKey);
+    else if (notApplied(receipt)) unapplied.push(stepKey);
     else unresolved.push(stepKey);
   }
-  return { applied, notApplied, unresolved };
+  return { applied, notApplied: unapplied, unresolved };
 }
 
 const core = ({ operationKey, effectClass, inputDigest, onPartial, steps }: Core): Core => ({
@@ -79,10 +101,14 @@ const stopped = (s: Core): Stopped => ({ ...core(s), partial: partialState(s.ste
 const none: readonly EffectsEffect[] = [];
 const toOwner = (
   s: Core,
-): { readonly state: { readonly tag: "needs_owner" } & Stopped; readonly effects: readonly EffectsEffect[] } => {
+  waitingFor: OwnerWait,
+): {
+  readonly state: { readonly tag: "needs_owner"; readonly waitingFor: OwnerWait } & Stopped;
+  readonly effects: readonly EffectsEffect[];
+} => {
   const next = stopped(s);
   return {
-    state: { tag: "needs_owner", ...next },
+    state: { tag: "needs_owner", waitingFor, ...next },
     effects: [{ type: "notify_owner", operationKey: s.operationKey, partial: next.partial }],
   };
 };
@@ -106,14 +132,14 @@ const build: Builders<OperationPlan, OperationEvent, EffectsEffect, EffectOperat
   }),
   "in_progress.all_steps_verified.complete": (s) => ({ state: { tag: "complete", ...core(s) }, effects: none }),
   "in_progress.step_denied.refused": (s) => ({ state: { tag: "refused", ...core(s) }, effects: none }),
-  "in_progress.step_denied.needs_owner": (s) => toOwner(s),
-  "in_progress.step_needs_owner.needs_owner": (s) => toOwner(s),
+  "in_progress.step_denied.needs_owner": (s) => toOwner(s, "denied"),
+  "in_progress.step_needs_owner.needs_owner": (s) => toOwner(s, "step_owner"),
   "in_progress.item_cancelled.refused": (s) => ({
     state: { tag: "refused", ...core(s) },
     effects: [{ type: "stop_dispatching", operationKey: s.operationKey }],
   }),
   "in_progress.item_cancelled.needs_owner": (s) => {
-    const owner = toOwner(s);
+    const owner = toOwner(s, "cancelled");
     return {
       state: owner.state,
       effects: [{ type: "stop_dispatching", operationKey: s.operationKey }, ...owner.effects],
@@ -226,34 +252,56 @@ type Applied = { readonly plan: OperationPlan; readonly effects: readonly Effect
 
 const OWNER_DECISION = { owner_adopt: "adopt", owner_retry: "retry", owner_abandon: "abandon" } as const;
 
-/** The operation event a step's change implies, if any. */
-function implied(
-  plan: OperationPlan,
-  event: StepEvent,
-  next: StepState,
-  steps: readonly PlannedStep[],
-): OperationEvent | null {
+/** The operation event a step's change implies while the operation is planned or in progress, if any. */
+function implied(plan: OperationPlan, event: StepEvent, next: StepState): OperationEvent | null {
   if (event.type === "dispatch_started") return plan.tag === "planned" ? { type: "dispatch_started" } : null;
-  // While the owner decides, another step's denial or owner wait only changes the listed partial state.
-  if ((next.tag === "denied" || next.tag === "needs_owner") && plan.tag === "needs_owner") return null;
   if (next.tag === "denied") return { type: next.cause === "condition_unmet" ? "step_condition_unmet" : "step_denied" };
   if (next.tag === "needs_owner") return { type: "step_needs_owner" };
-  if (event.type === "owner_adopt" || event.type === "owner_retry" || event.type === "owner_abandon") {
-    const decision = OWNER_DECISION[event.type];
-    // The operation waits for the owner while any of its steps does, unless this decision abandons it.
-    if (decision !== "abandon" && steps.some((s) => s.receipt.tag === "needs_owner")) return null;
-    return { type: "owner_resolved", decision, decisionRef: event.decisionRef };
-  }
   return null;
 }
 
-const STEP_ACTIVE: ReadonlySet<OperationPlan["tag"]> = new Set(["planned", "in_progress", "needs_owner"]);
+/**
+ * While the operation waits for the owner, a step's change updates the listed partial state. A new denial
+ * or owner wait is reported to the owner (a denial makes the wait one the steps alone cannot end); an owner
+ * decision on a step resolves the operation only when it waits for its steps' owner decisions, and, unless
+ * it abandons, only once no step still waits.
+ */
+function whileWaiting(
+  plan: { readonly tag: "needs_owner"; readonly waitingFor: OwnerWait } & Stopped,
+  event: StepEvent,
+  next: StepState,
+  steps: readonly PlannedStep[],
+): {
+  readonly plan: OperationPlan;
+  readonly effects: readonly EffectsEffect[];
+  readonly resolve: OperationEvent | null;
+} {
+  const waitingFor = next.tag === "denied" ? stronger(plan.waitingFor, "denied") : plan.waitingFor;
+  const updated = { ...plan, steps, waitingFor, partial: partialState(steps) };
+  if (next.tag === "denied" || next.tag === "needs_owner") {
+    const notify: EffectsEffect = { type: "notify_owner", operationKey: plan.operationKey, partial: updated.partial };
+    return { plan: updated, effects: [notify], resolve: null };
+  }
+  if (event.type !== "owner_adopt" && event.type !== "owner_retry" && event.type !== "owner_abandon")
+    return { plan: updated, effects: none, resolve: null };
+  const decision = OWNER_DECISION[event.type];
+  const stillWaiting = steps.some((s) => s.receipt.tag === "needs_owner");
+  const resolves = waitingFor === "step_owner" && (decision === "abandon" || !stillWaiting);
+  return {
+    plan: updated,
+    effects: none,
+    resolve: resolves ? { type: "owner_resolved", decision, decisionRef: event.decisionRef } : null,
+  };
+}
 
 /**
- * Applies `event` to one step, then the operation event the change implies: the first dispatch starts the
- * operation, a denial refuses it or reroutes it, a step that needs the owner stops it, an owner decision
- * resumes or abandons it, and the last verified step completes it. All or nothing: any rejection leaves
- * the plan unchanged.
+ * Applies `event` to one step, then what the change means for the operation:
+ * - planned or in progress: the first dispatch starts it, a denial refuses, reroutes or stops it, a step that
+ *   needs the owner stops it, and the last verified step completes it;
+ * - waiting for the owner: see `whileWaiting`; no step is dispatched;
+ * - final or compensating: steps still in flight keep recording what they learn (the partial state stays
+ *   exact), but no step is dispatched.
+ * All or nothing: any rejection leaves the plan unchanged.
  */
 export function applyStepEvent(plan: OperationPlan, stepKey: StepKey, event: StepEvent): Result<Applied, ApplyError> {
   const step = plan.steps.find((s) => s.stepKey === stepKey);
@@ -263,10 +311,9 @@ export function applyStepEvent(plan: OperationPlan, stepKey: StepKey, event: Ste
     state: string,
     type: string,
   ): Result<Applied, ApplyError> => err({ rejected: "invalid_transition", machine, state, event: type });
-  if (!STEP_ACTIVE.has(plan.tag)) return refuse("effect_operation", plan.tag, event.type);
+  const active = plan.tag === "planned" || plan.tag === "in_progress";
   if (event.type === "dispatch_started") {
-    // No step is dispatched while the owner decides, and none before its dependencies are verified.
-    if (plan.tag === "needs_owner") return refuse("effect_operation", plan.tag, event.type);
+    if (!active) return refuse("effect_operation", plan.tag, event.type);
     const pending = unverified(plan, step);
     if (pending.length > 0) return err({ rejected: "dependencies_not_verified", stepKey, pending });
   }
@@ -274,11 +321,21 @@ export function applyStepEvent(plan: OperationPlan, stepKey: StepKey, event: Ste
   const moved = stepTransition(step.receipt, event);
   if (!moved.ok) return refuse("effect_step", step.receipt.tag, event.type);
   const steps = plan.steps.map((s) => (s.stepKey === stepKey ? { ...s, receipt: moved.value.state } : s));
-  let next: OperationPlan =
-    plan.tag === "needs_owner" ? { ...plan, steps, partial: partialState(steps) } : { ...plan, steps };
   const effects: EffectsEffect[] = [...moved.value.effects];
 
-  const opEvent = implied(plan, event, moved.value.state, steps);
+  let next: OperationPlan;
+  let opEvent: OperationEvent | null = null;
+  if (active) {
+    next = { ...plan, steps };
+    opEvent = implied(plan, event, moved.value.state);
+  } else if (plan.tag === "needs_owner") {
+    const waiting = whileWaiting(plan, event, moved.value.state, steps);
+    next = waiting.plan;
+    effects.push(...waiting.effects);
+    opEvent = waiting.resolve;
+  } else {
+    next = "partial" in plan ? { ...plan, steps, partial: partialState(steps) } : { ...plan, steps };
+  }
   if (opEvent !== null) {
     const op = operationTransition(next, opEvent);
     if (!op.ok) return refuse("effect_operation", next.tag, opEvent.type);

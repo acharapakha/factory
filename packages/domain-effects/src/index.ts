@@ -11,6 +11,7 @@ export {
   type OperationEvent,
   type OperationPlan,
   type OwnerDecision,
+  type OwnerWait,
   operationTransition,
   type PlanError,
   type PlannedStep,
@@ -27,4 +28,4 @@ export {
   type ProbeOutcome,
   type ProbeTiming,
 } from "./probe.ts";
-export { type StepEvent, type StepState, stepTransition } from "./step.ts";
+export { type OwnerCause, type StepEvent, type StepState, stepTransition } from "./step.ts";

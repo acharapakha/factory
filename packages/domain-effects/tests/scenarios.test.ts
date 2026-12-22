@@ -5,7 +5,12 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyStepEvent, type FinalCheckFields, finalCheckEvent } from "@acharapakha/factory-domain-effects";
+import {
+  applyStepEvent,
+  type FinalCheckFields,
+  finalCheckEvent,
+  operationTransition,
+} from "@acharapakha/factory-domain-effects";
 import { drive, HOUR, instant, MINUTE, plan, receipt, shipped, T0 } from "./support.ts";
 
 const ALL_HOLD = {
@@ -71,10 +76,12 @@ test("final-check-denial-reason: condition unmet reroutes, any other denial goes
   const again = applyStepEvent(one, "merge", { type: "final_check_denied" });
   assert.deepEqual(again.ok ? "accepted" : again.error, {
     rejected: "invalid_transition",
-    machine: "effect_operation",
-    state: "superseded_by_route",
+    machine: "effect_step",
+    state: "denied",
     event: "final_check_denied",
   });
+  const rerouted = operationTransition(one, { type: "step_denied" });
+  assert.equal(rerouted.ok ? "accepted" : rerouted.error.rejected, "invalid_transition");
 
   const two = drive(partly("ship:2"), [["merge", { type: finalCheckEvent(revoked) }]]);
   assert.equal(two.plan.tag, "needs_owner");

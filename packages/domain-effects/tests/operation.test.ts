@@ -152,3 +152,59 @@ test("an operation waiting for the owner can be compensated", () => {
   assert.equal(done.value.state.compensationKey, "op:compensate");
   assert.deepEqual(done.value.state.partial, { applied: [], notApplied: ["b"], unresolved: ["a"] });
 });
+
+// Why: an owner decision on one step ends only a wait for that step. A wait caused by a cancellation or a
+// denial needs the owner's decision on the operation; resuming on a step decision would undo the cancel's
+// stop and offer the next step for dispatch, or leave the denial unanswered.
+test("a step's owner decision does not end a wait for a cancellation or a denial", () => {
+  const cancelled = operationTransition(inProgress(), { type: "item_cancelled" });
+  assert.ok(cancelled.ok);
+  const afterAdopt = drive(cancelled.value.state, [
+    ["a", { type: "call_succeeded" }],
+    ["a", { type: "probe_present_conflicting" }],
+    ["a", { type: "owner_adopt", decisionRef: "d-1" }],
+  ]).plan;
+  assert.ok(afterAdopt.tag === "needs_owner");
+  assert.equal(afterAdopt.waitingFor, "cancelled");
+  assert.equal(nextStep(afterAdopt), "blocked");
+
+  const denied = drive(inProgress(), [
+    ["a", { type: "call_succeeded" }],
+    ["a", { type: "probe_present_conflicting" }],
+    // A denial while the owner decides on "a" makes the wait one that "a" alone cannot end.
+    ["b", { type: "final_check_denied" }],
+    ["a", { type: "owner_adopt", decisionRef: "d-2" }],
+  ]).plan;
+  assert.ok(denied.tag === "needs_owner" && denied.waitingFor === "denied");
+  const resolved = operationTransition(denied, { type: "owner_resolved", decision: "abandon", decisionRef: "d-3" });
+  assert.ok(resolved.ok);
+  assert.equal(resolved.value.state.tag, "abandoned");
+});
+
+// Why: when one step reroutes the operation while another is still in flight, the in-flight step must keep
+// recording what it learns so the listed partial state stays exact, but nothing new may be dispatched.
+test("after the operation ends, a step in flight still records its outcome but none is dispatched", () => {
+  const rerouted = drive(inProgress(), [["b", { type: "final_check_condition_unmet" }]]).plan;
+  assert.equal(rerouted.tag, "superseded_by_route");
+  const settled = drive(rerouted, [
+    ["a", { type: "call_failed_definitely" }],
+    ["a", { type: "final_check_allowed" }],
+  ]).plan;
+  assert.ok(settled.tag === "superseded_by_route");
+  assert.deepEqual(settled.partial, { applied: [], notApplied: ["a", "b"], unresolved: [] });
+  const redispatch = applyStepEvent(settled, "a", { type: "dispatch_started", at: T0 });
+  assert.equal(redispatch.ok ? "accepted" : redispatch.error.rejected, "invalid_transition");
+});
+
+// Why: a step whose every attempt was rejected before any mutation is provably not applied; listing it as
+// unresolved would send the owner to check an external system for a change that never happened.
+test("a step that spent its retry budget is listed as not applied", () => {
+  const fail = [
+    ["a", { type: "final_check_allowed" }],
+    ["a", { type: "dispatch_started", at: T0 }],
+    ["a", { type: "call_failed_definitely" }],
+  ] as const;
+  const run = drive(plan("op", [["a", []]]), [...fail, ...fail, ...fail]);
+  assert.ok(run.plan.tag === "needs_owner");
+  assert.deepEqual(run.plan.partial, { applied: [], notApplied: ["a"], unresolved: [] });
+});

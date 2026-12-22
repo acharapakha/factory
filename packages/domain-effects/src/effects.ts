@@ -26,7 +26,7 @@ export type EffectsEffect =
   | { readonly type: "schedule_probe"; readonly stepKey: StepKey; readonly at: Instant }
   /** Record completion evidence and how it was established. */
   | { readonly type: "record_completion"; readonly stepKey: StepKey; readonly how: "probe" | "owner_adopted" }
-  /** The reserved invocation was never used: the step's authorization returns to allowed. */
+  /** The attempt ended without consuming authority: the authorization returns to allowed, and any reservation is released. */
   | { readonly type: "release_authority"; readonly stepKey: StepKey }
   /** The invocation was consumed: the step needs a new authorization request, and a fresh approval where its scope is spent. */
   | { readonly type: "request_authorization"; readonly stepKey: StepKey }

@@ -37,7 +37,11 @@ operationTransition: Transition<OperationPlan, OperationEvent, EffectsEffect, "i
 applyStepEvent(plan: OperationPlan, stepKey: StepKey, event: StepEvent): Result<{ plan; effects }, ApplyError>;
 //   runs the step machine, then the operation event the step's change implies
 //   (first dispatch, denial, condition unmet, needs owner, owner decision, all verified). All or nothing.
-finalCheckEvent(check: Pick<FinalCheck, "result" | check fields>): StepEvent;
+//   While the operation waits for the owner (`waitingFor`: step_owner | denied | cancelled), step decisions
+//   end only a step_owner wait. After the operation ends, steps in flight still record their outcome.
+//   No step is dispatched unless the operation is planned or in progress.
+partialState(steps: readonly PlannedStep[]): PartialState; // applied, not applied, unresolved
+finalCheckEvent(check: FinalCheckFields): FinalCheckEvent;
 //   exactly one of allowed, reassessment_required, condition_unmet (only conditionsSatisfied false), denied.
 
 // Probes and budgets
@@ -48,6 +52,7 @@ DEFAULT_BUDGET; reconcileBackoffMs(missedProbes: number): number;
 
 - `within_retry_budget`: fewer than 3 dispatch attempts. An attempt counts at `dispatch_started`; an attempt that ended without effect spends nothing.
 - `within_reconcile_budget`: less than 2 h since the last dispatch. Unmatched probes back off from 30 s, doubling, to at most 10 min.
+- Authority: a definite failure or an attempt that ended without effect emits `release_authority`; an authoritative absence after `observed` emits `request_authorization` (the invocation was consumed).
 - An absence is authoritative only when the probe says so, the class declares a settle time other than `never`, and that time has passed since the last dispatch. Anything else is `probe_absent_nonauth_or_unavailable` and never leads to another dispatch.
 
 ## State

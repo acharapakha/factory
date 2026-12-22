@@ -32,16 +32,17 @@ export type StepState =
     } & Dispatched)
   | ({ readonly tag: "verified"; readonly how: "probe" } & Core)
   | ({ readonly tag: "verified"; readonly how: "owner_adopted"; readonly decisionRef: Id } & Core)
-  | ({
-      readonly tag: "needs_owner";
-      readonly cause: "retry_budget_spent" | "reconcile_budget_spent" | "present_conflicting";
-    } & Core)
+  | ({ readonly tag: "needs_owner"; readonly cause: OwnerCause } & Core)
   | ({
       readonly tag: "denied";
       /** `condition_unmet` keeps the approval; the other two do not. */
       readonly cause: "final_check_denied" | "condition_unmet" | "authorization_denied";
     } & Core)
-  | ({ readonly tag: "abandoned"; readonly decisionRef: Id } & Core);
+  /** `cause` is why the step went to the owner, so the partial state can still tell a never-applied step. */
+  | ({ readonly tag: "abandoned"; readonly decisionRef: Id; readonly cause: OwnerCause } & Core);
+
+/** Why a step waits for the owner. Only `retry_budget_spent` proves nothing was applied. */
+export type OwnerCause = "retry_budget_spent" | "reconcile_budget_spent" | "present_conflicting";
 
 export type StepEvent =
   | { readonly type: "final_check_allowed" }
@@ -114,11 +115,14 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
     state: { tag: "observed", ...dispatched(s) },
     effects: [{ type: "run_probe", stepKey: s.stepKey }],
   }),
-  // Rejected before any mutation: a fresh final check is required.
-  "dispatching.call_failed_definitely.proposed": (s) => ({ state: { tag: "proposed", ...core(s) }, effects: none }),
+  // Rejected before any mutation: the reserved invocation is given back, and a fresh final check is required.
+  "dispatching.call_failed_definitely.proposed": (s) => ({
+    state: { tag: "proposed", ...core(s) },
+    effects: [{ type: "release_authority", stepKey: s.stepKey }],
+  }),
   "dispatching.call_failed_definitely.needs_owner": (s) => ({
     state: { tag: "needs_owner", cause: "retry_budget_spent", ...core(s) },
-    effects: none,
+    effects: [{ type: "release_authority", stepKey: s.stepKey }],
   }),
   // No retry: only reconciliation can tell what happened.
   "dispatching.call_ambiguous.uncertain": (s) => ({ state: { tag: "uncertain", ...dispatched(s) }, effects: none }),
@@ -176,7 +180,7 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
   // A retry still passes the final check.
   "needs_owner.owner_retry.proposed": (s) => ({ state: { tag: "proposed", ...core(s) }, effects: none }),
   "needs_owner.owner_abandon.abandoned": (s, e) => ({
-    state: { tag: "abandoned", decisionRef: e.decisionRef, ...core(s) },
+    state: { tag: "abandoned", decisionRef: e.decisionRef, cause: s.cause, ...core(s) },
     effects: none,
   }),
 };
