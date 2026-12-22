@@ -427,6 +427,59 @@ describe("transitionNetwork", () => {
       "invalid_spec",
     );
   });
+
+  // Why: a failed network removal must never orphan an existing network; network_in_use restores active so callers can disconnect and retry, and failed/uncertain states with a handle retain ownership for retry and reconciliation.
+  test("restores active on network_in_use and retains network handle across failed removal and reconciliation", () => {
+    const active = createActiveSandboxNetwork("ctr-proxy");
+    const removing = succeeded(transitionNetwork(active, { type: "remove", force: false }));
+
+    // network_in_use leaves the network in place and restores active with its proxy intact.
+    const restored = succeeded(
+      transitionNetwork(removing, { type: "fail", error: { kind: "network_in_use", id: sandboxNetworkHandle.id } }),
+    );
+    assert.equal(restored.status, "active");
+    assert.equal(
+      succeeded(transitionNetwork(restored, { type: "disconnect", target: proxyTarget, force: false })).status,
+      "active",
+    );
+    assert.equal(succeeded(transitionNetwork(restored, { type: "remove", force: false })).status, "removing");
+
+    // Other definitive removal failures retain handle and allow retry removal and reconciliation.
+    const failedOwned = succeeded(transitionNetwork(removing, { type: "fail", error: ioServerError }));
+    assert.equal(failedOwned.status, "failed");
+    if (failedOwned.status === "failed") {
+      assert.deepEqual(failedOwned.handle, sandboxNetworkHandle);
+    }
+    assert.equal(succeeded(transitionNetwork(failedOwned, { type: "remove", force: true })).status, "removing");
+    assert.equal(
+      succeeded(transitionNetwork(failedOwned, { type: "reconcile", observed: "active", handle: sandboxNetworkHandle }))
+        .status,
+      "active",
+    );
+    assert.equal(
+      succeeded(transitionNetwork(failedOwned, { type: "reconcile", observed: "absent" })).status,
+      "removed",
+    );
+
+    // Removal timeout -> uncertain -> reconcile(failed) retains the verified handle for retry and reconciliation.
+    const uncertainOwned = succeeded(transitionNetwork(removing, { type: "fail", error: timeoutError }));
+    const reconciledFailed = succeeded(transitionNetwork(uncertainOwned, { type: "reconcile", observed: "failed" }));
+    assert.equal(reconciledFailed.status, "failed");
+    if (reconciledFailed.status === "failed") {
+      assert.deepEqual(reconciledFailed.handle, sandboxNetworkHandle);
+    }
+    assert.equal(succeeded(transitionNetwork(reconciledFailed, { type: "remove", force: true })).status, "removing");
+    assert.equal(
+      succeeded(
+        transitionNetwork(reconciledFailed, { type: "reconcile", observed: "active", handle: sandboxNetworkHandle }),
+      ).status,
+      "active",
+    );
+    assert.equal(
+      succeeded(transitionNetwork(uncertainOwned, { type: "reconcile", observed: "absent" })).status,
+      "removed",
+    );
+  });
 });
 
 describe("transitionContainer", () => {
@@ -646,12 +699,71 @@ describe("transitionContainer", () => {
     const uncertain = succeeded(transitionContainer(creating, { type: "fail", error: timeoutError }));
     assert.equal(succeeded(transitionContainer(uncertain, { type: "reconcile", observed: "absent" })).status, "absent");
     assert.equal(succeeded(transitionContainer(uncertain, { type: "reconcile", observed: "failed" })).status, "failed");
-    for (const observed of ["created", "running", "exited"] as const) {
+    for (const observed of ["created", "running"] as const) {
       assert.equal(
         succeeded(transitionContainer(uncertain, { type: "reconcile", observed, handle: sandboxHandle })).status,
         observed,
       );
     }
+    const reconciledExited = succeeded(
+      transitionContainer(uncertain, {
+        type: "reconcile",
+        observed: "exited",
+        handle: sandboxHandle,
+        exit: normalExit,
+      }),
+    );
+    assert.equal(reconciledExited.status, "exited");
+    if (reconciledExited.status === "exited") {
+      assert.deepEqual(reconciledExited.exit, normalExit);
+    }
+    assert.equal(
+      failed(
+        transitionContainer(
+          uncertain,
+          asRuntimeInput<ContainerEvent>({ type: "reconcile", observed: "exited", handle: sandboxHandle }),
+        ),
+      ).kind,
+      "invalid_spec",
+    );
+    assert.equal(
+      failed(
+        transitionContainer(
+          uncertain,
+          asRuntimeInput<ContainerEvent>({
+            type: "reconcile",
+            observed: "exited",
+            handle: sandboxHandle,
+            exit: { exitCode: null, oomKillSeen: false, error: null },
+          }),
+        ),
+      ).kind,
+      "invalid_spec",
+    );
+    const uncertainStarting = succeeded(transitionContainer(starting, { type: "fail", error: timeoutError }));
+    assert.equal(
+      failed(
+        transitionContainer(
+          uncertainStarting,
+          asRuntimeInput<ContainerEvent>({ type: "reconcile", observed: "exited", handle: sandboxHandle }),
+        ),
+      ).kind,
+      "invalid_spec",
+    );
+    assert.equal(
+      failed(
+        transitionContainer(
+          asRuntimeInput<ContainerState>({
+            status: "exited",
+            operationId: baseSandboxSpec.operationId,
+            context: creating.status === "creating" ? creating.context : assert.fail("expected creating"),
+            handle: sandboxHandle,
+          }),
+          { type: "remove", force: false },
+        ),
+      ).kind,
+      "invalid_spec",
+    );
     assert.equal(
       failed(transitionContainer(uncertain, { type: "reconcile", observed: "created", handle: resourceHandle })).kind,
       "policy_violation",
@@ -1041,4 +1153,524 @@ describe("transitionContainer", () => {
       "invalid_spec",
     );
   });
+
+  // Why: callers retaining references to input handles, scopes or states must not be able to mutate verified identity after a transition, and returned states must be deeply frozen.
+  test("snapshots inputs into deeply frozen copies so caller mutation cannot alter verified handles or scopes", () => {
+    const mutableContainerScope = {
+      kind: "sandbox" as const,
+      projectId: "proj-1",
+      runId: "run-1",
+      assignmentId: "asgn-1",
+    };
+    const mutableContainerHandle = {
+      id: "ctr-owned",
+      name: "sbx-run-1",
+      scope: mutableContainerScope,
+      imageId: `sha256:${SHA256_A}`,
+    };
+    const creatingCtr = succeeded(
+      transitionContainer(absentContainer, {
+        type: "create_sandbox",
+        spec: { ...baseSandboxSpec, scope: mutableContainerScope },
+      }),
+    );
+    const createdCtr = succeeded(transitionContainer(creatingCtr, { type: "created", handle: mutableContainerHandle }));
+    // Mutating the caller's original handle after creation must not alter the state's verified handle.
+    mutableContainerHandle.id = "ctr-foreign";
+    mutableContainerScope.runId = "run-other";
+    const removingCtr = succeeded(transitionContainer(createdCtr, { type: "remove", force: false }));
+    assert.equal(removingCtr.status, "removing");
+    if (removingCtr.status === "removing") {
+      assert.equal(removingCtr.handle.id, "ctr-owned");
+      assert.equal(removingCtr.handle.scope.kind === "sandbox" ? removingCtr.handle.scope.runId : "", "run-1");
+      assert.equal(Object.isFrozen(removingCtr), true);
+      assert.equal(Object.isFrozen(removingCtr.handle), true);
+      assert.equal(Object.isFrozen(removingCtr.handle.scope), true);
+    }
+
+    // Mutating the caller's original network handle scope must not permit another run's attachment.
+    const mutableNetScope = { kind: "sandbox-network" as const, projectId: "proj-1", runId: "run-1" };
+    const mutableNetHandle = { id: "net-owned", name: "sandbox-run-1", scope: mutableNetScope };
+    const creatingNet = succeeded(
+      transitionNetwork(absentNetwork, {
+        type: "create",
+        spec: { operationId: "op-net-mut", scope: mutableNetScope },
+      }),
+    );
+    const activeNet = succeeded(transitionNetwork(creatingNet, { type: "created", handle: mutableNetHandle }));
+    mutableNetHandle.id = "net-foreign";
+    mutableNetScope.runId = "run-2";
+    const otherRunTarget: NetworkAttachmentTarget = {
+      role: "managed",
+      containerId: "ctr-other",
+      scope: { kind: "sandbox", projectId: "proj-1", runId: "run-2", assignmentId: "asgn-1" },
+    };
+    assert.equal(
+      failed(transitionNetwork(activeNet, { type: "connect", target: otherRunTarget })).kind,
+      "policy_violation",
+    );
+    const removingNet = succeeded(transitionNetwork(activeNet, { type: "remove", force: false }));
+    if (removingNet.status === "removing") {
+      assert.equal(removingNet.handle.id, "net-owned");
+      assert.equal(Object.isFrozen(removingNet.handle.scope), true);
+    }
+  });
+
+  // Why: non-enumerable properties, accessor getters (throwing or not), symbol keys, extra fields on error variants and malformed nested error fields must return invalid_spec and never throw or survive in state.
+  test("rejects non-enumerable properties, accessors, symbol keys and unvalidated error variants with invalid_spec", () => {
+    // Non-enumerable privileged: true on sandbox spec must fail closed as invalid_spec.
+    const hiddenPrivSpec = { ...baseSandboxSpec };
+    Object.defineProperty(hiddenPrivSpec, "privileged", { value: true, enumerable: false });
+    assert.equal(
+      failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: hiddenPrivSpec })).kind,
+      "invalid_spec",
+    );
+
+    // Throwing getter on env must return invalid_spec and never throw.
+    const throwingEnvSpec = { ...baseSandboxSpec };
+    Object.defineProperty(throwingEnvSpec, "env", {
+      enumerable: true,
+      get() {
+        throw new Error("getter exploded");
+      },
+    });
+    assert.equal(
+      failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: throwingEnvSpec })).kind,
+      "invalid_spec",
+    );
+
+    // Non-throwing accessor on spec must also return invalid_spec.
+    const getterSpec = { ...baseSandboxSpec };
+    Object.defineProperty(getterSpec, "networkId", {
+      enumerable: true,
+      get() {
+        return "net-1";
+      },
+    });
+    assert.equal(
+      failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: getterSpec })).kind,
+      "invalid_spec",
+    );
+
+    // Symbol key on spec must return invalid_spec.
+    const symSpec = { ...baseSandboxSpec, [Symbol("hidden")]: true };
+    assert.equal(
+      failed(transitionContainer(absentContainer, { type: "create_sandbox", spec: symSpec })).kind,
+      "invalid_spec",
+    );
+
+    // Extra field on error variant (e.g. conflict with extra token) must be rejected as invalid_spec and never stored in state.
+    const creatingCtr = succeeded(
+      transitionContainer(absentContainer, { type: "create_sandbox", spec: baseSandboxSpec }),
+    );
+    const leakyConflict = { ...conflictError, token: "secret-value" };
+    assert.equal(
+      failed(
+        transitionContainer(creatingCtr, {
+          type: "fail",
+          error: asRuntimeInput<ContainerRuntimeError>(leakyConflict),
+        }),
+      ).kind,
+      "invalid_spec",
+    );
+
+    // Malformed nested fields on error variants (e.g. start_failed with extra key in exit or bad conflict resource) must return invalid_spec.
+    const badStartFailed = asRuntimeInput<ContainerRuntimeError>({
+      kind: "start_failed",
+      id: sandboxHandle.id,
+      exit: { exitCode: -1, oomKillSeen: false, error: null },
+    });
+    assert.equal(
+      failed(transitionContainer(creatingCtr, { type: "fail", error: badStartFailed })).kind,
+      "invalid_spec",
+    );
+    const badConflict = asRuntimeInput<ContainerRuntimeError>({
+      kind: "conflict",
+      resource: "unknown",
+      name: "sbx-1",
+    });
+    assert.equal(failed(transitionContainer(creatingCtr, { type: "fail", error: badConflict })).kind, "invalid_spec");
+
+    // Non-enumerable property or throwing getter on network event must also return invalid_spec.
+    const throwingNetSpec = { ...sandboxNetworkSpec };
+    Object.defineProperty(throwingNetSpec, "scope", {
+      enumerable: true,
+      get() {
+        throw new Error("net getter exploded");
+      },
+    });
+    assert.equal(
+      failed(transitionNetwork(absentNetwork, { type: "create", spec: throwingNetSpec })).kind,
+      "invalid_spec",
+    );
+
+    // Hostile Proxy traps and malformed opaque fields (null scanner, bad stdin/signal) must return invalid_spec without throwing.
+    const hostileProxy = new Proxy(
+      {},
+      {
+        ownKeys() {
+          throw new Error("proxy trap");
+        },
+      },
+    );
+    assert.equal(
+      failed(
+        transitionContainer(absentContainer, {
+          type: "create_sandbox",
+          spec: asRuntimeInput<SandboxCreateSpec>(hostileProxy),
+        }),
+      ).kind,
+      "invalid_spec",
+    );
+    assert.equal(
+      failed(
+        transitionContainer(absentContainer, {
+          type: "create_sandbox",
+          spec: asRuntimeInput<SandboxCreateSpec>({
+            ...baseSandboxSpec,
+            authMode: "token_in_sandbox_exception",
+            outputScanner: null,
+          }),
+        }),
+      ).kind,
+      "invalid_spec",
+    );
+    const runningNative = createRunningSandbox();
+    assert.equal(
+      failed(
+        transitionContainer(
+          runningNative,
+          asRuntimeInput<ContainerEvent>({ type: "exec", cmd: { argv: ["node", "-v"], stdin: "bad" } }),
+        ),
+      ).kind,
+      "invalid_spec",
+    );
+    assert.equal(
+      failed(
+        transitionContainer(
+          runningNative,
+          asRuntimeInput<ContainerEvent>({ type: "exec", cmd: { argv: ["node", "-v"], signal: 123 } }),
+        ),
+      ).kind,
+      "invalid_spec",
+    );
+    // Valid Uint8Array stdin and real AbortSignal must pass exec validation.
+    const abortController = new AbortController();
+    assert.equal(
+      succeeded(
+        transitionContainer(runningNative, {
+          type: "exec",
+          cmd: { argv: ["node", "-v"], stdin: new Uint8Array([1, 2]), signal: abortController.signal },
+        }),
+      ).status,
+      "running",
+    );
+  });
+
+  // Why: reconciling an uncertain owned container as failed without supplying a handle must preserve the existing verified handle so callers can still remove or re-reconcile it.
+  test("preserves owned container handle across failed reconciliation and allows removal and re-reconciliation", () => {
+    const creating = succeeded(transitionContainer(absentContainer, { type: "create_sandbox", spec: baseSandboxSpec }));
+    const created = succeeded(transitionContainer(creating, { type: "created", handle: sandboxHandle }));
+    const starting = succeeded(transitionContainer(created, { type: "start" }));
+    const uncertainOwned = succeeded(transitionContainer(starting, { type: "fail", error: timeoutError }));
+
+    const failedOwned = succeeded(transitionContainer(uncertainOwned, { type: "reconcile", observed: "failed" }));
+    assert.equal(failedOwned.status, "failed");
+    if (failedOwned.status === "failed") {
+      assert.deepEqual(failedOwned.handle, sandboxHandle);
+    }
+    assert.equal(succeeded(transitionContainer(failedOwned, { type: "remove", force: true })).status, "removing");
+    assert.equal(succeeded(transitionContainer(failedOwned, { type: "remove", force: false })).status, "removing");
+    assert.equal(
+      succeeded(transitionContainer(failedOwned, { type: "reconcile", observed: "created", handle: sandboxHandle }))
+        .status,
+      "created",
+    );
+    assert.equal(
+      succeeded(transitionContainer(failedOwned, { type: "reconcile", observed: "absent" })).status,
+      "removed",
+    );
+    assert.equal(
+      succeeded(transitionContainer(uncertainOwned, { type: "reconcile", observed: "absent" })).status,
+      "removed",
+    );
+  });
+});
+
+// Why: walking all valid event sequences up to bounded depth and closing the reachable graph for both network and container machines proves a held handle or scope is never lost before confirmed removal and no non-final state is a dead end.
+test("exhaustively proves ownership preservation and absence of non-final dead ends across both machines", () => {
+  function verifyMachine<S extends { readonly status: string }, E extends { readonly type: string }>(opts: {
+    readonly label: string;
+    readonly initialStates: readonly S[];
+    readonly events: readonly E[];
+    readonly maxSequenceLength: number;
+    readonly transition: (state: S, event: E) => ContainerRuntimeResult<S>;
+    readonly getHandle: (state: S) => unknown;
+    readonly getScope: (state: S) => unknown;
+    readonly isFinal: (state: S) => boolean;
+    readonly isConfirmedRemovalEvent: (event: E) => boolean;
+    readonly checkState?: (state: S) => void;
+  }): { readonly reachableCount: number; readonly sequencesChecked: number } {
+    const statesByKey = new Map<string, S>();
+    const edges = new Map<string, Set<string>>();
+    const reverseEdges = new Map<string, Set<string>>();
+    let sequencesChecked = 0;
+
+    function recordState(state: S): string {
+      const key = JSON.stringify(state);
+      if (!statesByKey.has(key)) {
+        statesByKey.set(key, state);
+        edges.set(key, new Set());
+        reverseEdges.set(key, new Set());
+      }
+      return key;
+    }
+
+    function checkStep(prev: S, event: E, next: S): void {
+      assert.equal(Object.isFrozen(next), true, `${opts.label}: next state must be frozen`);
+      opts.checkState?.(next);
+
+      const prevHandle = opts.getHandle(prev);
+      const nextHandle = opts.getHandle(next);
+      if (prevHandle !== undefined) {
+        if (next.status === "removed") {
+          assert.equal(
+            opts.isConfirmedRemovalEvent(event),
+            true,
+            `${opts.label}: handle dropped to removed via unconfirmed event ${event.type}`,
+          );
+        } else {
+          assert.deepEqual(
+            nextHandle,
+            prevHandle,
+            `${opts.label}: handle lost or altered across ${prev.status} --${event.type}--> ${next.status}`,
+          );
+        }
+      }
+
+      const prevScope = opts.getScope(prev);
+      const nextScope = opts.getScope(next);
+      if (prevScope !== undefined && next.status !== "removed" && next.status !== "absent") {
+        assert.deepEqual(
+          nextScope,
+          prevScope,
+          `${opts.label}: scope lost or altered across ${prev.status} --${event.type}--> ${next.status}`,
+        );
+      }
+
+      const fromKey = recordState(prev);
+      const toKey = recordState(next);
+      edges.get(fromKey)?.add(toKey);
+      reverseEdges.get(toKey)?.add(fromKey);
+    }
+
+    // Walk all valid event sequences up to maxSequenceLength.
+    function walkSequences(current: S, depth: number): void {
+      sequencesChecked++;
+      if (depth >= opts.maxSequenceLength) return;
+      for (const event of opts.events) {
+        const result = opts.transition(current, event);
+        if (!result.ok) continue;
+        checkStep(current, event, result.value);
+        walkSequences(result.value, depth + 1);
+      }
+    }
+
+    for (const initial of opts.initialStates) {
+      recordState(initial);
+      walkSequences(initial, 0);
+    }
+
+    // Close the full reachable state graph from all states seen so far.
+    const queue = [...statesByKey.keys()];
+    const expanded = new Set<string>();
+    while (queue.length > 0) {
+      const key = queue.shift() as string;
+      if (expanded.has(key)) continue;
+      expanded.add(key);
+      const state = statesByKey.get(key) as S;
+      for (const event of opts.events) {
+        const result = opts.transition(state, event);
+        if (!result.ok) continue;
+        const nextKey = recordState(result.value);
+        checkStep(state, event, result.value);
+        if (!expanded.has(nextKey)) queue.push(nextKey);
+      }
+    }
+
+    // Reverse BFS from final states and from confirmed-removed states.
+    const canReachFinal = new Set<string>();
+    const canReachRemoved = new Set<string>();
+    const finalQueue: string[] = [];
+    const removedQueue: string[] = [];
+    for (const [key, state] of statesByKey) {
+      if (opts.isFinal(state)) {
+        canReachFinal.add(key);
+        finalQueue.push(key);
+      }
+      if (state.status === "removed") {
+        canReachRemoved.add(key);
+        removedQueue.push(key);
+      }
+    }
+    while (finalQueue.length > 0) {
+      const cur = finalQueue.shift() as string;
+      for (const prevKey of reverseEdges.get(cur) ?? []) {
+        if (!canReachFinal.has(prevKey)) {
+          canReachFinal.add(prevKey);
+          finalQueue.push(prevKey);
+        }
+      }
+    }
+    while (removedQueue.length > 0) {
+      const cur = removedQueue.shift() as string;
+      for (const prevKey of reverseEdges.get(cur) ?? []) {
+        if (!canReachRemoved.has(prevKey)) {
+          canReachRemoved.add(prevKey);
+          removedQueue.push(prevKey);
+        }
+      }
+    }
+
+    for (const [key, state] of statesByKey) {
+      if (opts.isFinal(state)) continue;
+      const outgoing = [...(edges.get(key) ?? [])].filter((targetKey) => targetKey !== key);
+      assert.ok(outgoing.length > 0, `${opts.label}: non-final state is a dead end: ${key}`);
+      assert.ok(canReachFinal.has(key), `${opts.label}: non-final state cannot reach a final state: ${key}`);
+      if (opts.getHandle(state) !== undefined) {
+        assert.ok(canReachRemoved.has(key), `${opts.label}: owned state cannot reach removed: ${key}`);
+      }
+    }
+
+    return { reachableCount: statesByKey.size, sequencesChecked };
+  }
+
+  const networkEvents: readonly NetworkEvent[] = [
+    { type: "create", spec: sandboxNetworkSpec, proxyContainerId: proxyTarget.containerId },
+    { type: "created", handle: sandboxNetworkHandle },
+    { type: "connect", target: managedSandboxTarget },
+    { type: "connect", target: proxyTarget },
+    { type: "disconnect", target: managedSandboxTarget, force: false },
+    { type: "disconnect", target: proxyTarget, force: true },
+    { type: "remove", force: false },
+    { type: "remove", force: true },
+    { type: "removed" },
+    { type: "fail", error: { kind: "network_in_use", id: sandboxNetworkHandle.id } },
+    { type: "fail", error: ioServerError },
+    { type: "fail", error: timeoutError },
+    { type: "reconcile", observed: "absent" },
+    { type: "reconcile", observed: "active", handle: sandboxNetworkHandle },
+    { type: "reconcile", observed: "failed" },
+    { type: "reconcile", observed: "failed", handle: sandboxNetworkHandle },
+  ];
+
+  const netStats = verifyMachine<NetworkState, NetworkEvent>({
+    label: "network",
+    initialStates: [absentNetwork],
+    events: networkEvents,
+    maxSequenceLength: 6,
+    transition: transitionNetwork,
+    getHandle: (s) => ("handle" in s ? s.handle : undefined),
+    getScope: (s) => ("handle" in s && s.handle !== undefined ? s.handle.scope : "scope" in s ? s.scope : undefined),
+    isFinal: (s) => s.status === "removed" || (s.status === "failed" && s.handle === undefined),
+    isConfirmedRemovalEvent: (e) => e.type === "removed" || (e.type === "reconcile" && e.observed === "absent"),
+  });
+  assert.ok(netStats.reachableCount >= 7, `expected all network statuses reachable, saw ${netStats.reachableCount}`);
+
+  const sandboxValidating: ContainerState = {
+    status: "validating",
+    operationId: baseSandboxSpec.operationId,
+    context: {
+      kind: "sandbox",
+      scope: baseSandboxSpec.scope,
+      provider: baseSandboxSpec.provider,
+      profileClass: baseSandboxSpec.profileClass,
+      authMode: baseSandboxSpec.authMode,
+      hasOutputScanner: false,
+    },
+  };
+
+  const sandboxEvents: readonly ContainerEvent[] = [
+    { type: "create_sandbox", spec: baseSandboxSpec },
+    { type: "created", handle: sandboxHandle },
+    { type: "start" },
+    { type: "started" },
+    { type: "exec", cmd: { argv: ["node", "-v"] } },
+    { type: "wait" },
+    { type: "cancel_exec", execId: "exec-1", cancelPolicy: "confirm_only", outcome: "exited_naturally" },
+    { type: "stop", timeoutMs: 1000 },
+    { type: "exited", exit: normalExit },
+    { type: "remove", force: false },
+    { type: "remove", force: true },
+    { type: "removed" },
+    { type: "fail", error: conflictError },
+    { type: "fail", error: ioServerError },
+    { type: "fail", error: timeoutError },
+    { type: "reconcile", observed: "absent" },
+    { type: "reconcile", observed: "created", handle: sandboxHandle },
+    { type: "reconcile", observed: "running", handle: sandboxHandle },
+    { type: "reconcile", observed: "exited", handle: sandboxHandle, exit: normalExit },
+    { type: "reconcile", observed: "failed" },
+    { type: "reconcile", observed: "failed", handle: sandboxHandle },
+  ];
+
+  const sbxStats = verifyMachine<ContainerState, ContainerEvent>({
+    label: "sandbox-container",
+    initialStates: [absentContainer, sandboxValidating],
+    events: sandboxEvents,
+    maxSequenceLength: 5,
+    transition: transitionContainer,
+    getHandle: (s) => ("handle" in s ? s.handle : undefined),
+    getScope: (s) => ("context" in s ? s.context.scope : undefined),
+    isFinal: (s) => s.status === "removed" || (s.status === "failed" && s.handle === undefined),
+    isConfirmedRemovalEvent: (e) => e.type === "removed" || (e.type === "reconcile" && e.observed === "absent"),
+    checkState: (s) => {
+      if (s.status === "exited") {
+        assert.equal(typeof s.exit.exitCode, "number");
+        assert.equal(Number.isSafeInteger(s.exit.exitCode), true);
+      }
+    },
+  });
+  assert.ok(sbxStats.reachableCount >= 12, `expected all container statuses reachable, saw ${sbxStats.reachableCount}`);
+
+  const resourceEvents: readonly ContainerEvent[] = [
+    { type: "create_resource", spec: baseResourceSpec },
+    { type: "created", handle: resourceHandle },
+    { type: "start" },
+    { type: "started" },
+    { type: "exec", cmd: { argv: ["pg_isready"] } },
+    { type: "wait" },
+    { type: "cancel_exec", execId: "exec-r1", cancelPolicy: "confirm_only", outcome: "exited_naturally" },
+    { type: "stop", timeoutMs: 1000 },
+    { type: "exited", exit: normalExit },
+    { type: "remove", force: false },
+    { type: "remove", force: true },
+    { type: "removed" },
+    { type: "fail", error: ioServerError },
+    { type: "fail", error: timeoutError },
+    { type: "reconcile", observed: "absent" },
+    { type: "reconcile", observed: "created", handle: resourceHandle },
+    { type: "reconcile", observed: "running", handle: resourceHandle },
+    { type: "reconcile", observed: "exited", handle: resourceHandle, exit: normalExit },
+    { type: "reconcile", observed: "failed" },
+  ];
+
+  const resStats = verifyMachine<ContainerState, ContainerEvent>({
+    label: "resource-container",
+    initialStates: [absentContainer],
+    events: resourceEvents,
+    maxSequenceLength: 5,
+    transition: transitionContainer,
+    getHandle: (s) => ("handle" in s ? s.handle : undefined),
+    getScope: (s) => ("context" in s ? s.context.scope : undefined),
+    isFinal: (s) => s.status === "removed" || (s.status === "failed" && s.handle === undefined),
+    isConfirmedRemovalEvent: (e) => e.type === "removed" || (e.type === "reconcile" && e.observed === "absent"),
+    checkState: (s) => {
+      if (s.status === "exited") {
+        assert.equal(typeof s.exit.exitCode, "number");
+        assert.equal(Number.isSafeInteger(s.exit.exitCode), true);
+      }
+    },
+  });
+  assert.ok(resStats.reachableCount >= 11, `expected resource statuses reachable, saw ${resStats.reachableCount}`);
 });
