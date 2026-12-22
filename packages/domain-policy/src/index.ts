@@ -26,6 +26,21 @@ export {
   receiveRequest,
 } from "./authorization.ts";
 export {
+  type CompiledPolicy,
+  compile,
+  type HardDenyFloor,
+  matchProtected,
+  type PolicyValues,
+  type ProtectedHit,
+} from "./compile.ts";
+export {
+  type DeterministicConditionNumber,
+  deterministicEligible,
+  type Eligibility,
+  outageSafe,
+  type ValueSource,
+} from "./eligibility.ts";
+export {
   type AccessGrants,
   type AuthorshipProof,
   type CapabilityId,
@@ -44,6 +59,28 @@ export {
   type TrustSources,
   type UntrustedCause,
 } from "./labels.ts";
+export {
+  type ApprovalLevel,
+  type ConfidentialityCell,
+  confidentialityCell,
+  type Decision,
+  decide,
+  type EffectShape,
+  type IntegrityCell,
+  integrityCell,
+  type Tier,
+  type TierHandling,
+  tierHandling,
+} from "./matrices.ts";
+export {
+  checkDeclaration,
+  type Fact,
+  type LiveFacts,
+  type Reach,
+  reachOf,
+  type TriggeredPath,
+  widerReach,
+} from "./reach.ts";
 export {
   type InvocationRow,
   isScopeOf,
