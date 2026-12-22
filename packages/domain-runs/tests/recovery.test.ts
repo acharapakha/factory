@@ -2,226 +2,199 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   type Continuation,
+  type ContinuationRefused,
   continuation,
+  type LogicalTurnEvent,
   type LogicalTurnState,
-  logicalTurnTransition,
-  type RecoveryCapabilities,
-  type RecoverySession,
-  type RunFenceState,
+  type RecoveringRun,
+  type RecoveryPlan,
+  type RecoveryRefused,
   recoveryPlan,
-  type TurnExecutionState,
   type TurnJournal,
-  turnExecutionTransition,
 } from "../src/index.ts";
-import { accept, digest, F1, fence, T1, turn } from "./fixtures.ts";
+import { digest, F1, fence, T1, turn } from "./fixtures.ts";
 
-const reserved: LogicalTurnState = { tag: "reserved", turn: T1, fence: F1 };
-const started: TurnJournal = { status: "started", turn: T1 };
-const completed: TurnJournal = { status: "completed", turn: T1 };
-const missing: TurnJournal = { status: "missing" };
+const rows = {
+  reserved: { tag: "reserved", turn: T1, fence: F1 },
+  committed: { tag: "committed", turn: T1, fence: F1, digest: digest("a") },
+  abandoned: { tag: "abandoned", turn: T1, reason: "fresh_rehydration" },
+} as const satisfies Record<string, LogicalTurnState>;
 
-/** A new attempt of the run that held the turn, and a successor run of the same assignment. */
-const sameRun = (native: RecoverySession["native"]): RecoverySession => ({ runId: F1.runId, native });
-const successor = (native: RecoverySession["native"]): RecoverySession => ({
-  runId: fence("r2", "att1", 1).runId,
-  native,
+const journals = {
+  missing: { status: "missing" },
+  started: { status: "started", turn: T1 },
+  completed: { status: "completed", turn: T1 },
+} as const satisfies Record<string, TurnJournal>;
+
+/** A run whose current fence is live, last bumped for a new attempt. */
+const live = (runId: string, attemptId: string, generation: number): RecoveringRun => ({
+  current: { tag: "live", fence: fence(runId, attemptId, generation) },
+  bump: "new_attempt",
+  predecessorId: null,
+});
+const newAttempt = live("r1", "att2", 2);
+const successor: RecoveringRun = { ...live("r2", "att1", 1), predecessorId: F1.runId };
+const runs = { same: newAttempt, successor };
+
+type Outcome = RecoveryPlan | RecoveryRefused;
+const committed: Outcome = { action: "committed" };
+const nextTurn: Outcome = { action: "rehydrate", continuation: null };
+const returned: Outcome = { action: "return", continuation: "adopt_completed_journal" };
+const resumed: Outcome = { action: "resume", continuation: "adopt_native_resume" };
+const transfer: Outcome = { action: "resume", continuation: "transfer_to_successor_native" };
+const fresh: Outcome = { action: "rehydrate", continuation: "fresh_rehydration" };
+const failover: Outcome = { action: "rehydrate", continuation: "failover_fresh_session" };
+const refused: Outcome = { rejected: "completed_journal_of_another_run" };
+
+type Line = [keyof typeof rows, keyof typeof runs, keyof typeof journals, Outcome, Outcome, Outcome, Outcome];
+/** The last four columns: session resumable without and with resume across runs, then session gone, the same. */
+const table: readonly Line[] = [
+  ["reserved", "same", "missing", resumed, resumed, fresh, fresh],
+  ["reserved", "same", "started", resumed, resumed, fresh, fresh],
+  ["reserved", "same", "completed", returned, returned, returned, returned],
+  ["reserved", "successor", "missing", failover, transfer, failover, failover],
+  ["reserved", "successor", "started", failover, transfer, failover, failover],
+  ["reserved", "successor", "completed", failover, refused, failover, failover],
+  ["committed", "same", "missing", committed, committed, committed, committed],
+  ["committed", "same", "started", committed, committed, committed, committed],
+  ["committed", "same", "completed", committed, committed, committed, committed],
+  ["committed", "successor", "missing", committed, committed, committed, committed],
+  ["committed", "successor", "started", committed, committed, committed, committed],
+  ["committed", "successor", "completed", committed, committed, committed, committed],
+  ["abandoned", "same", "missing", nextTurn, nextTurn, nextTurn, nextTurn],
+  ["abandoned", "same", "started", nextTurn, nextTurn, nextTurn, nextTurn],
+  ["abandoned", "same", "completed", nextTurn, nextTurn, nextTurn, nextTurn],
+  ["abandoned", "successor", "missing", nextTurn, nextTurn, nextTurn, nextTurn],
+  ["abandoned", "successor", "started", nextTurn, nextTurn, nextTurn, nextTurn],
+  ["abandoned", "successor", "completed", nextTurn, nextTurn, nextTurn, nextTurn],
+];
+
+const outcome = (...args: Parameters<typeof recoveryPlan>): Outcome => {
+  const plan = recoveryPlan(...args);
+  return plan.ok ? plan.value : plan.error;
+};
+
+// Why: a wrong cell loses staged work, repeats finished model work or publishes twice after a crash, so every
+// combination of the facts has its whole expected plan here.
+test("every combination of row, run, journal, session and capability has its plan", () => {
+  for (const [row, run, journal, ...expected] of table) {
+    const actual = (["resumable", "gone"] as const).flatMap((native) =>
+      [false, true].map((nativeResumeAcrossRuns) =>
+        outcome(journals[journal], { ...runs[run], native }, rows[row], { nativeResumeAcrossRuns }),
+      ),
+    );
+    assert.deepEqual(actual, expected, `${row}, ${run}, ${journal}`);
+  }
 });
 
-/** An adapter that cannot resume a session from another run's harness home, and one that can. */
-const noCrossRun: RecoveryCapabilities = { nativeResumeAcrossRuns: false };
-const crossRun: RecoveryCapabilities = { nativeResumeAcrossRuns: true };
-
-// Why: a crash before the journal completed, with the native session still there, must resume natively and keep
-// the logical turn and its staged rows; abandoning it would lose the work and re-ask every staged request.
-test("before the journal completes, a resumable session resumes natively and reuses the turn", () => {
-  assert.deepEqual(recoveryPlan(started, sameRun("resumable"), reserved, noCrossRun), {
-    ok: true,
-    value: { action: "resume", continuation: "adopt_native_resume" },
-  });
-});
-
-// Why: when the session is gone, or the provider changed (a successor on a fresh session), the turn cannot be
-// continued; it must be abandoned so nothing of it is published and a fresh session reserves the next turn.
-test("before the journal completes, a lost session or a changed provider rehydrates and abandons the turn", () => {
-  for (const journal of [started, missing]) {
-    assert.deepEqual(recoveryPlan(journal, sameRun("gone"), reserved, crossRun), {
-      ok: true,
-      value: { action: "rehydrate", continuation: "fresh_rehydration" },
+// Why: a journal of another turn proves nothing about a reserved one, so adopting it would commit the wrong result;
+// a final row needs no journal, so it still answers.
+test("a journal of another turn is refused only while the row is reserved", () => {
+  const plan = (row: LogicalTurnState) =>
+    outcome({ status: "started", turn: turn(2) }, { ...newAttempt, native: "resumable" }, row, {
+      nativeResumeAcrossRuns: true,
     });
-    assert.deepEqual(recoveryPlan(journal, successor("gone"), reserved, crossRun), {
-      ok: true,
-      value: { action: "rehydrate", continuation: "failover_fresh_session" },
-    });
+  assert.deepEqual(plan(rows.reserved), { rejected: "journal_of_another_turn" });
+  assert.deepEqual(plan(rows.committed), committed);
+  assert.deepEqual(plan(rows.abandoned), nextTurn);
+});
+
+/** Runs that may not take over the turn `r1` reserved in its first attempt, and why. */
+const intruders: readonly [string, RecoveringRun, "not_a_new_attempt" | "not_a_successor"][] = [
+  ["the attempt that reserved it", live("r1", "att1", 2), "not_a_new_attempt"],
+  ["an attempt older than the reservation", live("r1", "att0", 1), "not_a_new_attempt"],
+  ["a new attempt stopped since", { ...live("r1", "att2", 3), bump: "stop" }, "not_a_new_attempt"],
+  [
+    "a run already replaced",
+    { ...newAttempt, current: { tag: "terminal", fence: fence("r1", "att2", 3) } },
+    "not_a_new_attempt",
+  ],
+  ["a run with no link to it", live("r3", "att1", 1), "not_a_successor"],
+  [
+    "a successor of another run",
+    { ...live("r3", "att1", 1), predecessorId: successor.current.fence.runId },
+    "not_a_successor",
+  ],
+];
+
+// Why: after a stop, a revocation or a replacement the turn must end abandoned; a holder that is not a recovery could
+// otherwise plan or apply an adoption and commit it.
+test("only a new attempt or the linked successor recovers the turn", () => {
+  for (const [who, run, rejected] of intruders) {
+    const session = { ...run, native: "resumable" } as const;
+    assert.deepEqual(
+      outcome(journals.started, session, rows.reserved, { nativeResumeAcrossRuns: true }),
+      { rejected },
+      who,
+    );
+    const kind = rejected === "not_a_successor" ? "transfer_to_successor_native" : "adopt_completed_journal";
+    const applied = continuation(rows.reserved, { continuation: kind, run });
+    assert.deepEqual(applied, { ok: false, error: { rejected } }, who);
   }
 });
 
-// Why: a completed journal already holds the turn's result; the new attempt must return it and commit, never run
-// the model again, whether or not the native session survived.
-test("after the journal completes, a new attempt returns the stored result", () => {
-  for (const native of ["resumable", "gone"] as const) {
-    assert.deepEqual(recoveryPlan(completed, sameRun(native), reserved, noCrossRun), {
-      ok: true,
-      value: { action: "return", continuation: "adopt_completed_journal" },
-    });
-  }
-});
+const continuations: readonly [string, LogicalTurnState, Continuation, LogicalTurnEvent | ContinuationRefused][] = [
+  [
+    "the new attempt records itself, so only it can commit the resumed turn",
+    rows.reserved,
+    { continuation: "adopt_native_resume", run: newAttempt },
+    { type: "adopt_native_resume", fence: newAttempt.current.fence },
+  ],
+  [
+    "the new attempt commits the stored result under its own fence",
+    rows.reserved,
+    { continuation: "adopt_completed_journal", run: newAttempt },
+    { type: "adopt_completed_journal", fence: newAttempt.current.fence },
+  ],
+  [
+    "the row moves to the successor, so the dead run can no longer commit it",
+    rows.reserved,
+    { continuation: "transfer_to_successor_native", run: successor },
+    { type: "transfer_to_successor_native", fence: successor.current.fence },
+  ],
+  [
+    "a lost session cannot continue the turn",
+    rows.reserved,
+    { continuation: "fresh_rehydration" },
+    { type: "fresh_rehydration" },
+  ],
+  [
+    "a successor's fresh session never inherits the turn",
+    rows.reserved,
+    { continuation: "failover_fresh_session" },
+    { type: "failover_fresh_session" },
+  ],
+  ["a stop or cancel publishes nothing", rows.reserved, { continuation: "stop_or_cancel" }, { type: "stop_or_cancel" }],
+  [
+    "a successor never adopts as if it were the same run",
+    rows.reserved,
+    { continuation: "adopt_completed_journal", run: successor },
+    { rejected: "not_a_new_attempt" },
+  ],
+  [
+    "a new attempt of the same run is not a transfer",
+    rows.reserved,
+    { continuation: "transfer_to_successor_native", run: newAttempt },
+    { rejected: "not_a_successor" },
+  ],
+  [
+    "a committed turn never moves",
+    rows.committed,
+    { continuation: "transfer_to_successor_native", run: successor },
+    { rejected: "turn_not_reserved" },
+  ],
+  [
+    "an abandoned turn is never revived",
+    rows.abandoned,
+    { continuation: "adopt_native_resume", run: newAttempt },
+    { rejected: "turn_not_reserved" },
+  ],
+];
 
-// Why: recovery reads the stored disposition first; a committed row ends the question, so nothing is run, resumed
-// or abandoned again, whatever the journal and session look like.
-test("a committed row returns the stored disposition and plans nothing", () => {
-  const committed: LogicalTurnState = { tag: "committed", turn: T1, fence: F1, digest: digest("a") };
-  for (const journal of [started, completed, missing]) {
-    for (const session of [sameRun("resumable"), successor("resumable")]) {
-      assert.deepEqual(recoveryPlan(journal, session, committed, crossRun), {
-        ok: true,
-        value: { action: "committed" },
-      });
-    }
-  }
-});
-
-// Why: a successor may take the reserved turn over only when its adapter can resume another run's native session;
-// claude-like adapters cannot, so for them every recovery of a successor must start a fresh session.
-test("only an adapter that resumes across runs lets a successor take the turn over", () => {
-  for (const journal of [started, completed, missing]) {
-    for (const session of [sameRun("resumable"), sameRun("gone"), successor("resumable"), successor("gone")]) {
-      const plan = recoveryPlan(journal, session, reserved, noCrossRun);
-      assert.notEqual(
-        plan.ok && "continuation" in plan.value ? plan.value.continuation : null,
-        "transfer_to_successor_native",
-      );
-    }
-  }
-  assert.deepEqual(recoveryPlan(started, successor("resumable"), reserved, crossRun), {
-    ok: true,
-    value: { action: "resume", continuation: "transfer_to_successor_native" },
-  });
-});
-
-// Why: a journal of another logical turn says nothing about this one; planning from it could adopt a result that
-// belongs to a different turn, so the plan must be refused.
-test("a journal of another turn is refused", () => {
-  const other: TurnJournal = { status: "completed", turn: turn(2) };
-  assert.deepEqual(recoveryPlan(other, sameRun("resumable"), reserved, crossRun), {
-    ok: false,
-    error: { rejected: "journal_of_another_turn" },
-  });
-});
-
-// Why: once runTurn's result is in history, or while the database is down at the checkpoint, the commit is an
-// ordinary retried call: no new attempt and no fence bump, or a working turn would be superseded for nothing.
-test("a commit that has not finished is retried under the same fence", () => {
-  const committing: TurnExecutionState = { tag: "committing", turn: T1, fence: F1 };
-  assert.deepEqual(accept(turnExecutionTransition, committing, { type: "commit_retry" }), {
-    state: committing,
-    effects: [{ type: "commit_turn", turn: T1, fence: F1 }],
-  });
-});
-
-// Why: an abandoned row is final; recovery must not try to continue it, only rehydrate a fresh session that
-// reserves the next turn, so a crash after the abandonment never revives the abandoned turn.
-test("an abandoned row rehydrates without moving the row again", () => {
-  const abandoned: LogicalTurnState = { tag: "abandoned", turn: T1, reason: "fresh_rehydration" };
-  assert.deepEqual(recoveryPlan(started, sameRun("resumable"), abandoned, crossRun), {
-    ok: true,
-    value: { action: "rehydrate", continuation: null },
-  });
-});
-
-/** The fence of the recovering run's new attempt, and of a successor run. */
-const F2 = fence("r1", "att2", 2);
-const S1 = fence("r2", "att1", 1);
-
-/** Applies a continuation to the reserved row and returns the row it leaves. */
-function continued(recovery: Continuation): LogicalTurnState {
-  const event = continuation(reserved, recovery);
-  if (!event.ok) throw new Error(`refused ${JSON.stringify(event.error)}`);
-  return accept(logicalTurnTransition, reserved, event.value).state;
-}
-
-// Why: a native resume in a new attempt keeps the logical turn and records the new attempt on it, so only that
-// attempt can commit the turn and its staged rows are adopted rather than asked again.
-test("a native resume in the same run keeps the turn reserved under the new attempt", () => {
-  assert.deepEqual(continued({ continuation: "adopt_native_resume", fence: F2 }), {
-    tag: "reserved",
-    turn: T1,
-    fence: F2,
-  });
-});
-
-// Why: after a recovery bump the old attempt's commit is superseded; the new attempt adopts the completed journal and
-// must be able to commit the same turn under its own fence, while the old fence can no longer commit it.
-test("a completed journal is adopted and committed under the new attempt's fence only", () => {
-  const adopted = continued({ continuation: "adopt_completed_journal", fence: F2 });
-  const current: RunFenceState = { tag: "live", fence: F2 };
-  const byOld = accept(logicalTurnTransition, adopted, { type: "commit", fence: F1, current, digest: digest("a") });
-  assert.deepEqual(byOld.state, adopted);
-  const byNew = accept(logicalTurnTransition, adopted, { type: "commit", fence: F2, current, digest: digest("a") });
-  assert.deepEqual(byNew.state, { tag: "committed", turn: T1, fence: F2, digest: digest("a") });
-});
-
-// Why: a fresh session in the same run cannot continue the turn; it must be abandoned so the next reservation takes
-// the next sequence and its staged rows are never published.
-test("a fresh rehydration in the same run abandons the turn", () => {
-  assert.deepEqual(continued({ continuation: "fresh_rehydration" }), {
-    tag: "abandoned",
-    turn: T1,
-    reason: "fresh_rehydration",
-  });
-});
-
-// Why: a successor that resumes the assignment's native session takes the turn over; the row moves to the successor's
-// fence, so the dead predecessor can no longer commit it.
-test("a successor resuming the native session takes the turn over under its own fence", () => {
-  assert.deepEqual(continued({ continuation: "transfer_to_successor_native", fence: S1 }), {
-    tag: "reserved",
-    turn: T1,
-    fence: S1,
-  });
-});
-
-// Why: a successor on a fresh session (failover, revocation, containment, binding removal) starts from a rehydration
-// brief; the predecessor's turn must be abandoned, never carried into the new session.
-test("a successor with a fresh session abandons the turn", () => {
-  assert.deepEqual(continued({ continuation: "failover_fresh_session" }), {
-    tag: "abandoned",
-    turn: T1,
-    reason: "failover_fresh_session",
-  });
-});
-
-// Why: a stop or a cancel ends the turn with nothing published; a resume must reserve the next turn, never reuse it.
-test("a stop or a cancel abandons the turn", () => {
-  assert.deepEqual(continued({ continuation: "stop_or_cancel" }), {
-    tag: "abandoned",
-    turn: T1,
-    reason: "stop_or_cancel",
-  });
-});
-
-// Why: a committed or abandoned turn is final; no continuation may reuse, transfer or abandon it again.
-test("a continuation of a final row is refused", () => {
-  const rows: readonly LogicalTurnState[] = [
-    { tag: "committed", turn: T1, fence: F1, digest: digest("a") },
-    { tag: "abandoned", turn: T1, reason: "stop_or_cancel" },
-  ];
-  for (const row of rows) {
-    assert.deepEqual(continuation(row, { continuation: "adopt_native_resume", fence: F2 }), {
-      ok: false,
-      error: { rejected: "turn_not_reserved" },
-    });
-  }
-});
-
-// Why: the fence names who takes the turn over; a same-run adoption needs a newer attempt of that run and a transfer
-// needs another run, or a stale attempt or the dead predecessor could end up holding the turn.
-test("a continuation whose fence does not fit it is refused", () => {
-  const cases: readonly [Continuation, string][] = [
-    [{ continuation: "adopt_native_resume", fence: F1 }, "not_a_new_attempt"],
-    [{ continuation: "adopt_completed_journal", fence: S1 }, "not_a_new_attempt"],
-    [{ continuation: "transfer_to_successor_native", fence: F2 }, "not_a_successor"],
-  ];
-  for (const [recovery, rejected] of cases) {
-    assert.deepEqual(continuation(reserved, recovery), { ok: false, error: { rejected } });
+// Why: each case names the harm its continuation prevents; a wrong event would hand the turn to the wrong attempt.
+test("a continuation becomes the event of the turn's row, or is refused", () => {
+  for (const [why, row, recovery, expected] of continuations) {
+    const event = continuation(row, recovery);
+    assert.deepEqual(event.ok ? event.value : event.error, expected, why);
   }
 });

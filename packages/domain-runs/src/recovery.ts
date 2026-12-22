@@ -2,16 +2,25 @@
 // Every input is a fact read under the new fence; the plan only names the continuation, the caller applies it.
 import { err, ok, type Result, type RunId } from "@acharapakha/factory-kernel";
 import type { LogicalTurnEvent, LogicalTurnState } from "./logical-turn.ts";
-import type { Fence, LogicalTurn } from "./types.ts";
+import type { RunFenceState } from "./run-fence.ts";
+import type { FenceBumpReason, LogicalTurn } from "./types.ts";
 
 /** The runner's journal of the unfinished turn: never written, written `started`, or renamed `completed`. */
 export type TurnJournal =
   { readonly status: "missing" } | { readonly status: "started" | "completed"; readonly turn: LogicalTurn };
 
-/** The run that recovers and what it finds of the turn's native session. */
-export interface RecoverySession {
-  /** The run that holds the turn's row is recovering itself; any other run of the assignment is a successor. */
-  readonly runId: RunId;
+/** The run that recovers the turn, as control storage records it. */
+export interface RecoveringRun {
+  /** Its run fence, read under its lock. */
+  readonly current: RunFenceState;
+  /** Why that fence was last bumped: only a new attempt recovers; after a stop or a revocation the turn is abandoned. */
+  readonly bump: FenceBumpReason;
+  /** The run it replaces, from the successor link (`null`: none). The link only joins runs of one assignment. */
+  readonly predecessorId: RunId | null;
+}
+
+/** The recovering run and what it finds of the turn's native session. */
+export interface RecoverySession extends RecoveringRun {
   /** Whether the recovering runtime can resume the turn's native session. */
   readonly native: "resumable" | "gone";
 }
@@ -35,20 +44,41 @@ export type RecoveryPlan =
   | { readonly action: "resume"; readonly continuation: "adopt_native_resume" | "transfer_to_successor_native" }
   | { readonly action: "rehydrate"; readonly continuation: "fresh_rehydration" | "failover_fresh_session" | null };
 
+/** Why a run may not take the turn over. */
+type TakeoverRefusal = "not_a_new_attempt" | "not_a_successor";
+
 export interface RecoveryRefused {
-  readonly rejected: "journal_of_another_turn";
+  readonly rejected: "journal_of_another_turn" | "completed_journal_of_another_run" | TakeoverRefusal;
 }
+
+type Reserved = Extract<LogicalTurnState, { tag: "reserved" }>;
 
 function sameTurn(a: LogicalTurn, b: LogicalTurn): boolean {
   return a.projectId === b.projectId && a.assignmentId === b.assignmentId && a.logicalTurnSeq === b.logicalTurnSeq;
 }
 
+/** Whether the run is a new attempt of the run that holds the turn, its linked successor, or neither. */
+function takeover(
+  row: Reserved,
+  { current, bump, predecessorId }: RecoveringRun,
+): Result<"same" | "successor", { readonly rejected: TakeoverRefusal }> {
+  const { fence } = current;
+  if (current.tag !== "live" || bump !== "new_attempt") return err({ rejected: "not_a_new_attempt" });
+  if (fence.runId !== row.fence.runId) {
+    return predecessorId === row.fence.runId ? ok("successor") : err({ rejected: "not_a_successor" });
+  }
+  return fence.attemptId !== row.fence.attemptId && fence.generation > row.fence.generation
+    ? ok("same")
+    : err({ rejected: "not_a_new_attempt" });
+}
+
 /**
- * The recovery plan for one unfinished turn. The stored row is read first: a committed row ends the question.
- * A new attempt of the same run adopts a completed journal, resumes a live native session only when the journal
- * shows the turn started, and otherwise rehydrates. A successor takes the turn over only when it can resume the
- * native session and the adapter resumes across runs; otherwise it starts fresh. A completed journal is never
- * adopted across runs.
+ * The recovery plan for one unfinished turn. The stored row is read first: a final row ends the question, whatever
+ * the journal says. A new attempt of the same run adopts a completed journal, else resumes a live native session
+ * (a journal never written is a crash before input, so the batch is presented again), else rehydrates. A successor
+ * takes the turn over only when it can resume the native session and the adapter resumes across runs; otherwise it
+ * starts fresh. If it could resume a turn whose journal is completed, the plan is refused: resuming would repeat
+ * finished model work, and only a new attempt of the same run adopts a completed journal.
  */
 export function recoveryPlan(
   journal: TurnJournal,
@@ -56,63 +86,57 @@ export function recoveryPlan(
   row: LogicalTurnState,
   caps: RecoveryCapabilities,
 ): Result<RecoveryPlan, RecoveryRefused> {
+  if (row.tag === "committed") return ok({ action: "committed" });
+  if (row.tag === "abandoned") return ok({ action: "rehydrate", continuation: null });
   if (journal.status !== "missing" && !sameTurn(journal.turn, row.turn)) {
     return err({ rejected: "journal_of_another_turn" });
   }
-  if (row.tag === "committed") return ok({ action: "committed" });
-  if (row.tag === "abandoned") return ok({ action: "rehydrate", continuation: null });
+  const run = takeover(row, session);
+  if (!run.ok) return run;
   const resumable = session.native === "resumable";
-  if (session.runId !== row.fence.runId) {
-    return ok(
-      resumable && caps.nativeResumeAcrossRuns
-        ? { action: "resume", continuation: "transfer_to_successor_native" }
-        : { action: "rehydrate", continuation: "failover_fresh_session" },
-    );
+  if (run.value === "successor") {
+    if (!resumable || !caps.nativeResumeAcrossRuns) {
+      return ok({ action: "rehydrate", continuation: "failover_fresh_session" });
+    }
+    return journal.status === "completed"
+      ? err({ rejected: "completed_journal_of_another_run" })
+      : ok({ action: "resume", continuation: "transfer_to_successor_native" });
   }
   if (journal.status === "completed") return ok({ action: "return", continuation: "adopt_completed_journal" });
-  // A missing journal means the turn never reached the runner, so a live session holds nothing of it to resume.
-  if (journal.status === "started" && resumable) return ok({ action: "resume", continuation: "adopt_native_resume" });
-  return ok({ action: "rehydrate", continuation: "fresh_rehydration" });
+  return ok(
+    resumable
+      ? { action: "resume", continuation: "adopt_native_resume" }
+      : { action: "rehydrate", continuation: "fresh_rehydration" },
+  );
 }
 
-/**
- * How an unfinished turn continues. The ones that keep the turn carry the fence that takes it over: a new attempt
- * of the same run, or the successor run.
- */
+/** How an unfinished turn continues. The ones that keep the turn name the run that takes it over. */
 export type Continuation =
   | {
       readonly continuation: "adopt_native_resume" | "adopt_completed_journal" | "transfer_to_successor_native";
-      readonly fence: Fence;
+      readonly run: RecoveringRun;
     }
   | { readonly continuation: "fresh_rehydration" | "failover_fresh_session" | "stop_or_cancel" };
 
 export interface ContinuationRefused {
-  readonly rejected: "turn_not_reserved" | "not_a_new_attempt" | "not_a_successor";
+  readonly rejected: "turn_not_reserved" | TakeoverRefusal;
 }
 
 /**
- * The `logical_turn` event that applies a continuation to the turn's row. Only a reserved row continues. A same-run
- * adoption needs a newer attempt of the run recorded on the row; a transfer needs another run's fence.
+ * The `logical_turn` event that applies a continuation to the turn's row. Only a reserved row continues, and the run
+ * is checked again here, because its fence may have moved since the plan.
  */
 export function continuation(
   row: LogicalTurnState,
   recovery: Continuation,
 ): Result<LogicalTurnEvent, ContinuationRefused> {
   if (row.tag !== "reserved") return err({ rejected: "turn_not_reserved" });
-  switch (recovery.continuation) {
-    case "adopt_native_resume":
-    case "adopt_completed_journal": {
-      const { fence } = recovery;
-      const newer = fence.runId === row.fence.runId && fence.generation > row.fence.generation;
-      return newer ? ok({ type: recovery.continuation, fence }) : err({ rejected: "not_a_new_attempt" });
-    }
-    case "transfer_to_successor_native": {
-      const { fence } = recovery;
-      return fence.runId === row.fence.runId
-        ? err({ rejected: "not_a_successor" })
-        : ok({ type: recovery.continuation, fence });
-    }
-    default:
-      return ok({ type: recovery.continuation });
+  if (!("run" in recovery)) return ok({ type: recovery.continuation });
+  const run = takeover(row, recovery.run);
+  if (!run.ok) return run;
+  const transfer = recovery.continuation === "transfer_to_successor_native";
+  if (transfer !== (run.value === "successor")) {
+    return err({ rejected: transfer ? "not_a_successor" : "not_a_new_attempt" });
   }
+  return ok({ type: recovery.continuation, fence: recovery.run.current.fence });
 }

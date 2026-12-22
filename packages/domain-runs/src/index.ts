@@ -5,6 +5,7 @@ export {
   type Continuation,
   type ContinuationRefused,
   continuation,
+  type RecoveringRun,
   type RecoveryCapabilities,
   type RecoveryPlan,
   type RecoveryRefused,
