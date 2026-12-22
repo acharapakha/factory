@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type ClientPrincipal, type Principal, validatePrincipal } from "@acharapakha/factory-contracts";
+import { type ClientPrincipal, validateClientPrincipal } from "@acharapakha/factory-contracts";
 import * as sdk from "@acharapakha/factory-contracts/sdk";
 
 const human = {
@@ -8,6 +8,8 @@ const human = {
   actor: { instanceId: "instance-1", actorId: "person-1", kind: "human" },
   principalScopeId: "person-scope",
   sessionId: "session-1",
+  accountId: "account-1",
+  clientId: "client-1",
   origin: "human",
   channel: "cli",
   verifiedOwnerChannel: true,
@@ -17,23 +19,30 @@ const run = {
   kind: "run",
   actor: { instanceId: "instance-1", actorId: "run-1", kind: "run" },
   principalScopeId: "run-scope",
-} as const satisfies Principal;
+} as const;
 
-// Why: verified authorship is available to server handlers through the internal entry.
-test("accepts a verified human client principal at the contracts root", () => {
-  assert.equal(validatePrincipal(human), true);
-  assert.equal(Object.hasOwn(sdk, "validatePrincipal"), false);
+// Why: a relay cannot attest the owner's authorship, even for a human actor.
+// @ts-expect-error a verified owner channel requires an actor with no relay
+const relayedOwner: ClientPrincipal = { ...human, actor: { ...human.actor, via: "relay-1" } };
+test("refuses relayed owner authorship", () => {
+  assert.equal(validateClientPrincipal(relayedOwner), false);
 });
 
-// Why: the authenticated run has a distinct identity and no client session.
-test("accepts a run principal", () => {
-  assert.equal(validatePrincipal(run), true);
+// Why: verified authorship is available to server handlers through the internal entry.
+test("accepts a verified human client principal with separate account and client IDs", () => {
+  assert.equal(validateClientPrincipal(human), true);
+  assert.equal(Object.hasOwn(sdk, "validateClientPrincipal"), false);
+});
+
+// Why: the gateway binds run identity separately.
+test("refuses a run principal", () => {
+  assert.equal(validateClientPrincipal(run), false);
 });
 
 // Why: a client can be authenticated before owner authorship has been verified.
 test("accepts a human session without a verified owner channel", () => {
   const { channel: _, ...session } = human;
-  assert.equal(validatePrincipal({ ...session, verifiedOwnerChannel: false }), true);
+  assert.equal(validateClientPrincipal({ ...session, verifiedOwnerChannel: false }), true);
 });
 
 const invalidPrincipals = [
@@ -60,12 +69,8 @@ const invalidPrincipals = [
     "the client port cannot authenticate a run identity",
     { ...human, actor: run.actor },
   ],
-  ["a human actor in a run principal", "run admission cannot carry a human identity", { ...run, actor: human.actor }],
-  [
-    "client session data in a run principal",
-    "run identity never carries an owner session",
-    { ...run, sessionId: human.sessionId },
-  ],
+  ["an invalid account ID", "account binding requires an opaque ID", { ...human, accountId: "" }],
+  ["an invalid client ID", "client binding requires an opaque ID", { ...human, clientId: "" }],
   ["an invalid stable scope", "command receipts need a valid authenticated key", { ...human, principalScopeId: "" }],
   ["extra principal fields", "authentication returns a closed identity shape", { ...human, permission: "owner" }],
   [
@@ -77,6 +82,6 @@ const invalidPrincipals = [
 
 for (const [name, why, value] of invalidPrincipals) {
   test(`refuses ${name} (${why})`, () => {
-    assert.equal(validatePrincipal(value), false);
+    assert.equal(validateClientPrincipal(value), false);
   });
 }

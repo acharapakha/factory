@@ -1,7 +1,7 @@
-import { type ClientPrincipal, type Principal, validatePrincipal } from "@acharapakha/factory-contracts";
+import { type ClientPrincipal, validateClientPrincipal } from "@acharapakha/factory-contracts";
 import type { ClientAuth, ClientAuthResult } from "@acharapakha/factory-ports/client-auth";
 
-type Login = { readonly principal: Principal; readonly expiresAt: number } | "unavailable";
+type Login = Readonly<{ principal: unknown; expiresAt: number; revoked?: boolean }> | "unavailable" | undefined;
 
 /** A request-bound fake over a synthetic login, with expiry in clock milliseconds. */
 export class FakeClientAuth implements ClientAuth<ClientPrincipal> {
@@ -15,13 +15,20 @@ export class FakeClientAuth implements ClientAuth<ClientPrincipal> {
 
   async authenticate(): Promise<ClientAuthResult<ClientPrincipal>> {
     if (this.#login === "unavailable") return { ok: false, error: "unavailable" };
+    if (typeof this.#login !== "object" || this.#login === null || this.#login.revoked === true) {
+      return { ok: false, error: "unauthenticated" };
+    }
+
+    let now: number;
+    try {
+      now = this.#now();
+    } catch {
+      return { ok: false, error: "unavailable" };
+    }
+    if (!Number.isFinite(now)) return { ok: false, error: "unavailable" };
+
     const { principal, expiresAt } = this.#login;
-    if (
-      Number.isFinite(expiresAt) &&
-      this.#now() < expiresAt &&
-      validatePrincipal(principal) &&
-      principal.kind === "client"
-    ) {
+    if (Number.isFinite(expiresAt) && now < expiresAt && validateClientPrincipal(principal)) {
       return { ok: true, value: principal };
     }
     return { ok: false, error: "unauthenticated" };

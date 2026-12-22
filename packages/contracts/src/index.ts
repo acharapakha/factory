@@ -22,7 +22,7 @@ export {
   type HumanStepRecipeName,
   type SetupGuide,
 } from "./human-desk.ts";
-export { type ClientPrincipal, type Principal, type RunPrincipal, validatePrincipal } from "./principal.ts";
+export { type ClientPrincipal, validateClientPrincipal } from "./principal.ts";
 export { decodeProblemCore, HTTP_STATUS, type KnownProblemCode, problemType } from "./problems.ts";
 export {
   checkAcceptedRevisionLabels,

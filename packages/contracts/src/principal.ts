@@ -11,10 +11,12 @@ export type ClientPrincipal = Readonly<{
   kind: "client";
   principalScopeId: Id;
   sessionId: Id;
+  accountId: Id;
+  clientId: Id;
 }> &
   (
     | Readonly<{
-        actor: ClientActor & { readonly kind: "human"; readonly onBehalfOf?: never };
+        actor: ClientActor & { readonly kind: "human"; readonly onBehalfOf?: never; readonly via?: never };
         origin: "human";
         verifiedOwnerChannel: true;
         channel: (typeof OWNER_CHANNELS)[number];
@@ -27,46 +29,33 @@ export type ClientPrincipal = Readonly<{
       }>
   );
 
-/** Run identity established by admission. The gateway holds the live run binding. */
-export type RunPrincipal = Readonly<{
-  kind: "run";
-  actor: Readonly<ActorRef> & { readonly kind: "run" };
-  principalScopeId: Id;
-}>;
-
-export type Principal = ClientPrincipal | RunPrincipal;
-
 function hasKeys(value: object, keys: readonly string[]): boolean {
   return Reflect.ownKeys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 }
 
-function isActor(value: unknown): value is ActorRef {
-  if (!validateActorRef(value)) return false;
-  const keys = ["instanceId", "actorId", "kind"];
-  if (value.onBehalfOf !== undefined) keys.push("onBehalfOf");
-  if (value.via !== undefined) keys.push("via");
-  return hasKeys(value, keys);
-}
-
-const identityKeys = ["kind", "actor", "principalScopeId"];
-const clientKeys = [...identityKeys, "sessionId", "origin", "verifiedOwnerChannel"];
+const clientKeys = [
+  "kind",
+  "actor",
+  "principalScopeId",
+  "sessionId",
+  "accountId",
+  "clientId",
+  "origin",
+  "verifiedOwnerChannel",
+];
 
 /** Checks the shape of an already authenticated identity before it is handed to consumers. */
-export function validatePrincipal(value: unknown): value is Principal {
+export function validateClientPrincipal(value: unknown): value is ClientPrincipal {
   if (
     value === null ||
     typeof value !== "object" ||
-    !("actor" in value && isActor(value.actor)) ||
-    !("principalScopeId" in value && validateId(value.principalScopeId)) ||
-    !("kind" in value)
-  ) {
-    return false;
-  }
-  if (value.kind === "run") return value.actor.kind === "run" && hasKeys(value, identityKeys);
-  if (
-    value.kind !== "client" ||
+    !("kind" in value && value.kind === "client") ||
+    !("actor" in value && validateActorRef(value.actor)) ||
     value.actor.kind === "run" ||
+    !("principalScopeId" in value && validateId(value.principalScopeId)) ||
     !("sessionId" in value && validateId(value.sessionId)) ||
+    !("accountId" in value && validateId(value.accountId)) ||
+    !("clientId" in value && validateId(value.clientId)) ||
     !("origin" in value) ||
     !("verifiedOwnerChannel" in value)
   ) {
@@ -82,7 +71,8 @@ export function validatePrincipal(value: unknown): value is Principal {
     value.verifiedOwnerChannel === true &&
     value.origin === "human" &&
     value.actor.kind === "human" &&
-    value.actor.onBehalfOf === undefined &&
+    !("onBehalfOf" in value.actor) &&
+    !("via" in value.actor) &&
     "channel" in value &&
     OWNER_CHANNELS.some((channel) => channel === value.channel) &&
     hasKeys(value, [...clientKeys, "channel"])
