@@ -25,8 +25,11 @@ test("a well-formed definition is valid", () => {
 // Why: a work type with no stage has nowhere for an item to start.
 test("a definition without stages is refused", () => {
   const result = validateWorkType({ ...definition, stages: [], edges: [] });
-  assert.ok(!result.ok);
-  assert.deepEqual(result.error[0], { error: "no_stages" });
+  // The initial stage is then undeclared too; both are reported.
+  assert.deepEqual(result, {
+    ok: false,
+    error: [{ error: "no_stages" }, { error: "unknown_initial_stage", stageId: "plan" }],
+  });
 });
 
 // Why: two stages with one id make every edge to that id ambiguous.
