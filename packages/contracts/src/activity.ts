@@ -41,10 +41,10 @@ const ACTIVITY_PAIR_CHECKS: {
       : ["fence belongs to another run or attempt"],
   "session.recordAssembly.v1": (input, output) => {
     if ("refused" in output) return [];
-    for (const key of ["projectId", "assignmentId", "runId", "attemptId", "sessionId", "provider"] as const) {
+    for (const key of ["projectId", "assignmentId", "sessionId", "provider"] as const) {
       if (input[key] !== output[key]) return [`receipt changed ${key}`];
     }
-    if (input.fence.generation !== output.generation) return ["receipt changed generation"];
+    if (!sameFence(input.fence, output)) return ["receipt changed fence"];
     if (input.resumeFromDigest !== undefined && input.resumeFromDigest !== output.assemblyDigest)
       return ["native resume changed assemblyDigest"];
     return [];
@@ -71,8 +71,8 @@ const ACTIVITY_PAIR_CHECKS: {
   },
   "session.readJournal.v1": (input, output) => {
     if (input.projectId !== output.projectId || input.runId !== output.runId) return ["journal belongs to another run"];
-    if (output.logicalTurn && !sameTurn(input.logicalTurn, output.logicalTurn)) return ["journal changed logicalTurn"];
-    return output.variant === "found" && output.kind === "turn" && output.fence?.attemptId !== input.originalAttemptId
+    if (!sameTurn(input.logicalTurn, output.logicalTurn)) return ["journal changed logicalTurn"];
+    return output.variant === "found" && output.fence.attemptId !== input.originalAttemptId
       ? ["journal belongs to another attempt"]
       : [];
   },

@@ -3,12 +3,13 @@ $id: urn:factory:session:AssemblyRequest:1
 title: AssemblyRequest
 $comment: "lifecycle: draft."
 description: >-
-  Record once per project and attemptId under the live fence. Verify all selectors against the stored
-  assignment, admission and runtime revision. Control reads the manifests, machine, role, settings, policy,
-  catalogue, revocations and credential evidence, runs assembleSession and stores its result before
-  returning a receipt. A native resume names the original assembly by resumeFromDigest and sessionId. Verify
-  continuity and record the adopting fence separately. Replay the stored receipt for an identical request.
-  Changed input conflicts.
+  Record once per project and fence. Reject a superseded fence before replay. For an identical retry,
+  return the stored AssemblyReceipt or AssemblyRefusal unchanged, including the order of errors. Changed
+  input conflicts. Verify new selectors against the stored assignment, admission and runtime revision.
+  Control reads the manifests, machine, role, settings, policy, catalogue, revocations and credential
+  evidence, runs assembleSession and stores the result before returning it. A native resume names the
+  original assembly by resumeFromDigest and sessionId. Verify continuity and record the adopting fence
+  separately.
 type: object
 additionalProperties: false
 required:
@@ -19,8 +20,6 @@ required:
   - fence
   - runtimeManifestRef
   - selectionRevision
-  - runId
-  - attemptId
   - sessionId
   - provider
   - profileId
@@ -34,8 +33,6 @@ properties:
   fence: { $ref: "urn:factory:common:Fence:1" }
   runtimeManifestRef: { $ref: "urn:factory:common:Id:1" }
   selectionRevision: { type: integer, minimum: 0, maximum: 9007199254740991 }
-  runId: { $ref: "urn:factory:common:RunId:1" }
-  attemptId: { $ref: "urn:factory:common:AttemptId:1" }
   sessionId: { $ref: "urn:factory:common:Id:1" }
   provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
   profileId: { $ref: "urn:factory:common:Id:1" }

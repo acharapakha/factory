@@ -3,13 +3,16 @@ $id: urn:factory:session:TurnReservationRequest:1
 title: TurnReservationRequest
 $comment: "lifecycle: draft."
 description: >-
-  Reserve once per live fence. For adoption lock and verify the exact prior reservation, a new attempt of
-  the same run at a higher generation and the native continuity or sealed completion evidence. Replay the
-  same turn on retry. Never allocate on failed adoption.
+  RunWorkflow supplies a fresh requestId for each reservation or adoption. Replay the same turn for an
+  identical retry in this project. Changed input for that ID conflicts. A new request never returns an
+  abandoned turn, even under the same live fence. For adoption lock and verify the exact prior reservation,
+  a new attempt of the same run at a higher generation and the native continuity or sealed completion
+  evidence. Never allocate on failed adoption.
 type: object
 additionalProperties: false
-required: [projectId, assignmentId, fence]
+required: [projectId, requestId, assignmentId, fence]
 properties:
+  requestId: { $ref: "urn:factory:common:Id:1" }
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
   assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
   fence: { $ref: "urn:factory:common:Fence:1" }

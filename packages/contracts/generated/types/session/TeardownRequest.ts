@@ -5,7 +5,7 @@ import type { ProjectId } from "../common/ProjectId.ts";
 import type { RunId } from "../common/RunId.ts";
 
 /**
- * Removes only the sandbox for projectId, runId, assignmentId and sessionId. The provisioning fence must name the same run. Teardown is safe to repeat after a stop or a newer fence and preserves the journal and workspace.
+ * Run under workflow control on the original provisioning host, even without an active slot or attempt. Verify the provisioning fence and remove only its sandbox for this project, run, assignment and session. Teardown is safe to repeat after a stop or a newer fence and preserves the journal and workspace.
  */
 export interface TeardownRequest {
   projectId: ProjectId;

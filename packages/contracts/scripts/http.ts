@@ -38,6 +38,7 @@ export interface Operation {
   readonly outputSchemaId: string;
   readonly resultSchemaId?: string;
   readonly pending?: true;
+  readonly noStore?: true;
 }
 
 const validate = new Ajv2020({ strict: true }).compile<{ operations: Operation[] }>(
@@ -240,6 +241,9 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
       [status]: {
         description: status === 202 ? "Accepted" : "OK",
         content: { "application/json": { schema: result } },
+        ...(o.noStore
+          ? { headers: { "Cache-Control": { required: true, schema: { type: "string", const: "no-store" } } } }
+          : {}),
       },
     };
     for (const code of problems) {

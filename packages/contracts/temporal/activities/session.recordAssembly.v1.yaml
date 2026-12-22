@@ -8,7 +8,7 @@ input: urn:factory:session:AssemblyRequest:1
 output:
   - urn:factory:session:AssemblyReceipt:1
   - urn:factory:session:AssemblyRefusal:1
-identity: attemptId
+identity: fence
 authority: activeAttempt
 evidence:
   - SessionAssembled

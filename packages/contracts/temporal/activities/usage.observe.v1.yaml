@@ -7,7 +7,7 @@ callers:
 input: urn:factory:usage:QuotaObservation:1
 output: urn:factory:usage:ObservationDisposition:1
 identity: none
-authority: activeAttempt
+authority: workflowControl
 evidence:
   - QuotaObserved
 failures:

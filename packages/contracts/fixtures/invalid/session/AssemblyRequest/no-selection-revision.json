@@ -10,8 +10,6 @@
       "generation": 3
     },
     "runtimeManifestRef": "rm-1",
-    "runId": "run-1",
-    "attemptId": "att-1",
     "sessionId": "sess-1",
     "provider": "provider-a",
     "profileId": "prof-1",

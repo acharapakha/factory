@@ -7,7 +7,7 @@ callers:
 input: urn:factory:session:QuotaPollRequest:1
 output: urn:factory:usage:QuotaObservation:1
 identity: none
-authority: activeAttempt
+authority: workflowControl
 evidence: []
 failures:
   - invalid_request

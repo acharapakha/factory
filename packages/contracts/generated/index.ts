@@ -1,3 +1,11 @@
+export type { AttachChangedEvent } from "./types/attach/AttachChangedEvent.ts";
+export type { AttachClosePayload } from "./types/attach/AttachClosePayload.ts";
+export type { AttachGrantToken } from "./types/attach/AttachGrantToken.ts";
+export type { AttachInstructionPayload } from "./types/attach/AttachInstructionPayload.ts";
+export type { AttachInteractivePayload } from "./types/attach/AttachInteractivePayload.ts";
+export type { AttachRunPhase } from "./types/attach/AttachRunPhase.ts";
+export type { AttachTarget } from "./types/attach/AttachTarget.ts";
+export type { AttachViewResponse } from "./types/attach/AttachViewResponse.ts";
 export type { BootstrapProblem } from "./types/bootstrap/BootstrapProblem.ts";
 export type { VersionsResponse } from "./types/bootstrap/VersionsResponse.ts";
 export type { AssessmentInput } from "./types/check-in/AssessmentInput.ts";
@@ -396,6 +404,16 @@ export type { LineageGrant } from "./types/work/LineageGrant.ts";
 export type { LinkedOutcome } from "./types/work/LinkedOutcome.ts";
 export type { OutcomeInputs } from "./types/work/OutcomeInputs.ts";
 export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
+export {
+  validateAttachChangedEvent,
+  validateAttachClosePayload,
+  validateAttachGrantToken,
+  validateAttachInstructionPayload,
+  validateAttachInteractivePayload,
+  validateAttachRunPhase,
+  validateAttachTarget,
+  validateAttachViewResponse,
+} from "./validators/attach.js";
 export { validateBootstrapProblem, validateVersionsResponse } from "./validators/bootstrap.js";
 export {
   validateAssessmentInput,

@@ -1,7 +1,6 @@
 {
   "value": {
     "variant": "found",
-    "kind": "turn",
     "projectId": "proj-1",
     "runId": "run-1",
     "logicalTurn": {
