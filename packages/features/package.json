@@ -10,6 +10,7 @@
     "./check-in/activities": "./check-in/src/activities/index.ts",
     "./context/activities": "./context/src/activities/index.ts",
     "./gateway/api": "./gateway/src/api/index.ts",
+    "./broker/activities": "./broker/src/activities/index.ts",
     "./human-desk/activities": "./human-desk/src/activities/index.ts",
     "./human-desk/workflows": "./human-desk/src/workflows/index.ts",
     "./pipeline/workflows": "./pipeline/src/workflows/index.ts",
