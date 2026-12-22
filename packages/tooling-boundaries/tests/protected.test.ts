@@ -7,7 +7,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { linkWorkspace } from "../src/index.ts";
+import { depcruiseRules, linkWorkspace } from "../src/index.ts";
 
 const PACKAGE = join(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "src/cli.ts");
@@ -53,7 +53,7 @@ test("C10 fails when an owner-less line follows a protected line", () => {
     writeFileSync(path, `${readFileSync(path, "utf8")}/packages/\n`);
     const run = boundaries("check", "--only", "C10", "--root", dir);
     assert.equal(run.status, 1, run.stdout);
-    assert.match(run.stdout, /^C10 protected-glob-unowned \.github\/CODEOWNERS: line 14 "\/packages\/" has no owner/m);
+    assert.match(run.stdout, /^C10 protected-glob-unowned \.github\/CODEOWNERS: line 15 "\/packages\/" has no owner/m);
   });
 });
 
@@ -157,5 +157,42 @@ test("with no committed rule file, a loosened rule shows as its charter and a mi
     assert.equal(missing.status, 1, missing.stdout);
     assert.match(missing.stdout, /^C1 charter-missing packages\/feature-session\/CHARTER\.md: /m);
     assert.match(missing.stdout, /^C2 unavailable: no valid charter in packages\/feature-session/m);
+  });
+});
+
+// Why: discovery decides what every check sees. A unit it drops is checked by none of them,
+// so an edit that hides one must stop the gate, not pass it.
+test("a workspace that hides a unit is refused, and pnpm-workspace.yaml is a protected path", () => {
+  withClean((dir) => {
+    git(dir, "init", "-q");
+    commitAll(dir, "base");
+    const base = git(dir, "rev-parse", "HEAD").trim();
+    const refused = (reason: string): void => {
+      const run = boundaries("check", "--only", "C1", "--root", dir);
+      assert.equal(run.status, 1, run.stdout);
+      assert.ok(run.stdout.startsWith(`C1 unavailable: ${reason}`), run.stdout);
+    };
+
+    write(dir, "pnpm-workspace.yaml", "packages:\n  - apps/*\n");
+    refused("pnpm-workspace.yaml has no packages/* pattern");
+    write(dir, "pnpm-workspace.yaml", "packages:\n  - packages/*\n");
+    refused("pnpm-workspace.yaml has no apps/* pattern");
+    commitAll(dir, "drop an area");
+    assert.match(boundaries("protected", "--base", base, "--root", dir).stdout, /^pnpm-workspace\.yaml$/m);
+
+    git(dir, "checkout", "-q", base, "--", "pnpm-workspace.yaml");
+    rmSync(join(dir, "apps/api/package.json"));
+    refused("apps/api has a CHARTER.md but no package.json");
+  });
+});
+
+// Why: a charter whose kind disagrees with its folder is schema-valid, yet drops the folder's
+// rules; the rules for a run by hand must not be built from it.
+test("the rules for a run by hand are refused while C1 fails", () => {
+  withClean((dir) => {
+    assert.ok(depcruiseRules(dir).forbidden.some((rule) => rule.name === "app-not-to-domain"));
+    const charter = join(dir, "apps/api/CHARTER.md");
+    writeFileSync(charter, readFileSync(charter, "utf8").replace("kind: app", "kind: tooling"));
+    assert.throws(() => depcruiseRules(dir), /apps\/api\/CHARTER\.md: declares tooling "api"/);
   });
 });

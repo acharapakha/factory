@@ -13,6 +13,7 @@ import { err, ok, type Result } from "@acharapakha/factory-kernel";
 import { renderAllowlists } from "./bundle.ts";
 import { callsDirs, renderCalls } from "./calls.ts";
 import { type CharterFrontMatter, validCharters } from "./charter.ts";
+import { checkCharters } from "./checks.ts";
 import { type DepcruiseConfig, depcruiseConfig } from "./imports.ts";
 import { renderPurity } from "./purity.ts";
 import { discover, type Unit } from "./workspace.ts";
@@ -43,11 +44,15 @@ export function render(root: string, units: readonly Unit[]): ReadonlyMap<string
 /**
  * C3's dependency-cruiser options and rules, built from the charters at call time as
  * check C3 builds them, for running dependency-cruiser by hand (`.dependency-cruiser.cjs`).
- * Throws while any unit lacks a valid charter.
+ * Throws while check C1 has a finding: a charter that disagrees with its folder is valid on
+ * its own, and would drop the folder's rules.
  */
 export function depcruiseRules(root: string): DepcruiseConfig {
   const units = discover(root);
   if (!units.ok) throw new Error(units.error);
+  const findings = checkCharters(root, units.value);
+  if (findings.length > 0)
+    throw new Error(`check C1 fails; fix it first:\n${findings.map((f) => `${f.file}: ${f.detail}`).join("\n")}`);
   return depcruiseConfig(units.value, allCharters(root, units.value));
 }
 

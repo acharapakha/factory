@@ -14,6 +14,7 @@ export const PROTECTED_GLOBS = [
   "packages/domain-policy/**",
   ".dependency-cruiser.cjs",
   "biome.json",
+  "pnpm-workspace.yaml",
   "packages/contracts/schemas/**",
   "packages/contracts/published/**",
   "packages/contracts/scripts/frozen.ts",
