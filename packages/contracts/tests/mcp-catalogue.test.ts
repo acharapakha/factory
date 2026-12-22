@@ -2,14 +2,14 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { checkRules, validateToolInput } from "@acharapakha/factory-contracts";
 import catalogue from "../documents/mcp-catalogue.v1.json" with { type: "json" };
 import ask from "../fixtures/invalid/tools/PipelineAskInput/nx-human-deadline.json" with { type: "json" };
 import send from "../fixtures/invalid/tools/PipelineSendInput/nx-mismatched-body.json" with { type: "json" };
+import { copyInputs, documentFindings } from "./document-fixture.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "scripts", "cli.ts");
@@ -18,25 +18,6 @@ const CATALOGUE = join("documents", "mcp-catalogue.v1.json");
 
 function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-/** A copy of what the tools check reads, to break without touching the real tree. */
-function copyOfPackage(): string {
-  const dir = mkdtempSync(join(tmpdir(), "contracts-tools-"));
-  for (const part of [
-    "package.json",
-    "schemas",
-    "settings",
-    "generated",
-    "events",
-    "mcp",
-    "http",
-    "temporal",
-    "documents",
-  ]) {
-    cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
-  }
-  return dir;
 }
 
 /** The rule and file of each finding of `check --only <check>` on `root`. */
@@ -54,7 +35,7 @@ function findings(root: string, check = "tools"): { readonly code: number | null
 
 /** Runs `check --only tools` on a copy whose tools.yaml has `from` replaced by `to`. */
 function withTools(from: string, to: string, edit?: (dir: string) => void): ReturnType<typeof findings> {
-  const dir = copyOfPackage();
+  const dir = copyInputs("mcp");
   try {
     edit?.(dir);
     const text = readFileSync(join(dir, TOOLS), "utf8");
@@ -288,13 +269,14 @@ test("a pending tool whose shapes are servable fails the tools check", () => {
 
 // Why: documents/ is generated; a hand edit, a forgotten regeneration or a stray file must fail freshness.
 test("an edited or extra catalogue fails the freshness check", () => {
-  const dir = copyOfPackage();
+  const dir = copyInputs("mcp", { documents: true });
   try {
     writeFileSync(join(dir, CATALOGUE), `${readFileSync(join(dir, CATALOGUE), "utf8")} `);
     writeFileSync(join(dir, "documents", "mcp-catalogue.v2.json"), "{}\n");
-    const r = findings(dir, "freshness");
-    assert.equal(r.code, 1);
-    assert.deepEqual(r.found, ["stale documents/mcp-catalogue.v1.json", "extra documents/mcp-catalogue.v2.json"]);
+    assert.deepEqual(documentFindings(dir, "mcp"), [
+      "stale documents/mcp-catalogue.v1.json",
+      "extra documents/mcp-catalogue.v2.json",
+    ]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -302,11 +284,11 @@ test("an edited or extra catalogue fails the freshness check", () => {
 
 // Why: the tool contract must not disappear silently, whether the catalogue is left behind or deleted too.
 test("deleting tools.yaml fails the gate, with or without the generated catalogue", () => {
-  const dir = copyOfPackage();
+  const dir = copyInputs("temporal", { documents: true });
   try {
     rmSync(join(dir, TOOLS));
     assert.deepEqual(findings(dir).found, ["missing mcp/tools.yaml"]);
-    assert.deepEqual(findings(dir, "freshness").found, [
+    assert.deepEqual(documentFindings(dir, "temporal"), [
       "stale documents/catalogue.json",
       "extra documents/mcp-catalogue.v1.json",
     ]);

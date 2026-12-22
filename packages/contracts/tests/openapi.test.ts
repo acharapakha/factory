@@ -1,14 +1,14 @@
 // HTTP declarations through the contracts CLI and the published documents.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
 import publicApi from "../documents/openapi.public.v1.json" with { type: "json" };
 import type { ToolCatalogueEntry } from "../generated/index.ts";
-import type { Operation } from "../scripts/http.ts";
+import { HTTP_DOCUMENTS, type Operation } from "../scripts/http.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "scripts", "cli.ts");
@@ -268,42 +268,52 @@ test("the client cannot become a thenable or replace its polling method", () => 
 });
 
 function generated(text: string, exercise: string) {
+  // The full gate verifies the committed outputs. Only renamed operations need
+  // a new HTTP build. Keep each client in a fresh process for fetch isolation.
+  if (text === operations) return exerciseClient(PACKAGE, exercise);
   const dir = mkdtempSync(join(tmpdir(), "contracts-sdk-"));
   try {
-    // The SDK's cross-field rules import the schema registry emitted with the Temporal declarations.
-    for (const part of ["schemas", "settings", "http", "temporal", "src"])
-      cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
-    symlinkSync(join(PACKAGE, "node_modules"), join(dir, "node_modules"), "dir");
+    for (const part of ["schemas", "settings", "generated", "node_modules"])
+      symlinkSync(join(PACKAGE, part), join(dir, part), "dir");
+    mkdirSync(join(dir, "http"));
     writeFileSync(join(dir, FILE), text);
-    const r = spawnSync(process.execPath, [CLI, "generate", "--root", dir], { encoding: "utf8" });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    cpSync(join(PACKAGE, "fixtures/valid/commands/CommandReceipt/accepted-pending.json"), join(dir, "receipt.json"));
-    const run = spawnSync(
-      process.execPath,
-      [
-        "--input-type=module",
-        "-e",
-        `
-      import assert from "node:assert/strict";
-      import { createClient } from "./src/sdk.ts";
-      import fixture from "./receipt.json" with {type:"json"};
-      const client=createClient({baseUrl:"https://factory.example",token:"example",projectId:"proj-1"});
-      ${exercise}
-    `,
-      ],
-      { cwd: dir, encoding: "utf8" },
-    );
-    assert.equal(run.status, 0, run.stderr);
-    return readFileSync(join(dir, "documents/openapi.public.v1.json"), "utf8");
+    const built = HTTP_DOCUMENTS.build(dir);
+    assert.deepEqual(built.findings, []);
+    // Relative imports must resolve to the variant SDK and the shared schema registry.
+    for (const part of ["src", "documents"]) cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
+    assert.ok(built.documents.has("documents/sdk.ts"));
+    for (const [path, content] of built.documents) writeFileSync(join(dir, path), content);
+    return exerciseClient(dir, exercise);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function exerciseClient(dir: string, exercise: string) {
+  const run = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+      import assert from "node:assert/strict";
+      import { createClient } from "./src/sdk.ts";
+      import fixture from ${JSON.stringify(join(PACKAGE, "fixtures/valid/commands/CommandReceipt/accepted-pending.json"))} with {type:"json"};
+      const client=createClient({baseUrl:"https://factory.example",token:"example",projectId:"proj-1"});
+      ${exercise}
+    `,
+    ],
+    { cwd: dir, encoding: "utf8" },
+  );
+  assert.equal(run.status, 0, run.stderr);
+  return readFileSync(join(dir, "documents/openapi.public.v1.json"), "utf8");
 }
 
 test("helper names cannot shadow path encoding", () => {
   generated(
     operations.replace("GetSpend", "Segment"),
     `
+    assert.equal(typeof client.segment,"function");
     globalThis.fetch=async url=>{
       assert.equal(url,"https://factory.example/v1/projects/proj-1/commands/cmd-1");
       return Response.json(fixture.value);

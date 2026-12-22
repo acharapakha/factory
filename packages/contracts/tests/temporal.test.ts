@@ -6,8 +6,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { parse as parseJs } from "acorn";
@@ -38,6 +37,7 @@ import {
   updateNames,
   updates,
 } from "../src/temporal.ts";
+import { copyInputs, documentFindings } from "./document-fixture.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "scripts", "cli.ts");
@@ -47,25 +47,6 @@ const TEMPORAL_ENTRY = join(PACKAGE, "src", "temporal.ts");
 
 function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-/** A copy of the package files the temporal and freshness checks read. */
-function copyOfPackage(): string {
-  const dir = mkdtempSync(join(tmpdir(), "contracts-temporal-"));
-  for (const part of [
-    "package.json",
-    "schemas",
-    "settings",
-    "generated",
-    "events",
-    "mcp",
-    "http",
-    "temporal",
-    "documents",
-  ]) {
-    cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
-  }
-  return dir;
 }
 
 /** Runs `contracts check --only <check>` on `root` and returns exit code and `rule file` pairs. */
@@ -86,7 +67,7 @@ function findings(
 
 /** Runs `check --only temporal` on a copy after editing one declaration file. */
 function withDeclEdit(relPath: string, edit: (text: string) => string): ReturnType<typeof findings> {
-  const dir = copyOfPackage();
+  const dir = copyInputs("temporal");
   try {
     const file = join(dir, relPath);
     writeFileSync(file, edit(readFileSync(file, "utf8")));
@@ -1141,7 +1122,7 @@ test("migration requires one scoped command or trigger, independently of the pla
 });
 
 test("declaring a pending Temporal name fails until it is removed from the list", (t) => {
-  const dir = copyOfPackage();
+  const dir = copyInputs("temporal");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const rel = "temporal/activities/releases.selfTest.v1.yaml";
   const source = readFileSync(join(dir, "temporal/activities/session.fenceAttempt.v1.yaml"), "utf8");
@@ -1400,15 +1381,13 @@ test("kind-specific rules reject a signal with an output or an activity without 
 // Why: generated Temporal outputs must stay fresh; hand-editing temporal.ts or catalogue.json or
 // deleting temporal/ must fail the gate.
 test("edited temporal outputs fail freshness and deleting temporal/ fails the temporal check", () => {
-  const dir = copyOfPackage();
+  const dir = copyInputs("temporal", { documents: true });
   try {
     writeFileSync(
       join(dir, "documents", "catalogue.json"),
       `${readFileSync(join(dir, "documents", "catalogue.json"), "utf8")} `,
     );
-    const stale = findings(dir, "freshness");
-    assert.equal(stale.code, 1);
-    assert.deepEqual(stale.found, ["stale documents/catalogue.json"]);
+    assert.deepEqual(documentFindings(dir, "temporal"), ["stale documents/catalogue.json"]);
 
     rmSync(join(dir, "temporal"), { recursive: true, force: true });
     const missing = findings(dir, "temporal");
