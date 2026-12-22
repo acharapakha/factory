@@ -1,0 +1,28 @@
+{
+  "description": "two entries share usage ID use-1, so a correction of it is ambiguous",
+  "rejectedBy": "correction-chain",
+  "entries": [
+    {
+      "usageId": "use-1",
+      "projectId": "proj-1",
+      "itemId": "item-1",
+      "runId": "run-1",
+      "providerAccountRef": "acct-1",
+      "observationRef": "ev-2",
+      "quantity": 1200,
+      "unit": "tokens",
+      "measurementQuality": "measured"
+    },
+    {
+      "usageId": "use-1",
+      "projectId": "proj-1",
+      "itemId": "item-1",
+      "runId": "run-1",
+      "providerAccountRef": "acct-1",
+      "observationRef": "ev-2",
+      "quantity": 99,
+      "unit": "tokens",
+      "measurementQuality": "measured"
+    }
+  ]
+}

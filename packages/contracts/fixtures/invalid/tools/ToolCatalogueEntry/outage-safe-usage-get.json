@@ -1,0 +1,19 @@
+{
+  "value": {
+    "name": "usage_get",
+    "version": "1.0.0",
+    "inputSchemaId": "urn:factory:evidence:EvidenceBody:1",
+    "outputSchemaId": "urn:factory:usage:SpendRollup:1",
+    "owner": "accounting",
+    "requiredScope": "usage.read",
+    "actors": ["run"],
+    "audience": "run",
+    "idempotency": ["R"],
+    "labels": [],
+    "reach": ["local"],
+    "effects": [],
+    "failures": ["attempt_superseded"],
+    "outageSafe": true
+  },
+  "rejectedBy": "tool-outage-safe"
+}

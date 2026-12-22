@@ -42,6 +42,10 @@ export type { StepDisposition } from "./types/effects/StepDisposition.ts";
 export type { Aggregate } from "./types/events/Aggregate.ts";
 export type { StreamCursor } from "./types/events/StreamCursor.ts";
 export type { StreamSnapshot } from "./types/events/StreamSnapshot.ts";
+export type { EvidenceAcceptance } from "./types/evidence/EvidenceAcceptance.ts";
+export type { EvidenceBody } from "./types/evidence/EvidenceBody.ts";
+export type { Observation } from "./types/evidence/Observation.ts";
+export type { WorkContext } from "./types/evidence/WorkContext.ts";
 export type { ContractConsumer } from "./types/inventory/ContractConsumer.ts";
 export type { ContractLifecycleState } from "./types/inventory/ContractLifecycleState.ts";
 export type { HistoricalRepresentation } from "./types/inventory/HistoricalRepresentation.ts";
@@ -91,6 +95,19 @@ export type { SettingsSnapshotRequest } from "./types/settings/SettingsSnapshotR
 export type { SettingsSnapshotResult } from "./types/settings/SettingsSnapshotResult.ts";
 export type { SettingsValues } from "./types/settings/SettingsValues.ts";
 export type { SettingsWriteCommand } from "./types/settings/SettingsWriteCommand.ts";
+export type { AssessmentOutcome } from "./types/tools/AssessmentOutcome.ts";
+export type { CheckInReport } from "./types/tools/CheckInReport.ts";
+export type { LeaseDisposition } from "./types/tools/LeaseDisposition.ts";
+export type { LeaseRequest } from "./types/tools/LeaseRequest.ts";
+export type { ProposalReceipt } from "./types/tools/ProposalReceipt.ts";
+export type { StagedReportReceipt } from "./types/tools/StagedReportReceipt.ts";
+export type { ToolCatalogueEntry } from "./types/tools/ToolCatalogueEntry.ts";
+export type { MeasurementQuality } from "./types/usage/MeasurementQuality.ts";
+export type { QuotaState } from "./types/usage/QuotaState.ts";
+export type { SpendRollup } from "./types/usage/SpendRollup.ts";
+export type { SpendTotal } from "./types/usage/SpendTotal.ts";
+export type { UsageEntry } from "./types/usage/UsageEntry.ts";
+export type { UsageQuantity } from "./types/usage/UsageQuantity.ts";
 export { validateBootstrapProblem, validateVersionsResponse } from "./validators/bootstrap.js";
 export {
   validateCommandDecline,
@@ -138,6 +155,12 @@ export {
   validateStepDisposition,
 } from "./validators/effects.js";
 export { validateAggregate, validateStreamCursor, validateStreamSnapshot } from "./validators/events.js";
+export {
+  validateEvidenceAcceptance,
+  validateEvidenceBody,
+  validateObservation,
+  validateWorkContext,
+} from "./validators/evidence.js";
 export {
   validateContractConsumer,
   validateContractLifecycleState,
@@ -197,3 +220,20 @@ export {
   validateSettingsPatchForWorkType,
   validateSettingsWriteCommand,
 } from "./validators/settings-patch.js";
+export {
+  validateAssessmentOutcome,
+  validateCheckInReport,
+  validateLeaseDisposition,
+  validateLeaseRequest,
+  validateProposalReceipt,
+  validateStagedReportReceipt,
+  validateToolCatalogueEntry,
+} from "./validators/tools.js";
+export {
+  validateMeasurementQuality,
+  validateQuotaState,
+  validateSpendRollup,
+  validateSpendTotal,
+  validateUsageEntry,
+  validateUsageQuantity,
+} from "./validators/usage.js";

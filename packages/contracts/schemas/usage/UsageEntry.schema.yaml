@@ -1,0 +1,25 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:usage:UsageEntry:1
+title: UsageEntry
+description: >-
+  One measured, reported or estimated use of a provider account by a run. An unknown cost is absent, never
+  zero and never null. A correction is a new entry naming the entry it corrects in correctionOf, never itself
+  (rule usage-correction); readers apply it once. A history of entries is checked as a whole by
+  checkUsageCorrections (rule correction-chain). observationRef names the observation it was measured from, which keeps its RPC, CLI or
+  stream origin.
+type: object
+additionalProperties: false
+required: [usageId, projectId, itemId, runId, providerAccountRef, observationRef, quantity, unit, measurementQuality]
+properties:
+  usageId: { $ref: "urn:factory:common:Id:1" }
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  attemptId: { $ref: "urn:factory:common:AttemptId:1" }
+  providerAccountRef: { $ref: "urn:factory:common:Id:1" }
+  observationRef: { $ref: "urn:factory:common:Id:1" }
+  quantity: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  unit: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  cost: { $ref: "urn:factory:common:Money:1" }
+  measurementQuality: { $ref: "urn:factory:usage:MeasurementQuality:1" }
+  correctionOf: { $ref: "urn:factory:common:Id:1" }

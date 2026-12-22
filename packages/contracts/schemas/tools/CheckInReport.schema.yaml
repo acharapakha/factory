@@ -1,0 +1,25 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:CheckInReport:1
+title: CheckInReport
+$comment: >-
+  lifecycle: draft. A provisional versioned shape: the exact check-in questions are reserved for the
+  check-in part, which sets the final fields before this moves to published.
+description: >-
+  A run's own report for a check-in trigger. It is an assertion, never a substitute for objective evidence,
+  and an absent report is itself a typed assessment input. Every reference carries its labels.
+type: object
+additionalProperties: false
+required: [schemaVersion, triggerId, evidenceRefs]
+properties:
+  schemaVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  triggerId: { $ref: "urn:factory:common:Id:1" }
+  onTrack: { type: boolean }
+  blocked: { type: boolean }
+  looping: { type: boolean }
+  alternativesTried: { type: integer, minimum: 0, maximum: 1000 }
+  summaryRef: { $ref: "urn:factory:common:Ref:1" }
+  evidenceRefs:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Ref:1" }

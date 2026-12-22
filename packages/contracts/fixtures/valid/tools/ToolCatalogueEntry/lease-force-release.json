@@ -1,0 +1,18 @@
+{
+  "value": {
+    "name": "lease_force_release",
+    "version": "1.0.0",
+    "inputSchemaId": "urn:factory:security:EffectDeclaration:1",
+    "outputSchemaId": "urn:factory:tools:LeaseDisposition:1",
+    "owner": "resources",
+    "requiredScope": "lease.force_release",
+    "actors": ["human"],
+    "audience": "human",
+    "idempotency": ["C"],
+    "labels": ["L", "F"],
+    "reach": ["local"],
+    "effects": [],
+    "failures": ["access_denied"],
+    "outageSafe": false
+  }
+}

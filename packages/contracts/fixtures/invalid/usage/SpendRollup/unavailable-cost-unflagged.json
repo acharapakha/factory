@@ -1,0 +1,57 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "rootItemId": "item-1",
+    "asOfCursor": "cur-9",
+    "scope": "own",
+    "includedItemIds": ["item-1"],
+    "byItem": [
+      {
+        "itemId": "item-1",
+        "totalsByCurrency": [
+          {
+            "total": {
+              "amount": "1.00",
+              "currency": "USD"
+            },
+            "measurementQuality": "measured"
+          }
+        ],
+        "quantitiesByUnit": [
+          {
+            "unit": "tokens",
+            "quantity": 1200,
+            "measurementQuality": "measured"
+          }
+        ]
+      }
+    ],
+    "totalsByCurrency": [
+      {
+        "total": {
+          "amount": "1.00",
+          "currency": "USD"
+        },
+        "measurementQuality": "measured"
+      }
+    ],
+    "quantitiesByUnit": [
+      {
+        "unit": "tokens",
+        "quantity": 1200,
+        "measurementQuality": "measured"
+      }
+    ],
+    "estimatedComponents": [],
+    "unavailableComponents": [
+      {
+        "itemId": "item-1",
+        "usageId": "use-3"
+      }
+    ],
+    "completeness": "incomplete",
+    "gaps": ["hidden_members"],
+    "evidenceRefs": ["ev-1", "ev-2"]
+  },
+  "rejectedBy": "spend-completeness"
+}

@@ -1,0 +1,6 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:AssessmentOutcome:1
+title: AssessmentOutcome
+description: What a check-in assessment decides; it can be reached with an absent report.
+type: string
+enum: [continue, nudge, switch_approach, escalate, stop]

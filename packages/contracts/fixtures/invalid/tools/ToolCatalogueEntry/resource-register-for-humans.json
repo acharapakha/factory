@@ -1,0 +1,19 @@
+{
+  "value": {
+    "name": "resource_register",
+    "version": "1.0.0",
+    "inputSchemaId": "urn:factory:security:EffectDeclaration:1",
+    "outputSchemaId": "urn:factory:tools:LeaseDisposition:1",
+    "owner": "resources",
+    "requiredScope": "resource.register",
+    "actors": ["human"],
+    "audience": "human",
+    "idempotency": ["C"],
+    "labels": ["L", "F"],
+    "reach": ["local"],
+    "effects": [],
+    "failures": ["access_denied"],
+    "outageSafe": false
+  },
+  "rejectedBy": "tool-privileged"
+}

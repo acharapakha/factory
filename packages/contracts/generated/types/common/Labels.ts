@@ -1,7 +1,7 @@
 import type { Id } from "../common/Id.ts";
 
 /**
- * Integrity and confidentiality labels with their sources. A set label names at least one source (rules sensitive-sources and untrusted-sources in src/rules.ts). No operation clears a label.
+ * Integrity and confidentiality labels with their sources. A set label names at least one source, and a cleared label names none (rules sensitive-sources and untrusted-sources in src/rules.ts). No operation clears a label.
  */
 export interface Labels {
   untrusted: boolean;

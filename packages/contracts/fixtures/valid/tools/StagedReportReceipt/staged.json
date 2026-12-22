@@ -1,0 +1,15 @@
+{
+  "value": {
+    "requestIdentity": {
+      "logicalTurn": {
+        "projectId": "proj-1",
+        "assignmentId": "asg-1",
+        "logicalTurnSeq": 4
+      },
+      "publicationSlot": 0
+    },
+    "triggerId": "trig-1",
+    "revision": 1,
+    "disposition": "staged"
+  }
+}

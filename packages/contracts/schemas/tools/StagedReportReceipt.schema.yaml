@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:StagedReportReceipt:1
+title: StagedReportReceipt
+description: >-
+  The receipt for a staged check-in report: one report per trigger and revision, staged under the turn's
+  request identity and published only by the turn's commit.
+type: object
+additionalProperties: false
+required: [requestIdentity, triggerId, revision, disposition]
+properties:
+  requestIdentity: { $ref: "urn:factory:common:RequestIdentity:1" }
+  triggerId: { $ref: "urn:factory:common:Id:1" }
+  revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  disposition: { const: staged }

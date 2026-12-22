@@ -1,0 +1,21 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:ProposalReceipt:1
+title: ProposalReceipt
+description: >-
+  The receipt for an effect or publication proposal: its identity, where authorization left it and what may
+  follow. A proposal records an intent; trusted activities execute it. approvalRef is present while the proposal
+  waits for an approval, may remain once it decided the proposal, and is absent on a rejected proposal (rule
+  proposal-approval).
+type: object
+additionalProperties: false
+required: [proposalId, disposition, permittedNextSteps]
+properties:
+  proposalId: { $ref: "urn:factory:common:Id:1" }
+  operationId: { $ref: "urn:factory:common:Id:1" }
+  disposition: { type: string, enum: [rejected, denied, allowed, approval_pending] }
+  approvalRef: { $ref: "urn:factory:common:Id:1" }
+  permittedNextSteps:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }

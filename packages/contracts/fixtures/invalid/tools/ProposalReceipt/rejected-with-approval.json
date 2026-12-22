@@ -1,0 +1,10 @@
+{
+  "value": {
+    "proposalId": "prop-1",
+    "operationId": "op-1",
+    "disposition": "rejected",
+    "approvalRef": "appr-1",
+    "permittedNextSteps": ["request_approval", "withdraw"]
+  },
+  "rejectedBy": "proposal-approval"
+}

@@ -2457,7 +2457,7 @@ const schema63 = {
   $id: "urn:factory:common:Labels:1",
   title: "Labels",
   description:
-    "Integrity and confidentiality labels with their sources. A set label names at least one source (rules sensitive-sources and untrusted-sources in src/rules.ts). No operation clears a label.",
+    "Integrity and confidentiality labels with their sources. A set label names at least one source, and a cleared label names none (rules sensitive-sources and untrusted-sources in src/rules.ts). No operation clears a label.",
   type: "object",
   additionalProperties: false,
   required: ["untrusted", "sensitive", "uSources", "sSources"],

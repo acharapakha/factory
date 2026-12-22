@@ -1,0 +1,30 @@
+{
+  "description": "use-1 corrects use-2 and use-2 corrects use-1: neither is the original, and applying them never ends",
+  "rejectedBy": "correction-chain",
+  "entries": [
+    {
+      "usageId": "use-1",
+      "projectId": "proj-1",
+      "itemId": "item-1",
+      "runId": "run-1",
+      "providerAccountRef": "acct-1",
+      "observationRef": "ev-2",
+      "quantity": 1200,
+      "unit": "tokens",
+      "measurementQuality": "measured",
+      "correctionOf": "use-2"
+    },
+    {
+      "usageId": "use-2",
+      "projectId": "proj-1",
+      "itemId": "item-1",
+      "runId": "run-1",
+      "providerAccountRef": "acct-1",
+      "observationRef": "ev-2",
+      "quantity": 1200,
+      "unit": "tokens",
+      "measurementQuality": "measured",
+      "correctionOf": "use-1"
+    }
+  ]
+}

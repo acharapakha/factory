@@ -1,0 +1,85 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:usage:SpendRollup:1
+title: SpendRollup
+description: >-
+  The spend of an item (own) or of its spawn lineage from that root (chain), at one consistent snapshot
+  (asOfCursor). Members are deduplicated and include the root; an own rollup has the root alone, and every
+  per-item entry and component names a member (rule spend-members). Currencies, units and qualities stay
+  separate (rule keys-distinct). An unavailable cost is listed as an unavailable component, never counted
+  as zero, and a rollup with an unavailable cost, a hidden member or a corrupt cycle is incomplete and says
+  why, so a partial view never passes as a complete total (rule spend-completeness).
+type: object
+additionalProperties: false
+required:
+  - projectId
+  - rootItemId
+  - asOfCursor
+  - scope
+  - includedItemIds
+  - byItem
+  - totalsByCurrency
+  - quantitiesByUnit
+  - estimatedComponents
+  - unavailableComponents
+  - completeness
+  - gaps
+  - evidenceRefs
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  rootItemId: { $ref: "urn:factory:common:ItemId:1" }
+  asOfCursor: { $ref: "urn:factory:common:Id:1" }
+  scope: { type: string, enum: [own, chain] }
+  includedItemIds:
+    type: array
+    minItems: 1
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:ItemId:1" }
+  byItem:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [itemId, totalsByCurrency, quantitiesByUnit]
+      properties:
+        itemId: { $ref: "urn:factory:common:ItemId:1" }
+        totalsByCurrency: { type: array, items: { $ref: "urn:factory:usage:SpendTotal:1" } }
+        quantitiesByUnit: { type: array, items: { $ref: "urn:factory:usage:UsageQuantity:1" } }
+  totalsByCurrency: { type: array, items: { $ref: "urn:factory:usage:SpendTotal:1" } }
+  quantitiesByUnit: { type: array, items: { $ref: "urn:factory:usage:UsageQuantity:1" } }
+  estimatedComponents:
+    description: The usage entries whose quantity or cost is estimated.
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items:
+      type: object
+      additionalProperties: false
+      required: [itemId, usageId]
+      properties:
+        itemId: { $ref: "urn:factory:common:ItemId:1" }
+        usageId: { $ref: "urn:factory:common:Id:1" }
+  unavailableComponents:
+    description: The usage entries whose cost is unknown; none of them is counted in a total.
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items:
+      type: object
+      additionalProperties: false
+      required: [itemId, usageId]
+      properties:
+        itemId: { $ref: "urn:factory:common:ItemId:1" }
+        usageId: { $ref: "urn:factory:common:Id:1" }
+  completeness: { type: string, enum: [complete, incomplete] }
+  gaps:
+    description: Why the rollup is incomplete; empty exactly when it is complete.
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { type: string, enum: [unavailable_cost, hidden_members, corrupt_cycle] }
+  evidenceRefs:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }

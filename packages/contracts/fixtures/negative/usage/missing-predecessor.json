@@ -1,0 +1,29 @@
+{
+  "description": "use-2 corrects use-9, which is not in the history",
+  "rejectedBy": "correction-chain",
+  "entries": [
+    {
+      "usageId": "use-1",
+      "projectId": "proj-1",
+      "itemId": "item-1",
+      "runId": "run-1",
+      "providerAccountRef": "acct-1",
+      "observationRef": "ev-2",
+      "quantity": 1200,
+      "unit": "tokens",
+      "measurementQuality": "measured"
+    },
+    {
+      "usageId": "use-2",
+      "projectId": "proj-1",
+      "itemId": "item-1",
+      "runId": "run-1",
+      "providerAccountRef": "acct-1",
+      "observationRef": "ev-2",
+      "quantity": 1200,
+      "unit": "tokens",
+      "measurementQuality": "measured",
+      "correctionOf": "use-9"
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "value": {
+    "schemaVersion": 1,
+    "triggerId": "trig-1",
+    "onTrack": false,
+    "blocked": true,
+    "looping": false,
+    "alternativesTried": 2,
+    "summaryRef": {
+      "projectId": "proj-1",
+      "kind": "artifact",
+      "id": "sum-1",
+      "schemaId": "urn:factory:common:Text:1",
+      "labels": {
+        "untrusted": true,
+        "sensitive": false,
+        "uSources": ["prov-9"],
+        "sSources": []
+      },
+      "provenanceRef": "prov-1"
+    },
+    "evidenceRefs": [
+      {
+        "projectId": "proj-1",
+        "kind": "artifact",
+        "id": "ev-1",
+        "schemaId": "urn:factory:common:Text:1",
+        "labels": {
+          "untrusted": false,
+          "sensitive": false,
+          "uSources": [],
+          "sSources": []
+        },
+        "provenanceRef": "prov-1"
+      }
+    ],
+    "success": true
+  },
+  "rejectedBy": "schema"
+}

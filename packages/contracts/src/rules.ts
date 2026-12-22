@@ -3,6 +3,7 @@
 // them wherever they accept such a value.
 
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
+import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
 
 /** The rules, by the names findings and the catalogue use. */
@@ -40,6 +41,19 @@ export const RULES = [
   "retirement-representations-bound",
   "live-consumer-state",
   "consumers-distinct",
+  "observation-origin",
+  "context-labels-retained",
+  "context-item-bound",
+  "keys-distinct",
+  "quota-window",
+  "spend-members",
+  "spend-completeness",
+  "proposal-approval",
+  "tool-outage-safe",
+  "tool-audience",
+  "usage-correction",
+  "tool-privileged",
+  "correction-chain",
 ] as const;
 export type RuleName = (typeof RULES)[number];
 
@@ -65,7 +79,11 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** A set label names at least one source: a label with no source could never be explained or audited. */
+/**
+ * A label and its sources go together: a set label names at least one source (a label with no source could
+ * never be explained or audited), and a source is listed only under a set label (a cleared flag that keeps its
+ * sources would let a reader treat tainted content as clean).
+ */
 function labelRules(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   const out: RuleViolation[] = [];
   const pairs = [
@@ -74,8 +92,11 @@ function labelRules(node: Readonly<Record<string, unknown>>, path: string): Rule
   ] as const;
   for (const [flag, sources, rule] of pairs) {
     const list = node[sources];
-    if (node[flag] === true && Array.isArray(list) && list.length === 0) {
+    if (!Array.isArray(list) || typeof node[flag] !== "boolean") continue;
+    if (node[flag] === true && list.length === 0)
       out.push({ rule, path, what: `${flag} is true but ${sources} is empty` });
+    if (node[flag] === false && list.length > 0) {
+      out.push({ rule, path, what: `${flag} is false but ${sources} lists ${list.map(String).join(", ")}` });
     }
   }
   return out;
@@ -86,20 +107,44 @@ const LABEL_PAIRS = [
   ["untrusted", "uSources"],
 ] as const;
 
+/** Every Labels object (`untrusted` and `sensitive` beside `uSources` and `sSources`) anywhere inside `value`. */
+function labelsWithin(value: unknown): Readonly<Record<string, unknown>>[] {
+  const out: Readonly<Record<string, unknown>>[] = [];
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child);
+      return;
+    }
+    if (!isRecord(node)) return;
+    const isLabels =
+      typeof node.untrusted === "boolean" &&
+      typeof node.sensitive === "boolean" &&
+      Array.isArray(node.uSources) &&
+      Array.isArray(node.sSources);
+    if (isLabels) out.push(node);
+    for (const child of Object.values(node)) visit(child);
+  };
+  visit(value);
+  return out;
+}
+
+/** What `outer` drops of every labels object in `inner`, deduplicated, in first-seen order. */
+function droppedFrom(outer: Readonly<Record<string, unknown>>, inner: unknown): string[] {
+  return [...new Set(labelsWithin(inner).flatMap((labels) => droppedLabels(outer, labels)))];
+}
+
 /**
- * A Content envelope that holds a reference keeps the referenced labels: each label set on the
- * reference is set on the envelope, with every one of its sources. Otherwise a reader of the envelope
- * would see content cleaner than what it points to.
+ * A Content envelope keeps the labels of everything it carries: each label set on a referenced object, or on
+ * any labelled object nested in inline data, is set on the envelope, with every one of its sources.
+ * Otherwise a reader of the envelope would see content cleaner than what it holds or points to.
  */
 function retainedLabels(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   const { labels, value } = node;
-  const ref = isRecord(value) && value.variant === "ref" ? value.ref : undefined;
-  const inner = isRecord(ref) ? ref.labels : undefined;
-  if (!isRecord(labels) || !isRecord(inner)) return [];
-  const lost = droppedLabels(labels, inner);
+  if (!isRecord(labels) || !isRecord(value) || (value.variant !== "ref" && value.variant !== "inline")) return [];
+  const lost = droppedFrom(labels, value);
   if (lost.length === 0) return [];
   return [
-    { rule: "content-labels-retained", path, what: `the envelope's labels drop the reference's ${lost.join(", ")}` },
+    { rule: "content-labels-retained", path, what: `the envelope's labels drop the content's ${lost.join(", ")}` },
   ];
 }
 
@@ -316,6 +361,285 @@ function problemRules(node: Readonly<Record<string, unknown>>, path: string): Ru
     out.push({ rule: "problem-consistent", path, what: `status ${status} is not ${mapped}, the status of ${code}` });
   }
   return out;
+}
+
+/** The factory's trusted machine actors: the only kinds that observe; any other kind's word is a claim. */
+const OBSERVERS: ReadonlySet<unknown> = new Set(["service", "instance", "connector"]);
+
+/**
+ * An observation (`evidenceId` beside `classification` and `producer`) is `observed` only when a trusted
+ * machine actor (service, instance, connector) observed it itself: anything from another kind, or relayed for
+ * another actor (`onBehalfOf` or `via`), is a claim and stays `reported`, so a sandbox claim can never pass as
+ * a measurement.
+ */
+function observationOrigin(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { producer, classification } = node;
+  if (node.evidenceId === undefined || classification !== "observed" || !isRecord(producer)) return [];
+  const relayed = producer.onBehalfOf !== undefined || producer.via !== undefined;
+  if (OBSERVERS.has(producer.kind) && !relayed) return [];
+  const who = relayed ? `a ${String(producer.kind)} relaying another actor` : `a ${String(producer.kind)} producer`;
+  return [
+    { rule: "observation-origin", path, what: `${who} classifies its observation observed; a claim is reported` },
+  ];
+}
+
+/** A work context: `labels` beside `itemRef` and `asOfRevision`. */
+function isWorkContext(node: Readonly<Record<string, unknown>>): boolean {
+  return isRecord(node.labels) && node.itemRef !== undefined && node.asOfRevision !== undefined;
+}
+
+/**
+ * A work context's labels are the join of everything it carries: each label set anywhere inside it (a
+ * reference in any list, at any depth) is set on the context, with every one of its sources.
+ */
+function contextLabels(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!isWorkContext(node) || !isRecord(node.labels)) return [];
+  const { labels, ...carried } = node;
+  const lost = droppedFrom(labels, carried);
+  if (lost.length === 0) return [];
+  return [{ rule: "context-labels-retained", path, what: `the context's labels drop ${lost.join(", ")}` }];
+}
+
+/** A work context's spend is the rollup rooted at its own item. */
+function contextItem(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { spend, itemRef } = node;
+  if (!isWorkContext(node) || !isRecord(spend) || spend.rootItemId === itemRef) return [];
+  return [
+    {
+      rule: "context-item-bound",
+      path: `${path}/spend`,
+      what: `the spend is rooted at ${String(spend.rootItemId)}, not the context's item ${String(itemRef)}`,
+    },
+  ];
+}
+
+/** A stored-object reference: `projectId`, `kind`, `id`, `schemaId` and `labels`. */
+function isRef(node: unknown): node is Readonly<Record<string, unknown>> {
+  return (
+    isRecord(node) &&
+    typeof node.projectId === "string" &&
+    typeof node.kind === "string" &&
+    typeof node.id === "string" &&
+    typeof node.schemaId === "string" &&
+    isRecord(node.labels)
+  );
+}
+
+/** The identity of a list's entries, by field: each entry is keyed by the values at those dotted paths. */
+type KeySpec = readonly [field: string, key: readonly string[]];
+
+function at(node: unknown, dotted: string): unknown {
+  let cur = node;
+  for (const part of dotted.split(".")) cur = isRecord(cur) ? cur[part] : undefined;
+  return cur;
+}
+
+/** The keyed lists of a node, recognised by its fields. */
+function keySpecs(node: Readonly<Record<string, unknown>>): KeySpec[] {
+  const specs: KeySpec[] = [];
+  if (node.providerAccountRef !== undefined && Array.isArray(node.windows)) specs.push(["windows", ["kind"]]);
+  if (Array.isArray(node.totalsByCurrency)) {
+    specs.push(["totalsByCurrency", ["total.currency", "measurementQuality"]]);
+  }
+  if (Array.isArray(node.quantitiesByUnit)) specs.push(["quantitiesByUnit", ["unit", "measurementQuality"]]);
+  if (node.rootItemId !== undefined && Array.isArray(node.byItem)) {
+    specs.push(["byItem", ["itemId"]]);
+  }
+  if (isWorkContext(node)) specs.push(["transcriptAvailability", ["sessionId"]]);
+  for (const [field, list] of Object.entries(node)) {
+    // A list of references: one entry per stored object and revision, whatever labels each copy carries.
+    if (Array.isArray(list) && list.length > 0 && list.every(isRef)) {
+      specs.push([field, ["projectId", "kind", "id", "revision"]]);
+    }
+  }
+  return specs;
+}
+
+/**
+ * Each keyed list holds one entry per identity, and the identity is the whole key: a window per kind, a
+ * total per (currency, quality), a quantity per (unit, quality), an entry per item, a transcript status per session, a reference per (project, kind, id, revision). A duplicate would
+ * count twice or let two entries disagree.
+ */
+function keysDistinct(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const out: RuleViolation[] = [];
+  for (const [field, key] of keySpecs(node)) {
+    const list = node[field];
+    if (!Array.isArray(list)) continue;
+    const seen = new Set<string>();
+    list.forEach((entry: unknown, i) => {
+      const id = JSON.stringify(key.map((k) => at(entry, k) ?? null));
+      if (seen.has(id)) {
+        out.push({
+          rule: "keys-distinct",
+          path: `${path}/${pointer(field)}/${i}`,
+          what: `${field} has a second entry for (${key.join(", ")}) = ${id}`,
+        });
+      }
+      seen.add(id);
+    });
+  }
+  return out;
+}
+
+/** A quota window (in a node with `providerAccountRef` and `windows`) states remaining only in a known unit. */
+function quotaWindows(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (node.providerAccountRef === undefined || !Array.isArray(node.windows)) return [];
+  const out: RuleViolation[] = [];
+  node.windows.forEach((window: unknown, i) => {
+    if (!isRecord(window) || typeof window.remaining !== "number") return;
+    const where = `${path}/windows/${i}`;
+    if (window.unit === "unknown") {
+      out.push({ rule: "quota-window", path: where, what: "remaining is stated in an unknown unit" });
+    } else if (window.unit === "percent" && window.remaining > 100) {
+      out.push({ rule: "quota-window", path: where, what: `remaining ${window.remaining} is over 100 percent` });
+    }
+  });
+  return out;
+}
+
+/**
+ * A spend rollup's root, and every per-item entry and component, is a member; an own rollup has the root alone;
+ * and a usage entry belongs to one member across both component lists.
+ */
+function spendMembers(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { rootItemId, includedItemIds, scope } = node;
+  if (typeof rootItemId !== "string" || !Array.isArray(includedItemIds) || typeof scope !== "string") return [];
+  const violation = (what: string): RuleViolation[] => [{ rule: "spend-members", path, what }];
+  const members = new Set<unknown>(includedItemIds);
+  if (!members.has(rootItemId)) return violation(`the root ${rootItemId} is not a member`);
+  if (scope === "own" && members.size !== 1) {
+    return violation(`an own rollup includes ${members.size} items, not the root alone`);
+  }
+  const owner = new Map<unknown, unknown>();
+  for (const field of ["byItem", "estimatedComponents", "unavailableComponents"] as const) {
+    const list: unknown = node[field];
+    for (const entry of Array.isArray(list) ? list : []) {
+      const itemId = isRecord(entry) ? entry.itemId : undefined;
+      if (!members.has(itemId)) return violation(`${field} names ${String(itemId)}, which is not a member`);
+      const usageId = isRecord(entry) ? entry.usageId : undefined;
+      if (usageId === undefined) continue;
+      const first = owner.get(usageId);
+      if (first !== undefined && first !== itemId) {
+        return violation(`usage ${String(usageId)} belongs to ${String(first)} and to ${String(itemId)}`);
+      }
+      owner.set(usageId, itemId);
+    }
+  }
+  return [];
+}
+
+/**
+ * A rollup (`completeness` beside `gaps`) is complete exactly when it has no gap, and an unknown cost is
+ * always a gap: it is never counted as zero in a total that claims to be complete.
+ */
+function spendCompleteness(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { completeness, gaps, unavailableComponents } = node;
+  if (node.rootItemId === undefined || typeof completeness !== "string" || !Array.isArray(gaps)) return [];
+  const violation = (what: string): RuleViolation[] => [{ rule: "spend-completeness", path, what }];
+  if (completeness === "complete" && gaps.length > 0) return violation(`complete, but has gaps ${gaps.join(", ")}`);
+  if (completeness === "incomplete" && gaps.length === 0) return violation("incomplete, but names no gap");
+  if (Array.isArray(unavailableComponents) && unavailableComponents.length > 0 && !gaps.includes("unavailable_cost")) {
+    return violation("has unavailable components but no unavailable_cost gap");
+  }
+  return [];
+}
+
+/**
+ * A proposal receipt (`proposalId` beside `disposition`) that waits for an approval names it; a rejected
+ * proposal (refused before it was evaluated) never reached an approval, so it names none. Allowed and denied
+ * proposals may name the approval that decided them.
+ */
+function proposalApproval(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { disposition } = node;
+  if (node.proposalId === undefined || typeof disposition !== "string") return [];
+  const named = node.approvalRef !== undefined;
+  if (disposition === "approval_pending" && !named) {
+    return [{ rule: "proposal-approval", path, what: "approval_pending names no approvalRef" }];
+  }
+  if (disposition === "rejected" && named) {
+    return [{ rule: "proposal-approval", path, what: "a rejected proposal names an approvalRef" }];
+  }
+  return [];
+}
+
+/** A usage entry (`usageId` beside `measurementQuality`) corrects another entry, never itself. */
+function usageCorrection(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (node.measurementQuality === undefined || node.usageId === undefined) return [];
+  if (node.correctionOf !== node.usageId) return [];
+  return [{ rule: "usage-correction", path, what: `entry ${String(node.usageId)} names itself in correctionOf` }];
+}
+
+/** A tool catalogue entry: `outageSafe` beside `audience` and `actors`. */
+function isToolEntry(node: Readonly<Record<string, unknown>>): boolean {
+  return typeof node.outageSafe === "boolean" && typeof node.audience === "string" && Array.isArray(node.actors);
+}
+
+function list(node: Readonly<Record<string, unknown>>, field: string): readonly unknown[] {
+  const value = node[field];
+  return Array.isArray(value) ? value : [];
+}
+
+/**
+ * The closed list of tools admitted while the policy store is unreachable. In this major it is the evidence
+ * journal alone: every other catalogued tool reads stored content, needs the database, stages, mutates or
+ * proposes. A run-local read joins it only by a reviewed change here.
+ */
+const OUTAGE_SAFE: ReadonlySet<unknown> = new Set(["record_evidence"]);
+
+/**
+ * A tool admitted while the policy store is unreachable is on the closed list, and can only do what the cached policy can still
+ * decide: local reach alone, no approval or final rendering (F), no stored content (D), no staging, command
+ * or operation (only R or H), no effect class, and only for a run.
+ */
+function toolOutageSafe(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!isToolEntry(node) || node.outageSafe !== true) return [];
+  const wrong: string[] = [];
+  if (!OUTAGE_SAFE.has(node.name)) wrong.push(`name ${String(node.name)}, which is not on the closed outage list`);
+  const reach = list(node, "reach");
+  if (reach.some((r) => r !== "local")) wrong.push(`reach ${reach.join(", ")}`);
+  const labels = list(node, "labels").filter((l) => l !== "L");
+  if (labels.length > 0) wrong.push(`labels ${labels.join(", ")}`);
+  const idempotency = list(node, "idempotency").filter((i) => i !== "R" && i !== "H");
+  if (idempotency.length > 0) wrong.push(`idempotency ${idempotency.join(", ")}`);
+  if (list(node, "effects").length > 0) wrong.push(`effects ${list(node, "effects").join(", ")}`);
+  if (node.audience !== "run") wrong.push(`audience ${String(node.audience)}`);
+  if (wrong.length === 0) return [];
+  return [{ rule: "tool-outage-safe", path, what: `outageSafe is true, but it has ${wrong.join("; ")}` }];
+}
+
+/** Who may call a tool matches its audience: a run tool is for runs alone; a human or administrator tool for people alone. */
+function toolAudience(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!isToolEntry(node)) return [];
+  const actors = list(node, "actors");
+  const forRun = node.audience === "run";
+  const only = forRun ? "run" : "human";
+  if (actors.length === 1 && actors[0] === only) return [];
+  return [
+    {
+      rule: "tool-audience",
+      path,
+      what: `a ${String(node.audience)} tool lists actors ${actors.join(", ")}; only ${only} may call it`,
+    },
+  ];
+}
+
+/** Tools the design reserves for an authenticated person, with the audience each must declare. */
+const PRIVILEGED: ReadonlyMap<unknown, string> = new Map([
+  ["lease_force_release", "human"],
+  ["resource_register", "administrator"],
+]);
+
+/** A privileged tool keeps its reserved audience, so it can never be declared into a run's catalogue. */
+function toolPrivileged(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const required = isToolEntry(node) ? PRIVILEGED.get(node.name) : undefined;
+  if (required === undefined || node.audience === required) return [];
+  return [
+    {
+      rule: "tool-privileged",
+      path,
+      what: `${String(node.name)} declares audience ${String(node.audience)}; it is reserved for ${required}`,
+    },
+  ];
 }
 
 /** Within one run, the later fence has a higher generation; generations of different runs have no order. */
@@ -767,6 +1091,54 @@ function liveConsumerState(node: Readonly<Record<string, unknown>>, path: string
   return [{ rule: "live-consumer-state", path, what: `a live consumer of a major in state ${state}, which has none` }];
 }
 
+/** The fields a correction must share with the entry it corrects: it re-states the same use, never another. */
+const CORRECTION_OWNER = ["projectId", "itemId", "runId", "providerAccountRef"] as const;
+
+/**
+ * Checks a usage history (every entry of one project's usage, in any order) as a whole: usage IDs are
+ * unique, every correction names an entry in the history with the same project, item, run and provider
+ * account, no entry is corrected twice, and following corrections never returns to an entry already seen.
+ * Each entry has already passed its schema and `checkRules`; ingestion runs this against the stored history
+ * plus the new entries, because no single entry can show these faults.
+ */
+export function checkUsageCorrections(entries: readonly UsageEntry[]): RuleViolation[] {
+  const out: RuleViolation[] = [];
+  const violation = (i: number, what: string): void => {
+    out.push({ rule: "correction-chain", path: `/${i}`, what });
+  };
+  const byId = new Map<string, UsageEntry>();
+  entries.forEach((e, i) => {
+    if (byId.has(e.usageId)) violation(i, `usage ID ${e.usageId} appears twice`);
+    else byId.set(e.usageId, e);
+  });
+  const correctedBy = new Map<string, string>();
+  entries.forEach((e, i) => {
+    const target = e.correctionOf;
+    if (target === undefined) return;
+    const original = byId.get(target);
+    if (original === undefined) {
+      violation(i, `${e.usageId} corrects ${target}, which is not in the history`);
+      return;
+    }
+    const changed = CORRECTION_OWNER.filter((field) => e[field] !== original[field]);
+    if (changed.length > 0) violation(i, `${e.usageId} corrects ${target} but changes ${changed.join(", ")}`);
+    const earlier = correctedBy.get(target);
+    if (earlier !== undefined) violation(i, `${target} is corrected by both ${earlier} and ${e.usageId}`);
+    else correctedBy.set(target, e.usageId);
+  });
+  entries.forEach((e, i) => {
+    const seen = new Set<string>([e.usageId]);
+    for (let next = e.correctionOf; next !== undefined; next = byId.get(next)?.correctionOf) {
+      if (seen.has(next)) {
+        violation(i, `the corrections from ${e.usageId} return to ${next}`);
+        return;
+      }
+      seen.add(next);
+    }
+  });
+  return out;
+}
+
 /** Every `projectId` string in a value, in document order, with its pointer. */
 function projectIds(value: unknown): [string, string][] {
   return fieldValues(value, "projectId");
@@ -798,11 +1170,16 @@ function pointer(key: string): string {
 /**
  * Runs every rule over `value` and everything inside it. Each shape is recognised by its fields:
  * labels by `sensitive` with `sSources` and `untrusted` with `uSources`; a Content envelope by `labels`
- * beside a `value` of variant `ref`; an evidence bundle by `labels` beside `items`; an effect operation
+ * beside a `value` of variant `ref` or `inline`; an evidence bundle by `labels` beside `items`; an effect operation
  * by `operationState` beside `steps`; an authorization state by `state` beside `stepId` and
  * `policyRevision`; a final check by its `result` and `conditionsSatisfied`; a release receipt by
  * `payloadDigest` beside `destination`; a problem by a problem-namespace `type` beside `code`, `status` and
- * `retryable`; and a project ID by its `projectId` field: one value never spans
+ * `retryable`; an observation by `evidenceId` beside `classification` and `producer`; a work context by `labels`
+ * beside `itemRef` and `asOfRevision`; a spend rollup by `rootItemId` beside `includedItemIds` and `scope`, or
+ * `completeness` and `gaps`; a quota state by `providerAccountRef` beside `windows`; a proposal receipt by
+ * `proposalId` beside `disposition`; a tool entry by `outageSafe` beside `audience` and `actors`; a usage entry by `usageId` beside
+ * `measurementQuality`; keyed lists by
+ * their owner's shape, and any list whose entries are all references; and a project ID by its `projectId` field: one value never spans
  * two projects, wherever in it (ancestor, sibling, array) the project IDs sit.
  */
 export function checkRules(value: unknown, context: RuleContext = {}): RuleViolation[] {
@@ -843,6 +1220,18 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...retirementConsumers(node, path),
       ...retirementRepresentations(node, path),
       ...liveConsumerState(node, path),
+      ...observationOrigin(node, path),
+      ...contextLabels(node, path),
+      ...contextItem(node, path),
+      ...keysDistinct(node, path),
+      ...quotaWindows(node, path),
+      ...spendMembers(node, path),
+      ...spendCompleteness(node, path),
+      ...proposalApproval(node, path),
+      ...toolOutageSafe(node, path),
+      ...toolAudience(node, path),
+      ...usageCorrection(node, path),
+      ...toolPrivileged(node, path),
     );
     for (const [key, child] of Object.entries(node)) visit(child, `${path}/${pointer(key)}`);
   };

@@ -1,0 +1,36 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:LeaseDisposition:1
+title: LeaseDisposition
+description: >-
+  The answer to a lease request. A held lease carries the generation that fences every later renew and
+  release.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, requestId, position]
+    properties:
+      variant: { const: queued }
+      requestId: { $ref: "urn:factory:common:Id:1" }
+      position: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  - type: object
+    additionalProperties: false
+    required: [variant, leaseId, generation, expiresAt]
+    properties:
+      variant: { const: held }
+      leaseId: { $ref: "urn:factory:common:Id:1" }
+      generation: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      expiresAt: { $ref: "urn:factory:common:Instant:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, reasonCode]
+    properties:
+      variant: { const: denied }
+      reasonCode: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  - type: object
+    additionalProperties: false
+    required: [variant, resourceRef]
+    properties:
+      variant: { const: quarantined }
+      resourceRef: { $ref: "urn:factory:common:Id:1" }

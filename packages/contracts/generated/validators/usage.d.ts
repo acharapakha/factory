@@ -1,0 +1,20 @@
+import type { ErrorObject } from "ajv";
+import type { MeasurementQuality } from "../types/usage/MeasurementQuality.ts";
+import type { QuotaState } from "../types/usage/QuotaState.ts";
+import type { SpendRollup } from "../types/usage/SpendRollup.ts";
+import type { SpendTotal } from "../types/usage/SpendTotal.ts";
+import type { UsageEntry } from "../types/usage/UsageEntry.ts";
+import type { UsageQuantity } from "../types/usage/UsageQuantity.ts";
+
+/** A standalone Ajv validator: a type guard that leaves its errors on the function. */
+interface Validator<T> {
+  (data: unknown): data is T;
+  errors?: ErrorObject[] | null;
+}
+
+export declare const validateMeasurementQuality: Validator<MeasurementQuality>;
+export declare const validateQuotaState: Validator<QuotaState>;
+export declare const validateSpendRollup: Validator<SpendRollup>;
+export declare const validateSpendTotal: Validator<SpendTotal>;
+export declare const validateUsageEntry: Validator<UsageEntry>;
+export declare const validateUsageQuantity: Validator<UsageQuantity>;
