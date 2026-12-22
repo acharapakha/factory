@@ -11,12 +11,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
+import { closeBundleWorker } from "./bundle.ts";
 import { CHECK_RUN, CHECKS, type CheckId, dependencySource, dependencyUnit, RULES, type Rule } from "./checks.ts";
+import type { FixtureWorkerData, FixtureWorkerReply, FixtureWorkerRequest } from "./fixture-worker.ts";
 import { type GateRun, runGate } from "./gate.ts";
 import { render } from "./generate.ts";
+import { canaryCacheEntries } from "./purity.ts";
 import { DEPENDENCY_FIELDS, discover } from "./workspace.ts";
 
 /** The fixtures shipped with this package. */
@@ -32,7 +36,7 @@ export interface FixtureResult {
   readonly detail: string;
 }
 
-interface Fixture {
+export interface Fixture {
   readonly name: string;
   readonly check: CheckId;
   /** The rule an `fx-*` fixture must trip; none for an `ok-*` fixture, which must pass its check. */
@@ -244,6 +248,80 @@ export async function runFixture(
   }
 }
 
+const FIXTURE_WORKER = new URL("./fixture-worker.ts", import.meta.url);
+/** Cap worker count to keep memory bounded (each worker that handles C7 spawns one webpack child). */
+const MAX_FIXTURE_WORKERS = 8;
+
+/** Scheduling priority: heaviest checks first (LPT) so workers finish together without a tail. */
+function scheduleWeight(check: CheckId): number {
+  if (check === "C7") return 0;
+  if (check === "C3") return 1;
+  return 2;
+}
+
+/** Runs fixtures across a worker-thread pool, preserving original order and clean temp-dir teardown on error. */
+async function runFixturesParallel(
+  dir: string,
+  fixtures: readonly Fixture[],
+  modes: readonly FixtureMode[],
+): Promise<FixtureResult[]> {
+  const concurrency = Math.min(availableParallelism(), MAX_FIXTURE_WORKERS, fixtures.length);
+  if (concurrency <= 1 || fixtures.length <= 2) {
+    const out: FixtureResult[] = [];
+    for (const fixture of fixtures) out.push(...(await runFixture(dir, fixture, modes)));
+    return out;
+  }
+
+  const queue = fixtures
+    .map((fixture, index) => ({ fixture, index }))
+    .sort((a, b) => scheduleWeight(a.fixture.check) - scheduleWeight(b.fixture.check) || a.index - b.index);
+  const byIndex: (readonly FixtureResult[])[] = new Array(fixtures.length);
+  const workerData: FixtureWorkerData = { dir, modes, canaryCache: canaryCacheEntries() };
+
+  let next = 0;
+  let firstError: Error | undefined;
+
+  const spawnOne = (): Promise<void> =>
+    new Promise<void>((resolveWorker, rejectWorker) => {
+      const worker = new Worker(FIXTURE_WORKER, { workerData });
+      const dispatch = (): void => {
+        if (firstError !== undefined || next >= queue.length) {
+          const close: FixtureWorkerRequest = { kind: "close" };
+          worker.postMessage(close);
+          return;
+        }
+        const item = queue[next++];
+        if (item === undefined) return;
+        const req: FixtureWorkerRequest = { kind: "run", index: item.index, fixture: item.fixture };
+        worker.postMessage(req);
+      };
+      worker.on("message", (reply: FixtureWorkerReply) => {
+        if (reply.kind === "ok") {
+          byIndex[reply.index] = reply.results;
+        } else if (firstError === undefined) {
+          firstError = new Error(reply.message);
+        }
+        dispatch();
+      });
+      worker.once("error", (error: unknown) => {
+        const err = error instanceof Error ? error : new Error(String(error));
+        if (firstError === undefined) firstError = err;
+        rejectWorker(err);
+      });
+      worker.once("exit", (code) => {
+        if (code !== 0 && firstError === undefined) {
+          firstError = new Error(`fixture worker exited with code ${String(code)}`);
+        }
+        resolveWorker();
+      });
+      dispatch();
+    });
+
+  await Promise.allSettled(Array.from({ length: concurrency }, spawnOne));
+  if (firstError !== undefined) throw firstError;
+  return byIndex.flatMap((list) => list ?? []);
+}
+
 /**
  * Proves the checks bite (C11, for the checks that exist). The clean tree passes every
  * check. Each `fx-*` fixture fails its own check alone with only its rule (isolated) and
@@ -253,36 +331,40 @@ export async function runFixture(
  */
 export async function runFixtures(dir: string, modes: readonly FixtureMode[]): Promise<FixtureResult[]> {
   refuseSymlinks(dir);
-  const results: FixtureResult[] = [];
-  const cleanRoot = mkdtempSync(join(tmpdir(), "boundaries-clean-"));
-  let clean: GateRun;
   try {
-    materialize(dir, { name: "clean", check: "C1", rule: "charter-missing", remove: [] }, cleanRoot);
-    clean = await runGate(cleanRoot, CHECKS);
-  } finally {
-    rmSync(cleanRoot, { recursive: true, force: true });
-  }
-  results.push({
-    name: "clean",
-    mode: "clean",
-    ok: clean.state === "passed",
-    detail: clean.state === "passed" ? "passes every check" : "the clean tree must pass every check",
-  });
+    const results: FixtureResult[] = [];
+    const cleanRoot = mkdtempSync(join(tmpdir(), "boundaries-clean-"));
+    let clean: GateRun;
+    try {
+      materialize(dir, { name: "clean", check: "C1", rule: "charter-missing", remove: [] }, cleanRoot);
+      clean = await runGate(cleanRoot, CHECKS);
+    } finally {
+      rmSync(cleanRoot, { recursive: true, force: true });
+    }
+    results.push({
+      name: "clean",
+      mode: "clean",
+      ok: clean.state === "passed",
+      detail: clean.state === "passed" ? "passes every check" : "the clean tree must pass every check",
+    });
 
-  const fixtures = readdirSync(dir)
-    .filter((name) => name.startsWith("fx-") || name.startsWith("ok-"))
-    .sort()
-    .map((name) => readFixture(dir, name));
+    const fixtures = readdirSync(dir)
+      .filter((name) => name.startsWith("fx-") || name.startsWith("ok-"))
+      .sort()
+      .map((name) => readFixture(dir, name));
 
-  for (const fixture of fixtures) results.push(...(await runFixture(dir, fixture, modes)));
+    results.push(...(await runFixturesParallel(dir, fixtures, modes)));
 
-  const proved = new Set(fixtures.flatMap((f) => (f.rule === undefined ? [] : [`${f.check} ${f.rule}`])));
-  for (const check of CHECKS) {
-    for (const rule of RULES[check]) {
-      if (!proved.has(`${check} ${rule}`)) {
-        results.push({ name: "coverage", mode: "coverage", ok: false, detail: `${check} ${rule} has no fixture` });
+    const proved = new Set(fixtures.flatMap((f) => (f.rule === undefined ? [] : [`${f.check} ${f.rule}`])));
+    for (const check of CHECKS) {
+      for (const rule of RULES[check]) {
+        if (!proved.has(`${check} ${rule}`)) {
+          results.push({ name: "coverage", mode: "coverage", ok: false, detail: `${check} ${rule} has no fixture` });
+        }
       }
     }
+    return results;
+  } finally {
+    closeBundleWorker();
   }
-  return results;
 }

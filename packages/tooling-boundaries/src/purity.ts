@@ -257,6 +257,16 @@ const CANARIES: Readonly<Record<string, readonly (readonly [source: string, rule
 /** Canary outcomes by the content of the config files they read: fixture runs share one Biome run per config. */
 const canaryCache = new Map<string, string[]>();
 
+/** Snapshot of cached canary outcomes so fixture worker threads share the clean config's Biome run. */
+export function canaryCacheEntries(): readonly (readonly [string, readonly string[]])[] {
+  return [...canaryCache.entries()].map(([digest, missing]) => [digest, [...missing]] as const);
+}
+
+/** Seeds the canary cache from verified entries keyed by config-file SHA-256. */
+export function seedCanaryCache(entries: readonly (readonly [string, readonly string[]])[]): void {
+  for (const [digest, missing] of entries) canaryCache.set(digest, [...missing]);
+}
+
 /** The canary lines the root config leaves unflagged, as `<rule> (<file>:<line>)`. Empty when the rules are on. */
 function unwired(root: string): string[] {
   if (!existsSync(join(root, "biome.json"))) return ["every rule (no biome.json)"];
