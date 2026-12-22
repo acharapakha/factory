@@ -4,8 +4,19 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -189,4 +200,34 @@ test("a machine file that does not validate fails sim check", async () => {
     assert.equal(checked.status, 1);
     assert.match(checked.stdout, /orphan\.machine\.json: validate: .*"c"/);
   });
+});
+
+// Why: gen writes and removes files under each unit's src/machines; a symlink there or above it
+// would redirect those writes and removals outside the unit, so gen must refuse before touching anything.
+test("sim gen refuses a symlinked src/machines or a symlinked ancestor, and writes nothing", async () => {
+  for (const linked of ["src/machines", "src"]) {
+    await withWorkspace((root) => {
+      placeMachine(root, MACHINES, "logical_turn");
+      const outside = mkdtempSync(join(tmpdir(), "sim-outside-"));
+      try {
+        // What gen would see as the unit's src/machines: a generated file it would remove as orphaned.
+        const machinesDir = linked === "src" ? join(outside, "machines") : outside;
+        mkdirSync(machinesDir, { recursive: true });
+        writeFileSync(join(machinesDir, "stale.generated.ts"), "export {};\n");
+        mkdirSync(dirname(join(root, UNIT, linked)), { recursive: true });
+        symlinkSync(outside, join(root, UNIT, linked));
+        const run = sim("gen", "--root", root);
+        assert.equal(run.status, 1, run.stdout);
+        assert.match(run.stdout, new RegExp(`packages/domain-runs/${linked}: symlink: `));
+        assert.ok(existsSync(join(machinesDir, "stale.generated.ts")), "a file outside the unit was removed");
+        assert.deepEqual(
+          readdirSync(machinesDir).filter((f) => f.endsWith(".generated.ts")),
+          ["stale.generated.ts"],
+          "gen wrote through the symlink",
+        );
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    });
+  }
 });

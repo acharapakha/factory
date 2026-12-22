@@ -1,8 +1,8 @@
 // `sim gen`: one generated table per owned machine file. Staged files are not generated: their
 // owner unit does not exist yet.
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { MACHINE_NAME, parseMachine } from "./machine.ts";
 import { renderMachine } from "./render.ts";
 import {
@@ -88,11 +88,44 @@ export function staleness(ws: Workspace): Finding[] {
   return out;
 }
 
-/** Writes every generated file and removes orphans. Writes nothing while any machine file is unreadable. */
+/**
+ * Every path from the root down to `path` that exists must be a real folder or file, not a
+ * symlink: a symlinked unit, `src` or `src/machines` would carry writes and removals elsewhere.
+ */
+function symlinkOnPath(root: string, path: string): Finding | null {
+  let current = root;
+  for (const part of relPath(root, path).split("/")) {
+    current = join(current, part);
+    // A dangling symlink counts too: lstat, not exists.
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (stat === undefined) return null;
+    if (stat.isSymbolicLink()) {
+      return {
+        file: relPath(root, current),
+        rule: "symlink",
+        detail: "generated files are written only through real folders",
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Writes every generated file and removes orphans. Writes nothing while any machine file is
+ * unreadable or any target path passes through a symlink.
+ */
 export function generate(root: string): { written: string[]; removed: string[]; findings: Finding[] } {
   const ws = discover(root);
-  const { outputs, orphans, findings } = plan(ws);
-  if (findings.length > 0) return { written: [], removed: [], findings: [...findings] };
+  const planned = plan(ws);
+  const { outputs, orphans } = planned;
+  const findings = [...planned.findings];
+  const links = new Map<string, Finding>();
+  for (const path of [...outputs.keys(), ...orphans]) {
+    const found = symlinkOnPath(root, path);
+    if (found !== null) links.set(found.file, found);
+  }
+  findings.push(...links.values());
+  if (findings.length > 0) return { written: [], removed: [], findings };
   const written: string[] = [];
   for (const [path, content] of outputs) {
     if (existsSync(path) && readFileSync(path, "utf8") === content) continue;
