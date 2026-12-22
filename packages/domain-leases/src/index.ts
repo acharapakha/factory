@@ -1,5 +1,5 @@
+export type { InvalidTransition } from "@acharapakha/factory-kernel";
 export { expiryTransition, type LeaseEffect, type LeaseEvent, type LeaseState, leaseTransition } from "./lease.ts";
-export type { InvalidTransition } from "./machine.ts";
 export { type ResourceEffect, type ResourceEvent, type ResourceState, resourceTransition } from "./resource.ts";
 export {
   acquisitionOrder,

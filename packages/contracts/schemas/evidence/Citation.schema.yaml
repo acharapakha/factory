@@ -1,0 +1,37 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:evidence:Citation:1
+title: Citation
+description: >-
+  An immutable verbatim text record captured before interpretation: an owner message from an authenticated
+  owner channel (owner_verbatim), or third-party and pasted text (quoted_third_party). textDigest is the
+  SHA-256 digest of the UTF-8 bytes of text, which carries no NUL character.
+type: object
+additionalProperties: false
+required:
+  - citationId
+  - projectId
+  - kind
+  - channel
+  - text
+  - textDigest
+  - receivedAt
+  - actor
+  - labels
+  - provenanceRef
+properties:
+  citationId: { $ref: "urn:factory:common:Id:1" }
+  projectId:
+    description: The project the citation belongs to, or the reserved _instance tenant for machine-scope citations.
+    type: string
+    pattern: "^(_instance|[A-Za-z0-9][A-Za-z0-9._:~-]{0,127})$"
+  kind: { type: string, enum: [owner_verbatim, quoted_third_party] }
+  channel: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  text: { type: string, minLength: 1, pattern: "^[^\\u0000]+$" }
+  textDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  commandId: { $ref: "urn:factory:common:CommandId:1" }
+  quotedIn: { $ref: "urn:factory:common:Id:1" }
+  receivedAt: { $ref: "urn:factory:common:Instant:1" }
+  actor: { $ref: "urn:factory:common:ActorRef:1" }
+  labels: { $ref: "urn:factory:common:Labels:1" }
+  provenanceRef: { $ref: "urn:factory:common:Id:1" }

@@ -1,0 +1,16 @@
+schemaVersion: 1
+roleId: communicator
+description: Fast read-only role for summaries, status handoffs, and usage reporting.
+modelClass: fast
+writeAccess: none
+independentContext: true
+quorumEligible: false
+discretionaryEgress: forbidden
+modes:
+  - default
+skills:
+  - handoff
+tools:
+  - pipeline_send
+  - usage_get
+permittedEffectClasses: []
