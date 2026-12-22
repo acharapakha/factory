@@ -354,12 +354,15 @@ test("a search that could not see everything says so", async (t) => {
   await output("run", { command: "echo needle > z; echo needle > closed; chmod 000 closed; echo" });
   assert.match((await call("search", { pattern: "needle" })).text, /^CUT: [\s\S]*z:1:needle/);
   assert.match((await call("search", { pattern: "nowhere" })).text, /^CUT: /);
-  // The limit falls into the eleventh line. Half of it is not shown, since the scan would not know half a value.
-  await output("run", {
-    command: "for i in {1..30}; do head -c 99990 /dev/zero | tr '\\0' y; echo; done > long; echo",
-  });
-  const many = (await call("search", { pattern: "y", path: "." })).text;
-  assert.deepEqual([many.startsWith("CUT: "), many.match(/long:\d+:y/g)?.length], [true, 10]);
+  // Just over the size limit, grep can be done before it is killed, and nobody can tell whether all of it arrived.
+  // Far over it, the line is cut. The part is not shown, since the scan would not know half a value.
+  for (const [size, expected] of [
+    [1_055_000, /^CUT: /],
+    [3_000_000, /^CUT: [^\n]*\n<[^\n]*>\n\n</],
+  ] as const) {
+    await output("run", { command: `mkdir -p l; head -c ${size} /dev/zero | tr '\\0' y > l/long; echo` });
+    for (let i = 0; i < 3; i++) assert.match((await call("search", { pattern: "y", path: "l" })).text, expected);
+  }
   await output("run", { command: "rm -f closed z; mkdir d; head -c 700M /dev/zero | tr '\\0' x > d/a; echo" });
   assert.match((await call("search", { pattern: "needle", path: "d" })).text, /^(CUT|Error): /);
 });
