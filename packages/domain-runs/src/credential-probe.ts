@@ -1,4 +1,4 @@
-// The credential probe machine per (adapter, image, config) tuple with probe generations.
+// The credential probe machine per (adapter, CLI version, image, config) tuple with probe generations.
 import type { Id } from "@acharapakha/factory-contracts";
 import { err, ok, type Transition } from "@acharapakha/factory-kernel";
 import type { Builders, Step } from "./machine.ts";
@@ -10,6 +10,7 @@ import {
 
 export interface ProbeTuple {
   readonly adapter: string;
+  readonly cliVersion: string;
   readonly image: string;
   readonly config: string;
 }
@@ -29,7 +30,7 @@ export type CredentialProbeState =
   | (ProbeBase & { readonly tag: "failed"; readonly evidenceRef?: Id });
 
 export type CredentialProbeEvent =
-  | { readonly type: "probe_started"; readonly tuple: ProbeTuple }
+  | { readonly type: "probe_started"; readonly tuple: ProbeTuple; readonly probeGeneration?: number }
   | {
       readonly type: "result_isolated";
       readonly tuple: ProbeTuple;
@@ -65,11 +66,13 @@ const isRecord = (v: unknown): v is object => typeof v === "object" && v !== nul
 const isNonNegInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const isPosInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
 
-/** True when `tuple` carries non-empty adapter, image and config identifiers. */
+/** True when `tuple` carries non-empty adapter, CLI version, image and config identifiers. */
 export function isProbeTuple(tuple: unknown): tuple is ProbeTuple {
   return (
     isRecord(tuple) &&
     "adapter" in tuple &&
+    "cliVersion" in tuple &&
+    isText(tuple.cliVersion) &&
     "image" in tuple &&
     "config" in tuple &&
     isText(tuple.adapter) &&
@@ -78,17 +81,25 @@ export function isProbeTuple(tuple: unknown): tuple is ProbeTuple {
   );
 }
 
-/** True when both tuples are well formed and name the same adapter, image and config. */
+/** True when both tuples are well formed and name the same adapter, CLI version, image and config. */
 export function sameProbeTuple(a: ProbeTuple, b: ProbeTuple): boolean {
-  return isProbeTuple(a) && isProbeTuple(b) && a.adapter === b.adapter && a.image === b.image && a.config === b.config;
+  return (
+    isProbeTuple(a) &&
+    isProbeTuple(b) &&
+    a.adapter === b.adapter &&
+    a.cliVersion === b.cliVersion &&
+    a.image === b.image &&
+    a.config === b.config
+  );
 }
 
 /** Opens a fresh probe tracker in `unprobed` for `tuple` at generation 0. */
 export function createCredentialProbe(tuple: ProbeTuple): CredentialProbeState {
-  if (!isProbeTuple(tuple)) throw new RangeError("probe tuple requires non-empty adapter, image and config");
+  if (!isProbeTuple(tuple))
+    throw new RangeError("probe tuple requires non-empty adapter, CLI version, image and config");
   return {
     tag: "unprobed",
-    tuple: { adapter: tuple.adapter, image: tuple.image, config: tuple.config },
+    tuple: { ...tuple },
     probeGeneration: 0,
   };
 }
@@ -120,7 +131,7 @@ const resetTuple = (
 ): Step<StateAt<"unprobed">, never> => ({
   state: {
     tag: "unprobed",
-    tuple: { adapter: event.tuple.adapter, image: event.tuple.image, config: event.tuple.config },
+    tuple: { ...event.tuple },
     probeGeneration: state.probeGeneration,
   },
   effects: [],
@@ -129,8 +140,8 @@ const resetTuple = (
 const keepState = <S extends CredentialProbeState>(s: S): Step<S, never> => ({ state: s, effects: [] });
 
 const build: Builders<CredentialProbeState, CredentialProbeEvent, never, CredentialProbeTransitionId> = {
-  "unprobed.probe_started.probing": (s) => ({
-    state: { tag: "probing", tuple: s.tuple, probeGeneration: s.probeGeneration + 1 },
+  "unprobed.probe_started.probing": (s, e) => ({
+    state: { tag: "probing", tuple: s.tuple, probeGeneration: e.probeGeneration ?? s.probeGeneration + 1 },
     effects: [],
   }),
   "unprobed.material_change.unprobed": resetTuple,
@@ -230,8 +241,10 @@ export const credentialProbeTransition: Transition<
     }
     if (event.probeGeneration > state.probeGeneration) return err({ rejected: "invalid_transition", state, event });
   }
-  if (event.type === "probe_started" && !sameProbeTuple(state.tuple, event.tuple)) {
-    return err({ rejected: "invalid_transition", state, event });
+  if (event.type === "probe_started") {
+    const generation = event.probeGeneration ?? state.probeGeneration + 1;
+    if (!sameProbeTuple(state.tuple, event.tuple) || !isPosInt(generation) || generation <= state.probeGeneration)
+      return err({ rejected: "invalid_transition", state, event });
   }
   // Missing evidence on an isolated or readable report fails closed instead of recording an unsupported pass.
   const effectiveEvent: CredentialProbeEvent =

@@ -1,5 +1,5 @@
 {
-  "description": "Provider adapter health (per provider and machine)",
+  "description": "Provider health per provider and machine. Apply one observation then immediately assess all current proofs in guard order.",
   "initial": "unregistered",
   "states": [
     "unregistered",
@@ -32,717 +32,197 @@
     "fix_or_pin_promoted_evals_passed",
     "cred_probe_passed",
     "owner_exception_enabled",
-    "owner_exception_revoked"
+    "owner_exception_revoked",
+    "cred_probe_started",
+    "self_test_passed",
+    "evaluation_passed",
+    "assess"
   ],
   "transitions": [
-    {
-      "from": "unregistered",
-      "event": "adapter_registered",
-      "to": "unverified"
-    },
-    {
-      "from": "unverified",
-      "event": "adapter_registered",
-      "to": "unverified",
-      "guard": "new_tuple"
-    },
-    {
-      "from": "unverified",
-      "event": "self_test_and_probe_passed",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "unverified",
-      "event": "self_test_and_probe_passed",
-      "to": "degraded_behaviour",
-      "guard": "behaviour_outstanding"
-    },
-    {
-      "from": "unverified",
-      "event": "self_test_and_probe_passed",
-      "to": "down",
-      "guard": "outage_down"
-    },
-    {
-      "from": "unverified",
-      "event": "self_test_and_probe_passed",
-      "to": "recovering",
-      "guard": "outage_recovering"
-    },
-    {
-      "from": "unverified",
-      "event": "self_test_and_probe_passed",
-      "to": "rate_limited",
-      "guard": "window_outstanding"
-    },
-    {
-      "from": "unverified",
-      "event": "self_test_and_probe_passed",
-      "to": "healthy"
-    },
-    {
-      "from": "unverified",
-      "event": "self_test_failed",
-      "to": "degraded_incompatible"
-    },
-    {
-      "from": "unverified",
-      "event": "cred_probe_failed",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "unverified",
-      "event": "image_promoted_probe_failed",
-      "to": "disabled"
-    },
-    {
-      "from": "unverified",
-      "event": "cred_probe_passed",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "unverified",
-      "event": "cred_probe_passed",
-      "to": "unverified",
-      "guard": "self_test_unverified"
-    },
-    {
-      "from": "unverified",
-      "event": "cred_probe_passed",
-      "to": "degraded_behaviour",
-      "guard": "behaviour_outstanding"
-    },
-    {
-      "from": "unverified",
-      "event": "cred_probe_passed",
-      "to": "down",
-      "guard": "outage_down"
-    },
-    {
-      "from": "unverified",
-      "event": "cred_probe_passed",
-      "to": "recovering",
-      "guard": "outage_recovering"
-    },
-    {
-      "from": "unverified",
-      "event": "cred_probe_passed",
-      "to": "rate_limited",
-      "guard": "window_outstanding"
-    },
-    {
-      "from": "unverified",
-      "event": "cred_probe_passed",
-      "to": "healthy"
-    },
-    {
-      "from": "unverified",
-      "event": "window_reset",
-      "to": "unverified",
-      "guard": "window_outstanding"
-    },
-    {
-      "from": "unverified",
-      "event": "owner_exception_enabled",
-      "to": "unverified"
-    },
-    {
-      "from": "unverified",
-      "event": "owner_exception_revoked",
-      "to": "disabled",
-      "guard": "relying_on_exception"
-    },
-    {
-      "from": "unverified",
-      "event": "owner_exception_revoked",
-      "to": "unverified"
-    },
-    {
-      "from": "healthy",
-      "event": "adapter_registered",
-      "to": "unverified",
-      "guard": "new_tuple"
-    },
-    {
-      "from": "healthy",
-      "event": "cli_changed_self_test_failed",
-      "to": "degraded_incompatible"
-    },
-    {
-      "from": "healthy",
-      "event": "drift_correlated",
-      "to": "degraded_behaviour"
-    },
-    {
-      "from": "healthy",
-      "event": "limit_burst",
-      "to": "rate_limited"
-    },
-    {
-      "from": "healthy",
-      "event": "circuit_open",
-      "to": "down"
-    },
-    {
-      "from": "healthy",
-      "event": "cred_probe_failed",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "healthy",
-      "event": "image_promoted_probe_failed",
-      "to": "disabled"
-    },
-    {
-      "from": "healthy",
-      "event": "cred_probe_passed",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "healthy",
-      "event": "cred_probe_passed",
-      "to": "healthy"
-    },
-    {
-      "from": "healthy",
-      "event": "owner_exception_enabled",
-      "to": "healthy"
-    },
-    {
-      "from": "healthy",
-      "event": "owner_exception_revoked",
-      "to": "disabled",
-      "guard": "relying_on_exception"
-    },
-    {
-      "from": "healthy",
-      "event": "owner_exception_revoked",
-      "to": "healthy"
-    },
-    {
-      "from": "rate_limited",
-      "event": "adapter_registered",
-      "to": "unverified",
-      "guard": "new_tuple"
-    },
-    {
-      "from": "rate_limited",
-      "event": "window_reset",
-      "to": "healthy"
-    },
-    {
-      "from": "rate_limited",
-      "event": "sustained_errors",
-      "to": "down"
-    },
-    {
-      "from": "rate_limited",
-      "event": "cred_probe_failed",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "rate_limited",
-      "event": "image_promoted_probe_failed",
-      "to": "disabled"
-    },
-    {
-      "from": "rate_limited",
-      "event": "cred_probe_passed",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "rate_limited",
-      "event": "cred_probe_passed",
-      "to": "rate_limited"
-    },
-    {
-      "from": "rate_limited",
-      "event": "owner_exception_enabled",
-      "to": "rate_limited"
-    },
-    {
-      "from": "rate_limited",
-      "event": "owner_exception_revoked",
-      "to": "disabled",
-      "guard": "relying_on_exception"
-    },
-    {
-      "from": "rate_limited",
-      "event": "owner_exception_revoked",
-      "to": "rate_limited"
-    },
-    {
-      "from": "down",
-      "event": "adapter_registered",
-      "to": "unverified",
-      "guard": "new_tuple"
-    },
-    {
-      "from": "down",
-      "event": "probe_succeeded",
-      "to": "recovering"
-    },
-    {
-      "from": "down",
-      "event": "window_reset",
-      "to": "down",
-      "guard": "window_outstanding"
-    },
-    {
-      "from": "down",
-      "event": "cred_probe_failed",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "down",
-      "event": "image_promoted_probe_failed",
-      "to": "disabled"
-    },
-    {
-      "from": "down",
-      "event": "cred_probe_passed",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "down",
-      "event": "cred_probe_passed",
-      "to": "down"
-    },
-    {
-      "from": "down",
-      "event": "owner_exception_enabled",
-      "to": "down"
-    },
-    {
-      "from": "down",
-      "event": "owner_exception_revoked",
-      "to": "disabled",
-      "guard": "relying_on_exception"
-    },
-    {
-      "from": "down",
-      "event": "owner_exception_revoked",
-      "to": "down"
-    },
-    {
-      "from": "recovering",
-      "event": "adapter_registered",
-      "to": "unverified",
-      "guard": "new_tuple"
-    },
-    {
-      "from": "recovering",
-      "event": "ramp_passed",
-      "to": "rate_limited",
-      "guard": "window_outstanding"
-    },
-    {
-      "from": "recovering",
-      "event": "ramp_passed",
-      "to": "healthy"
-    },
-    {
-      "from": "recovering",
-      "event": "probe_failed",
-      "to": "down"
-    },
-    {
-      "from": "recovering",
-      "event": "window_reset",
-      "to": "recovering",
-      "guard": "window_outstanding"
-    },
-    {
-      "from": "recovering",
-      "event": "cred_probe_failed",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "recovering",
-      "event": "image_promoted_probe_failed",
-      "to": "disabled"
-    },
-    {
-      "from": "recovering",
-      "event": "cred_probe_passed",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "recovering",
-      "event": "cred_probe_passed",
-      "to": "recovering"
-    },
-    {
-      "from": "recovering",
-      "event": "owner_exception_enabled",
-      "to": "recovering"
-    },
-    {
-      "from": "recovering",
-      "event": "owner_exception_revoked",
-      "to": "disabled",
-      "guard": "relying_on_exception"
-    },
-    {
-      "from": "recovering",
-      "event": "owner_exception_revoked",
-      "to": "recovering"
-    },
-    {
-      "from": "degraded_incompatible",
-      "event": "adapter_registered",
-      "to": "unverified",
-      "guard": "new_tuple"
-    },
-    {
-      "from": "degraded_incompatible",
-      "event": "adapter_or_pin_promoted_self_test_passed",
-      "to": "unverified",
-      "guard": "probe_unprobed"
-    },
-    {
-      "from": "degraded_incompatible",
-      "event": "adapter_or_pin_promoted_self_test_passed",
-      "to": "degraded_behaviour",
-      "guard": "behaviour_outstanding"
-    },
-    {
-      "from": "degraded_incompatible",
-      "event": "adapter_or_pin_promoted_self_test_passed",
-      "to": "down",
-      "guard": "outage_down"
-    },
-    {
-      "from": "degraded_incompatible",
-      "event": "adapter_or_pin_promoted_self_test_passed",
-      "to": "recovering",
-      "guard": "outage_recovering"
-    },
-    {
-      "from": "degraded_incompatible",
-      "event": "adapter_or_pin_promoted_self_test_passed",
-      "to": "rate_limited",
-      "guard": "window_outstanding"
-    },
-    {
-      "from": "degraded_incompatible",
-      "event": "adapter_or_pin_promoted_self_test_passed",
-      "to": "healthy"
-    },
-    {
-      "from": "degraded_incompatible",
-      "event": "window_reset",
-      "to": "degraded_incompatible",
-      "guard": "window_outstanding"
-    },
-    {
-      "from": "degraded_incompatible",
-      "event": "cred_probe_failed",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "degraded_incompatible",
-      "event": "image_promoted_probe_failed",
-      "to": "disabled"
-    },
-    {
-      "from": "degraded_incompatible",
-      "event": "cred_probe_passed",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "degraded_incompatible",
-      "event": "cred_probe_passed",
-      "to": "degraded_incompatible"
-    },
-    {
-      "from": "degraded_incompatible",
-      "event": "owner_exception_enabled",
-      "to": "degraded_incompatible"
-    },
-    {
-      "from": "degraded_incompatible",
-      "event": "owner_exception_revoked",
-      "to": "disabled",
-      "guard": "relying_on_exception"
-    },
-    {
-      "from": "degraded_incompatible",
-      "event": "owner_exception_revoked",
-      "to": "degraded_incompatible"
-    },
-    {
-      "from": "degraded_behaviour",
-      "event": "adapter_registered",
-      "to": "unverified",
-      "guard": "new_tuple"
-    },
-    {
-      "from": "degraded_behaviour",
-      "event": "fix_or_pin_promoted_evals_passed",
-      "to": "unverified",
-      "guard": "probe_unprobed"
-    },
-    {
-      "from": "degraded_behaviour",
-      "event": "fix_or_pin_promoted_evals_passed",
-      "to": "down",
-      "guard": "outage_down"
-    },
-    {
-      "from": "degraded_behaviour",
-      "event": "fix_or_pin_promoted_evals_passed",
-      "to": "recovering",
-      "guard": "outage_recovering"
-    },
-    {
-      "from": "degraded_behaviour",
-      "event": "fix_or_pin_promoted_evals_passed",
-      "to": "rate_limited",
-      "guard": "window_outstanding"
-    },
-    {
-      "from": "degraded_behaviour",
-      "event": "fix_or_pin_promoted_evals_passed",
-      "to": "healthy"
-    },
-    {
-      "from": "degraded_behaviour",
-      "event": "window_reset",
-      "to": "degraded_behaviour",
-      "guard": "window_outstanding"
-    },
-    {
-      "from": "degraded_behaviour",
-      "event": "cred_probe_failed",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "degraded_behaviour",
-      "event": "image_promoted_probe_failed",
-      "to": "disabled"
-    },
-    {
-      "from": "degraded_behaviour",
-      "event": "cred_probe_passed",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "degraded_behaviour",
-      "event": "cred_probe_passed",
-      "to": "degraded_behaviour"
-    },
-    {
-      "from": "degraded_behaviour",
-      "event": "owner_exception_enabled",
-      "to": "degraded_behaviour"
-    },
-    {
-      "from": "degraded_behaviour",
-      "event": "owner_exception_revoked",
-      "to": "disabled",
-      "guard": "relying_on_exception"
-    },
-    {
-      "from": "degraded_behaviour",
-      "event": "owner_exception_revoked",
-      "to": "degraded_behaviour"
-    },
-    {
-      "from": "disabled",
-      "event": "adapter_registered",
-      "to": "unverified",
-      "guard": "new_tuple"
-    },
-    {
-      "from": "disabled",
-      "event": "cred_probe_failed",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "disabled",
-      "event": "image_promoted_probe_failed",
-      "to": "disabled"
-    },
-    {
-      "from": "disabled",
-      "event": "owner_exception_revoked",
-      "to": "disabled"
-    },
-    {
-      "from": "disabled",
-      "event": "self_test_failed",
-      "to": "disabled"
-    },
-    {
-      "from": "disabled",
-      "event": "adapter_or_pin_promoted_self_test_passed",
-      "to": "unverified",
-      "guard": "self_test_outstanding_new_tuple"
-    },
-    {
-      "from": "disabled",
-      "event": "adapter_or_pin_promoted_self_test_passed",
-      "to": "disabled",
-      "guard": "self_test_outstanding"
-    },
-    {
-      "from": "disabled",
-      "event": "fix_or_pin_promoted_evals_passed",
-      "to": "degraded_incompatible",
-      "guard": "behaviour_outstanding_new_tuple_self_test_failed"
-    },
-    {
-      "from": "disabled",
-      "event": "fix_or_pin_promoted_evals_passed",
-      "to": "unverified",
-      "guard": "behaviour_outstanding_new_tuple"
-    },
-    {
-      "from": "disabled",
-      "event": "fix_or_pin_promoted_evals_passed",
-      "to": "disabled",
-      "guard": "behaviour_outstanding"
-    },
-    {
-      "from": "disabled",
-      "event": "window_reset",
-      "to": "disabled",
-      "guard": "window_outstanding"
-    },
-    {
-      "from": "disabled",
-      "event": "sustained_errors",
-      "to": "disabled",
-      "guard": "window_outstanding"
-    },
-    {
-      "from": "disabled",
-      "event": "probe_succeeded",
-      "to": "disabled",
-      "guard": "outage_down"
-    },
-    {
-      "from": "disabled",
-      "event": "ramp_passed",
-      "to": "disabled",
-      "guard": "outage_recovering"
-    },
-    {
-      "from": "disabled",
-      "event": "probe_failed",
-      "to": "disabled",
-      "guard": "outage_recovering"
-    },
-    {
-      "from": "disabled",
-      "event": "cred_probe_passed",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "disabled",
-      "event": "cred_probe_passed",
-      "to": "degraded_incompatible",
-      "guard": "self_test_failed_outstanding"
-    },
-    {
-      "from": "disabled",
-      "event": "cred_probe_passed",
-      "to": "unverified",
-      "guard": "self_test_unverified"
-    },
-    {
-      "from": "disabled",
-      "event": "cred_probe_passed",
-      "to": "degraded_behaviour",
-      "guard": "behaviour_outstanding"
-    },
-    {
-      "from": "disabled",
-      "event": "cred_probe_passed",
-      "to": "down",
-      "guard": "outage_down"
-    },
-    {
-      "from": "disabled",
-      "event": "cred_probe_passed",
-      "to": "recovering",
-      "guard": "outage_recovering"
-    },
-    {
-      "from": "disabled",
-      "event": "cred_probe_passed",
-      "to": "rate_limited",
-      "guard": "window_outstanding"
-    },
-    {
-      "from": "disabled",
-      "event": "cred_probe_passed",
-      "to": "healthy"
-    },
-    {
-      "from": "disabled",
-      "event": "owner_exception_enabled",
-      "to": "disabled",
-      "guard": "probe_ineligible"
-    },
-    {
-      "from": "disabled",
-      "event": "owner_exception_enabled",
-      "to": "degraded_incompatible",
-      "guard": "self_test_failed_outstanding"
-    },
-    {
-      "from": "disabled",
-      "event": "owner_exception_enabled",
-      "to": "unverified",
-      "guard": "self_test_unverified"
-    },
-    {
-      "from": "disabled",
-      "event": "owner_exception_enabled",
-      "to": "degraded_behaviour",
-      "guard": "behaviour_outstanding"
-    },
-    {
-      "from": "disabled",
-      "event": "owner_exception_enabled",
-      "to": "down",
-      "guard": "outage_down"
-    },
-    {
-      "from": "disabled",
-      "event": "owner_exception_enabled",
-      "to": "recovering",
-      "guard": "outage_recovering"
-    },
-    {
-      "from": "disabled",
-      "event": "owner_exception_enabled",
-      "to": "rate_limited",
-      "guard": "window_outstanding"
-    },
-    {
-      "from": "disabled",
-      "event": "owner_exception_enabled",
-      "to": "healthy"
-    }
+    { "from": "unregistered", "event": "adapter_registered", "to": "unverified" },
+    { "from": "unverified", "event": "adapter_registered", "to": "unverified" },
+    { "from": "unverified", "event": "self_test_and_probe_passed", "to": "unverified" },
+    { "from": "unverified", "event": "cred_probe_failed", "to": "unverified" },
+    { "from": "unverified", "event": "self_test_failed", "to": "unverified" },
+    { "from": "unverified", "event": "cli_changed_self_test_failed", "to": "unverified" },
+    { "from": "unverified", "event": "drift_correlated", "to": "unverified" },
+    { "from": "unverified", "event": "limit_burst", "to": "unverified" },
+    { "from": "unverified", "event": "circuit_open", "to": "unverified" },
+    { "from": "unverified", "event": "image_promoted_probe_failed", "to": "unverified" },
+    { "from": "unverified", "event": "window_reset", "to": "unverified" },
+    { "from": "unverified", "event": "sustained_errors", "to": "unverified" },
+    { "from": "unverified", "event": "probe_succeeded", "to": "unverified" },
+    { "from": "unverified", "event": "ramp_passed", "to": "unverified" },
+    { "from": "unverified", "event": "probe_failed", "to": "unverified" },
+    { "from": "unverified", "event": "adapter_or_pin_promoted_self_test_passed", "to": "unverified" },
+    { "from": "unverified", "event": "fix_or_pin_promoted_evals_passed", "to": "unverified" },
+    { "from": "unverified", "event": "cred_probe_passed", "to": "unverified" },
+    { "from": "unverified", "event": "owner_exception_enabled", "to": "unverified" },
+    { "from": "unverified", "event": "owner_exception_revoked", "to": "unverified" },
+    { "from": "unverified", "event": "cred_probe_started", "to": "unverified" },
+    { "from": "unverified", "event": "self_test_passed", "to": "unverified" },
+    { "from": "unverified", "event": "evaluation_passed", "to": "unverified" },
+    { "from": "healthy", "event": "adapter_registered", "to": "unverified" },
+    { "from": "healthy", "event": "self_test_and_probe_passed", "to": "unverified" },
+    { "from": "healthy", "event": "cred_probe_failed", "to": "unverified" },
+    { "from": "healthy", "event": "self_test_failed", "to": "unverified" },
+    { "from": "healthy", "event": "cli_changed_self_test_failed", "to": "unverified" },
+    { "from": "healthy", "event": "drift_correlated", "to": "unverified" },
+    { "from": "healthy", "event": "limit_burst", "to": "unverified" },
+    { "from": "healthy", "event": "circuit_open", "to": "unverified" },
+    { "from": "healthy", "event": "image_promoted_probe_failed", "to": "unverified" },
+    { "from": "healthy", "event": "window_reset", "to": "unverified" },
+    { "from": "healthy", "event": "sustained_errors", "to": "unverified" },
+    { "from": "healthy", "event": "probe_succeeded", "to": "unverified" },
+    { "from": "healthy", "event": "ramp_passed", "to": "unverified" },
+    { "from": "healthy", "event": "probe_failed", "to": "unverified" },
+    { "from": "healthy", "event": "adapter_or_pin_promoted_self_test_passed", "to": "unverified" },
+    { "from": "healthy", "event": "fix_or_pin_promoted_evals_passed", "to": "unverified" },
+    { "from": "healthy", "event": "cred_probe_passed", "to": "unverified" },
+    { "from": "healthy", "event": "owner_exception_enabled", "to": "unverified" },
+    { "from": "healthy", "event": "owner_exception_revoked", "to": "unverified" },
+    { "from": "healthy", "event": "cred_probe_started", "to": "unverified" },
+    { "from": "healthy", "event": "self_test_passed", "to": "unverified" },
+    { "from": "healthy", "event": "evaluation_passed", "to": "unverified" },
+    { "from": "disabled", "event": "adapter_registered", "to": "unverified" },
+    { "from": "disabled", "event": "self_test_and_probe_passed", "to": "unverified" },
+    { "from": "disabled", "event": "cred_probe_failed", "to": "unverified" },
+    { "from": "disabled", "event": "self_test_failed", "to": "unverified" },
+    { "from": "disabled", "event": "cli_changed_self_test_failed", "to": "unverified" },
+    { "from": "disabled", "event": "drift_correlated", "to": "unverified" },
+    { "from": "disabled", "event": "limit_burst", "to": "unverified" },
+    { "from": "disabled", "event": "circuit_open", "to": "unverified" },
+    { "from": "disabled", "event": "image_promoted_probe_failed", "to": "unverified" },
+    { "from": "disabled", "event": "window_reset", "to": "unverified" },
+    { "from": "disabled", "event": "sustained_errors", "to": "unverified" },
+    { "from": "disabled", "event": "probe_succeeded", "to": "unverified" },
+    { "from": "disabled", "event": "ramp_passed", "to": "unverified" },
+    { "from": "disabled", "event": "probe_failed", "to": "unverified" },
+    { "from": "disabled", "event": "adapter_or_pin_promoted_self_test_passed", "to": "unverified" },
+    { "from": "disabled", "event": "fix_or_pin_promoted_evals_passed", "to": "unverified" },
+    { "from": "disabled", "event": "cred_probe_passed", "to": "unverified" },
+    { "from": "disabled", "event": "owner_exception_enabled", "to": "unverified" },
+    { "from": "disabled", "event": "owner_exception_revoked", "to": "unverified" },
+    { "from": "disabled", "event": "cred_probe_started", "to": "unverified" },
+    { "from": "disabled", "event": "self_test_passed", "to": "unverified" },
+    { "from": "disabled", "event": "evaluation_passed", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "adapter_registered", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "self_test_and_probe_passed", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "cred_probe_failed", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "self_test_failed", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "cli_changed_self_test_failed", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "drift_correlated", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "limit_burst", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "circuit_open", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "image_promoted_probe_failed", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "window_reset", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "sustained_errors", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "probe_succeeded", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "ramp_passed", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "probe_failed", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "adapter_or_pin_promoted_self_test_passed", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "fix_or_pin_promoted_evals_passed", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "cred_probe_passed", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "owner_exception_enabled", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "owner_exception_revoked", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "cred_probe_started", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "self_test_passed", "to": "unverified" },
+    { "from": "degraded_incompatible", "event": "evaluation_passed", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "adapter_registered", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "self_test_and_probe_passed", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "cred_probe_failed", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "self_test_failed", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "cli_changed_self_test_failed", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "drift_correlated", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "limit_burst", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "circuit_open", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "image_promoted_probe_failed", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "window_reset", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "sustained_errors", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "probe_succeeded", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "ramp_passed", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "probe_failed", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "adapter_or_pin_promoted_self_test_passed", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "fix_or_pin_promoted_evals_passed", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "cred_probe_passed", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "owner_exception_enabled", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "owner_exception_revoked", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "cred_probe_started", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "self_test_passed", "to": "unverified" },
+    { "from": "degraded_behaviour", "event": "evaluation_passed", "to": "unverified" },
+    { "from": "rate_limited", "event": "adapter_registered", "to": "unverified" },
+    { "from": "rate_limited", "event": "self_test_and_probe_passed", "to": "unverified" },
+    { "from": "rate_limited", "event": "cred_probe_failed", "to": "unverified" },
+    { "from": "rate_limited", "event": "self_test_failed", "to": "unverified" },
+    { "from": "rate_limited", "event": "cli_changed_self_test_failed", "to": "unverified" },
+    { "from": "rate_limited", "event": "drift_correlated", "to": "unverified" },
+    { "from": "rate_limited", "event": "limit_burst", "to": "unverified" },
+    { "from": "rate_limited", "event": "circuit_open", "to": "unverified" },
+    { "from": "rate_limited", "event": "image_promoted_probe_failed", "to": "unverified" },
+    { "from": "rate_limited", "event": "window_reset", "to": "unverified" },
+    { "from": "rate_limited", "event": "sustained_errors", "to": "unverified" },
+    { "from": "rate_limited", "event": "probe_succeeded", "to": "unverified" },
+    { "from": "rate_limited", "event": "ramp_passed", "to": "unverified" },
+    { "from": "rate_limited", "event": "probe_failed", "to": "unverified" },
+    { "from": "rate_limited", "event": "adapter_or_pin_promoted_self_test_passed", "to": "unverified" },
+    { "from": "rate_limited", "event": "fix_or_pin_promoted_evals_passed", "to": "unverified" },
+    { "from": "rate_limited", "event": "cred_probe_passed", "to": "unverified" },
+    { "from": "rate_limited", "event": "owner_exception_enabled", "to": "unverified" },
+    { "from": "rate_limited", "event": "owner_exception_revoked", "to": "unverified" },
+    { "from": "rate_limited", "event": "cred_probe_started", "to": "unverified" },
+    { "from": "rate_limited", "event": "self_test_passed", "to": "unverified" },
+    { "from": "rate_limited", "event": "evaluation_passed", "to": "unverified" },
+    { "from": "down", "event": "adapter_registered", "to": "unverified" },
+    { "from": "down", "event": "self_test_and_probe_passed", "to": "unverified" },
+    { "from": "down", "event": "cred_probe_failed", "to": "unverified" },
+    { "from": "down", "event": "self_test_failed", "to": "unverified" },
+    { "from": "down", "event": "cli_changed_self_test_failed", "to": "unverified" },
+    { "from": "down", "event": "drift_correlated", "to": "unverified" },
+    { "from": "down", "event": "limit_burst", "to": "unverified" },
+    { "from": "down", "event": "circuit_open", "to": "unverified" },
+    { "from": "down", "event": "image_promoted_probe_failed", "to": "unverified" },
+    { "from": "down", "event": "window_reset", "to": "unverified" },
+    { "from": "down", "event": "sustained_errors", "to": "unverified" },
+    { "from": "down", "event": "probe_succeeded", "to": "unverified" },
+    { "from": "down", "event": "ramp_passed", "to": "unverified" },
+    { "from": "down", "event": "probe_failed", "to": "unverified" },
+    { "from": "down", "event": "adapter_or_pin_promoted_self_test_passed", "to": "unverified" },
+    { "from": "down", "event": "fix_or_pin_promoted_evals_passed", "to": "unverified" },
+    { "from": "down", "event": "cred_probe_passed", "to": "unverified" },
+    { "from": "down", "event": "owner_exception_enabled", "to": "unverified" },
+    { "from": "down", "event": "owner_exception_revoked", "to": "unverified" },
+    { "from": "down", "event": "cred_probe_started", "to": "unverified" },
+    { "from": "down", "event": "self_test_passed", "to": "unverified" },
+    { "from": "down", "event": "evaluation_passed", "to": "unverified" },
+    { "from": "recovering", "event": "adapter_registered", "to": "unverified" },
+    { "from": "recovering", "event": "self_test_and_probe_passed", "to": "unverified" },
+    { "from": "recovering", "event": "cred_probe_failed", "to": "unverified" },
+    { "from": "recovering", "event": "self_test_failed", "to": "unverified" },
+    { "from": "recovering", "event": "cli_changed_self_test_failed", "to": "unverified" },
+    { "from": "recovering", "event": "drift_correlated", "to": "unverified" },
+    { "from": "recovering", "event": "limit_burst", "to": "unverified" },
+    { "from": "recovering", "event": "circuit_open", "to": "unverified" },
+    { "from": "recovering", "event": "image_promoted_probe_failed", "to": "unverified" },
+    { "from": "recovering", "event": "window_reset", "to": "unverified" },
+    { "from": "recovering", "event": "sustained_errors", "to": "unverified" },
+    { "from": "recovering", "event": "probe_succeeded", "to": "unverified" },
+    { "from": "recovering", "event": "ramp_passed", "to": "unverified" },
+    { "from": "recovering", "event": "probe_failed", "to": "unverified" },
+    { "from": "recovering", "event": "adapter_or_pin_promoted_self_test_passed", "to": "unverified" },
+    { "from": "recovering", "event": "fix_or_pin_promoted_evals_passed", "to": "unverified" },
+    { "from": "recovering", "event": "cred_probe_passed", "to": "unverified" },
+    { "from": "recovering", "event": "owner_exception_enabled", "to": "unverified" },
+    { "from": "recovering", "event": "owner_exception_revoked", "to": "unverified" },
+    { "from": "recovering", "event": "cred_probe_started", "to": "unverified" },
+    { "from": "recovering", "event": "self_test_passed", "to": "unverified" },
+    { "from": "recovering", "event": "evaluation_passed", "to": "unverified" },
+    { "from": "unverified", "event": "assess", "guard": "probe_ineligible", "to": "disabled" },
+    { "from": "unverified", "event": "assess", "guard": "self_test_failed", "to": "degraded_incompatible" },
+    { "from": "unverified", "event": "assess", "guard": "drift_open", "to": "degraded_behaviour" },
+    { "from": "unverified", "event": "assess", "guard": "proof_missing", "to": "unverified" },
+    { "from": "unverified", "event": "assess", "guard": "outage_open", "to": "down" },
+    { "from": "unverified", "event": "assess", "guard": "ramping", "to": "recovering" },
+    { "from": "unverified", "event": "assess", "guard": "window_open", "to": "rate_limited" },
+    { "from": "unverified", "event": "assess", "guard": "all_proven", "to": "healthy" }
   ]
 }

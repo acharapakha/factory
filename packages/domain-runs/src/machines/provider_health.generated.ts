@@ -32,22 +32,20 @@ export const PROVIDER_HEALTH_EVENTS = [
   "cred_probe_passed",
   "owner_exception_enabled",
   "owner_exception_revoked",
+  "cred_probe_started",
+  "self_test_passed",
+  "evaluation_passed",
+  "assess",
 ] as const;
 export const PROVIDER_HEALTH_GUARDS = [
-  "new_tuple",
   "probe_ineligible",
-  "behaviour_outstanding",
-  "outage_down",
-  "outage_recovering",
-  "window_outstanding",
-  "self_test_unverified",
-  "relying_on_exception",
-  "probe_unprobed",
-  "self_test_outstanding_new_tuple",
-  "self_test_outstanding",
-  "behaviour_outstanding_new_tuple_self_test_failed",
-  "behaviour_outstanding_new_tuple",
-  "self_test_failed_outstanding",
+  "self_test_failed",
+  "drift_open",
+  "proof_missing",
+  "outage_open",
+  "ramping",
+  "window_open",
+  "all_proven",
 ] as const;
 
 export type ProviderHealthTag = (typeof PROVIDER_HEALTH_STATES)[number];
@@ -56,130 +54,189 @@ export type ProviderHealthGuard = (typeof PROVIDER_HEALTH_GUARDS)[number];
 export type ProviderHealthTransitionId =
   | "unregistered.adapter_registered.unverified"
   | "unverified.adapter_registered.unverified"
-  | "unverified.self_test_and_probe_passed.disabled"
-  | "unverified.self_test_and_probe_passed.degraded_behaviour"
-  | "unverified.self_test_and_probe_passed.down"
-  | "unverified.self_test_and_probe_passed.recovering"
-  | "unverified.self_test_and_probe_passed.rate_limited"
-  | "unverified.self_test_and_probe_passed.healthy"
-  | "unverified.self_test_failed.degraded_incompatible"
-  | "unverified.cred_probe_failed.disabled"
-  | "unverified.image_promoted_probe_failed.disabled"
-  | "unverified.cred_probe_passed.disabled"
-  | "unverified.cred_probe_passed.unverified"
-  | "unverified.cred_probe_passed.degraded_behaviour"
-  | "unverified.cred_probe_passed.down"
-  | "unverified.cred_probe_passed.recovering"
-  | "unverified.cred_probe_passed.rate_limited"
-  | "unverified.cred_probe_passed.healthy"
+  | "unverified.self_test_and_probe_passed.unverified"
+  | "unverified.cred_probe_failed.unverified"
+  | "unverified.self_test_failed.unverified"
+  | "unverified.cli_changed_self_test_failed.unverified"
+  | "unverified.drift_correlated.unverified"
+  | "unverified.limit_burst.unverified"
+  | "unverified.circuit_open.unverified"
+  | "unverified.image_promoted_probe_failed.unverified"
   | "unverified.window_reset.unverified"
+  | "unverified.sustained_errors.unverified"
+  | "unverified.probe_succeeded.unverified"
+  | "unverified.ramp_passed.unverified"
+  | "unverified.probe_failed.unverified"
+  | "unverified.adapter_or_pin_promoted_self_test_passed.unverified"
+  | "unverified.fix_or_pin_promoted_evals_passed.unverified"
+  | "unverified.cred_probe_passed.unverified"
   | "unverified.owner_exception_enabled.unverified"
-  | "unverified.owner_exception_revoked.disabled"
   | "unverified.owner_exception_revoked.unverified"
+  | "unverified.cred_probe_started.unverified"
+  | "unverified.self_test_passed.unverified"
+  | "unverified.evaluation_passed.unverified"
   | "healthy.adapter_registered.unverified"
-  | "healthy.cli_changed_self_test_failed.degraded_incompatible"
-  | "healthy.drift_correlated.degraded_behaviour"
-  | "healthy.limit_burst.rate_limited"
-  | "healthy.circuit_open.down"
-  | "healthy.cred_probe_failed.disabled"
-  | "healthy.image_promoted_probe_failed.disabled"
-  | "healthy.cred_probe_passed.disabled"
-  | "healthy.cred_probe_passed.healthy"
-  | "healthy.owner_exception_enabled.healthy"
-  | "healthy.owner_exception_revoked.disabled"
-  | "healthy.owner_exception_revoked.healthy"
-  | "rate_limited.adapter_registered.unverified"
-  | "rate_limited.window_reset.healthy"
-  | "rate_limited.sustained_errors.down"
-  | "rate_limited.cred_probe_failed.disabled"
-  | "rate_limited.image_promoted_probe_failed.disabled"
-  | "rate_limited.cred_probe_passed.disabled"
-  | "rate_limited.cred_probe_passed.rate_limited"
-  | "rate_limited.owner_exception_enabled.rate_limited"
-  | "rate_limited.owner_exception_revoked.disabled"
-  | "rate_limited.owner_exception_revoked.rate_limited"
-  | "down.adapter_registered.unverified"
-  | "down.probe_succeeded.recovering"
-  | "down.window_reset.down"
-  | "down.cred_probe_failed.disabled"
-  | "down.image_promoted_probe_failed.disabled"
-  | "down.cred_probe_passed.disabled"
-  | "down.cred_probe_passed.down"
-  | "down.owner_exception_enabled.down"
-  | "down.owner_exception_revoked.disabled"
-  | "down.owner_exception_revoked.down"
-  | "recovering.adapter_registered.unverified"
-  | "recovering.ramp_passed.rate_limited"
-  | "recovering.ramp_passed.healthy"
-  | "recovering.probe_failed.down"
-  | "recovering.window_reset.recovering"
-  | "recovering.cred_probe_failed.disabled"
-  | "recovering.image_promoted_probe_failed.disabled"
-  | "recovering.cred_probe_passed.disabled"
-  | "recovering.cred_probe_passed.recovering"
-  | "recovering.owner_exception_enabled.recovering"
-  | "recovering.owner_exception_revoked.disabled"
-  | "recovering.owner_exception_revoked.recovering"
-  | "degraded_incompatible.adapter_registered.unverified"
-  | "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.unverified"
-  | "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.degraded_behaviour"
-  | "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.down"
-  | "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.recovering"
-  | "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.rate_limited"
-  | "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.healthy"
-  | "degraded_incompatible.window_reset.degraded_incompatible"
-  | "degraded_incompatible.cred_probe_failed.disabled"
-  | "degraded_incompatible.image_promoted_probe_failed.disabled"
-  | "degraded_incompatible.cred_probe_passed.disabled"
-  | "degraded_incompatible.cred_probe_passed.degraded_incompatible"
-  | "degraded_incompatible.owner_exception_enabled.degraded_incompatible"
-  | "degraded_incompatible.owner_exception_revoked.disabled"
-  | "degraded_incompatible.owner_exception_revoked.degraded_incompatible"
-  | "degraded_behaviour.adapter_registered.unverified"
-  | "degraded_behaviour.fix_or_pin_promoted_evals_passed.unverified"
-  | "degraded_behaviour.fix_or_pin_promoted_evals_passed.down"
-  | "degraded_behaviour.fix_or_pin_promoted_evals_passed.recovering"
-  | "degraded_behaviour.fix_or_pin_promoted_evals_passed.rate_limited"
-  | "degraded_behaviour.fix_or_pin_promoted_evals_passed.healthy"
-  | "degraded_behaviour.window_reset.degraded_behaviour"
-  | "degraded_behaviour.cred_probe_failed.disabled"
-  | "degraded_behaviour.image_promoted_probe_failed.disabled"
-  | "degraded_behaviour.cred_probe_passed.disabled"
-  | "degraded_behaviour.cred_probe_passed.degraded_behaviour"
-  | "degraded_behaviour.owner_exception_enabled.degraded_behaviour"
-  | "degraded_behaviour.owner_exception_revoked.disabled"
-  | "degraded_behaviour.owner_exception_revoked.degraded_behaviour"
+  | "healthy.self_test_and_probe_passed.unverified"
+  | "healthy.cred_probe_failed.unverified"
+  | "healthy.self_test_failed.unverified"
+  | "healthy.cli_changed_self_test_failed.unverified"
+  | "healthy.drift_correlated.unverified"
+  | "healthy.limit_burst.unverified"
+  | "healthy.circuit_open.unverified"
+  | "healthy.image_promoted_probe_failed.unverified"
+  | "healthy.window_reset.unverified"
+  | "healthy.sustained_errors.unverified"
+  | "healthy.probe_succeeded.unverified"
+  | "healthy.ramp_passed.unverified"
+  | "healthy.probe_failed.unverified"
+  | "healthy.adapter_or_pin_promoted_self_test_passed.unverified"
+  | "healthy.fix_or_pin_promoted_evals_passed.unverified"
+  | "healthy.cred_probe_passed.unverified"
+  | "healthy.owner_exception_enabled.unverified"
+  | "healthy.owner_exception_revoked.unverified"
+  | "healthy.cred_probe_started.unverified"
+  | "healthy.self_test_passed.unverified"
+  | "healthy.evaluation_passed.unverified"
   | "disabled.adapter_registered.unverified"
-  | "disabled.cred_probe_failed.disabled"
-  | "disabled.image_promoted_probe_failed.disabled"
-  | "disabled.owner_exception_revoked.disabled"
-  | "disabled.self_test_failed.disabled"
+  | "disabled.self_test_and_probe_passed.unverified"
+  | "disabled.cred_probe_failed.unverified"
+  | "disabled.self_test_failed.unverified"
+  | "disabled.cli_changed_self_test_failed.unverified"
+  | "disabled.drift_correlated.unverified"
+  | "disabled.limit_burst.unverified"
+  | "disabled.circuit_open.unverified"
+  | "disabled.image_promoted_probe_failed.unverified"
+  | "disabled.window_reset.unverified"
+  | "disabled.sustained_errors.unverified"
+  | "disabled.probe_succeeded.unverified"
+  | "disabled.ramp_passed.unverified"
+  | "disabled.probe_failed.unverified"
   | "disabled.adapter_or_pin_promoted_self_test_passed.unverified"
-  | "disabled.adapter_or_pin_promoted_self_test_passed.disabled"
-  | "disabled.fix_or_pin_promoted_evals_passed.degraded_incompatible"
   | "disabled.fix_or_pin_promoted_evals_passed.unverified"
-  | "disabled.fix_or_pin_promoted_evals_passed.disabled"
-  | "disabled.window_reset.disabled"
-  | "disabled.sustained_errors.disabled"
-  | "disabled.probe_succeeded.disabled"
-  | "disabled.ramp_passed.disabled"
-  | "disabled.probe_failed.disabled"
-  | "disabled.cred_probe_passed.disabled"
-  | "disabled.cred_probe_passed.degraded_incompatible"
   | "disabled.cred_probe_passed.unverified"
-  | "disabled.cred_probe_passed.degraded_behaviour"
-  | "disabled.cred_probe_passed.down"
-  | "disabled.cred_probe_passed.recovering"
-  | "disabled.cred_probe_passed.rate_limited"
-  | "disabled.cred_probe_passed.healthy"
-  | "disabled.owner_exception_enabled.disabled"
-  | "disabled.owner_exception_enabled.degraded_incompatible"
   | "disabled.owner_exception_enabled.unverified"
-  | "disabled.owner_exception_enabled.degraded_behaviour"
-  | "disabled.owner_exception_enabled.down"
-  | "disabled.owner_exception_enabled.recovering"
-  | "disabled.owner_exception_enabled.rate_limited"
-  | "disabled.owner_exception_enabled.healthy";
+  | "disabled.owner_exception_revoked.unverified"
+  | "disabled.cred_probe_started.unverified"
+  | "disabled.self_test_passed.unverified"
+  | "disabled.evaluation_passed.unverified"
+  | "degraded_incompatible.adapter_registered.unverified"
+  | "degraded_incompatible.self_test_and_probe_passed.unverified"
+  | "degraded_incompatible.cred_probe_failed.unverified"
+  | "degraded_incompatible.self_test_failed.unverified"
+  | "degraded_incompatible.cli_changed_self_test_failed.unverified"
+  | "degraded_incompatible.drift_correlated.unverified"
+  | "degraded_incompatible.limit_burst.unverified"
+  | "degraded_incompatible.circuit_open.unverified"
+  | "degraded_incompatible.image_promoted_probe_failed.unverified"
+  | "degraded_incompatible.window_reset.unverified"
+  | "degraded_incompatible.sustained_errors.unverified"
+  | "degraded_incompatible.probe_succeeded.unverified"
+  | "degraded_incompatible.ramp_passed.unverified"
+  | "degraded_incompatible.probe_failed.unverified"
+  | "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.unverified"
+  | "degraded_incompatible.fix_or_pin_promoted_evals_passed.unverified"
+  | "degraded_incompatible.cred_probe_passed.unverified"
+  | "degraded_incompatible.owner_exception_enabled.unverified"
+  | "degraded_incompatible.owner_exception_revoked.unverified"
+  | "degraded_incompatible.cred_probe_started.unverified"
+  | "degraded_incompatible.self_test_passed.unverified"
+  | "degraded_incompatible.evaluation_passed.unverified"
+  | "degraded_behaviour.adapter_registered.unverified"
+  | "degraded_behaviour.self_test_and_probe_passed.unverified"
+  | "degraded_behaviour.cred_probe_failed.unverified"
+  | "degraded_behaviour.self_test_failed.unverified"
+  | "degraded_behaviour.cli_changed_self_test_failed.unverified"
+  | "degraded_behaviour.drift_correlated.unverified"
+  | "degraded_behaviour.limit_burst.unverified"
+  | "degraded_behaviour.circuit_open.unverified"
+  | "degraded_behaviour.image_promoted_probe_failed.unverified"
+  | "degraded_behaviour.window_reset.unverified"
+  | "degraded_behaviour.sustained_errors.unverified"
+  | "degraded_behaviour.probe_succeeded.unverified"
+  | "degraded_behaviour.ramp_passed.unverified"
+  | "degraded_behaviour.probe_failed.unverified"
+  | "degraded_behaviour.adapter_or_pin_promoted_self_test_passed.unverified"
+  | "degraded_behaviour.fix_or_pin_promoted_evals_passed.unverified"
+  | "degraded_behaviour.cred_probe_passed.unverified"
+  | "degraded_behaviour.owner_exception_enabled.unverified"
+  | "degraded_behaviour.owner_exception_revoked.unverified"
+  | "degraded_behaviour.cred_probe_started.unverified"
+  | "degraded_behaviour.self_test_passed.unverified"
+  | "degraded_behaviour.evaluation_passed.unverified"
+  | "rate_limited.adapter_registered.unverified"
+  | "rate_limited.self_test_and_probe_passed.unverified"
+  | "rate_limited.cred_probe_failed.unverified"
+  | "rate_limited.self_test_failed.unverified"
+  | "rate_limited.cli_changed_self_test_failed.unverified"
+  | "rate_limited.drift_correlated.unverified"
+  | "rate_limited.limit_burst.unverified"
+  | "rate_limited.circuit_open.unverified"
+  | "rate_limited.image_promoted_probe_failed.unverified"
+  | "rate_limited.window_reset.unverified"
+  | "rate_limited.sustained_errors.unverified"
+  | "rate_limited.probe_succeeded.unverified"
+  | "rate_limited.ramp_passed.unverified"
+  | "rate_limited.probe_failed.unverified"
+  | "rate_limited.adapter_or_pin_promoted_self_test_passed.unverified"
+  | "rate_limited.fix_or_pin_promoted_evals_passed.unverified"
+  | "rate_limited.cred_probe_passed.unverified"
+  | "rate_limited.owner_exception_enabled.unverified"
+  | "rate_limited.owner_exception_revoked.unverified"
+  | "rate_limited.cred_probe_started.unverified"
+  | "rate_limited.self_test_passed.unverified"
+  | "rate_limited.evaluation_passed.unverified"
+  | "down.adapter_registered.unverified"
+  | "down.self_test_and_probe_passed.unverified"
+  | "down.cred_probe_failed.unverified"
+  | "down.self_test_failed.unverified"
+  | "down.cli_changed_self_test_failed.unverified"
+  | "down.drift_correlated.unverified"
+  | "down.limit_burst.unverified"
+  | "down.circuit_open.unverified"
+  | "down.image_promoted_probe_failed.unverified"
+  | "down.window_reset.unverified"
+  | "down.sustained_errors.unverified"
+  | "down.probe_succeeded.unverified"
+  | "down.ramp_passed.unverified"
+  | "down.probe_failed.unverified"
+  | "down.adapter_or_pin_promoted_self_test_passed.unverified"
+  | "down.fix_or_pin_promoted_evals_passed.unverified"
+  | "down.cred_probe_passed.unverified"
+  | "down.owner_exception_enabled.unverified"
+  | "down.owner_exception_revoked.unverified"
+  | "down.cred_probe_started.unverified"
+  | "down.self_test_passed.unverified"
+  | "down.evaluation_passed.unverified"
+  | "recovering.adapter_registered.unverified"
+  | "recovering.self_test_and_probe_passed.unverified"
+  | "recovering.cred_probe_failed.unverified"
+  | "recovering.self_test_failed.unverified"
+  | "recovering.cli_changed_self_test_failed.unverified"
+  | "recovering.drift_correlated.unverified"
+  | "recovering.limit_burst.unverified"
+  | "recovering.circuit_open.unverified"
+  | "recovering.image_promoted_probe_failed.unverified"
+  | "recovering.window_reset.unverified"
+  | "recovering.sustained_errors.unverified"
+  | "recovering.probe_succeeded.unverified"
+  | "recovering.ramp_passed.unverified"
+  | "recovering.probe_failed.unverified"
+  | "recovering.adapter_or_pin_promoted_self_test_passed.unverified"
+  | "recovering.fix_or_pin_promoted_evals_passed.unverified"
+  | "recovering.cred_probe_passed.unverified"
+  | "recovering.owner_exception_enabled.unverified"
+  | "recovering.owner_exception_revoked.unverified"
+  | "recovering.cred_probe_started.unverified"
+  | "recovering.self_test_passed.unverified"
+  | "recovering.evaluation_passed.unverified"
+  | "unverified.assess.disabled"
+  | "unverified.assess.degraded_incompatible"
+  | "unverified.assess.degraded_behaviour"
+  | "unverified.assess.unverified"
+  | "unverified.assess.down"
+  | "unverified.assess.recovering"
+  | "unverified.assess.rate_limited"
+  | "unverified.assess.healthy";
 
 export const PROVIDER_HEALTH_INITIAL = "unregistered" satisfies ProviderHealthTag;
 
@@ -211,319 +268,557 @@ export function providerHealthStep(
       return null;
     case "unverified":
       if (type === "adapter_registered") {
-        if (guard("new_tuple")) return { id: "unverified.adapter_registered.unverified", to: "unverified" };
-        return null;
+        return { id: "unverified.adapter_registered.unverified", to: "unverified" };
       }
       if (type === "self_test_and_probe_passed") {
-        if (guard("probe_ineligible")) return { id: "unverified.self_test_and_probe_passed.disabled", to: "disabled" };
-        if (guard("behaviour_outstanding")) return { id: "unverified.self_test_and_probe_passed.degraded_behaviour", to: "degraded_behaviour" };
-        if (guard("outage_down")) return { id: "unverified.self_test_and_probe_passed.down", to: "down" };
-        if (guard("outage_recovering")) return { id: "unverified.self_test_and_probe_passed.recovering", to: "recovering" };
-        if (guard("window_outstanding")) return { id: "unverified.self_test_and_probe_passed.rate_limited", to: "rate_limited" };
-        return { id: "unverified.self_test_and_probe_passed.healthy", to: "healthy" };
-      }
-      if (type === "self_test_failed") {
-        return { id: "unverified.self_test_failed.degraded_incompatible", to: "degraded_incompatible" };
+        return { id: "unverified.self_test_and_probe_passed.unverified", to: "unverified" };
       }
       if (type === "cred_probe_failed") {
-        if (guard("probe_ineligible")) return { id: "unverified.cred_probe_failed.disabled", to: "disabled" };
-        return null;
+        return { id: "unverified.cred_probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "self_test_failed") {
+        return { id: "unverified.self_test_failed.unverified", to: "unverified" };
+      }
+      if (type === "cli_changed_self_test_failed") {
+        return { id: "unverified.cli_changed_self_test_failed.unverified", to: "unverified" };
+      }
+      if (type === "drift_correlated") {
+        return { id: "unverified.drift_correlated.unverified", to: "unverified" };
+      }
+      if (type === "limit_burst") {
+        return { id: "unverified.limit_burst.unverified", to: "unverified" };
+      }
+      if (type === "circuit_open") {
+        return { id: "unverified.circuit_open.unverified", to: "unverified" };
       }
       if (type === "image_promoted_probe_failed") {
-        return { id: "unverified.image_promoted_probe_failed.disabled", to: "disabled" };
-      }
-      if (type === "cred_probe_passed") {
-        if (guard("probe_ineligible")) return { id: "unverified.cred_probe_passed.disabled", to: "disabled" };
-        if (guard("self_test_unverified")) return { id: "unverified.cred_probe_passed.unverified", to: "unverified" };
-        if (guard("behaviour_outstanding")) return { id: "unverified.cred_probe_passed.degraded_behaviour", to: "degraded_behaviour" };
-        if (guard("outage_down")) return { id: "unverified.cred_probe_passed.down", to: "down" };
-        if (guard("outage_recovering")) return { id: "unverified.cred_probe_passed.recovering", to: "recovering" };
-        if (guard("window_outstanding")) return { id: "unverified.cred_probe_passed.rate_limited", to: "rate_limited" };
-        return { id: "unverified.cred_probe_passed.healthy", to: "healthy" };
+        return { id: "unverified.image_promoted_probe_failed.unverified", to: "unverified" };
       }
       if (type === "window_reset") {
-        if (guard("window_outstanding")) return { id: "unverified.window_reset.unverified", to: "unverified" };
-        return null;
+        return { id: "unverified.window_reset.unverified", to: "unverified" };
+      }
+      if (type === "sustained_errors") {
+        return { id: "unverified.sustained_errors.unverified", to: "unverified" };
+      }
+      if (type === "probe_succeeded") {
+        return { id: "unverified.probe_succeeded.unverified", to: "unverified" };
+      }
+      if (type === "ramp_passed") {
+        return { id: "unverified.ramp_passed.unverified", to: "unverified" };
+      }
+      if (type === "probe_failed") {
+        return { id: "unverified.probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "adapter_or_pin_promoted_self_test_passed") {
+        return { id: "unverified.adapter_or_pin_promoted_self_test_passed.unverified", to: "unverified" };
+      }
+      if (type === "fix_or_pin_promoted_evals_passed") {
+        return { id: "unverified.fix_or_pin_promoted_evals_passed.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_passed") {
+        return { id: "unverified.cred_probe_passed.unverified", to: "unverified" };
       }
       if (type === "owner_exception_enabled") {
         return { id: "unverified.owner_exception_enabled.unverified", to: "unverified" };
       }
       if (type === "owner_exception_revoked") {
-        if (guard("relying_on_exception")) return { id: "unverified.owner_exception_revoked.disabled", to: "disabled" };
         return { id: "unverified.owner_exception_revoked.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_started") {
+        return { id: "unverified.cred_probe_started.unverified", to: "unverified" };
+      }
+      if (type === "self_test_passed") {
+        return { id: "unverified.self_test_passed.unverified", to: "unverified" };
+      }
+      if (type === "evaluation_passed") {
+        return { id: "unverified.evaluation_passed.unverified", to: "unverified" };
+      }
+      if (type === "assess") {
+        if (guard("probe_ineligible")) return { id: "unverified.assess.disabled", to: "disabled" };
+        if (guard("self_test_failed")) return { id: "unverified.assess.degraded_incompatible", to: "degraded_incompatible" };
+        if (guard("drift_open")) return { id: "unverified.assess.degraded_behaviour", to: "degraded_behaviour" };
+        if (guard("proof_missing")) return { id: "unverified.assess.unverified", to: "unverified" };
+        if (guard("outage_open")) return { id: "unverified.assess.down", to: "down" };
+        if (guard("ramping")) return { id: "unverified.assess.recovering", to: "recovering" };
+        if (guard("window_open")) return { id: "unverified.assess.rate_limited", to: "rate_limited" };
+        if (guard("all_proven")) return { id: "unverified.assess.healthy", to: "healthy" };
+        return null;
       }
       return null;
     case "healthy":
       if (type === "adapter_registered") {
-        if (guard("new_tuple")) return { id: "healthy.adapter_registered.unverified", to: "unverified" };
-        return null;
+        return { id: "healthy.adapter_registered.unverified", to: "unverified" };
+      }
+      if (type === "self_test_and_probe_passed") {
+        return { id: "healthy.self_test_and_probe_passed.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_failed") {
+        return { id: "healthy.cred_probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "self_test_failed") {
+        return { id: "healthy.self_test_failed.unverified", to: "unverified" };
       }
       if (type === "cli_changed_self_test_failed") {
-        return { id: "healthy.cli_changed_self_test_failed.degraded_incompatible", to: "degraded_incompatible" };
+        return { id: "healthy.cli_changed_self_test_failed.unverified", to: "unverified" };
       }
       if (type === "drift_correlated") {
-        return { id: "healthy.drift_correlated.degraded_behaviour", to: "degraded_behaviour" };
+        return { id: "healthy.drift_correlated.unverified", to: "unverified" };
       }
       if (type === "limit_burst") {
-        return { id: "healthy.limit_burst.rate_limited", to: "rate_limited" };
+        return { id: "healthy.limit_burst.unverified", to: "unverified" };
       }
       if (type === "circuit_open") {
-        return { id: "healthy.circuit_open.down", to: "down" };
-      }
-      if (type === "cred_probe_failed") {
-        if (guard("probe_ineligible")) return { id: "healthy.cred_probe_failed.disabled", to: "disabled" };
-        return null;
+        return { id: "healthy.circuit_open.unverified", to: "unverified" };
       }
       if (type === "image_promoted_probe_failed") {
-        return { id: "healthy.image_promoted_probe_failed.disabled", to: "disabled" };
-      }
-      if (type === "cred_probe_passed") {
-        if (guard("probe_ineligible")) return { id: "healthy.cred_probe_passed.disabled", to: "disabled" };
-        return { id: "healthy.cred_probe_passed.healthy", to: "healthy" };
-      }
-      if (type === "owner_exception_enabled") {
-        return { id: "healthy.owner_exception_enabled.healthy", to: "healthy" };
-      }
-      if (type === "owner_exception_revoked") {
-        if (guard("relying_on_exception")) return { id: "healthy.owner_exception_revoked.disabled", to: "disabled" };
-        return { id: "healthy.owner_exception_revoked.healthy", to: "healthy" };
-      }
-      return null;
-    case "rate_limited":
-      if (type === "adapter_registered") {
-        if (guard("new_tuple")) return { id: "rate_limited.adapter_registered.unverified", to: "unverified" };
-        return null;
+        return { id: "healthy.image_promoted_probe_failed.unverified", to: "unverified" };
       }
       if (type === "window_reset") {
-        return { id: "rate_limited.window_reset.healthy", to: "healthy" };
+        return { id: "healthy.window_reset.unverified", to: "unverified" };
       }
       if (type === "sustained_errors") {
-        return { id: "rate_limited.sustained_errors.down", to: "down" };
-      }
-      if (type === "cred_probe_failed") {
-        if (guard("probe_ineligible")) return { id: "rate_limited.cred_probe_failed.disabled", to: "disabled" };
-        return null;
-      }
-      if (type === "image_promoted_probe_failed") {
-        return { id: "rate_limited.image_promoted_probe_failed.disabled", to: "disabled" };
-      }
-      if (type === "cred_probe_passed") {
-        if (guard("probe_ineligible")) return { id: "rate_limited.cred_probe_passed.disabled", to: "disabled" };
-        return { id: "rate_limited.cred_probe_passed.rate_limited", to: "rate_limited" };
-      }
-      if (type === "owner_exception_enabled") {
-        return { id: "rate_limited.owner_exception_enabled.rate_limited", to: "rate_limited" };
-      }
-      if (type === "owner_exception_revoked") {
-        if (guard("relying_on_exception")) return { id: "rate_limited.owner_exception_revoked.disabled", to: "disabled" };
-        return { id: "rate_limited.owner_exception_revoked.rate_limited", to: "rate_limited" };
-      }
-      return null;
-    case "down":
-      if (type === "adapter_registered") {
-        if (guard("new_tuple")) return { id: "down.adapter_registered.unverified", to: "unverified" };
-        return null;
+        return { id: "healthy.sustained_errors.unverified", to: "unverified" };
       }
       if (type === "probe_succeeded") {
-        return { id: "down.probe_succeeded.recovering", to: "recovering" };
-      }
-      if (type === "window_reset") {
-        if (guard("window_outstanding")) return { id: "down.window_reset.down", to: "down" };
-        return null;
-      }
-      if (type === "cred_probe_failed") {
-        if (guard("probe_ineligible")) return { id: "down.cred_probe_failed.disabled", to: "disabled" };
-        return null;
-      }
-      if (type === "image_promoted_probe_failed") {
-        return { id: "down.image_promoted_probe_failed.disabled", to: "disabled" };
-      }
-      if (type === "cred_probe_passed") {
-        if (guard("probe_ineligible")) return { id: "down.cred_probe_passed.disabled", to: "disabled" };
-        return { id: "down.cred_probe_passed.down", to: "down" };
-      }
-      if (type === "owner_exception_enabled") {
-        return { id: "down.owner_exception_enabled.down", to: "down" };
-      }
-      if (type === "owner_exception_revoked") {
-        if (guard("relying_on_exception")) return { id: "down.owner_exception_revoked.disabled", to: "disabled" };
-        return { id: "down.owner_exception_revoked.down", to: "down" };
-      }
-      return null;
-    case "recovering":
-      if (type === "adapter_registered") {
-        if (guard("new_tuple")) return { id: "recovering.adapter_registered.unverified", to: "unverified" };
-        return null;
+        return { id: "healthy.probe_succeeded.unverified", to: "unverified" };
       }
       if (type === "ramp_passed") {
-        if (guard("window_outstanding")) return { id: "recovering.ramp_passed.rate_limited", to: "rate_limited" };
-        return { id: "recovering.ramp_passed.healthy", to: "healthy" };
+        return { id: "healthy.ramp_passed.unverified", to: "unverified" };
       }
       if (type === "probe_failed") {
-        return { id: "recovering.probe_failed.down", to: "down" };
-      }
-      if (type === "window_reset") {
-        if (guard("window_outstanding")) return { id: "recovering.window_reset.recovering", to: "recovering" };
-        return null;
-      }
-      if (type === "cred_probe_failed") {
-        if (guard("probe_ineligible")) return { id: "recovering.cred_probe_failed.disabled", to: "disabled" };
-        return null;
-      }
-      if (type === "image_promoted_probe_failed") {
-        return { id: "recovering.image_promoted_probe_failed.disabled", to: "disabled" };
-      }
-      if (type === "cred_probe_passed") {
-        if (guard("probe_ineligible")) return { id: "recovering.cred_probe_passed.disabled", to: "disabled" };
-        return { id: "recovering.cred_probe_passed.recovering", to: "recovering" };
-      }
-      if (type === "owner_exception_enabled") {
-        return { id: "recovering.owner_exception_enabled.recovering", to: "recovering" };
-      }
-      if (type === "owner_exception_revoked") {
-        if (guard("relying_on_exception")) return { id: "recovering.owner_exception_revoked.disabled", to: "disabled" };
-        return { id: "recovering.owner_exception_revoked.recovering", to: "recovering" };
-      }
-      return null;
-    case "degraded_incompatible":
-      if (type === "adapter_registered") {
-        if (guard("new_tuple")) return { id: "degraded_incompatible.adapter_registered.unverified", to: "unverified" };
-        return null;
+        return { id: "healthy.probe_failed.unverified", to: "unverified" };
       }
       if (type === "adapter_or_pin_promoted_self_test_passed") {
-        if (guard("probe_unprobed")) return { id: "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.unverified", to: "unverified" };
-        if (guard("behaviour_outstanding")) return { id: "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.degraded_behaviour", to: "degraded_behaviour" };
-        if (guard("outage_down")) return { id: "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.down", to: "down" };
-        if (guard("outage_recovering")) return { id: "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.recovering", to: "recovering" };
-        if (guard("window_outstanding")) return { id: "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.rate_limited", to: "rate_limited" };
-        return { id: "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.healthy", to: "healthy" };
-      }
-      if (type === "window_reset") {
-        if (guard("window_outstanding")) return { id: "degraded_incompatible.window_reset.degraded_incompatible", to: "degraded_incompatible" };
-        return null;
-      }
-      if (type === "cred_probe_failed") {
-        if (guard("probe_ineligible")) return { id: "degraded_incompatible.cred_probe_failed.disabled", to: "disabled" };
-        return null;
-      }
-      if (type === "image_promoted_probe_failed") {
-        return { id: "degraded_incompatible.image_promoted_probe_failed.disabled", to: "disabled" };
-      }
-      if (type === "cred_probe_passed") {
-        if (guard("probe_ineligible")) return { id: "degraded_incompatible.cred_probe_passed.disabled", to: "disabled" };
-        return { id: "degraded_incompatible.cred_probe_passed.degraded_incompatible", to: "degraded_incompatible" };
-      }
-      if (type === "owner_exception_enabled") {
-        return { id: "degraded_incompatible.owner_exception_enabled.degraded_incompatible", to: "degraded_incompatible" };
-      }
-      if (type === "owner_exception_revoked") {
-        if (guard("relying_on_exception")) return { id: "degraded_incompatible.owner_exception_revoked.disabled", to: "disabled" };
-        return { id: "degraded_incompatible.owner_exception_revoked.degraded_incompatible", to: "degraded_incompatible" };
-      }
-      return null;
-    case "degraded_behaviour":
-      if (type === "adapter_registered") {
-        if (guard("new_tuple")) return { id: "degraded_behaviour.adapter_registered.unverified", to: "unverified" };
-        return null;
+        return { id: "healthy.adapter_or_pin_promoted_self_test_passed.unverified", to: "unverified" };
       }
       if (type === "fix_or_pin_promoted_evals_passed") {
-        if (guard("probe_unprobed")) return { id: "degraded_behaviour.fix_or_pin_promoted_evals_passed.unverified", to: "unverified" };
-        if (guard("outage_down")) return { id: "degraded_behaviour.fix_or_pin_promoted_evals_passed.down", to: "down" };
-        if (guard("outage_recovering")) return { id: "degraded_behaviour.fix_or_pin_promoted_evals_passed.recovering", to: "recovering" };
-        if (guard("window_outstanding")) return { id: "degraded_behaviour.fix_or_pin_promoted_evals_passed.rate_limited", to: "rate_limited" };
-        return { id: "degraded_behaviour.fix_or_pin_promoted_evals_passed.healthy", to: "healthy" };
-      }
-      if (type === "window_reset") {
-        if (guard("window_outstanding")) return { id: "degraded_behaviour.window_reset.degraded_behaviour", to: "degraded_behaviour" };
-        return null;
-      }
-      if (type === "cred_probe_failed") {
-        if (guard("probe_ineligible")) return { id: "degraded_behaviour.cred_probe_failed.disabled", to: "disabled" };
-        return null;
-      }
-      if (type === "image_promoted_probe_failed") {
-        return { id: "degraded_behaviour.image_promoted_probe_failed.disabled", to: "disabled" };
+        return { id: "healthy.fix_or_pin_promoted_evals_passed.unverified", to: "unverified" };
       }
       if (type === "cred_probe_passed") {
-        if (guard("probe_ineligible")) return { id: "degraded_behaviour.cred_probe_passed.disabled", to: "disabled" };
-        return { id: "degraded_behaviour.cred_probe_passed.degraded_behaviour", to: "degraded_behaviour" };
+        return { id: "healthy.cred_probe_passed.unverified", to: "unverified" };
       }
       if (type === "owner_exception_enabled") {
-        return { id: "degraded_behaviour.owner_exception_enabled.degraded_behaviour", to: "degraded_behaviour" };
+        return { id: "healthy.owner_exception_enabled.unverified", to: "unverified" };
       }
       if (type === "owner_exception_revoked") {
-        if (guard("relying_on_exception")) return { id: "degraded_behaviour.owner_exception_revoked.disabled", to: "disabled" };
-        return { id: "degraded_behaviour.owner_exception_revoked.degraded_behaviour", to: "degraded_behaviour" };
+        return { id: "healthy.owner_exception_revoked.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_started") {
+        return { id: "healthy.cred_probe_started.unverified", to: "unverified" };
+      }
+      if (type === "self_test_passed") {
+        return { id: "healthy.self_test_passed.unverified", to: "unverified" };
+      }
+      if (type === "evaluation_passed") {
+        return { id: "healthy.evaluation_passed.unverified", to: "unverified" };
       }
       return null;
     case "disabled":
       if (type === "adapter_registered") {
-        if (guard("new_tuple")) return { id: "disabled.adapter_registered.unverified", to: "unverified" };
-        return null;
+        return { id: "disabled.adapter_registered.unverified", to: "unverified" };
+      }
+      if (type === "self_test_and_probe_passed") {
+        return { id: "disabled.self_test_and_probe_passed.unverified", to: "unverified" };
       }
       if (type === "cred_probe_failed") {
-        if (guard("probe_ineligible")) return { id: "disabled.cred_probe_failed.disabled", to: "disabled" };
-        return null;
-      }
-      if (type === "image_promoted_probe_failed") {
-        return { id: "disabled.image_promoted_probe_failed.disabled", to: "disabled" };
-      }
-      if (type === "owner_exception_revoked") {
-        return { id: "disabled.owner_exception_revoked.disabled", to: "disabled" };
+        return { id: "disabled.cred_probe_failed.unverified", to: "unverified" };
       }
       if (type === "self_test_failed") {
-        return { id: "disabled.self_test_failed.disabled", to: "disabled" };
+        return { id: "disabled.self_test_failed.unverified", to: "unverified" };
       }
-      if (type === "adapter_or_pin_promoted_self_test_passed") {
-        if (guard("self_test_outstanding_new_tuple")) return { id: "disabled.adapter_or_pin_promoted_self_test_passed.unverified", to: "unverified" };
-        if (guard("self_test_outstanding")) return { id: "disabled.adapter_or_pin_promoted_self_test_passed.disabled", to: "disabled" };
-        return null;
+      if (type === "cli_changed_self_test_failed") {
+        return { id: "disabled.cli_changed_self_test_failed.unverified", to: "unverified" };
       }
-      if (type === "fix_or_pin_promoted_evals_passed") {
-        if (guard("behaviour_outstanding_new_tuple_self_test_failed")) return { id: "disabled.fix_or_pin_promoted_evals_passed.degraded_incompatible", to: "degraded_incompatible" };
-        if (guard("behaviour_outstanding_new_tuple")) return { id: "disabled.fix_or_pin_promoted_evals_passed.unverified", to: "unverified" };
-        if (guard("behaviour_outstanding")) return { id: "disabled.fix_or_pin_promoted_evals_passed.disabled", to: "disabled" };
-        return null;
+      if (type === "drift_correlated") {
+        return { id: "disabled.drift_correlated.unverified", to: "unverified" };
+      }
+      if (type === "limit_burst") {
+        return { id: "disabled.limit_burst.unverified", to: "unverified" };
+      }
+      if (type === "circuit_open") {
+        return { id: "disabled.circuit_open.unverified", to: "unverified" };
+      }
+      if (type === "image_promoted_probe_failed") {
+        return { id: "disabled.image_promoted_probe_failed.unverified", to: "unverified" };
       }
       if (type === "window_reset") {
-        if (guard("window_outstanding")) return { id: "disabled.window_reset.disabled", to: "disabled" };
-        return null;
+        return { id: "disabled.window_reset.unverified", to: "unverified" };
       }
       if (type === "sustained_errors") {
-        if (guard("window_outstanding")) return { id: "disabled.sustained_errors.disabled", to: "disabled" };
-        return null;
+        return { id: "disabled.sustained_errors.unverified", to: "unverified" };
       }
       if (type === "probe_succeeded") {
-        if (guard("outage_down")) return { id: "disabled.probe_succeeded.disabled", to: "disabled" };
-        return null;
+        return { id: "disabled.probe_succeeded.unverified", to: "unverified" };
       }
       if (type === "ramp_passed") {
-        if (guard("outage_recovering")) return { id: "disabled.ramp_passed.disabled", to: "disabled" };
-        return null;
+        return { id: "disabled.ramp_passed.unverified", to: "unverified" };
       }
       if (type === "probe_failed") {
-        if (guard("outage_recovering")) return { id: "disabled.probe_failed.disabled", to: "disabled" };
-        return null;
+        return { id: "disabled.probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "adapter_or_pin_promoted_self_test_passed") {
+        return { id: "disabled.adapter_or_pin_promoted_self_test_passed.unverified", to: "unverified" };
+      }
+      if (type === "fix_or_pin_promoted_evals_passed") {
+        return { id: "disabled.fix_or_pin_promoted_evals_passed.unverified", to: "unverified" };
       }
       if (type === "cred_probe_passed") {
-        if (guard("probe_ineligible")) return { id: "disabled.cred_probe_passed.disabled", to: "disabled" };
-        if (guard("self_test_failed_outstanding")) return { id: "disabled.cred_probe_passed.degraded_incompatible", to: "degraded_incompatible" };
-        if (guard("self_test_unverified")) return { id: "disabled.cred_probe_passed.unverified", to: "unverified" };
-        if (guard("behaviour_outstanding")) return { id: "disabled.cred_probe_passed.degraded_behaviour", to: "degraded_behaviour" };
-        if (guard("outage_down")) return { id: "disabled.cred_probe_passed.down", to: "down" };
-        if (guard("outage_recovering")) return { id: "disabled.cred_probe_passed.recovering", to: "recovering" };
-        if (guard("window_outstanding")) return { id: "disabled.cred_probe_passed.rate_limited", to: "rate_limited" };
-        return { id: "disabled.cred_probe_passed.healthy", to: "healthy" };
+        return { id: "disabled.cred_probe_passed.unverified", to: "unverified" };
       }
       if (type === "owner_exception_enabled") {
-        if (guard("probe_ineligible")) return { id: "disabled.owner_exception_enabled.disabled", to: "disabled" };
-        if (guard("self_test_failed_outstanding")) return { id: "disabled.owner_exception_enabled.degraded_incompatible", to: "degraded_incompatible" };
-        if (guard("self_test_unverified")) return { id: "disabled.owner_exception_enabled.unverified", to: "unverified" };
-        if (guard("behaviour_outstanding")) return { id: "disabled.owner_exception_enabled.degraded_behaviour", to: "degraded_behaviour" };
-        if (guard("outage_down")) return { id: "disabled.owner_exception_enabled.down", to: "down" };
-        if (guard("outage_recovering")) return { id: "disabled.owner_exception_enabled.recovering", to: "recovering" };
-        if (guard("window_outstanding")) return { id: "disabled.owner_exception_enabled.rate_limited", to: "rate_limited" };
-        return { id: "disabled.owner_exception_enabled.healthy", to: "healthy" };
+        return { id: "disabled.owner_exception_enabled.unverified", to: "unverified" };
+      }
+      if (type === "owner_exception_revoked") {
+        return { id: "disabled.owner_exception_revoked.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_started") {
+        return { id: "disabled.cred_probe_started.unverified", to: "unverified" };
+      }
+      if (type === "self_test_passed") {
+        return { id: "disabled.self_test_passed.unverified", to: "unverified" };
+      }
+      if (type === "evaluation_passed") {
+        return { id: "disabled.evaluation_passed.unverified", to: "unverified" };
+      }
+      return null;
+    case "degraded_incompatible":
+      if (type === "adapter_registered") {
+        return { id: "degraded_incompatible.adapter_registered.unverified", to: "unverified" };
+      }
+      if (type === "self_test_and_probe_passed") {
+        return { id: "degraded_incompatible.self_test_and_probe_passed.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_failed") {
+        return { id: "degraded_incompatible.cred_probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "self_test_failed") {
+        return { id: "degraded_incompatible.self_test_failed.unverified", to: "unverified" };
+      }
+      if (type === "cli_changed_self_test_failed") {
+        return { id: "degraded_incompatible.cli_changed_self_test_failed.unverified", to: "unverified" };
+      }
+      if (type === "drift_correlated") {
+        return { id: "degraded_incompatible.drift_correlated.unverified", to: "unverified" };
+      }
+      if (type === "limit_burst") {
+        return { id: "degraded_incompatible.limit_burst.unverified", to: "unverified" };
+      }
+      if (type === "circuit_open") {
+        return { id: "degraded_incompatible.circuit_open.unverified", to: "unverified" };
+      }
+      if (type === "image_promoted_probe_failed") {
+        return { id: "degraded_incompatible.image_promoted_probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "window_reset") {
+        return { id: "degraded_incompatible.window_reset.unverified", to: "unverified" };
+      }
+      if (type === "sustained_errors") {
+        return { id: "degraded_incompatible.sustained_errors.unverified", to: "unverified" };
+      }
+      if (type === "probe_succeeded") {
+        return { id: "degraded_incompatible.probe_succeeded.unverified", to: "unverified" };
+      }
+      if (type === "ramp_passed") {
+        return { id: "degraded_incompatible.ramp_passed.unverified", to: "unverified" };
+      }
+      if (type === "probe_failed") {
+        return { id: "degraded_incompatible.probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "adapter_or_pin_promoted_self_test_passed") {
+        return { id: "degraded_incompatible.adapter_or_pin_promoted_self_test_passed.unverified", to: "unverified" };
+      }
+      if (type === "fix_or_pin_promoted_evals_passed") {
+        return { id: "degraded_incompatible.fix_or_pin_promoted_evals_passed.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_passed") {
+        return { id: "degraded_incompatible.cred_probe_passed.unverified", to: "unverified" };
+      }
+      if (type === "owner_exception_enabled") {
+        return { id: "degraded_incompatible.owner_exception_enabled.unverified", to: "unverified" };
+      }
+      if (type === "owner_exception_revoked") {
+        return { id: "degraded_incompatible.owner_exception_revoked.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_started") {
+        return { id: "degraded_incompatible.cred_probe_started.unverified", to: "unverified" };
+      }
+      if (type === "self_test_passed") {
+        return { id: "degraded_incompatible.self_test_passed.unverified", to: "unverified" };
+      }
+      if (type === "evaluation_passed") {
+        return { id: "degraded_incompatible.evaluation_passed.unverified", to: "unverified" };
+      }
+      return null;
+    case "degraded_behaviour":
+      if (type === "adapter_registered") {
+        return { id: "degraded_behaviour.adapter_registered.unverified", to: "unverified" };
+      }
+      if (type === "self_test_and_probe_passed") {
+        return { id: "degraded_behaviour.self_test_and_probe_passed.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_failed") {
+        return { id: "degraded_behaviour.cred_probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "self_test_failed") {
+        return { id: "degraded_behaviour.self_test_failed.unverified", to: "unverified" };
+      }
+      if (type === "cli_changed_self_test_failed") {
+        return { id: "degraded_behaviour.cli_changed_self_test_failed.unverified", to: "unverified" };
+      }
+      if (type === "drift_correlated") {
+        return { id: "degraded_behaviour.drift_correlated.unverified", to: "unverified" };
+      }
+      if (type === "limit_burst") {
+        return { id: "degraded_behaviour.limit_burst.unverified", to: "unverified" };
+      }
+      if (type === "circuit_open") {
+        return { id: "degraded_behaviour.circuit_open.unverified", to: "unverified" };
+      }
+      if (type === "image_promoted_probe_failed") {
+        return { id: "degraded_behaviour.image_promoted_probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "window_reset") {
+        return { id: "degraded_behaviour.window_reset.unverified", to: "unverified" };
+      }
+      if (type === "sustained_errors") {
+        return { id: "degraded_behaviour.sustained_errors.unverified", to: "unverified" };
+      }
+      if (type === "probe_succeeded") {
+        return { id: "degraded_behaviour.probe_succeeded.unverified", to: "unverified" };
+      }
+      if (type === "ramp_passed") {
+        return { id: "degraded_behaviour.ramp_passed.unverified", to: "unverified" };
+      }
+      if (type === "probe_failed") {
+        return { id: "degraded_behaviour.probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "adapter_or_pin_promoted_self_test_passed") {
+        return { id: "degraded_behaviour.adapter_or_pin_promoted_self_test_passed.unverified", to: "unverified" };
+      }
+      if (type === "fix_or_pin_promoted_evals_passed") {
+        return { id: "degraded_behaviour.fix_or_pin_promoted_evals_passed.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_passed") {
+        return { id: "degraded_behaviour.cred_probe_passed.unverified", to: "unverified" };
+      }
+      if (type === "owner_exception_enabled") {
+        return { id: "degraded_behaviour.owner_exception_enabled.unverified", to: "unverified" };
+      }
+      if (type === "owner_exception_revoked") {
+        return { id: "degraded_behaviour.owner_exception_revoked.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_started") {
+        return { id: "degraded_behaviour.cred_probe_started.unverified", to: "unverified" };
+      }
+      if (type === "self_test_passed") {
+        return { id: "degraded_behaviour.self_test_passed.unverified", to: "unverified" };
+      }
+      if (type === "evaluation_passed") {
+        return { id: "degraded_behaviour.evaluation_passed.unverified", to: "unverified" };
+      }
+      return null;
+    case "rate_limited":
+      if (type === "adapter_registered") {
+        return { id: "rate_limited.adapter_registered.unverified", to: "unverified" };
+      }
+      if (type === "self_test_and_probe_passed") {
+        return { id: "rate_limited.self_test_and_probe_passed.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_failed") {
+        return { id: "rate_limited.cred_probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "self_test_failed") {
+        return { id: "rate_limited.self_test_failed.unverified", to: "unverified" };
+      }
+      if (type === "cli_changed_self_test_failed") {
+        return { id: "rate_limited.cli_changed_self_test_failed.unverified", to: "unverified" };
+      }
+      if (type === "drift_correlated") {
+        return { id: "rate_limited.drift_correlated.unverified", to: "unverified" };
+      }
+      if (type === "limit_burst") {
+        return { id: "rate_limited.limit_burst.unverified", to: "unverified" };
+      }
+      if (type === "circuit_open") {
+        return { id: "rate_limited.circuit_open.unverified", to: "unverified" };
+      }
+      if (type === "image_promoted_probe_failed") {
+        return { id: "rate_limited.image_promoted_probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "window_reset") {
+        return { id: "rate_limited.window_reset.unverified", to: "unverified" };
+      }
+      if (type === "sustained_errors") {
+        return { id: "rate_limited.sustained_errors.unverified", to: "unverified" };
+      }
+      if (type === "probe_succeeded") {
+        return { id: "rate_limited.probe_succeeded.unverified", to: "unverified" };
+      }
+      if (type === "ramp_passed") {
+        return { id: "rate_limited.ramp_passed.unverified", to: "unverified" };
+      }
+      if (type === "probe_failed") {
+        return { id: "rate_limited.probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "adapter_or_pin_promoted_self_test_passed") {
+        return { id: "rate_limited.adapter_or_pin_promoted_self_test_passed.unverified", to: "unverified" };
+      }
+      if (type === "fix_or_pin_promoted_evals_passed") {
+        return { id: "rate_limited.fix_or_pin_promoted_evals_passed.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_passed") {
+        return { id: "rate_limited.cred_probe_passed.unverified", to: "unverified" };
+      }
+      if (type === "owner_exception_enabled") {
+        return { id: "rate_limited.owner_exception_enabled.unverified", to: "unverified" };
+      }
+      if (type === "owner_exception_revoked") {
+        return { id: "rate_limited.owner_exception_revoked.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_started") {
+        return { id: "rate_limited.cred_probe_started.unverified", to: "unverified" };
+      }
+      if (type === "self_test_passed") {
+        return { id: "rate_limited.self_test_passed.unverified", to: "unverified" };
+      }
+      if (type === "evaluation_passed") {
+        return { id: "rate_limited.evaluation_passed.unverified", to: "unverified" };
+      }
+      return null;
+    case "down":
+      if (type === "adapter_registered") {
+        return { id: "down.adapter_registered.unverified", to: "unverified" };
+      }
+      if (type === "self_test_and_probe_passed") {
+        return { id: "down.self_test_and_probe_passed.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_failed") {
+        return { id: "down.cred_probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "self_test_failed") {
+        return { id: "down.self_test_failed.unverified", to: "unverified" };
+      }
+      if (type === "cli_changed_self_test_failed") {
+        return { id: "down.cli_changed_self_test_failed.unverified", to: "unverified" };
+      }
+      if (type === "drift_correlated") {
+        return { id: "down.drift_correlated.unverified", to: "unverified" };
+      }
+      if (type === "limit_burst") {
+        return { id: "down.limit_burst.unverified", to: "unverified" };
+      }
+      if (type === "circuit_open") {
+        return { id: "down.circuit_open.unverified", to: "unverified" };
+      }
+      if (type === "image_promoted_probe_failed") {
+        return { id: "down.image_promoted_probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "window_reset") {
+        return { id: "down.window_reset.unverified", to: "unverified" };
+      }
+      if (type === "sustained_errors") {
+        return { id: "down.sustained_errors.unverified", to: "unverified" };
+      }
+      if (type === "probe_succeeded") {
+        return { id: "down.probe_succeeded.unverified", to: "unverified" };
+      }
+      if (type === "ramp_passed") {
+        return { id: "down.ramp_passed.unverified", to: "unverified" };
+      }
+      if (type === "probe_failed") {
+        return { id: "down.probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "adapter_or_pin_promoted_self_test_passed") {
+        return { id: "down.adapter_or_pin_promoted_self_test_passed.unverified", to: "unverified" };
+      }
+      if (type === "fix_or_pin_promoted_evals_passed") {
+        return { id: "down.fix_or_pin_promoted_evals_passed.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_passed") {
+        return { id: "down.cred_probe_passed.unverified", to: "unverified" };
+      }
+      if (type === "owner_exception_enabled") {
+        return { id: "down.owner_exception_enabled.unverified", to: "unverified" };
+      }
+      if (type === "owner_exception_revoked") {
+        return { id: "down.owner_exception_revoked.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_started") {
+        return { id: "down.cred_probe_started.unverified", to: "unverified" };
+      }
+      if (type === "self_test_passed") {
+        return { id: "down.self_test_passed.unverified", to: "unverified" };
+      }
+      if (type === "evaluation_passed") {
+        return { id: "down.evaluation_passed.unverified", to: "unverified" };
+      }
+      return null;
+    case "recovering":
+      if (type === "adapter_registered") {
+        return { id: "recovering.adapter_registered.unverified", to: "unverified" };
+      }
+      if (type === "self_test_and_probe_passed") {
+        return { id: "recovering.self_test_and_probe_passed.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_failed") {
+        return { id: "recovering.cred_probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "self_test_failed") {
+        return { id: "recovering.self_test_failed.unverified", to: "unverified" };
+      }
+      if (type === "cli_changed_self_test_failed") {
+        return { id: "recovering.cli_changed_self_test_failed.unverified", to: "unverified" };
+      }
+      if (type === "drift_correlated") {
+        return { id: "recovering.drift_correlated.unverified", to: "unverified" };
+      }
+      if (type === "limit_burst") {
+        return { id: "recovering.limit_burst.unverified", to: "unverified" };
+      }
+      if (type === "circuit_open") {
+        return { id: "recovering.circuit_open.unverified", to: "unverified" };
+      }
+      if (type === "image_promoted_probe_failed") {
+        return { id: "recovering.image_promoted_probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "window_reset") {
+        return { id: "recovering.window_reset.unverified", to: "unverified" };
+      }
+      if (type === "sustained_errors") {
+        return { id: "recovering.sustained_errors.unverified", to: "unverified" };
+      }
+      if (type === "probe_succeeded") {
+        return { id: "recovering.probe_succeeded.unverified", to: "unverified" };
+      }
+      if (type === "ramp_passed") {
+        return { id: "recovering.ramp_passed.unverified", to: "unverified" };
+      }
+      if (type === "probe_failed") {
+        return { id: "recovering.probe_failed.unverified", to: "unverified" };
+      }
+      if (type === "adapter_or_pin_promoted_self_test_passed") {
+        return { id: "recovering.adapter_or_pin_promoted_self_test_passed.unverified", to: "unverified" };
+      }
+      if (type === "fix_or_pin_promoted_evals_passed") {
+        return { id: "recovering.fix_or_pin_promoted_evals_passed.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_passed") {
+        return { id: "recovering.cred_probe_passed.unverified", to: "unverified" };
+      }
+      if (type === "owner_exception_enabled") {
+        return { id: "recovering.owner_exception_enabled.unverified", to: "unverified" };
+      }
+      if (type === "owner_exception_revoked") {
+        return { id: "recovering.owner_exception_revoked.unverified", to: "unverified" };
+      }
+      if (type === "cred_probe_started") {
+        return { id: "recovering.cred_probe_started.unverified", to: "unverified" };
+      }
+      if (type === "self_test_passed") {
+        return { id: "recovering.self_test_passed.unverified", to: "unverified" };
+      }
+      if (type === "evaluation_passed") {
+        return { id: "recovering.evaluation_passed.unverified", to: "unverified" };
       }
       return null;
     default:

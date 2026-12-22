@@ -31,7 +31,16 @@
     {
       "i": "ph",
       "e": "cli_changed_self_test_failed",
-      "expect": "degraded_incompatible"
+      "expect": "unverified"
+    },
+    {
+      "i": "ph",
+      "e": "assess",
+      "expect": "degraded_incompatible",
+      "g": {
+        "probe_ineligible": false,
+        "self_test_failed": true
+      }
     },
     {
       "i": "turn",
@@ -72,11 +81,24 @@
     },
     {
       "i": "ph",
-      "e": "adapter_or_pin_promoted_self_test_passed",
-      "g": {
-        "probe_unprobed": true
-      },
+      "e": "adapter_registered",
       "expect": "unverified"
+    },
+    {
+      "i": "ph",
+      "e": "adapter_or_pin_promoted_self_test_passed",
+      "expect": "unverified"
+    },
+    {
+      "i": "ph",
+      "e": "assess",
+      "expect": "unverified",
+      "g": {
+        "probe_ineligible": false,
+        "self_test_failed": false,
+        "proof_missing": true,
+        "drift_open": false
+      }
     },
     {
       "i": "cp",
@@ -104,16 +126,39 @@
     },
     {
       "i": "ph",
-      "e": "cred_probe_passed",
+      "e": "evaluation_passed",
+      "expect": "unverified"
+    },
+    {
+      "i": "ph",
+      "e": "assess",
       "g": {
         "probe_ineligible": false,
-        "self_test_unverified": false,
-        "behaviour_outstanding": false,
-        "outage_down": false,
-        "outage_recovering": false,
-        "window_outstanding": false
+        "self_test_failed": false,
+        "proof_missing": true,
+        "drift_open": false
       },
-      "expect": "healthy"
+      "expect": "unverified"
+    },
+    {
+      "i": "ph",
+      "e": "cred_probe_passed",
+      "expect": "unverified"
+    },
+    {
+      "i": "ph",
+      "e": "assess",
+      "expect": "healthy",
+      "g": {
+        "probe_ineligible": false,
+        "self_test_failed": false,
+        "proof_missing": false,
+        "drift_open": false,
+        "outage_open": false,
+        "ramping": false,
+        "window_open": false,
+        "all_proven": true
+      }
     }
   ],
   "mustHold": [

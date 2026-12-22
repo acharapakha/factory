@@ -37,8 +37,12 @@ const PROFILES: Readonly<Record<string, ModelProfile>> = {
   "codex-deep": { provider: "codex", model: "m-b", effort: "high", modelClass: "deep" },
 };
 
-const TUPLE_1: ProbeTuple = { adapter: "claude@1.0.0", image: "sha256:img-1", config: "sha256:cfg-1" };
-const TUPLE_2: ProbeTuple = { adapter: "claude@1.0.1", image: "sha256:img-2", config: "sha256:cfg-1" };
+const TUPLE_1: ProbeTuple = { cliVersion: "1", adapter: "claude@1.0.0", image: "sha256:img-1", config: "sha256:cfg-1" };
+const TUPLE_2: ProbeTuple = { cliVersion: "1", adapter: "claude@1.0.1", image: "sha256:img-2", config: "sha256:cfg-1" };
+const subject = { provider: "claude", machineId: "host-1" };
+const first = { ...subject, tuple: TUPLE_1, registrationGeneration: 1 };
+const secondImage = { ...subject, tuple: TUPLE_2, registrationGeneration: 2 };
+const incident = { ...subject, incidentId: "main", incidentGeneration: 1 };
 const isIsolated = (s: CredentialProbeState): boolean => s.tag === "isolated";
 
 // Why: quota-failover: when quota runs out mid-turn, the first run suspends and ends superseded with its turn
@@ -140,19 +144,26 @@ test("scenario quota-failover across run, turn, fence, logical_turn and nextProf
 test("scenario rate-limit-then-outage across provider_health, run, turn_execution and nextProfile", () => {
   let ph = accept(providerHealthTransition, createProviderHealth("claude", "host-1"), {
     type: "adapter_registered",
-    tuple: TUPLE_1,
+    ...first,
+    probeGeneration: 1,
   }).state;
+  ph = accept(providerHealthTransition, ph, { type: "evaluation_passed", ...first }).state;
   ph = accept(providerHealthTransition, ph, {
     type: "self_test_and_probe_passed",
-    tuple: TUPLE_1,
+    ...first,
     probe: "isolated",
     probeGeneration: 1,
   }).state;
   assert.equal(ph.tag, "healthy");
 
-  ph = accept(providerHealthTransition, ph, { type: "limit_burst", tuple: TUPLE_1, windowGeneration: 1 }).state;
+  ph = accept(providerHealthTransition, ph, {
+    type: "limit_burst",
+    ...subject,
+    windowId: "account/5h",
+    windowGeneration: 1,
+  }).state;
   assert.equal(ph.tag, "rate_limited");
-  ph = accept(providerHealthTransition, ph, { type: "sustained_errors", tuple: TUPLE_1 }).state;
+  ph = accept(providerHealthTransition, ph, { type: "sustained_errors", ...incident }).state;
   assert.equal(ph.tag, "down");
 
   let run1 = accept(
@@ -182,7 +193,7 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
   assert.equal(run2.tag, "superseded");
 
   // During recovering (before ramp_passed), provider A is still excluded from ordinary selection; B is selected even when busy.
-  ph = accept(providerHealthTransition, ph, { type: "probe_succeeded", tuple: TUPLE_1 }).state;
+  ph = accept(providerHealthTransition, ph, { type: "probe_succeeded", ...incident }).state;
   assert.equal(ph.tag, "recovering");
   const duringRamp = nextProfile({
     binding: { chain: ["claude-deep", "codex-deep"] },
@@ -199,7 +210,7 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
   );
 
   // After ramp_passed clears the outage, the open rate limit still holds until window_reset.
-  ph = accept(providerHealthTransition, ph, { type: "ramp_passed", tuple: TUPLE_1 }).state;
+  ph = accept(providerHealthTransition, ph, { type: "ramp_passed", ...incident }).state;
   assert.equal(ph.tag, "rate_limited");
   const whileStillLimited = nextProfile({
     binding: { chain: ["claude-deep", "codex-deep"] },
@@ -218,7 +229,12 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
   );
 
   // Only after window_reset clears the open limit does provider A return to healthy and become selectable again.
-  ph = accept(providerHealthTransition, ph, { type: "window_reset", tuple: TUPLE_1, windowGeneration: 1 }).state;
+  ph = accept(providerHealthTransition, ph, {
+    type: "window_reset",
+    ...subject,
+    windowId: "account/5h",
+    windowGeneration: 1,
+  }).state;
   assert.equal(ph.tag, "healthy");
   const afterReset = nextProfile({
     binding: { chain: ["claude-deep", "codex-deep"] },
@@ -241,11 +257,13 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
 test("scenario cli-update-breaks-failover across provider_health, credential_probe, classifyRuntimeError and nextProfile", () => {
   let ph = accept(providerHealthTransition, createProviderHealth("claude", "host-1"), {
     type: "adapter_registered",
-    tuple: TUPLE_1,
+    ...first,
+    probeGeneration: 1,
   }).state;
+  ph = accept(providerHealthTransition, ph, { type: "evaluation_passed", ...first }).state;
   ph = accept(providerHealthTransition, ph, {
     type: "self_test_and_probe_passed",
-    tuple: TUPLE_1,
+    ...first,
     probe: "isolated",
     probeGeneration: 1,
   }).state;
@@ -263,7 +281,7 @@ test("scenario cli-update-breaks-failover across provider_health, credential_pro
   assert.equal(errReport.healthEvent, "cli_changed_self_test_failed");
   assert.equal(errReport.failoverCause, "adapter_incompatible");
 
-  ph = accept(providerHealthTransition, ph, { type: "cli_changed_self_test_failed", tuple: TUPLE_1 }).state;
+  ph = accept(providerHealthTransition, ph, { type: "cli_changed_self_test_failed", ...first, ...incident }).state;
   assert.equal(ph.tag, "degraded_incompatible");
 
   let turnState = accept(
@@ -288,9 +306,12 @@ test("scenario cli-update-breaks-failover across provider_health, credential_pro
   assert.equal(runState.tag, "superseded");
 
   // Promoted fix on a new tuple resets probe evidence to unprobed -> health stays unverified until probed!
+  ph = accept(providerHealthTransition, ph, { type: "adapter_registered", ...secondImage, probeGeneration: 2 }).state;
+  ph = accept(providerHealthTransition, ph, { type: "evaluation_passed", ...secondImage }).state;
   ph = accept(providerHealthTransition, ph, {
     type: "adapter_or_pin_promoted_self_test_passed",
-    tuple: TUPLE_2,
+    ...secondImage,
+    ...incident,
   }).state;
   cp = accept(credentialProbeTransition, cp, { type: "material_change", tuple: TUPLE_2 }).state;
   assert.equal(ph.tag, "unverified");
@@ -325,7 +346,7 @@ test("scenario cli-update-breaks-failover across provider_health, credential_pro
   assert.equal(cp.tag, "isolated");
   ph = accept(providerHealthTransition, ph, {
     type: "cred_probe_passed",
-    tuple: TUPLE_2,
+    ...secondImage,
     probe: "isolated",
     probeGeneration: 2,
   }).state;

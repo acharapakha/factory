@@ -11,8 +11,18 @@ import {
 } from "../src/index.ts";
 import { accept } from "./fixtures.ts";
 
-const TUPLE_1: ProbeTuple = { adapter: "claude@1.0.0", image: "sha256:image-1", config: "sha256:cfg-1" };
-const TUPLE_2: ProbeTuple = { adapter: "claude@1.0.0", image: "sha256:image-2", config: "sha256:cfg-1" };
+const TUPLE_1: ProbeTuple = {
+  cliVersion: "1",
+  adapter: "claude@1.0.0",
+  image: "sha256:image-1",
+  config: "sha256:cfg-1",
+};
+const TUPLE_2: ProbeTuple = {
+  cliVersion: "1",
+  adapter: "claude@1.0.0",
+  image: "sha256:image-2",
+  config: "sha256:cfg-1",
+};
 
 // Why: a probe records one of the three verdicts for the exact runtime tuple and probe generation it started on,
 // an exact repeat of that verdict is a no-op, and material_change from any verdict resets to unprobed while
@@ -155,7 +165,10 @@ test("missing evidence, timeouts and inconclusive probe runs fail closed", () =>
 // Why: unaccepted events, future or non-positive probe generations, conflicting same-generation verdicts,
 // mismatched start tuples and incomplete tuples must be rejected rather than silently mutating the probe state.
 test("unaccepted events, future or conflicting generations and malformed tuples are rejected", () => {
-  assert.throws(() => createCredentialProbe({ adapter: "", image: "sha256:1", config: "sha256:2" }), RangeError);
+  assert.throws(
+    () => createCredentialProbe({ cliVersion: "1", adapter: "", image: "sha256:1", config: "sha256:2" }),
+    RangeError,
+  );
   const unprobed = createCredentialProbe(TUPLE_1);
   const resultBeforeStart: CredentialProbeEvent = {
     type: "result_isolated",
@@ -201,4 +214,14 @@ test("unaccepted events, future or conflicting generations and malformed tuples 
     ok: false,
     error: { rejected: "invalid_transition", state: isolated, event: conflicting },
   });
+});
+
+// A skipped registration may already have reserved a generation without launching its probe.
+test("a reserved generation can skip unused attempts but never return", () => {
+  const start = { type: "probe_started", tuple: TUPLE_1, probeGeneration: 3 } as const;
+  const probing = accept(credentialProbeTransition, createCredentialProbe(TUPLE_1), start).state;
+  assert.equal(probing.probeGeneration, 3);
+  const reset = accept(credentialProbeTransition, probing, { type: "material_change", tuple: TUPLE_1 }).state;
+  assert.equal(credentialProbeTransition(reset, start).ok, false);
+  assert.equal(credentialProbeTransition(reset, { ...start, probeGeneration: 2 }).ok, false);
 });

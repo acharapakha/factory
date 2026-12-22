@@ -2,1129 +2,544 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   applyProviderHealthEvents,
+  classifyRuntimeError,
+  createCredentialProbe,
   createProviderHealth,
-  type ProbeTuple,
-  type ProviderHealthEvent,
-  type ProviderHealthState,
+  credentialProbeTransition,
+  type ProviderHealthEvent as Event,
+  nextProfile,
+  parseWireInstant,
   providerHealthTransition,
-  sameProbeTuple,
+  type ProviderHealthState as State,
 } from "../src/index.ts";
 import { accept } from "./fixtures.ts";
 
-const PROVIDER = "claude";
-const MACHINE = "host-1";
-const T1: ProbeTuple = { adapter: "claude@1.0.0", image: "sha256:img-1", config: "sha256:cfg-1" };
-const T2: ProbeTuple = { adapter: "claude@1.0.1", image: "sha256:img-2", config: "sha256:cfg-1" };
-const T0: ProbeTuple = { adapter: "claude@0.9.0", image: "sha256:img-0", config: "sha256:cfg-0" };
-
-/** Builds each of the eight registered states, parameterized by probe mode (`isolated` or `readable_compensated`). */
-function registeredStates(mode: "isolated" | "readable_compensated"): readonly ProviderHealthState[] {
-  const unverified = accept(providerHealthTransition, createProviderHealth(PROVIDER, MACHINE), {
-    type: "adapter_registered",
-    tuple: T1,
-    exceptionEnabled: mode === "readable_compensated",
-    authRevision: mode === "readable_compensated" ? 1 : 0,
-  }).state;
-  const unverifiedWithMode =
-    mode === "readable_compensated"
-      ? accept(providerHealthTransition, unverified, {
-          type: "cred_probe_passed",
-          tuple: T1,
-          probe: "readable_compensated",
-          probeGeneration: 1,
-        }).state
-      : unverified;
-  const healthy = accept(providerHealthTransition, unverified, {
+const initial = createProviderHealth("provider", "host");
+const subject = { provider: "provider", machineId: "host" };
+const a = {
+  ...subject,
+  tuple: { adapter: "adapter", cliVersion: "1", image: "A", config: "settings" },
+  registrationGeneration: 1,
+} as const;
+const b = { ...subject, tuple: { ...a.tuple, image: "B" }, registrationGeneration: 2 } as const;
+type Registration = typeof subject & { tuple: typeof a.tuple | typeof b.tuple; registrationGeneration: number };
+const register = (r: Registration, probeGeneration = r.registrationGeneration) =>
+  ({ type: "adapter_registered", ...r, probeGeneration }) as const;
+const pass = (
+  r: Registration,
+  probe: "isolated" | "readable_compensated" = "isolated",
+  probeGeneration = r.registrationGeneration,
+) =>
+  ({
     type: "self_test_and_probe_passed",
-    tuple: T1,
-    probe: mode,
-    probeGeneration: 1,
-    exceptionEnabled: mode === "readable_compensated",
-  }).state;
-  const degradedIncompatible = accept(providerHealthTransition, healthy, {
-    type: "cli_changed_self_test_failed",
-    tuple: T1,
-  }).state;
-  const degradedBehaviour = accept(providerHealthTransition, healthy, {
-    type: "drift_correlated",
-    tuple: T1,
-  }).state;
-  const rateLimited = accept(providerHealthTransition, healthy, {
-    type: "limit_burst",
-    tuple: T1,
-    windowGeneration: 1,
-  }).state;
-  const down = accept(providerHealthTransition, healthy, { type: "circuit_open", tuple: T1 }).state;
-  const recovering = accept(providerHealthTransition, down, { type: "probe_succeeded", tuple: T1 }).state;
-  const disabled = accept(providerHealthTransition, healthy, {
-    type: "cred_probe_failed",
-    tuple: T1,
-    probeGeneration: 2,
-  }).state;
-  return [
-    unverifiedWithMode,
-    healthy,
-    degradedIncompatible,
-    degradedBehaviour,
-    rateLimited,
-    down,
-    recovering,
-    disabled,
-  ];
+    ...r,
+    probe,
+    probeGeneration,
+    exceptionEnabled: true,
+  }) as const;
+const evaluated = (r: Registration): Event => ({ ...r, type: "evaluation_passed" });
+const fail = (probeGeneration: number, r: Registration = a) =>
+  ({ type: "cred_probe_failed", ...r, probeGeneration }) as const;
+const grant = (authRevision: number): Event => ({ ...subject, type: "owner_exception_enabled", authRevision });
+const revoke = (authRevision: number, live = true): Event => ({
+  ...subject,
+  type: "owner_exception_revoked",
+  authRevision,
+  live,
+});
+const incident = { ...subject, incidentId: "primary", incidentGeneration: 1 };
+const outage = { type: "circuit_open", ...incident } as const;
+const probe = { type: "probe_succeeded", ...incident } as const;
+const ramp = { type: "ramp_passed", ...incident } as const;
+const drift = { type: "drift_correlated", ...a, ...incident } as const;
+const incompatible = { type: "cli_changed_self_test_failed", ...a, ...incident } as const;
+const fix = { type: "adapter_or_pin_promoted_self_test_passed", ...a, ...incident } as const;
+const evaluate = { type: "fix_or_pin_promoted_evals_passed", ...a, ...incident } as const;
+const limit = { ...subject, type: "limit_burst", windowId: "account/5h", windowGeneration: 1 } as const;
+const reset = { ...limit, type: "window_reset" } as const;
+function run(...events: (Event | Event[])[]) {
+  let state = initial;
+  const effects = [];
+  for (const item of events) {
+    const result = applyProviderHealthEvents(state, Array.isArray(item) ? item : [item]);
+    assert.ok(result.ok, JSON.stringify(result.ok ? null : result.error.event));
+    state = result.value.state;
+    effects.push(...result.value.effects);
+  }
+  return { state, effects };
+}
+const registered = register(a);
+const healthy = [registered, evaluated(a), pass(a)];
+const readable = [registered, evaluated(a), grant(1), pass(a, "readable_compensated")];
+const ends =
+  (tag: State["tag"], ...events: (Event | Event[])[]) =>
+  () =>
+    assert.equal(run(...events).state.tag, tag);
+const effects =
+  (names: string[], ...events: (Event | Event[])[]) =>
+  () =>
+    assert.deepEqual(
+      run(...events).effects.map((e) => e.type),
+      names,
+    );
+
+function selection(miskeyed: boolean) {
+  const profile = { provider: "provider", model: "model", effort: "high", modelClass: "deep" };
+  const candidate = { providerAccountRef: "A", health: "healthy", evidenceEligible: true } as const;
+  const now = "2026-12-22T11:00:00.000Z";
+  return nextProfile({
+    binding: { chain: ["one", "two"] },
+    profiles: { one: profile, two: profile },
+    candidates: { one: candidate, two: candidate },
+    quotas: {
+      [miskeyed ? "B" : "A"]: {
+        schemaVersion: 1,
+        provider: "provider",
+        providerAccountRef: "A",
+        revision: 1,
+        windows: miskeyed ? [{ kind: "5h", unit: "percent", remaining: 0, limitReached: true }] : [],
+        observedAt: now,
+        freshness: "unknown",
+        measurementQuality: "reported",
+        availability: miskeyed ? "limited" : "unavailable",
+        reservation: "none",
+        evidenceRef: "q",
+      },
+    },
+    clock: {
+      now: () => {
+        const t = parseWireInstant(now);
+        assert.ok(t);
+        return t;
+      },
+    },
+  });
 }
 
-// Why: credential probe failure and promoted-image probe failure must disable the adapter immediately from every
-// registered state, withdrawing selection and triggering containment once, without repeating containment when repeated.
-test("probe failures disable every registered state immediately and do not repeat containment when repeated", () => {
-  const states = registeredStates("isolated");
-  assert.equal(states.length, 8);
-  for (const state of states) {
-    const gen = state.tag === "disabled" ? 3 : 2;
-    for (const event of [
-      { type: "cred_probe_failed", tuple: T1, probeGeneration: gen },
-      { type: "image_promoted_probe_failed", tuple: T1, probeGeneration: gen },
-    ] as const) {
-      const next = accept(providerHealthTransition, state, event);
-      assert.equal(next.state.tag, "disabled", `${state.tag} × ${event.type}`);
-      if (state.tag === "disabled") {
-        assert.deepEqual(next.effects, [], `repeat ${event.type} in disabled`);
-      } else {
-        assert.deepEqual(
-          next.effects,
-          [
-            { type: "withdraw_selection", provider: PROVIDER, machineId: MACHINE },
-            { type: "contain_provider", provider: PROVIDER, machineId: MACHINE, reason: "contained" },
-          ],
-          `${state.tag} × ${event.type} effects`,
-        );
-      }
-      // Exact repeat at the same generation is a no-op with zero effects.
-      const exactRepeat = accept(providerHealthTransition, next.state, event);
-      assert.deepEqual(exactRepeat, { state: next.state, effects: [] });
-    }
-  }
-});
-
-// Why: revoking the owner exception must disable every registered state that relies on readable_compensated evidence
-// (and fence affected runs on an explicit live revocation), while leaving isolated mode untouched.
-test("owner_exception_revoked disables every state relying on the exception, fences on live revocation, and leaves isolated mode alone", () => {
-  for (const state of registeredStates("readable_compensated")) {
-    const next = accept(providerHealthTransition, state, {
-      type: "owner_exception_revoked",
-      authRevision: 2,
-      live: true,
-    });
-    assert.equal(next.state.tag, "disabled", `readable ${state.tag}`);
-    if (state.tag === "disabled") {
-      assert.deepEqual(next.effects, []);
-    } else {
-      assert.deepEqual(next.effects, [
-        { type: "withdraw_selection", provider: PROVIDER, machineId: MACHINE },
-        { type: "fence_affected_runs", provider: PROVIDER, machineId: MACHINE, reason: "revoked" },
-      ]);
-      const settingOnly = accept(providerHealthTransition, state, {
-        type: "owner_exception_revoked",
-        authRevision: 2,
-        live: false,
-      });
-      assert.deepEqual(settingOnly.effects, [{ type: "withdraw_selection", provider: PROVIDER, machineId: MACHINE }]);
-    }
-  }
-
-  for (const state of registeredStates("isolated")) {
-    const next = accept(providerHealthTransition, state, {
-      type: "owner_exception_revoked",
-      authRevision: 2,
-      live: true,
-    });
-    assert.equal(next.state.tag, state.tag, `isolated ${state.tag} untouched`);
-    assert.deepEqual(next.effects, [], `isolated ${state.tag} emits no withdrawal`);
-  }
-});
-
-// Why: readable evidence without the effective grant must enter disabled from unverified rather than healthy, and
-// the grant must never lift failed probe evidence.
-test("readable evidence without the grant enters disabled, and the grant cannot lift failed evidence", () => {
-  const unverified = accept(providerHealthTransition, createProviderHealth(PROVIDER, MACHINE), {
-    type: "adapter_registered",
-    tuple: T1,
-  }).state;
-  const blocked = accept(providerHealthTransition, unverified, {
-    type: "self_test_and_probe_passed",
-    tuple: T1,
-    probe: "readable_compensated",
-    probeGeneration: 1,
-    exceptionEnabled: false,
-  });
-  assert.equal(blocked.state.tag, "disabled");
-  assert.deepEqual(blocked.effects, [{ type: "withdraw_selection", provider: PROVIDER, machineId: MACHINE }]);
-  const lifted = accept(providerHealthTransition, blocked.state, {
-    type: "owner_exception_enabled",
-    authRevision: 1,
-  });
-  assert.equal(lifted.state.tag, "healthy");
-
-  const failedProbe = accept(providerHealthTransition, unverified, {
-    type: "cred_probe_failed",
-    tuple: T1,
-    probe: "failed",
-    probeGeneration: 1,
-  }).state;
-  assert.equal(
-    accept(providerHealthTransition, failedProbe, { type: "owner_exception_enabled", authRevision: 1 }).state.tag,
+// Each regression drives only the public entry point, including delayed first deliveries and exact replays.
+const regressions: Record<string, () => void> = {
+  "failed credentials survive missing authorization and a grant": ends(
     "disabled",
-  );
-});
-
-// Why: disablement must preserve outstanding self-test, behaviour, rate-limit and outage facts, and health must
-// never return to healthy until the corresponding recovery proof (promoted fix, window reset, or probe + ramp) clears them.
-test("outstanding outage, window and degradation facts survive disablement and require recovery proof before re-enabling", () => {
-  const unverified = accept(providerHealthTransition, createProviderHealth(PROVIDER, MACHINE), {
-    type: "adapter_registered",
-    tuple: T1,
-    exceptionEnabled: true,
-    authRevision: 1,
-  }).state;
-  const healthy = accept(providerHealthTransition, unverified, {
-    type: "self_test_and_probe_passed",
-    tuple: T1,
-    probe: "readable_compensated",
-    probeGeneration: 1,
-    exceptionEnabled: true,
-  }).state;
-
-  // Outage (`down` -> disabled): granting the exception while down derives down (not healthy); needs probe_succeeded + ramp_passed.
-  const down = accept(providerHealthTransition, healthy, { type: "circuit_open", tuple: T1 }).state;
-  const disabledDown = accept(providerHealthTransition, down, {
-    type: "owner_exception_revoked",
-    authRevision: 2,
-  }).state;
-  assert.equal(
-    accept(providerHealthTransition, disabledDown, { type: "owner_exception_enabled", authRevision: 3 }).state.tag,
-    "down",
-  );
-  const disabledRecovering = accept(providerHealthTransition, disabledDown, {
-    type: "probe_succeeded",
-    tuple: T1,
-  }).state;
-  assert.equal(disabledRecovering.tag, "disabled");
-  assert.equal(
-    accept(providerHealthTransition, disabledRecovering, { type: "owner_exception_enabled", authRevision: 3 }).state
-      .tag,
-    "recovering",
-  );
-  const disabledRamped = accept(providerHealthTransition, disabledRecovering, { type: "ramp_passed", tuple: T1 }).state;
-  assert.equal(disabledRamped.tag, "disabled");
-  assert.equal(
-    accept(providerHealthTransition, disabledRamped, { type: "owner_exception_enabled", authRevision: 3 }).state.tag,
-    "healthy",
-  );
-
-  // Rate limit (`rate_limited` -> disabled): granting the exception before window_reset derives rate_limited (not healthy).
-  const limited = accept(providerHealthTransition, healthy, {
-    type: "limit_burst",
-    tuple: T1,
-    windowGeneration: 1,
-  }).state;
-  const disabledLimited = accept(providerHealthTransition, limited, {
-    type: "owner_exception_revoked",
-    authRevision: 2,
-  }).state;
-  assert.equal(
-    accept(providerHealthTransition, disabledLimited, { type: "owner_exception_enabled", authRevision: 3 }).state.tag,
+    ...healthy,
+    fail(2),
+    { ...fail(3), probe: "readable_compensated" },
+    grant(1),
+  ),
+  "setting revocation then live revocation then failure": effects(
+    ["withdraw_selection", "fence_affected_runs", "contain_provider"],
+    ...readable,
+    revoke(2, false),
+    revoke(3),
+    fail(2),
+  ),
+  "completion snapshot cannot revive a revoked grant": ends("disabled", registered, evaluated(a), grant(1), [
+    pass(a, "readable_compensated"),
+    revoke(2),
+  ]),
+  "ramp and re-enable leave the limit open": ends(
     "rate_limited",
-  );
-  const disabledReset = accept(providerHealthTransition, disabledLimited, {
-    type: "window_reset",
-    tuple: T1,
-    windowGeneration: 1,
-  }).state;
-  assert.equal(
-    accept(providerHealthTransition, disabledReset, { type: "owner_exception_enabled", authRevision: 3 }).state.tag,
-    "healthy",
-  );
-
-  // Behaviour drift (`degraded_behaviour` -> disabled): needs fix_or_pin_promoted_evals_passed before healthy.
-  const drifted = accept(providerHealthTransition, healthy, { type: "drift_correlated", tuple: T1 }).state;
-  const disabledDrifted = accept(providerHealthTransition, drifted, {
-    type: "owner_exception_revoked",
-    authRevision: 2,
-  }).state;
-  assert.equal(
-    accept(providerHealthTransition, disabledDrifted, { type: "owner_exception_enabled", authRevision: 3 }).state.tag,
-    "degraded_behaviour",
-  );
-  const disabledEvalFixed = accept(providerHealthTransition, disabledDrifted, {
-    type: "fix_or_pin_promoted_evals_passed",
-    tuple: T1,
-  }).state;
-  assert.equal(
-    accept(providerHealthTransition, disabledEvalFixed, { type: "owner_exception_enabled", authRevision: 3 }).state.tag,
-    "healthy",
-  );
-
-  // Incompatibility (`degraded_incompatible` -> disabled): cred_probe_passed alone derives degraded_incompatible until self-test passes.
-  const incompatible = accept(providerHealthTransition, healthy, {
-    type: "cli_changed_self_test_failed",
-    tuple: T1,
-  }).state;
-  const disabledIncompatible = accept(providerHealthTransition, incompatible, {
-    type: "cred_probe_failed",
-    tuple: T1,
-    probeGeneration: 2,
-  }).state;
-  assert.equal(
-    accept(providerHealthTransition, disabledIncompatible, {
-      type: "cred_probe_passed",
-      tuple: T1,
-      probe: "isolated",
-      probeGeneration: 3,
-    }).state.tag,
+    ...readable,
+    limit,
+    revoke(2),
+    { ...outage, type: "sustained_errors" },
+    probe,
+    ramp,
+    grant(3),
+  ),
+  "miskeyed exhausted account": () => assert.equal(selection(true).ok, false),
+  "timeout before input is ambiguous": () =>
+    assert.equal(classifyRuntimeError({ kind: "timeout", submissionPhase: "before_input" }).retryable, false),
+  "pre-epoch reset": () => assert.equal(parseWireInstant("1969-12-31T23:59:59.999Z"), null),
+  "credential attempt after a round trip": () => {
+    let s = accept(credentialProbeTransition, createCredentialProbe(a.tuple), {
+      type: "probe_started",
+      tuple: a.tuple,
+    }).state;
+    for (const tuple of [b.tuple, a.tuple]) {
+      s = accept(credentialProbeTransition, s, { type: "material_change", tuple }).state;
+      if (tuple === a.tuple) s = accept(credentialProbeTransition, s, { type: "probe_started", tuple }).state;
+    }
+    assert.equal(
+      credentialProbeTransition(s, { type: "result_isolated", tuple: a.tuple, probeGeneration: 1, evidenceRef: "old" })
+        .ok,
+      false,
+    );
+    assert.equal(
+      accept(credentialProbeTransition, s, { type: "result_failed", tuple: a.tuple, probeGeneration: 2 }).state.tag,
+      "failed",
+    );
+  },
+  "credential success replay": ends("disabled", ...healthy, fail(2), {
+    type: "cred_probe_passed",
+    ...a,
+    probeGeneration: 1,
+    probe: "isolated",
+  }),
+  "stale completion cannot consume fencing": effects(["withdraw_selection", "fence_affected_runs"], ...readable, [
+    revoke(2),
+    { type: "cred_probe_passed", ...a, tuple: b.tuple, probeGeneration: 1, probe: "isolated" },
+  ]),
+  "new registration keeps live sessions": effects(
+    ["withdraw_selection", "fence_affected_runs"],
+    ...readable,
+    register(b),
+    revoke(2),
+  ),
+  "replayed grant": ends("disabled", ...readable, revoke(2), grant(1)),
+  "stream-only trial": () => {
+    const result = selection(false);
+    assert.equal(result.ok && result.value.choice.variant, "selected");
+  },
+  "replayed reset": ends("rate_limited", ...healthy, limit, reset, { ...limit, windowGeneration: 2 }, reset),
+  "registration under a limit": ends("rate_limited", ...healthy, limit, register(b), evaluated(b), pass(b)),
+  "delayed first proof after A B A": ends(
+    "unverified",
+    registered,
+    register(b),
+    register({ ...a, registrationGeneration: 3 }),
+    evaluated({ ...a, registrationGeneration: 3 }),
+    pass(a),
+  ),
+  "outage recovery replay": ends(
+    "down",
+    ...healthy,
+    outage,
+    probe,
+    ramp,
+    { ...outage, incidentGeneration: 2 },
+    probe,
+    ramp,
+  ),
+  "self-test recovery replay": ends(
     "degraded_incompatible",
-  );
-  const disabledSelfTested = accept(providerHealthTransition, disabledIncompatible, {
-    type: "adapter_or_pin_promoted_self_test_passed",
-    tuple: T1,
-  }).state;
+    ...healthy,
+    incompatible,
+    fix,
+    { ...incompatible, incidentGeneration: 2 },
+    fix,
+  ),
+  "evaluation recovery replay": ends(
+    "degraded_behaviour",
+    ...healthy,
+    drift,
+    evaluate,
+    { ...drift, incidentGeneration: 2 },
+    evaluate,
+  ),
+  "batch keeps new registration failure": () => {
+    const result = applyProviderHealthEvents(run(...healthy).state, [register(b), fail(3, b)]);
+    assert.ok(result.ok);
+    const delayed = applyProviderHealthEvents(result.value.state, [evaluated(b), pass(b)]);
+    assert.equal(delayed.ok && delayed.value.state.tag, "disabled");
+  },
+  "evaluation does not prove a new self-test": ends(
+    "unverified",
+    ...healthy,
+    drift,
+    register(b),
+    { ...evaluate, ...b },
+    { type: "cred_probe_passed", ...b, probeGeneration: 2, probe: "isolated" },
+  ),
+  "registration during disabled outage": ends(
+    "down",
+    ...healthy,
+    outage,
+    fail(2),
+    register(b, 3),
+    evaluated(b),
+    pass(b, "isolated", 3),
+  ),
+  "limit before failure": ends("disabled", ...healthy, [limit, fail(2)]),
+};
+for (const [name, check] of Object.entries(regressions)) test(name, check);
+
+const startProbe = (r: Registration, probeGeneration: number): Event => ({
+  ...r,
+  type: "cred_probe_started",
+  probeGeneration,
+});
+const credentials = (
+  r: Registration,
+  probeGeneration: number,
+  probe: "isolated" | "readable_compensated" = "isolated",
+): Event => ({
+  ...r,
+  type: "cred_probe_passed",
+  probeGeneration,
+  probe,
+});
+const selfTest = (r: Registration): Event => ({ ...r, type: "self_test_passed" });
+
+test("registration, CLI, probe reservation and provider identity are exact", () => {
+  const pending = run(registered, evaluated(a), selfTest(a)).state;
+  for (const e of [
+    credentials(a, 2),
+    credentials(a, 0),
+    { ...credentials(a, 1), machineId: "elsewhere" },
+    { ...a, type: "cred_probe_passed", tuple: { ...a.tuple, cliVersion: "2" }, probeGeneration: 1, probe: "isolated" },
+    register(b, 1),
+  ] as const)
+    assert.equal(providerHealthTransition(pending, e).ok, false);
+  assert.equal(run(registered, pass(a)).state.tag, "unverified");
+  assert.equal(run(...healthy, startProbe(a, 2), credentials(a, 1)).state.tag, "unverified");
+  assert.equal(run(...healthy, fail(2), credentials(a, 2)).state.tag, "disabled");
+  assert.equal(run(...healthy, fail(2), startProbe(a, 3), credentials(a, 3)).state.tag, "healthy");
+  assert.equal(run(registered, { type: "self_test_failed", ...a, ...incident }).state.tag, "degraded_incompatible");
+});
+
+test("each problem needs its own recovery even across a replacement and a failed ramp", () => {
+  const retry = { ...probe, type: "probe_failed" } as const;
+  const series: Event[] = [
+    ...healthy,
+    limit,
+    { ...limit, windowId: "account/week" },
+    outage,
+    probe,
+    retry,
+    drift,
+    incompatible,
+    register(b),
+    evaluated(b),
+    pass(b),
+    fix,
+    evaluate,
+    probe,
+    ramp,
+    reset,
+  ];
+  assert.equal(run(...series).state.tag, "degraded_incompatible");
+  series.push({ ...fix, ...b });
+  assert.equal(run(...series).state.tag, "degraded_behaviour");
+  series.push({ ...evaluate, ...b });
+  assert.equal(run(...series).state.tag, "down");
+  series.push({ ...probe, incidentGeneration: 2 }, { ...ramp, incidentGeneration: 2 });
+  assert.equal(run(...series).state.tag, "rate_limited");
+  assert.equal(run(...series, { ...reset, windowId: "account/week" }).state.tag, "healthy");
+});
+
+test("authorization and containment never substitute for each other", () => {
+  const pending = [registered, evaluated(a), pass(a, "readable_compensated")];
+  assert.equal(run(...pending).state.tag, "disabled");
+  assert.equal(run(...pending, grant(1)).state.tag, "healthy");
+  assert.equal(run(...pending, grant(1), revoke(1), grant(1)).state.tag, "disabled");
+  effects(
+    ["withdraw_selection", "contain_provider", "fence_affected_runs"],
+    ...readable,
+    fail(2),
+    revoke(2),
+    revoke(2),
+  )();
+  const before = run(...readable).state;
+  const rolledBack = applyProviderHealthEvents(before, [revoke(2), ramp]);
+  assert.ok(!rolledBack.ok);
+  assert.deepEqual(rolledBack.error.state, before);
   assert.equal(
-    accept(providerHealthTransition, disabledSelfTested, {
-      type: "cred_probe_passed",
-      tuple: T1,
-      probe: "isolated",
-      probeGeneration: 3,
-    }).state.tag,
-    "healthy",
+    accept(providerHealthTransition, rolledBack.error.state, revoke(2)).effects.at(-1)?.type,
+    "fence_affected_runs",
   );
 });
 
-// Why: effective revocation must run before any window reset or ramp completion in the same evaluation batch,
-// stale events in a batch are dropped first without losing fencing, and any remaining invalid event rolls the
-// entire batch back so nothing is marked done.
-test("applyProviderHealthEvents applies effective revocation before reset or ramp events, drops stale events, and fails atomically", () => {
-  const unverified = accept(providerHealthTransition, createProviderHealth(PROVIDER, MACHINE), {
-    type: "adapter_registered",
-    tuple: T1,
-    exceptionEnabled: true,
-    authRevision: 1,
-  }).state;
-  const healthy = accept(providerHealthTransition, unverified, {
-    type: "self_test_and_probe_passed",
-    tuple: T1,
-    probe: "readable_compensated",
-    probeGeneration: 1,
-    exceptionEnabled: true,
-  }).state;
-  const recovering = accept(
-    providerHealthTransition,
-    accept(providerHealthTransition, healthy, { type: "circuit_open", tuple: T1 }).state,
-    { type: "probe_succeeded", tuple: T1 },
-  ).state;
-
-  const result = applyProviderHealthEvents(recovering, [
-    { type: "ramp_passed", tuple: T1 },
-    { type: "owner_exception_revoked", authRevision: 2, live: false },
-  ]);
-  assert.equal(result.ok, true);
-  if (!result.ok) return;
-  assert.equal(result.value.state.tag, "disabled");
-  assert.deepEqual(result.value.effects, [{ type: "withdraw_selection", provider: PROVIDER, machineId: MACHINE }]);
-
-  // Live revocation batched with an old-tuple probe completion drops the stale completion and still emits fencing.
-  const withStale = applyProviderHealthEvents(healthy, [
-    { type: "owner_exception_revoked", authRevision: 2, live: true },
-    { type: "cred_probe_passed", tuple: T0, probe: "isolated", probeGeneration: 1 },
-  ]);
-  assert.equal(withStale.ok, true);
-  if (!withStale.ok) return;
-  assert.equal(withStale.value.state.tag, "disabled");
-  assert.deepEqual(withStale.value.effects, [
-    { type: "withdraw_selection", provider: PROVIDER, machineId: MACHINE },
-    { type: "fence_affected_runs", provider: PROVIDER, machineId: MACHINE, reason: "revoked" },
-  ]);
-
-  // Live revocation batched with an invalid event rejects atomically with the untouched starting state so a retry still fences.
-  const atomicReject = applyProviderHealthEvents(healthy, [
-    { type: "owner_exception_revoked", authRevision: 2, live: true },
-    { type: "ramp_passed", tuple: T1 },
-  ]);
-  assert.equal(atomicReject.ok, false);
-  if (atomicReject.ok) return;
-  assert.equal(atomicReject.error.rejected, "invalid_transition");
-  assert.deepEqual(atomicReject.error.state, healthy);
-  const retryRevoke = accept(providerHealthTransition, atomicReject.error.state, {
-    type: "owner_exception_revoked",
-    authRevision: 2,
-    live: true,
-  });
-  assert.deepEqual(retryRevoke.effects, [
-    { type: "withdraw_selection", provider: PROVIDER, machineId: MACHINE },
-    { type: "fence_affected_runs", provider: PROVIDER, machineId: MACHINE, reason: "revoked" },
-  ]);
+test("every state recovers, with independent containment and fencing from each registered state", () => {
+  const starts: [State["tag"], Event[], Event[]][] = [
+    ["unregistered", [], healthy],
+    ["unverified", [registered, grant(1), pass(a, "readable_compensated")], [evaluated(a)]],
+    ["healthy", readable, []],
+    ["disabled", [...readable, revoke(2, false)], [grant(3)]],
+    ["rate_limited", [...readable, limit], [reset]],
+    ["down", [...readable, outage], [probe, ramp]],
+    ["recovering", [...readable, outage, probe], [ramp]],
+    ["degraded_incompatible", [...readable, incompatible], [fix]],
+    ["degraded_behaviour", [...readable, drift], [evaluate]],
+  ];
+  for (const [tag, path, recovery] of starts) {
+    const state = run(...path).state;
+    assert.equal(state.tag, tag);
+    assert.equal(run(...path, ...recovery).state.tag, "healthy");
+    if (tag === "unregistered") continue;
+    for (const failure of [fail(2), { ...fail(2), type: "image_promoted_probe_failed" }] as const) {
+      const disabled = accept(providerHealthTransition, state, failure);
+      assert.equal(disabled.state.tag, "disabled");
+      assert.equal(disabled.effects.at(-1)?.type, "contain_provider");
+      assert.deepEqual(accept(providerHealthTransition, disabled.state, failure).effects, []);
+    }
+    const revoked = accept(providerHealthTransition, state, revoke(3));
+    assert.equal(revoked.state.tag, "disabled");
+    assert.equal(
+      revoked.effects.some((e) => e.type === "fence_affected_runs"),
+      true,
+    );
+    assert.deepEqual(accept(providerHealthTransition, revoked.state, revoke(3)).effects, []);
+  }
+  assert.deepEqual(accept(providerHealthTransition, run(...healthy).state, revoke(2)).effects, []);
 });
 
-// Why: registering a new tuple starts unverified and discards stale completions from the superseded tuple as
-// late_completion, while re-registering the same tuple after progress does not wipe existing health or disablement state.
-test("a new tuple starts unverified and ignores stale completions as late_completion", () => {
-  const unverified1 = accept(providerHealthTransition, createProviderHealth(PROVIDER, MACHINE), {
-    type: "adapter_registered",
-    tuple: T1,
-  }).state;
-  const disabled1 = accept(providerHealthTransition, unverified1, {
-    type: "cred_probe_failed",
-    tuple: T1,
-    probeGeneration: 1,
-  }).state;
-  assert.equal(providerHealthTransition(disabled1, { type: "adapter_registered", tuple: T1 }).ok, false);
-
-  const unverified2 = accept(providerHealthTransition, disabled1, { type: "adapter_registered", tuple: T2 }).state;
-  assert.equal(unverified2.tag, "unverified");
-
-  const staleEvents: readonly ProviderHealthEvent[] = [
-    { type: "self_test_and_probe_passed", tuple: T1, probe: "isolated", probeGeneration: 1 },
-    { type: "cred_probe_failed", tuple: T1, probeGeneration: 1 },
-    { type: "image_promoted_probe_failed", tuple: T1, probeGeneration: 1 },
-    { type: "self_test_failed", tuple: T1 },
-  ];
-  for (const stale of staleEvents) {
-    assert.deepEqual(providerHealthTransition(unverified2, stale), {
-      ok: false,
-      error: { rejected: "late_completion", state: unverified2, event: stale },
-    });
+// The reference model is a checklist of outstanding proofs. Generate challenges and
+// their answers together. No reducer state or acceptance decision drives the checklist.
+test("seeded walk requires every current proof, including simultaneous problems and delayed deliveries", () => {
+  let seed = 198;
+  const pick = <T>(items: readonly T[]): T => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const item = items[Math.floor((seed / 2 ** 32) * items.length)];
+    assert.ok(item);
+    return item;
+  };
+  let steps = 0;
+  for (let trial = 0; trial < 250; trial++) {
+    let state = initial;
+    let registration: Registration = a;
+    let owner = false;
+    let readableProof = false;
+    const owed = new Map<string, Event[]>();
+    const delayed: Event[] = [];
+    function deliver(e: Event) {
+      const result = applyProviderHealthEvents(state, [e]);
+      assert.ok(result.ok, JSON.stringify(e));
+      state = result.value.state;
+      assert.equal(
+        state.tag === "healthy",
+        owed.size === 0 && (!readableProof || owner),
+        JSON.stringify({ seed, e, owed: [...owed.keys()] }),
+      );
+      steps++;
+    }
+    function requireProof(key: string, ...answers: Event[]) {
+      delayed.push(...(owed.get(key) ?? []));
+      owed.set(key, answers);
+    }
+    function prove(key: string) {
+      const queue = owed.get(key);
+      const answer = queue?.shift();
+      assert.ok(answer && queue);
+      if (!queue.length) owed.delete(key);
+      if (answer.type === "cred_probe_passed") readableProof = answer.probe === "readable_compensated";
+      if (answer.type === "adapter_or_pin_promoted_self_test_passed") owed.delete("self");
+      if (answer.type === "fix_or_pin_promoted_evals_passed") owed.delete("eval");
+      deliver(answer);
+      delayed.push(answer);
+    }
+    function challenge(n: number) {
+      const id = pick(["primary", "other"]);
+      const issue = { ...subject, incidentId: id, incidentGeneration: n };
+      const r = registration;
+      switch (pick(["register", "window", "outage", "drift", "cli", "auth", "fail", "attempt"])) {
+        case "register":
+          registration = { ...pick([a, b]), registrationGeneration: n };
+          // Existing incidents need promotion proofs for the replacement registration.
+          for (const [key, [answer]] of owed) {
+            if (
+              answer?.type === "adapter_or_pin_promoted_self_test_passed" ||
+              answer?.type === "fix_or_pin_promoted_evals_passed"
+            )
+              requireProof(key, { ...answer, ...registration });
+          }
+          requireProof("self", selfTest(registration));
+          requireProof("eval", evaluated(registration));
+          requireProof("credential", credentials(registration, n));
+          return deliver(register(registration, n));
+        case "auth":
+          owner = !owner;
+          return deliver(owner ? grant(n) : revoke(n));
+        case "window":
+          requireProof(`window${id}`, { ...reset, windowId: id, windowGeneration: n });
+          return deliver({ ...limit, windowId: id, windowGeneration: n });
+        case "outage":
+          requireProof(`outage${id}`, { ...probe, ...issue }, { ...ramp, ...issue });
+          return deliver({ ...outage, ...issue });
+        case "drift":
+          requireProof(`drift${id}`, { ...evaluate, ...r, ...issue });
+          return deliver({ ...drift, ...r, ...issue });
+        case "cli":
+          requireProof(`cli${id}`, { ...fix, ...r, ...issue });
+          return deliver({ ...incompatible, ...r, ...issue });
+        case "fail":
+          requireProof("credential", startProbe(r, n + 1), credentials(r, n + 1));
+          return deliver(fail(n, r));
+        case "attempt":
+          requireProof("credential", credentials(r, n, pick(["isolated", "readable_compensated"] as const)));
+          return deliver(startProbe(r, n));
+      }
+    }
+    requireProof("self", selfTest(a));
+    requireProof("eval", evaluated(a));
+    requireProof("credential", credentials(a, 1));
+    deliver(registered);
+    for (const key of owed.keys()) prove(key);
+    for (let n = 2; n <= 120; n += 2) {
+      const action = pick(["challenge", "prove", "prove", "delay", "challenge"]);
+      if (action === "prove" && owed.size) prove(pick([...owed.keys()]));
+      else if (action === "delay" && delayed.length) deliver(pick(delayed));
+      else challenge(n);
+    }
+    while (owed.size) prove(pick([...owed.keys()]));
+    if (!owner && readableProof) {
+      owner = true;
+      deliver(grant(200));
+    }
+    assert.equal(state.tag, "healthy");
   }
+  assert.ok(steps >= 15000);
 });
 
-// Why: walking sequences from every state while repeating and delaying every earlier event at every position
-// proves freshness (stale events never change state, exact repeats are no-ops), surviving obligations (live
-// session fencing and account limits across tuple changes), atomic batches, and reachability of healthy from
-// every reachable state via fresh events.
-test("exhaustive sequences from every state with delayed and repeated events preserve freshness, obligations, atomicity and recovery", () => {
-  interface Shadow {
-    readonly registered: boolean;
-    readonly tuple: ProbeTuple;
-    readonly selfTest: "unverified" | "passed" | "failed";
-    readonly probeSettled: boolean;
-    readonly probeFailedUnresolved: boolean;
-    readonly probeVerdict: "unprobed" | "isolated" | "readable_compensated" | "failed";
-    readonly probeGen: number;
-    readonly exceptionLive: boolean;
-    readonly exceptionRevoked: boolean;
-    readonly authRev: number;
-    readonly authRevokedLive: boolean;
-    readonly liveSessionOpen: boolean;
-    readonly liveSessionReliesOnException: boolean;
-    readonly limitOpen: boolean;
-    readonly winGen: number;
-  }
-
-  interface HistoryEntry {
-    readonly label: string;
-    readonly event: ProviderHealthEvent;
-  }
-
-  const violations = new Map<string, string>();
-  const recordViolation = (rule: string, detail: string): void => {
-    if (!violations.has(rule)) violations.set(rule, detail);
-  };
-
-  function freshActions(shadow: Shadow): readonly { readonly label: string; readonly event: ProviderHealthEvent }[] {
-    if (!shadow.registered) {
-      return [
-        {
-          label: "reg(T1,exc=true)",
-          event: { type: "adapter_registered", tuple: T1, exceptionEnabled: true, authRevision: 1 },
-        },
-        { label: "reg(T1,exc=false)", event: { type: "adapter_registered", tuple: T1, authRevision: 0 } },
-      ];
-    }
-    const t = shadow.tuple;
-    const alt = sameProbeTuple(t, T1) ? T2 : T1;
-    const nextProbe = shadow.probeGen + 1;
-    const nextAuth = shadow.authRev + 1;
-    const nextWin = shadow.winGen + 1;
-    const curWin = shadow.winGen > 0 ? shadow.winGen : 1;
-    return [
-      { label: `reg(${alt === T2 ? "T2" : "T1"})`, event: { type: "adapter_registered", tuple: alt } },
-      {
-        label: `self_pass(readable,g${nextProbe})`,
-        event: {
-          type: "self_test_and_probe_passed",
-          tuple: t,
-          probe: "readable_compensated",
-          probeGeneration: nextProbe,
-          exceptionEnabled: true,
-        },
-      },
-      {
-        label: `self_pass(isolated,g${nextProbe})`,
-        event: {
-          type: "self_test_and_probe_passed",
-          tuple: t,
-          probe: "isolated",
-          probeGeneration: nextProbe,
-        },
-      },
-      {
-        label: `cred_fail(failed,g${nextProbe})`,
-        event: { type: "cred_probe_failed", tuple: t, probe: "failed", probeGeneration: nextProbe },
-      },
-      {
-        label: `cred_fail(readable,g${nextProbe})`,
-        event: { type: "cred_probe_failed", tuple: t, probe: "readable_compensated", probeGeneration: nextProbe },
-      },
-      {
-        label: `cred_pass(isolated,g${nextProbe})`,
-        event: { type: "cred_probe_passed", tuple: t, probe: "isolated", probeGeneration: nextProbe },
-      },
-      {
-        label: `cred_pass(readable,g${nextProbe})`,
-        event: { type: "cred_probe_passed", tuple: t, probe: "readable_compensated", probeGeneration: nextProbe },
-      },
-      { label: `exc_enable(r${nextAuth})`, event: { type: "owner_exception_enabled", authRevision: nextAuth } },
-      {
-        label: `exc_revoke(r${nextAuth},live=false)`,
-        event: { type: "owner_exception_revoked", authRevision: nextAuth, live: false },
-      },
-      {
-        label: `exc_revoke(r${nextAuth},live=true)`,
-        event: { type: "owner_exception_revoked", authRevision: nextAuth, live: true },
-      },
-      { label: `limit_burst(w${nextWin})`, event: { type: "limit_burst", tuple: t, windowGeneration: nextWin } },
-      { label: `window_reset(w${curWin})`, event: { type: "window_reset", tuple: t, windowGeneration: curWin } },
-      { label: "cli_changed_fail", event: { type: "cli_changed_self_test_failed", tuple: t } },
-      { label: "drift", event: { type: "drift_correlated", tuple: t } },
-      {
-        label: `promote_self_test(${alt === T2 ? "T2" : "T1"})`,
-        event: { type: "adapter_or_pin_promoted_self_test_passed", tuple: alt },
-      },
-      {
-        label: `promote_evals(${alt === T2 ? "T2" : "T1"})`,
-        event: { type: "fix_or_pin_promoted_evals_passed", tuple: alt },
-      },
-      { label: "sustained_errors", event: { type: "sustained_errors", tuple: t } },
-      { label: "probe_ok", event: { type: "probe_succeeded", tuple: t } },
-      { label: "ramp_passed", event: { type: "ramp_passed", tuple: t } },
-    ];
-  }
-
-  function classifyEarlier(event: ProviderHealthEvent, shadow: Shadow): "stale" | "repeat" | "other" {
-    if (!shadow.registered) return "other";
-    switch (event.type) {
-      case "self_test_and_probe_passed":
-      case "cred_probe_passed":
-      case "cred_probe_failed":
-      case "image_promoted_probe_failed": {
-        if (!sameProbeTuple(event.tuple, shadow.tuple)) return "stale";
-        if (event.probeGeneration < shadow.probeGen) return "stale";
-        if (event.probeGeneration === shadow.probeGen && !shadow.probeSettled) return "stale";
-        if (event.probeGeneration === shadow.probeGen) {
-          if (event.type === "self_test_and_probe_passed") {
-            if (shadow.probeVerdict === event.probe && shadow.selfTest === "passed") return "repeat";
-            if (shadow.probeVerdict === event.probe && shadow.selfTest === "failed") return "stale";
-            return "other";
-          }
-          if (event.type === "cred_probe_passed") {
-            return shadow.probeVerdict === event.probe ? "repeat" : "other";
-          }
-          if (event.type === "image_promoted_probe_failed") {
-            return shadow.probeVerdict === "failed" ? "repeat" : "other";
-          }
-          const incoming = event.probe ?? "failed";
-          if (incoming === "failed") return shadow.probeVerdict === "failed" ? "repeat" : "other";
-          return (shadow.probeVerdict === "readable_compensated" || shadow.probeVerdict === "failed") &&
-            !shadow.exceptionLive
-            ? "repeat"
-            : "other";
-        }
-        return "other";
-      }
-      case "owner_exception_enabled":
-        if (event.authRevision < shadow.authRev) return "stale";
-        if (event.authRevision === shadow.authRev && shadow.exceptionLive) return "repeat";
-        return "other";
-      case "owner_exception_revoked":
-        if (event.authRevision < shadow.authRev) return "stale";
-        if (
-          event.authRevision === shadow.authRev &&
-          !shadow.exceptionLive &&
-          Boolean(event.live) === shadow.authRevokedLive
-        ) {
-          return "repeat";
-        }
-        return "other";
-      case "limit_burst":
-        if (event.windowGeneration < shadow.winGen) return "stale";
-        if (event.windowGeneration === shadow.winGen) return shadow.limitOpen ? "repeat" : "stale";
-        return "other";
-      case "window_reset":
-        if (event.windowGeneration < shadow.winGen) return "stale";
-        if (event.windowGeneration === shadow.winGen && !shadow.limitOpen) return "repeat";
-        return "other";
-      case "sustained_errors":
-      case "probe_succeeded":
-      case "ramp_passed":
-      case "circuit_open":
-      case "probe_failed":
-        return event.tuple !== undefined && !sameProbeTuple(event.tuple, shadow.tuple) ? "stale" : "other";
-      case "self_test_failed":
-      case "cli_changed_self_test_failed":
-      case "drift_correlated":
-        return !sameProbeTuple(event.tuple, shadow.tuple) ? "stale" : "other";
-      default:
-        return "other";
-    }
-  }
-
-  function verifyDelayedAndRepeated(
-    state: ProviderHealthState,
-    shadow: Shadow,
-    history: readonly HistoryEntry[],
-    trace: string,
-  ): void {
-    for (const earlier of history) {
-      const kind = classifyEarlier(earlier.event, shadow);
-      if (kind === "other") continue;
-      const res = providerHealthTransition(state, earlier.event);
-      if (kind === "stale") {
-        if (res.ok) {
-          recordViolation(
-            `Stale event accepted (${earlier.event.type})`,
-            `${trace} -> replay ${earlier.label} => ${res.value.state.tag}`,
-          );
-        } else if (res.error.rejected !== "late_completion") {
-          recordViolation(
-            `Stale event not reported as late_completion (${earlier.event.type})`,
-            `${trace} -> replay ${earlier.label} => ${res.error.rejected}`,
-          );
-        } else {
-          try {
-            assert.deepEqual(res.error.state, state);
-          } catch {
-            recordViolation("Stale event mutated error state", `${trace} -> replay ${earlier.label}`);
-          }
-        }
-      } else if (kind === "repeat") {
-        if (!res.ok) {
-          recordViolation(
-            `Exact repeat rejected (${earlier.event.type})`,
-            `${trace} -> repeat ${earlier.label} => ${res.error.rejected}`,
-          );
-        } else {
-          if (res.value.effects.length > 0) {
-            recordViolation(
-              `Exact repeat emitted effects (${earlier.event.type})`,
-              `${trace} -> repeat ${earlier.label}`,
-            );
-          }
-          try {
-            assert.deepEqual(res.value.state, state);
-          } catch {
-            recordViolation(
-              `Exact repeat mutated state (${earlier.event.type})`,
-              `${trace} -> repeat ${earlier.label}`,
-            );
-          }
-        }
-      }
-    }
-  }
-
-  function verifyReachesHealthy(state: ProviderHealthState, shadow: Shadow, trace: string): void {
-    let cur = state;
-    let probeGen = shadow.probeGen;
-    let winGen = shadow.winGen;
-    for (let step = 0; step < 8; step++) {
-      if (cur.tag === "healthy") return;
-      let nextEvent: ProviderHealthEvent;
-      if (cur.tag === "unregistered") {
-        nextEvent = { type: "adapter_registered", tuple: T1 };
-      } else if (cur.tag === "disabled") {
-        probeGen++;
-        nextEvent = { type: "cred_probe_passed", tuple: cur.tuple, probe: "isolated", probeGeneration: probeGen };
-      } else if (cur.tag === "degraded_incompatible") {
-        nextEvent = { type: "adapter_or_pin_promoted_self_test_passed", tuple: cur.tuple };
-      } else if (cur.tag === "unverified") {
-        probeGen++;
-        nextEvent =
-          cur.selfTest === "unverified"
-            ? {
-                type: "self_test_and_probe_passed",
-                tuple: cur.tuple,
-                probe: "isolated",
-                probeGeneration: probeGen,
-              }
-            : { type: "cred_probe_passed", tuple: cur.tuple, probe: "isolated", probeGeneration: probeGen };
-      } else if (cur.tag === "degraded_behaviour") {
-        nextEvent = { type: "fix_or_pin_promoted_evals_passed", tuple: cur.tuple };
-      } else if (cur.tag === "down") {
-        nextEvent = { type: "probe_succeeded", tuple: cur.tuple };
-      } else if (cur.tag === "recovering") {
-        nextEvent = { type: "ramp_passed", tuple: cur.tuple };
-      } else {
-        // rate_limited
-        nextEvent = { type: "window_reset", tuple: cur.tuple, windowGeneration: winGen > 0 ? winGen : 1 };
-      }
-      const res = providerHealthTransition(cur, nextEvent);
-      if (!res.ok) {
-        recordViolation("Recovery to healthy stuck", `${trace} (from ${cur.tag} on ${nextEvent.type})`);
-        return;
-      }
-      cur = res.value.state;
-      if (nextEvent.type === "window_reset") winGen = Math.max(winGen, nextEvent.windowGeneration);
-    }
-    if (cur.tag !== "healthy") {
-      recordViolation("Recovery to healthy exceeded bound", `${trace} (ended at ${cur.tag})`);
-    }
-  }
-
-  function advanceShadow(
-    shadow: Shadow,
-    event: ProviderHealthEvent,
-    nextState: ProviderHealthState,
-    effects: readonly { readonly type: string }[],
-    trace: string,
-  ): Shadow {
-    let registered = shadow.registered;
-    let tuple = shadow.tuple;
-    let selfTest = shadow.selfTest;
-    let probeSettled = shadow.probeSettled;
-    let probeFailedUnresolved = shadow.probeFailedUnresolved;
-    let probeVerdict = shadow.probeVerdict;
-    let probeGen = shadow.probeGen;
-    let exceptionLive = shadow.exceptionLive;
-    let exceptionRevoked = shadow.exceptionRevoked;
-    let authRev = shadow.authRev;
-    let authRevokedLive = shadow.authRevokedLive;
-    let limitOpen = shadow.limitOpen;
-    let winGen = shadow.winGen;
-
-    switch (event.type) {
-      case "adapter_registered": {
-        const wasRegistered = registered;
-        registered = true;
-        tuple = event.tuple;
-        selfTest = "unverified";
-        probeSettled = false;
-        probeFailedUnresolved = false;
-        probeVerdict = "unprobed";
-        if (!wasRegistered) {
-          exceptionLive = event.exceptionEnabled === true;
-          exceptionRevoked = false;
-          authRev = event.authRevision ?? 0;
-          authRevokedLive = false;
-        } else if (event.authRevision !== undefined && event.authRevision > authRev) {
-          exceptionLive = event.exceptionEnabled === true;
-          exceptionRevoked = !exceptionLive;
-          authRev = event.authRevision;
-          authRevokedLive = false;
-        }
-        break;
-      }
-      case "self_test_and_probe_passed":
-        selfTest = "passed";
-        probeSettled = true;
-        probeFailedUnresolved = event.probe === "failed";
-        probeVerdict = event.probe;
-        probeGen = event.probeGeneration;
-        break;
-      case "cred_probe_failed":
-        probeSettled = true;
-        probeGen = event.probeGeneration;
-        if ((event.probe ?? "failed") === "failed") {
-          probeFailedUnresolved = true;
-          probeVerdict = "failed";
-        } else if (!probeFailedUnresolved) {
-          probeVerdict = "readable_compensated";
-        }
-        break;
-      case "cred_probe_passed":
-        probeSettled = true;
-        probeFailedUnresolved = false;
-        probeVerdict = event.probe;
-        probeGen = event.probeGeneration;
-        break;
-      case "owner_exception_revoked":
-        exceptionLive = false;
-        exceptionRevoked = true;
-        authRev = event.authRevision;
-        authRevokedLive = event.live === true;
-        break;
-      case "owner_exception_enabled":
-        exceptionLive = true;
-        exceptionRevoked = false;
-        authRev = event.authRevision;
-        authRevokedLive = false;
-        break;
-      case "limit_burst":
-        limitOpen = true;
-        winGen = event.windowGeneration;
-        break;
-      case "window_reset":
-        limitOpen = false;
-        break;
-      case "cli_changed_self_test_failed":
-        selfTest = "failed";
-        break;
-      case "adapter_or_pin_promoted_self_test_passed":
-        selfTest = "passed";
-        if (!sameProbeTuple(tuple, event.tuple)) {
-          tuple = event.tuple;
-          probeSettled = false;
-          probeFailedUnresolved = false;
-          probeVerdict = "unprobed";
-        }
-        break;
-      case "fix_or_pin_promoted_evals_passed":
-        if (!sameProbeTuple(tuple, event.tuple)) {
-          tuple = event.tuple;
-          probeSettled = false;
-          probeFailedUnresolved = false;
-          probeVerdict = "unprobed";
-        }
-        break;
-      default:
-        break;
-    }
-
-    const emittedContain = effects.some((ef) => ef.type === "contain_provider");
-    const emittedFence = effects.some((ef) => ef.type === "fence_affected_runs");
-
-    // Rule 1: healthy needs a fresh eligible probe; a failed probe clears only on a newer successful probe.
-    if (probeFailedUnresolved && nextState.tag === "healthy") {
-      recordViolation("Rule 1 (failed probe lifted without successful probe)", trace);
-    }
-    if (nextState.tag === "healthy") {
-      const eligible = probeVerdict === "isolated" || (probeVerdict === "readable_compensated" && exceptionLive);
-      if (!eligible) recordViolation("Rule 1 (healthy without eligible probe)", trace);
-    }
-
-    // Rule 2: a revoked exception returns only through a newer owner grant.
-    if (exceptionRevoked && nextState.tag !== "unregistered" && nextState.exceptionEnabled) {
-      recordViolation("Rule 2 (revoked exception resurrected)", trace);
-    }
-
-    // Rule 3: live sessions (including across tuple changes) are always fenced or contained when revocation/failure applies.
-    if (
-      event.type === "cred_probe_failed" &&
-      (event.probe ?? "failed") === "failed" &&
-      shadow.liveSessionOpen &&
-      !emittedContain
-    ) {
-      recordViolation("Rule 3 (live session not contained on failure)", trace);
-    }
-    if (
-      event.type === "owner_exception_revoked" &&
-      event.live === true &&
-      shadow.liveSessionOpen &&
-      shadow.liveSessionReliesOnException &&
-      !emittedFence
-    ) {
-      recordViolation("Rule 3 (live session not fenced on live revocation)", trace);
-    }
-
-    // Rule 4: an open account limit survives tuple changes and ends only through its own window_reset.
-    if (limitOpen && nextState.tag === "healthy") {
-      recordViolation("Rule 4 (open limit forgotten before window_reset)", trace);
-    }
-
-    let liveSessionOpen = shadow.liveSessionOpen;
-    let liveSessionReliesOnException = shadow.liveSessionReliesOnException;
-    if (emittedContain || emittedFence) {
-      liveSessionOpen = false;
-      liveSessionReliesOnException = false;
-    }
-    if (nextState.tag === "healthy") {
-      liveSessionOpen = true;
-      if (probeVerdict === "readable_compensated") liveSessionReliesOnException = true;
-    }
-
-    return {
-      registered,
-      tuple,
-      selfTest,
-      probeSettled,
-      probeFailedUnresolved,
-      probeVerdict,
-      probeGen,
-      exceptionLive,
-      exceptionRevoked,
-      authRev,
-      authRevokedLive,
-      liveSessionOpen,
-      liveSessionReliesOnException,
-      limitOpen,
-      winGen,
-    };
-  }
-
-  let visitedSteps = 0;
-  function walk(
-    state: ProviderHealthState,
-    shadow: Shadow,
-    depth: number,
-    path: readonly string[],
-    history: readonly HistoryEntry[],
-  ): void {
-    verifyDelayedAndRepeated(state, shadow, history, path.join(" -> "));
-    verifyReachesHealthy(state, shadow, path.join(" -> "));
-    if (depth === 4) return;
-    for (const item of freshActions(shadow)) {
-      const step = providerHealthTransition(state, item.event);
-      if (!step.ok) continue;
-      visitedSteps++;
-      const nextPath = [...path, item.label];
-      const nextShadow = advanceShadow(shadow, item.event, step.value.state, step.value.effects, nextPath.join(" -> "));
-      walk(step.value.state, nextShadow, depth + 1, nextPath, [...history, item]);
-    }
-  }
-
-  // Build every one of the 9 states (plus isolated healthy and revoked disabled) as starting points.
-  const unregistered = createProviderHealth(PROVIDER, MACHINE);
-  const unverified = accept(providerHealthTransition, unregistered, {
-    type: "adapter_registered",
-    tuple: T1,
-    exceptionEnabled: true,
-    authRevision: 1,
-  }).state;
-  const healthyReadable = accept(providerHealthTransition, unverified, {
-    type: "self_test_and_probe_passed",
-    tuple: T1,
-    probe: "readable_compensated",
-    probeGeneration: 1,
-    exceptionEnabled: true,
-  }).state;
-  const healthyIsolated = accept(
-    providerHealthTransition,
-    accept(providerHealthTransition, unregistered, { type: "adapter_registered", tuple: T1 }).state,
-    { type: "self_test_and_probe_passed", tuple: T1, probe: "isolated", probeGeneration: 1 },
-  ).state;
-  const degradedIncompatible = accept(providerHealthTransition, healthyReadable, {
-    type: "cli_changed_self_test_failed",
-    tuple: T1,
-  }).state;
-  const degradedBehaviour = accept(providerHealthTransition, healthyReadable, {
-    type: "drift_correlated",
-    tuple: T1,
-  }).state;
-  const rateLimited = accept(providerHealthTransition, healthyReadable, {
-    type: "limit_burst",
-    tuple: T1,
-    windowGeneration: 1,
-  }).state;
-  const down = accept(providerHealthTransition, healthyReadable, { type: "circuit_open", tuple: T1 }).state;
-  const recovering = accept(providerHealthTransition, down, { type: "probe_succeeded", tuple: T1 }).state;
-  const disabledFailed = accept(providerHealthTransition, healthyReadable, {
-    type: "cred_probe_failed",
-    tuple: T1,
-    probe: "failed",
-    probeGeneration: 2,
-  }).state;
-  const disabledRevoked = accept(providerHealthTransition, healthyReadable, {
-    type: "owner_exception_revoked",
-    authRevision: 2,
-    live: true,
-  }).state;
-
-  const baseReadable: Shadow = {
-    registered: true,
-    tuple: T1,
-    selfTest: "passed",
-    probeSettled: true,
-    probeFailedUnresolved: false,
-    probeVerdict: "readable_compensated",
-    probeGen: 1,
-    exceptionLive: true,
-    exceptionRevoked: false,
-    authRev: 1,
-    authRevokedLive: false,
-    liveSessionOpen: true,
-    liveSessionReliesOnException: true,
-    limitOpen: false,
-    winGen: 0,
-  };
-
-  const seedPassReadable: HistoryEntry = {
-    label: "seed:self_pass(readable,g1)",
-    event: {
-      type: "self_test_and_probe_passed",
-      tuple: T1,
-      probe: "readable_compensated",
-      probeGeneration: 1,
-      exceptionEnabled: true,
-    },
-  };
-  const seedEnable1: HistoryEntry = {
-    label: "seed:exc_enable(r1)",
-    event: { type: "owner_exception_enabled", authRevision: 1 },
-  };
-  const seedBurst1: HistoryEntry = {
-    label: "seed:limit_burst(w1)",
-    event: { type: "limit_burst", tuple: T1, windowGeneration: 1 },
-  };
-
-  const starts: readonly {
-    readonly name: string;
-    readonly state: ProviderHealthState;
-    readonly shadow: Shadow;
-    readonly history: readonly HistoryEntry[];
-  }[] = [
-    {
-      name: "unregistered",
-      state: unregistered,
-      shadow: {
-        ...baseReadable,
-        registered: false,
-        selfTest: "unverified",
-        probeSettled: false,
-        probeVerdict: "unprobed",
-        probeGen: 0,
-        exceptionLive: false,
-        authRev: 0,
-        liveSessionOpen: false,
-        liveSessionReliesOnException: false,
-      },
-      history: [],
-    },
-    {
-      name: "unverified(exc=true)",
-      state: unverified,
-      shadow: {
-        ...baseReadable,
-        selfTest: "unverified",
-        probeSettled: false,
-        probeVerdict: "unprobed",
-        probeGen: 0,
-        liveSessionOpen: false,
-        liveSessionReliesOnException: false,
-      },
-      history: [seedEnable1],
-    },
-    {
-      name: "healthy(isolated)",
-      state: healthyIsolated,
-      shadow: {
-        ...baseReadable,
-        probeVerdict: "isolated",
-        exceptionLive: false,
-        authRev: 0,
-        liveSessionReliesOnException: false,
-      },
-      history: [
-        {
-          label: "seed:cred_pass(isolated,g1)",
-          event: { type: "cred_probe_passed", tuple: T1, probe: "isolated", probeGeneration: 1 },
-        },
-      ],
-    },
-    {
-      name: "healthy(readable)",
-      state: healthyReadable,
-      shadow: baseReadable,
-      history: [seedPassReadable, seedEnable1],
-    },
-    {
-      name: "degraded_incompatible",
-      state: degradedIncompatible,
-      shadow: { ...baseReadable, selfTest: "failed" },
-      history: [seedPassReadable, seedEnable1],
-    },
-    {
-      name: "degraded_behaviour",
-      state: degradedBehaviour,
-      shadow: baseReadable,
-      history: [seedPassReadable, seedEnable1],
-    },
-    {
-      name: "rate_limited",
-      state: rateLimited,
-      shadow: { ...baseReadable, limitOpen: true, winGen: 1 },
-      history: [seedPassReadable, seedEnable1, seedBurst1],
-    },
-    { name: "down", state: down, shadow: baseReadable, history: [seedPassReadable, seedEnable1] },
-    { name: "recovering", state: recovering, shadow: baseReadable, history: [seedPassReadable, seedEnable1] },
-    {
-      name: "disabled(failed)",
-      state: disabledFailed,
-      shadow: {
-        ...baseReadable,
-        probeFailedUnresolved: true,
-        probeVerdict: "failed",
-        probeGen: 2,
-        liveSessionOpen: false,
-        liveSessionReliesOnException: false,
-      },
-      history: [seedPassReadable, seedEnable1],
-    },
-    {
-      name: "disabled(revoked)",
-      state: disabledRevoked,
-      shadow: {
-        ...baseReadable,
-        exceptionLive: false,
-        exceptionRevoked: true,
-        authRev: 2,
-        authRevokedLive: true,
-        liveSessionOpen: false,
-        liveSessionReliesOnException: false,
-      },
-      history: [seedPassReadable, seedEnable1],
-    },
+// Exhaust all ordered triples, including duplicates, over every event kind. The oracle
+// uses only the single-event API and concatenates effects in delivery order.
+test("batch equals the sequential fold, or rolls back on the first invalid delivery", () => {
+  const events: Event[] = [
+    register(b),
+    pass(b),
+    evaluated(b),
+    fail(3, b),
+    startProbe(a, 2),
+    credentials(a, 2),
+    selfTest(a),
+    pass(a, "readable_compensated"),
+    fail(2),
+    { ...fail(2), type: "image_promoted_probe_failed" },
+    revoke(2),
+    grant(3),
+    revoke(4, false),
+    limit,
+    reset,
+    outage,
+    { ...outage, type: "sustained_errors" },
+    probe,
+    ramp,
+    { ...probe, type: "probe_failed" },
+    drift,
+    evaluate,
+    incompatible,
+    { ...incompatible, type: "self_test_failed" },
+    fix,
   ];
-
-  for (const start of starts) {
-    walk(start.state, start.shadow, 0, [start.name], start.history);
-  }
-  assert.ok(visitedSteps > 1000, `expected broad sequence walk, got ${visitedSteps} steps`);
-
-  // Batch safety checks: completion+revoke, enable+revoke, live revoke + stale completion, live revoke + invalid event.
-  const completionBatch = applyProviderHealthEvents(unverified, [
-    {
-      type: "self_test_and_probe_passed",
-      tuple: T1,
-      probe: "readable_compensated",
-      probeGeneration: 1,
-      exceptionEnabled: true,
-    },
-    { type: "owner_exception_revoked", authRevision: 2, live: false },
-  ]);
-  if (!completionBatch.ok || completionBatch.value.state.tag === "unregistered") {
-    recordViolation("Batch completion+revoke rejected", JSON.stringify(completionBatch));
-  } else if (completionBatch.value.state.tag === "healthy" || completionBatch.value.state.exceptionEnabled) {
-    recordViolation("Batch completion+revoke resurrected exception", completionBatch.value.state.tag);
-  }
-
-  const enableThenRevoke = applyProviderHealthEvents(disabledRevoked, [
-    { type: "owner_exception_enabled", authRevision: 3 },
-    { type: "owner_exception_revoked", authRevision: 4, live: false },
-  ]);
-  if (!enableThenRevoke.ok || enableThenRevoke.value.state.tag === "unregistered") {
-    recordViolation("Batch enable+revoke rejected", JSON.stringify(enableThenRevoke));
-  } else if (enableThenRevoke.value.state.tag === "healthy" || enableThenRevoke.value.state.exceptionEnabled) {
-    recordViolation("Batch enable+revoke resurrected exception", enableThenRevoke.value.state.tag);
-  }
-
-  const revokeWithStale = applyProviderHealthEvents(healthyReadable, [
-    { type: "owner_exception_revoked", authRevision: 2, live: true },
-    { type: "cred_probe_passed", tuple: T0, probe: "isolated", probeGeneration: 1 },
-  ]);
-  if (!revokeWithStale.ok) {
-    recordViolation("Batch revoke+stale failed instead of dropping stale", JSON.stringify(revokeWithStale.error));
-  } else if (!revokeWithStale.value.effects.some((ef) => ef.type === "fence_affected_runs")) {
-    recordViolation("Batch revoke+stale lost fencing effect", JSON.stringify(revokeWithStale.value.effects));
-  }
-
-  const revokeWithInvalid = applyProviderHealthEvents(healthyReadable, [
-    { type: "owner_exception_revoked", authRevision: 2, live: true },
-    { type: "ramp_passed", tuple: T1 },
-  ]);
-  if (revokeWithInvalid.ok) {
-    recordViolation("Batch revoke+invalid succeeded unexpectedly", revokeWithInvalid.value.state.tag);
-  } else {
-    try {
-      assert.deepEqual(revokeWithInvalid.error.state, healthyReadable);
-    } catch {
-      recordViolation("Batch revoke+invalid returned mutated state", JSON.stringify(revokeWithInvalid.error.state));
-    }
-  }
-
-  assert.deepEqual([...violations.entries()], []);
+  const seeds = [
+    initial,
+    run(...readable).state,
+    run(...healthy, limit, outage, probe).state,
+    run(...readable, drift, incompatible, fail(2)).state,
+  ];
+  for (const start of seeds)
+    for (const first of events)
+      for (const second of events)
+        for (const third of events) {
+          const batch = [first, second, third];
+          const actual = applyProviderHealthEvents(start, batch);
+          let state = start;
+          const effects = [];
+          let invalid: Event | undefined;
+          for (const event of batch) {
+            const result = providerHealthTransition(state, event);
+            if (!result.ok) {
+              if (result.error.rejected === "late_completion") continue;
+              invalid = event;
+              break;
+            }
+            state = result.value.state;
+            effects.push(...result.value.effects);
+          }
+          assert.deepEqual(
+            actual,
+            invalid
+              ? { ok: false, error: { state: start, event: invalid, rejected: "invalid_transition" } }
+              : { ok: true, value: { state, effects } },
+          );
+        }
 });

@@ -31,12 +31,38 @@
     {
       "i": "ph",
       "e": "limit_burst",
-      "expect": "rate_limited"
+      "expect": "unverified"
+    },
+    {
+      "i": "ph",
+      "e": "assess",
+      "expect": "rate_limited",
+      "g": {
+        "probe_ineligible": false,
+        "self_test_failed": false,
+        "proof_missing": false,
+        "drift_open": false,
+        "outage_open": false,
+        "ramping": false,
+        "window_open": true
+      }
     },
     {
       "i": "ph",
       "e": "sustained_errors",
-      "expect": "down"
+      "expect": "unverified"
+    },
+    {
+      "i": "ph",
+      "e": "assess",
+      "expect": "down",
+      "g": {
+        "probe_ineligible": false,
+        "self_test_failed": false,
+        "proof_missing": false,
+        "drift_open": false,
+        "outage_open": true
+      }
     },
     {
       "i": "run1",
@@ -88,21 +114,60 @@
     {
       "i": "ph",
       "e": "probe_succeeded",
-      "expect": "recovering"
+      "expect": "unverified"
+    },
+    {
+      "i": "ph",
+      "e": "assess",
+      "expect": "recovering",
+      "g": {
+        "probe_ineligible": false,
+        "self_test_failed": false,
+        "proof_missing": false,
+        "drift_open": false,
+        "outage_open": false,
+        "ramping": true
+      }
     },
     {
       "i": "ph",
       "e": "ramp_passed",
-      "g": {
-        "window_outstanding": true
-      },
+      "expect": "unverified"
+    },
+    {
+      "i": "ph",
+      "e": "assess",
       "expect": "rate_limited",
-      "note": "outage recovered, but the open rate limit still requires its own window_reset"
+      "note": "outage recovered, but the open rate limit still requires its own window_reset",
+      "g": {
+        "probe_ineligible": false,
+        "self_test_failed": false,
+        "proof_missing": false,
+        "drift_open": false,
+        "outage_open": false,
+        "ramping": false,
+        "window_open": true
+      }
     },
     {
       "i": "ph",
       "e": "window_reset",
-      "expect": "healthy"
+      "expect": "unverified"
+    },
+    {
+      "i": "ph",
+      "e": "assess",
+      "expect": "healthy",
+      "g": {
+        "probe_ineligible": false,
+        "self_test_failed": false,
+        "proof_missing": false,
+        "drift_open": false,
+        "outage_open": false,
+        "ramping": false,
+        "window_open": false,
+        "all_proven": true
+      }
     }
   ],
   "mustHold": [
