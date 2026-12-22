@@ -1,0 +1,64 @@
+{
+  "description": "Command acceptance and replay",
+  "initial": "received",
+  "states": ["received", "checking", "rejected", "conflict", "replayed", "accepted", "applied", "declined"],
+  "final": ["rejected", "conflict", "replayed", "applied", "declined"],
+  "events": ["validated", "looked_up", "consumer_accepted", "consumer_declined", "dispatch_ack_lost"],
+  "transitions": [
+    {
+      "from": "received",
+      "event": "validated",
+      "to": "checking",
+      "guard": "valid_identity_and_request"
+    },
+    {
+      "from": "received",
+      "event": "validated",
+      "to": "rejected"
+    },
+    {
+      "from": "checking",
+      "event": "looked_up",
+      "to": "conflict",
+      "guard": "existing_other_digest"
+    },
+    {
+      "from": "checking",
+      "event": "looked_up",
+      "to": "replayed",
+      "guard": "existing_match_disclosure_ok"
+    },
+    {
+      "from": "checking",
+      "event": "looked_up",
+      "to": "rejected",
+      "guard": "existing_disclosure_denied"
+    },
+    {
+      "from": "checking",
+      "event": "looked_up",
+      "to": "rejected",
+      "guard": "new_authz_denied"
+    },
+    {
+      "from": "checking",
+      "event": "looked_up",
+      "to": "accepted"
+    },
+    {
+      "from": "accepted",
+      "event": "consumer_accepted",
+      "to": "applied"
+    },
+    {
+      "from": "accepted",
+      "event": "consumer_declined",
+      "to": "declined"
+    },
+    {
+      "from": "accepted",
+      "event": "dispatch_ack_lost",
+      "to": "accepted"
+    }
+  ]
+}

@@ -1,0 +1,408 @@
+{
+  "id": "retry-after-reauthorization",
+  "source": "lifecycle-design",
+  "title": "Retry after reauthorization while another scope of the original multi-step approval is unused",
+  "instances": {
+    "op": {
+      "m": "effect_operation"
+    },
+    "apr": {
+      "m": "approval",
+      "scopes": ["push", "open_pr"]
+    },
+    "aPush": {
+      "m": "authorization"
+    },
+    "push": {
+      "m": "effect_step",
+      "inv": ["apr", "push"]
+    },
+    "apr2": {
+      "m": "approval",
+      "scopes": ["push"]
+    },
+    "aPush2": {
+      "m": "authorization"
+    },
+    "aReplay": {
+      "m": "authorization",
+      "from": "allowed"
+    },
+    "aPR": {
+      "m": "authorization"
+    },
+    "openpr": {
+      "m": "effect_step",
+      "inv": ["apr", "open_pr"]
+    }
+  },
+  "steps": [
+    {
+      "note": "Gate approval apr binds two step scopes, push and open_pr (maximumInvocations 1 each). The runner keeps step_invocations rows keyed (approval, stepScopeDigest) and derives scopes_remain and approvalValid from them"
+    },
+    {
+      "i": "aPush",
+      "e": "request",
+      "g": {
+        "identity_invalid_or_superseded": false
+      },
+      "expect": "identified"
+    },
+    {
+      "i": "aPush",
+      "e": "evaluate",
+      "g": {
+        "hard_deny_or_acl_deny": false
+      },
+      "expect": "evaluated"
+    },
+    {
+      "i": "aPush",
+      "e": "decide",
+      "g": {
+        "no_approval_needed": false,
+        "deterministic_eligible": false,
+        "floor_no_approver": false,
+        "approval_needed": true
+      },
+      "expect": "approval_pending"
+    },
+    {
+      "i": "apr",
+      "e": "approve",
+      "g": {
+        "eligible_approver_with_step_up": true
+      },
+      "expect": "approved"
+    },
+    {
+      "i": "aPush",
+      "e": "approved",
+      "g": {
+        "digest_unchanged": true
+      },
+      "expect": "allowed"
+    },
+    {
+      "i": "aPush",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "finalCheck": {
+        "generationValid": true,
+        "targetPreconditionsMatch": true,
+        "digestMatches": true,
+        "audienceMatches": true,
+        "conditionsSatisfied": true,
+        "revocationClear": true
+      },
+      "auth": "aPush",
+      "step": "push",
+      "expect": {
+        "aPush": "authorized",
+        "push": "authorized"
+      }
+    },
+    {
+      "i": "op",
+      "e": "dispatch_started",
+      "expect": "in_progress"
+    },
+    {
+      "i": "push",
+      "e": "dispatch_started",
+      "expect": "dispatching"
+    },
+    {
+      "i": "push",
+      "e": "call_succeeded",
+      "expect": "observed"
+    },
+    {
+      "i": "aPush",
+      "e": "effect_observed",
+      "expect": "consumed"
+    },
+    {
+      "i": "apr",
+      "e": "step_consumed",
+      "expect": "approved"
+    },
+    {
+      "i": "push",
+      "e": "probe_absent_authoritative",
+      "expect": "reconciling"
+    },
+    {
+      "i": "push",
+      "e": "probe_absent_authoritative",
+      "expect": "proposed",
+      "note": "the observed push vanished authoritatively"
+    },
+    {
+      "note": "Reauthorization of push. The (apr, push) row stays consumed; a new row will be keyed (apr2, push)",
+      "id": "reauth"
+    },
+    {
+      "assertInv": {
+        "apr/push": "consumed"
+      },
+      "why": "the consumed row under apr is kept when push is reauthorized"
+    },
+    {
+      "bind": "push",
+      "inv": ["apr2", "push"],
+      "note": "the retry's invocation will be a new row"
+    },
+    {
+      "i": "aPush2",
+      "e": "request",
+      "g": {
+        "identity_invalid_or_superseded": false
+      },
+      "expect": "identified"
+    },
+    {
+      "i": "aPush2",
+      "e": "evaluate",
+      "g": {
+        "hard_deny_or_acl_deny": false
+      },
+      "expect": "evaluated"
+    },
+    {
+      "i": "aPush2",
+      "e": "decide",
+      "g": {
+        "no_approval_needed": false,
+        "deterministic_eligible": false,
+        "floor_no_approver": false,
+        "approval_needed": true
+      },
+      "expect": "approval_pending"
+    },
+    {
+      "i": "apr2",
+      "e": "approve",
+      "g": {
+        "eligible_approver_with_step_up": true
+      },
+      "expect": "approved",
+      "note": "fresh approval: (apr, push) is consumed and is not reopened"
+    },
+    {
+      "i": "aPush2",
+      "e": "approved",
+      "g": {
+        "digest_unchanged": true
+      },
+      "expect": "allowed"
+    },
+    {
+      "i": "aPush2",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "finalCheck": {
+        "generationValid": true,
+        "targetPreconditionsMatch": true,
+        "digestMatches": true,
+        "audienceMatches": true,
+        "conditionsSatisfied": true,
+        "revocationClear": true
+      },
+      "auth": "aPush2",
+      "step": "push",
+      "expect": {
+        "aPush2": "authorized",
+        "push": "authorized"
+      }
+    },
+    {
+      "i": "push",
+      "e": "dispatch_started",
+      "expect": "dispatching"
+    },
+    {
+      "i": "push",
+      "e": "call_succeeded",
+      "expect": "observed"
+    },
+    {
+      "i": "aPush2",
+      "e": "effect_observed",
+      "expect": "consumed"
+    },
+    {
+      "i": "apr2",
+      "e": "step_consumed",
+      "expect": "consumed"
+    },
+    {
+      "i": "push",
+      "e": "probe_present_matching",
+      "expect": "verified"
+    },
+    {
+      "assertInv": {
+        "apr/push": "consumed",
+        "apr2/push": "consumed"
+      },
+      "why": "two rows for one step: the reauthorization did not overwrite the first"
+    },
+    {
+      "assert": {
+        "apr": "approved"
+      },
+      "why": "apr still has one unused scope (open_pr); its usage count still includes the consumed (apr, push) row"
+    },
+    {
+      "note": "A replay of push under apr: approvalValid is derived from row apr/push"
+    },
+    {
+      "i": "aReplay",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "finalCheck": {
+        "generationValid": true,
+        "targetPreconditionsMatch": true,
+        "digestMatches": true,
+        "audienceMatches": true,
+        "conditionsSatisfied": true,
+        "revocationClear": true
+      },
+      "auth": "aReplay",
+      "expect": {
+        "aReplay": "denied"
+      },
+      "inv": ["apr", "push"]
+    },
+    {
+      "note": "open_pr under the original apr"
+    },
+    {
+      "i": "aPR",
+      "e": "request",
+      "g": {
+        "identity_invalid_or_superseded": false
+      },
+      "expect": "identified"
+    },
+    {
+      "i": "aPR",
+      "e": "evaluate",
+      "g": {
+        "hard_deny_or_acl_deny": false
+      },
+      "expect": "evaluated"
+    },
+    {
+      "i": "aPR",
+      "e": "decide",
+      "g": {
+        "no_approval_needed": false,
+        "deterministic_eligible": false,
+        "floor_no_approver": false,
+        "approval_needed": true
+      },
+      "expect": "approval_pending"
+    },
+    {
+      "i": "aPR",
+      "e": "approved",
+      "g": {
+        "digest_unchanged": true
+      },
+      "expect": "allowed",
+      "note": "apr is still approved"
+    },
+    {
+      "i": "aPR",
+      "e": "dispatch_requested",
+      "expect": "rechecking"
+    },
+    {
+      "finalCheck": {
+        "generationValid": true,
+        "targetPreconditionsMatch": true,
+        "digestMatches": true,
+        "audienceMatches": true,
+        "conditionsSatisfied": true,
+        "revocationClear": true
+      },
+      "auth": "aPR",
+      "step": "openpr",
+      "expect": {
+        "aPR": "authorized",
+        "openpr": "authorized"
+      }
+    },
+    {
+      "i": "openpr",
+      "e": "dispatch_started",
+      "expect": "dispatching"
+    },
+    {
+      "i": "openpr",
+      "e": "call_succeeded",
+      "expect": "observed"
+    },
+    {
+      "i": "aPR",
+      "e": "effect_observed",
+      "expect": "consumed"
+    },
+    {
+      "i": "apr",
+      "e": "step_consumed",
+      "expect": "consumed"
+    },
+    {
+      "i": "openpr",
+      "e": "probe_present_matching",
+      "expect": "verified"
+    },
+    {
+      "i": "op",
+      "e": "all_steps_verified",
+      "expect": "complete"
+    },
+    {
+      "assert": {
+        "apr": "consumed",
+        "apr2": "consumed"
+      },
+      "why": "each approval is exhausted by its own rows; neither is reopened"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "Reauthorizing a step keeps the consumed invocation under the original approval",
+      "verdict": "holds",
+      "why": "ASSERT row apr/push=consumed after reauthorization, and apr2/push=consumed after the retry"
+    },
+    {
+      "text": "The original approval's usage still counts the consumed scope, so the exhausted scope is not reopened",
+      "verdict": "holds",
+      "why": "scopes_remain is derived from the rows: true after push (open_pr has no row), false after open_pr; the push replay's approvalValid is derived false from row apr/push=consumed; NEGATIVE CHECK: dropping that row makes the scenario fail"
+    },
+    {
+      "text": "Another original scope that is still unused can run under the original approval",
+      "verdict": "holds",
+      "why": "aPR: approved → allowed → authorized under apr after push was reauthorized under apr2"
+    },
+    {
+      "text": "The retry passes a fresh final check under the same stepKey",
+      "verdict": "holds",
+      "why": "push: proposed --final_check_allowed--> authorized under aPush2"
+    }
+  ],
+  "negative": {
+    "dropRow": "apr/push",
+    "afterStep": "reauth"
+  }
+}

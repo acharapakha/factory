@@ -1,0 +1,46 @@
+{
+  "description": "Contract publication and retirement",
+  "initial": "draft",
+  "states": ["draft", "published", "deprecated", "internal_only", "historical_only", "retired"],
+  "final": ["retired"],
+  "events": [
+    "checks_pass",
+    "successor_current",
+    "left_public_window",
+    "last_consumer_drained",
+    "retirement_checks_pass"
+  ],
+  "transitions": [
+    {
+      "from": "draft",
+      "event": "checks_pass",
+      "to": "published"
+    },
+    {
+      "from": "published",
+      "event": "successor_current",
+      "to": "deprecated"
+    },
+    {
+      "from": "deprecated",
+      "event": "left_public_window",
+      "to": "internal_only",
+      "guard": "live_consumers_remain"
+    },
+    {
+      "from": "deprecated",
+      "event": "left_public_window",
+      "to": "historical_only"
+    },
+    {
+      "from": "internal_only",
+      "event": "last_consumer_drained",
+      "to": "historical_only"
+    },
+    {
+      "from": "historical_only",
+      "event": "retirement_checks_pass",
+      "to": "retired"
+    }
+  ]
+}

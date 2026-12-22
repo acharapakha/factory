@@ -1,0 +1,435 @@
+{
+  "description": "Run and its attempts",
+  "initial": "requested",
+  "states": [
+    "requested",
+    "provisioning",
+    "suspended",
+    "idle",
+    "failed",
+    "in_turn",
+    "awaiting_approval",
+    "awaiting_input",
+    "recovering",
+    "stopping",
+    "stopped",
+    "cancelled",
+    "superseded",
+    "attached",
+    "completed",
+    "admitting"
+  ],
+  "final": ["completed", "failed", "superseded", "cancelled"],
+  "events": [
+    "slots_granted",
+    "binding_exhausted",
+    "sandbox_ready",
+    "auth_isolation_unsupported",
+    "provision_failed",
+    "turn_limit",
+    "turn_committed",
+    "turn_lost",
+    "stop_authorized",
+    "run_cancelled",
+    "attempt_started",
+    "recovery_exhausted",
+    "interrupt_confirmed",
+    "resume_explicit",
+    "approval_resolved",
+    "approval_expired",
+    "input_available",
+    "ask_no_answer",
+    "quota_reset",
+    "failover_decided",
+    "attach_interactive",
+    "attach_released",
+    "task_result_submitted",
+    "successor_started",
+    "admit_requested",
+    "turn_reserved",
+    "turn_abandoned",
+    "run_fenced"
+  ],
+  "transitions": [
+    {
+      "from": "requested",
+      "event": "slots_granted",
+      "to": "provisioning"
+    },
+    {
+      "from": "requested",
+      "event": "binding_exhausted",
+      "to": "suspended"
+    },
+    {
+      "from": "provisioning",
+      "event": "sandbox_ready",
+      "to": "idle"
+    },
+    {
+      "from": "provisioning",
+      "event": "auth_isolation_unsupported",
+      "to": "failed"
+    },
+    {
+      "from": "provisioning",
+      "event": "provision_failed",
+      "to": "failed"
+    },
+    {
+      "from": "in_turn",
+      "event": "turn_limit",
+      "to": "suspended"
+    },
+    {
+      "from": "in_turn",
+      "event": "turn_committed",
+      "to": "awaiting_approval",
+      "guard": "approval_requested"
+    },
+    {
+      "from": "in_turn",
+      "event": "turn_committed",
+      "to": "awaiting_input",
+      "guard": "waiting_for"
+    },
+    {
+      "from": "in_turn",
+      "event": "turn_committed",
+      "to": "attached",
+      "guard": "attach_active"
+    },
+    {
+      "from": "in_turn",
+      "event": "turn_committed",
+      "to": "idle"
+    },
+    {
+      "from": "in_turn",
+      "event": "turn_lost",
+      "to": "recovering"
+    },
+    {
+      "from": "in_turn",
+      "event": "stop_authorized",
+      "to": "stopping"
+    },
+    {
+      "from": "in_turn",
+      "event": "run_cancelled",
+      "to": "stopping"
+    },
+    {
+      "from": "recovering",
+      "event": "attempt_started",
+      "to": "in_turn",
+      "guard": "provider_eligible"
+    },
+    {
+      "from": "recovering",
+      "event": "recovery_exhausted",
+      "to": "failed"
+    },
+    {
+      "from": "stopping",
+      "event": "interrupt_confirmed",
+      "to": "stopped",
+      "guard": "is_stop"
+    },
+    {
+      "from": "stopping",
+      "event": "interrupt_confirmed",
+      "to": "cancelled"
+    },
+    {
+      "from": "stopped",
+      "event": "resume_explicit",
+      "to": "idle",
+      "guard": "provider_eligible"
+    },
+    {
+      "from": "stopped",
+      "event": "stop_authorized",
+      "to": "stopped"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "approval_resolved",
+      "to": "idle"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "approval_expired",
+      "to": "idle"
+    },
+    {
+      "from": "awaiting_input",
+      "event": "input_available",
+      "to": "idle"
+    },
+    {
+      "from": "awaiting_input",
+      "event": "ask_no_answer",
+      "to": "idle"
+    },
+    {
+      "from": "suspended",
+      "event": "quota_reset",
+      "to": "idle"
+    },
+    {
+      "from": "suspended",
+      "event": "failover_decided",
+      "to": "superseded"
+    },
+    {
+      "from": "idle",
+      "event": "attach_interactive",
+      "to": "attached"
+    },
+    {
+      "from": "attached",
+      "event": "attach_released",
+      "to": "idle"
+    },
+    {
+      "from": "idle",
+      "event": "task_result_submitted",
+      "to": "completed"
+    },
+    {
+      "from": "idle",
+      "event": "successor_started",
+      "to": "superseded"
+    },
+    {
+      "from": "idle",
+      "event": "stop_authorized",
+      "to": "stopped"
+    },
+    {
+      "from": "awaiting_input",
+      "event": "stop_authorized",
+      "to": "stopped"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "stop_authorized",
+      "to": "stopped"
+    },
+    {
+      "from": "suspended",
+      "event": "stop_authorized",
+      "to": "stopped"
+    },
+    {
+      "from": "stopped",
+      "event": "run_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "idle",
+      "event": "run_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "awaiting_input",
+      "event": "run_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "run_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "suspended",
+      "event": "run_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "requested",
+      "event": "stop_authorized",
+      "to": "stopped"
+    },
+    {
+      "from": "provisioning",
+      "event": "stop_authorized",
+      "to": "stopped"
+    },
+    {
+      "from": "recovering",
+      "event": "stop_authorized",
+      "to": "stopped"
+    },
+    {
+      "from": "attached",
+      "event": "stop_authorized",
+      "to": "stopped"
+    },
+    {
+      "from": "requested",
+      "event": "run_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "provisioning",
+      "event": "run_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "recovering",
+      "event": "run_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "attached",
+      "event": "run_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "idle",
+      "event": "admit_requested",
+      "to": "admitting",
+      "guard": "input_available_not_paused"
+    },
+    {
+      "from": "admitting",
+      "event": "turn_reserved",
+      "to": "in_turn"
+    },
+    {
+      "from": "admitting",
+      "event": "binding_exhausted",
+      "to": "suspended"
+    },
+    {
+      "from": "admitting",
+      "event": "stop_authorized",
+      "to": "stopped"
+    },
+    {
+      "from": "admitting",
+      "event": "run_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "attached",
+      "event": "admit_requested",
+      "to": "admitting",
+      "guard": "owner_input"
+    },
+    {
+      "from": "in_turn",
+      "event": "attach_interactive",
+      "to": "in_turn"
+    },
+    {
+      "from": "in_turn",
+      "event": "turn_abandoned",
+      "to": "awaiting_input",
+      "guard": "waiting_for"
+    },
+    {
+      "from": "in_turn",
+      "event": "turn_abandoned",
+      "to": "attached",
+      "guard": "attach_active"
+    },
+    {
+      "from": "in_turn",
+      "event": "turn_abandoned",
+      "to": "idle"
+    },
+    {
+      "from": "recovering",
+      "event": "failover_decided",
+      "to": "superseded"
+    },
+    {
+      "from": "stopped",
+      "event": "resume_explicit",
+      "to": "stopped"
+    },
+    {
+      "from": "in_turn",
+      "event": "run_fenced",
+      "to": "stopping"
+    },
+    {
+      "from": "requested",
+      "event": "run_fenced",
+      "to": "stopped"
+    },
+    {
+      "from": "provisioning",
+      "event": "run_fenced",
+      "to": "stopped"
+    },
+    {
+      "from": "admitting",
+      "event": "run_fenced",
+      "to": "stopped"
+    },
+    {
+      "from": "idle",
+      "event": "run_fenced",
+      "to": "stopped"
+    },
+    {
+      "from": "awaiting_input",
+      "event": "run_fenced",
+      "to": "stopped"
+    },
+    {
+      "from": "awaiting_approval",
+      "event": "run_fenced",
+      "to": "stopped"
+    },
+    {
+      "from": "suspended",
+      "event": "run_fenced",
+      "to": "stopped"
+    },
+    {
+      "from": "recovering",
+      "event": "run_fenced",
+      "to": "stopped"
+    },
+    {
+      "from": "attached",
+      "event": "run_fenced",
+      "to": "stopped"
+    },
+    {
+      "from": "stopped",
+      "event": "run_fenced",
+      "to": "stopped"
+    },
+    {
+      "from": "stopping",
+      "event": "successor_started",
+      "to": "superseded"
+    },
+    {
+      "from": "stopped",
+      "event": "successor_started",
+      "to": "superseded"
+    },
+    {
+      "from": "stopping",
+      "event": "stop_authorized",
+      "to": "stopping"
+    },
+    {
+      "from": "stopping",
+      "event": "run_cancelled",
+      "to": "stopping"
+    },
+    {
+      "from": "stopping",
+      "event": "run_fenced",
+      "to": "stopping"
+    }
+  ]
+}

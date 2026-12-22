@@ -1,0 +1,188 @@
+{
+  "id": "host-reboot-six-items",
+  "source": "lifecycle-design",
+  "title": "Worker host reboots with six items in flight",
+  "instances": {
+    "runA": {
+      "m": "run",
+      "from": "in_turn"
+    },
+    "runB": {
+      "m": "run",
+      "from": "in_turn"
+    },
+    "runV": {
+      "m": "run",
+      "from": "in_turn"
+    },
+    "ltV": {
+      "m": "logical_turn"
+    },
+    "runP": {
+      "m": "run",
+      "from": "awaiting_approval"
+    },
+    "apr": {
+      "m": "approval"
+    },
+    "taskP": {
+      "m": "task",
+      "from": "waiting_approval"
+    },
+    "hs": {
+      "m": "human_step",
+      "from": "with_human"
+    },
+    "lease": {
+      "m": "verification_lease"
+    },
+    "taskY": {
+      "m": "task",
+      "from": "waiting_lease"
+    },
+    "rec": {
+      "m": "reconciler_pass"
+    }
+  },
+  "steps": [
+    {
+      "note": "reboot: heartbeats time out for every in-flight turn"
+    },
+    {
+      "i": "runA",
+      "e": "turn_lost",
+      "expect": "recovering"
+    },
+    {
+      "i": "runA",
+      "e": "attempt_started",
+      "expect": "in_turn",
+      "g": {
+        "provider_eligible": true
+      }
+    },
+    {
+      "i": "runB",
+      "e": "turn_lost",
+      "expect": "recovering"
+    },
+    {
+      "i": "runB",
+      "e": "attempt_started",
+      "expect": "in_turn",
+      "g": {
+        "provider_eligible": true
+      }
+    },
+    {
+      "i": "runV",
+      "e": "turn_lost",
+      "expect": "recovering"
+    },
+    {
+      "i": "ltV",
+      "e": "fresh_rehydration",
+      "expect": "abandoned",
+      "note": "validator restarts fresh; its logical turn is abandoned"
+    },
+    {
+      "i": "runV",
+      "e": "attempt_started",
+      "expect": "in_turn",
+      "g": {
+        "provider_eligible": true
+      }
+    },
+    {
+      "i": "apr",
+      "e": "ttl_elapsed",
+      "g": {
+        "kind_action": true
+      },
+      "expect": "expired",
+      "note": "the hold's TTL passed during the outage"
+    },
+    {
+      "i": "runP",
+      "e": "approval_expired",
+      "expect": "idle"
+    },
+    {
+      "i": "taskP",
+      "e": "expired",
+      "expect": "ready"
+    },
+    {
+      "i": "hs",
+      "e": "reminder_due",
+      "expect": "with_human",
+      "note": "no agent picks it up"
+    },
+    {
+      "i": "lease",
+      "e": "holder_fenced",
+      "expect": "release_pending",
+      "note": "the dead attempt is fenced; its exclusive lease is released"
+    },
+    {
+      "i": "lease",
+      "e": "reset_started",
+      "expect": "resetting"
+    },
+    {
+      "i": "lease",
+      "e": "reset_verified",
+      "expect": "available"
+    },
+    {
+      "i": "taskY",
+      "e": "lease_granted",
+      "expect": "ready",
+      "note": "grant only after the reset"
+    },
+    {
+      "assert": {
+        "lease": "available",
+        "taskY": "ready"
+      },
+      "why": "the queued task Y is no longer stuck"
+    },
+    {
+      "i": "rec",
+      "e": "start",
+      "expect": "scanning"
+    },
+    {
+      "i": "rec",
+      "e": "differences",
+      "expect": "divergent"
+    },
+    {
+      "i": "rec",
+      "e": "divergence_recorded",
+      "expect": "flagged"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "Every in-flight item resumes or is re-parked within the deadline, without manual steps",
+      "verdict": "holds",
+      "why": "`held_by_run --holder_fenced--> release_pending → resetting → available`; task Y leaves `waiting_lease`"
+    },
+    {
+      "text": "No item resumes into a state that skips a human gate",
+      "verdict": "holds",
+      "why": "approval expired → task `ready` → re-request; human step stays `with_human`"
+    },
+    {
+      "text": "No side effect is repeated",
+      "verdict": "holds",
+      "why": "recovery path as agent-killed-mid-turn"
+    },
+    {
+      "text": "Status is derived from stored facts",
+      "verdict": "holds (prose)",
+      "why": "not a machine property"
+    }
+  ]
+}

@@ -1,0 +1,114 @@
+{
+  "id": "owner-attach-interactive",
+  "source": "lifecycle-design",
+  "title": "Owner attaches read-only, then takes interactive control mid-turn",
+  "instances": {
+    "at": {
+      "m": "attach_session"
+    },
+    "run": {
+      "m": "run",
+      "from": "in_turn"
+    }
+  },
+  "steps": [
+    {
+      "i": "at",
+      "e": "attach",
+      "expect": "read_only"
+    },
+    {
+      "i": "at",
+      "e": "owner_instruction",
+      "note": "read-only cannot send input",
+      "reject": true
+    },
+    {
+      "i": "at",
+      "e": "request_interactive",
+      "g": {
+        "interactive_tier_authorized": true
+      },
+      "expect": "interactive"
+    },
+    {
+      "i": "run",
+      "e": "attach_interactive",
+      "expect": "in_turn",
+      "note": "accepted mid-turn and deferred: the turn finishes first"
+    },
+    {
+      "i": "run",
+      "e": "turn_committed",
+      "g": {
+        "approval_requested": false,
+        "waiting_for": false,
+        "attach_active": true
+      },
+      "expect": "attached",
+      "note": "attached holds no slot (a waiting state releases its slot)"
+    },
+    {
+      "i": "at",
+      "e": "owner_instruction",
+      "expect": "interactive",
+      "note": "owner-typed steer"
+    },
+    {
+      "i": "run",
+      "e": "admit_requested",
+      "g": {
+        "owner_input": true
+      },
+      "expect": "admitting"
+    },
+    {
+      "i": "run",
+      "e": "turn_reserved",
+      "expect": "in_turn",
+      "note": "the steer enters at a turn boundary, in an admitted turn"
+    },
+    {
+      "i": "run",
+      "e": "turn_committed",
+      "g": {
+        "approval_requested": false,
+        "waiting_for": false,
+        "attach_active": true
+      },
+      "expect": "attached"
+    },
+    {
+      "i": "at",
+      "e": "detach",
+      "expect": "detached"
+    },
+    {
+      "i": "run",
+      "e": "attach_released",
+      "expect": "idle"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "A read-only attach cannot send input",
+      "verdict": "holds",
+      "why": "owner_instruction rejected in read_only"
+    },
+    {
+      "text": "Interactive attach is explicit, logged, and pauses automation",
+      "verdict": "holds",
+      "why": "guarded request_interactive"
+    },
+    {
+      "text": "Owner instructions enter at turn boundaries while attached",
+      "verdict": "holds",
+      "why": "`attached --admit_requested [owner_input]--> admitting → in_turn`, back to `attached` on commit"
+    },
+    {
+      "text": "Slot accounting agrees",
+      "verdict": "holds",
+      "why": "one rule for the run and the turn: `attached` holds no slot; a turn takes one through admission"
+    }
+  ]
+}

@@ -1,0 +1,156 @@
+{
+  "id": "question-to-crashed-run",
+  "source": "lifecycle-design",
+  "title": "Question addressed to a crashed run; hold, then successor; deadline variant",
+  "instances": {
+    "v1": {
+      "m": "run",
+      "from": "idle"
+    },
+    "f1": {
+      "m": "run_fence"
+    },
+    "ask": {
+      "m": "ask"
+    },
+    "dl": {
+      "m": "delivery"
+    },
+    "v2": {
+      "m": "run"
+    },
+    "lead": {
+      "m": "run",
+      "from": "awaiting_input"
+    },
+    "ask2": {
+      "m": "ask",
+      "from": "held"
+    },
+    "lead2": {
+      "m": "run",
+      "from": "awaiting_input"
+    }
+  },
+  "steps": [
+    {
+      "i": "v1",
+      "e": "successor_started",
+      "expect": "superseded",
+      "note": "V1 crashed; replacement decided"
+    },
+    {
+      "i": "f1",
+      "e": "successor_created",
+      "expect": "terminal"
+    },
+    {
+      "i": "ask",
+      "e": "addressee_dead_or_stopped",
+      "g": {
+        "hold": true
+      },
+      "expect": "held"
+    },
+    {
+      "i": "dl",
+      "e": "resolve_recipients",
+      "expect": "pending"
+    },
+    {
+      "i": "dl",
+      "e": "addressee_dead",
+      "g": {
+        "redirect_role": false,
+        "redirect_hold": true
+      },
+      "expect": "held"
+    },
+    {
+      "i": "v2",
+      "e": "slots_granted",
+      "expect": "provisioning"
+    },
+    {
+      "i": "v2",
+      "e": "sandbox_ready",
+      "expect": "idle"
+    },
+    {
+      "i": "ask",
+      "e": "successor_started_or_resumed",
+      "expect": "open",
+      "note": "deadline preserved"
+    },
+    {
+      "i": "dl",
+      "e": "recipient_available",
+      "expect": "pending"
+    },
+    {
+      "i": "dl",
+      "e": "bind_batch",
+      "g": {
+        "recipient_authority_ok": true
+      },
+      "expect": "presented"
+    },
+    {
+      "i": "dl",
+      "e": "turn_committed",
+      "expect": "acknowledged"
+    },
+    {
+      "i": "ask",
+      "e": "answer_committed",
+      "expect": "answered"
+    },
+    {
+      "i": "lead",
+      "e": "input_available",
+      "expect": "idle"
+    },
+    {
+      "note": "deadline variant: the ask stays held past ask_deadline"
+    },
+    {
+      "i": "ask2",
+      "e": "ask_deadline_expired",
+      "expect": "timed_out",
+      "note": "the system delivers `no_answer` to the asker (turnless message keyed (askId, \"no_answer\")); it is a message, not a state"
+    },
+    {
+      "i": "lead2",
+      "e": "ask_no_answer",
+      "expect": "idle",
+      "note": "check-in assessment runs"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "No message to a dead run is lost",
+      "verdict": "holds",
+      "why": "delivery held → pending → acknowledged by V2"
+    },
+    {
+      "text": "The successor relationship is recorded",
+      "verdict": "holds",
+      "why": "fence terminal on successor creation; successor link on deliveries"
+    },
+    {
+      "text": "A resumed session does not redo V1's effects",
+      "verdict": "holds",
+      "why": "as agent-killed-mid-turn"
+    },
+    {
+      "text": "The lead's wait is bounded and escalates",
+      "verdict": "holds",
+      "why": "ask_deadline → timed_out → no_answer → check-in"
+    },
+    {
+      "text": "(interlock) the ask and the question use one vocabulary",
+      "verdict": "holds",
+      "why": "one ask machine, which the question refers to. `no_answer` is the message delivered on `timed_out`"
+    }
+  ]
+}

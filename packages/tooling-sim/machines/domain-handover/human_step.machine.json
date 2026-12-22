@@ -1,0 +1,79 @@
+{
+  "description": "Human-only step",
+  "initial": "preparing",
+  "states": ["preparing", "with_human", "reported", "verifying", "done", "cancelled"],
+  "final": ["done", "cancelled"],
+  "events": [
+    "handed_over",
+    "reminder_due",
+    "report_received",
+    "external_observed",
+    "verify_started",
+    "recheck_due",
+    "verify_ok",
+    "verify_not_ok",
+    "cancel"
+  ],
+  "transitions": [
+    {
+      "from": "preparing",
+      "event": "handed_over",
+      "to": "with_human"
+    },
+    {
+      "from": "with_human",
+      "event": "reminder_due",
+      "to": "with_human"
+    },
+    {
+      "from": "with_human",
+      "event": "report_received",
+      "to": "reported"
+    },
+    {
+      "from": "with_human",
+      "event": "external_observed",
+      "to": "verifying"
+    },
+    {
+      "from": "reported",
+      "event": "verify_started",
+      "to": "verifying"
+    },
+    {
+      "from": "verifying",
+      "event": "recheck_due",
+      "to": "verifying"
+    },
+    {
+      "from": "verifying",
+      "event": "verify_ok",
+      "to": "done"
+    },
+    {
+      "from": "verifying",
+      "event": "verify_not_ok",
+      "to": "with_human"
+    },
+    {
+      "from": "preparing",
+      "event": "cancel",
+      "to": "cancelled"
+    },
+    {
+      "from": "with_human",
+      "event": "cancel",
+      "to": "cancelled"
+    },
+    {
+      "from": "reported",
+      "event": "cancel",
+      "to": "cancelled"
+    },
+    {
+      "from": "verifying",
+      "event": "cancel",
+      "to": "cancelled"
+    }
+  ]
+}

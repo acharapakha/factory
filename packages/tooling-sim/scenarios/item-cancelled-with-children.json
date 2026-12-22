@@ -1,0 +1,195 @@
+{
+  "id": "item-cancelled-with-children",
+  "source": "lifecycle-design",
+  "title": "Item cancelled with open human step, approval, ask, effects and a lease",
+  "instances": {
+    "item": {
+      "m": "item",
+      "from": "running"
+    },
+    "run1": {
+      "m": "run",
+      "from": "awaiting_approval"
+    },
+    "run2": {
+      "m": "run",
+      "from": "in_turn"
+    },
+    "turn2": {
+      "m": "turn_execution",
+      "from": "executing"
+    },
+    "hs": {
+      "m": "human_step",
+      "from": "with_human"
+    },
+    "apr": {
+      "m": "approval"
+    },
+    "a": {
+      "m": "authorization",
+      "from": "approval_pending"
+    },
+    "step": {
+      "m": "effect_step"
+    },
+    "ask": {
+      "m": "ask"
+    },
+    "task1": {
+      "m": "task",
+      "from": "waiting_approval"
+    },
+    "op": {
+      "m": "effect_operation",
+      "from": "in_progress"
+    },
+    "step2": {
+      "m": "effect_step",
+      "from": "uncertain"
+    },
+    "lease": {
+      "m": "verification_lease"
+    },
+    "st": {
+      "m": "stage_traversal",
+      "from": "running"
+    }
+  },
+  "steps": [
+    {
+      "i": "item",
+      "e": "human_cancel",
+      "expect": "cancelled"
+    },
+    {
+      "i": "run1",
+      "e": "run_cancelled",
+      "expect": "cancelled"
+    },
+    {
+      "i": "run2",
+      "e": "run_cancelled",
+      "expect": "stopping"
+    },
+    {
+      "i": "turn2",
+      "e": "cmd_cancel",
+      "expect": "stopping_handoff"
+    },
+    {
+      "i": "run2",
+      "e": "interrupt_confirmed",
+      "g": {
+        "is_stop": false
+      },
+      "expect": "cancelled"
+    },
+    {
+      "i": "hs",
+      "e": "cancel",
+      "expect": "cancelled"
+    },
+    {
+      "i": "apr",
+      "e": "item_cancelled",
+      "expect": "voided"
+    },
+    {
+      "i": "a",
+      "e": "approval_voided",
+      "expect": "denied"
+    },
+    {
+      "i": "step",
+      "e": "authorization_denied",
+      "expect": "denied",
+      "note": "the voided approval reaches the receipt"
+    },
+    {
+      "assert": {
+        "step": "denied"
+      },
+      "why": "no step is left `proposed`"
+    },
+    {
+      "i": "ask",
+      "e": "ask_cancelled",
+      "expect": "cancelled",
+      "note": "the ask has a cancelled state"
+    },
+    {
+      "i": "task1",
+      "e": "task_cancelled",
+      "expect": "cancelled"
+    },
+    {
+      "i": "op",
+      "e": "item_cancelled",
+      "g": {
+        "nothing_applied": false
+      },
+      "expect": "needs_owner",
+      "note": "stops dispatching and lists the exact partial state"
+    },
+    {
+      "i": "step2",
+      "e": "reconcile_started",
+      "expect": "reconciling",
+      "note": "reconciliation continues after cancel (correct)"
+    },
+    {
+      "i": "step2",
+      "e": "probe_present_matching",
+      "expect": "verified"
+    },
+    {
+      "i": "lease",
+      "e": "run_ended",
+      "expect": "release_pending",
+      "note": "the holder's run ended, so its lease is released"
+    },
+    {
+      "i": "st",
+      "e": "all_tasks_done",
+      "expect": "gating",
+      "note": "the traversal has no cancel event, so it runs on"
+    },
+    {
+      "i": "st",
+      "e": "all_gates_resolved",
+      "expect": "exited"
+    },
+    {
+      "i": "item",
+      "e": "pipeline_completed",
+      "g": {
+        "outcomes_complete": true
+      },
+      "reject": true,
+      "note": "the traversal's late outcome is refused because the cancelled item is final"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "Cancel reaches every child",
+      "verdict": "holds",
+      "why": "ask → `cancelled`, effect step → `denied`, operation → `needs_owner` with its partial state, lease → `release_pending`"
+    },
+    {
+      "text": "Approvals voided with item_cancelled",
+      "verdict": "holds",
+      "why": "apr → voided; authorization → denied"
+    },
+    {
+      "text": "The human step ends cancelled",
+      "verdict": "holds",
+      "why": ""
+    },
+    {
+      "text": "Owner cancel is never answered with invalid_transition",
+      "verdict": "holds",
+      "why": "runs accept `stop.authorized` and `run.cancelled` in every non-final state, including `admitting` and `stopping`"
+    }
+  ]
+}

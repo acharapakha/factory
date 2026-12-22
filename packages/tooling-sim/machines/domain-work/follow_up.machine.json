@@ -1,0 +1,29 @@
+{
+  "description": "Proposed follow-up item",
+  "initial": "proposed",
+  "states": ["proposed", "authorized", "declined", "started", "refused"],
+  "final": ["started", "declined", "refused"],
+  "events": ["owner_accepts", "owner_declines", "spawned", "spawn_refused"],
+  "transitions": [
+    {
+      "from": "proposed",
+      "event": "owner_accepts",
+      "to": "authorized"
+    },
+    {
+      "from": "proposed",
+      "event": "owner_declines",
+      "to": "declined"
+    },
+    {
+      "from": "authorized",
+      "event": "spawned",
+      "to": "started"
+    },
+    {
+      "from": "authorized",
+      "event": "spawn_refused",
+      "to": "refused"
+    }
+  ]
+}

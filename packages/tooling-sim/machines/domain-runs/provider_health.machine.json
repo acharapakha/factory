@@ -1,0 +1,129 @@
+{
+  "description": "Provider adapter health (per provider and machine)",
+  "initial": "unregistered",
+  "states": [
+    "unregistered",
+    "unverified",
+    "healthy",
+    "disabled",
+    "degraded_incompatible",
+    "degraded_behaviour",
+    "rate_limited",
+    "down",
+    "recovering"
+  ],
+  "final": [],
+  "events": [
+    "adapter_registered",
+    "self_test_and_probe_passed",
+    "cred_probe_failed",
+    "self_test_failed",
+    "cli_changed_self_test_failed",
+    "drift_correlated",
+    "limit_burst",
+    "circuit_open",
+    "image_promoted_probe_failed",
+    "window_reset",
+    "sustained_errors",
+    "probe_succeeded",
+    "ramp_passed",
+    "probe_failed",
+    "adapter_or_pin_promoted_self_test_passed",
+    "fix_or_pin_promoted_evals_passed",
+    "cred_probe_passed",
+    "owner_exception_enabled"
+  ],
+  "transitions": [
+    {
+      "from": "unregistered",
+      "event": "adapter_registered",
+      "to": "unverified"
+    },
+    {
+      "from": "unverified",
+      "event": "self_test_and_probe_passed",
+      "to": "healthy"
+    },
+    {
+      "from": "unverified",
+      "event": "cred_probe_failed",
+      "to": "disabled"
+    },
+    {
+      "from": "unverified",
+      "event": "self_test_failed",
+      "to": "degraded_incompatible"
+    },
+    {
+      "from": "healthy",
+      "event": "cli_changed_self_test_failed",
+      "to": "degraded_incompatible"
+    },
+    {
+      "from": "healthy",
+      "event": "drift_correlated",
+      "to": "degraded_behaviour"
+    },
+    {
+      "from": "healthy",
+      "event": "limit_burst",
+      "to": "rate_limited"
+    },
+    {
+      "from": "healthy",
+      "event": "circuit_open",
+      "to": "down"
+    },
+    {
+      "from": "healthy",
+      "event": "image_promoted_probe_failed",
+      "to": "disabled"
+    },
+    {
+      "from": "rate_limited",
+      "event": "window_reset",
+      "to": "healthy"
+    },
+    {
+      "from": "rate_limited",
+      "event": "sustained_errors",
+      "to": "down"
+    },
+    {
+      "from": "down",
+      "event": "probe_succeeded",
+      "to": "recovering"
+    },
+    {
+      "from": "recovering",
+      "event": "ramp_passed",
+      "to": "healthy"
+    },
+    {
+      "from": "recovering",
+      "event": "probe_failed",
+      "to": "down"
+    },
+    {
+      "from": "degraded_incompatible",
+      "event": "adapter_or_pin_promoted_self_test_passed",
+      "to": "healthy"
+    },
+    {
+      "from": "degraded_behaviour",
+      "event": "fix_or_pin_promoted_evals_passed",
+      "to": "healthy"
+    },
+    {
+      "from": "disabled",
+      "event": "cred_probe_passed",
+      "to": "healthy"
+    },
+    {
+      "from": "disabled",
+      "event": "owner_exception_enabled",
+      "to": "healthy",
+      "guard": "probe_readable_compensated"
+    }
+  ]
+}

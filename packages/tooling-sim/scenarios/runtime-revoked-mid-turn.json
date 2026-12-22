@@ -1,0 +1,168 @@
+{
+  "id": "runtime-revoked-mid-turn",
+  "source": "lifecycle-design",
+  "title": "Runtime digest revoked while a turn is in flight",
+  "instances": {
+    "item": {
+      "m": "item",
+      "from": "running"
+    },
+    "st": {
+      "m": "stage_traversal",
+      "from": "running"
+    },
+    "run": {
+      "m": "run",
+      "from": "in_turn"
+    },
+    "turn": {
+      "m": "turn_execution",
+      "from": "executing"
+    },
+    "fence": {
+      "m": "run_fence"
+    },
+    "irs": {
+      "m": "item_runtime_selection",
+      "from": "stage_active"
+    },
+    "lt": {
+      "m": "logical_turn"
+    },
+    "runS": {
+      "m": "run"
+    }
+  },
+  "steps": [
+    {
+      "i": "fence",
+      "e": "fence_revoke",
+      "expect": "live"
+    },
+    {
+      "i": "run",
+      "e": "run_fenced",
+      "expect": "stopping",
+      "note": "the run event for a fence bump that is not a recovery"
+    },
+    {
+      "i": "turn",
+      "e": "run_fenced",
+      "expect": "stopping_handoff"
+    },
+    {
+      "i": "run",
+      "e": "interrupt_confirmed",
+      "g": {
+        "is_stop": true
+      },
+      "expect": "stopped"
+    },
+    {
+      "i": "lt",
+      "e": "failover_fresh_session",
+      "expect": "abandoned",
+      "note": "the unfinished turn is abandoned"
+    },
+    {
+      "i": "st",
+      "e": "runtime_revoked",
+      "g": {
+        "affects_this_set": true
+      },
+      "expect": "resolving_runtime"
+    },
+    {
+      "i": "st",
+      "e": "runtime_unavailable",
+      "expect": "blocked_runtime"
+    },
+    {
+      "i": "item",
+      "e": "runtime_unavailable",
+      "expect": "parked_runtime"
+    },
+    {
+      "i": "irs",
+      "e": "runtime_revoked",
+      "g": {
+        "substitute_available": false
+      },
+      "expect": "parked_runtime_revoked"
+    },
+    {
+      "note": "later: a new eligible set is promoted"
+    },
+    {
+      "i": "item",
+      "e": "runtime_available",
+      "expect": "running"
+    },
+    {
+      "i": "irs",
+      "e": "new_eligible_set_promoted",
+      "expect": "stage_active"
+    },
+    {
+      "i": "st",
+      "e": "runtime_available",
+      "expect": "resolving_runtime",
+      "note": "the blocked traversal resolves its runtime again"
+    },
+    {
+      "i": "st",
+      "e": "runtime_resolved",
+      "g": {
+        "fan_out": false
+      },
+      "expect": "running"
+    },
+    {
+      "i": "runS",
+      "e": "slots_granted",
+      "expect": "provisioning",
+      "note": "successor run with a fresh session on the new set"
+    },
+    {
+      "i": "run",
+      "e": "successor_started",
+      "expect": "superseded"
+    },
+    {
+      "i": "run",
+      "e": "resume_explicit",
+      "note": "a superseded run never resumes on the revoked runtime",
+      "reject": true
+    },
+    {
+      "assert": {
+        "item": "running",
+        "st": "running",
+        "run": "superseded"
+      },
+      "why": "item, traversal and run agree"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "A session never mixes versions",
+      "verdict": "holds",
+      "why": "fence bump before substitution"
+    },
+    {
+      "text": "A revoked digest is never used again",
+      "verdict": "holds",
+      "why": "fence + parked"
+    },
+    {
+      "text": "The run follows the revocation path",
+      "verdict": "holds",
+      "why": "`in_turn --run_fenced--> stopping → stopped --successor_started--> superseded`"
+    },
+    {
+      "text": "The item resumes when an eligible set is promoted",
+      "verdict": "holds",
+      "why": "`blocked_runtime --runtime_available--> resolving_runtime → running`; the item leaves `parked_runtime`"
+    }
+  ]
+}

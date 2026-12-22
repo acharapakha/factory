@@ -1,0 +1,65 @@
+{
+  "description": "Question (ask) from a run, and its resolution",
+  "initial": "open",
+  "states": ["open", "answered", "timed_out", "bounced", "held", "cancelled"],
+  "final": ["answered", "timed_out", "bounced", "cancelled"],
+  "events": [
+    "answer_committed",
+    "ask_deadline_expired",
+    "reminder_due",
+    "addressee_dead",
+    "addressee_dead_or_stopped",
+    "successor_started_or_resumed",
+    "ask_cancelled"
+  ],
+  "transitions": [
+    {
+      "from": "open",
+      "event": "answer_committed",
+      "to": "answered"
+    },
+    {
+      "from": "open",
+      "event": "ask_deadline_expired",
+      "to": "timed_out",
+      "guard": "agent_addressed"
+    },
+    {
+      "from": "open",
+      "event": "reminder_due",
+      "to": "open"
+    },
+    {
+      "from": "open",
+      "event": "addressee_dead",
+      "to": "bounced",
+      "guard": "bounce"
+    },
+    {
+      "from": "open",
+      "event": "addressee_dead_or_stopped",
+      "to": "held",
+      "guard": "hold"
+    },
+    {
+      "from": "held",
+      "event": "successor_started_or_resumed",
+      "to": "open"
+    },
+    {
+      "from": "held",
+      "event": "ask_deadline_expired",
+      "to": "timed_out"
+    },
+    {
+      "from": "open",
+      "event": "ask_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "held",
+      "event": "ask_cancelled",
+      "to": "cancelled"
+    }
+  ]
+}

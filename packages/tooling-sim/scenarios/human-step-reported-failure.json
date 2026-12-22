@@ -1,0 +1,123 @@
+{
+  "id": "human-step-reported-failure",
+  "source": "lifecycle-design",
+  "title": "Human-only 2FA publish: human reports failure, the step succeeded",
+  "instances": {
+    "hs": {
+      "m": "human_step"
+    },
+    "task": {
+      "m": "task",
+      "from": "running"
+    },
+    "run": {
+      "m": "run",
+      "from": "in_turn"
+    },
+    "agent": {
+      "m": "authorization"
+    },
+    "hs2": {
+      "m": "human_step",
+      "from": "verifying"
+    }
+  },
+  "steps": [
+    {
+      "i": "hs",
+      "e": "handed_over",
+      "expect": "with_human"
+    },
+    {
+      "i": "task",
+      "e": "human_step_opened",
+      "expect": "waiting_human_step"
+    },
+    {
+      "i": "run",
+      "e": "turn_committed",
+      "g": {
+        "approval_requested": false,
+        "waiting_for": false,
+        "attach_active": false
+      },
+      "expect": "idle",
+      "note": "slot released (idle holds none)"
+    },
+    {
+      "i": "agent",
+      "e": "request",
+      "g": {
+        "identity_invalid_or_superseded": false
+      },
+      "expect": "identified"
+    },
+    {
+      "i": "agent",
+      "e": "evaluate",
+      "g": {
+        "hard_deny_or_acl_deny": true
+      },
+      "expect": "denied",
+      "note": "gateway: denied human_step_open on the locked guard_key"
+    },
+    {
+      "i": "hs",
+      "e": "report_received",
+      "expect": "reported",
+      "note": "owner reports `failed` with pasted output"
+    },
+    {
+      "i": "hs",
+      "e": "verify_started",
+      "expect": "verifying"
+    },
+    {
+      "i": "hs",
+      "e": "recheck_due",
+      "expect": "verifying",
+      "note": "version not visible yet"
+    },
+    {
+      "i": "hs",
+      "e": "verify_ok",
+      "expect": "done",
+      "note": "registry shows the version with expected integrity"
+    },
+    {
+      "i": "task",
+      "e": "human_step_done",
+      "expect": "ready"
+    },
+    {
+      "note": "variant: the version never appears"
+    },
+    {
+      "i": "hs2",
+      "e": "verify_not_ok",
+      "expect": "with_human"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "While with_human, no agent invokes publish or an equivalent",
+      "verdict": "holds",
+      "why": "agent call → authorization `denied`"
+    },
+    {
+      "text": "A failed report never moves the step to failed; it goes through verifying",
+      "verdict": "holds",
+      "why": "there is no `failed` state; report → reported → verifying"
+    },
+    {
+      "text": "done requires external evidence",
+      "verdict": "holds",
+      "why": "`done` only from `verifying` on `verify_ok`"
+    },
+    {
+      "text": "The step is visible throughout",
+      "verdict": "holds (prose)",
+      "why": "derived attention `human_step`"
+    }
+  ]
+}

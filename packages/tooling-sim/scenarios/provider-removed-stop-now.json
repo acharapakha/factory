@@ -1,0 +1,184 @@
+{
+  "id": "provider-removed-stop-now",
+  "source": "lifecycle-design",
+  "title": "Provider removed from a binding with stop_now while its runs are live",
+  "instances": {
+    "sr": {
+      "m": "settings_revision"
+    },
+    "sa": {
+      "m": "settings_apply"
+    },
+    "br": {
+      "m": "binding_removal"
+    },
+    "r1": {
+      "m": "run",
+      "from": "in_turn"
+    },
+    "t1": {
+      "m": "turn_execution",
+      "from": "executing"
+    },
+    "sm": {
+      "m": "staged_message",
+      "from": "staged"
+    },
+    "lt": {
+      "m": "logical_turn"
+    },
+    "ask": {
+      "m": "ask"
+    },
+    "dl": {
+      "m": "delivery",
+      "from": "pending"
+    },
+    "r2": {
+      "m": "run"
+    },
+    "r3": {
+      "m": "run",
+      "from": "stopped"
+    }
+  },
+  "steps": [
+    {
+      "i": "sr",
+      "e": "draft_checked",
+      "g": {
+        "agent_or_invalid_or_floor": false,
+        "any_key_widen_gated": false
+      },
+      "expect": "validating_concurrency"
+    },
+    {
+      "i": "sr",
+      "e": "concurrency_checked",
+      "g": {
+        "revision_mismatch_or_empty_binding": false
+      },
+      "expect": "committed"
+    },
+    {
+      "i": "sa",
+      "e": "apply_classified",
+      "g": {
+        "immediate_or_tighten": true
+      },
+      "expect": "applied_live",
+      "note": "the binding key tightens: no new session on P from now"
+    },
+    {
+      "i": "br",
+      "e": "removal_committed",
+      "g": {
+        "chain_nonempty_and_drain": false,
+        "chain_nonempty_and_stop_now": true
+      },
+      "expect": "stopping"
+    },
+    {
+      "i": "r1",
+      "e": "run_fenced",
+      "expect": "stopping",
+      "note": "stop_now fences the run (reason binding_removed); it is not an owner stop"
+    },
+    {
+      "i": "t1",
+      "e": "run_fenced",
+      "expect": "stopping_handoff"
+    },
+    {
+      "i": "sm",
+      "e": "stop_or_cancel",
+      "expect": "abandoned",
+      "note": "the partial answer is never published"
+    },
+    {
+      "i": "lt",
+      "e": "stop_or_cancel",
+      "expect": "abandoned",
+      "note": "the logical turn is abandoned with its staged rows"
+    },
+    {
+      "i": "r1",
+      "e": "interrupt_confirmed",
+      "g": {
+        "is_stop": true
+      },
+      "expect": "stopped"
+    },
+    {
+      "i": "r2",
+      "e": "slots_granted",
+      "expect": "provisioning",
+      "note": "successor run by role, on the remaining chain"
+    },
+    {
+      "i": "r1",
+      "e": "successor_started",
+      "expect": "superseded"
+    },
+    {
+      "i": "dl",
+      "e": "addressee_dead",
+      "g": {
+        "redirect_role": true
+      },
+      "expect": "redirected",
+      "note": "a superseded addressee is dead, not stopped: redirect by role, as in failover"
+    },
+    {
+      "assert": {
+        "ask": "open"
+      },
+      "why": "a role redirect leaves the ask open; its delivery is re-bound to the successor"
+    },
+    {
+      "i": "br",
+      "e": "all_fenced_and_asks_redirected",
+      "expect": "updated"
+    },
+    {
+      "i": "r1",
+      "e": "resume_explicit",
+      "note": "superseded is final: nothing resumes on the removed provider",
+      "reject": true
+    },
+    {
+      "note": "variant: a run on P that the owner had stopped before the removal"
+    },
+    {
+      "i": "r3",
+      "e": "resume_explicit",
+      "g": {
+        "provider_eligible": false
+      },
+      "expect": "stopped",
+      "note": "the resume is accepted but asks for a successor on the remaining chain"
+    },
+    {
+      "i": "r3",
+      "e": "successor_started",
+      "expect": "superseded"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "No new session starts on a provider after removal",
+      "verdict": "holds",
+      "why": "stop_now ends the run `superseded`; `resume_explicit` and `attempt_started` carry the `provider_eligible` guard"
+    },
+    {
+      "text": "No role is left without a profile while work needs it",
+      "verdict": "holds",
+      "why": "EMPTY_ACTIVE_BINDING rejection in settings_revision"
+    },
+    {
+      "text": "Failover and removal give the same routing (by role)",
+      "verdict": "holds",
+      "why": "removal and failover both end the old run `superseded` with a successor, so deliveries redirect by role"
+    }
+  ]
+}

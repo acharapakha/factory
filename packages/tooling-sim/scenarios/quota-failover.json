@@ -1,0 +1,189 @@
+{
+  "id": "quota-failover",
+  "source": "lifecycle-design",
+  "title": "Quota runs out mid-turn; work fails over to provider B",
+  "instances": {
+    "runA": {
+      "m": "run",
+      "from": "in_turn"
+    },
+    "turnA": {
+      "m": "turn_execution",
+      "from": "executing"
+    },
+    "fenceA": {
+      "m": "run_fence"
+    },
+    "lt": {
+      "m": "logical_turn"
+    },
+    "sm": {
+      "m": "staged_message",
+      "from": "staged"
+    },
+    "dl": {
+      "m": "delivery",
+      "from": "presented"
+    },
+    "runB": {
+      "m": "run"
+    },
+    "turnB": {
+      "m": "turn_execution"
+    },
+    "ltB": {
+      "m": "logical_turn"
+    }
+  },
+  "steps": [
+    {
+      "i": "turnA",
+      "e": "adapter_turn_limit",
+      "expect": "limit_hit"
+    },
+    {
+      "i": "turnA",
+      "e": "policy_failover_next_profile",
+      "expect": "failover_handoff"
+    },
+    {
+      "i": "runA",
+      "e": "turn_limit",
+      "expect": "suspended"
+    },
+    {
+      "i": "runA",
+      "e": "failover_decided",
+      "expect": "superseded"
+    },
+    {
+      "i": "fenceA",
+      "e": "successor_created",
+      "expect": "terminal"
+    },
+    {
+      "i": "lt",
+      "e": "failover_fresh_session",
+      "expect": "abandoned",
+      "note": "rule: a fresh session abandons the reserved turn; the successor reserves the next seq"
+    },
+    {
+      "assert": {
+        "lt": "abandoned"
+      },
+      "why": "one rule for the run and the turn row: a fresh failover abandons the reserved turn"
+    },
+    {
+      "i": "sm",
+      "e": "failover_new_run",
+      "expect": "abandoned",
+      "note": "A's staged rows are abandoned with the turn; B's checkpoint cannot promote them"
+    },
+    {
+      "i": "dl",
+      "e": "processing_interrupted",
+      "expect": "pending"
+    },
+    {
+      "i": "dl",
+      "e": "addressee_dead",
+      "g": {
+        "redirect_role": true
+      },
+      "expect": "redirected",
+      "note": "re-bound to B with successor link"
+    },
+    {
+      "i": "runB",
+      "e": "slots_granted",
+      "expect": "provisioning"
+    },
+    {
+      "i": "runB",
+      "e": "sandbox_ready",
+      "expect": "idle"
+    },
+    {
+      "i": "runB",
+      "e": "admit_requested",
+      "g": {
+        "input_available_not_paused": true
+      },
+      "expect": "admitting"
+    },
+    {
+      "i": "runB",
+      "e": "turn_reserved",
+      "expect": "in_turn"
+    },
+    {
+      "i": "turnB",
+      "e": "batch_bound",
+      "expect": "presenting"
+    },
+    {
+      "i": "turnB",
+      "e": "adapter_turn_started",
+      "expect": "executing"
+    },
+    {
+      "i": "turnB",
+      "e": "adapter_turn_completed",
+      "expect": "committing"
+    },
+    {
+      "i": "turnB",
+      "e": "turn_committed",
+      "g": {
+        "end_or_max_steps": true
+      },
+      "expect": "idle_handoff"
+    },
+    {
+      "i": "ltB",
+      "e": "commit",
+      "g": {
+        "fence_current_and_digest_new": true
+      },
+      "expect": "committed",
+      "note": "B commits its own logical turn (next sequence); only the staged rows its command lists are promoted"
+    },
+    {
+      "i": "runB",
+      "e": "turn_committed",
+      "g": {
+        "approval_requested": false,
+        "waiting_for": false,
+        "attach_active": false
+      },
+      "expect": "idle"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "No tool call from A's incomplete turn runs twice",
+      "verdict": "holds",
+      "why": "A's reserved turn and staged rows end `abandoned`; B reserves the next sequence and its checkpoint promotes only listed rows"
+    },
+    {
+      "text": "B starts only from durable state",
+      "verdict": "holds",
+      "why": "B is a new run: provisioning → idle → fresh session"
+    },
+    {
+      "text": "Failover never moves a role to a forbidden model class",
+      "verdict": "holds (guard)",
+      "why": "binding chain guard in scheduling, not in these machines"
+    },
+    {
+      "text": "The ledger records the failover",
+      "verdict": "holds (prose)",
+      "why": "fact on `failover.decided`"
+    },
+    {
+      "text": "A quota error is never shown as an item failure",
+      "verdict": "holds",
+      "why": "runA ends `superseded`, not `failed`; task untouched"
+    }
+  ]
+}
