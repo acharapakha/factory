@@ -14,6 +14,7 @@ export interface SettingsPatchForUser {
     [key: string]: SettingsValues["pack.work_type.{id}.migrate_in_flight"][string] | null;
   };
   "promotion.strategy.{kind}"?: { [key: string]: SettingsValues["promotion.strategy.{kind}"][string] | null };
+  "machine.release.channel"?: never;
   "project.release.allow_canary"?: SettingsValues["project.release.allow_canary"] | null;
   "user.release.canary_scope"?: SettingsValues["user.release.canary_scope"] | null;
   "user.release.promote_after"?: SettingsValues["user.release.promote_after"] | null;
@@ -21,6 +22,13 @@ export interface SettingsPatchForUser {
   "user.release.auto_rollback"?: SettingsValues["user.release.auto_rollback"] | null;
   "user.release.max_live_builds"?: SettingsValues["user.release.max_live_builds"] | null;
   "user.evals.schedule"?: SettingsValues["user.evals.schedule"] | null;
+  "providers.cli_update_cadence"?: never;
+  "contracts.supported_majors"?: never;
+  "machine.parallelism.max_sessions"?: never;
+  "machine.parallelism.provider.claude"?: never;
+  "machine.parallelism.provider.codex"?: never;
+  "machine.parallelism.provider.agy"?: never;
+  "machine.concurrency.communicator_reserve"?: never;
   "user.parallelism.global_max"?: SettingsValues["user.parallelism.global_max"] | null;
   "project.parallelism.max_sessions"?: SettingsValues["project.parallelism.max_sessions"] | null;
   "project.parallelism.per_item"?: SettingsValues["project.parallelism.per_item"] | null;
@@ -42,6 +50,7 @@ export interface SettingsPatchForUser {
   "run.idle_sandbox_ttl"?: SettingsValues["run.idle_sandbox_ttl"] | null;
   "run.max_recoveries"?: SettingsValues["run.max_recoveries"] | null;
   "run.on_backbone_unavailable"?: SettingsValues["run.on_backbone_unavailable"] | null;
+  "item.history_soft_limit"?: never;
   "pack.runs.resume_policy"?: SettingsValues["pack.runs.resume_policy"] | null;
   "channel.delivery"?: SettingsValues["channel.delivery"] | null;
   redirect_on_dead_addressee?: SettingsValues["redirect_on_dead_addressee"] | null;
@@ -52,6 +61,7 @@ export interface SettingsPatchForUser {
   "project.steer.on_violation"?: SettingsValues["project.steer.on_violation"] | null;
   "user.attach.default_mode"?: SettingsValues["user.attach.default_mode"] | null;
   "project.attach.interactive_allowed"?: SettingsValues["project.attach.interactive_allowed"] | null;
+  "machine.attach.transport"?: never;
   "user.communication.steer_confirm"?: SettingsValues["user.communication.steer_confirm"] | null;
   "communicator.live_checkin"?: SettingsValues["communicator.live_checkin"] | null;
   "spend.warn_thresholds"?: SettingsValues["spend.warn_thresholds"] | null;
@@ -60,6 +70,16 @@ export interface SettingsPatchForUser {
   "session.tools"?: SettingsValues["session.tools"] | null;
   "check_in.triggers"?: SettingsValues["check_in.triggers"] | null;
   "human_step.remind_schedule"?: SettingsValues["human_step.remind_schedule"] | null;
+  "machine.providers.claude.cli_version"?: never;
+  "machine.providers.codex.cli_version"?: never;
+  "machine.providers.agy.cli_version"?: never;
+  "machine.providers.claude.self_test"?: never;
+  "machine.providers.codex.self_test"?: never;
+  "machine.providers.agy.self_test"?: never;
+  "machine.providers.claude"?: never;
+  "machine.providers.codex"?: never;
+  "machine.providers.agy"?: never;
+  "machine.capabilities"?: never;
   "user.model_profiles.{id}"?: { [key: string]: SettingsValues["user.model_profiles.{id}"][string] | null };
   "project.bindings.{role}"?: { [key: string]: SettingsValues["project.bindings.{role}"][string] | null };
   "project.bindings.removal_mode"?: SettingsValues["project.bindings.removal_mode"] | null;
@@ -86,8 +106,25 @@ export interface SettingsPatchForUser {
   "policy.research.mode"?: SettingsValues["policy.research.mode"] | null;
   "secrets.on_detect"?: SettingsValues["secrets.on_detect"] | null;
   "project.knowledge.shared_scopes"?: SettingsValues["project.knowledge.shared_scopes"] | null;
+  "temporal.namespace_mode"?: never;
+  "evidence.commit_timeout"?: never;
+  "evidence.journal.max_bytes"?: never;
+  "evidence.journal.ingest_interval"?: never;
+  "reconcile.interval"?: never;
+  "recovery.boot_deadline"?: never;
+  "outbox.relay_interval"?: never;
+  "outbox.stale_after"?: never;
+  "outbox.retention"?: never;
   "retention.transcripts"?: SettingsValues["retention.transcripts"] | null;
   "retention.summaries"?: SettingsValues["retention.summaries"] | null;
+  "observability.capture_content"?: never;
+  "observability.trace_retention"?: never;
+  "usage.quota.stale_after"?: never;
+  "ledger.chain"?: never;
+  "artifacts.root"?: never;
+  "project.configuration"?: never;
+  "decide.local.endpoint"?: never;
+  "decide.local.model"?: never;
   "decide.chains.{kind}"?: { [key: string]: SettingsValues["decide.chains.{kind}"][string] | null };
   "decide.thresholds.{kind}"?: { [key: string]: SettingsValues["decide.thresholds.{kind}"][string] | null };
   "decide.ship_gate.quorum_voters"?: SettingsValues["decide.ship_gate.quorum_voters"] | null;
@@ -95,4 +132,5 @@ export interface SettingsPatchForUser {
   "auth.allow_token_in_sandbox.codex"?: SettingsValues["auth.allow_token_in_sandbox.codex"] | null;
   "auth.allow_token_in_sandbox.agy"?: SettingsValues["auth.allow_token_in_sandbox.agy"] | null;
   "decide.hosted.enabled"?: SettingsValues["decide.hosted.enabled"] | null;
+  "policy.widen.{ruleId}"?: never;
 }

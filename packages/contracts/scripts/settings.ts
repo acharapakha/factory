@@ -675,18 +675,26 @@ function emit(
         (layer !== "machine" || k.entry.machine_settable),
     );
     layerKeys.set(layer, members);
-    const r = record(
-      patchName(layer),
-      `A change to the ${layer} layer: only keys whose max_layer is ${layer} or above (and min_layer, if set, at or below)${layer === "machine" ? ", and no policy key" : ""}; null unsets a key.`,
-      members,
-      () => ({}),
-      patchTs,
-      false,
-    );
-    const { properties: _checkedBySettingsPatch, additionalProperties: _closed, ...head } = r.schema;
+    const allowed = new Set(members.map((k) => k.name));
+    const name = patchName(layer);
+    const description = `A change to the ${layer} layer: only keys whose max_layer is ${layer} or above (and min_layer, if set, at or below)${layer === "machine" ? ", and no policy key" : ""}; null unsets a key.`;
+    const im = new Imports();
+    const fields = keys
+      .map((k) => {
+        if (!allowed.has(k.name)) return `  ${lit(k.name)}?: never;\n`;
+        const v = patchTs(k, im);
+        const t = k.mapKey === undefined ? v : `{ [key: ${tsMapKey(k.arity)}]: ${v} }`;
+        return `  ${lit(k.name)}?: ${t};\n`;
+      })
+      .join("");
     out.push({
-      ...r,
-      schema: { ...head, $ref: urn("SettingsPatch"), propertyNames: { enum: members.map((k) => k.name) } },
+      name,
+      schema: root(name, description, {
+        type: "object",
+        $ref: urn("SettingsPatch"),
+        propertyNames: { enum: members.map((k) => k.name) },
+      }),
+      ts: `${im.render(name)}\n${doc(description)}export interface ${name} {\n${fields}}\n`,
       module: PATCH_MODULE,
     });
   }
@@ -790,11 +798,11 @@ function emit(
     const patch = cim.local(patchName(layer));
     const t3 = gated(layer, ["t3", "t3_citation"]);
     const cited = gated(layer, ["t3_citation"]);
-    const omit = (names: readonly string[]): string =>
-      names.length === 0 ? patch : `Omit<${patch}, ${names.map(lit).join(" | ")}>`;
-    const variants = [`{ ${base}; patch: ${omit(t3)}; privilegedGrantRef?: Id; stepUpProof?: Id }`];
+    const forbid = (names: readonly string[]): string =>
+      names.length === 0 ? patch : `Forbid<${patch}, ${names.map(lit).join(" | ")}>`;
+    const variants = [`{ ${base}; patch: ${forbid(t3)}; privilegedGrantRef?: Id; stepUpProof?: Id }`];
     if (t3.length > cited.length)
-      variants.push(`{ ${base}; patch: ${omit(cited)}; privilegedGrantRef?: Id; stepUpProof: Id }`);
+      variants.push(`{ ${base}; patch: ${forbid(cited)}; privilegedGrantRef?: Id; stepUpProof: Id }`);
     if (cited.length > 0) variants.push(`{ ${base}; patch: ${patch}; privilegedGrantRef: Id; stepUpProof: Id }`);
     return variants.map((v) => `  | ${v}\n`).join("");
   }).join("");
@@ -832,7 +840,10 @@ function emit(
       }),
       discriminator: { propertyName: "layer" },
     }),
-    ts: `${cim.render("SettingsWriteCommand")}\n${doc(commandDescription)}export type SettingsWriteCommand =\n${commandTs};\n`,
+    ts:
+      `${cim.render("SettingsWriteCommand")}\n` +
+      `type Forbid<T, K extends PropertyKey> = Omit<T, K> & { readonly [P in K]?: never };\n\n` +
+      `${doc(commandDescription)}export type SettingsWriteCommand =\n${commandTs};\n`,
   });
 
   // generated/settings/keys.ts: the runtime metadata, shipped defaults, source selectors and set paths.
@@ -921,18 +932,25 @@ function emit(
     `export type TemplateSettingsKey = ${union(templates)};\n\n` +
     "/** The value type of one member entry in a template map key. */\n" +
     "export type SettingsMemberValue<K extends TemplateSettingsKey> = SettingsValues[K][keyof SettingsValues[K]];\n\n" +
+    "function deepFreeze<T>(value: T): T {\n" +
+    '  if (value !== null && typeof value === "object") {\n' +
+    "    Object.freeze(value);\n" +
+    "    for (const child of Object.values(value)) deepFreeze(child);\n" +
+    "  }\n" +
+    "  return value;\n" +
+    "}\n\n" +
     "/** Fixed keys (closed parameters expanded) whose layer-1 default is shipped by the catalogue. */\n" +
     `export type FixedDefaultSettingsKey = ${union(fixedDefaults.map((d) => d.name))};\n\n` +
     "/** The catalogue's shipped layer-1 defaults for fixed keys. */\n" +
-    `export const settingsDefaults: { readonly [K in FixedDefaultSettingsKey]: SettingsValues[K] } = {\n${fixedDefaults
+    `export const settingsDefaults: { readonly [K in FixedDefaultSettingsKey]: SettingsValues[K] } = deepFreeze({\n${fixedDefaults
       .map((d) => `  ${lit(d.name)}: ${JSON.stringify(d.value)},\n`)
-      .join("")}};\n\n` +
+      .join("")}});\n\n` +
     "/** Template map keys that declare a per-member default value. */\n" +
     `export type MemberDefaultSettingsKey = ${union(memberDefaults.map((d) => d.name))};\n\n` +
     "/** The catalogue's shipped per-member defaults for template map keys that declare one. */\n" +
-    `export const settingsMemberDefaults: { readonly [K in MemberDefaultSettingsKey]: SettingsMemberValue<K> } = {\n${memberDefaults
+    `export const settingsMemberDefaults: { readonly [K in MemberDefaultSettingsKey]: SettingsMemberValue<K> } = deepFreeze({\n${memberDefaults
       .map((d) => `  ${lit(d.name)}: ${JSON.stringify(d.value)},\n`)
-      .join("")}};\n\n` +
+      .join("")}});\n\n` +
     "/** Keys whose layer-1 default comes from an external input (host, user, pack or project). */\n" +
     `export type SourcedSettingsKey = ${union(defaultSources.map((d) => d.name))};\n\n` +
     "/** The external input that supplies each sourced key's layer-1 default. */\n" +

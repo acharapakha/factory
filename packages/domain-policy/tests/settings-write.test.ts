@@ -427,3 +427,49 @@ test("durations compare exactly past the safe integer range", () => {
   assert.deepEqual(rules(checkSettingsWrite(stage("9007199254740993ms"), ctx)), ["loosened_above_project"]);
   assert.deepEqual(checkSettingsWrite(stage("9007199254740992ms"), ctx), []);
 });
+
+// Why: stored prior values must belong to the written layer, and a user-only switch below the user layer
+// cannot legitimately differ from its shipped default; both must fail closed instead of surviving or being repaired.
+test("stored values are validated against their layer bounds and user-only defaults below user", () => {
+  const machineWrite: SettingsWriteCommand = {
+    commandId: JSON.parse('"cmd-6"'),
+    layer: "machine",
+    scopeId: "m-1",
+    expectedRevision: 1,
+    patch: { "machine.parallelism.max_sessions": 8 },
+  };
+  assert.deepEqual(checkSettingsWrite(machineWrite, CTX), []);
+  assert.deepEqual(
+    checkSettingsWrite(machineWrite, { ...CTX, prior: { "decide.hosted.enabled": true } }),
+    [{ rule: "invalid_context", part: "prior" }],
+    "user-only switch in machine prior",
+  );
+  assert.deepEqual(
+    checkSettingsWrite(machineWrite, { ...CTX, prior: { "auth.allow_token_in_sandbox.claude": true } }),
+    [{ rule: "invalid_context", part: "prior" }],
+    "token switch in machine prior",
+  );
+
+  const tokenKey = "auth.allow_token_in_sandbox.claude";
+  const hostedKey = "decide.hosted.enabled";
+  const userResetToken = raw(`{"${tokenKey}":null}`, "user");
+  const userResetHosted = raw(`{"${hostedKey}":null}`, "user");
+  const tokenGrant = { ...GRANT, keys: [tokenKey] };
+  const hostedGrant = { ...GRANT, keys: [hostedKey] };
+
+  assert.deepEqual(
+    checkSettingsWrite(userResetToken, { ...CTX, below: { [tokenKey]: true }, grant: tokenGrant }),
+    [{ rule: "invalid_context", part: "below" }],
+    "token switch true below user",
+  );
+  assert.deepEqual(
+    checkSettingsWrite(userResetHosted, { ...CTX, below: { [hostedKey]: true }, grant: hostedGrant }),
+    [{ rule: "invalid_context", part: "below" }],
+    "hosted switch true below user",
+  );
+  assert.deepEqual(
+    checkSettingsWrite(userResetHosted, { ...CTX, below: { [hostedKey]: false }, grant: hostedGrant }),
+    [],
+    "hosted switch at shipped default below user",
+  );
+});

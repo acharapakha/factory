@@ -1002,6 +1002,14 @@ export type TemplateSettingsKey =
 /** The value type of one member entry in a template map key. */
 export type SettingsMemberValue<K extends TemplateSettingsKey> = SettingsValues[K][keyof SettingsValues[K]];
 
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === "object") {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
+}
+
 /** Fixed keys (closed parameters expanded) whose layer-1 default is shipped by the catalogue. */
 export type FixedDefaultSettingsKey =
   | "project.skills.follow"
@@ -1107,7 +1115,7 @@ export type FixedDefaultSettingsKey =
   | "decide.hosted.enabled";
 
 /** The catalogue's shipped layer-1 defaults for fixed keys. */
-export const settingsDefaults: { readonly [K in FixedDefaultSettingsKey]: SettingsValues[K] } = {
+export const settingsDefaults: { readonly [K in FixedDefaultSettingsKey]: SettingsValues[K] } = deepFreeze({
   "project.skills.follow": "promoted",
   "runtime.resolve_at": "stage",
   "machine.release.channel": "stable",
@@ -1209,7 +1217,7 @@ export const settingsDefaults: { readonly [K in FixedDefaultSettingsKey]: Settin
   "auth.allow_token_in_sandbox.codex": false,
   "auth.allow_token_in_sandbox.agy": false,
   "decide.hosted.enabled": false,
-};
+});
 
 /** Template map keys that declare a per-member default value. */
 export type MemberDefaultSettingsKey =
@@ -1219,12 +1227,12 @@ export type MemberDefaultSettingsKey =
   | "decide.chains.{kind}";
 
 /** The catalogue's shipped per-member defaults for template map keys that declare one. */
-export const settingsMemberDefaults: { readonly [K in MemberDefaultSettingsKey]: SettingsMemberValue<K> } = {
+export const settingsMemberDefaults: { readonly [K in MemberDefaultSettingsKey]: SettingsMemberValue<K> } = deepFreeze({
   "project.work_types.{id}.pack_version": "latest-promoted",
   "pack.work_type.{id}.migrate_in_flight": "never",
   "promotion.strategy.{kind}": "all_at_once",
   "decide.chains.{kind}": ["local"],
-};
+});
 
 /** Keys whose layer-1 default comes from an external input (host, user, pack or project). */
 export type SourcedSettingsKey =

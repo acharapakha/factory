@@ -320,29 +320,32 @@ test("a settings write carries the credentials and scope its keys and layer requ
 
 type AssertExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 
-type ExpectedPolicyKey =
-  | "session.tools"
-  | "policy.preset"
-  | "policy.hard_deny"
-  | "policy.protected_paths"
-  | "policy.approval.action_ttl"
-  | "policy.cache_max_age"
-  | "policy.approval.t2_quorum_allowed"
-  | "approvals.approver"
-  | "approvals.structured_facts_model"
-  | "project.ship_gate.policy"
-  | "project.boundary"
-  | "project.trust.sources"
-  | "taint.pinned_dependencies"
-  | "ci.tainted_mode"
-  | "project.ci.runners"
-  | "research.sensitive_web"
-  | "research.release.max_bytes"
-  | "research.trusted_origins"
-  | "policy.research.mode"
-  | "secrets.on_detect"
-  | "project.knowledge.shared_scopes"
-  | "policy.widen.{ruleId}";
+const EXPECTED_POLICY_KEYS = [
+  "session.tools",
+  "policy.preset",
+  "policy.hard_deny",
+  "policy.protected_paths",
+  "policy.approval.action_ttl",
+  "policy.cache_max_age",
+  "policy.approval.t2_quorum_allowed",
+  "approvals.approver",
+  "approvals.structured_facts_model",
+  "project.ship_gate.policy",
+  "project.boundary",
+  "project.trust.sources",
+  "taint.pinned_dependencies",
+  "ci.tainted_mode",
+  "project.ci.runners",
+  "research.sensitive_web",
+  "research.release.max_bytes",
+  "research.trusted_origins",
+  "policy.research.mode",
+  "secrets.on_detect",
+  "project.knowledge.shared_scopes",
+  "policy.widen.{ruleId}",
+] as const;
+
+type ExpectedPolicyKey = (typeof EXPECTED_POLICY_KEYS)[number];
 
 // Why: adding operational project selection and bounding user-only privileged switches must keep
 // PolicyKey unchanged (including policy.widen.{ruleId}) so policyHash projection and policy
@@ -351,33 +354,9 @@ test("PolicyKey keeps the exact policy projection including policy.widen.{ruleId
   const exact: AssertExact<PolicyKey, ExpectedPolicyKey> = true;
   assert.equal(exact, true);
 
-  const expected: readonly PolicyKey[] = [
-    "session.tools",
-    "policy.preset",
-    "policy.hard_deny",
-    "policy.protected_paths",
-    "policy.approval.action_ttl",
-    "policy.cache_max_age",
-    "policy.approval.t2_quorum_allowed",
-    "approvals.approver",
-    "approvals.structured_facts_model",
-    "project.ship_gate.policy",
-    "project.boundary",
-    "project.trust.sources",
-    "taint.pinned_dependencies",
-    "ci.tainted_mode",
-    "project.ci.runners",
-    "research.sensitive_web",
-    "research.release.max_bytes",
-    "research.trusted_origins",
-    "policy.research.mode",
-    "secrets.on_detect",
-    "project.knowledge.shared_scopes",
-    "policy.widen.{ruleId}",
-  ];
   const allKeys = Object.keys(settingsKeyMeta).filter((k): k is SettingsKey => Object.hasOwn(settingsKeyMeta, k));
   const projected = allKeys.filter((k) => !settingsKeyMeta[k].machineSettable);
-  assert.deepEqual(projected, expected);
+  assert.deepEqual(projected, EXPECTED_POLICY_KEYS);
 });
 
 // Why: resolvers need shipped fixed defaults, open-map member defaults and external default sources
@@ -523,17 +502,6 @@ test("the emitter exposes every set-valued path while excluding ordered lists an
     ]),
   ];
   assert.deepEqual(settingsSetPaths, expectedPaths);
-
-  const rootedAt = new Set<SettingsKey>(settingsSetPaths.map((p) => p[0]));
-  for (const orderedKey of [
-    "spend.warn_thresholds",
-    "human_step.remind_schedule",
-    "user.release.canary_scope",
-    "project.bindings.{role}",
-    "decide.chains.{kind}",
-  ] as const) {
-    assert.equal(rootedAt.has(orderedKey), false, orderedKey);
-  }
 });
 
 // Why: consumers outside contracts need the derived schema itself without loading a validator.
@@ -544,4 +512,50 @@ test("the snapshot apply point is published as schema data", () => {
   assert.ok(isRecord(schema));
   assert.equal(schema.$id, "urn:factory:settings:SettingsApplyPoint:1");
   assert.ok(Array.isArray(schema.enum) && schema.enum.length > 0);
+});
+
+// Why: resolvers spread or read exported defaults; if nested arrays or objects were mutable, one
+// consumer mutating a resolved value would corrupt the catalogue defaults for every other consumer.
+test("exported defaults and member defaults are deeply frozen", () => {
+  assert.equal(Object.isFrozen(settingsDefaults), true);
+  assert.equal(Object.isFrozen(settingsDefaults["policy.protected_paths"]), true);
+  assert.equal(Object.isFrozen(settingsDefaults["user.release.canary_scope"]), true);
+  assert.equal(Object.isFrozen(settingsDefaults["user.release.canary_scope"].work_types), true);
+  assert.equal(Object.isFrozen(settingsMemberDefaults), true);
+  assert.equal(Object.isFrozen(settingsMemberDefaults["decide.chains.{kind}"]), true);
+
+  const values = { ...settingsDefaults };
+  const before = [...settingsDefaults["policy.protected_paths"]];
+  assert.throws(() => values["policy.protected_paths"].splice(0), TypeError);
+  assert.deepEqual(settingsDefaults["policy.protected_paths"], before);
+
+  const memberBefore = [...settingsMemberDefaults["decide.chains.{kind}"]];
+  assert.throws(() => settingsMemberDefaults["decide.chains.{kind}"].push("hosted"), TypeError);
+  assert.deepEqual(settingsMemberDefaults["decide.chains.{kind}"], memberBefore);
+});
+
+// Why: structural typing skips excess-property checks on variables; optional never properties ensure
+// forbidden layer keys and proof-gated keys without proofs are still type errors through variables.
+test("patch and command types reject forbidden keys and missing proofs through variables", () => {
+  const commandId: unknown = "cmd-var-1";
+  assert.ok(validateCommandId(commandId));
+  const head = { commandId, layer: "project", scopeId: "p-1", expectedRevision: 1 } as const;
+
+  const machineWithHosted = { "machine.parallelism.max_sessions": 5, "decide.hosted.enabled": true };
+  // @ts-expect-error decide.hosted.enabled is forbidden at machine even through an intermediate variable
+  const forbiddenViaVar: SettingsPatchForMachine = machineWithHosted;
+  assert.equal(validateSettingsPatchForMachine(forbiddenViaVar), false);
+
+  const projectWithConfig = { "spend.warn_thresholds": [0.5, 1, 2], "project.configuration": "cfg-1" };
+  // @ts-expect-error project.configuration needs stepUpProof even through an intermediate variable
+  const missingStepUpViaVar: SettingsWriteCommand = { ...head, patch: projectWithConfig };
+  assert.equal(validateSettingsWriteCommand(missingStepUpViaVar), false);
+
+  const projectWithCitation = {
+    "spend.warn_thresholds": [0.5, 1, 2],
+    "project.ship_gate.policy": "two_way_auto" as const,
+  };
+  // @ts-expect-error project.ship_gate.policy needs privilegedGrantRef even through an intermediate variable
+  const missingGrantViaVar: SettingsWriteCommand = { ...head, patch: projectWithCitation, stepUpProof: "stepup-1" };
+  assert.equal(validateSettingsWriteCommand(missingGrantViaVar), false);
 });
