@@ -3,12 +3,12 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import asyncapiSchema from "@asyncapi/specs/schemas/3.0.0.json" with { type: "json" };
 import { Ajv } from "ajv";
+import { copyInputs, documentFindings } from "./document-fixture.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "scripts", "cli.ts");
@@ -17,25 +17,6 @@ const DOCUMENT = join("documents", "asyncapi.v1.json");
 
 function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-/** A copy of what the events check reads, to break without touching the real tree. */
-function copyOfPackage(): string {
-  const dir = mkdtempSync(join(tmpdir(), "contracts-events-"));
-  for (const part of [
-    "package.json",
-    "schemas",
-    "settings",
-    "generated",
-    "events",
-    "mcp",
-    "http",
-    "temporal",
-    "documents",
-  ]) {
-    cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
-  }
-  return dir;
 }
 
 /** The rule and file of each finding of `check --only <check>` on `root`. */
@@ -53,7 +34,7 @@ function findings(root: string, check = "events"): { readonly code: number | nul
 
 /** Runs `check --only events` on a copy whose events.yaml has `from` replaced by `to`. */
 function withEvents(from: string, to: string): ReturnType<typeof findings> {
-  const dir = copyOfPackage();
+  const dir = copyInputs("events");
   try {
     const text = readFileSync(join(dir, EVENTS), "utf8");
     assert.ok(text.includes(from), `events.yaml holds ${from}`);
@@ -96,13 +77,14 @@ test("an event type whose major differs from its data schema's fails the events 
 
 // Why: documents/ is generated; a hand edit, a forgotten regeneration or a stray file must fail freshness.
 test("an edited or extra document fails the freshness check", () => {
-  const dir = copyOfPackage();
+  const dir = copyInputs("events", { documents: true });
   try {
     writeFileSync(join(dir, DOCUMENT), `${readFileSync(join(dir, DOCUMENT), "utf8")} `);
     writeFileSync(join(dir, "documents", "asyncapi.v2.json"), "{}\n");
-    const r = findings(dir, "freshness");
-    assert.equal(r.code, 1);
-    assert.deepEqual(r.found, ["stale documents/asyncapi.v1.json", "extra documents/asyncapi.v2.json"]);
+    assert.deepEqual(documentFindings(dir, "events"), [
+      "stale documents/asyncapi.v1.json",
+      "extra documents/asyncapi.v2.json",
+    ]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -110,11 +92,11 @@ test("an edited or extra document fails the freshness check", () => {
 
 // Why: the event contract must not disappear silently, whether the document is left behind or deleted too.
 test("deleting events.yaml fails the gate, with or without the document", () => {
-  const dir = copyOfPackage();
+  const dir = copyInputs("temporal", { documents: true });
   try {
     rmSync(join(dir, EVENTS));
     assert.deepEqual(findings(dir).found, ["missing events/events.yaml"]);
-    assert.deepEqual(findings(dir, "freshness").found, [
+    assert.deepEqual(documentFindings(dir, "temporal"), [
       "stale documents/catalogue.json",
       "extra documents/asyncapi.v1.json",
     ]);

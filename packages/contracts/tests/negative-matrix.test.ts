@@ -1,5 +1,5 @@
 // Black-box tests for the negative fixture matrix: one table of compat negative cases and one
-// table of package-gate negative cases, each verified alone and in the actual combined gate.
+// table of package-gate negative cases, each verified by its named check.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -208,12 +208,14 @@ for (const c of COMPAT_CASES) {
 const GATE_CASES: readonly {
   readonly name: string;
   readonly check: string;
+  readonly inputs: readonly string[];
   readonly rule: string;
   readonly mutate: (dir: string) => void;
 }[] = [
   {
     name: "nx-stale-sdk",
     check: "freshness",
+    inputs: ["schemas", "settings", "generated", "http", "events", "mcp", "temporal", "documents"],
     rule: "stale",
     mutate: (dir) => {
       const p = join(dir, "documents", "sdk.ts");
@@ -223,6 +225,7 @@ const GATE_CASES: readonly {
   {
     name: "nx-second-checkpoint-writer",
     check: "temporal",
+    inputs: ["schemas", "settings", "temporal"],
     rule: "co-writes-forbidden",
     mutate: (dir) => {
       cpSync(
@@ -234,6 +237,7 @@ const GATE_CASES: readonly {
   {
     name: "nx-arbitrary-string-dispatch",
     check: "profile",
+    inputs: [],
     rule: "closed-objects",
     mutate: (dir) => {
       mkdirSync(join(dir, "schemas", "demo"), { recursive: true });
@@ -252,28 +256,21 @@ properties:
   },
 ];
 
-// Why: every gate negative case must fail both its targeted check alone and the full combined gate.
+// The CLI tests cover combined success and failure. Exercise each named
+// check here so an unrelated failure cannot satisfy a matrix case.
 for (const c of GATE_CASES) {
-  test(`gate matrix: ${c.name} fails ${c.check} alone and in the combined gate`, () => {
+  test(`gate matrix: ${c.name} fails ${c.check} with ${c.rule}`, () => {
     const dir = mkdtempSync(join(tmpdir(), `contracts-${c.name}-`));
     try {
-      cpSync(PACKAGE, dir, { recursive: true, filter: (src) => !src.includes("node_modules") });
+      for (const part of c.inputs) cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
       c.mutate(dir);
 
       const alone = run(["check", "--root", dir, "--only", c.check, "--json"]);
-      assert.equal(alone.code, 1, `expected ${c.name} to fail --only ${c.check}`);
+      assert.equal(alone.code, 1, `expected ${c.name} to fail --only ${c.check}: ${alone.err}`);
       const aloneF: { findings: CliFinding[] } = JSON.parse(alone.out);
-      assert.ok(
-        aloneF.findings.some((f) => f.check === c.check && f.rule === c.rule),
-        `expected ${c.check}/${c.rule} in ${JSON.stringify(aloneF.findings)}`,
-      );
-
-      const combined = run(["check", "--root", dir, "--json"]);
-      assert.equal(combined.code, 1, `expected ${c.name} to fail combined check`);
-      const combinedF: { findings: CliFinding[] } = JSON.parse(combined.out);
-      assert.ok(
-        combinedF.findings.some((f) => f.check === c.check && f.rule === c.rule),
-        `expected ${c.check}/${c.rule} in combined ${JSON.stringify(combinedF.findings)}`,
+      assert.deepEqual(
+        aloneF.findings.map(({ check, rule }) => [check, rule]),
+        [[c.check, c.rule]],
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
