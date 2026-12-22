@@ -1,0 +1,19 @@
+id: humanDesk.HumanStepWorkflow.v1
+kind: child
+execution: workflow
+owner: human-desk
+callers:
+  - pipeline.WorkItemWorkflow
+  - promotion.PromotionWorkflow
+input: urn:factory:human-desk:HumanStepStart:1
+output: urn:factory:human-desk:VerifiedHumanOutcome:1
+identity: stepKey
+authority: workflowControl
+evidence:
+  - HumanStepStarted
+  - HumanStepCompleted
+failures:
+  - invalid_request
+  - access_denied
+lifecycle: draft
+version: 1.0.0
