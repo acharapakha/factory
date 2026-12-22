@@ -975,6 +975,8 @@ export function loadSettings(root: string, published: readonly Authored[]): Sett
     }
   }
   if (out.length > 0) return { ...EMPTY, findings: out };
+  for (const { name, schema } of authored)
+    files.set(`schemas/settings/${name}.schema.json`, `${JSON.stringify(schema, null, 2)}\n`);
   return { schemas: authored, files, findings: [] };
 }
 

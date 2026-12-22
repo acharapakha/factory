@@ -1,0 +1,15 @@
+id: humanDesk.stepCancelled.v1
+kind: signal
+owner: human-desk
+callers:
+  - humanDesk.dispatcher
+receivers:
+  - humanDesk.HumanStepWorkflow
+input: urn:factory:human-desk:HumanStepCancelledSignal:1
+identity: stepKey
+authority: authenticatedDispatcher
+evidence:
+  - HumanStepCancelled
+failures: []
+lifecycle: draft
+version: 1.0.0

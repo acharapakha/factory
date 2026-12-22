@@ -1,0 +1,7 @@
+{
+  "value": {
+    "refused": false,
+    "reason": "unsupported_step"
+  },
+  "rejectedBy": "schema"
+}

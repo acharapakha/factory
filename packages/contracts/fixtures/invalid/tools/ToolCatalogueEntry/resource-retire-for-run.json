@@ -1,0 +1,19 @@
+{
+  "value": {
+    "name": "resource_retire",
+    "version": "1.0.0",
+    "inputSchemaId": "urn:factory:tools:ResourceRetireInput:1",
+    "outputSchemaId": "urn:factory:tools:ResourceStatus:1",
+    "owner": "resources",
+    "requiredScope": "resource.retire",
+    "actors": ["run"],
+    "audience": "run",
+    "idempotency": ["C"],
+    "labels": ["L", "F"],
+    "reach": ["local"],
+    "effects": [],
+    "failures": ["access_denied"],
+    "outageSafe": false
+  },
+  "rejectedBy": "tool-privileged"
+}

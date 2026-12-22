@@ -1,0 +1,11 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "hookId": "staging.reset",
+    "executionSite": "host",
+    "targetRef": "res-staging-1",
+    "declaredReach": "project_active",
+    "triggersExecutor": false,
+    "shipping": false
+  }
+}
