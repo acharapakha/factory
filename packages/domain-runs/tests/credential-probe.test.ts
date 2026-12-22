@@ -47,17 +47,35 @@ test("probe lifecycle reaches each verdict, treats exact repeats as no-ops, and 
       { tag: "failed", tuple: TUPLE_1, probeGeneration: 1, evidenceRef: "ev-fail" },
     ],
   ];
+  const changedTuples = [
+    { ...TUPLE_1, adapter: "claude@2.0.0" },
+    { ...TUPLE_1, cliVersion: "2" },
+    TUPLE_2,
+    { ...TUPLE_1, config: "sha256:cfg-2" },
+  ];
 
+  const probing = accept(credentialProbeTransition, initial, { type: "probe_started", tuple: TUPLE_1 }).state;
+  assert.deepEqual(probing, { tag: "probing", tuple: TUPLE_1, probeGeneration: 1 });
   for (const [resultEvent, expected] of verdicts) {
-    const probing = accept(credentialProbeTransition, initial, { type: "probe_started", tuple: TUPLE_1 }).state;
-    assert.deepEqual(probing, { tag: "probing", tuple: TUPLE_1, probeGeneration: 1 });
     const settled = accept(credentialProbeTransition, probing, resultEvent).state;
     assert.deepEqual(settled, expected);
     // Exact repeat is a no-op.
     const repeated = accept(credentialProbeTransition, settled, resultEvent);
     assert.deepEqual(repeated, { state: settled, effects: [] });
-    const reset = accept(credentialProbeTransition, settled, { type: "material_change", tuple: TUPLE_2 }).state;
-    assert.deepEqual(reset, { tag: "unprobed", tuple: TUPLE_2, probeGeneration: 1 });
+    for (const tuple of changedTuples) {
+      const reset = accept(credentialProbeTransition, settled, { type: "material_change", tuple }).state;
+      assert.deepEqual(reset, { tag: "unprobed", tuple, probeGeneration: 1 });
+    }
+  }
+
+  const unchanged = { type: "material_change", tuple: { ...TUPLE_1 } } as const;
+  for (const state of [...verdicts.map(([, state]) => state), initial, probing]) {
+    const snapshot = structuredClone(state);
+    assert.deepEqual(credentialProbeTransition(state, unchanged), {
+      ok: false,
+      error: { rejected: "invalid_transition", state: snapshot, event: unchanged },
+    });
+    assert.deepEqual(state, snapshot);
   }
 });
 
@@ -221,7 +239,7 @@ test("a reserved generation can skip unused attempts but never return", () => {
   const start = { type: "probe_started", tuple: TUPLE_1, probeGeneration: 3 } as const;
   const probing = accept(credentialProbeTransition, createCredentialProbe(TUPLE_1), start).state;
   assert.equal(probing.probeGeneration, 3);
-  const reset = accept(credentialProbeTransition, probing, { type: "material_change", tuple: TUPLE_1 }).state;
-  assert.equal(credentialProbeTransition(reset, start).ok, false);
-  assert.equal(credentialProbeTransition(reset, { ...start, probeGeneration: 2 }).ok, false);
+  const reset = accept(credentialProbeTransition, probing, { type: "material_change", tuple: TUPLE_2 }).state;
+  assert.equal(credentialProbeTransition(reset, { ...start, tuple: TUPLE_2 }).ok, false);
+  assert.equal(credentialProbeTransition(reset, { ...start, tuple: TUPLE_2, probeGeneration: 2 }).ok, false);
 });

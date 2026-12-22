@@ -246,6 +246,9 @@ export const credentialProbeTransition: Transition<
     if (!sameProbeTuple(state.tuple, event.tuple) || !isPosInt(generation) || generation <= state.probeGeneration)
       return err({ rejected: "invalid_transition", state, event });
   }
+  if (event.type === "material_change" && sameProbeTuple(state.tuple, event.tuple)) {
+    return err({ rejected: "invalid_transition", state, event });
+  }
   // Missing evidence on an isolated or readable report fails closed instead of recording an unsupported pass.
   const effectiveEvent: CredentialProbeEvent =
     (event.type === "result_isolated" || event.type === "result_readable") && !isText(event.evidenceRef)
