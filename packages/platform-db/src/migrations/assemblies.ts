@@ -72,38 +72,46 @@ for (const [name, args, result, body] of [
     ["grant", "function", "public", name, args, "factory_app", "EXECUTE"],
   );
 }
+const launch = "SELECT project_id, session_id, launch_content FROM public.session_assemblies";
 const summary = "SELECT project_id, item_id, head_revision, body FROM public.change_summaries";
 sql.push(
   `CREATE VIEW public.visible_change_summaries WITH (security_barrier=true) AS ${summary}`,
   "GRANT SELECT ON public.visible_change_summaries TO factory_app",
+  `CREATE VIEW public.visible_launch_content WITH (security_barrier=true) AS ${launch}`,
+  "GRANT SELECT ON public.visible_launch_content TO factory_app",
 );
 facts.push(
   ["view", "visible_change_summaries", `${summary};`],
   ["grant", "view", "public", "visible_change_summaries", "", "factory_app", "SELECT"],
+  ["view", "visible_launch_content", `${launch};`],
+  ["grant", "view", "public", "visible_launch_content", "", "factory_app", "SELECT"],
 );
 
+const sessionFields = {
+  session_id: id,
+  ...attemptFields,
+  snapshot_id: id,
+  assembly_digest: "digest",
+  assembly: "jsonb",
+};
 export const assemblies: Expansion = {
   tables: {
-    session_assemblies: scoped(
-      "session",
-      {
-        session_id: id,
-        ...attemptFields,
-        snapshot_id: id,
-        assembly_digest: "digest",
-        assembly: "jsonb",
-        launch_content: "jsonb",
-      },
-      ["session_id"],
-      {
-        unique: [{ columns: key("session_id", "assembly_digest") }],
-        references: { runs: key("run_id") },
-        foreignKeys: [
-          { table: "attempts", columns: execution, target: execution },
-          { table: "settings_snapshots", columns: key("snapshot_id"), target: key("snapshot_id") },
-        ],
-      },
-    ),
+    session_assemblies: scoped("session", { ...sessionFields, launch_content: "jsonb" }, ["session_id"], {
+      // The rules in the launch content are private text. Only the view reads them.
+      rights: [
+        {
+          feature: "session",
+          insert: key(...Object.keys(sessionFields), "launch_content"),
+          select: key(...Object.keys(sessionFields)),
+        },
+      ],
+      unique: [{ columns: key("session_id", "assembly_digest") }],
+      references: { runs: key("run_id") },
+      foreignKeys: [
+        { table: "attempts", columns: execution, target: execution },
+        { table: "settings_snapshots", columns: key("snapshot_id"), target: key("snapshot_id") },
+      ],
+    }),
     assembly_results: scoped(
       "session",
       { ...attemptFields, session_id: id, assembly_digest: "digest", request: "jsonb", result: "jsonb" },
