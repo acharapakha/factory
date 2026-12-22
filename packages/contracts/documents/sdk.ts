@@ -79,6 +79,8 @@ export function createClient(options: ClientOptions) {
         validateAttachViewResponse,
         call,
         (result) => result.runId === id,
+        undefined,
+        true,
       );
     },
     async requestInteractiveAttach(

@@ -71,6 +71,7 @@ test("only ready routes are callable, with scoped paths, queries and one depreca
   );
   assert.equal(notices.length, 1);
   assert.ok(notices[0]?.includes(headers.Sunset));
+  assert.ok(requests.every((request) => request.cache === "default"));
 });
 
 // Why: a successful HTTP status alone proves neither schema validity nor receipt identity.
@@ -305,20 +306,42 @@ test("aborting as an accepted receipt arrives leaves no listener", async (t) => 
   assert.equal(getEventListeners(signal, "abort").length, 0);
 });
 
-// Why: a successful attach response must name the requested run and display only its canonical command.
-test("attach grant reads bind the run and reject tampered display commands", async (t) => {
+// Why: a successful attach response must protect the grant, bind the run and display only its canonical command.
+test("attach grant reads require no-store, bind the run and reject tampered display commands", async (t) => {
   const view = fixture("attach/AttachViewResponse/local");
+  const headers = { "Cache-Control": "private, No-Store" };
   const requests = replies(
     t,
-    Response.json(view),
-    Response.json({ ...view, runId: "run-other" }),
-    Response.json({ ...view, displayCommand: "ssh -o ProxyCommand=none" }),
+    Response.json(view, { headers }),
+    Response.json({ ...view, runId: "run-other" }, { headers }),
+    Response.json({ ...view, displayCommand: "ssh -o ProxyCommand=none" }, { headers }),
   );
   const client = sdk.createClient(options);
   assert.deepEqual(await client.getAttachInstructions("run-1"), view);
   assert.equal(requests[0]?.url, `${baseUrl}/v1/projects/proj-1/runs/run-1/attach`);
   await assert.rejects(client.getAttachInstructions("run-1"), /Invalid response target/);
   await assert.rejects(client.getAttachInstructions("run-1"), /Invalid API response/);
+  for (const cacheControl of [undefined, "public, max-age=60", 'extension="a, no-store, b"']) {
+    let cancelled = false;
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(JSON.stringify(view)));
+        controller.close();
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const responseHeaders = new Headers({ "Content-Type": "application/json" });
+    if (cacheControl !== undefined) responseHeaders.set("Cache-Control", cacheControl);
+    const response = new Response(body, { headers: responseHeaders });
+    const json = t.mock.method(response, "json");
+    replies(t, response);
+    await assert.rejects(client.getAttachInstructions("run-1"), /Invalid API response/);
+    assert.equal(json.mock.callCount(), 0);
+    assert.ok(cancelled);
+  }
+  assert.equal(requests[0]?.cache, "no-store");
 });
 
 // Why: attach writes accept only typed commands and bind each receipt to the submitted operation.

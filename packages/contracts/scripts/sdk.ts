@@ -175,11 +175,15 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
     const name = methodName(o);
     const url = path.includes("$") ? `\`${path}\`` : JSON.stringify(path);
     params.push("call?:CallOptions");
-    const matches = bindings.length ? `,result=>${bindings.join("&&")}` : "";
+    const requestArgs = [url, JSON.stringify(o.method), String(o.status), `validate${output}`, "call"];
+    if (bindings.length || hasBody || o.noStore)
+      requestArgs.push(bindings.length ? `result=>${bindings.join("&&")}` : "undefined");
+    if (hasBody || o.noStore) requestArgs.push(hasBody ? "body" : "undefined");
+    if (o.noStore) requestArgs.push("true");
     return `async ${name}(${params.join(",")}) {
       ${checks.length ? `if(${checks.join("||")}) throw new TypeError("Invalid request");` : ""}
       ${setup}
-      return request(${url},"${o.method}",${o.status},validate${output},call${matches}${hasBody ? ",body" : ""});
+      return request(${requestArgs.join(",")});
     }`;
   });
   return `// Generated from http/operations.yaml. Do not edit.
