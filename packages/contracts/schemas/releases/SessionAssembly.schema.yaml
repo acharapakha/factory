@@ -1,0 +1,74 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:SessionAssembly:1
+title: SessionAssembly
+description: >-
+  The execution identity a session was assembled under, immutable for the session. The digest fields are
+  projections of resolvedComponents and must each name a resolved component (rule assembly-closure in
+  src/rules-work.ts). A native resume keeps the closure, schemas and authority ceiling; recovery records the
+  adopting attempt separately.
+type: object
+additionalProperties: false
+required:
+  [
+    projectId,
+    itemId,
+    traversalId,
+    assignmentId,
+    runId,
+    attemptId,
+    sessionId,
+    machineId,
+    itemManifestRef,
+    runtimeManifestRef,
+    provider,
+    profileId,
+    resolvedComponents,
+    toolSchemaRefs,
+    skillDigests,
+    toolDigests,
+    sandboxImageDigest,
+    cliDigest,
+    adapterDigest,
+    contractVersions,
+    policyRevision,
+    authorityCeilingRef,
+    credentialProbeRef,
+    credentialIsolationEvidenceRef,
+  ]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  traversalId: { $ref: "urn:factory:common:Id:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  attemptId: { $ref: "urn:factory:common:AttemptId:1" }
+  sessionId: { $ref: "urn:factory:common:Id:1" }
+  machineId: { $ref: "urn:factory:common:Id:1" }
+  itemManifestRef: { $ref: "urn:factory:common:Id:1" }
+  runtimeManifestRef: { $ref: "urn:factory:common:Id:1" }
+  provider: { $ref: "urn:factory:common:Id:1" }
+  profileId: { $ref: "urn:factory:common:Id:1" }
+  resolvedComponents: { type: array, minItems: 1, items: { $ref: "urn:factory:releases:ComponentRef:1" } }
+  toolSchemaRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  skillDigests:
+    type: array
+    items: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+    uniqueItems: true
+    x-factory-set: true
+  toolDigests:
+    type: array
+    items: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+    uniqueItems: true
+    x-factory-set: true
+  sandboxImageDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+  cliDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+  adapterDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+  contractVersions:
+    type: object
+    description: The exact contract version negotiated, per contract family.
+    x-factory-map: { key: "^[a-z][a-z0-9-]{0,63}$" }
+    additionalProperties: { type: string, pattern: "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$" }
+  policyRevision: { $ref: "urn:factory:common:Id:1" }
+  authorityCeilingRef: { $ref: "urn:factory:common:Id:1" }
+  credentialProbeRef: { $ref: "urn:factory:common:Id:1" }
+  credentialIsolationEvidenceRef: { $ref: "urn:factory:common:Id:1" }

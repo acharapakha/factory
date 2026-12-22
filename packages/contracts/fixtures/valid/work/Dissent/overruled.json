@@ -1,0 +1,11 @@
+{
+  "value": {
+    "memberRef": "member-2",
+    "candidateRef": "cand-a",
+    "scenarioRefs": ["sc-1"],
+    "positionRef": "pos-2",
+    "strongestArgumentRef": "arg-2",
+    "disposition": "overruled",
+    "responseRef": "resp-2"
+  }
+}

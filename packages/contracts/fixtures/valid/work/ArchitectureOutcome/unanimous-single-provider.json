@@ -1,0 +1,35 @@
+{
+  "value": {
+    "outcomeId": "arch-1",
+    "itemId": "item-9",
+    "revision": "r2",
+    "framingRef": "frame-1",
+    "scenarioRefs": ["sc-1", "sc-2"],
+    "candidateRefs": ["cand-a", "cand-b"],
+    "phaseCheckpoints": ["cp-framing", "cp-compare"],
+    "quorum": {
+      "strategy": "majority",
+      "memberRefs": ["member-1", "member-2", "member-3"],
+      "providerSet": ["provider-a"],
+      "mixedProvider": false,
+      "ballotSetRef": "ballots-1",
+      "aggregateResult": "unanimous",
+      "dissent": []
+    },
+    "comparisonRef": "cmp-1",
+    "ownerDecision": {
+      "citationRef": "cite-9",
+      "selectedParts": ["cand-b"],
+      "rationaleRef": "why-1"
+    },
+    "designRefs": ["design-1"],
+    "diagramSourceRefs": ["diagram-1"],
+    "ledgerRefs": ["ledger-1"],
+    "decisionRefs": ["dec-1"],
+    "adrVersions": ["adr-1"],
+    "contractVersions": ["contract-1"],
+    "validationEvidenceRefs": ["val-1"],
+    "knowledgeRefs": ["kb-1"],
+    "manifestDigest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  }
+}

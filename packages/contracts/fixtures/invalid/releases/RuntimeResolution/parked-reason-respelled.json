@@ -1,0 +1,8 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "variant": "parked",
+    "reason": "migration_required",
+    "evidenceRef": "mig-ev-1"
+  }
+}

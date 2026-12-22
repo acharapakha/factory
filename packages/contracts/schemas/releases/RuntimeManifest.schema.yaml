@@ -1,0 +1,54 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:RuntimeManifest:1
+title: RuntimeManifest
+description: >-
+  A runtime's exact component closure. components is the canonical closure; skills, tools, the sandbox image and
+  each profile's adapter and CLI are projections of it and must appear in it unchanged, and providerAlternatives
+  names profiles of this manifest (rule runtime-closure in src/rules-work.ts). No component appears twice
+  (rule components-distinct) and no profile ID twice (rule ids-distinct).
+type: object
+additionalProperties: false
+required:
+  [
+    manifestId,
+    digest,
+    cohort,
+    components,
+    skills,
+    tools,
+    sandboxImage,
+    profiles,
+    providerAlternatives,
+    compatibilityRef,
+    compatibilityEvidenceRefs,
+  ]
+properties:
+  manifestId: { $ref: "urn:factory:common:Id:1" }
+  digest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  cohort: { $ref: "urn:factory:releases:Cohort:1" }
+  components: { type: array, minItems: 1, items: { $ref: "urn:factory:releases:ComponentRef:1" } }
+  skills: { type: array, items: { $ref: "urn:factory:releases:ComponentRef:1" } }
+  tools: { type: array, items: { $ref: "urn:factory:releases:ComponentRef:1" } }
+  sandboxImage: { $ref: "urn:factory:releases:ComponentRef:1" }
+  profiles:
+    type: array
+    minItems: 1
+    items:
+      type: object
+      additionalProperties: false
+      required: [profileId, provider, adapter, cli, capabilityRef, credentialProbeRef]
+      properties:
+        profileId: { $ref: "urn:factory:common:Id:1" }
+        provider: { $ref: "urn:factory:common:Id:1" }
+        adapter: { $ref: "urn:factory:releases:ComponentRef:1" }
+        cli: { $ref: "urn:factory:releases:ComponentRef:1" }
+        capabilityRef: { $ref: "urn:factory:common:Id:1" }
+        credentialProbeRef: { $ref: "urn:factory:common:Id:1" }
+  providerAlternatives:
+    description: The profiles a failover may use, in order of preference, by profileId.
+    type: array
+    items: { $ref: "urn:factory:common:Id:1" }
+    uniqueItems: true
+  compatibilityRef: { $ref: "urn:factory:common:Id:1" }
+  compatibilityEvidenceRefs:
+    { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }

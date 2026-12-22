@@ -1,0 +1,10 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "projectId": "proj-1",
+    "sourceItemId": "item-1",
+    "targetItemId": "item-2",
+    "kind": "duplicates",
+    "evidenceRef": "ev-1"
+  }
+}

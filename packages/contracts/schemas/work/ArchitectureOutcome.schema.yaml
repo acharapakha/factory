@@ -1,0 +1,77 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:ArchitectureOutcome:1
+title: ArchitectureOutcome
+description: >-
+  The durable final artifact of an architecture item, which preserves the actual disagreement: the quorum with
+  every dissent, the owner's cited decision, and a complete manifest of the records it rests on. A quorum with
+  dissent is never unanimous, and a result that is not unanimous records its dissent; each dissent is by a quorum
+  member about a listed candidate, once per member and candidate; mixedProvider says whether the provider set has
+  more than one provider (rule quorum-consistent in src/rules-work.ts).
+type: object
+additionalProperties: false
+required:
+  [
+    outcomeId,
+    itemId,
+    revision,
+    framingRef,
+    scenarioRefs,
+    candidateRefs,
+    phaseCheckpoints,
+    quorum,
+    comparisonRef,
+    ownerDecision,
+    designRefs,
+    diagramSourceRefs,
+    ledgerRefs,
+    decisionRefs,
+    adrVersions,
+    contractVersions,
+    validationEvidenceRefs,
+    knowledgeRefs,
+    manifestDigest,
+  ]
+properties:
+  outcomeId: { $ref: "urn:factory:common:Id:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  revision: { $ref: "urn:factory:common:Id:1" }
+  framingRef: { $ref: "urn:factory:common:Id:1" }
+  scenarioRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  candidateRefs:
+    { type: array, minItems: 1, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  phaseCheckpoints: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true }
+  quorum:
+    type: object
+    additionalProperties: false
+    required: [strategy, memberRefs, providerSet, mixedProvider, ballotSetRef, aggregateResult, dissent]
+    properties:
+      strategy: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+      memberRefs:
+        { type: array, minItems: 1, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+      providerSet:
+        { type: array, minItems: 1, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+      mixedProvider: { type: boolean }
+      ballotSetRef: { $ref: "urn:factory:common:Id:1" }
+      aggregateResult: { type: string, enum: [unanimous, majority, split] }
+      dissent: { type: array, items: { $ref: "urn:factory:work:Dissent:1" } }
+  comparisonRef: { $ref: "urn:factory:common:Id:1" }
+  ownerDecision:
+    type: object
+    additionalProperties: false
+    required: [citationRef, selectedParts, rationaleRef]
+    properties:
+      citationRef: { $ref: "urn:factory:common:Id:1" }
+      selectedParts:
+        { type: array, minItems: 1, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+      rationaleRef: { $ref: "urn:factory:common:Id:1" }
+  designRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  diagramSourceRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  ledgerRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  decisionRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  adrVersions: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  contractVersions: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  validationEvidenceRefs:
+    { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  knowledgeRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  planningHandoffRef: { $ref: "urn:factory:common:Id:1" }
+  manifestDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }

@@ -5,6 +5,7 @@
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
+import { WORK_RULES, workRules } from "./rules-work.ts";
 
 /** The rules, by the names findings and the catalogue use. */
 export const RULES = [
@@ -54,6 +55,7 @@ export const RULES = [
   "usage-correction",
   "tool-privileged",
   "correction-chain",
+  ...WORK_RULES,
 ] as const;
 export type RuleName = (typeof RULES)[number];
 
@@ -1232,6 +1234,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...toolAudience(node, path),
       ...usageCorrection(node, path),
       ...toolPrivileged(node, path),
+      ...workRules(node, path),
     );
     for (const [key, child] of Object.entries(node)) visit(child, `${path}/${pointer(key)}`);
   };

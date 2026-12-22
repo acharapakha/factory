@@ -1,0 +1,17 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:Dissent:1
+title: Dissent
+description: >-
+  One quorum member's recorded disagreement, kept in the final artifact with how it was treated. The disposition
+  is closed.
+type: object
+additionalProperties: false
+required: [memberRef, scenarioRefs, positionRef, strongestArgumentRef, disposition]
+properties:
+  memberRef: { $ref: "urn:factory:common:Id:1" }
+  candidateRef: { $ref: "urn:factory:common:Id:1" }
+  scenarioRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  positionRef: { $ref: "urn:factory:common:Id:1" }
+  strongestArgumentRef: { $ref: "urn:factory:common:Id:1" }
+  disposition: { type: string, enum: [retained, incorporated, overruled, unresolved] }
+  responseRef: { $ref: "urn:factory:common:Id:1" }

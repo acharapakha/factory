@@ -1,0 +1,17 @@
+{
+  "rejectedBy": "linked-outcome",
+  "value": {
+    "sourceItemId": "item-2",
+    "outcomeRef": "out-1",
+    "waitingItems": [
+      {
+        "itemId": "item-2",
+        "disposition": {
+          "variant": "resume",
+          "criteriaRef": "crit-2",
+          "inputRefs": []
+        }
+      }
+    ]
+  }
+}

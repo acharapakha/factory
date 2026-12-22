@@ -1,0 +1,18 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:ComponentRef:1
+title: ComponentRef
+description: >-
+  An immutable component identity: what it is (kind, family), its human-readable version, and the digest of its
+  exact bytes, with its source revision, provenance and the contracts it serves. The digest decides identity; an
+  independently moving tag never stands in for it.
+type: object
+additionalProperties: false
+required: [kind, family, version, digest, sourceRevision, provenanceRef, contractRefs]
+properties:
+  kind: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  family: { type: string, pattern: "^[a-z][a-z0-9_.-]{0,127}$" }
+  version: { type: string, pattern: "^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$" }
+  digest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+  sourceRevision: { $ref: "urn:factory:common:Id:1" }
+  provenanceRef: { $ref: "urn:factory:common:Id:1" }
+  contractRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }

@@ -1,0 +1,18 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:Cohort:1
+title: Cohort
+description: The release cohort an item or runtime manifest belongs to; a canary names its experiment.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: stable }
+  - type: object
+    additionalProperties: false
+    required: [variant, experimentId]
+    properties:
+      variant: { const: canary }
+      experimentId: { $ref: "urn:factory:common:Id:1" }

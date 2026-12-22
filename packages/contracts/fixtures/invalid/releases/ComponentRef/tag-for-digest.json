@@ -1,0 +1,12 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "kind": "workflow_build",
+    "family": "factory-worker",
+    "version": "1.4.0",
+    "digest": "latest",
+    "sourceRevision": "rev-factory-worker",
+    "provenanceRef": "prov-factory-worker",
+    "contractRefs": ["contract-work-1"]
+  }
+}

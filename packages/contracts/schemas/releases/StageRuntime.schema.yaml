@@ -1,0 +1,29 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:StageRuntime:1
+title: StageRuntime
+description: >-
+  The runtime selection persisted for one stage traversal, keyed by (projectId, itemId, traversalId). Parallel
+  assignments, retries and failover use eligible profiles from this recorded set; a rework re-entry is a new
+  traversal with a new selection.
+type: object
+additionalProperties: false
+required:
+  [
+    projectId,
+    itemId,
+    traversalId,
+    itemManifestRef,
+    runtimeManifestRef,
+    selectionRevision,
+    settingsSnapshotRef,
+    compatibilityEvidenceRef,
+  ]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  traversalId: { $ref: "urn:factory:common:Id:1" }
+  itemManifestRef: { $ref: "urn:factory:common:Id:1" }
+  runtimeManifestRef: { $ref: "urn:factory:common:Id:1" }
+  selectionRevision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  settingsSnapshotRef: { $ref: "urn:factory:common:Id:1" }
+  compatibilityEvidenceRef: { $ref: "urn:factory:common:Id:1" }

@@ -1,0 +1,73 @@
+{
+  "rejectedBy": "ids-distinct",
+  "value": {
+    "planId": "plan-1",
+    "revision": "plan-rev-2",
+    "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "ownerReviewRef": "review-1",
+    "targetRef": "tracker-1",
+    "milestones": ["m1"],
+    "nodes": [
+      {
+        "nodeId": "node-a",
+        "acceptanceCriteriaRef": "ac-node-a",
+        "requirementRefs": ["req-1"],
+        "adrRefs": [],
+        "knowledgeRefs": [],
+        "size": "s",
+        "resourceRefs": [],
+        "payloadDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      {
+        "nodeId": "node-b",
+        "acceptanceCriteriaRef": "ac-node-b",
+        "requirementRefs": ["req-1"],
+        "adrRefs": [],
+        "knowledgeRefs": [],
+        "size": "s",
+        "resourceRefs": [],
+        "payloadDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      {
+        "nodeId": "node-c",
+        "acceptanceCriteriaRef": "ac-node-c",
+        "requirementRefs": ["req-1"],
+        "adrRefs": [],
+        "knowledgeRefs": [],
+        "size": "s",
+        "resourceRefs": [],
+        "payloadDigest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+      },
+      {
+        "nodeId": "node-c",
+        "acceptanceCriteriaRef": "ac-node-c",
+        "requirementRefs": ["req-1"],
+        "adrRefs": [],
+        "knowledgeRefs": [],
+        "size": "s",
+        "resourceRefs": [],
+        "payloadDigest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+      }
+    ],
+    "edges": [
+      {
+        "edgeId": "e-ab",
+        "fromNodeId": "node-a",
+        "toNodeId": "node-b",
+        "kind": "blocks"
+      },
+      {
+        "edgeId": "e-bc",
+        "fromNodeId": "node-b",
+        "toNodeId": "node-c",
+        "kind": "blocks"
+      }
+    ],
+    "lineageGrant": {
+      "planRevision": "plan-rev-2",
+      "permittedChildren": ["node-a", "node-b"],
+      "maximumDepth": 4,
+      "citationRef": "cite-7"
+    }
+  }
+}

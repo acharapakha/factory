@@ -1,0 +1,7 @@
+{
+  "value": {
+    "variant": "parked",
+    "reason": "runtime_revoked",
+    "evidenceRef": "rev-ev-1"
+  }
+}
