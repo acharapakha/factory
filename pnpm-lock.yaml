@@ -208,6 +208,18 @@ importers:
         specifier: 6.0.0
         version: 6.0.0
 
+  packages/connector-github:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
+
   packages/connector-secrets-file:
     dependencies:
       '@acharapakha/factory-ports':

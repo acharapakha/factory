@@ -1,0 +1,28 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:remediation:TombstoneDisposition:1
+title: TombstoneDisposition
+description: >-
+  Result of remediation.tombstone.v1: restricted to rotated_verified (while ledger entries remain
+  to tombstone) or tombstoned (once the last entry is tombstoned), never clean or closed.
+type: object
+additionalProperties: false
+required: [remediationId, state, completedAt, affectedRunIds, remaining]
+properties:
+  remediationId: { type: string, format: uuid }
+  state:
+    type: string
+    enum:
+      - rotated_verified
+      - tombstoned
+  completedAt: { $ref: "urn:factory:common:Instant:1" }
+  affectedRunIds:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:RunId:1" }
+  remaining:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { type: string, format: uuid }
+  rotation: { type: string, enum: [verified] }

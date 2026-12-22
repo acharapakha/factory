@@ -17,6 +17,8 @@
     "./container-runtime": "./src/container-runtime/index.ts",
     "./work-source": "./src/work-source/index.ts",
     "./work-source/conformance": "./src/work-source/conformance.ts",
+    "./code-host": "./src/code-host/index.ts",
+    "./code-host/conformance": "./src/code-host/conformance.ts",
     "./lease-store": "./src/lease-store/index.ts",
     "./lease-store/conformance": "./src/lease-store/conformance.ts",
     "./resource-provider": "./src/resource-provider/index.ts",

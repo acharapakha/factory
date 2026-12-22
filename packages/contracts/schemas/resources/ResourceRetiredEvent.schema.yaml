@@ -5,14 +5,7 @@ description: >-
   Payload of factory.resource.retired.v1: a resource cleared its last lease and is retired.
 type: object
 additionalProperties: false
-required: [resourceId, drainedRequestCount, reason]
+required: [resourceId, drainedRequestCount]
 properties:
   resourceId: { $ref: "urn:factory:common:Id:1" }
   drainedRequestCount: { type: integer, minimum: 0, maximum: 9007199254740991 }
-  reason:
-    type: string
-    enum:
-      - decommissioned
-      - replaced
-      - maintenance
-      - policy_revoked

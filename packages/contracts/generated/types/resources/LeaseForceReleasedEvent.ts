@@ -12,5 +12,4 @@ export interface LeaseForceReleasedEvent {
   previousGeneration: number;
   leaseGeneration: number;
   resetAttemptId: string;
-  reason: "owner_verified_clean" | "manual_reset_completed" | "incident_recovery";
 }
