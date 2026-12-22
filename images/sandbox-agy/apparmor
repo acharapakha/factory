@@ -1,9 +1,9 @@
 # AppArmor profile for sandbox-agy, on hosts with AppArmor (profile.json `exceptions`).
 # It is Docker's default profile (github.com/moby/profiles, apparmor/template.go, Apache-2.0),
-# rendered for this name, with one change: `deny mount,` became `mount,`, because agy's own
-# sandbox mounts inside the namespaces it creates. A mount in the container's own namespaces
-# still fails: every capability is dropped. Not narrowed by filesystem type: the mounts agy
-# makes per command are not measured without a login. Load it on the host before a run:
+# rendered for this name, with one change: `deny mount,` became the four mounts agy's own
+# sandbox makes inside the namespaces it creates (measured with strace), and no other. A mount
+# in the container's own namespaces still fails: every capability is dropped. Load it on the
+# host before a run:
 #   sudo apparmor_parser -r -W images/sandbox-agy/apparmor
 #include <tunables/global>
 
@@ -35,8 +35,11 @@ profile sandbox-agy flags=(attach_disconnected,mediate_deleted) {
   deny @{PROC}/sysrq-trigger rwklx,
   deny @{PROC}/kcore rwklx,
 
-  # The one change from Docker's default (which has `deny mount,`).
-  mount,
+  # The one change from Docker's default (which has `deny mount,`): agy's sandbox setup only.
+  mount options=(rprivate) -> /,
+  mount fstype=tmpfs options=(rw) -> /dev/shm/,
+  mount fstype=tmpfs options=(rw) -> /dev/shm/setup/root/,
+  mount fstype=proc options=(rw,nosuid,nodev,noexec) -> /dev/shm/setup/root/proc/,
 
   deny /sys/[^f]*/** wklx,
   deny /sys/f[^s]*/** wklx,
