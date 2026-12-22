@@ -745,3 +745,65 @@ test("sandbox-claude: MCP servers, hooks and helpers an agent planted for a resu
     rmSync(join(workspace, ".claude"), { recursive: true, force: true });
   }
 });
+
+// Why: agy's own terminal sandbox is the credential boundary in sandbox-agy (ADR-0015), and agy
+// fails open: when the sandbox cannot start it logs a warning and carries on. The image's wrapper
+// must stop it then (here: the strict profile, without sandbox-agy's exceptions), and must leave it
+// running when the sandbox starts (sandbox-agy's own profile). There is no login, so agy waits for
+// one; `timeout` ends that wait after the wrapper's grace period has passed.
+describe("sandbox-agy: agy runs only inside its own sandbox", () => {
+  const values: Env = {
+    runId,
+    runsRoot: root,
+    harnessHomeRoot: join(root, "homes"),
+    provider: "sandbox-agy",
+    assignmentId: "sandbox-agy-wrapper",
+    caBundle: join(root, "bundle.pem"),
+    runToken: "run-token-placeholder",
+    proxyIp: "192.0.2.10",
+    gatewayUrl: "http://192.0.2.10:8443/mcp",
+  };
+  const STOPPED = "sandbox-agy: agy reports its terminal sandbox unavailable; agy stopped";
+  // stdout: agy's exit status, then its log; stderr: agy's own messages and the wrapper's.
+  const runAgy = (exceptionsFrom: ImageName) => {
+    dir(join(root, "runs", runId, "workspace"));
+    dir(join(root, "homes", "sandbox-agy", "sandbox-agy-wrapper"));
+    writeFileSync(values.caBundle ?? "", "test bundle, not a certificate\n");
+    const started = Date.now();
+    const run = dockerRun(
+      runArgs(
+        "sandbox-agy",
+        "native_isolated",
+        values,
+        ["sh", "-c", 'timeout 15 agy -p hi </dev/null >/dev/null; echo "agy exit $?"; cat /tmp/agy-log.*'],
+        [],
+        exceptionsFrom,
+      ),
+    );
+    return { stdout: run.stdout, stderr: run.stderr, seconds: (Date.now() - started) / 1000 };
+  };
+
+  test("under the strict profile its sandbox cannot start, and the wrapper stops agy", () => {
+    const { stdout, stderr, seconds } = runAgy("sandbox-base");
+    assert.match(stdout, /Terminal sandbox unavailable/, `agy's sandbox started under the strict profile: ${stdout}`);
+    assert.ok(stderr.includes(STOPPED), `the wrapper did not stop agy: ${stderr}`);
+    assert.doesNotMatch(stdout, /^agy exit (0|124)$/m, "agy was not stopped");
+    assert.ok(seconds < 15, `agy ran ${seconds}s before it was stopped`);
+  });
+
+  test("under its own profile its sandbox starts, and agy runs on", () => {
+    const { stdout, stderr } = runAgy("sandbox-agy");
+    assert.match(stdout, /enabling terminal sandbox/);
+    assert.doesNotMatch(stdout, /Terminal sandbox unavailable/);
+    assert.ok(!stderr.includes("sandbox-agy:"), `the wrapper stopped agy: ${stderr}`);
+    assert.match(stdout, /^agy exit 124$/m, "agy did not run until the timeout (it waits for a login)");
+  });
+
+  test("a caller cannot choose agy's log file", () => {
+    const run = dockerRun(
+      runArgs("sandbox-agy", "native_isolated", values, ["agy", "--log-file", "/tmp/x", "-p", "hi"]),
+    );
+    assert.equal(run.status, 2);
+    assert.match(run.stderr, /--log-file is fixed by the image/);
+  });
+});

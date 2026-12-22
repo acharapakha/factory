@@ -168,7 +168,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           mode: restore
-      - run: shellcheck images/build.sh images/sandbox-base/sandbox-entry images/sandbox-claude/claude
+      - run: shellcheck images/build.sh images/sandbox-base/sandbox-entry images/sandbox-claude/claude images/sandbox-agy/agy
       - run: pnpm exec tsc -p images
       - name: audit the pinned CLI lockfiles
         run: |
