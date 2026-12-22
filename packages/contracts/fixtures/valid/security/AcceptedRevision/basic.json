@@ -1,14 +1,32 @@
 {
   "value": {
     "revisionRef": "rev-1",
-    "revisionDigest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
-    "integrityDecisionRef": "dec-1",
+    "target": {
+      "system": "vcs",
+      "object": "example-org/example-repo:main",
+      "revision": "0000000000000000000000000000000000000002"
+    },
+    "revisionDigest": "sha256:d1196ee1f9146f2e9cf0b85070f0b010abaf44a041579f44945561ef83c67149",
+    "integrityDecisionRef": "appr-1",
     "approver": {
       "instanceId": "inst-1",
       "actorId": "owner-1",
       "kind": "human"
     },
     "policyRevision": "pol-3",
-    "evidenceRefs": ["ev-1"]
+    "evidenceRefs": ["ev-1", "ev-merge-1", "assess-1"],
+    "changeSetLabels": {
+      "untrusted": false,
+      "sensitive": false,
+      "uSources": [],
+      "sSources": []
+    },
+    "parents": ["rev-0"],
+    "snapshotLabels": {
+      "untrusted": false,
+      "sensitive": false,
+      "uSources": [],
+      "sSources": []
+    }
   }
 }

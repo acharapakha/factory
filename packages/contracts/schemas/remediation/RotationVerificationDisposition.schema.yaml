@@ -1,0 +1,29 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:remediation:RotationVerificationDisposition:1
+title: RotationVerificationDisposition
+description: >-
+  Result of remediation.verifyRotation.v1: restricted to the two outcomes of rotation verification
+  (contained with still_active, or rotated_verified with verified), never a later remediation state
+  such as tombstoned or closed.
+type: object
+additionalProperties: false
+required: [remediationId, state, completedAt, affectedRunIds, remaining, rotation]
+properties:
+  remediationId: { type: string, format: uuid }
+  state:
+    type: string
+    enum:
+      - contained
+      - rotated_verified
+  completedAt: { $ref: "urn:factory:common:Instant:1" }
+  affectedRunIds:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:RunId:1" }
+  remaining:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { type: string, format: uuid }
+  rotation: { type: string, enum: [verified, still_active] }

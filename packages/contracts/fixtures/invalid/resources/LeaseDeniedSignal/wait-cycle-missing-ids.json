@@ -1,0 +1,9 @@
+{
+  "rejectedBy": "lease-wait-cycle-denial",
+  "value": {
+    "requestId": "req-2",
+    "assignmentId": "asgn-2",
+    "runId": "run-2",
+    "reasonCode": "wait_cycle"
+  }
+}

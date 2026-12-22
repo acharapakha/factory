@@ -1,0 +1,29 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:resources:HookSpec:1
+title: HookSpec
+description: >-
+  Reference to a provider-registered control-side resource lifecycle hook with declared reach, project-bound
+  target reference and bounded non-secret string arguments. The registering side validates arguments against
+  the provider's definition for hookId; arbitrary shell commands are not permitted.
+type: object
+additionalProperties: false
+required: [hookId, executionSite, targetRef, declaredReach, triggersExecutor, shipping]
+properties:
+  hookId: { type: string, pattern: "^[a-z][a-z0-9._-]{0,63}$" }
+  executionSite: { type: string, const: control }
+  targetRef: { $ref: "urn:factory:common:Id:1" }
+  declaredReach: { type: string, enum: [local, project_inert, project_active, outside] }
+  triggersExecutor: { type: boolean }
+  shipping: { type: boolean }
+  args:
+    type: object
+    description: >-
+      Bounded non-secret arguments; the registering side validates keys and values against the provider's
+      definition for hookId. Authority field names are excluded.
+    maxProperties: 32
+    x-factory-map:
+      {
+        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[a-z][a-z0-9_.-]{0,63}$",
+      }
+    additionalProperties: { type: string, maxLength: 512 }
+  timeoutMs: { type: integer, minimum: 1, maximum: 9007199254740991 }

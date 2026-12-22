@@ -2,32 +2,37 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:ship:GateVerdict:1
 title: GateVerdict
 $comment: >-
-  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+  lifecycle: draft. Final fields set by the ship gate; moves to published when reviewed.
 description: >-
-  The result of gate.assess.v1: the gate passed, failed with a reason code, or needs the owner (an advisory-only assessment of tainted input, an abstention, a single voter or a disagreement).
+  The result of gate.assess.v1: the gate passed, failed with a reason code, or requires an owner decision with
+  every reason that fired and the complete approval scope (rule gate-approval-bound in src/rules-ship.ts).
 type: object
 discriminator: { propertyName: variant }
 oneOf:
   - type: object
     additionalProperties: false
-    required: [variant, findingRefs]
+    required: [variant, assessmentRef]
     properties:
       variant: { const: passed }
-      findingRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+      assessmentRef: { $ref: "urn:factory:common:Id:1" }
       ballotSetRef: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false
-    required: [variant, reasonCode, findingRefs]
+    required: [variant, assessmentRef, reasonCode]
     properties:
       variant: { const: failed }
-      reasonCode: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
-      findingRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
-      ballotSetRef: { $ref: "urn:factory:common:Id:1" }
+      assessmentRef: { $ref: "urn:factory:common:Id:1" }
+      reasonCode: { $ref: "urn:factory:ship:GateReasonCode:1" }
   - type: object
     additionalProperties: false
-    required: [variant, reason, approvalScopeRef]
+    required: [variant, assessmentRef, reasons, approvalScope]
     properties:
       variant: { const: owner_required }
-      reason: { type: string, enum: [tainted_advisory, abstention, single_voter, disagreement] }
-      approvalScopeRef: { $ref: "urn:factory:common:Id:1" }
-      ballotSetRef: { $ref: "urn:factory:common:Id:1" }
+      assessmentRef: { $ref: "urn:factory:common:Id:1" }
+      reasons:
+        type: array
+        minItems: 1
+        uniqueItems: true
+        x-factory-set: true
+        items: { $ref: "urn:factory:ship:GateOwnerReason:1" }
+      approvalScope: { $ref: "urn:factory:security:ApprovalScope:1" }

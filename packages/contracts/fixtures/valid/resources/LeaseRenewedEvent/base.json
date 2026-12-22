@@ -1,0 +1,10 @@
+{
+  "value": {
+    "leaseId": "lease-1",
+    "resourceIds": ["res-1"],
+    "leaseGeneration": 1,
+    "holderKind": "run",
+    "heartbeatId": "hb-1",
+    "expiresAt": "2026-12-22T14:00:00.000Z"
+  }
+}
