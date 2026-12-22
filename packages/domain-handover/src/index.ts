@@ -4,8 +4,23 @@ export {
   type HumanStepEvent,
   type HumanStepRejection,
   type HumanStepState,
+  type NextCheckDecision,
+  type NextCheckInput,
+  nextCheck,
   openStep,
   reminderDue,
   type StepReport,
   stepTransition,
+  type UnavailableCause,
 } from "./human-step.ts";
+export {
+  BINDING_NAME_PATTERN,
+  describeDiagnosis,
+  HTTPS_HOST_PATTERN,
+  type InstructionRejection,
+  instructionsText,
+  type ParameterField,
+  type RenderInstructionsOptions,
+  renderInstructions,
+  validateBindingParameters,
+} from "./instructions.ts";

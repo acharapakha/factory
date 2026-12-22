@@ -1,0 +1,7 @@
+{
+  "value": {
+    "sessionId": "session-1",
+    "disposition": "skipped"
+  },
+  "rejectedBy": "schema"
+}
