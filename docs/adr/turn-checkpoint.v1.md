@@ -2,11 +2,11 @@
 id: ADR-0022
 feature: turn-checkpoint
 version: 1
-status: accepted
+status: superseded
 date: 2026-12-22
 repos: [factory]
 supersedes: null
-superseded_by: null
+superseded_by: turn-checkpoint.v2.md
 related: [ADR-0001, ADR-0002, ADR-0005, ADR-0012, ADR-0021, ADR-0024, ADR-0032]
 knowledge_links: []
 ---
