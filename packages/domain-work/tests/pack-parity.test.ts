@@ -1,29 +1,71 @@
 // Real pack entries through the work domain's public traversal and routing decisions.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { verifyStepScopeDigest } from "@acharapakha/factory-contracts/digest";
-import type { TraversalSignals } from "../src/index.ts";
+import { route, spawnOnAsk } from "../src/index.ts";
 import { assignmentId, projectId, turnSeq } from "./ids.ts";
-import { incident, simulate, ticket } from "./pack.ts";
+import { incident, ticket } from "./pack.ts";
 
-const operation = "domain-effects/machines/effect_operation";
-const approval = "domain-policy/machines/approval";
-const approve = ["approve", "--guard", "eligible_approver_with_step_up=true"];
-const remediationMachine = "tooling-sim/machines/domain-ledger/secret_remediation";
-const visibility = "tooling-sim/machines/domain-ledger/ledger_entry_visibility";
+const intent = {
+  requestIdentity: {
+    logicalTurn: {
+      projectId: projectId("project-1"),
+      assignmentId: assignmentId("asg-1"),
+      logicalTurnSeq: turnSeq(1),
+    },
+    publicationSlot: 0,
+  },
+  ladderStep: 1,
+};
 
-const fix: TraversalSignals = { findings: [{ findingId: "review", kind: "local_fix" }] };
+// Exercise the next request at each declared limit, including detours inside a stage.
+for (const [pack, load] of Object.entries({ core: incident, ticket })) {
+  test(`${pack} ends unsuccessfully on every exhausted cap`, () => {
+    const { def } = load();
+    for (const { edgeId, cap, from, to, onOutcome } of def.definition.edges) {
+      if (cap === undefined) continue;
+      const input = { def, stageId: from, counters: { [edgeId]: cap }, extensions: [] };
+      const result =
+        to.variant === "task"
+          ? spawnOnAsk({ ...input, target: to, intent })
+          : route({ ...input, outcome: onOutcome, chosenEdgeId: edgeId });
+      assert.ok(result.ok && result.value.decision === "take", edgeId);
+      assert.deepEqual(result.value.capped, [edgeId], edgeId);
+      const end = result.value.edge.to;
+      assert.equal(end.variant, "terminate", edgeId);
+      const outcome = def.definition.terminationOutcomes.find((o) => o.outcomeId === end.outcomeId);
+      assert.equal(outcome?.successful, false, edgeId);
+    }
+  });
+}
 
-// Why: an untainted change can go to hosted CI before shipping, but delivery still needs a verified merge.
-test("an untainted ticket reaches delivery through validation, shipping and closure", () => {
+test("ticket intake blocks work that is not ready", () => {
+  ticket().finish("intake", "blocked", false, { findings: [{ findingId: "scope", kind: "not_ready" }] });
+});
+
+test("ticket research counts a detour and resumes intake", () => {
+  const flow = ticket();
+  const role = "researcher";
+  assert.ok(flow.binding("intake").allowedDetourRoles.includes(role));
+  const asked = flow.ask(role, intent);
+  assert.deepEqual(asked.edge.to, { variant: "task", role });
+  assert.equal(asked.counted, true);
+  assert.equal(flow.advance("intake", "implement").counters.intake_research, 1);
+});
+
+function ticketAt(stage: "validate" | "ship") {
   const flow = ticket();
   flow.advance("intake", "implement");
+  flow.advance("implement", "validate");
+  if (stage === "ship") flow.advance("validate", "ship");
+  return flow;
+}
+
+test("ticket delivery requires a verified merge even for an untainted change", () => {
+  const flow = ticketAt("ship");
   const implement = flow.binding("implement");
   assert.equal(implement.hostedCiPolicy, "untainted_or_restricted_runner");
   assert.ok(implement.permittedEffectClasses.includes("open_pr"));
-  flow.advance("implement", "validate");
   assert.equal(flow.binding("validate").hostedCiPolicy, "untainted_or_restricted_runner");
-  flow.advance("validate", "ship");
   flow.checkpoint("ship", "ship_approval");
   flow.output("ship", "shipping_verification");
   const verified = flow.advance("ship", "close", { findings: [], shipOperation: "complete" });
@@ -31,143 +73,73 @@ test("an untainted ticket reaches delivery through validation, shipping and clos
   flow.finish("close", "delivered", true);
 });
 
-// Why: the research request is a counted task inside the stage. Its result must leave the parent able to proceed.
-test("an intake ask detours to the researcher and resumes intake", () => {
-  const flow = ticket();
-  const role = "researcher";
-  assert.ok(flow.binding("intake").allowedDetourRoles.includes(role));
-  const asked = flow.ask(role, {
-    requestIdentity: {
-      logicalTurn: {
-        projectId: projectId("project-1"),
-        assignmentId: assignmentId("asg-1"),
-        logicalTurnSeq: turnSeq(1),
-      },
-      publicationSlot: 0,
-    },
-    ladderStep: 1,
-  });
-  assert.deepEqual(asked.edge.to, { variant: "task", role });
-  assert.equal(asked.counted, true);
-  assert.equal(flow.advance("intake", "implement").counters.intake_research, 1);
-});
+const fix = { findingId: "review", kind: "local_fix" } as const;
 
-// Why: validation and shipping have independent rework allowances. Neither can loop forever.
-for (const stage of ["validate", "ship"]) {
-  test(`the fourth local fix at ${stage} takes its escalation edge`, () => {
-    const flow = ticket();
-    flow.advance("intake", "implement");
-    const edge = `${stage}_fix`;
-    for (let count = 1; count <= 4; count++) {
-      flow.advance("implement", "validate");
-      if (stage === "ship") flow.advance("validate", "ship");
-      if (count <= 3) {
-        const rework = flow.advance(stage, "implement", fix);
-        assert.equal(rework.counters[edge], count);
-      } else {
-        const capped = flow.finish(stage, "escalated", false, fix);
-        assert.deepEqual(capped.capped, [edge]);
-        assert.equal(capped.counters[edge], 3);
-        assert.equal(capped.counters[`${stage}_escalate`], 1);
-      }
-    }
-  });
-}
-
-// Why: a systemic problem takes precedence over a local repair. Other disagreements must fail closed.
 for (const [kind, reason, edge] of [
   ["systemic_redesign", "systemic_redesign", "validate_redesign"],
   ["rejected", "conflicting_findings", "validate_escalate"],
 ] as const) {
-  test(`a local fix alongside ${kind} takes ${edge}`, () => {
-    const flow = ticket();
-    flow.advance("intake", "implement");
-    flow.advance("implement", "validate");
-    const result = flow.finish("validate", "escalated", false, {
-      findings: [...fix.findings, { findingId: "second-review", kind }],
+  test(`ticket validation with a local fix alongside ${kind} takes ${edge}`, () => {
+    const result = ticketAt("validate").finish("validate", "escalated", false, {
+      findings: [fix, { findingId: "second-review", kind }],
     });
     assert.equal(result.reason, reason);
     assert.equal(result.edge.edgeId, edge);
   });
 }
 
-// Why: the current implementation stage is single-task. Exercise the planning failure at the machine
-// boundary so a rejected plan cannot pass through an empty gate result.
-test("a rejected plan takes the implementation escalation edge", () => {
+for (const stage of ["validate", "ship"] as const) {
+  test(`ticket escalates an unclassified finding at ${stage}`, () => {
+    const signals = stage === "ship" ? { findings: [], shipOperation: "complete" as const } : { findings: [] };
+    const result = ticketAt(stage).finish(stage, "escalated", false, signals, { exitFindings: ["gate"] });
+    assert.equal(result.reason, "unclassified_finding");
+    assert.equal(result.edge.edgeId, `${stage}_escalate`);
+  });
+}
+
+test("ticket implementation escalates when a task runs out of retries", () => {
   const flow = ticket();
   flow.advance("intake", "implement");
-  assert.equal(flow.binding("implement").parallelism, "single");
-  const result = flow.finish("implement", "escalated", false, { findings: [] }, "cyclic");
-  assert.equal(result.reason, "plan_rejected_cyclic");
+  const result = flow.finish("implement", "escalated", false, { findings: [] }, { taskFailed: true });
+  assert.equal(result.reason, "task_failed_after_retries");
   assert.equal(result.edge.edgeId, "impl_escalate");
 });
 
-// Why: unsupported handover is an audit fact. It contributes no finding and cannot override the ship decision.
-test("a refused ship without a handover finding ends in rejection", () => {
-  const flow = ticket();
-  flow.advance("intake", "implement");
-  flow.advance("implement", "validate");
-  flow.advance("validate", "ship");
-  assert.ok(!flow.def.definition.edges.some((edge) => edge.onOutcome === "action_handover_unsupported"));
-  const shipOperation = simulate(operation, ["step_denied"], "refused");
-  const result = flow.finish("ship", "rejected", false, { findings: [], shipOperation });
-  assert.equal(result.reason, "ship_refused");
-  assert.equal(result.edge.edgeId, "ship_rejected");
-});
+for (const [shipOperation, findings, outcome, reason, edge] of [
+  ["complete", [fix], "escalated", "conflicting_findings", "ship_escalate"],
+  ["needs_owner", [], "escalated", "ship_unresolved", "ship_escalate"],
+  ["refused", [], "rejected", "ship_refused", "ship_rejected"],
+] as const) {
+  test(`ticket shipping takes ${edge} for ${reason}`, () => {
+    const flow = ticketAt("ship");
+    // Unsupported handover is an audit fact and cannot change the routing outcome.
+    assert.ok(!flow.def.definition.edges.some((edge) => edge.onOutcome === "action_handover_unsupported"));
+    const result = flow.finish("ship", outcome, false, { shipOperation, findings });
+    assert.equal(result.reason, reason);
+    assert.equal(result.edge.edgeId, edge);
+  });
+}
 
-// Why: after partial application a denial needs an owner and cannot safely be treated as outright refusal.
-test("shipping that needs an owner escalates", () => {
-  const flow = ticket();
-  flow.advance("intake", "implement");
-  flow.advance("implement", "validate");
-  flow.advance("validate", "ship");
-  const shipOperation = simulate(
-    operation,
-    ["dispatch_started", "step_denied", "--guard", "nothing_applied=false"],
-    "needs_owner",
-  );
-  assert.equal(flow.finish("ship", "escalated", false, { findings: [], shipOperation }).reason, "ship_unresolved");
-});
-
-// Why: red hosted CI after opening a PR sends the item back for a fix. The changed head needs a new
-// approval and the second ship has to update the existing PR before closure.
-test("a tainted ship reworks a failed CI condition and ships the new head", () => {
-  const flow = ticket();
-  flow.advance("intake", "implement");
-  flow.advance("implement", "validate");
-  flow.advance("validate", "ship");
+test("ticket shipping reworks a failed CI condition and updates the existing PR", () => {
+  const flow = ticketAt("ship");
   const ship = flow.binding("ship");
   assert.equal(ship.hostedCiPolicy, "after_ship_approval");
   assert.ok(ship.gates.includes("hosted_ci") && ship.gates.includes("ship_gate"));
   flow.checkpoint("ship", "ship_approval");
-  flow.scope("git_push", "branch-1", "head-1");
-  flow.scope("open_pr", "pulls", "head-1");
-  const original = flow.scope("merge", "pr-1", "head-1");
-  const approved = simulate(approval, approve, "approved");
-  simulate("domain-effects/machines/effect_step", ["final_check_condition_unmet"], "denied");
-  const superseded = simulate(operation, ["dispatch_started", "step_condition_unmet"], "superseded_by_route");
-  const rework = flow.advance("ship", "implement", { findings: [], shipOperation: superseded });
+  flow.permits("git_push", "open_pr", "merge");
+  const rework = flow.advance("ship", "implement", { findings: [], shipOperation: "superseded_by_route" });
   assert.equal(rework.reason, "ship_condition_unmet");
   assert.equal(rework.counters.ship_ci_failed, 1);
-
   flow.advance("implement", "validate");
-  assert.equal(verifyStepScopeDigest({ ...original, artifactRevision: "head-2" }), false);
-  simulate(approval, ["--from", approved, "digest_changed"], "voided");
   flow.advance("validate", "ship");
   flow.checkpoint("ship", "ship_approval");
-  flow.scope("git_push", "branch-1", "head-2");
-  flow.scope("update_pr", original.targetRef.object, "head-2");
-  const fresh = flow.scope("merge", original.targetRef.object, "head-2");
-  assert.notEqual(fresh.stepScopeDigest, original.stepScopeDigest);
-  simulate(approval, approve, "approved");
+  flow.permits("git_push", "update_pr", "merge");
   flow.output("ship", "shipping_verification");
-  const complete = simulate(operation, ["dispatch_started", "all_steps_verified"], "complete");
-  flow.advance("ship", "close", { findings: [], shipOperation: complete });
+  flow.advance("ship", "close", { findings: [], shipOperation: "complete" });
   flow.finish("close", "delivered", true);
 });
 
-// Why: an active secret must rotate again, and each quarantined entry needs its own tombstone before rebuild.
-test("a confirmed incident resolves only after rotation, per-entry T3 and rebuild", () => {
+function incidentAtClose() {
   const flow = incident();
   flow.advance("triage_quarantine", "contain");
   flow.advance("contain", "rotate");
@@ -178,33 +150,42 @@ test("a confirmed incident resolves only after rotation, per-entry T3 and rebuil
   flow.output("verify_rotation", "rotation_verification");
   flow.advance("verify_rotation", "tombstone_and_rebuild");
   flow.checkpoint("tombstone_and_rebuild", "tombstone_t3_approved");
+  flow.permits("tombstone");
   const tombstone = flow.binding("tombstone_and_rebuild");
   assert.deepEqual(tombstone.permittedEffectClasses, ["tombstone"]);
   assert.deepEqual(tombstone.tools, ["request_approval"]);
-  const first = flow.scope("tombstone", "entry-1");
-  const second = flow.scope("tombstone", "entry-2");
-  assert.equal(verifyStepScopeDigest({ ...first, targetRef: second.targetRef }), false);
-  for (const entry of [first, second]) {
-    assert.ok(verifyStepScopeDigest(entry));
-    simulate(approval, approve, "approved");
-    simulate(visibility, ["detection", "tombstone_t3"], "tombstoned");
-  }
   flow.output("tombstone_and_rebuild", "remediation_rebuild_record");
-  const rebuilt = simulate(
-    remediationMachine,
-    ["detected", "contain", "rotation_verified", "tombstone_t3", "rebuild_done"],
-    "derived_rebuilt",
-  );
   flow.advance("tombstone_and_rebuild", "close");
-  const remediation = simulate(remediationMachine, ["--from", rebuilt, "close"], "closed");
-  assert.equal(flow.finish("close", "resolved", true, { findings: [], remediation }).reason, "remediation_closed");
+  return flow;
+}
+
+test("core resolves a confirmed incident after rotation, tombstone approval and rebuild", () => {
+  const result = incidentAtClose().finish("close", "resolved", true, { findings: [], remediation: "closed" });
+  assert.equal(result.reason, "remediation_closed");
 });
 
-// Why: owner clearance releases quarantine without dispatching an agent or claiming successful remediation.
-test("owner T2 clearance ends a false positive at triage", () => {
+test("core escalates closed remediation with a still-active finding", () => {
+  const result = incidentAtClose().finish("close", "escalated", false, {
+    findings: [{ findingId: "secret", kind: "still_active" }],
+    remediation: "closed",
+  });
+  assert.equal(result.reason, "conflicting_findings");
+  assert.equal(result.edge.edgeId, "close_escalate");
+});
+
+test("core requires owner clearance for a false-positive finding", () => {
+  const result = incident().finish("triage_quarantine", "escalated", false, {
+    findings: [{ findingId: "secret", kind: "cleared_false_positive" }],
+  });
+  assert.equal(result.reason, "owner_clearance_required");
+  assert.equal(result.edge.edgeId, "triage_escalate");
+});
+
+test("core owner clearance ends a false positive at triage", () => {
   const flow = incident();
   assert.ok(flow.binding("triage_quarantine").gates.includes("human_checkpoint"));
-  const remediation = simulate(remediationMachine, ["detected", "owner_clear_t2"], "cleared_false_positive");
-  simulate(visibility, ["detection", "owner_lifts_t2"], "visible");
-  flow.finish("triage_quarantine", "cleared_false_positive", false, { findings: [], remediation });
+  flow.finish("triage_quarantine", "cleared_false_positive", false, {
+    findings: [],
+    remediation: "cleared_false_positive",
+  });
 });

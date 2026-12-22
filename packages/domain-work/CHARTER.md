@@ -6,7 +6,6 @@ owner: core
 imports: [kernel, contracts]
 external:
   - { name: yaml, verdict: direct, reason: "read work-type packs in tests", dev: true }
-  - { name: "@acharapakha/statechart", verdict: direct, reason: "simulate pack test events", dev: true }
 entries: ["."]
 machines: [intake_record, item, stage_traversal, task, follow_up]
 ---
