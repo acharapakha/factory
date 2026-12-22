@@ -28,6 +28,16 @@ export function privateText(text: string): string[] {
   return [...new Set(hits)];
 }
 
+/** Every key and string value in a parsed JSON document. */
+function decodedText(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(decodedText);
+  if (typeof value === "object" && value !== null) {
+    return Object.entries(value).flatMap(([key, v]) => [key, ...decodedText(v)]);
+  }
+  return [];
+}
+
 export interface CheckRun {
   readonly machines: number;
   readonly scenarios: number;
@@ -70,11 +80,23 @@ export async function check(root: string): Promise<CheckRun> {
     }
   }
 
-  for (const path of [...ws.machines.map((file) => file.path), ...ws.scenarios]) {
-    const hits = privateText(readFileSync(path, "utf8"));
-    if (hits.length > 0) {
-      findings.push({ file: relPath(root, path), rule: "public-text", detail: `remove ${hits.join(", ")}` });
+  const scanned = [
+    ...ws.machines.map((file) => ({ path: file.path, kind: "machine-file" })),
+    ...ws.scenarios.map((path) => ({ path, kind: "scenario-file" })),
+  ];
+  for (const { path, kind } of scanned) {
+    const rel = relPath(root, path);
+    let json: unknown;
+    try {
+      json = JSON.parse(readFileSync(path, "utf8"));
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      findings.push({ file: rel, rule: kind, detail: `not valid JSON, so its text cannot be checked: ${why}` });
+      continue;
     }
+    // Scan the decoded text, keys included, so an escaped reference reads as what it is.
+    const hits = [...new Set(decodedText(json).flatMap(privateText))];
+    if (hits.length > 0) findings.push({ file: rel, rule: "public-text", detail: `remove ${hits.join(", ")}` });
   }
 
   return { machines: ws.machines.length, scenarios: ws.scenarios.length, findings };

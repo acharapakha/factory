@@ -6,6 +6,7 @@
 import { readFileSync } from "node:fs";
 import { readMachine } from "./generate.ts";
 import type { Machine } from "./machine.ts";
+import { transitionIds } from "./render.ts";
 import { type Guards, parseScenario, type RowKey, type Scenario, type Step } from "./scenario.ts";
 import { statechart } from "./statechart.ts";
 import { discover, type MachineFile, relPath } from "./workspace.ts";
@@ -17,6 +18,7 @@ interface Loaded {
 
 interface Live {
   readonly m: string;
+  readonly machine: Machine;
   readonly path: string;
   state: string;
   inv: RowKey | undefined;
@@ -149,6 +151,23 @@ function writeRow(ctx: Ctx, I: Live, event: string, to: string, lines: string[],
 const guardArgs = (g: Guards): string[] => Object.entries(g).flatMap(([k, v]) => ["--guard", `${k}=${v}`]);
 const lastLine = (out: string): string => out.trim().split("\n").pop() ?? "";
 
+/**
+ * The id of the transition the tool took: the first for this state and event, in file order,
+ * that is unguarded or whose guard is true. It must enter the state the tool reported.
+ */
+function firedId(m: Machine, from: string, event: string, g: Guards, to: string): string {
+  const ids = transitionIds(m);
+  const index = m.transitions.findIndex(
+    (t) => t.from === from && t.event === event && (t.guard === undefined || g[t.guard] === true),
+  );
+  const t = m.transitions[index];
+  const id = ids[index];
+  if (t === undefined || id === undefined || t.to !== to) {
+    throw new ScenarioError(`the tool went ${from} --${event}--> ${to}, which no transition of the file explains`);
+  }
+  return id;
+}
+
 interface ScenarioRun {
   readonly lines: string[];
   readonly res: Tally;
@@ -167,6 +186,7 @@ async function runScenario(
     if (loaded === undefined) throw new ScenarioError(`instance "${alias}": no machine "${spec.m}"`);
     ctx.inst.set(alias, {
       m: spec.m,
+      machine: loaded.machine,
       path: loaded.file.path,
       state: spec.from ?? loaded.machine.initial,
       inv: spec.inv,
@@ -241,7 +261,7 @@ async function runScenario(
       if (covered !== null) {
         const set = covered.get(I.m) ?? new Set<string>();
         covered.set(I.m, set);
-        set.add(`${I.state}|${st.e}|${to}`);
+        set.add(firedId(I.machine, I.state, st.e, g, to));
       }
       I.state = to;
       if (st.expect !== undefined && st.expect !== to) {
@@ -253,7 +273,7 @@ async function runScenario(
       writeRow(ctx, I, st.e, to, lines, res);
     } else {
       const msg = lastLine(r.out).replace(/^statechart: /, "");
-      if (st.reject === true) {
+      if (st.reject === true && /does not accept/.test(r.out)) {
         res.expectedReject++;
         const note = st.note === undefined ? "" : `   # ${st.note}`;
         lines.push(
@@ -412,7 +432,7 @@ export async function runScenarios(root: string): Promise<ScenariosRun> {
   md +=
     "## Transition coverage by the cross-machine traces\n\n| Machine | Transitions exercised / declared |\n|---|---|\n";
   for (const { file, machine } of [...machines.values()].sort((a, b) => a.file.name.localeCompare(b.file.name))) {
-    const decl = new Set(machine.transitions.map((t) => `${t.from}|${t.event}|${t.to}`));
+    const decl = new Set(transitionIds(machine));
     const hit = [...(covered.get(file.name) ?? [])].filter((k) => decl.has(k)).length;
     md += `| ${file.name} | ${hit}/${decl.size} |\n`;
   }

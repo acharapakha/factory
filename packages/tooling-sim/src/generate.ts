@@ -2,7 +2,7 @@
 // owner unit does not exist yet.
 
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { MACHINE_NAME, parseMachine } from "./machine.ts";
 import { renderMachine } from "./render.ts";
 import {
@@ -52,9 +52,22 @@ function plan(ws: Workspace): Plan {
   const findings: Finding[] = [];
   /** Every generated path a machine file stands behind, readable or not. */
   const known = new Set<string>();
+  const badUnits = new Set<string>();
   for (const file of ws.machines) {
     const { unitDir } = file;
     if (unitDir === undefined) continue;
+    // A backslash reads as a separator on some systems, so such a name cannot be checked for links.
+    if (basename(unitDir).includes("\\")) {
+      if (!badUnits.has(unitDir)) {
+        findings.push({
+          file: relPath(ws.root, unitDir),
+          rule: "unit-name",
+          detail: "a unit folder name may not hold a backslash",
+        });
+      }
+      badUnits.add(unitDir);
+      continue;
+    }
     const out = generatedPath({ ...file, unitDir });
     known.add(out);
     const machine = readMachine(file);
@@ -94,7 +107,7 @@ export function staleness(ws: Workspace): Finding[] {
  */
 function symlinkOnPath(root: string, path: string): Finding | null {
   let current = root;
-  for (const part of relPath(root, path).split("/")) {
+  for (const part of relative(root, path).split(sep)) {
     current = join(current, part);
     // A dangling symlink counts too: lstat, not exists.
     const stat = lstatSync(current, { throwIfNoEntry: false });

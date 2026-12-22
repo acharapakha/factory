@@ -5,7 +5,7 @@
 //   packages/tooling-sim/scenarios/*.json         cross-machine scenarios
 
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { MACHINE_SUFFIX } from "./machine.ts";
 
 export const SIM_DIR = "packages/tooling-sim";
@@ -35,8 +35,9 @@ export interface Workspace {
 const isDir = (path: string): boolean => existsSync(path) && statSync(path).isDirectory();
 const sorted = (dir: string): string[] => (isDir(dir) ? readdirSync(dir).sort() : []);
 
+/** Relative to `root`, native separators shown as `/`; a backslash inside a name stays as it is on POSIX. */
 export function relPath(root: string, path: string): string {
-  return relative(root, path).split("\\").join("/");
+  return relative(root, path).split(sep).join("/");
 }
 
 function machinesIn(root: string, dir: string, extra: { unitDir?: string; owner?: string }): MachineFile[] {

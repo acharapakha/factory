@@ -231,3 +231,41 @@ test("sim gen refuses a symlinked src/machines or a symlinked ancestor, and writ
     });
   }
 });
+
+// Why: a unit folder name with a backslash reads as two path segments on some systems, so the
+// symlink walk could miss a link under it; gen refuses such a unit before writing anything.
+test("sim gen refuses a unit whose folder name holds a backslash", async () => {
+  await withWorkspace((root) => {
+    placeMachine(root, "packages/foo\\bar/machines", "logical_turn");
+    const run = sim("gen", "--root", root);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(run.stdout, /packages\/foo\\bar: unit-name: /);
+    assert.equal(existsSync(join(root, "packages/foo\\bar/src")), false);
+  });
+});
+
+// Why: the public-text rule reads what a JSON parser reads; an escaped reference in the raw text
+// is the same text once decoded and must not slip past.
+test("an escaped private reference in a machine file fails sim check", async () => {
+  await withWorkspace((root) => {
+    placeMachine(root, MACHINES, "logical_turn");
+    const file = join(root, MACHINES, "logical_turn.machine.json");
+    const raw = readFileSync(file, "utf8").replace(/"description": "[^"]*"/, '"description": "see \\u0041\\u0039.md"');
+    writeFileSync(file, raw);
+    assert.equal(sim("gen", "--root", root).status, 0);
+    const checked = sim("check", "--root", root);
+    assert.equal(checked.status, 1);
+    assert.match(checked.stdout, /logical_turn\.machine\.json: public-text: remove .*"A9"/);
+  });
+});
+
+// Why: a scenario that is not JSON cannot be scanned for private text; check must fail on it.
+test("a scenario that is not valid JSON fails sim check", async () => {
+  await withWorkspace((root) => {
+    mkdirSync(join(root, "packages/tooling-sim/scenarios"), { recursive: true });
+    writeFileSync(join(root, "packages/tooling-sim/scenarios/broken.json"), "{ not json");
+    const checked = sim("check", "--root", root);
+    assert.equal(checked.status, 1);
+    assert.match(checked.stdout, /broken\.json: scenario-file: not valid JSON/);
+  });
+});

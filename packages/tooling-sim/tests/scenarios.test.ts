@@ -100,3 +100,50 @@ test("a negative rerun that still passes fails the run", async () => {
     assert.match(run.stdout, /sim scenarios failed .*: scenarios T02\n$/);
   });
 });
+
+// Why: an expected rejection must be the tool's "does not accept"; any other failure (an unknown
+// event, a bad argument) is a broken step, not the rejection the scenario claims.
+test("a rejection the tool reports for another reason fails the run", async () => {
+  await withWorkspace((root) => {
+    setUp(
+      root,
+      readFileSync(SCENARIO, "utf8").replace(
+        '{ "i": "lt", "e": "commit", "reject": true }',
+        '{ "i": "lt", "e": "no_such_event", "reject": true }',
+      ),
+    );
+    const run = sim("scenarios", "--root", root);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(run.stdout, /lt\(logical_turn\): !! UNEXPECTED: step 1: unknown event "no_such_event"/);
+  });
+});
+
+// Why: two guarded transitions can share source, event and target; coverage counts each by its
+// transition id, or a scenario seems to cover a guard it never took.
+test("coverage counts transitions that share source, event and target separately", async () => {
+  await withWorkspace((root) => {
+    const pair = {
+      initial: "open",
+      states: ["open", "shut"],
+      final: ["shut"],
+      events: ["close"],
+      transitions: [
+        { from: "open", event: "close", to: "shut", guard: "forced" },
+        { from: "open", event: "close", to: "shut", guard: "asked" },
+      ],
+    };
+    const scenario = {
+      id: "T03",
+      source: "test",
+      title: "Closing when asked",
+      instances: { d: { m: "pair" } },
+      steps: [{ i: "d", e: "close", g: { forced: false, asked: true }, expect: "shut" }],
+      mustHold: [],
+    };
+    setUp(root, JSON.stringify(scenario), ROWS, []);
+    writeFileSync(join(root, "packages/tooling-sim/machines/domain-runs/pair.machine.json"), JSON.stringify(pair));
+    const run = sim("scenarios", "--root", root);
+    assert.equal(run.status, 0, run.stdout);
+    assert.match(run.stdout, /\| pair \| 1\/2 \|\n/);
+  });
+});
