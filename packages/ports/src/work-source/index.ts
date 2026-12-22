@@ -44,7 +44,7 @@ export type WorkSourceEffectClass = (typeof WORK_SOURCE_EFFECT_CLASSES)[number];
 /** What a work-source connector declares about its supported features. */
 export interface WorkSourceCapabilities {
   readonly port: "work-source";
-  /** The connector's unit name, for example `connector-linear`. */
+  /** The connector's unit name, for example `connector-tracker`. */
   readonly connector: string;
   readonly webhooks: boolean;
   readonly polling: boolean;
@@ -324,11 +324,11 @@ export interface WorkSourceIssue {
   readonly relations: readonly WorkSourceRelation[];
 }
 
-/** Issue lookup key: opaque tracker ID or human-facing key (such as `ACH-159`). */
+/** Issue lookup key: opaque tracker ID or human-facing key (such as `ISS-123`). */
 export type WorkSourceIssueRef =
   { readonly kind: "id"; readonly id: string } | { readonly kind: "identifier"; readonly identifier: string };
 
-/** Bounded Relay-paginated query for `listIssues` within allowed teams (`limit <= 50`). */
+/** Bounded cursor-paginated query for `listIssues` within allowed teams (`limit <= 50`). */
 export interface ListIssuesQuery {
   readonly teamIds?: readonly string[];
   readonly projectId?: string;

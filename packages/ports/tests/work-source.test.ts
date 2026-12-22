@@ -43,6 +43,8 @@ import {
   type ConformanceSeedCommentInput,
   type ConformanceSeedIssueInput,
   type ConformanceSeedRelationInput,
+  type ConformanceWebhookEventSpec,
+  type ConformanceWebhookFixtures,
   type ConformanceWorkSource,
   type WorkSourceFaultMode,
   type WorkSourceSecretCanaries,
@@ -98,6 +100,17 @@ function isRelationType(value: unknown): value is WorkSourceRelationType {
 
 function isWebhookAction(value: unknown): value is WebhookAction {
   return value === "create" || value === "update" || value === "remove";
+}
+
+function hasExactMarker(text: string, markerKey: string): boolean {
+  return text.includes(`<!-- factory:key=${markerKey} -->`) || text.includes(`[factory:key=${markerKey}]`);
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const sortedA = [...a].sort();
+  const sortedB = [...b].sort();
+  return sortedA.every((item, idx) => item === sortedB[idx]);
 }
 
 const EXPECTED_PAYLOAD_KIND: Readonly<Record<WorkSourceEffectClass, WorkSourceRenderPayload["kind"]>> = {
@@ -420,8 +433,23 @@ interface TeamLiveState {
 
 const POLL_PAGE_SIZE = 25;
 
-async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promise<ConformanceWorkSource> {
-  const instanceId = "linear-main";
+interface StubOptions {
+  readonly webhooks?: boolean;
+  readonly polling?: boolean;
+  readonly blockingRelations?: boolean;
+  readonly clientSuppliedIds?: boolean;
+}
+
+async function openInMemoryWorkSource(
+  canaries: WorkSourceSecretCanaries,
+  options: StubOptions = {},
+): Promise<ConformanceWorkSource> {
+  const webhooksEnabled = options.webhooks ?? true;
+  const pollingEnabled = options.polling ?? true;
+  const blockingRelationsEnabled = options.blockingRelations ?? true;
+  const clientSuppliedIdsEnabled = options.clientSuppliedIds ?? true;
+
+  const instanceId = "tracker-main";
   const organizationId = "org-1";
   const otherOrganizationId = "org-2";
   const inScopeTeamId = "team-in-1";
@@ -430,6 +458,7 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
   const allowedTeams = new Set([inScopeTeamId, secondInScopeTeamId]);
 
   let fault: WorkSourceFaultMode | null = null;
+  let dispatchCount = 0;
   let clockMs = 1_700_000_000_000;
   let seq = 1;
   const nextSeq = (): number => {
@@ -505,8 +534,8 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
         sourceObjectId: objectId,
         objectKind: "issue",
         sourceRevision: revision,
-        verdict: "attributed",
-        author: { authorAccountId: "app-factory", actorKind: "app" },
+        verdict: "unattributed",
+        unattributedReason: "bot_or_delegated",
       };
     }
     if (author.groupedHistory === true) {
@@ -581,8 +610,8 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
         sourceObjectId: commentId,
         objectKind: "comment",
         sourceRevision: revision,
-        verdict: "attributed",
-        author: { authorAccountId: "app-factory", actorKind: "app" },
+        verdict: "unattributed",
+        unattributedReason: "bot_or_delegated",
       };
     }
     if (author.accountId === null || author.actorKind === "unknown") {
@@ -694,11 +723,11 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
     capabilities: () => ({
       port: "work-source",
       connector: "connector-work-source-stub",
-      webhooks: true,
-      polling: true,
-      clientSuppliedIds: true,
+      webhooks: webhooksEnabled,
+      polling: pollingEnabled,
+      clientSuppliedIds: clientSuppliedIdsEnabled,
       perRevisionAuthor: true,
-      blockingRelations: true,
+      blockingRelations: blockingRelationsEnabled,
       milestones: true,
     }),
 
@@ -844,11 +873,14 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
     },
 
     authenticateWebhook: async (input: WebhookAuthenticateInput): Promise<WorkSourceResult<WebhookAuthOutcome>> => {
+      if (!webhooksEnabled) {
+        return err({ kind: "unsupported", capability: "webhooks", reason: "webhooks are disabled on this connector" });
+      }
       const secret = await getWebhookSecret();
-      const rawSigHeader = input.headers["linear-signature"] ?? input.headers["Linear-Signature"];
+      const rawSigHeader = input.headers["x-tracker-signature"] ?? input.headers["X-Tracker-Signature"];
       const signature = typeof rawSigHeader === "string" ? rawSigHeader : undefined;
       if (signature === undefined || !/^[0-9a-f]{64}$/.test(signature)) {
-        return err({ kind: "invalid_signature", reason: "missing or non-64-lowercase-hex Linear-Signature header" });
+        return err({ kind: "invalid_signature", reason: "missing or non-64-lowercase-hex signature header" });
       }
       const expectedMac = createHmac("sha256", secret).update(input.rawBody).digest();
       const providedMac = Buffer.from(signature, "hex");
@@ -931,7 +963,7 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
         };
       }
 
-      const rawDelivery = input.headers["linear-delivery"] ?? input.headers["Linear-Delivery"];
+      const rawDelivery = input.headers["x-tracker-delivery"] ?? input.headers["X-Tracker-Delivery"];
       return ok({
         kind: "authenticated",
         event: {
@@ -947,6 +979,9 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
     },
 
     resolveWebhookScope: async (event: AuthenticatedWebhookEvent): Promise<WorkSourceResult<WebhookScopeOutcome>> => {
+      if (!webhooksEnabled) {
+        return err({ kind: "unsupported", capability: "webhooks", reason: "webhooks are disabled on this connector" });
+      }
       const activeFault = checkFault();
       if (activeFault !== null) return err(activeFault);
 
@@ -1013,6 +1048,9 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
     },
 
     pollChanges: async (cursor: PollCursor): Promise<WorkSourceResult<PollBatch>> => {
+      if (!pollingEnabled) {
+        return err({ kind: "unsupported", capability: "polling", reason: "polling is disabled on this connector" });
+      }
       const activeFault = checkFault();
       if (activeFault !== null) return err(activeFault);
 
@@ -1128,6 +1166,13 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
     createIssue: async (input) => {
       const invalidRendered = verifyRendered(input.rendered, "create_issue");
       if (invalidRendered !== null) return err(invalidRendered);
+      if (input.clientIssueId !== undefined && !clientSuppliedIdsEnabled) {
+        return err({
+          kind: "unsupported",
+          capability: "clientSuppliedIds",
+          reason: "client-supplied issue IDs are not supported",
+        });
+      }
       if (input.clientIssueId !== undefined && !UUID_V4.test(input.clientIssueId)) {
         return err({ kind: "invalid_input", field: "clientIssueId", reason: "clientIssueId must be lowercase UUIDv4" });
       }
@@ -1141,6 +1186,7 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
       const activeFault = checkFault();
       if (activeFault !== null) return err(activeFault);
 
+      dispatchCount += 1;
       const id = input.clientIssueId ?? `00000000-0000-4000-8000-${String(nextSeq()).padStart(12, "0")}`;
       if (issues.has(id)) {
         return err({ kind: "conflict", resource: "issue", message: "issue ID already exists" });
@@ -1150,7 +1196,7 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
       if (!stateCheck.ok) return stateCheck;
       const now = nextNow();
       const sourceRevision = `rev-${now}`;
-      const identifier = `ACH-${nextSeq()}`;
+      const identifier = `ISS-${nextSeq()}`;
       const stored: StoredIssue = {
         id,
         identifier,
@@ -1169,6 +1215,13 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
         authorship: computeIssueAuthorship(id, sourceRevision, undefined),
       };
       issues.set(id, stored);
+      if (fault === "post_commit_ambiguous") {
+        return err({
+          kind: "ambiguous_uncertain",
+          operation: "createIssue",
+          reason: "response lost after remote commit",
+        });
+      }
       return ok({ issueId: id, identifier, teamId: fields.teamId, sourceRevision, updatedAtMs: now });
     },
 
@@ -1186,6 +1239,7 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
       const activeFault = checkFault();
       if (activeFault !== null) return err(activeFault);
 
+      dispatchCount += 1;
       const now = nextNow();
       const sourceRevision = `rev-${now}`;
       const nextMilestone = fields.milestoneId === null ? undefined : (fields.milestoneId ?? existing.milestoneId);
@@ -1202,6 +1256,13 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
         authorship: computeIssueAuthorship(existing.id, sourceRevision, undefined),
       };
       issues.set(existing.id, updated);
+      if (fault === "post_commit_ambiguous") {
+        return err({
+          kind: "ambiguous_uncertain",
+          operation: "updateIssue",
+          reason: "response lost after remote commit",
+        });
+      }
       return ok({
         issueId: updated.id,
         identifier: updated.identifier,
@@ -1221,6 +1282,7 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
       const activeFault = checkFault();
       if (activeFault !== null) return err(activeFault);
 
+      dispatchCount += 1;
       const now = nextNow();
       const sourceRevision = `rev-${now}`;
       const updated: StoredIssue = {
@@ -1228,8 +1290,16 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
         stateId: input.stateId,
         updatedAtMs: now,
         sourceRevision,
+        authorship: computeIssueAuthorship(existing.id, sourceRevision, undefined),
       };
       issues.set(existing.id, updated);
+      if (fault === "post_commit_ambiguous") {
+        return err({
+          kind: "ambiguous_uncertain",
+          operation: "updateIssueStatus",
+          reason: "response lost after remote commit",
+        });
+      }
       return ok({
         issueId: updated.id,
         identifier: updated.identifier,
@@ -1253,6 +1323,7 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
       const activeFault = checkFault();
       if (activeFault !== null) return err(activeFault);
 
+      dispatchCount += 1;
       const now = nextNow();
       const commentId = `cmt-${nextSeq()}`;
       const sourceRevision = `rev-${now}`;
@@ -1267,12 +1338,33 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
         authorship: computeCommentAuthorship(commentId, sourceRevision, null, undefined),
       };
       commentsByIssue.set(existing.id, [...(commentsByIssue.get(existing.id) ?? []), comment]);
+      if (fault === "post_commit_ambiguous") {
+        return err({
+          kind: "ambiguous_uncertain",
+          operation: "createComment",
+          reason: "response lost after remote commit",
+        });
+      }
       return ok({ commentId, issueId: existing.id, sourceRevision, updatedAtMs: now });
     },
 
     createBlockingRelation: async (input) => {
+      if (!blockingRelationsEnabled) {
+        return err({
+          kind: "unsupported",
+          capability: "blockingRelations",
+          reason: "blocking relations are not supported",
+        });
+      }
       if (input.issueId === input.relatedIssueId) {
         return err({ kind: "invalid_input", field: "relatedIssueId", reason: "an issue cannot block itself" });
+      }
+      if (input.clientRelationId !== undefined && !clientSuppliedIdsEnabled) {
+        return err({
+          kind: "unsupported",
+          capability: "clientSuppliedIds",
+          reason: "client-supplied relation IDs are not supported",
+        });
       }
       if (input.clientRelationId !== undefined && !UUID_V4.test(input.clientRelationId)) {
         return err({
@@ -1316,6 +1408,7 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
           relationType: "blocks",
         });
       }
+      dispatchCount += 1;
       const relationId = input.clientRelationId ?? `00000000-0000-4000-9000-${String(nextSeq()).padStart(12, "0")}`;
       relations.push({
         id: relationId,
@@ -1323,6 +1416,13 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
         relatedIssueId: input.relatedIssueId,
         type: "blocks",
       });
+      if (fault === "post_commit_ambiguous") {
+        return err({
+          kind: "ambiguous_uncertain",
+          operation: "createBlockingRelation",
+          reason: "response lost after remote commit",
+        });
+      }
       return ok({
         relationId,
         issueId: input.issueId,
@@ -1350,11 +1450,12 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
           if (candidate !== undefined && allowedTeams.has(candidate.teamId)) found = candidate;
         }
         if (found === undefined && query.markerKey !== undefined) {
+          const targetMarkerKey = query.markerKey;
           found = [...issues.values()].find(
             (candidate) =>
               allowedTeams.has(candidate.teamId) &&
               (query.teamId === undefined || candidate.teamId === query.teamId) &&
-              candidate.description.includes(`factory:key=${query.markerKey}`),
+              hasExactMarker(candidate.description, targetMarkerKey),
           );
         }
         if (found === undefined) {
@@ -1363,8 +1464,14 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
         if (query.expectedRendered !== undefined && query.expectedRendered.renderedFields.kind === "create_issue") {
           const exp = query.expectedRendered.renderedFields;
           const mismatched: string[] = [];
+          if (found.teamId !== exp.teamId) mismatched.push("teamId");
           if (found.title !== exp.title) mismatched.push("title");
           if (found.description !== exp.description) mismatched.push("description");
+          if (exp.stateId !== undefined && found.stateId !== exp.stateId) mismatched.push("stateId");
+          if (exp.priority !== undefined && found.priority !== exp.priority) mismatched.push("priority");
+          if (exp.milestoneId !== undefined && found.milestoneId !== exp.milestoneId) mismatched.push("milestoneId");
+          if (exp.projectId !== undefined && found.projectId !== exp.projectId) mismatched.push("projectId");
+          if (exp.labelIds !== undefined && !sameStringList(found.labelIds, exp.labelIds)) mismatched.push("labelIds");
           if (mismatched.length > 0) {
             return ok({
               variant: "present_conflicting",
@@ -1390,6 +1497,12 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
           const exp = query.expectedRendered.renderedFields;
           if (exp.title !== undefined && found.title !== exp.title) mismatched.push("title");
           if (exp.description !== undefined && found.description !== exp.description) mismatched.push("description");
+          if (exp.priority !== undefined && found.priority !== exp.priority) mismatched.push("priority");
+          if (exp.labelIds !== undefined && !sameStringList(found.labelIds, exp.labelIds)) mismatched.push("labelIds");
+          if (exp.milestoneId !== undefined) {
+            const expectedMilestone = exp.milestoneId === null ? undefined : exp.milestoneId;
+            if (found.milestoneId !== expectedMilestone) mismatched.push("milestoneId");
+          }
         }
         if (mismatched.length > 0) {
           return ok({
@@ -1408,7 +1521,7 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
           return err({ kind: "not_found", resource: "issue", id: query.issueId });
         }
         const list = commentsByIssue.get(parent.id) ?? [];
-        const found = list.find((comment) => comment.body.includes(`factory:key=${query.markerKey}`));
+        const found = list.find((comment) => hasExactMarker(comment.body, query.markerKey));
         if (found === undefined) {
           return ok({ variant: "absent", authoritative: false, observedAtMs });
         }
@@ -1423,6 +1536,14 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
           }
         }
         return ok({ variant: "present_matching", targetId: found.id, observedAtMs });
+      }
+
+      if (!blockingRelationsEnabled) {
+        return err({
+          kind: "unsupported",
+          capability: "blockingRelations",
+          reason: "blocking relations are not supported",
+        });
       }
 
       const left = issues.get(query.issueId);
@@ -1465,6 +1586,73 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
     },
   };
 
+  const encodeBytes = (text: string): Uint8Array => new TextEncoder().encode(text);
+  const signBytes = (rawBody: Uint8Array): string =>
+    createHmac("sha256", canaries.webhookSecret).update(rawBody).digest("hex");
+
+  const webhookFixtures: ConformanceWebhookFixtures | undefined = webhooksEnabled
+    ? {
+        buildEvent: (spec: ConformanceWebhookEventSpec, opts = {}) => {
+          const nowMs = opts.nowMs ?? 1_700_001_000_000;
+          const webhookTimestamp = spec.timestampMs ?? nowMs;
+          const orgId = spec.organizationId ?? organizationId;
+          let wire: Record<string, unknown>;
+          switch (spec.kind) {
+            case "issue":
+              wire = {
+                action: spec.action,
+                type: "Issue",
+                organizationId: orgId,
+                webhookTimestamp,
+                data: { id: spec.id, ...(spec.teamId !== undefined ? { teamId: spec.teamId } : {}) },
+              };
+              break;
+            case "comment":
+              wire = {
+                action: spec.action,
+                type: "Comment",
+                organizationId: orgId,
+                webhookTimestamp,
+                data: { id: spec.id, issueId: spec.issueId },
+              };
+              break;
+            case "relation":
+              wire = {
+                action: spec.action,
+                type: "IssueRelation",
+                organizationId: orgId,
+                webhookTimestamp,
+                data: { id: spec.id, issueId: spec.issueId, relatedIssueId: spec.relatedIssueId },
+              };
+              break;
+            case "unsupported_entity":
+              wire = {
+                action: spec.action,
+                type: "Cycle",
+                organizationId: orgId,
+                webhookTimestamp,
+                data: { id: spec.id },
+              };
+              break;
+          }
+          const rawBody = encodeBytes(JSON.stringify(wire));
+          const sigMode = opts.signature ?? "valid";
+          const headers: Record<string, string> = {};
+          if (sigMode === "valid") headers["x-tracker-signature"] = signBytes(rawBody);
+          else if (sigMode === "invalid") headers["x-tracker-signature"] = "0".repeat(64);
+          if (opts.deliveryId !== undefined) headers["x-tracker-delivery"] = opts.deliveryId;
+          return { rawBody, headers, nowMs };
+        },
+        buildMalformed: ({ nowMs, signature }) => {
+          const rawBody = encodeBytes("{not-valid-json");
+          const headers: Record<string, string> = {};
+          if (signature === "valid") headers["x-tracker-signature"] = signBytes(rawBody);
+          else if (signature === "invalid") headers["x-tracker-signature"] = "0".repeat(64);
+          return { rawBody, headers, nowMs };
+        },
+      }
+    : undefined;
+
   return {
     source,
     instanceId,
@@ -1474,10 +1662,13 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
     secondInScopeTeamId,
     outOfScopeTeamId,
     workflowStateIdsByCategory,
+    ...(webhookFixtures !== undefined ? { webhooks: webhookFixtures } : {}),
+    mutationDispatchCount: () => dispatchCount,
     seedIssue: async (input: ConformanceSeedIssueInput) => {
       const id = input.id ?? `00000000-0000-4000-8000-${String(nextSeq()).padStart(12, "0")}`;
-      const identifier = `ACH-${nextSeq()}`;
+      const identifier = `ISS-${nextSeq()}`;
       const now = input.updatedAtMs ?? nextNow();
+      if (now > clockMs) clockMs = now;
       const sourceRevision = `rev-${now}`;
       const stateId = input.stateId ?? `${input.teamId}-state-unstarted`;
       issues.set(id, {
@@ -1500,6 +1691,7 @@ async function openInMemoryWorkSource(canaries: WorkSourceSecretCanaries): Promi
     seedComment: async (input: ConformanceSeedCommentInput) => {
       const id = input.id ?? `cmt-${nextSeq()}`;
       const now = input.updatedAtMs ?? nextNow();
+      if (now > clockMs) clockMs = now;
       const sourceRevision = `rev-${now}`;
       const editedAtMs = input.editedAtMs ?? null;
       const comment: StoredComment = {
@@ -1571,3 +1763,6 @@ test("work-source exports exact lowercase UUIDv4, safe marker-key grammars and c
 });
 
 workSourceConformance("in-memory-stub", openInMemoryWorkSource);
+workSourceConformance("polling-only-stub", (canaries) =>
+  openInMemoryWorkSource(canaries, { webhooks: false, blockingRelations: false, clientSuppliedIds: false }),
+);
