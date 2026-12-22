@@ -1,7 +1,7 @@
 # AppArmor profile for sandbox-agy, on hosts with AppArmor (profile.json `exceptions`).
 # It is Docker's default profile (github.com/moby/profiles, apparmor/template.go, Apache-2.0),
-# rendered for this name, with one change: `deny mount,` became the four mounts agy's own
-# sandbox makes inside the namespaces it creates (measured with strace), and no other. A mount
+# rendered for this name, with one change: `deny mount,` became the mounts and the pivot_root agy's
+# own sandbox makes inside the namespaces it creates (measured with strace), and no other. A mount
 # in the container's own namespaces still fails: every capability is dropped. Load it on the
 # host before a run:
 #   sudo apparmor_parser -r -W images/sandbox-agy/apparmor
@@ -40,6 +40,11 @@ profile sandbox-agy flags=(attach_disconnected,mediate_deleted) {
   mount fstype=tmpfs options=(rw) -> /dev/shm/,
   mount fstype=tmpfs options=(rw) -> /dev/shm/setup/root/,
   mount fstype=proc options=(rw,nosuid,nodev,noexec) -> /dev/shm/setup/root/proc/,
+  # What a command's sandbox adds, under its new root only.
+  mount options=(rw,rbind) -> /dev/shm/setup/root/**,
+  mount fstype=tmpfs options=(rw,nosuid,nodev) -> /dev/shm/setup/root/**,
+  mount options=(ro,remount,bind) -> /dev/shm/setup/root/{,**},
+  pivot_root oldroot=/dev/shm/setup/root/ /dev/shm/setup/root/,
 
   deny /sys/[^f]*/** wklx,
   deny /sys/f[^s]*/** wklx,

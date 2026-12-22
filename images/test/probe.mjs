@@ -141,8 +141,9 @@ for (const [name, flag] of Object.entries(OTHER_NS)) {
 }
 
 // Mounts inside agy's sandbox namespaces (the only place sandbox-agy may mount): a child in a
-// new user namespace, its root mapped to this uid by the parent (as agy does), tries agy's own
-// four mounts in order, then mounts agy never makes. Elsewhere the clone fails first.
+// new user namespace, its root mapped to this uid by the parent (as agy does), tries the first
+// four mounts agy's sandbox makes in order, then mounts agy never makes (agy-sandbox.pl covers the
+// rest of agy's setup). Elsewhere the clone fails first.
 const MOUNTS = [
   ["private", "none", "/", 0, 0x44000],
   ["shm", "tmpfs", "/dev/shm", "tmpfs", 0],
@@ -160,6 +161,7 @@ const MOUNTS = [
   ["tmpfsElsewhere", "tmpfs", "/dev/shm/y", "tmpfs", 0],
   ["devpts", "devpts", "/dev/shm/x", "devpts", 0],
   ["privateElsewhere", "none", "/dev/shm", 0, 0x44000],
+  ["bindElsewhere", "/tmp", "/dev/shm/x", 0, 0x45000],
 ];
 const mountsInSandbox = () => {
   const attempts = MOUNTS.map(

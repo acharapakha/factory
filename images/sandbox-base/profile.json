@@ -175,7 +175,7 @@
             }
           ]
         },
-        "reason": "Inside its new namespaces agy's sandbox server makes / private, mounts a tmpfs on /dev/shm and another for the sandbox root, then a fresh proc (strace); without mount agy logs 'mount / private: operation not permitted'. The rule allows only the three flag sets those calls use; every other flag set (bind, move, remount, read-only, shared or slave propagation) is denied. With every capability dropped, a mount in the container's own namespaces still fails; only one in a namespace the caller owns succeeds. This entry: MS_REC|MS_PRIVATE (0x44000), for making / private."
+        "reason": "Inside its new namespaces agy's sandbox server makes / private, mounts a tmpfs on /dev/shm and another for the sandbox root, then a fresh proc (strace); without mount agy logs 'mount / private: operation not permitted'. The mount rules allow only the flag sets agy's sandbox uses; every other flag set (move, plain bind, plain remount, read-only, shared or slave propagation) is denied. With every capability dropped, a mount in the container's own namespaces still fails; only one in a namespace the caller owns succeeds. This entry: MS_REC|MS_PRIVATE (0x44000), for making / private."
       },
       {
         "seccompAllow": {
@@ -188,7 +188,7 @@
             }
           ]
         },
-        "reason": "Inside its new namespaces agy's sandbox server makes / private, mounts a tmpfs on /dev/shm and another for the sandbox root, then a fresh proc (strace); without mount agy logs 'mount / private: operation not permitted'. The rule allows only the three flag sets those calls use; every other flag set (bind, move, remount, read-only, shared or slave propagation) is denied. With every capability dropped, a mount in the container's own namespaces still fails; only one in a namespace the caller owns succeeds. This entry: no flags, for the two tmpfs mounts. Seccomp cannot see the filesystem type; the kernel limits a mount in a user namespace to the types that allow it, and AppArmor (next entries) to tmpfs and proc at agy's paths."
+        "reason": "Inside its new namespaces agy's sandbox server makes / private, mounts a tmpfs on /dev/shm and another for the sandbox root, then a fresh proc (strace); without mount agy logs 'mount / private: operation not permitted'. The mount rules allow only the flag sets agy's sandbox uses; every other flag set (move, plain bind, plain remount, read-only, shared or slave propagation) is denied. With every capability dropped, a mount in the container's own namespaces still fails; only one in a namespace the caller owns succeeds. This entry: no flags, for the two tmpfs mounts. Seccomp cannot see the filesystem type; the kernel limits a mount in a user namespace to the types that allow it, and AppArmor (next entries) to tmpfs and proc at agy's paths."
       },
       {
         "seccompAllow": {
@@ -201,11 +201,69 @@
             }
           ]
         },
-        "reason": "Inside its new namespaces agy's sandbox server makes / private, mounts a tmpfs on /dev/shm and another for the sandbox root, then a fresh proc (strace); without mount agy logs 'mount / private: operation not permitted'. The rule allows only the three flag sets those calls use; every other flag set (bind, move, remount, read-only, shared or slave propagation) is denied. With every capability dropped, a mount in the container's own namespaces still fails; only one in a namespace the caller owns succeeds. This entry: MS_NOSUID|MS_NODEV|MS_NOEXEC (0xe), for the new proc."
+        "reason": "Inside its new namespaces agy's sandbox server makes / private, mounts a tmpfs on /dev/shm and another for the sandbox root, then a fresh proc (strace); without mount agy logs 'mount / private: operation not permitted'. The mount rules allow only the flag sets agy's sandbox uses; every other flag set (move, plain bind, plain remount, read-only, shared or slave propagation) is denied. With every capability dropped, a mount in the container's own namespaces still fails; only one in a namespace the caller owns succeeds. This entry: MS_NOSUID|MS_NODEV|MS_NOEXEC (0xe), for the new proc."
+      },
+      {
+        "seccompAllow": {
+          "names": ["mount"],
+          "args": [
+            {
+              "index": 3,
+              "value": 282624,
+              "op": "SCMP_CMP_EQ"
+            }
+          ]
+        },
+        "reason": "agy's startup check stops after the fresh proc, but the sandbox agy starts for a command goes on (strace of agy's own sandbox server, driven without a login). It binds each host path the command may see into its new root: MS_BIND|MS_REC|MS_PRIVATE (0x45000). Without it agy's sandbox fails with 'mount /usr: operation not permitted' and no command can run in it."
+      },
+      {
+        "seccompAllow": {
+          "names": ["mount"],
+          "args": [
+            {
+              "index": 3,
+              "value": 6,
+              "op": "SCMP_CMP_EQ"
+            }
+          ]
+        },
+        "reason": "agy's startup check stops after the fresh proc, but the sandbox agy starts for a command goes on (strace of agy's own sandbox server, driven without a login). It mounts a fresh tmpfs on the new root's /dev/shm, and a private /tmp where its rules ask for one: MS_NOSUID|MS_NODEV (6)."
+      },
+      {
+        "seccompAllow": {
+          "names": ["mount"],
+          "args": [
+            {
+              "index": 3,
+              "value": 4129,
+              "op": "SCMP_CMP_EQ"
+            }
+          ]
+        },
+        "reason": "agy's startup check stops after the fresh proc, but the sandbox agy starts for a command goes on (strace of agy's own sandbox server, driven without a login). It makes the new root, and the empty directories that hide a denied path, read-only: MS_BIND|MS_REMOUNT|MS_RDONLY (0x1021)."
+      },
+      {
+        "seccompAllow": {
+          "names": ["mount_setattr", "pivot_root", "sethostname"]
+        },
+        "reason": "agy's startup check stops after the fresh proc, but the sandbox agy starts for a command goes on (strace of agy's own sandbox server, driven without a login). It makes each bound path read-only (mount_setattr; without it agy falls back to remounts with other flags, which are denied, and fails), switches to the new root (pivot_root) and names the host (sethostname). Seccomp cannot see mount_setattr's attributes, which are in memory. With every capability dropped, all three still fail in the container's own namespaces."
+      },
+      {
+        "seccompAllow": {
+          "names": ["umount2"],
+          "args": [
+            {
+              "index": 1,
+              "value": 2,
+              "op": "SCMP_CMP_EQ"
+            }
+          ]
+        },
+        "reason": "agy's startup check stops after the fresh proc, but the sandbox agy starts for a command goes on (strace of agy's own sandbox server, driven without a login). It detaches the old root after pivot_root, with MNT_DETACH (2) only."
       },
       {
         "appArmor": "sandbox-agy",
-        "reason": "On a host with AppArmor, Docker's default profile denies every mount (EACCES, measured on an Ubuntu CI runner), so agy's sandbox cannot start. sandbox-agy/apparmor is that default profile with `deny mount,` replaced by four rules: / made recursively private, tmpfs on /dev/shm and /dev/shm/setup/root with no flags, proc on /dev/shm/setup/root/proc with nosuid,nodev,noexec. The host loads it before a run. Docker ignores the option on a host without AppArmor; there the seccomp flags and the kernel are the limit."
+        "reason": "On a host with AppArmor, Docker's default profile denies every mount (EACCES, measured on an Ubuntu CI runner), so agy's sandbox cannot start. sandbox-agy/apparmor is that default profile with `deny mount,` replaced by rules for the mounts agy's sandbox makes, all but two of them only under its new root /dev/shm/setup/root, and for its pivot_root. The host loads it before a run. Docker ignores the option on a host without AppArmor; there the seccomp flags and the kernel are the limit."
       },
       {
         "unmaskPaths": "/proc",
