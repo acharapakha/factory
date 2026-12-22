@@ -3,14 +3,67 @@
 # settings file (--setting-sources ""): an agent can write all three (in $HOME and the
 # workspace), and a hook, apiKeyHelper or env entry there would run on the next start.
 # Only the managed settings and MCP config in /etc/claude-code (read-only root) apply,
-# plus the flags the adapter passes. A caller that tries to choose the sources is refused.
+# plus the flags the adapter passes. The image also owns the web tool exclusions.
 set -eu
+# The profile entrypoint accepts only this launcher, then runs the base rewrite hook.
+if [ "${0##*/}" = sandbox-entry ]; then
+  case ${1-} in
+    claude | /usr/local/bin/claude) shift ;;
+    *) echo "sandbox-claude: expected claude launcher" >&2; exit 2 ;;
+  esac
+  exec /usr/local/bin/sandbox-rewrite /usr/local/bin/claude "$@"
+fi
+# Claude Code 2.1.354 launch options. Required values can start with a dash.
+# Optional values and further variadic values stop at the next option, so only
+# consume the first required value. -p is a switch, not a prompt argument.
+unknown() {
+  printf 'sandbox-claude: unknown option %s (use -- before a prompt)\n' "$1" >&2
+  exit 2
+}
+value=false
 for arg in "$@"; do
+  if $value; then value=false; continue; fi
   case $arg in
-    --setting-sources | --setting-sources=*)
-      echo "sandbox-claude: --setting-sources is fixed by the image" >&2
-      exit 2
-      ;;
+    --) break ;;
+    --*)
+      option=${arg%%=*}
+      case $option in
+        --setting-sources | --disallowedTools | --disallowed-tools)
+          echo "sandbox-claude: $option is fixed by the image" >&2
+          exit 2 ;;
+        --add-dir | --agent | --agents | --allowedTools | --allowed-tools | --append-system-prompt | \
+        --autocompact | --betas | --debug-file | --effort | --environment | --fallback-model | --file | \
+        --input-format | --json-schema | --max-budget-usd | --mcp-config | --model | --name | \
+        --output-format | --permission-mode | --permission-prompts | --plugin-dir | --plugin-url | \
+        --remote-control-session-name-prefix | --session-id | --settings | --system-prompt | \
+        --system-prompt-snapshot | --tools | --max-turns | --permission-prompt-tool | \
+        --system-prompt-file | --append-system-prompt-file)
+          if [ "$arg" = "$option" ]; then value=true; fi ;;
+        --cloud | --debug | --from-pr | --prompt-suggestions | --remote-control | --resume | --teleport | --worktree) ;;
+        --allow-account-switch | --allow-dangerously-skip-permissions | --ax-screen-reader | --bg | --background | \
+        --bare | --brief | --chrome | --continue | --dangerously-skip-permissions | --desktop | --disable-slash-commands | \
+        --debug-to-stderr | --exclude-dynamic-system-prompt-sections | --fork-session | --forward-subagent-text | --help | --ide | \
+        --include-hook-events | --include-partial-messages | --no-chrome | --no-session-persistence | --print | \
+        --replay-user-messages | --restricted | --safe-mode | --strict-mcp-config | --tmux | --verbose | --version) ;;
+        *) unknown "$option" ;;
+      esac ;;
+    -?*)
+      rest=${arg#-}
+      while [ -n "$rest" ]; do
+        short=${rest%"${rest#?}"}
+        rest=${rest#?}
+        case $short in
+          n)
+            if [ -z "$rest" ]; then value=true; fi
+            break ;;
+          d | r | w) break ;;
+          c | h | p | v) ;;
+          *) unknown "-$short" ;;
+        esac
+      done ;;
   esac
 done
-exec /opt/claude-code/node_modules/.bin/claude --setting-sources "" "$@"
+# This shell re-exports PWD after sandbox-rewrite removed it.
+unset PWD
+# Terminate the variadic tool list with a fixed option so it cannot consume a prompt or subcommand.
+exec /opt/claude-code/node_modules/.bin/claude --disallowedTools WebSearch WebFetch --setting-sources "" "$@"
