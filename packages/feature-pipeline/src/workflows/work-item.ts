@@ -90,8 +90,10 @@ export async function WorkItemWorkflow(init: PipelineInit): Promise<PipelineStat
   });
 
   setHandler(receiveUpdate("pipeline.ownerCommand.v1"), (payload: unknown) => {
-    const action = payload === "pause" || payload === "resume" || payload === "cancel" ? payload : "pause";
-    const res = stepPipeline(state, { type: "owner_command", action });
+    if (payload !== "pause" && payload !== "resume" && payload !== "cancel") {
+      return { accepted: false, error: "invalid_owner_command_action" };
+    }
+    const res = stepPipeline(state, { type: "owner_command", action: payload });
     if (res.ok) {
       state = res.value.state;
       return { accepted: true, tag: state.item.tag };

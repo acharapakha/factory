@@ -66,7 +66,7 @@ Runs `WorkItemWorkflow`: it interprets the item's admitted graph with `domain-wo
 
 ## Interface
 
-- `./workflows`: `WorkItemWorkflow` (Temporal workflow entry), plus the pure workflow interpreter (`createPipelineState`, `stepPipeline`, `executeOperationStep`) used by both `WorkItemWorkflow` and deterministic scenario tests.
+- `./workflows`: `WorkItemWorkflow` (Temporal workflow entry), plus the pure workflow interpreter (`createPipelineState`, `stepPipeline`, `runOperationStep`) used by both `WorkItemWorkflow` and deterministic scenario tests.
 - `./api`: `OWNER_COMMAND_CONTRACT` and `prepareOwnerCommandDispatch` (pure command-dispatch descriptor; never imports Temporal).
 - All Temporal calls and handlers go through `src/workflows/generated/calls.ts`.
 
