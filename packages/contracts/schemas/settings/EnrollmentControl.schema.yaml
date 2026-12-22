@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:settings:EnrollmentControl:1
+title: EnrollmentControl
+$comment: "lifecycle: draft."
+description: Request verification, cancellation, or disablement of an allocated generation.
+type: object
+additionalProperties: false
+required: [projectId, variant, instanceId, generation]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  variant: { type: string, enum: [verify, cancel, disable] }
+  instanceId: { $ref: "urn:factory:common:Id:1" }
+  generation: { type: integer, minimum: 1, maximum: 9007199254740991 }

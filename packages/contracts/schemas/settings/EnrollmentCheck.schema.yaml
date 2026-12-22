@@ -1,0 +1,22 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:settings:EnrollmentCheck:1
+title: EnrollmentCheck
+$comment: "lifecycle: draft."
+description: Observed verification metadata for one enrollment generation and its configuration.
+type: object
+additionalProperties: false
+required: [projectId, instanceId, generation, configDigest, status, capabilities, observedAt]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  instanceId: { $ref: "urn:factory:common:Id:1" }
+  generation: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  configDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  status:
+    type: string
+    enum: [ok, pending_account, no_credential, wrong_identity, scope_mismatch, unsupported, unavailable]
+  capabilities:
+    type: array
+    uniqueItems: true
+    items: { $ref: "urn:factory:common:Id:1" }
+  observedAt: { $ref: "urn:factory:common:Instant:1" }
+  evidenceRef: { $ref: "urn:factory:common:Id:1" }

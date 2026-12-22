@@ -1,8 +1,12 @@
 import type { ErrorObject } from "ajv";
+import type { EnrollmentCheck } from "../types/settings/EnrollmentCheck.ts";
+import type { EnrollmentControl } from "../types/settings/EnrollmentControl.ts";
+import type { EnrollmentUploadRequest } from "../types/settings/EnrollmentUploadRequest.ts";
 import type { ItemExtensionReceipt } from "../types/settings/ItemExtensionReceipt.ts";
 import type { ItemExtensionRequest } from "../types/settings/ItemExtensionRequest.ts";
 import type { PolicyWidenDelta } from "../types/settings/PolicyWidenDelta.ts";
 import type { SettingsApplyPoint } from "../types/settings/SettingsApplyPoint.ts";
+import type { SettingsExplainRequest } from "../types/settings/SettingsExplainRequest.ts";
 import type { SettingsKey } from "../types/settings/SettingsKey.ts";
 import type { SettingsKeyProvenance } from "../types/settings/SettingsKeyProvenance.ts";
 import type { SettingsLayer } from "../types/settings/SettingsLayer.ts";
@@ -19,10 +23,14 @@ interface Validator<T> {
   errors?: ErrorObject[] | null;
 }
 
+export declare const validateEnrollmentCheck: Validator<EnrollmentCheck>;
+export declare const validateEnrollmentControl: Validator<EnrollmentControl>;
+export declare const validateEnrollmentUploadRequest: Validator<EnrollmentUploadRequest>;
 export declare const validateItemExtensionReceipt: Validator<ItemExtensionReceipt>;
 export declare const validateItemExtensionRequest: Validator<ItemExtensionRequest>;
 export declare const validatePolicyWidenDelta: Validator<PolicyWidenDelta>;
 export declare const validateSettingsApplyPoint: Validator<SettingsApplyPoint>;
+export declare const validateSettingsExplainRequest: Validator<SettingsExplainRequest>;
 export declare const validateSettingsKey: Validator<SettingsKey>;
 export declare const validateSettingsKeyProvenance: Validator<SettingsKeyProvenance>;
 export declare const validateSettingsLayer: Validator<SettingsLayer>;

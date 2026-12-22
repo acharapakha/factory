@@ -24,6 +24,7 @@ entries:
   - ./lease-store/conformance
   - ./resource-provider
   - ./resource-provider/conformance
+  - ./connector-resolver
 ---
 
 # ports (module)
@@ -95,6 +96,7 @@ The typed contracts the factory uses for any product a user might swap: trackers
 - `./lease-store/conformance` checks resource lifecycle, bundle atomicity and lock order, capacity, project isolation, request and heartbeat replay, deadline boundaries and atomic transition effects. Its connector fixture controls time and observes committed effects.
 - `./resource-provider` declares control-side resource hooks and issues non-secret references to generation-fenced access. Revocation must stop the live holder before reset can verify clean state.
 - `./resource-provider/conformance` checks fencing through live access, scoped registered hooks, and refused or ambiguous resets. Its connector fixture probes actual holder access and observes reset effects.
+- `./connector-resolver` exposes the type-only `ConnectorResolver<P>`. It takes a structural project ID and returns the bound port or a closed refusal.
 - Other ports join as entries when the parts that need them land.
 
 ## State

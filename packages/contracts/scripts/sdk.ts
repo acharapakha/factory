@@ -184,6 +184,7 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
       for (const name of targets) checks.push(`body.payload.${name} !== ${name}`);
       if (isObject(inputSchema?.properties) && Object.hasOwn(inputSchema.properties, "commandId"))
         checks.push("body.payload.commandId !== body.commandId");
+      if (o.operationId === "CreateProject") checks.push("body.payload.requestId !== body.commandId");
       checks.push("checkRules(body).length");
       bindings.push(
         "result.commandId === body.commandId",

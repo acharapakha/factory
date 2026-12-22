@@ -1,0 +1,11 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "enrollmentId": "enrollment-1",
+    "purpose": "other/key",
+    "commandId": "cmd-1",
+    "expectedRevision": "rev-1",
+    "nonceRef": "nonce-1"
+  },
+  "rejectedBy": "schema"
+}

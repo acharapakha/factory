@@ -636,6 +636,37 @@ function emit(
     enumOf("SettingsKey", "A key of the settings catalogue; a template key names the whole map.", all),
   );
 
+  const explainDescription = "Select one effective setting and optionally one member of a template key.";
+  out.push({
+    name: "SettingsExplainRequest",
+    schema: root("SettingsExplainRequest", explainDescription, {
+      $comment: "lifecycle: draft.",
+      type: "object",
+      additionalProperties: false,
+      required: ["scope", "key"],
+      properties: {
+        scope: { $ref: "urn:factory:common:Scope:1" },
+        machineId: { $ref: "urn:factory:common:Id:1" },
+        key: { $ref: urn("SettingsKey") },
+        member: { type: "string" },
+      },
+      anyOf: [
+        { properties: { member: false } },
+        ...keys.flatMap(({ name, mapKey }) =>
+          mapKey === undefined
+            ? []
+            : [{ properties: { key: { const: name }, member: { type: "string", pattern: mapKey } } }],
+        ),
+      ],
+    }),
+    ts:
+      'import type { Scope } from "../common/Scope.ts";\n' +
+      'import type { SettingsKey } from "./SettingsKey.ts";\n' +
+      'import type { TemplateSettingsKey } from "../../settings/keys.ts";\n' +
+      `${doc(explainDescription)}export type SettingsExplainRequest = { scope: Scope; machineId?: string } & (` +
+      "{ key: SettingsKey; member?: never } | { key: TemplateSettingsKey; member: string });\n",
+  });
+
   const valueTs = (k: Resolved, im: Imports): string => tsOf(k.entry.type, im);
   out.push(
     record(

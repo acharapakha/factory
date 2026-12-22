@@ -1,0 +1,10 @@
+{
+  "value": {
+    "scope": {
+      "projectId": "proj-1"
+    },
+    "key": "project.configuration",
+    "member": "lead"
+  },
+  "rejectedBy": "schema"
+}

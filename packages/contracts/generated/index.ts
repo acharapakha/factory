@@ -171,6 +171,7 @@ export type { TransitionRecordReceipt } from "./types/pipeline/TransitionRecordR
 export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordRequest.ts";
 export type { CreateProjectRequest } from "./types/projects/CreateProjectRequest.ts";
 export type { ProjectCreated } from "./types/projects/ProjectCreated.ts";
+export type { ProjectLifecycleCommand } from "./types/projects/ProjectLifecycleCommand.ts";
 export type { Publication } from "./types/publication/Publication.ts";
 export type { PublicationDisposition } from "./types/publication/PublicationDisposition.ts";
 export type { PublicationRef } from "./types/publication/PublicationRef.ts";
@@ -299,10 +300,14 @@ export type { TurnAbandonRequest } from "./types/session/TurnAbandonRequest.ts";
 export type { TurnExecution } from "./types/session/TurnExecution.ts";
 export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
 export type { TurnReservationRequest } from "./types/session/TurnReservationRequest.ts";
+export type { EnrollmentCheck } from "./types/settings/EnrollmentCheck.ts";
+export type { EnrollmentControl } from "./types/settings/EnrollmentControl.ts";
+export type { EnrollmentUploadRequest } from "./types/settings/EnrollmentUploadRequest.ts";
 export type { ItemExtensionReceipt } from "./types/settings/ItemExtensionReceipt.ts";
 export type { ItemExtensionRequest } from "./types/settings/ItemExtensionRequest.ts";
 export type { PolicyWidenDelta } from "./types/settings/PolicyWidenDelta.ts";
 export type { SettingsApplyPoint } from "./types/settings/SettingsApplyPoint.ts";
+export type { SettingsExplainRequest } from "./types/settings/SettingsExplainRequest.ts";
 export type { SettingsKey } from "./types/settings/SettingsKey.ts";
 export type { SettingsKeyProvenance } from "./types/settings/SettingsKeyProvenance.ts";
 export type { SettingsLayer } from "./types/settings/SettingsLayer.ts";
@@ -571,7 +576,11 @@ export {
   validateTransitionRecordReceipt,
   validateTransitionRecordRequest,
 } from "./validators/pipeline.js";
-export { validateCreateProjectRequest, validateProjectCreated } from "./validators/projects.js";
+export {
+  validateCreateProjectRequest,
+  validateProjectCreated,
+  validateProjectLifecycleCommand,
+} from "./validators/projects.js";
 export {
   validatePublication,
   validatePublicationDisposition,
@@ -717,10 +726,14 @@ export {
   validateTurnReservationRequest,
 } from "./validators/session.js";
 export {
+  validateEnrollmentCheck,
+  validateEnrollmentControl,
+  validateEnrollmentUploadRequest,
   validateItemExtensionReceipt,
   validateItemExtensionRequest,
   validatePolicyWidenDelta,
   validateSettingsApplyPoint,
+  validateSettingsExplainRequest,
   validateSettingsKey,
   validateSettingsKeyProvenance,
   validateSettingsLayer,

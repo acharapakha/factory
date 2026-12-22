@@ -1,0 +1,9 @@
+{
+  "value": {
+    "scope": {
+      "projectId": "proj-1"
+    },
+    "key": "project.bindings.{role}",
+    "member": "lead"
+  }
+}

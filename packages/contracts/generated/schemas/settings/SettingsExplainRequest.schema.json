@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:factory:settings:SettingsExplainRequest:1",
+  "title": "SettingsExplainRequest",
+  "description": "Select one effective setting and optionally one member of a template key.",
+  "$comment": "lifecycle: draft.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["scope", "key"],
+  "properties": {
+    "scope": {
+      "$ref": "urn:factory:common:Scope:1"
+    },
+    "machineId": {
+      "$ref": "urn:factory:common:Id:1"
+    },
+    "key": {
+      "$ref": "urn:factory:settings:SettingsKey:1"
+    },
+    "member": {
+      "type": "string"
+    }
+  },
+  "anyOf": [
+    {
+      "properties": {
+        "member": false
+      }
+    },
+    {
+      "properties": {
+        "key": {
+          "const": "project.work_types.{id}.pack_version"
+        },
+        "member": {
+          "type": "string",
+          "pattern": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+        }
+      }
+    },
+    {
+      "properties": {
+        "key": {
+          "const": "pack.work_type.{id}.migrate_in_flight"
+        },
+        "member": {
+          "type": "string",
+          "pattern": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+        }
+      }
+    },
+    {
+      "properties": {
+        "key": {
+          "const": "promotion.strategy.{kind}"
+        },
+        "member": {
+          "type": "string",
+          "pattern": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+        }
+      }
+    },
+    {
+      "properties": {
+        "key": {
+          "const": "work_type.{id}.loop_caps.{edge}"
+        },
+        "member": {
+          "type": "string",
+          "pattern": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+        }
+      }
+    },
+    {
+      "properties": {
+        "key": {
+          "const": "user.model_profiles.{id}"
+        },
+        "member": {
+          "type": "string",
+          "pattern": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+        }
+      }
+    },
+    {
+      "properties": {
+        "key": {
+          "const": "project.bindings.{role}"
+        },
+        "member": {
+          "type": "string",
+          "pattern": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+        }
+      }
+    },
+    {
+      "properties": {
+        "key": {
+          "const": "decide.chains.{kind}"
+        },
+        "member": {
+          "type": "string",
+          "pattern": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+        }
+      }
+    },
+    {
+      "properties": {
+        "key": {
+          "const": "decide.thresholds.{kind}"
+        },
+        "member": {
+          "type": "string",
+          "pattern": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+        }
+      }
+    },
+    {
+      "properties": {
+        "key": {
+          "const": "policy.widen.{ruleId}"
+        },
+        "member": {
+          "type": "string",
+          "pattern": "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+        }
+      }
+    }
+  ]
+}

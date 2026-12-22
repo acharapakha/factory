@@ -1039,6 +1039,12 @@
       "major": 1,
       "digest": "sha256:3b98ae570a2a592390aa90b5e01b6a9332b39ef7e75f3a07a732060391f5b12c"
     },
+    "urn:factory:projects:ProjectLifecycleCommand:1": {
+      "family": "projects",
+      "name": "ProjectLifecycleCommand",
+      "major": 1,
+      "digest": "sha256:2de378280b9d54537d8cd6ba0968b8625eaa57c161733aa7c5c234de0f1bb133"
+    },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
       "name": "Publication",
@@ -1807,6 +1813,24 @@
       "major": 1,
       "digest": "sha256:e09706a4fcb4e317e742ff2ba7f78046a5602b66f18a9e0dfe94f185f3504c8e"
     },
+    "urn:factory:settings:EnrollmentCheck:1": {
+      "family": "settings",
+      "name": "EnrollmentCheck",
+      "major": 1,
+      "digest": "sha256:589f7efdcd680aa4fdc27280089cb56e7539f775e2bb2e881d8d6dee7a0c046d"
+    },
+    "urn:factory:settings:EnrollmentControl:1": {
+      "family": "settings",
+      "name": "EnrollmentControl",
+      "major": 1,
+      "digest": "sha256:5086858035a8be3310230ba60e80dcb010924fa49e6ac699bec172bd74879d04"
+    },
+    "urn:factory:settings:EnrollmentUploadRequest:1": {
+      "family": "settings",
+      "name": "EnrollmentUploadRequest",
+      "major": 1,
+      "digest": "sha256:db82d473e1b6601e1096ce3cd9743a7cc754e6c018b416b95d2227f571267233"
+    },
     "urn:factory:settings:ItemExtensionReceipt:1": {
       "family": "settings",
       "name": "ItemExtensionReceipt",
@@ -1830,6 +1854,12 @@
       "name": "SettingsApplyPoint",
       "major": 1,
       "digest": "sha256:77f39c28c9941f40bd580e651b7e119e01a5b5a70cff83331d1fb65e58cfb81f"
+    },
+    "urn:factory:settings:SettingsExplainRequest:1": {
+      "family": "settings",
+      "name": "SettingsExplainRequest",
+      "major": 1,
+      "digest": "sha256:ac730d133cf2a986a58b171cadac539c82ac5d7dcb5507f57d3a67deac971179"
     },
     "urn:factory:settings:SettingsKey:1": {
       "family": "settings",
@@ -4477,6 +4507,29 @@
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "inputDigest": "sha256:385aafe3b24aeb47e6d94a03a3355228a138eb3c5252293f2acf123cf43d6fac",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "CreateProject",
+      "method": "POST",
+      "path": "/v1/instance/projects",
+      "actors": ["instance_administrator"],
+      "scope": "instance",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "POLICY_STORE_UNAVAILABLE"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:projects:CreateProjectRequest:1",
+      "outputSchemaId": "urn:factory:commands:MachineCommandReceipt:1",
+      "inputDigest": "sha256:83924238504788b96c93e807a66f98001c8f9e42d6c69f998bf53cf39668ff7d",
+      "outputDigest": "sha256:5781709ffdecbd5ad7ac16ed9d91b7649ec6498f3909cec0ac9b65d3be628fa2"
     },
     {
       "operationId": "DiscardDraft",

@@ -4,6 +4,7 @@ import type {
   AskDesk,
   CancelWork,
   ConversationInput,
+  CreateProjectRequest,
   DiscardDraft,
   HumanReportRequest,
   HumanStepListInput,
@@ -48,6 +49,7 @@ import {
   validateIssueApprovalChallenge,
   validateWithdrawApproval,
 } from "../generated/validators/human-desk.js";
+import { validateCreateProjectRequest } from "../generated/validators/projects.js";
 import { validateSubmitApprovalDecision } from "../generated/validators/security.js";
 import {
   validateLeaseAcquireInput,
@@ -69,7 +71,7 @@ import {
   validateStopWork,
   validateSubmitSteer,
 } from "../generated/validators/work.js";
-import type { Command } from "../src/generics.ts";
+import type { Command, MachineCommand } from "../src/generics.ts";
 import {
   type ApprovalDecisionOptions,
   type CallOptions,
@@ -820,6 +822,38 @@ export function createClient(options: ClientOptions) {
         validateCommandReceipt,
         call,
         (result) => result.commandId === commandId,
+      );
+    },
+    async createProject(
+      body: MachineCommand<CreateProjectRequest, "urn:factory:projects:CreateProjectRequest:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:projects:CreateProjectRequest:1" ||
+        !validateCreateProjectRequest(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        body.payload.requestId !== body.commandId ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        "/v1/instance/projects",
+        "POST",
+        202,
+        validateMachineCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "CreateProject",
+        body,
       );
     },
     async getMachineCommand(commandId: string, call?: CallOptions) {

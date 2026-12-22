@@ -1,0 +1,9 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "variant": "verify",
+    "instanceId": "instance-1",
+    "generation": 0
+  },
+  "rejectedBy": "schema"
+}

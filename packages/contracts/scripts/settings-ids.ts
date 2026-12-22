@@ -26,6 +26,7 @@ const GENERATED = [
   "SettingsLayer",
   "SettingsApplyPoint",
   "SettingsKey",
+  "SettingsExplainRequest",
   "SettingsValues",
   "SettingsPatch",
   ...WRITABLE.map(patchName),

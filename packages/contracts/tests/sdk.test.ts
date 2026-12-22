@@ -36,6 +36,7 @@ test("only ready routes are callable, with scoped paths, queries and one depreca
     "askDesk",
     "awaitDisposition",
     "cancelWork",
+    "createProject",
     "discardDraft",
     "forceReleaseLease",
     "getApproval",

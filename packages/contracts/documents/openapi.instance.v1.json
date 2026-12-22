@@ -2,6 +2,115 @@
   "openapi": "3.1.0",
   "info": { "title": "Factory instance", "version": "1.0.0" },
   "paths": {
+    "/v1/instance/projects": {
+      "post": {
+        "operationId": "CreateProject",
+        "parameters": [],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MachineCommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["instance_administrator"],
+        "x-factory-scope": "instance",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "POLICY_STORE_UNAVAILABLE"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/MachineCommandOfCreateProjectRequest_v1" } }
+          }
+        }
+      }
+    },
     "/v1/instance/commands/{commandId}": {
       "get": {
         "operationId": "GetMachineCommand",
@@ -428,6 +537,20 @@
         "description": "Human-readable text. A field that carries it as content instantiates Content with it as the argument.",
         "type": "string"
       },
+      "CreateProjectRequest_v1": {
+        "title": "CreateProjectRequest",
+        "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
+        "description": "Input to projects.create.v1: create an isolated project with its kind and optional initial settings reference. requestId is the key that keeps a repeated request one request.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId", "name", "kind"],
+        "properties": {
+          "requestId": { "$ref": "#/components/schemas/Id_v1" },
+          "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+          "kind": { "type": "string", "enum": ["ordinary", "evaluation"] },
+          "initialSettingsRef": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
       "ContentOfText_v1": {
         "title": "ContentOfText",
         "description": "The envelope of every contract that carries content: the value inline or by reference, with its labels, provenance and disclosure scope. A template: a field uses it as x-factory-generic { of: Content, arg: <id> }.",
@@ -480,6 +603,23 @@
           "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
           "disclosureScopeRef": { "$ref": "#/components/schemas/Id_v1" },
           "released": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "MachineCommandOfCreateProjectRequest_v1": {
+        "title": "MachineCommandOfCreateProjectRequest",
+        "description": "A machine command (instance base /v{major}/instance): one logical intent in the global receipt namespace. A template: x-factory-generic { of: MachineCommand, arg: <payload schema> }. Content-free, payload included (lint content-free-machine): protected content is referenced from an authorized tenant. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:projects:CreateProjectRequest:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/CreateProjectRequest_v1" }
         }
       }
     }

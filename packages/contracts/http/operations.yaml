@@ -977,8 +977,7 @@ operations:
         POLICY_STORE_UNAVAILABLE,
       ]
     status: 202
-    inputSchemaId: urn:factory:projects:CreateProject:1
-    pending: true
+    inputSchemaId: urn:factory:projects:CreateProjectRequest:1
     outputSchemaId: urn:factory:commands:MachineCommandReceipt:1
 
   - operationId: UpdateUserSettings
