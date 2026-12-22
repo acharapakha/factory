@@ -1,5 +1,6 @@
-// Lease and resource contracts: served MCP tools, privileged tool rules, 19 fact events, and
-// reconciled Temporal activity and signal declarations.
+// Lease and resource contracts: served MCP tools, privileged tool rules, 19 fact events,
+// wait-cycle denial fields, control-side hook bounds, reset/force-release generation rules,
+// queue depth, and reconciled Temporal activity and signal declarations.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -10,7 +11,42 @@ import {
   checkRules,
   implementActivity,
   type ToolCatalogueEntry,
+  validateHookSpec,
+  validateLeaseAcquireInput,
+  validateLeaseDeniedEvent,
+  validateLeaseDeniedSignal,
+  validateLeaseDisposition,
+  validateLeaseExpiredEvent,
+  validateLeaseForceReleasedEvent,
+  validateLeaseForceReleaseInput,
+  validateLeaseGrantedEvent,
+  validateLeaseHolderFencedEvent,
+  validateLeaseListInput,
+  validateLeasePage,
+  validateLeaseQuarantinedEvent,
+  validateLeaseQueueCancelledEvent,
+  validateLeaseQueuedEvent,
+  validateLeaseQueuePositionInput,
   validateLeaseReleaseActivityInput,
+  validateLeaseReleaseInput,
+  validateLeaseReleasePendingEvent,
+  validateLeaseRenewedEvent,
+  validateLeaseRenewInput,
+  validateLeaseResetVerifiedEvent,
+  validateLeaseStatus,
+  validateLeaseVerificationHoldExpiredEvent,
+  validateLeaseVerificationHoldExtendedEvent,
+  validateLeaseVerificationHoldStartedEvent,
+  validateQueuePosition,
+  validateResourceDrainingEvent,
+  validateResourceHealthChangedEvent,
+  validateResourceRef,
+  validateResourceRegisteredEvent,
+  validateResourceRegisterInput,
+  validateResourceRegistrationFailedEvent,
+  validateResourceRetiredEvent,
+  validateResourceRetireInput,
+  validateResourceStatus,
 } from "../src/index.ts";
 import { signals } from "../src/temporal.ts";
 
@@ -21,6 +57,7 @@ interface ServedTool {
   readonly audience: string;
   readonly requiredScope: string;
   readonly outageSafe: boolean;
+  readonly failures: readonly string[];
 }
 
 interface McpCatalogue {
@@ -46,6 +83,7 @@ interface AsyncApiDoc {
 interface CatalogueDeclaration {
   readonly id: string;
   readonly kind: string;
+  readonly authority?: string;
   readonly callers: readonly string[];
   readonly receivers?: readonly string[];
   readonly input: string;
@@ -56,15 +94,47 @@ interface CatalogueDoc {
   readonly declarations: readonly CatalogueDeclaration[];
 }
 
-const EXPECTED_TOOLS: Readonly<Record<string, { readonly audience: string; readonly scope: string }>> = {
-  lease_acquire: { audience: "run", scope: "lease.acquire" },
-  lease_queue_position: { audience: "run", scope: "lease.read" },
-  lease_renew: { audience: "run", scope: "lease.renew" },
-  lease_release: { audience: "run", scope: "lease.release" },
-  lease_list: { audience: "run", scope: "lease.read" },
-  lease_force_release: { audience: "human", scope: "lease.force_release" },
-  resource_register: { audience: "administrator", scope: "resource.register" },
-  resource_retire: { audience: "administrator", scope: "resource.retire" },
+function readValidFixture(family: string, shape: string, file = "base.json"): unknown {
+  const parsed = JSON.parse(readFileSync(join(PACKAGE, "fixtures", "valid", family, shape, file), "utf8")) as {
+    readonly value: unknown;
+  };
+  return parsed.value;
+}
+
+function accepted(validator: (input: unknown) => boolean, value: unknown): boolean {
+  return validator(value) && checkRules(value).length === 0;
+}
+
+const EXPECTED_TOOLS: Readonly<
+  Record<
+    string,
+    {
+      readonly audience: string;
+      readonly scope: string;
+      readonly requiredFailures: readonly string[];
+    }
+  >
+> = {
+  lease_acquire: { audience: "run", scope: "lease.acquire", requiredFailures: ["access_denied", "attempt_superseded"] },
+  lease_queue_position: { audience: "run", scope: "lease.read", requiredFailures: ["access_denied"] },
+  lease_renew: { audience: "run", scope: "lease.renew", requiredFailures: ["access_denied", "attempt_superseded"] },
+  lease_release: { audience: "run", scope: "lease.release", requiredFailures: ["access_denied", "attempt_superseded"] },
+  lease_list: { audience: "run", scope: "lease.read", requiredFailures: ["access_denied"] },
+  lease_force_release: {
+    audience: "human",
+    scope: "lease.force_release",
+    requiredFailures: ["access_denied", "attempt_superseded", "IDEMPOTENCY_CONFLICT"],
+  },
+  resource_register: {
+    audience: "administrator",
+    scope: "resource.register",
+    requiredFailures: ["access_denied", "quarantined", "IDEMPOTENCY_CONFLICT"],
+  },
+  resource_retire: {
+    audience: "administrator",
+    scope: "resource.retire",
+    requiredFailures: ["access_denied", "IDEMPOTENCY_CONFLICT"],
+  },
 };
 
 const EXPECTED_RESOURCE_EVENTS = [
@@ -93,8 +163,8 @@ const EXPECTED_LEASE_EVENTS = [
 ] as const;
 
 // Why: the gateway serves lease and resource tools from mcp-catalogue.v1.json; all eight must be
-// published with outageSafe false and their reserved audiences and scopes.
-test("all eight lease and resource MCP tools are served with their audiences and scopes", () => {
+// published with outageSafe false, their reserved audiences and scopes, and their declared failure codes.
+test("all eight lease and resource MCP tools are served with their audiences, scopes and failures", () => {
   const doc = JSON.parse(readFileSync(join(PACKAGE, "documents", "mcp-catalogue.v1.json"), "utf8")) as McpCatalogue;
   const byName = new Map(doc.tools.map((t) => [t.name, t]));
   for (const [name, expected] of Object.entries(EXPECTED_TOOLS)) {
@@ -103,19 +173,22 @@ test("all eight lease and resource MCP tools are served with their audiences and
     assert.equal(tool.audience, expected.audience, `${name} audience`);
     assert.equal(tool.requiredScope, expected.scope, `${name} requiredScope`);
     assert.equal(tool.outageSafe, false, `${name} must not be outageSafe`);
+    for (const failure of expected.requiredFailures) {
+      assert.ok(tool.failures.includes(failure), `${name} missing failure ${failure}`);
+    }
   }
 });
 
-// Why: resource_retire is administrator-only by both tool name and required scope, so neither a
-// direct declaration nor a renamed alias can leak it into a run's or human's catalogue.
-test("tool-privileged rejects resource_retire or scope resource.retire outside administrator audience", () => {
+// Why: each reserved privileged tool name and each reserved privileged scope must be enforced
+// independently so deleting any single name or scope reservation is caught immediately.
+test("tool-privileged enforces each reserved name and each reserved scope independently", () => {
   const base: ToolCatalogueEntry = {
-    name: "resource_retire",
+    name: "custom_tool",
     version: "1.0.0",
     inputSchemaId: "urn:factory:tools:ResourceRetireInput:1",
     outputSchemaId: "urn:factory:tools:ResourceStatus:1",
     owner: "resources",
-    requiredScope: "resource.retire",
+    requiredScope: "custom.scope",
     actors: ["human"],
     audience: "administrator",
     idempotency: ["C"],
@@ -125,24 +198,197 @@ test("tool-privileged rejects resource_retire or scope resource.retire outside a
     failures: ["access_denied"],
     outageSafe: false,
   };
-  assert.deepEqual(checkRules(base), []);
 
-  const byName = checkRules({ ...base, actors: ["run"], audience: "run" });
-  assert.ok(
-    byName.some((v) => v.rule === "tool-privileged"),
-    "must reject resource_retire for run audience",
+  const reservedNames: readonly { readonly name: string; readonly wrongAudience: "run" | "human" | "administrator" }[] =
+    [
+      { name: "lease_force_release", wrongAudience: "run" },
+      { name: "resource_register", wrongAudience: "human" },
+      { name: "resource_retire", wrongAudience: "human" },
+    ];
+  for (const { name, wrongAudience } of reservedNames) {
+    const entry: ToolCatalogueEntry = {
+      ...base,
+      name,
+      requiredScope: "unreserved.scope",
+      actors: wrongAudience === "run" ? ["run"] : ["human"],
+      audience: wrongAudience,
+    };
+    const violations = checkRules(entry);
+    assert.ok(
+      violations.some((v) => v.rule === "tool-privileged"),
+      `reserved name ${name} must be rejected for audience ${wrongAudience} even with an unreserved scope`,
+    );
+  }
+
+  const reservedScopes: readonly {
+    readonly scope: string;
+    readonly wrongAudience: "run" | "human" | "administrator";
+  }[] = [
+    { scope: "lease.force_release", wrongAudience: "run" },
+    { scope: "resource.register", wrongAudience: "human" },
+    { scope: "resource.retire", wrongAudience: "human" },
+  ];
+  for (const { scope, wrongAudience } of reservedScopes) {
+    const entry: ToolCatalogueEntry = {
+      ...base,
+      name: "unreserved_alias",
+      requiredScope: scope,
+      actors: wrongAudience === "run" ? ["run"] : ["human"],
+      audience: wrongAudience,
+    };
+    const violations = checkRules(entry);
+    assert.ok(
+      violations.some((v) => v.rule === "tool-privileged"),
+      `reserved scope ${scope} must be rejected for audience ${wrongAudience} even with an unreserved name`,
+    );
+  }
+});
+
+// Why: wait_cycle denials carry itemId and denialEvidenceId in both LeaseDeniedSignal and
+// LeaseDisposition so workflow escalation can deduplicate, while other denials stay unchanged.
+test("wait_cycle requires itemId and denialEvidenceId in LeaseDeniedSignal and LeaseDisposition", () => {
+  const signalOther = {
+    requestId: "req-1",
+    assignmentId: "asgn-1",
+    runId: "run-1",
+    reasonCode: "resource_retired",
+  };
+  assert.equal(accepted(validateLeaseDeniedSignal, signalOther), true, "non-wait_cycle signal stays valid");
+
+  const signalCycleValid = {
+    requestId: "req-1",
+    assignmentId: "asgn-1",
+    runId: "run-1",
+    reasonCode: "wait_cycle",
+    itemId: "item-1",
+    denialEvidenceId: "ev-cycle-1",
+  };
+  assert.equal(accepted(validateLeaseDeniedSignal, signalCycleValid), true, "wait_cycle signal with ids is valid");
+
+  const signalCycleBare = {
+    requestId: "req-1",
+    assignmentId: "asgn-1",
+    runId: "run-1",
+    reasonCode: "wait_cycle",
+  };
+  assert.equal(accepted(validateLeaseDeniedSignal, signalCycleBare), false, "bare wait_cycle signal must be rejected");
+  assert.equal(
+    accepted(validateLeaseDeniedSignal, { ...signalCycleBare, itemId: "item-1" }),
+    false,
+    "wait_cycle signal missing denialEvidenceId must be rejected",
   );
 
-  const byScope = checkRules({ ...base, name: "retire_alias", audience: "human" });
-  assert.ok(
-    byScope.some((v) => v.rule === "tool-privileged"),
-    "must reject resource.retire scope for human audience",
+  const dispOther = { variant: "denied", reasonCode: "resource_busy" };
+  assert.equal(accepted(validateLeaseDisposition, dispOther), true, "non-wait_cycle disposition stays valid");
+
+  const dispCycleValid = {
+    variant: "denied",
+    reasonCode: "wait_cycle",
+    itemId: "item-1",
+    denialEvidenceId: "ev-cycle-1",
+  };
+  assert.equal(accepted(validateLeaseDisposition, dispCycleValid), true, "wait_cycle disposition with ids is valid");
+
+  const dispCycleBare = { variant: "denied", reasonCode: "wait_cycle" };
+  assert.equal(
+    accepted(validateLeaseDisposition, dispCycleBare),
+    false,
+    "bare wait_cycle disposition must be rejected",
+  );
+  assert.equal(
+    accepted(validateLeaseDisposition, { ...dispCycleBare, denialEvidenceId: "ev-cycle-1" }),
+    false,
+    "wait_cycle disposition missing itemId must be rejected",
   );
 });
 
+// Why: resource registration admits only control-side registered hooks with bounded args/attributes
+// and forbids raw command keys.
+test("HookSpec and ResourceRegisterInput restrict hooks to control side, bound maps and reject raw commands", () => {
+  const validHook = readValidFixture("resources", "HookSpec") as Record<string, unknown>;
+  assert.equal(validateHookSpec(validHook), true);
+
+  assert.equal(validateHookSpec({ ...validHook, executionSite: "host" }), false, "host executionSite must be rejected");
+
+  for (const forbiddenKey of ["command", "cmd", "shell", "script", "hookCmd", "exec", "entrypoint"]) {
+    assert.equal(
+      validateHookSpec({ ...validHook, args: { [forbiddenKey]: "sh -c whoami" } }),
+      false,
+      `raw command arg key ${forbiddenKey} must be rejected`,
+    );
+  }
+
+  const tooManyArgs = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`arg_${i}`, "ok"]));
+  assert.equal(
+    validateHookSpec({ ...validHook, args: tooManyArgs }),
+    false,
+    "HookSpec.args entry count must be bounded",
+  );
+  assert.equal(
+    validateHookSpec({ ...validHook, args: { profile: "a".repeat(513) } }),
+    false,
+    "HookSpec.args value length must be bounded",
+  );
+
+  const validRegister = readValidFixture("tools", "ResourceRegisterInput") as Record<string, unknown>;
+  assert.equal(validateResourceRegisterInput(validRegister), true);
+
+  const tooManyAttrs = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`attr_${i}`, "ok"]));
+  assert.equal(
+    validateResourceRegisterInput({ ...validRegister, attributes: tooManyAttrs }),
+    false,
+    "ResourceRegisterInput.attributes entry count must be bounded",
+  );
+  assert.equal(
+    validateResourceRegisterInput({ ...validRegister, attributes: { tier: "x".repeat(513) } }),
+    false,
+    "ResourceRegisterInput.attributes value length must be bounded",
+  );
+});
+
+// Why: reset verification and force-release must prove a strictly higher generation, and reset
+// verification must also prove access was revoked.
+test("reset verification and force-release enforce strict generation advance and access revocation", () => {
+  const resetBase = readValidFixture("resources", "LeaseResetVerifiedEvent") as Record<string, unknown>;
+  assert.equal(accepted(validateLeaseResetVerifiedEvent, resetBase), true);
+
+  assert.equal(
+    accepted(validateLeaseResetVerifiedEvent, { ...resetBase, leaseGeneration: 7, enforcedMinGeneration: 7 }),
+    false,
+    "reset with enforcedMinGeneration equal to leaseGeneration must be rejected",
+  );
+  assert.equal(
+    accepted(validateLeaseResetVerifiedEvent, { ...resetBase, accessRevoked: false }),
+    false,
+    "reset with accessRevoked false must be rejected",
+  );
+  const { accessRevoked: _omit, ...resetWithoutRevoked } = resetBase;
+  assert.equal(
+    accepted(validateLeaseResetVerifiedEvent, resetWithoutRevoked),
+    false,
+    "reset omitting accessRevoked must be rejected",
+  );
+
+  const forceBase = readValidFixture("resources", "LeaseForceReleasedEvent") as Record<string, unknown>;
+  assert.equal(accepted(validateLeaseForceReleasedEvent, forceBase), true);
+  assert.equal(
+    accepted(validateLeaseForceReleasedEvent, { ...forceBase, previousGeneration: 7, leaseGeneration: 7 }),
+    false,
+    "force-release with leaseGeneration equal to previousGeneration must be rejected",
+  );
+});
+
+// Why: lease listings report nonnegative queue depth alongside lease state and holder metadata.
+test("LeaseStatus accepts nonnegative queueDepth and rejects negative values", () => {
+  const statusBase = readValidFixture("tools", "LeaseStatus") as Record<string, unknown>;
+  assert.equal(validateLeaseStatus({ ...statusBase, queueDepth: 0 }), true);
+  assert.equal(validateLeaseStatus({ ...statusBase, queueDepth: 3 }), true);
+  assert.equal(validateLeaseStatus({ ...statusBase, queueDepth: -1 }), false);
+});
+
 // Why: every resource and lease lifecycle transition emits a typed fact event; all 19 must be
-// published in the AsyncAPI catalogue on the project event stream with the resources producer.
-test("all 19 resource and lease fact events are published in asyncapi.v1.json", () => {
+// published in the AsyncAPI catalogue and each schema must accept its valid fixture and reject a wrong value.
+test("all 19 resource and lease fact events are published and reject wrong values", () => {
   const doc = JSON.parse(readFileSync(join(PACKAGE, "documents", "asyncapi.v1.json"), "utf8")) as AsyncApiDoc;
   for (const type of EXPECTED_RESOURCE_EVENTS) {
     const msg = doc.components.messages[type];
@@ -158,10 +404,201 @@ test("all 19 resource and lease fact events are published in asyncapi.v1.json", 
     assert.equal(msg["x-factory-producer"], "resources", `${type} producer`);
     assert.ok(type in doc.channels.projectEvents.messages, `${type} missing from projectEvents`);
   }
+
+  const eventCases: readonly {
+    readonly shape: string;
+    readonly validate: (input: unknown) => boolean;
+    readonly mutate: (valid: Record<string, unknown>) => Record<string, unknown>;
+  }[] = [
+    {
+      shape: "ResourceRegisteredEvent",
+      validate: validateResourceRegisteredEvent,
+      mutate: (v) => ({ ...v, capacity: 0 }),
+    },
+    {
+      shape: "ResourceRegistrationFailedEvent",
+      validate: validateResourceRegistrationFailedEvent,
+      mutate: (v) => ({ ...v, reason: "" }),
+    },
+    {
+      shape: "ResourceHealthChangedEvent",
+      validate: validateResourceHealthChangedEvent,
+      mutate: (v) => ({ ...v, toStatus: "retired" }),
+    },
+    {
+      shape: "ResourceDrainingEvent",
+      validate: validateResourceDrainingEvent,
+      mutate: (v) => ({ ...v, activeLeaseCount: 0 }),
+    },
+    { shape: "ResourceRetiredEvent", validate: validateResourceRetiredEvent, mutate: (v) => ({ ...v, reason: "" }) },
+    { shape: "LeaseQueuedEvent", validate: validateLeaseQueuedEvent, mutate: (v) => ({ ...v, position: 0 }) },
+    {
+      shape: "LeaseDeniedEvent",
+      validate: validateLeaseDeniedEvent,
+      mutate: (v) => ({ ...v, reasonCode: "BAD CODE" }),
+    },
+    {
+      shape: "LeaseQueueCancelledEvent",
+      validate: validateLeaseQueueCancelledEvent,
+      mutate: (v) => ({ ...v, reason: "unknown" }),
+    },
+    { shape: "LeaseGrantedEvent", validate: validateLeaseGrantedEvent, mutate: (v) => ({ ...v, leaseGeneration: 0 }) },
+    { shape: "LeaseRenewedEvent", validate: validateLeaseRenewedEvent, mutate: (v) => ({ ...v, leaseGeneration: 0 }) },
+    { shape: "LeaseExpiredEvent", validate: validateLeaseExpiredEvent, mutate: (v) => ({ ...v, leaseGeneration: 0 }) },
+    {
+      shape: "LeaseHolderFencedEvent",
+      validate: validateLeaseHolderFencedEvent,
+      mutate: (v) => ({ ...v, leaseGeneration: 0 }),
+    },
+    {
+      shape: "LeaseReleasePendingEvent",
+      validate: validateLeaseReleasePendingEvent,
+      mutate: (v) => ({ ...v, releaseReason: "unknown" }),
+    },
+    {
+      shape: "LeaseVerificationHoldStartedEvent",
+      validate: validateLeaseVerificationHoldStartedEvent,
+      mutate: (v) => ({ ...v, leaseGeneration: 0 }),
+    },
+    {
+      shape: "LeaseVerificationHoldExtendedEvent",
+      validate: validateLeaseVerificationHoldExtendedEvent,
+      mutate: (v) => ({ ...v, leaseGeneration: 0 }),
+    },
+    {
+      shape: "LeaseVerificationHoldExpiredEvent",
+      validate: validateLeaseVerificationHoldExpiredEvent,
+      mutate: (v) => ({ ...v, leaseGeneration: 0 }),
+    },
+    {
+      shape: "LeaseResetVerifiedEvent",
+      validate: validateLeaseResetVerifiedEvent,
+      mutate: (v) => ({ ...v, leaseGeneration: 7, enforcedMinGeneration: 7 }),
+    },
+    {
+      shape: "LeaseQuarantinedEvent",
+      validate: validateLeaseQuarantinedEvent,
+      mutate: (v) => ({ ...v, failureReason: "" }),
+    },
+    {
+      shape: "LeaseForceReleasedEvent",
+      validate: validateLeaseForceReleasedEvent,
+      mutate: (v) => ({ ...v, previousGeneration: 7, leaseGeneration: 7 }),
+    },
+  ];
+
+  assert.equal(eventCases.length, 19);
+  for (const { shape, validate, mutate } of eventCases) {
+    const valid = readValidFixture("resources", shape) as Record<string, unknown>;
+    assert.equal(accepted(validate, valid), true, `${shape} valid fixture must pass`);
+    assert.equal(accepted(validate, mutate(valid)), false, `${shape} invalid mutation must fail`);
+  }
 });
 
-// Why: WorkItemWorkflow is the single Temporal caller of lease.acquire.v1 and lease.release.v1 and
-// the single receiver of pipeline.leaseGranted.v1 and pipeline.leaseDenied.v1.
+// Why: every lease and resource MCP tool input and output shape must accept its valid fixture and
+// reject a malformed payload at the wire boundary.
+test("every lease and resource tool input and output rejects a wrong value", () => {
+  const toolCases: readonly {
+    readonly tool: string;
+    readonly shape: string;
+    readonly fixture?: string;
+    readonly validate: (input: unknown) => boolean;
+    readonly mutate: (valid: Record<string, unknown>) => Record<string, unknown>;
+  }[] = [
+    {
+      tool: "lease_acquire",
+      shape: "LeaseAcquireInput",
+      validate: validateLeaseAcquireInput,
+      mutate: (v) => ({ ...v, resourceIds: [] }),
+    },
+    {
+      tool: "lease_acquire",
+      shape: "LeaseDisposition",
+      fixture: "held.json",
+      validate: validateLeaseDisposition,
+      mutate: () => ({ variant: "denied", reasonCode: "wait_cycle" }),
+    },
+    {
+      tool: "lease_queue_position",
+      shape: "LeaseQueuePositionInput",
+      validate: validateLeaseQueuePositionInput,
+      mutate: (v) => ({ ...v, requestId: "" }),
+    },
+    {
+      tool: "lease_queue_position",
+      shape: "QueuePosition",
+      validate: validateQueuePosition,
+      mutate: (v) => ({ ...v, status: "unknown" }),
+    },
+    {
+      tool: "lease_renew",
+      shape: "LeaseRenewInput",
+      validate: validateLeaseRenewInput,
+      mutate: (v) => ({ ...v, leaseGeneration: 0 }),
+    },
+    {
+      tool: "lease_renew",
+      shape: "LeaseStatus",
+      validate: validateLeaseStatus,
+      mutate: (v) => ({ ...v, queueDepth: -1 }),
+    },
+    {
+      tool: "lease_release",
+      shape: "LeaseReleaseInput",
+      validate: validateLeaseReleaseInput,
+      mutate: (v) => ({ ...v, leaseGeneration: 0 }),
+    },
+    {
+      tool: "lease_list",
+      shape: "LeaseListInput",
+      validate: validateLeaseListInput,
+      mutate: (v) => ({ ...v, limit: 0 }),
+    },
+    { tool: "lease_list", shape: "LeasePage", validate: validateLeasePage, mutate: (v) => ({ ...v, nextCursor: "" }) },
+    {
+      tool: "lease_force_release",
+      shape: "LeaseForceReleaseInput",
+      validate: validateLeaseForceReleaseInput,
+      mutate: (v) => ({ ...v, reason: "" }),
+    },
+    {
+      tool: "resource_register",
+      shape: "ResourceRegisterInput",
+      validate: validateResourceRegisterInput,
+      mutate: (v) => ({ ...v, capacity: 0 }),
+    },
+    {
+      tool: "resource_register",
+      shape: "ResourceRef",
+      validate: validateResourceRef,
+      mutate: (v) => ({ ...v, capacity: 0 }),
+    },
+    {
+      tool: "resource_retire",
+      shape: "ResourceRetireInput",
+      validate: validateResourceRetireInput,
+      mutate: (v) => ({ ...v, reason: "" }),
+    },
+    {
+      tool: "resource_retire",
+      shape: "ResourceStatus",
+      validate: validateResourceStatus,
+      mutate: (v) => ({ ...v, status: "unknown" }),
+    },
+  ];
+
+  const coveredTools = new Set(toolCases.map((c) => c.tool));
+  assert.deepEqual([...coveredTools].sort(), Object.keys(EXPECTED_TOOLS).sort());
+
+  for (const { shape, fixture, validate, mutate } of toolCases) {
+    const valid = readValidFixture("tools", shape, fixture) as Record<string, unknown>;
+    assert.equal(accepted(validate, valid), true, `${shape} valid fixture must pass`);
+    assert.equal(accepted(validate, mutate(valid)), false, `${shape} invalid mutation must fail`);
+  }
+});
+
+// Why: WorkItemWorkflow is the single Temporal caller of lease.acquire.v1 and lease.release.v1
+// (with workflowControl authority on release) and the single receiver of the lease signals.
 test("Temporal declarations reconcile lease activities and signals with WorkItemWorkflow", () => {
   const catalogue = JSON.parse(readFileSync(join(PACKAGE, "documents", "catalogue.json"), "utf8")) as CatalogueDoc;
   const byId = new Map(catalogue.declarations.map((d) => [d.id, d]));
@@ -174,6 +611,7 @@ test("Temporal declarations reconcile lease activities and signals with WorkItem
 
   const release = byId.get("lease.release.v1");
   assert.ok(release !== undefined);
+  assert.equal(release.authority, "workflowControl");
   assert.deepEqual(release.callers, ["pipeline.WorkItemWorkflow"]);
   assert.equal(release.input, "urn:factory:resources:LeaseReleaseActivityInput:1");
   assert.deepEqual(release.output, ["urn:factory:resources:LeaseReleaseDisposition:1"]);

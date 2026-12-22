@@ -10,7 +10,7 @@ export interface ResourceRegisterInput {
   kind: string;
   capacity: number;
   /**
-   * Non-secret resource attributes; authority field names are excluded.
+   * Bounded non-secret resource attributes; authority field names are excluded.
    */
   attributes: Readonly<Record<string, string>>;
   providerConnector: string;

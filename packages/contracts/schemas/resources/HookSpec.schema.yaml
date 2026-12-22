@@ -2,24 +2,28 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:resources:HookSpec:1
 title: HookSpec
 description: >-
-  Reference to a provider-registered resource lifecycle hook with declared reach, execution site, project-bound
-  target reference and validated non-secret string arguments. Arbitrary shell commands are not permitted.
+  Reference to a provider-registered control-side resource lifecycle hook with declared reach, project-bound
+  target reference and bounded non-secret string arguments decided by the registered hook definition.
+  Arbitrary shell commands are not permitted.
 type: object
 additionalProperties: false
 required: [hookId, executionSite, targetRef, declaredReach, triggersExecutor, shipping]
 properties:
   hookId: { type: string, pattern: "^[a-z][a-z0-9._-]{0,63}$" }
-  executionSite: { type: string, enum: [control, host] }
+  executionSite: { type: string, const: control }
   targetRef: { $ref: "urn:factory:common:Id:1" }
   declaredReach: { type: string, enum: [local, project_inert, project_active, outside] }
   triggersExecutor: { type: boolean }
   shipping: { type: boolean }
   args:
     type: object
-    description: Validated non-secret hook arguments; authority field names are excluded.
+    description: >-
+      Bounded non-secret arguments validated against the registered hook definition named by hookId;
+      authority and raw command field names are excluded.
+    maxProperties: 32
     x-factory-map:
       {
-        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[a-z][a-z0-9_.-]{0,63}$",
+        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals|command|cmd|shell|script|hookCmd|exec|entrypoint)$)[a-z][a-z0-9_.-]{0,63}$",
       }
     additionalProperties: { type: string, maxLength: 512 }
   timeoutMs: { type: integer, minimum: 1, maximum: 9007199254740991 }

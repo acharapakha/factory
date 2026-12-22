@@ -6,7 +6,7 @@ description: >-
   leaseGeneration and resetAttemptId, making the slot available.
 type: object
 additionalProperties: false
-required: [leaseId, resourceIds, leaseGeneration, resetAttemptId, enforcedMinGeneration, verifiedAt]
+required: [leaseId, resourceIds, leaseGeneration, resetAttemptId, accessRevoked, enforcedMinGeneration, verifiedAt]
 properties:
   leaseId: { $ref: "urn:factory:common:Id:1" }
   resourceIds:
@@ -17,6 +17,7 @@ properties:
     items: { $ref: "urn:factory:common:Id:1" }
   leaseGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
   resetAttemptId: { type: string, format: uuid }
+  accessRevoked: { type: boolean, const: true }
   enforcedMinGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
   summaryDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
   verifiedAt: { $ref: "urn:factory:common:Instant:1" }

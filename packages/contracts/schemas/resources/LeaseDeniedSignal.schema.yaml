@@ -12,3 +12,5 @@ properties:
   assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
   runId: { $ref: "urn:factory:common:RunId:1" }
   reasonCode: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  denialEvidenceId: { $ref: "urn:factory:common:Id:1" }

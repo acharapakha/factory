@@ -7,7 +7,7 @@ callers:
 input: urn:factory:resources:LeaseReleaseActivityInput:1
 output: urn:factory:resources:LeaseReleaseDisposition:1
 identity: none
-authority: activeAttempt
+authority: workflowControl
 evidence:
   - LeaseReleased
 failures:

@@ -223,7 +223,7 @@ tools:
     labels: [L, F]
     reach: [local]
     effects: []
-    failures: [access_denied, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
   - name: resource_register
     version: 1.0.0
     inputSchemaId: urn:factory:tools:ResourceRegisterInput:1
@@ -236,7 +236,7 @@ tools:
     labels: [L, F]
     reach: [local]
     effects: []
-    failures: [access_denied, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+    failures: [access_denied, quarantined, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
   - name: resource_retire
     version: 1.0.0
     inputSchemaId: urn:factory:tools:ResourceRetireInput:1

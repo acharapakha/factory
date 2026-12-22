@@ -864,6 +864,7 @@
             "resourceIds",
             "leaseGeneration",
             "resetAttemptId",
+            "accessRevoked",
             "enforcedMinGeneration",
             "verifiedAt"
           ],
@@ -878,6 +879,7 @@
             },
             "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
             "resetAttemptId": { "type": "string", "format": "uuid" },
+            "accessRevoked": { "type": "boolean", "const": true },
             "enforcedMinGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
             "summaryDigest": { "$ref": "#/components/schemas/Digest_v1/schema", "x-factory-digest": "canonical" },
             "verifiedAt": { "$ref": "#/components/schemas/Instant_v1/schema" }

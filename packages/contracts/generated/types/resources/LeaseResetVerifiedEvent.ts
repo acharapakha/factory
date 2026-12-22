@@ -13,6 +13,7 @@ export interface LeaseResetVerifiedEvent {
   resourceIds: Id[];
   leaseGeneration: number;
   resetAttemptId: string;
+  accessRevoked: true;
   enforcedMinGeneration: number;
   summaryDigest?: Digest;
   verifiedAt: Instant;

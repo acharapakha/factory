@@ -23,6 +23,7 @@ export interface LeaseStatus {
   expiresAt?: Instant;
   holdDeadline?: Instant;
   accessHandleRef?: Id;
+  queueDepth?: number;
   failureReason?: string;
   updatedAt: Instant;
 }

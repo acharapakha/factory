@@ -54,6 +54,8 @@ export const RULES = [
   "tool-audience",
   "usage-correction",
   "tool-privileged",
+  "lease-wait-cycle-denial",
+  "lease-generation-advances",
   "correction-chain",
   ...WORK_RULES,
 ] as const;
@@ -680,6 +682,56 @@ function toolPrivileged(node: Readonly<Record<string, unknown>>, path: string): 
   ];
 }
 
+/**
+ * A wait_cycle denial in LeaseDisposition or LeaseDeniedSignal must carry both itemId and
+ * denialEvidenceId so workflow escalation can deduplicate. Other denials stay unchanged.
+ */
+function leaseWaitCycleDenial(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (node.reasonCode !== "wait_cycle") return [];
+  const isDeniedDisposition = node.variant === "denied";
+  const isDeniedSignal =
+    typeof node.requestId === "string" &&
+    typeof node.assignmentId === "string" &&
+    typeof node.runId === "string" &&
+    node.resourceIds === undefined;
+  if (!isDeniedDisposition && !isDeniedSignal) return [];
+  const out: RuleViolation[] = [];
+  if (typeof node.itemId !== "string") {
+    out.push({ rule: "lease-wait-cycle-denial", path, what: "wait_cycle denial must carry itemId" });
+  }
+  if (typeof node.denialEvidenceId !== "string") {
+    out.push({ rule: "lease-wait-cycle-denial", path, what: "wait_cycle denial must carry denialEvidenceId" });
+  }
+  return out;
+}
+
+/**
+ * A force-release must bump the generation strictly above previousGeneration, and a verified reset
+ * must enforce a minimum generation strictly above the revoked leaseGeneration with accessRevoked true.
+ */
+function leaseGenerationAdvances(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const out: RuleViolation[] = [];
+  if (typeof node.previousGeneration === "number" && typeof node.leaseGeneration === "number") {
+    if (node.leaseGeneration <= node.previousGeneration) {
+      out.push({
+        rule: "lease-generation-advances",
+        path,
+        what: `leaseGeneration ${node.leaseGeneration} must be strictly greater than previousGeneration ${node.previousGeneration}`,
+      });
+    }
+  }
+  if (typeof node.enforcedMinGeneration === "number" && typeof node.leaseGeneration === "number") {
+    if (node.enforcedMinGeneration <= node.leaseGeneration) {
+      out.push({
+        rule: "lease-generation-advances",
+        path,
+        what: `enforcedMinGeneration ${node.enforcedMinGeneration} must be strictly greater than leaseGeneration ${node.leaseGeneration}`,
+      });
+    }
+  }
+  return out;
+}
+
 /** Within one run, the later fence has a higher generation; generations of different runs have no order. */
 function fenceAdvances(
   earlier: Readonly<Record<string, unknown>>,
@@ -1262,6 +1314,8 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...toolAudience(node, path),
       ...usageCorrection(node, path),
       ...toolPrivileged(node, path),
+      ...leaseWaitCycleDenial(node, path),
+      ...leaseGenerationAdvances(node, path),
       ...workRules(node, path, context.meter),
     ]) {
       out.push(violation);

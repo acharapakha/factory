@@ -30,7 +30,7 @@
       "labels": ["L", "F"],
       "reach": ["local"],
       "effects": [],
-      "failures": ["access_denied", "POLICY_STORE_UNAVAILABLE", "IDEMPOTENCY_CONFLICT"],
+      "failures": ["access_denied", "attempt_superseded", "POLICY_STORE_UNAVAILABLE", "IDEMPOTENCY_CONFLICT"],
       "outageSafe": false
     },
     {
@@ -110,7 +110,7 @@
       "labels": ["L", "F"],
       "reach": ["local"],
       "effects": [],
-      "failures": ["access_denied", "POLICY_STORE_UNAVAILABLE", "IDEMPOTENCY_CONFLICT"],
+      "failures": ["access_denied", "quarantined", "POLICY_STORE_UNAVAILABLE", "IDEMPOTENCY_CONFLICT"],
       "outageSafe": false
     },
     {

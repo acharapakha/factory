@@ -1,5 +1,6 @@
 import type { AssignmentId } from "../common/AssignmentId.ts";
 import type { Id } from "../common/Id.ts";
+import type { ItemId } from "../common/ItemId.ts";
 import type { RunId } from "../common/RunId.ts";
 
 /**
@@ -10,4 +11,6 @@ export interface LeaseDeniedSignal {
   assignmentId: AssignmentId;
   runId: RunId;
   reasonCode: string;
+  itemId?: ItemId;
+  denialEvidenceId?: Id;
 }
