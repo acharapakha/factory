@@ -212,9 +212,9 @@ export function dockerProfile(options: DockerProfileOptions) {
   async function resource(input: ResourceContainerSpec) {
     let spec: ResourceContainerSpec;
     try {
-      const checked = transitionContainer({ status: "absent" }, { type: "create_resource", spec: input });
-      if (!checked.ok) return checked;
       spec = structuredClone(input);
+      const checked = transitionContainer({ status: "absent" }, { type: "create_resource", spec });
+      if (!checked.ok) return checked;
     } catch {
       return invalid("spec");
     }

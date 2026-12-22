@@ -588,6 +588,22 @@ test("a proxy cannot replace a validated environment during translation", async 
   assert.equal(failure(await load().sandbox(input)), "invalid_spec");
   assert.equal(calls.length, 0);
 });
+// Why: the request must be copied before it is checked, or the checked mount is not the one used.
+test("a resource mount cannot replace itself while it is being checked", async (t) => {
+  const { routes, load } = fixture(t);
+  routes[`/networks/${networkId}`] = resourceNetwork;
+  const mounts = [{ relativeSubpath: "data", target: "/data", readOnly: true }];
+  mounts[0] = new Proxy(
+    { relativeSubpath: "data", target: "/data", readOnly: true },
+    {
+      getOwnPropertyDescriptor(target, key) {
+        mounts[0] = { relativeSubpath: "../db/data", target: "/other", readOnly: false };
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+    },
+  );
+  assert.equal(failure(await load().resource({ ...resource, mounts })), "invalid_spec");
+});
 test("uncloneable nested inputs return a typed error before transport", async (t) => {
   const { load, calls } = fixture(t);
   assert.equal(failure(await load().resource({ ...resource, limits: new Proxy(resource.limits, {}) })), "invalid_spec");
