@@ -1,8 +1,11 @@
-import { realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import {
   cruise,
   type ICruiseOptions,
   type ICruiseResult,
+  type IForbiddenRuleType,
+  type IReachabilityForbiddenRuleType,
   type IRegularForbiddenRuleType,
   type IViolation,
 } from "dependency-cruiser";
@@ -48,13 +51,26 @@ const FIX: Record<ImportRule, string> = {
   "no-circular": "Break the cycle",
 };
 
+/** Conformance suites inside the ports unit: a `conformance.ts` file or a `conformance/` folder. */
+const CONFORMANCE = "^packages/ports/src/(|.*/)conformance(/|\\.ts$)";
+
 const isImportRule = (value: string): value is ImportRule => RULES.C3.some((rule) => rule === value);
 
 /** Escapes text for a regular expression. Folder and package names come from the file system and package.json. */
 const esc = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** A third-party package, resolved (`…node_modules/<name>/…`) or not (the bare specifier). */
-const pkg = (name: string): string => `(^|node_modules/)${esc(name)}(/|$)`;
+/** Where installed packages resolve: the root `node_modules`, or pnpm's store inside it. */
+const INSTALLED = "^node_modules/";
+
+/**
+ * A third-party package, resolved (in the root `node_modules` or pnpm's store there) or not
+ * (the bare specifier). Separate patterns: dependency-cruiser refuses nested quantifiers.
+ */
+const pkg = (name: string): string[] => [
+  `^node_modules/${esc(name)}(/|$)`,
+  `^node_modules/\\.pnpm/[^/]+/node_modules/${esc(name)}(/|$)`,
+  `^${esc(name)}(/|$)`,
+];
 
 /** A unit's folder, as a path prefix. */
 const under = (dir: string): string => `^${esc(dir)}/`;
@@ -90,17 +106,19 @@ function zoneDomains(zone: CharterFrontMatter["workflow"]): string[] {
 /** The generated dependency-cruiser configuration: options and one forbidden rule per rule or variant. */
 export interface DepcruiseConfig {
   readonly options: ICruiseOptions;
-  readonly forbidden: readonly IRegularForbiddenRuleType[];
+  readonly forbidden: readonly IForbiddenRuleType[];
 }
 
-/** Fixture trees hold deliberate violations; they are checked by the fixture runner, never as code. */
-const EXCLUDE = "^packages/tooling-boundaries/fixtures/";
+/**
+ * Fixture trees hold deliberate violations; the fixture runner checks them, never as code.
+ * They are not followed rather than excluded, so an import into them still shows (and fails).
+ */
+const FIXTURE_TREES = "^packages/tooling-boundaries/fixtures/";
 
-/** The dependency-cruiser options every C3 run uses. `node_modules` is never excluded, only not followed. */
+/** The dependency-cruiser options every C3 run uses. Nothing is excluded; `node_modules` is only not followed. */
 const OPTIONS: ICruiseOptions = {
   tsPreCompilationDeps: true,
-  doNotFollow: { path: "node_modules" },
-  exclude: { path: EXCLUDE },
+  doNotFollow: { path: ["node_modules", FIXTURE_TREES] },
   enhancedResolveOptions: {
     exportsFields: ["exports"],
     conditionNames: ["import", "types", "node", "default"],
@@ -118,8 +136,15 @@ export function depcruiseConfig(
     return charter === undefined ? [] : [{ unit, charter }];
   });
   const ofKind = (kind: CharterFrontMatter["kind"]): Charted[] => charted.filter((c) => c.charter.kind === kind);
-  const rules: IRegularForbiddenRuleType[] = [];
+  const rules: IForbiddenRuleType[] = [];
   const add = (name: string, from: IRegularForbiddenRuleType["from"], to: IRegularForbiddenRuleType["to"]): void => {
+    rules.push({ name, severity: "error", from, to });
+  };
+  const reach = (
+    name: string,
+    from: IReachabilityForbiddenRuleType["from"],
+    to: IReachabilityForbiddenRuleType["to"],
+  ): void => {
     rules.push({ name, severity: "error", from, to });
   };
 
@@ -133,27 +158,42 @@ export function depcruiseConfig(
   add(
     "no-domain-to-domain",
     { path: "^packages/(domain-[^/]+)/" },
-    { path: "^packages/domain-[^/]+/", pathNot: "^packages/$1/" },
+    { path: "^packages/domain-[^/]+/", pathNot: "^packages/$1/", dependencyTypesNot: ["local"] },
   );
   add(
     "no-feature-to-feature",
     { path: "^packages/(feature-[^/]+)/" },
-    { path: "^packages/feature-[^/]+/", pathNot: "^packages/$1/" },
+    { path: "^packages/feature-[^/]+/", pathNot: "^packages/$1/", dependencyTypesNot: ["local"] },
   );
-  add("no-feature-to-connector", { path: "^packages/feature-[^/]+/" }, { path: "^packages/connector-[^/]+/" });
+  add(
+    "no-feature-to-connector",
+    { path: "^packages/feature-[^/]+/" },
+    { path: "^packages/connector-[^/]+/", dependencyTypesNot: ["local"] },
+  );
 
+  const contractsUnits = ofKind("contracts");
+  const contractsTemporal = contractsUnits.flatMap(({ unit }) => targetFiles(unit, (key) => key === "./temporal"));
+  const contractsRoot = contractsUnits.flatMap(({ unit }) => targetFiles(unit, (key) => key === "."));
   for (const { unit, charter } of ofKind("feature")) {
     const own = under(unit.dir);
+    if (contractsRoot.length > 0)
+      add(
+        `workflow-zone-pure:${unit.folder}:contracts-types`,
+        { path: `${own}src/workflows/` },
+        { path: contractsRoot, dependencyTypesNot: ["type-only"] },
+      );
     add(
       `workflow-zone-pure:${unit.folder}`,
       { path: `${own}src/workflows/` },
       {
         pathNot: [
           "^packages/kernel/",
-          "^packages/contracts/",
+          // contracts: `./temporal` at run time, `.` type-only (the rule above).
+          ...contractsTemporal,
+          ...contractsRoot,
           ...zoneDomains(charter.workflow).map((domain) => `^packages/${esc(domain)}/`),
           `${own}src/workflows/`,
-          pkg("@temporalio/workflow"),
+          ...pkg("@temporalio/workflow"),
           // Reported by their own rules.
           `${own}src/activities/`,
           `^packages/feature-(?!${esc(unit.folder.slice("feature-".length))}/)[^/]+/`,
@@ -168,22 +208,36 @@ export function depcruiseConfig(
     { path: "^packages/(feature-[^/]+)/src/workflows/" },
     { path: "^packages/$1/src/activities/" },
   );
-  add(
+  // Reachability, not direct imports only: a zone may not get there through its unit's
+  // other files (host code importing the control activities, which use the database).
+  reach(
     "host-zone-no-db",
     { path: "^packages/feature-[^/]+/src/activities/host/" },
-    { path: ["^packages/platform-db/", pkg("pg"), pkg("kysely")] },
+    { path: ["^packages/platform-db/", ...pkg("pg"), ...pkg("kysely")], reachable: true },
   );
-  add(
+  reach(
     "api-zone-no-temporal",
     { path: "^packages/feature-[^/]+/src/api/" },
-    { path: ["^packages/platform-temporal/", "(^|node_modules/)@temporalio/"] },
+    {
+      path: [
+        "^packages/platform-temporal/",
+        "^node_modules/@temporalio/",
+        "^node_modules/\\.pnpm/[^/]+/node_modules/@temporalio/",
+        "^@temporalio/",
+      ],
+      reachable: true,
+    },
   );
 
   const apps = ofKind("app");
   const servers = apps.filter(({ charter }) => charter.bin === undefined).map(({ unit }) => under(unit.dir));
   if (servers.length > 0) {
-    add("app-not-to-domain", { path: servers }, { path: "^packages/domain-[^/]+/" });
-    add("app-ports-type-only", { path: servers }, { path: "^packages/ports/", dependencyTypesNot: ["type-only"] });
+    add("app-not-to-domain", { path: servers }, { path: "^packages/domain-[^/]+/", dependencyTypesNot: ["local"] });
+    add(
+      "app-ports-type-only",
+      { path: servers },
+      { path: "^packages/ports/", dependencyTypesNot: ["type-only", "local"] },
+    );
   }
   const contracts = ofKind("contracts").flatMap(({ unit }) => targetFiles(unit, (key) => key === "./sdk"));
   for (const { unit } of apps.filter(({ charter }) => charter.bin !== undefined)) {
@@ -191,7 +245,7 @@ export function depcruiseConfig(
       `client-contracts-only:${unit.folder}`,
       { path: under(unit.dir) },
       {
-        pathNot: [under(unit.dir), ...contracts, "(^|/)node_modules/", ...notOwnedByEntryRule],
+        pathNot: [under(unit.dir), ...contracts, INSTALLED, ...notOwnedByEntryRule],
         dependencyTypesNot: ["core"],
       },
     );
@@ -211,9 +265,11 @@ export function depcruiseConfig(
     add(
       "ports-no-runtime",
       // Conformance suites are dev-only test code.
-      { path: "^packages/ports/src/", pathNot: "(^|/)conformance(/|\\.ts$)" },
+      { path: "^packages/ports/src/", pathNot: CONFORMANCE },
       { pathNot: ["^packages/kernel/", "^packages/ports/", ...notOwnedByEntryRule], dependencyTypesNot: ["type-only"] },
     );
+    // A port never ships code through a conformance file.
+    add("ports-no-runtime:conformance", { path: "^packages/ports/src/", pathNot: CONFORMANCE }, { path: CONFORMANCE });
   }
 
   const unitPath = "^((packages|apps)/[^/]+)/";
@@ -237,13 +293,37 @@ export function depcruiseConfig(
     { path: unitPath },
     { path: "^(packages|apps)/", pathNot: "^$1/", dependencyTypes: ["local"] },
   );
-  add("entry-points-only:outside", { path: unitPath }, { path: "^\\.\\./" });
+  // Code outside every unit (a shared folder at the root, a path outside the workspace)
+  // would carry imports past every rule; so would a package folder inside a unit.
+  add(
+    "entry-points-only:outside",
+    { path: unitPath },
+    {
+      pathNot: ["^(packages|apps)/[^/]+/", INSTALLED],
+      couldNotResolve: false,
+      dependencyTypesNot: ["core"],
+    },
+  );
+  add("entry-points-only:nested-modules", { path: unitPath }, { path: "^(packages|apps)/[^/]+/(|.*/)node_modules/" });
+  add("entry-points-only:fixtures", { path: unitPath, pathNot: FIXTURE_TREES }, { path: FIXTURE_TREES });
+  // createRequire loads modules by a string the import graph never sees.
+  add(
+    "entry-points-only:create-require",
+    { path: ["^packages/(domain|feature|connector|platform)-[^/]+/", "^apps/"] },
+    { path: "^(node:)?module$" },
+  );
 
   for (const { unit } of charted) {
     const entries = targetFiles(unit);
     add(
       `tests-through-entry-points:${unit.folder}`,
-      { path: `${under(unit.dir)}tests/` },
+      // A tests folder, or a test file anywhere in the unit.
+      {
+        path: [
+          `${under(unit.dir)}(|.*/)(tests?|__tests__)/`,
+          `${under(unit.dir)}(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$`,
+        ],
+      },
       entries.length === 0 ? { path: `${under(unit.dir)}src/` } : { path: `${under(unit.dir)}src/`, pathNot: entries },
     );
   }
@@ -268,7 +348,7 @@ export function depcruiseConfig(
       pathNot: [
         "^packages/platform-db/",
         "^packages/feature-[^/]+/src/(workflows|activities/host)/",
-        "^packages/ports/src/",
+        `^packages/ports/src/(?!(|.*/)conformance(/|\\.ts$))`,
       ],
     },
     { path: pkg("kysely"), dependencyTypesNot: ["type-only"] },
@@ -288,12 +368,67 @@ function describe(violation: IViolation): string {
   const cycle = violation.cycle?.map((step) => step.name);
   return cycle !== undefined && cycle.length > 0
     ? `is in an import cycle: ${[violation.from, ...cycle].join(" → ")}`
-    : `imports ${violation.to}`;
+    : violation.via !== undefined && violation.via.length > 0
+      ? `reaches ${violation.to} through ${violation.via.map((step) => step.name).join(" → ")}`
+      : `imports ${violation.to}`;
+}
+
+/** The folder each feature zone's files live in: the zone rules match these paths. */
+const ZONE_FOLDERS: Readonly<Record<string, string>> = {
+  "./workflows": "./src/workflows/",
+  "./activities": "./src/activities/",
+  "./activities/host": "./src/activities/host/",
+  "./api": "./src/api/",
+};
+
+/**
+ * The checks dependency-cruiser cannot make: a feature's zone entries point into their
+ * zone's folder (or a zone rule would never see the code), and the co-write activity's file
+ * does not pass its transaction type on (or any file could reach it through that one).
+ */
+function checkSources(
+  root: string,
+  units: readonly Unit[],
+  charters: ReadonlyMap<string, CharterFrontMatter>,
+): Finding[] {
+  const findings: Finding[] = [];
+  for (const unit of units) {
+    if (charters.get(unit.dir)?.kind !== "feature") continue;
+    for (const [key, targets] of Object.entries(unit.manifest.exportTargets ?? {})) {
+      const folder = ZONE_FOLDERS[key];
+      const outside = targets.filter((t) => folder === undefined || !t.startsWith(folder) || t.includes(".."));
+      for (const target of outside)
+        findings.push({
+          check: "C3",
+          rule: "entry-points-only",
+          file: `${unit.dir}/package.json`,
+          detail: `exports "${key}" as ${target}, outside ${folder ?? "any zone folder"}. Point each zone entry into its zone's folder, so the zone rules see its code`,
+        });
+    }
+  }
+  for (const charter of charters.values()) {
+    const coWrite = charter.kind === "feature" ? charter.tables?.co_writes : undefined;
+    if (coWrite === undefined || coWrite === "none") continue;
+    const [feature, method] = coWrite.activity.split(".");
+    if (feature === undefined || method === undefined) continue;
+    const path = `packages/feature-${feature}/src/activities/${kebab(method)}.ts`;
+    if (!existsSync(join(root, path))) continue;
+    // Only plain declarations may be exported: no types, no re-exports, no export lists.
+    if (/^\s*export\s+(type\b|interface\b|\*|\{|default\s+\w+\s*;)/m.test(readFileSync(join(root, path), "utf8")))
+      findings.push({
+        check: "C3",
+        rule: "cowrite-type-confined",
+        file: path,
+        detail: `exports a type, a list or a re-export, which could pass the co-write transaction type on. ${FIX["cowrite-type-confined"]}; export only the activity`,
+      });
+  }
+  return findings;
 }
 
 /** C3: cruises every unit folder with the rules the charters give. Zero modules cruised means it could not run. */
 export async function checkImports(root: string, units: readonly Unit[]): Promise<Finding[]> {
-  const config = depcruiseConfig(units, validCharters(root, units));
+  const charters = validCharters(root, units);
+  const config = depcruiseConfig(units, charters);
   // Module paths are reported relative to the base folder, with symlinks resolved.
   const base = realpathSync(root);
   const result = await cruise(
@@ -309,15 +444,21 @@ export async function checkImports(root: string, units: readonly Unit[]): Promis
   const output: unknown = typeof result.output === "string" ? JSON.parse(result.output) : result.output;
   if (!isCruiseResult(output)) throw new Error("dependency-cruiser returned no result");
   if (output.summary.totalCruised === 0) throw new Error("dependency-cruiser cruised 0 modules");
-  return output.summary.violations.map((violation): Finding => {
+  const imports = output.summary.violations.map((violation): Finding => {
     const name = violation.rule.name.split(":")[0] ?? "";
     if (!isImportRule(name)) throw new Error(`dependency-cruiser reported an unknown rule ${violation.rule.name}`);
     return { check: "C3", rule: name, file: violation.from, detail: `${describe(violation)}. ${FIX[name]}` };
   });
+  return [...imports, ...checkSources(root, units, charters)];
 }
 
 function isCruiseResult(value: unknown): value is ICruiseResult {
   if (typeof value !== "object" || value === null) return false;
   const summary: unknown = Reflect.get(value, "summary");
-  return typeof summary === "object" && summary !== null && Array.isArray(Reflect.get(summary, "violations"));
+  return (
+    typeof summary === "object" &&
+    summary !== null &&
+    Array.isArray(Reflect.get(summary, "violations")) &&
+    typeof Reflect.get(summary, "totalCruised") === "number"
+  );
 }

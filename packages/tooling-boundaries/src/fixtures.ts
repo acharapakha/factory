@@ -73,7 +73,7 @@ function materialize(dir: string, fixture: Fixture, root: string): void {
   const overlay = join(dir, fixture.name, "tree");
   if (fixture.name !== "clean") {
     if (existsSync(overlay)) cpSync(overlay, root, { recursive: true });
-    regenerate(root, overlay);
+    regenerate(root, overlay, fixture.remove);
   }
   linkWorkspace(root);
 }
@@ -81,10 +81,10 @@ function materialize(dir: string, fixture: Fixture, root: string): void {
 /**
  * Rewrites the generated files the fixture does not bring itself, as a developer runs
  * `boundaries generate` after editing charters; so a fixture shows only its own fault.
- * A fixture that brings a generated file (a stale one, say) keeps it. Trees whose
+ * A fixture that brings or removes a generated file (a stale one, say) keeps it so. Trees whose
  * charters cannot be generated from are left as they are; C2 reports them unavailable.
  */
-function regenerate(root: string, overlay: string): void {
+function regenerate(root: string, overlay: string, removed: readonly string[]): void {
   const units = discover(root);
   if (!units.ok) return;
   let files: ReadonlyMap<string, string>;
@@ -94,7 +94,7 @@ function regenerate(root: string, overlay: string): void {
     return;
   }
   for (const [path, content] of files) {
-    if (existsSync(join(overlay, path))) continue;
+    if (existsSync(join(overlay, path)) || removed.some((r) => path === r || path.startsWith(`${r}/`))) continue;
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), content);
   }

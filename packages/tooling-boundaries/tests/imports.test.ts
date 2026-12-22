@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -57,5 +57,25 @@ test("C3 is unavailable when there is no source to cruise", () => {
     const run = boundaries("check", "--only", "C3", "--root", dir);
     assert.equal(run.status, 1);
     assert.match(run.stdout, /^C3 unavailable: dependency-cruiser cruised 0 modules$/m);
+  });
+});
+
+// Why: the workflow zone's contracts allowance is exact: `.` type-only and `./temporal` at
+// run time pass, so a workflow can use declared names without reaching validators or digests.
+test("a workflow may import contracts types from . and names from ./temporal", () => {
+  withTree("fx-workflow-contracts-digest", (dir) => {
+    writeFileSync(
+      join(dir, "packages/feature-pipeline/src/workflows/index.ts"),
+      [
+        'import type { Shape } from "@fixture/contracts";',
+        'import { activityName } from "@fixture/contracts/temporal";',
+        "",
+        "export const step = (shape: Shape): string => activityName + shape.id;",
+        "",
+      ].join("\n"),
+    );
+    const run = boundaries("check", "--only", "C3", "--root", dir);
+    assert.equal(run.stdout, "boundaries passed: C3 passed (9 units)\n");
+    assert.equal(run.status, 0);
   });
 });

@@ -17,6 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { linkWorkspace } from "../src/index.ts";
 
 const PACKAGE = join(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "src/cli.ts");
@@ -31,6 +32,8 @@ function withClean(body: (dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "boundaries-new-"));
   try {
     cpSync(CLEAN, dir, { recursive: true });
+    // As pnpm install would, so workspace imports resolve.
+    linkWorkspace(dir);
     body(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });

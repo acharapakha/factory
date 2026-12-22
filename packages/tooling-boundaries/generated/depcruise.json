@@ -3,10 +3,10 @@
   "options": {
     "tsPreCompilationDeps": true,
     "doNotFollow": {
-      "path": "node_modules"
-    },
-    "exclude": {
-      "path": "^packages/tooling-boundaries/fixtures/"
+      "path": [
+        "node_modules",
+        "^packages/tooling-boundaries/fixtures/"
+      ]
     },
     "enhancedResolveOptions": {
       "exportsFields": [
@@ -36,7 +36,10 @@
       },
       "to": {
         "path": "^packages/domain-[^/]+/",
-        "pathNot": "^packages/$1/"
+        "pathNot": "^packages/$1/",
+        "dependencyTypesNot": [
+          "local"
+        ]
       }
     },
     {
@@ -47,7 +50,10 @@
       },
       "to": {
         "path": "^packages/feature-[^/]+/",
-        "pathNot": "^packages/$1/"
+        "pathNot": "^packages/$1/",
+        "dependencyTypesNot": [
+          "local"
+        ]
       }
     },
     {
@@ -57,7 +63,10 @@
         "path": "^packages/feature-[^/]+/"
       },
       "to": {
-        "path": "^packages/connector-[^/]+/"
+        "path": "^packages/connector-[^/]+/",
+        "dependencyTypesNot": [
+          "local"
+        ]
       }
     },
     {
@@ -79,9 +88,14 @@
       "to": {
         "path": [
           "^packages/platform-db/",
-          "(^|node_modules/)pg(/|$)",
-          "(^|node_modules/)kysely(/|$)"
-        ]
+          "^node_modules/pg(/|$)",
+          "^node_modules/\\.pnpm/[^/]+/node_modules/pg(/|$)",
+          "^pg(/|$)",
+          "^node_modules/kysely(/|$)",
+          "^node_modules/\\.pnpm/[^/]+/node_modules/kysely(/|$)",
+          "^kysely(/|$)"
+        ],
+        "reachable": true
       }
     },
     {
@@ -93,8 +107,11 @@
       "to": {
         "path": [
           "^packages/platform-temporal/",
-          "(^|node_modules/)@temporalio/"
-        ]
+          "^node_modules/@temporalio/",
+          "^node_modules/\\.pnpm/[^/]+/node_modules/@temporalio/",
+          "^@temporalio/"
+        ],
+        "reachable": true
       }
     },
     {
@@ -161,14 +178,58 @@
         "path": "^((packages|apps)/[^/]+)/"
       },
       "to": {
-        "path": "^\\.\\./"
+        "pathNot": [
+          "^(packages|apps)/[^/]+/",
+          "^node_modules/"
+        ],
+        "couldNotResolve": false,
+        "dependencyTypesNot": [
+          "core"
+        ]
+      }
+    },
+    {
+      "name": "entry-points-only:nested-modules",
+      "severity": "error",
+      "from": {
+        "path": "^((packages|apps)/[^/]+)/"
+      },
+      "to": {
+        "path": "^(packages|apps)/[^/]+/(|.*/)node_modules/"
+      }
+    },
+    {
+      "name": "entry-points-only:fixtures",
+      "severity": "error",
+      "from": {
+        "path": "^((packages|apps)/[^/]+)/",
+        "pathNot": "^packages/tooling-boundaries/fixtures/"
+      },
+      "to": {
+        "path": "^packages/tooling-boundaries/fixtures/"
+      }
+    },
+    {
+      "name": "entry-points-only:create-require",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^packages/(domain|feature|connector|platform)-[^/]+/",
+          "^apps/"
+        ]
+      },
+      "to": {
+        "path": "^(node:)?module$"
       }
     },
     {
       "name": "tests-through-entry-points:contracts",
       "severity": "error",
       "from": {
-        "path": "^packages/contracts/tests/"
+        "path": [
+          "^packages/contracts/(|.*/)(tests?|__tests__)/",
+          "^packages/contracts/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
       },
       "to": {
         "path": "^packages/contracts/src/",
@@ -184,7 +245,10 @@
       "name": "tests-through-entry-points:kernel",
       "severity": "error",
       "from": {
-        "path": "^packages/kernel/tests/"
+        "path": [
+          "^packages/kernel/(|.*/)(tests?|__tests__)/",
+          "^packages/kernel/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
       },
       "to": {
         "path": "^packages/kernel/src/",
@@ -197,7 +261,10 @@
       "name": "tests-through-entry-points:tooling-boundaries",
       "severity": "error",
       "from": {
-        "path": "^packages/tooling-boundaries/tests/"
+        "path": [
+          "^packages/tooling-boundaries/(|.*/)(tests?|__tests__)/",
+          "^packages/tooling-boundaries/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
       },
       "to": {
         "path": "^packages/tooling-boundaries/src/",
@@ -213,11 +280,15 @@
         "pathNot": [
           "^packages/platform-db/",
           "^packages/feature-[^/]+/src/(workflows|activities/host)/",
-          "^packages/ports/src/"
+          "^packages/ports/src/(?!(|.*/)conformance(/|\\.ts$))"
         ]
       },
       "to": {
-        "path": "(^|node_modules/)kysely(/|$)",
+        "path": [
+          "^node_modules/kysely(/|$)",
+          "^node_modules/\\.pnpm/[^/]+/node_modules/kysely(/|$)",
+          "^kysely(/|$)"
+        ],
         "dependencyTypesNot": [
           "type-only"
         ]
