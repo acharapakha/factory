@@ -18,6 +18,14 @@ export {
   openEnrollment,
 } from "./enrollment.ts";
 export {
+  applyWorkTypeOverrides,
+  type CorePack,
+  type OverrideConflict,
+  type ProjectOverrides,
+  ValidatedOverrides,
+  validatePackOverrides,
+} from "./overrides.ts";
+export {
   type PackOverrideAttempt,
   type PackOverrideEvent,
   type PackOverrideState,
