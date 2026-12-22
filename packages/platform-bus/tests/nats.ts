@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer, connect as dial, type Socket } from "node:net";
 import { join } from "node:path";
+import { text } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
 import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -111,6 +113,21 @@ async function route(t: TestContext) {
     },
   };
 }
+/** The names and error codes of exported spans. */
+async function collector(t: TestContext) {
+  const spans: { name: string; attributes: { key: string; value: { stringValue?: string } }[] }[] = [];
+  const server = createHttpServer(async (request, response) => {
+    const { resourceSpans } = JSON.parse(await text(request));
+    for (const { scopeSpans } of resourceSpans) for (const scope of scopeSpans) spans.push(...scope.spans);
+    response.end("{}");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  return { spans, url: `http://127.0.0.1:${address.port}/v1/traces` };
+}
 async function recovered(bus: Bus) {
   for (const end = Date.now() + 10_000; Date.now() < end; await delay(20)) {
     try {
@@ -166,12 +183,13 @@ test("project identities cannot reach system, JetStream, reply, wildcard or unde
 
 // The bus parses what the server accepts. A valid credential does not make a payload trustworthy.
 test("the wire carries only identifiers and a malformed wake is never handled", async (t) => {
+  const { spans, url } = await collector(t);
   const telemetry = initTelemetry({
     serviceName: "worker",
     servingBuild: "build-1.2.3",
     deploymentEnv: "local",
     captureContent: false,
-    traces: { mode: "disabled" },
+    traces: { mode: "otlp_http", url },
     logs: { mode: "disabled" },
     scanner: { scan: async () => ({ ok: true, value: [] }) },
   });
@@ -212,6 +230,12 @@ test("the wire carries only identifiers and a malformed wake is never handled", 
   await nc.flush();
   await bus.publishWake(topic);
   await seen.reaches(2);
+  await telemetry.value.forceFlush();
+  const rejected = spans.filter(({ name, attributes }) => {
+    const error = attributes.find(({ key }) => key === "error.type");
+    return name === "bus.wake.handle" && error?.value.stringValue === "invalid_request";
+  });
+  assert.equal(rejected.length, 9);
 });
 
 // A broker without accounts accepts every credential, so a successful login proves nothing.
@@ -250,10 +274,31 @@ test("a reconnected bus serves only its verified account", async (t) => {
   assert.equal(seen.count, 1);
 });
 
+// The client library abandons an unanswered flush when it closes, which would strand the relay.
+test("work in flight fails when the bus closes", async (t) => {
+  const { worker } = await provision(p1);
+  const path = await route(t);
+  for (const act of [
+    (bus: Bus) => bus.publishWake(topic),
+    (bus: Bus) => bus.subscribeWake(topic, () => {}),
+    (_: Bus, unsubscribe: () => Promise<void>) => unsubscribe(),
+  ]) {
+    path.switchTo(Number(setting("NATS_PORT")));
+    const bus = await open(t, worker, path.server);
+    const pending = act(bus, await bus.subscribeWake(topic, () => {})).then(
+      () => "succeeded",
+      () => "failed",
+    );
+    path.switchTo(undefined);
+    await delay(100);
+    await bus.drain();
+    assert.equal(await Promise.race([pending, delay(1000, "still waiting")]), "failed", act.toString());
+  }
+});
+
 // A crash can resume an older provisioning step after a rotation has finished.
 test("rotation ends the old credentials and cannot be undone by a stale retry", async (t) => {
   const { account, api, worker } = await provision(p1);
-  const unclear = createAccount(p1).account;
   const system = await raw(t, { credentials: admin.systemCredentials });
   let writes = 0;
   system.subscribe("$SYS.REQ.CLAIMS.UPDATE", {
@@ -272,17 +317,18 @@ test("rotation ends the old credentials and cannot be undone by a stale retry", 
   await Promise.all([reader.closed, publisher.closed]);
   await assert.rejects(pushAccount(admin, account), /Account conflict/);
   await assert.rejects(pushAccount(admin, rotateAccount(account).account), /Account conflict/);
-  for (const revision of [0, Number.NaN, 1.5]) {
-    await assert.rejects(pushAccount(admin, { ...account, revision }), /Invalid account revision/);
-  }
   // Stored claims that do not state one revision and one signing key are not safe to replace.
   for (const claims of [
     { tags: [], signing_keys: [account.signingKey] },
     { tags: ["revision:"], signing_keys: [account.signingKey] },
     { tags: ["revision:1"], signing_keys: [account.signingKey, rotated.account.signingKey] },
   ]) {
+    const unclear = createAccount(p1).account;
     const signer = admin.operatorSigningSeed.revealText().trim();
-    await system.request("$SYS.REQ.CLAIMS.UPDATE", await encodeAccount(p1, unclear.account, claims, { signer }));
+    const token = await encodeAccount(p1, unclear.account, claims, { signer });
+    await system.request("$SYS.REQ.CLAIMS.UPDATE", token);
+    const stored = await system.request(`$SYS.REQ.ACCOUNT.${unclear.account}.CLAIMS.LOOKUP`);
+    assert.equal(stored.string(), token);
     await assert.rejects(pushAccount(admin, rotateAccount(unclear).account), /Account conflict/);
   }
   const next = await identities(rotated);

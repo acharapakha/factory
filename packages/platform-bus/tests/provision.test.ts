@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { inspect } from "node:util";
 import { aProjectPair } from "@acharapakha/factory-testkit";
 import { parseCreds } from "@nats-io/jwt";
-import { createAccount, issueCredentials, rotateAccount } from "../src/provision.ts";
+import { createAccount, issueCredentials, pushAccount, rotateAccount } from "../src/provision.ts";
 
 const keys = createAccount(aProjectPair()[0].turn.projectId);
 
@@ -31,5 +31,14 @@ test("signs an explicit system denial into both identities", async () => {
 test("refuses to sign empty or wildcard topics", async () => {
   for (const topics of [[], ["lease.*"], ["lease.>"], ["lease.granted", ">"]]) {
     await assert.rejects(issueCredentials(keys, "worker", topics), /Invalid wake topics/);
+  }
+});
+
+// An invalid revision could never be compared with a later one.
+test("refuses an invalid revision before connecting", async () => {
+  const unused = { revealText: () => "" };
+  const admin = { servers: "127.0.0.1:1", systemCredentials: unused, operatorSigningSeed: unused };
+  for (const revision of [0, Number.NaN, 1.5]) {
+    await assert.rejects(pushAccount(admin, { ...keys.account, revision }), /Invalid account revision/);
   }
 });

@@ -9,6 +9,7 @@ export const required = [
   "the wire carries only identifiers and a malformed wake is never handled",
   "a broker that does not confirm the account is refused",
   "a reconnected bus serves only its verified account",
+  "work in flight fails when the bus closes",
   "rotation ends the old credentials and cannot be undone by a stale retry",
 ];
 

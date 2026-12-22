@@ -30,9 +30,22 @@ export async function connectBus({ servers, credentials, identity }: BusConfig) 
 
   const nc = await connect({ servers, authenticator: credsAuthenticator(creds), maxReconnectAttempts: -1 });
   const status = nc.status();
+  const closed = nc.closed().then(() => {});
+  // The client abandons unanswered work when it closes. A plain race against `closed` would keep a
+  // reaction for every wake until then, so finished work removes itself.
+  const waiting = new Set<(error: Error) => void>();
+  void closed.then(() => {
+    for (const reject of waiting) reject(new Error("Bus unavailable"));
+  });
+  function settled(work: Promise<void>) {
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    waiting.add(reject);
+    work.then(resolve, reject);
+    return promise.finally(() => waiting.delete(reject));
+  }
   // The broker names the account it bound ahead of its answer to a flush.
   const confirmed = async () => {
-    await nc.flush();
+    await settled(nc.flush());
     const info = nc.info;
     return info !== undefined && "remote_account" in info && info.remote_account === account;
   };
@@ -82,13 +95,13 @@ export async function connectBus({ servers, credentials, identity }: BusConfig) 
   let drained: Promise<void> | undefined;
   async function stop() {
     // Draining needs the broker. A bus that is or goes offline only closes.
-    if (online()) await nc.drain().catch(() => {});
+    if (online()) await settled(nc.drain()).catch(() => {});
     await nc.close();
   }
 
   return {
     /** Resolves when the bus stops for good, such as after a rotation. Open a new one to continue. */
-    closed: nc.closed().then(() => {}),
+    closed,
     /** Resolves once the broker has processed the wake. */
     async publishWake(topic: string, eventId?: Id) {
       const subject = permit(uc.nats.pub?.allow, topic);
@@ -99,7 +112,7 @@ export async function connectBus({ servers, credentials, identity }: BusConfig) 
         const { traceparent } = injectTraceContext();
         if (traceparent) trace.set("traceparent", traceparent);
         nc.publish(subject, JSON.stringify(wake), traceparent ? { headers: trace } : {});
-        await nc.flush();
+        await settled(nc.flush());
       });
     },
     /** Calls `onWake` without content. The caller reads what changed from its own store. */
@@ -117,12 +130,12 @@ export async function connectBus({ servers, credentials, identity }: BusConfig) 
         },
       });
       try {
-        await nc.flush();
+        await settled(nc.flush());
       } catch (error) {
         subscription.unsubscribe();
         throw error;
       }
-      return () => subscription.drain();
+      return () => settled(subscription.drain());
     },
     /** Stops new wakes, delivers those already received and closes the connection. */
     drain() {
