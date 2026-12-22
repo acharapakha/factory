@@ -349,12 +349,14 @@ describe("connector-github", () => {
 
   // Why: no bearer can be sent to a different origin, nor may an incomplete scope check succeed.
   test("follows bounded next links and rejects redirects, unsafe links and truncation", async () => {
-    const next = (url: string) =>
-      response({ repositories: [], total_count: 1 }, 200, { link: `<${url}>; rel="next", <?page=3>; rel="last"` });
+    const next = (url: string, last = 3) =>
+      response({ repositories: [], total_count: 1 }, 200, {
+        link: `<${url}>; rel="next", <?page=${last}>; rel="last"`,
+      });
     const { host, calls } = open(
       [
         grant(),
-        next("?page=2"),
+        next("?page=2", 2),
         response(page),
         next("https://elsewhere.test/"),
         next("?page=2"),
