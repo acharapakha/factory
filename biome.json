@@ -3,7 +3,12 @@
   "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
   "files": { "includes": ["**", "!**/dist", "!**/.turbo", "!pnpm-lock.yaml"] },
   "markdown": { "parser": { "frontmatter": true } },
-  "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },
+  "formatter": {
+    "includes": ["**", "!**/tooling-boundaries/generated"],
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 120
+  },
   "linter": {
     "includes": ["**", "!**/generated"],
     "rules": {

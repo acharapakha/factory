@@ -1,0 +1,439 @@
+{
+  "generatedBy": "boundaries generate, from every CHARTER.md. Do not edit: run boundaries generate",
+  "options": {
+    "tsPreCompilationDeps": true,
+    "doNotFollow": {
+      "path": "node_modules"
+    },
+    "exclude": {
+      "path": "^packages/tooling-boundaries/fixtures/"
+    },
+    "enhancedResolveOptions": {
+      "exportsFields": [
+        "exports"
+      ],
+      "conditionNames": [
+        "import",
+        "types",
+        "node",
+        "default"
+      ],
+      "extensions": [
+        ".ts",
+        ".mts",
+        ".js",
+        ".mjs",
+        ".json"
+      ]
+    }
+  },
+  "forbidden": [
+    {
+      "name": "no-domain-to-domain",
+      "severity": "error",
+      "from": {
+        "path": "^packages/(domain-[^/]+)/"
+      },
+      "to": {
+        "path": "^packages/domain-[^/]+/",
+        "pathNot": "^packages/$1/"
+      }
+    },
+    {
+      "name": "no-feature-to-feature",
+      "severity": "error",
+      "from": {
+        "path": "^packages/(feature-[^/]+)/"
+      },
+      "to": {
+        "path": "^packages/feature-[^/]+/",
+        "pathNot": "^packages/$1/"
+      }
+    },
+    {
+      "name": "no-feature-to-connector",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-[^/]+/"
+      },
+      "to": {
+        "path": "^packages/connector-[^/]+/"
+      }
+    },
+    {
+      "name": "workflow-zone-pure:feature-messaging",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-messaging/src/workflows/"
+      },
+      "to": {
+        "pathNot": [
+          "^packages/kernel/",
+          "^packages/contracts/",
+          "^packages/feature-messaging/src/workflows/",
+          "(^|node_modules/)@temporalio/workflow(/|$)",
+          "^packages/feature-messaging/src/activities/",
+          "^packages/feature-(?!messaging/)[^/]+/",
+          "^packages/connector-[^/]+/",
+          "^(\\.|/)",
+          "^(@fixture/api|@fixture/domain-alpha|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "workflow-zone-pure:feature-pipeline",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-pipeline/src/workflows/"
+      },
+      "to": {
+        "pathNot": [
+          "^packages/kernel/",
+          "^packages/contracts/",
+          "^packages/domain-alpha/",
+          "^packages/feature-pipeline/src/workflows/",
+          "(^|node_modules/)@temporalio/workflow(/|$)",
+          "^packages/feature-pipeline/src/activities/",
+          "^packages/feature-(?!pipeline/)[^/]+/",
+          "^packages/connector-[^/]+/",
+          "^(\\.|/)",
+          "^(@fixture/api|@fixture/domain-alpha|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "workflow-zone-pure:feature-session",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-session/src/workflows/"
+      },
+      "to": {
+        "pathNot": [
+          "^packages/kernel/",
+          "^packages/contracts/",
+          "^packages/feature-session/src/workflows/",
+          "(^|node_modules/)@temporalio/workflow(/|$)",
+          "^packages/feature-session/src/activities/",
+          "^packages/feature-(?!session/)[^/]+/",
+          "^packages/connector-[^/]+/",
+          "^(\\.|/)",
+          "^(@fixture/api|@fixture/domain-alpha|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "workflow-not-own-activities",
+      "severity": "error",
+      "from": {
+        "path": "^packages/(feature-[^/]+)/src/workflows/"
+      },
+      "to": {
+        "path": "^packages/$1/src/activities/"
+      }
+    },
+    {
+      "name": "host-zone-no-db",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-[^/]+/src/activities/host/"
+      },
+      "to": {
+        "path": [
+          "^packages/platform-db/",
+          "(^|node_modules/)pg(/|$)",
+          "(^|node_modules/)kysely(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "api-zone-no-temporal",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-[^/]+/src/api/"
+      },
+      "to": {
+        "path": [
+          "^packages/platform-temporal/",
+          "(^|node_modules/)@temporalio/"
+        ]
+      }
+    },
+    {
+      "name": "app-not-to-domain",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^apps/api/"
+        ]
+      },
+      "to": {
+        "path": "^packages/domain-[^/]+/"
+      }
+    },
+    {
+      "name": "app-ports-type-only",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^apps/api/"
+        ]
+      },
+      "to": {
+        "path": "^packages/ports/",
+        "dependencyTypesNot": [
+          "type-only"
+        ]
+      }
+    },
+    {
+      "name": "entry-points-only:unresolved:api",
+      "severity": "error",
+      "from": {
+        "path": "^apps/api/"
+      },
+      "to": {
+        "couldNotResolve": true
+      }
+    },
+    {
+      "name": "entry-points-only:unresolved:domain-alpha",
+      "severity": "error",
+      "from": {
+        "path": "^packages/domain-alpha/"
+      },
+      "to": {
+        "couldNotResolve": true
+      }
+    },
+    {
+      "name": "entry-points-only:unresolved:feature-messaging",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-messaging/"
+      },
+      "to": {
+        "couldNotResolve": true
+      }
+    },
+    {
+      "name": "entry-points-only:unresolved:feature-pipeline",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-pipeline/"
+      },
+      "to": {
+        "couldNotResolve": true
+      }
+    },
+    {
+      "name": "entry-points-only:unresolved:feature-session",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-session/"
+      },
+      "to": {
+        "couldNotResolve": true
+      }
+    },
+    {
+      "name": "entry-points-only:unresolved:kernel",
+      "severity": "error",
+      "from": {
+        "path": "^packages/kernel/"
+      },
+      "to": {
+        "couldNotResolve": true
+      }
+    },
+    {
+      "name": "entry-points-only:unresolved:platform-db",
+      "severity": "error",
+      "from": {
+        "path": "^packages/platform-db/"
+      },
+      "to": {
+        "couldNotResolve": true
+      }
+    },
+    {
+      "name": "entry-points-only:unresolved:testkit",
+      "severity": "error",
+      "from": {
+        "path": "^packages/testkit/"
+      },
+      "to": {
+        "couldNotResolve": true
+      }
+    },
+    {
+      "name": "entry-points-only:relative",
+      "severity": "error",
+      "from": {
+        "path": "^((packages|apps)/[^/]+)/"
+      },
+      "to": {
+        "path": "^(packages|apps)/",
+        "pathNot": "^$1/",
+        "dependencyTypes": [
+          "local"
+        ]
+      }
+    },
+    {
+      "name": "entry-points-only:outside",
+      "severity": "error",
+      "from": {
+        "path": "^((packages|apps)/[^/]+)/"
+      },
+      "to": {
+        "path": "^\\.\\./"
+      }
+    },
+    {
+      "name": "tests-through-entry-points:api",
+      "severity": "error",
+      "from": {
+        "path": "^apps/api/tests/"
+      },
+      "to": {
+        "path": "^apps/api/src/"
+      }
+    },
+    {
+      "name": "tests-through-entry-points:domain-alpha",
+      "severity": "error",
+      "from": {
+        "path": "^packages/domain-alpha/tests/"
+      },
+      "to": {
+        "path": "^packages/domain-alpha/src/",
+        "pathNot": [
+          "^packages/domain-alpha/src/index\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "tests-through-entry-points:feature-messaging",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-messaging/tests/"
+      },
+      "to": {
+        "path": "^packages/feature-messaging/src/"
+      }
+    },
+    {
+      "name": "tests-through-entry-points:feature-pipeline",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-pipeline/tests/"
+      },
+      "to": {
+        "path": "^packages/feature-pipeline/src/",
+        "pathNot": [
+          "^packages/feature-pipeline/src/workflows/index\\.ts$",
+          "^packages/feature-pipeline/src/activities/index\\.ts$",
+          "^packages/feature-pipeline/src/activities/host/index\\.ts$",
+          "^packages/feature-pipeline/src/api/index\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "tests-through-entry-points:feature-session",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-session/tests/"
+      },
+      "to": {
+        "path": "^packages/feature-session/src/",
+        "pathNot": [
+          "^packages/feature-session/src/activities/index\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "tests-through-entry-points:kernel",
+      "severity": "error",
+      "from": {
+        "path": "^packages/kernel/tests/"
+      },
+      "to": {
+        "path": "^packages/kernel/src/",
+        "pathNot": [
+          "^packages/kernel/src/index\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "tests-through-entry-points:platform-db",
+      "severity": "error",
+      "from": {
+        "path": "^packages/platform-db/tests/"
+      },
+      "to": {
+        "path": "^packages/platform-db/src/",
+        "pathNot": [
+          "^packages/platform-db/src/index\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "tests-through-entry-points:testkit",
+      "severity": "error",
+      "from": {
+        "path": "^packages/testkit/tests/"
+      },
+      "to": {
+        "path": "^packages/testkit/src/",
+        "pathNot": [
+          "^packages/testkit/src/index\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "cowrite-type-confined",
+      "severity": "error",
+      "from": {
+        "pathNot": "^packages/feature-session/src/activities/commit-turn\\.ts$"
+      },
+      "to": {
+        "path": "^packages/feature-session/src/generated/commit-turn-tx\\.ts$"
+      }
+    },
+    {
+      "name": "sql-tag-in-platform-db-only",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^packages/platform-db/",
+          "^packages/feature-[^/]+/src/(workflows|activities/host)/",
+          "^packages/ports/src/"
+        ]
+      },
+      "to": {
+        "path": "(^|node_modules/)kysely(/|$)",
+        "dependencyTypesNot": [
+          "type-only"
+        ]
+      }
+    },
+    {
+      "name": "no-circular",
+      "severity": "error",
+      "from": {
+        "path": "^((packages|apps)/[^/]+)/"
+      },
+      "to": {
+        "circular": true,
+        "dependencyTypesNot": [
+          "type-only"
+        ],
+        "viaOnly": {
+          "dependencyTypesNot": [
+            "type-only"
+          ]
+        }
+      }
+    }
+  ]
+}

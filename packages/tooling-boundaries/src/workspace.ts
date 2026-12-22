@@ -33,6 +33,16 @@ export interface PackageManifest {
   readonly devDependencies?: Readonly<Record<string, string>>;
   /** The subpaths of `exports` (`"."` for a string or conditions-only value); absent when there is no `exports`. */
   readonly exports?: readonly string[];
+  /** Every file an `exports` subpath can resolve to, under any condition, by subpath. */
+  readonly exportTargets?: Readonly<Record<string, readonly string[]>>;
+}
+
+/** The target strings of one `exports` value: a string, or nested conditions (arrays included). */
+function targetsOf(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(targetsOf);
+  if (typeof value === "object" && value !== null) return Object.values(value).flatMap(targetsOf);
+  return [];
 }
 
 /** One workspace package. */
@@ -88,16 +98,23 @@ function readManifest(data: unknown): Result<PackageManifest, string> {
   }
   const exports: unknown = Reflect.get(data, "exports");
   if (exports !== undefined) {
-    if (typeof exports === "string") manifest.exports = ["."];
-    else if (typeof exports === "object" && exports !== null && !Array.isArray(exports)) {
+    if (typeof exports === "string") {
+      manifest.exports = ["."];
+      manifest.exportTargets = { ".": [exports] };
+    } else if (typeof exports === "object" && exports !== null && !Array.isArray(exports)) {
       // A null target excludes a subpath; it exports nothing.
       const keys = Object.entries(exports)
         .filter(([, target]) => target !== null)
         .map(([key]) => key);
       // Keys that are not subpaths are conditions ("import", "default"): the whole value is ".".
       // Subpath keys start with "."; otherwise the keys are conditions of the root export.
-      if (Object.keys(exports).some((key) => key.startsWith("."))) manifest.exports = keys;
-      else manifest.exports = keys.length > 0 ? ["."] : [];
+      if (Object.keys(exports).some((key) => key.startsWith("."))) {
+        manifest.exports = keys;
+        manifest.exportTargets = Object.fromEntries(keys.map((key) => [key, targetsOf(Reflect.get(exports, key))]));
+      } else {
+        manifest.exports = keys.length > 0 ? ["."] : [];
+        if (keys.length > 0) manifest.exportTargets = { ".": targetsOf(exports) };
+      }
     } else return err('"exports" is not a string or an object');
   }
   return ok(manifest);

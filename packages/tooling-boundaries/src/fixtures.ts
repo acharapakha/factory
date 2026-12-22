@@ -1,9 +1,22 @@
-import { cpSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CHECKS, type CheckId, RULES, type Rule } from "./checks.ts";
-import { runGate } from "./gate.ts";
+import { CHECKS, type CheckId, dependencySource, dependencyUnit, RULES, type Rule } from "./checks.ts";
+import { type GateRun, runGate } from "./gate.ts";
+import { render } from "./generate.ts";
+import { DEPENDENCY_FIELDS, discover } from "./workspace.ts";
 
 /** The fixtures shipped with this package. */
 export const FIXTURES_DIR = fileURLToPath(new URL("../fixtures", import.meta.url));
@@ -58,7 +71,64 @@ function materialize(dir: string, fixture: Fixture, root: string): void {
     rmSync(target, { recursive: true });
   }
   const overlay = join(dir, fixture.name, "tree");
-  if (existsSync(overlay)) cpSync(overlay, root, { recursive: true });
+  if (fixture.name !== "clean") {
+    if (existsSync(overlay)) cpSync(overlay, root, { recursive: true });
+    regenerate(root, overlay);
+  }
+  linkWorkspace(root);
+}
+
+/**
+ * Rewrites the generated files the fixture does not bring itself, as a developer runs
+ * `boundaries generate` after editing charters; so a fixture shows only its own fault.
+ * A fixture that brings a generated file (a stale one, say) keeps it. Trees whose
+ * charters cannot be generated from are left as they are; C2 reports them unavailable.
+ */
+function regenerate(root: string, overlay: string): void {
+  const units = discover(root);
+  if (!units.ok) return;
+  let files: ReadonlyMap<string, string>;
+  try {
+    files = render(root, units.value);
+  } catch {
+    return;
+  }
+  for (const [path, content] of files) {
+    if (existsSync(join(overlay, path))) continue;
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), content);
+  }
+}
+
+/** An npm package name; anything else (a path, `..`) is never used as a link path. */
+const PACKAGE_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+
+/**
+ * Links each unit's workspace dependencies into its `node_modules`, as `pnpm install`
+ * does, so imports in a fixture tree resolve the way they do in the repo: through
+ * `exports`, and only for declared dependencies. The links are made here, inside the
+ * temporary tree; fixture sources may hold none.
+ */
+export function linkWorkspace(root: string): void {
+  const units = discover(root);
+  if (!units.ok) return;
+  const byName = new Map(
+    units.value.flatMap((u) => (u.manifest.name === undefined ? [] : [[u.manifest.name, u] as const])),
+  );
+  const byPath = new Map(units.value.map((u) => [resolve(root, u.dir), u] as const));
+  for (const unit of units.value) {
+    for (const field of [...DEPENDENCY_FIELDS, "devDependencies"] as const) {
+      for (const [key, spec] of Object.entries(unit.manifest[field] ?? {})) {
+        const from = resolve(root, unit.dir);
+        const target = dependencyUnit(dependencySource(key, spec), from, byName, byPath);
+        if (target === undefined || !PACKAGE_NAME.test(key)) continue;
+        const link = join(from, "node_modules", key);
+        if (existsSync(link)) continue;
+        mkdirSync(dirname(link), { recursive: true });
+        symlinkSync(relative(dirname(link), resolve(root, target.dir)), link, "dir");
+      }
+    }
+  }
 }
 
 /** Fixture trees come from pull requests: a symlink could make a removal or copy reach outside the temporary tree. */
@@ -75,10 +145,17 @@ const rulesOf = (findings: readonly { rule: string }[]): string => [...new Set(f
  * check. Each `fx-*` fixture fails its own check alone with only its rule (isolated) and
  * fails the whole gate with its rule among the findings (combined). Every rule has a fixture.
  */
-export function runFixtures(dir: string, modes: readonly FixtureMode[]): FixtureResult[] {
+export async function runFixtures(dir: string, modes: readonly FixtureMode[]): Promise<FixtureResult[]> {
   refuseSymlinks(dir);
   const results: FixtureResult[] = [];
-  const clean = runGate(join(dir, "clean"), CHECKS);
+  const cleanRoot = mkdtempSync(join(tmpdir(), "boundaries-clean-"));
+  let clean: GateRun;
+  try {
+    materialize(dir, { name: "clean", check: "C1", rule: "charter-missing", remove: [] }, cleanRoot);
+    clean = await runGate(cleanRoot, CHECKS);
+  } finally {
+    rmSync(cleanRoot, { recursive: true, force: true });
+  }
   results.push({
     name: "clean",
     mode: "clean",
@@ -96,7 +173,7 @@ export function runFixtures(dir: string, modes: readonly FixtureMode[]): Fixture
     try {
       materialize(dir, fixture, root);
       if (modes.includes("isolated")) {
-        const outcome = runGate(root, [fixture.check]).outcomes[0];
+        const outcome = (await runGate(root, [fixture.check])).outcomes[0];
         const ok =
           outcome?.kind === "failed" &&
           outcome.findings.every((f) => f.rule === fixture.rule) &&
@@ -106,7 +183,7 @@ export function runFixtures(dir: string, modes: readonly FixtureMode[]): Fixture
         results.push({ name: fixture.name, mode: "isolated", ok, detail: `${fixture.check} alone: ${got}` });
       }
       if (modes.includes("combined")) {
-        const run = runGate(root, CHECKS);
+        const run = await runGate(root, CHECKS);
         const findings = run.outcomes.flatMap((o) => (o.kind === "failed" ? o.findings : []));
         const ok = run.state === "failed" && findings.some((f) => f.rule === fixture.rule);
         results.push({

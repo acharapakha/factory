@@ -42,6 +42,10 @@ export interface CharterFrontMatter {
   readonly ports?: readonly string[];
   readonly external?: readonly External[];
   readonly entries?: readonly string[];
+  /** Commands the unit ships; an app with `bin` is a client app. */
+  readonly bin?: readonly string[];
+  /** The port a connector implements: a port name, or `ports/<port>`. */
+  readonly implements_port?: string;
   readonly tables?: Tables;
   readonly workflow?: Zone;
   readonly activities?: Zone;

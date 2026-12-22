@@ -4,7 +4,7 @@ import { emptySections, parseCharter } from "./charter.ts";
 import { DEPENDENCY_FIELDS, DEV_ONLY_KINDS, type Unit } from "./workspace.ts";
 
 /** The checks implemented so far. */
-export const CHECKS = ["C1", "C2", "C9", "C10"] as const;
+export const CHECKS = ["C1", "C2", "C3", "C9", "C10"] as const;
 export type CheckId = (typeof CHECKS)[number];
 
 /** Every rule each check can report. The fixture runner proves each one with a fixture. */
@@ -20,6 +20,25 @@ export const RULES = {
     "tables-drift",
     "second-cowrite",
     "cowrite-table-drift",
+  ],
+  C3: [
+    "no-domain-to-domain",
+    "no-feature-to-feature",
+    "no-feature-to-connector",
+    "workflow-zone-pure",
+    "workflow-not-own-activities",
+    "host-zone-no-db",
+    "api-zone-no-temporal",
+    "app-not-to-domain",
+    "app-ports-type-only",
+    "client-contracts-only",
+    "connector-own-port-only",
+    "ports-no-runtime",
+    "entry-points-only",
+    "tests-through-entry-points",
+    "cowrite-type-confined",
+    "sql-tag-in-platform-db-only",
+    "no-circular",
   ],
   C9: ["dev-only-in-runtime-deps"],
   C10: ["protected-glob-unowned"],

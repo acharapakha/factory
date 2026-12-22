@@ -11,6 +11,7 @@ import {
 import { dirname, join, relative, sep } from "node:path";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
 import { validCharters } from "./charter.ts";
+import { depcruiseConfig } from "./imports.ts";
 import type { Unit } from "./workspace.ts";
 
 /** Where every generated file lives, from the workspace root. Nothing else is written there. */
@@ -36,7 +37,14 @@ export function render(root: string, units: readonly Unit[]): ReadonlyMap<string
     generatedBy: "boundaries generate, from every CHARTER.md. Do not edit: run boundaries generate",
     units: index,
   };
-  return new Map([[`${GENERATED_DIR}/units.json`, `${JSON.stringify(document, null, 2)}\n`]]);
+  const depcruise = {
+    generatedBy: document.generatedBy,
+    ...depcruiseConfig(units, charters),
+  };
+  return new Map([
+    [`${GENERATED_DIR}/units.json`, `${JSON.stringify(document, null, 2)}\n`],
+    [`${GENERATED_DIR}/depcruise.json`, `${JSON.stringify(depcruise, null, 2)}\n`],
+  ]);
 }
 
 /** Every path from the root down to `dir` that exists must be a real folder, not a symlink. */

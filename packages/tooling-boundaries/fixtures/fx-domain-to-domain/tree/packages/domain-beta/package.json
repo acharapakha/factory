@@ -1,0 +1,10 @@
+{
+  "name": "@fixture/domain-beta",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@fixture/domain-alpha": "workspace:*"
+  }
+}

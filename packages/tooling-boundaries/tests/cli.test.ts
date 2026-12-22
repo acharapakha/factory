@@ -17,6 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { linkWorkspace } from "../src/index.ts";
 
 const PACKAGE = join(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "src/cli.ts");
@@ -38,6 +39,8 @@ function withCopy(source: string, body: (dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "boundaries-test-"));
   try {
     cpSync(source, dir, { recursive: true });
+    // As pnpm install would, so workspace imports resolve (a no-op outside a workspace).
+    linkWorkspace(dir);
     body(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -61,6 +64,18 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
     "fx-cowrite-table-drift",
     "fx-cowrite-undeclared",
     "fx-npm-alias-dep",
+    // The import forms and zones C3 must catch, each alone with its rule.
+    "fx-domain-to-domain",
+    "fx-type-only-feature",
+    "fx-dynamic-import",
+    "fx-reexport-pg",
+    "fx-deep-import",
+    "fx-app-to-domain",
+    "fx-client-to-core",
+    "fx-host-activity-db",
+    "fx-workflow-imports-own-activities",
+    "fx-api-imports-temporal",
+    "fx-cowrite-type-elsewhere",
   ]) {
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));
@@ -96,7 +111,7 @@ test("check prints one line per finding and the same finding as JSON, and exits 
     );
     assert.match(
       text.stdout,
-      /^boundaries failed: C1 passed \(7 units\), C2 failed, C9 failed, C10 passed \(7 units\)$/m,
+      /^boundaries failed: C1 passed \(8 units\), C2 failed, C3 passed \(8 units\), C9 failed, C10 passed \(8 units\)$/m,
     );
 
     const json = boundaries("check", "--only", "C9", "--json", "--root", dir);
@@ -128,7 +143,10 @@ test("a check with no workspace to read is unavailable and fails", () => {
     const run = boundaries("check", "--root", empty);
     assert.equal(run.status, 1);
     assert.match(run.stdout, /^C1 unavailable: no pnpm-workspace\.yaml in /m);
-    assert.match(run.stdout, /^boundaries failed: C1 unavailable, C2 unavailable, C9 unavailable, C10 unavailable$/m);
+    assert.match(
+      run.stdout,
+      /^boundaries failed: C1 unavailable, C2 unavailable, C3 unavailable, C9 unavailable, C10 unavailable$/m,
+    );
   } finally {
     rmSync(empty, { recursive: true, force: true });
   }
