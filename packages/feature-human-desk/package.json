@@ -2,10 +2,11 @@
   "name": "@acharapakha/factory-feature-human-desk",
   "version": "0.0.0",
   "private": true,
-  "description": "Coordinate human-only steps until external verification or cancellation.",
+  "description": "Coordinate human-only steps, and decide desk conversations and what an interpretation may claim.",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "exports": {
+    "./activities": "./src/activities/index.ts",
     "./workflows": "./src/workflows/index.ts"
   },
   "scripts": {
@@ -15,6 +16,7 @@
   "dependencies": {
     "@acharapakha/factory-contracts": "workspace:*",
     "@acharapakha/factory-domain-handover": "workspace:*",
+    "@acharapakha/factory-domain-ledger": "workspace:*",
     "@acharapakha/factory-kernel": "workspace:*",
     "@temporalio/workflow": "^1.28.0"
   },
