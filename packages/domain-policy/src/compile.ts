@@ -1,6 +1,6 @@
 import type { Id, PolicyKey, SettingsValues } from "@acharapakha/factory-contracts";
 
-/** The resolved values of every policy key (A4's security and policy catalogue), as a settings snapshot holds them. */
+/** The resolved values of every policy key (the security and policy keys of the settings catalogue), as a settings snapshot holds them. */
 export type PolicyValues = Pick<SettingsValues, Exclude<PolicyKey, "policy.widen.{ruleId}">>;
 
 /** The core security floor the promoted pack carries: hard-deny rules and protected paths no layer removes. */
