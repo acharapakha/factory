@@ -1,0 +1,49 @@
+---
+kind: feature
+name: broker
+purpose: Authorize, dispatch and verify approved changes on a code host.
+owner: core
+imports: []
+external: []
+entries: ["./activities"]
+activities:
+  imports: [contracts, kernel, domain-effects, domain-policy, ports/code-host]
+  implements:
+    - effect.dispatch.v1
+    - effect.probe.v1
+    - effect.propose.v1
+    - effect.reconcile.v1
+---
+
+# feature-broker (feature)
+
+The broker binds a shipping proposal to the repository, revisions, rendered text and audience
+the owner will review. Each write spends one approved step.
+
+## Boundary
+
+The effects and policy domains decide transitions. The code host supplies live facts, rendering,
+conditional writes and probes. A trusted binding resolves the project, checked local mirror,
+provenance, existing pull request and policy inputs from stored records. The workflow supplies
+identifiers. It cannot supply a path, choose a login or assert a successful observation.
+
+## Interface
+
+`./activities` exports `brokerActivities({ store, host, clock, repositories, ... })`.
+It returns the four validated activity handlers.
+
+- `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
+- `effect.dispatch.v1` checks one approved step and commits its reservation before calling the host.
+- `effect.probe.v1` checks the recorded target. A matching observation verifies a reported success.
+- `effect.reconcile.v1` verifies an uncertain call using the broker's own matching probe evidence.
+  Owner decisions and effects outside the code host are unsupported.
+
+## State
+
+The store serializes changes to an operation and locks its approval together with invocation rows.
+It commits the changed records and approval notifications together, rolling back on error.
+After committing the reservation, the broker locks the approval again immediately before the write.
+A withdrawal before that check stops the write. Once the check passes, the call is in flight.
+A withdrawal between the check and the host receiving the call cannot recall it.
+The write runs outside the transaction. A lost result leaves the invocation reserved until proved.
+Code-host probes cannot prove absence, so an unclear result never releases a use.

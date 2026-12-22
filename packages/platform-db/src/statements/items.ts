@@ -41,9 +41,9 @@ export const item = declare<[string], Item>(
   `
 select status,depth,work_type,cohort,manifest_id,route,revision,fact_ref,
  array(select jsonb_build_object('edgeId',edge_id,'count',taken,'cap',cap,'revision',e.revision)
- from public.edge_counter_projection e where e.item_id=i.item_id order by edge_id) edges,
+ from public.edge_counter_projection e where e.project_id=i.project_id and e.item_id=i.item_id order by edge_id) edges,
  array(select jsonb_build_object('projectId',project_id,'sourceItemId',from_item,'targetItemId',to_item,'kind',kind,'evidenceRef',cause)
- from public.item_links where to_item=i.item_id order by from_item,kind) links
+ from public.item_links l where l.project_id=i.project_id and l.to_item=i.item_id order by from_item,kind) links
  from public.items_projection i where item_id=$1`,
   (row) => {
     const {
@@ -102,6 +102,18 @@ export const saveItem = declare<
  cohort=excluded.cohort,manifest_id=excluded.manifest_id,route=excluded.route,revision=excluded.revision,fact_ref=excluded.fact_ref`,
   () => {},
 );
+export interface WaitForEdge {
+  waiter: string;
+  waitsOn: string;
+}
+export const waits = declare<[string], WaitForEdge>(
+  "callback",
+  "select to_item,from_item from public.item_links where project_id=$1 and kind='blocks'",
+  ({ to_item: waiter, from_item: waitsOn }) => {
+    if (!validateId(waiter) || !validateId(waitsOn)) throw new Error("Invalid stored wait");
+    return { waiter, waitsOn };
+  },
+);
 export const link = declare<[string, string, string, string, string], void>(
   "callback",
   "insert into public.item_links values ($1,$2,$3,$4,$5)",
@@ -138,13 +150,13 @@ interface Output {
 export const outputs = declare<[string], Output>(
   "callback",
   `
- select latest.* from (
- select distinct on (o.output_id) o.output_id,o.output_ref,o.traversal_id,o.head_revision
+ select latest.output_id,latest.output_ref,latest.traversal_id,latest.head_revision from (
+ select distinct on (o.output_id) i.project_id,o.output_id,o.output_ref,o.traversal_id,o.head_revision
  from public.items_projection i
  cross join lateral jsonb_array_elements(i.route) with ordinality r(step,seq)
- join public.stage_outputs o on o.item_id=i.item_id and o.traversal_id=r.step->>'traversalId'
+ join public.stage_outputs o on o.project_id=i.project_id and o.item_id=i.item_id and o.traversal_id=r.step->>'traversalId'
  where i.item_id=$1 order by o.output_id,r.seq desc
- ) latest join public.visible_artifacts a on a.id=latest.output_ref order by latest.output_id`,
+ ) latest join public.visible_artifacts a on a.project_id=latest.project_id and a.id=latest.output_ref order by latest.output_id`,
   (row) => {
     const { output_id: outputId, output_ref: outputRef, traversal_id: traversalId, head_revision: headRevision } = row;
     if (

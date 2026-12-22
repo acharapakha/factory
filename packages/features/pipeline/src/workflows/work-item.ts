@@ -3,12 +3,14 @@
 
 import type {
   BoundIntakeSignal,
+  CheckInOccurrence,
   HumanStepClosedSignal,
   HumanStepRequestedSignal,
   MigrationRequiredSignal,
   OwnerCommand,
   PipelineApprovalResolved,
   ReleaseRevoked,
+  SuccessorRequestedSignal,
   WorkDefinition,
 } from "@acharapakha/factory-contracts";
 import { type ValidWorkType, validateWorkType } from "@acharapakha/factory-domain/work";
@@ -42,6 +44,10 @@ function validWorkType(definition: WorkDefinition): ValidWorkType {
   throw ApplicationFailure.nonRetryable(`invalid_work_definition: ${errors}`, "invalid_work_definition");
 }
 
+/** The fields a state carried on by an earlier version of this workflow may not have. */
+const added = () =>
+  ({ shipPhase: null, ciWaitUntil: null, unfinishable: null, releasedCheckIns: [] }) satisfies Partial<WorkItemState>;
+
 function initialState(start: WorkItemStart, initialStage: string): WorkItemState {
   const { kind: _, intake, waiters, ...config } = start;
   return {
@@ -64,6 +70,7 @@ function initialState(start: WorkItemStart, initialStage: string): WorkItemState
     setups: {},
     endedSteps: [],
     approval: null,
+    ...added(),
     operation: null,
     usedApprovals: [],
     migrations: [],
@@ -82,7 +89,8 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
   const problem = planProblem(def, config.stagePlans);
   if (problem !== null) throw ApplicationFailure.nonRetryable(problem, "invalid_request");
 
-  const state = input.kind === "start" ? initialState(input, def.definition.initialStage) : input.state;
+  const state =
+    input.kind === "start" ? initialState(input, def.definition.initialStage) : { ...added(), ...input.state };
   const run = new ItemRun(state);
 
   setHandler(receiveSignal("pipeline.intakeReceived.v1"), (raw) => {
@@ -109,6 +117,15 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
   setHandler(receiveSignal("pipeline.humanStepClosed.v1"), (raw) => {
     const closed = raw as HumanStepClosedSignal;
     if (closed.projectId === state.projectId) run.post("step", () => run.closeHumanStep(closed));
+  });
+  setHandler(receiveSignal("pipeline.checkInDue.v1"), (raw) => {
+    const due = raw as CheckInOccurrence;
+    if (due.projectId === state.projectId && due.itemId === state.itemId)
+      run.post("step", () => run.releaseCheckIn(due));
+  });
+  setHandler(receiveSignal("pipeline.successorRequested.v1"), (raw) => {
+    const { projectId, assignmentId, runId } = raw as SuccessorRequestedSignal;
+    if (projectId === state.projectId) run.post("step", async () => run.refuseSuccessor(runId, assignmentId));
   });
   setHandler(receiveUpdate("pipeline.ownerCommand.v1"), (...[raw]: unknown[]) => run.submit(raw as OwnerCommand), {
     validator: (...[raw]: unknown[]) => {
@@ -178,13 +195,27 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
     await run.settle(() => false, state.observeWindowMs);
     await run.item({ type: "observe_window_elapsed" });
   }
-  if (state.item.tag === "cancelled" && state.operation?.tag === "in_progress") {
-    state.lastEscalation = "cancelled_with_ship_operation_in_progress";
+  if (state.item.tag === "cancelled") {
+    state.ciWaitUntil = null;
+    state.lastEscalation = cancelledShip(state) ?? state.lastEscalation;
   }
   // The item has ended for everyone else; it stays only to close its runs and withdraw a step the desk still opens.
   await run.settle(() => run.openRuns().length === 0 && !run.asksForSetup() && allHandlersFinished());
   const { item, effectSeq, edgeCounters, continuedRuns, lastEscalation } = state;
   return { intake: state.intake, item, effectSeq, edgeCounters, continuedRuns, lastEscalation };
+}
+
+/** Why a cancelled item left something behind in its repository, or null. */
+function cancelledShip({ operation, shipPhase }: WorkItemState): string | null {
+  switch (operation?.tag) {
+    case "in_progress":
+    case "needs_owner":
+      return "cancelled_with_ship_operation_in_progress";
+    case "complete":
+      return shipPhase === "shipped" ? "cancelled_after_merge" : "cancelled_after_unrecorded_merge";
+    default:
+      return null;
+  }
 }
 
 /** Takes the item from its intake signal to its first stage; false when intake turns it away. */
@@ -215,7 +246,7 @@ async function admit(run: ItemRun, def: ValidWorkType): Promise<boolean> {
     });
     admitted = true;
   }
-  const { value: confidence, threshold: confidenceThreshold } = typeConfidence;
+  const { value: confidence, threshold: confidenceThreshold } = typeConfidence ?? { value: 1, threshold: 1 };
   const workType = { id: typeId, requiredOutputs: def.definition.requiredOutputs.map(({ outputId }) => outputId) };
   await run.item({ type: "triage_started" });
   await run.item({ type: "type_proposed", workType, confidence, confidenceThreshold });

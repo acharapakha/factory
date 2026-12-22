@@ -1,0 +1,216 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { validateProblem, validateProjectId, validateToolOutput } from "@acharapakha/factory-contracts";
+import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { briefing, claim, connect, entry, listen, names, options, run, token } from "./fixture.ts";
+
+// Why: the host must discover and call exactly the installed tools through the standard HTTP transport.
+test("the MCP client lists and calls every tool with validated, scanned results", async (t) => {
+  const scans: string[] = [];
+  const discoveries = t.mock.fn();
+  const client = await connect(t, {
+    ...options(),
+    discovered: discoveries,
+    scanner: {
+      async scan(bytes) {
+        scans.push(Buffer.from(bytes).toString());
+        return { ok: true, value: [] };
+      },
+    },
+  });
+  const list = await client.listTools();
+  assert.deepEqual(
+    list.tools.map((t) => t.name),
+    names,
+  );
+  assert.deepEqual(
+    discoveries.mock.calls.map((c) => c.arguments),
+    [[run().fence]],
+  );
+  for (const [name, args] of [
+    ["get_work_context", { itemId: "item", depth: "summary" }],
+    ["pipeline_read", {}],
+    ["evidence_read", { text: "test" }],
+    ["record_evidence", claim],
+  ] satisfies [string, Record<string, unknown>][]) {
+    const reply = await client.callTool({ name, arguments: args });
+    assert.ok(!reply.isError, JSON.stringify(reply));
+    assert.ok(validateToolOutput(name, reply.structuredContent).ok);
+    assert.equal(scans.at(-1), JSON.stringify(reply.structuredContent));
+    assert.deepEqual(reply.content, [{ type: "text", text: scans.at(-1) }]);
+    if (name === "get_work_context") assert.deepEqual(reply.structuredContent, briefing);
+  }
+  assert.equal(scans.length, 4);
+});
+
+// Why: discovery never grants permission to call after a live deny, or to invoke a tool from another assembly.
+test("a fresh admission governs each list and call", async (t) => {
+  const hardDeny: string[] = [];
+  const current = run(["pipeline_send", "get_work_context", "pipeline_read"], hardDeny);
+  const opts = options(current);
+  const handler = t.mock.fn(opts.handlers.get_work_context);
+  const client = await connect(t, {
+    ...opts,
+    handlers: { get_work_context: handler, evidence_read: opts.handlers.evidence_read },
+  });
+  assert.deepEqual(
+    (await client.listTools()).tools.map((t) => t.name),
+    ["get_work_context"],
+  );
+  hardDeny.push("tool:get_work_context");
+  for (const name of ["get_work_context", "pipeline_read", "pipeline_send", "evidence_read", "unknown", "toString"]) {
+    const reply = await client.callTool({ name, arguments: { itemId: "item", depth: "summary" } });
+    assert.equal(reply.isError, true);
+    assert.ok(validateProblem(reply.structuredContent));
+    assert.equal(reply.structuredContent.code, "access_denied");
+  }
+  assert.deepEqual((await client.listTools()).tools, []);
+  assert.equal(handler.mock.callCount(), 0);
+});
+
+// Why: authority fields, cross-field violations and token copies must not reach a handler.
+test("argument validation and exact scanning precede dispatch", async (t) => {
+  const opts = options();
+  const read = t.mock.fn(opts.handlers.evidence_read);
+  const client = await connect(t, { ...opts, handlers: { evidence_read: read } });
+  for (const [args, code] of [
+    [{ text: "private", projectId: "forged" }, "invalid_request"],
+    [{ text: "private", ref: { kind: "entry", id: "entry" } }, "invalid_request"],
+    [{ limit: 51, text: "private" }, "invalid_request"],
+    [{ text: Buffer.from(token).toString("base64") }, "quarantined"],
+  ] satisfies [Record<string, unknown>, string][]) {
+    const result = await client.callTool({ name: "evidence_read", arguments: args });
+    assert.ok(validateProblem(result.structuredContent));
+    assert.equal(result.structuredContent.code, code);
+    assert.ok(!JSON.stringify(result).includes("private"));
+  }
+  assert.equal(read.mock.callCount(), 0);
+});
+
+// Why: a successful handler can still produce an invalid, secret or oversized answer.
+test("contract, labels, size and token checks block output before the scanner", async (t) => {
+  const scan = t.mock.fn(options().scanner.scan);
+  const opts = options();
+  const large = {
+    ...briefing,
+    transcriptAvailability: Array.from({ length: 7500 }, (_, i) => ({
+      sessionId: `item-${i}${"x".repeat(115)}`,
+      status: "available" as const,
+    })),
+  };
+  assert.ok(validateToolOutput("get_work_context", large).ok);
+  const projectId = "another";
+  assert.ok(validateProjectId(projectId));
+  for (const output of [
+    { ...briefing, projectId },
+    { ...briefing, status: "private status" },
+    { ...briefing, labels: { ...briefing.labels, untrusted: true } },
+    { ...briefing, asOfRevision: Buffer.from(token).toString("hex") },
+    large,
+  ]) {
+    const client = await connect(t, {
+      ...opts,
+      scanner: { scan },
+      handlers: { get_work_context: async () => ok(output) },
+    });
+    const result = await client.callTool({ name: "get_work_context", arguments: { itemId: "item", depth: "summary" } });
+    assert.ok(validateProblem(result.structuredContent));
+    assert.equal(result.structuredContent.code, "quarantined");
+    assert.ok(!JSON.stringify(result).includes("private"));
+  }
+  assert.equal(scan.mock.callCount(), 0);
+});
+
+// Why: no partial result, scanner finding or exception detail may escape on a failed scan.
+test("a scanner hit, refusal or rejection withholds text and structured content", async (t) => {
+  for (const scan of [
+    async () =>
+      ok([{ kind: "rule" as const, rule: "private", startLine: 1, endLine: 1, startColumn: 1, endColumn: 1 }]),
+    async () => err({ kind: "workspace-failed" as const, code: "private" }),
+    async () => {
+      throw new Error("private");
+    },
+  ]) {
+    const client = await connect(t, {
+      ...options(),
+      scanner: { scan },
+      handlers: { pipeline_read: async () => ok({ items: [], nextCursor: "private" }) },
+    });
+    const result = await client.callTool({ name: "pipeline_read", arguments: {} });
+    assert.ok(validateProblem(result.structuredContent));
+    assert.equal(result.structuredContent.code, "quarantined");
+    assert.ok(!JSON.stringify(result).includes("private"));
+  }
+});
+
+// Why: serialization after scanning a mutable handler result could release unscanned content.
+test("the reply uses the exact snapshot the scanner inspected", async (t) => {
+  const value = { items: [], nextCursor: "original" };
+  const client = await connect(t, {
+    ...options(),
+    scanner: {
+      async scan() {
+        value.nextCursor = "private";
+        return ok([]);
+      },
+    },
+    handlers: { pipeline_read: async () => ok(value) },
+  });
+  const result = await client.callTool({ name: "pipeline_read", arguments: {} });
+  assert.deepEqual(result.structuredContent, { items: [], nextCursor: "original" });
+  assert.ok(!JSON.stringify(result).includes("private"));
+});
+
+// Why: the handler can refuse a read or lose storage. Neither case may publish stored data or internal errors.
+test("handler failures carry only a problem code and safe metadata", async (t) => {
+  const opts = options();
+  const client = await connect(t, {
+    ...opts,
+    handlers: {
+      async pipeline_read(_run, input) {
+        if (input.cursor) return err("cursor_expired");
+        throw new Error("private");
+      },
+    },
+  });
+  for (const [args, code] of [
+    [{ cursor: "private" }, "cursor_expired"],
+    [{}, "POLICY_STORE_UNAVAILABLE"],
+  ] satisfies [Record<string, unknown>, string][]) {
+    const result = await client.callTool({ name: "pipeline_read", arguments: args });
+    assert.equal(result.isError, true);
+    assert.ok(validateProblem(result.structuredContent));
+    assert.equal(result.structuredContent.code, code);
+    assert.ok(!JSON.stringify(result).includes("private"));
+  }
+});
+
+// Why: even a tool without a handler could be enabled later, so check the entire catalogue before binding.
+test("unregistered input or output schemas prevent startup", async (t) => {
+  for (const field of ["inputSchemaId", "outputSchemaId"]) {
+    const opts = options();
+    opts.catalogue.push({ ...entry("other"), [field]: "urn:factory:tools:GetWorkContextInput:2" });
+    await assert.rejects(listen(t, opts), /unknown schema/i);
+  }
+});
+
+// Why: looking up a tool by name alone could validate the call under another version's contract.
+for (const field of ["inputSchemaId", "outputSchemaId"] as const) {
+  test(`the pinned catalogue version controls ${field}`, async (t) => {
+    const current = run(["pipeline_read"]);
+    const pinned = { ...entry("pipeline_read"), version: "2.0.0", [field]: entry("get_work_context")[field] };
+    for (const component of current.assembly.resolvedComponents) component.version = pinned.version;
+    current.assembly.toolSchemaRefs = [pinned.inputSchemaId, pinned.outputSchemaId];
+    const opts = options(current);
+    const read = t.mock.fn(opts.handlers.pipeline_read);
+    const client = await connect(t, {
+      ...opts,
+      catalogue: [...opts.catalogue, pinned],
+      handlers: { pipeline_read: read },
+    });
+    const result = await client.callTool({ name: "pipeline_read", arguments: {} });
+    assert.ok(validateProblem(result.structuredContent));
+    assert.equal(result.structuredContent.code, field === "inputSchemaId" ? "invalid_request" : "quarantined");
+    assert.equal(read.mock.callCount(), field === "inputSchemaId" ? 0 : 1);
+  });
+}

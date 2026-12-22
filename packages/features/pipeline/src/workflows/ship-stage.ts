@@ -1,7 +1,15 @@
-// A ship stage's gate: the owner approves the exact operation, each step is dispatched once under that approval
-// and proved by a probe, and the merged revision is recorded as accepted. No other path returns `shipped`.
+// A ship stage's gate: the operation is planned for the current head, the owner approves exactly that, each step is
+// dispatched once under that approval and proved by a probe, the merge waits for CI, and the merged revision is
+// recorded as accepted. No other path returns `shipped`. The phases are the ship_stage machine's.
 
-import type { Id, ProposalReceipt, Scope, StepReconciliation } from "@acharapakha/factory-contracts";
+import type {
+  EffectProposal,
+  Id,
+  ProposalReceipt,
+  Scope,
+  ShipPlan,
+  StepReconciliation,
+} from "@acharapakha/factory-contracts";
 import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import {
   applyStepEvent,
@@ -11,60 +19,88 @@ import {
   planOperation,
   type StepEvent,
 } from "@acharapakha/factory-domain/effects";
+import type { ValidWorkType } from "@acharapakha/factory-domain/work";
 import { ApplicationFailure, uuid4 } from "@temporalio/workflow";
-import { dispatchEvents, effectIntent, type GateExit, gateDecision, stepScopeDigest } from "./decisions.ts";
-import { orNull } from "./io.ts";
-import { type ItemRun, newCommandId } from "./item-run.ts";
-import type { ShipOperation } from "./types.ts";
+import {
+  CI_WAIT,
+  dispatchEvents,
+  effectIntent,
+  type GateExit,
+  gateDecision,
+  type ShipEvent,
+  shipPlanProblem,
+  shipTransition,
+  stepScopeDigest,
+  unanswered,
+} from "./decisions.ts";
+import { NOTHING_TO_SHIP, orFailure, orNull } from "./io.ts";
+import type { ItemRun } from "./item-run.ts";
 
 /** A void sends the operation back to the gate with fresh facts; at this many the owner has to look. */
 const MAX_VOIDS = 3;
+/** Every approval an item ever asks for, whatever ended it: its history must not grow without end. */
+const MAX_APPROVALS = 20;
 
 const now = () => Date.now() as Instant;
 
-export async function ship(run: ItemRun, scope: Scope, shipOperation: ShipOperation): Promise<GateExit> {
+type StageScope = Scope & { readonly itemId: NonNullable<Scope["itemId"]>; readonly traversalId: Id };
+
+export async function ship(run: ItemRun, def: ValidWorkType, scope: StageScope): Promise<GateExit> {
   const { state } = run;
-  const { mergeStepId, ...operation } = shipOperation;
-  const escalated = (reason: string, findingId: Id = operation.operationKey): GateExit => ({
-    result: "escalated",
-    findingId,
-    reason,
-  });
-  let voids = 0;
-  while (voids < MAX_VOIDS) {
+  state.shipPhase = "planning";
+  for (let voids = 0; ; ) {
     state.approval = null;
     state.operation = null;
+    state.ciWaitUntil = null;
     await run.running();
 
-    const proposed: ProposalReceipt | null = await run.during(
-      orNull(run.call.proposeEffect({ commandId: newCommandId(), scope, ...operation })),
+    // Planned again at every pass: the same head has the same operation key, a new head a new key and approval.
+    const requestId = uuid4();
+    const { projectId, itemId, traversalId } = scope;
+    const plan = await run.during(
+      orFailure(run.call.planShip({ projectId, itemId, traversalId, stageId: state.nextStageId, requestId })),
     );
-    const allowed = proposed?.disposition === "allowed" || proposed?.disposition === "approval_pending";
-    if (!allowed || proposed.operationId === undefined) return escalated("proposal_not_allowed", proposed?.proposalId);
+    if ("failure" in plan) {
+      return plan.failure === NOTHING_TO_SHIP
+        ? leave(run, "nothing_to_ship", {
+            result: "finding",
+            findingId: requestId,
+            kind: "local_fix",
+            reason: "nothing_to_ship",
+          })
+        : leave(run, "plan_refused", escalated("ship_not_planned", requestId));
+    }
+    const { proposal } = plan.answer;
+    const { operationKey } = proposal;
+    const problem = shipPlanProblem(def, plan.answer);
+    if (problem !== null) return leave(run, "plan_refused", escalated(problem, operationKey));
+    move(run, "ship_planned");
 
-    const { operationKey } = operation;
+    const proposed: ProposalReceipt | null = await run.during(orNull(run.call.proposeEffect(proposal)));
+    const allowed = proposed?.disposition === "allowed" || proposed?.disposition === "approval_pending";
+    if (!allowed || proposed.operationId === undefined) {
+      return leave(run, "gate_unusable", escalated("proposal_not_allowed", proposed?.proposalId ?? operationKey));
+    }
+
     const previousApprovalId = state.usedApprovals.findLast((used) => used.operationKey === operationKey)?.approvalId;
-    const verdict = await run.during(
-      orNull(
-        run.call.assessGate({
-          gateKind: "ship",
-          scope,
-          operationKey,
-          ...(previousApprovalId === undefined ? {} : { previousApprovalId }),
-        }),
-      ),
-    );
-    if (verdict === null) return escalated("gate_not_assessed");
-    const decision = gateDecision(verdict, shipOperation);
-    if (decision.next === "leave") return decision.exit;
+    const verdict = await assessGate(run, scope, operationKey, previousApprovalId);
+    if (verdict === null) return leave(run, "gate_unusable", escalated("gate_not_assessed", operationKey));
+    const decision = gateDecision(verdict, proposal);
+    if (decision.next === "leave") {
+      return leave(run, decision.exit.result === "finding" ? "gate_failed" : "gate_unusable", decision.exit);
+    }
 
     // Set before the request: the answer may arrive before the request returns.
     const { approvalId, scopeDigest } = decision.scope;
     if (state.usedApprovals.some((used) => used.approvalId === approvalId)) {
-      return escalated("approval_reused", approvalId);
+      return leave(run, "gate_unusable", escalated("approval_reused", approvalId));
+    }
+    if (state.usedApprovals.length >= MAX_APPROVALS) {
+      return leave(run, "gate_unusable", escalated("approvals_exhausted", approvalId));
     }
     state.usedApprovals.push({ operationKey, approvalId });
     state.approval = { approvalId, scopeDigest, state: "pending" };
+    move(run, "owner_required");
     const opened = await run.during(
       orNull(
         run.call.requestApproval({
@@ -77,37 +113,68 @@ export async function ship(run: ItemRun, scope: Scope, shipOperation: ShipOperat
       ),
     );
     if (opened?.approvalId !== approvalId || opened.scopeDigest !== scopeDigest) {
-      return escalated("approval_mismatch", approvalId);
+      return leave(run, "approval_unusable", escalated("approval_mismatch", approvalId));
     }
     await run.waitUntil(() => state.approval?.state !== "pending");
     switch (state.approval?.state) {
       case "denied":
-        return { result: "finding", findingId: approvalId, kind: "rejected" };
+        return leave(run, "rejected", { result: "finding", findingId: approvalId, kind: "rejected" });
       case "expired":
-        return escalated("approval_expired", approvalId);
+        return leave(run, "approval_unusable", escalated("approval_expired", approvalId));
       case "approved": {
-        const end = await dispatchAll(run, scope, shipOperation, {
+        move(run, "approved");
+        const end = await dispatchAll(run, scope, plan.answer, {
           operationId: proposed.operationId,
           approvalId,
-          digestOf: (stepId) => stepScopeDigest(decision.scope, shipOperation, stepId),
+          digestOf: (stepId) => stepScopeDigest(decision.scope, proposal, stepId),
         });
         if (end === "not_started") break;
-        if (end !== "complete") return escalated(end, approvalId);
-        const accepted = await run.during(
+        if (end !== "complete") return end;
+        const { mergeStepId } = plan.answer;
+        const accepted = await run.finish(
           orNull(run.call.recordAccepted({ scope, operationKey, approvalId, mergeStepId })),
         );
         // A stored revision proves this ship only when it names the approval just used.
-        const proven = accepted?.integrityDecisionRef === approvalId;
-        return proven
-          ? { result: "shipped", revisionRef: accepted.revisionRef }
-          : escalated("acceptance_not_recorded", approvalId);
+        return accepted?.integrityDecisionRef === approvalId
+          ? leave(run, "acceptance_stored", { result: "shipped", revisionRef: accepted.revisionRef })
+          : leave(run, "acceptance_missing", escalated("acceptance_not_recorded", approvalId));
       }
     }
     // Voided, or used up before anything was sent. A revocation is not the operation's fault, so it is free.
     if (state.approval?.voidCause !== "revoked") voids += 1;
+    move(run, "approval_lost", voids < MAX_VOIDS);
+    if (voids >= MAX_VOIDS) return escalated("approval_voided_repeatedly", approvalId);
   }
-  return escalated("approval_voided_repeatedly");
 }
+
+/** Moves the stage to its next phase. A refused event is a defect of this file, so the workflow fails. */
+function move(run: ItemRun, event: ShipEvent, mayAskAgain = false): void {
+  const { shipPhase } = run.state;
+  const next = shipPhase && shipTransition(shipPhase, event, mayAskAgain);
+  if (!next) throw ApplicationFailure.nonRetryable(`${event} was refused in ${shipPhase}`, "invalid_transition");
+  run.state.shipPhase = next;
+}
+
+/** Leaves the stage with `exit`, which `event` led to. */
+function leave(run: ItemRun, event: ShipEvent, exit: GateExit): GateExit {
+  move(run, event);
+  run.state.ciWaitUntil = null;
+  return exit;
+}
+
+const escalated = (reason: string, findingId: Id): GateExit => ({ result: "escalated", findingId, reason });
+
+const assessGate = (run: ItemRun, scope: Scope, operationKey: Id, previousApprovalId: Id | undefined) =>
+  run.during(
+    orNull(
+      run.call.assessGate({
+        gateKind: "ship",
+        scope,
+        operationKey,
+        ...(previousApprovalId === undefined ? {} : { previousApprovalId }),
+      }),
+    ),
+  );
 
 interface Authority {
   readonly operationId: Id;
@@ -115,17 +182,18 @@ interface Authority {
   digestOf(stepId: Id): `sha256:${string}` | undefined;
 }
 
-/** Dispatches the steps in order. `not_started` when the approval went away before any; else why it stopped. */
+/** Dispatches the steps in order. `not_started` when the approval went away before any; an exit when it stopped. */
 async function dispatchAll(
   run: ItemRun,
   scope: Scope,
-  operation: ShipOperation,
+  { proposal, mergeStepId }: ShipPlan,
   authority: Authority,
-): Promise<string> {
+): Promise<"complete" | "not_started" | GateExit> {
   const { state } = run;
   const { operationId, approvalId } = authority;
-  const planned = planOperation(effectIntent(operation), null);
-  if (!planned.ok) return planned.error.problem;
+  const { operationKey } = proposal;
+  const planned = planOperation(effectIntent(proposal), null);
+  if (!planned.ok) return leave(run, "operation_stopped", escalated(planned.error.problem, approvalId));
   let plan: OperationPlan = planned.value;
   state.operation = plan;
   /** Applies one event and gives the time of the next probe, if the machine asks for one. */
@@ -137,48 +205,101 @@ async function dispatchAll(
     const probe = applied.value.effects.find((effect) => effect.type === "schedule_probe");
     return probe?.at ?? null;
   };
+  /** The approval no longer covers the next step. With nothing sent the owner can simply be asked again. */
+  const lost = (): "not_started" | GateExit => {
+    if (plan.tag === "planned") return "not_started";
+    // The approved change no longer fits its target: only new work and a new approval may be merged.
+    return state.approval?.voidCause === "target_changed"
+      ? leave(run, "target_moved", {
+          result: "finding",
+          findingId: approvalId,
+          kind: "local_fix",
+          reason: "head_moved",
+        })
+      : leave(run, "approval_lost", escalated("approval_lost_midway", approvalId));
+  };
 
   for (let next = nextStep(plan); next !== "done"; next = nextStep(plan)) {
-    if (next === "blocked") return `operation_${plan.tag}`;
-    await run.running();
+    if (next === "blocked") return leave(run, "operation_stopped", escalated(`operation_${plan.tag}`, approvalId));
+    // A pause holds the next step back, but not what a void means for the stage.
+    await run.waitUntil(() => state.item.tag === "running" || state.approval?.state !== "approved");
     const stepId = next.stepKey;
     const digest = authority.digestOf(stepId);
-    const lost = plan.tag === "planned" ? "not_started" : "approval_lost_midway";
-    const targetRef = operation.steps.find((step) => step.stepId === stepId)?.targetRef;
-    if (state.approval?.state !== "approved" || digest === undefined || targetRef === undefined) return lost;
+    const targetRef = proposal.steps.find((step) => step.stepId === stepId)?.targetRef;
+    if (state.approval?.state !== "approved" || digest === undefined || targetRef === undefined) return lost();
+    if (state.ciWaitUntil !== null && now() >= state.ciWaitUntil) {
+      return leave(run, "wait_exhausted", escalated("ci_wait_exhausted", approvalId));
+    }
     // Not `during`: a cancel must not leave between the dispatch and what is known of it.
-    const answer = await orNull(
+    const dispatched = await orFailure(
       run.call.dispatchStep({
         operationId,
-        operationKey: operation.operationKey,
+        operationKey,
         stepId,
         scope,
         dispatchAttemptId: uuid4(),
         approval: { approvalId, stepScopeDigest: digest },
       }),
     );
-    const matches = answer?.operationId === operationId && answer.stepId === stepId;
-    const events = dispatchEvents(matches ? answer.receiptState : null, now());
-    if (events.length === 0) return lost;
+    const answer = "answer" in dispatched ? dispatched.answer : null;
+    if (answer?.operationId !== operationId || answer.stepId !== stepId) {
+      // Whether it was sent is not known, and the broker only probes what it knows to be sent.
+      for (const event of unanswered(now())) apply(stepId, event);
+      const failure = "failure" in dispatched ? dispatched.failure : "unanswered";
+      return leave(run, "operation_stopped", escalated(`dispatch_${failure}`, approvalId));
+    }
+    const receipt = answer.receiptState;
+    if (stepId === mergeStepId && receipt === "proposed") {
+      // Nothing was sent: CI has not finished. The same approval is asked for again until it has.
+      apply(stepId, { type: "final_check_reassessment_required" });
+      move(run, "ci_pending");
+      state.ciWaitUntil ??= (now() + CI_WAIT.maxMs) as Instant;
+      const wait = Math.min(CI_WAIT.pollMs, state.ciWaitUntil - now());
+      await run.waitUntil(() => state.approval?.state !== "approved", wait);
+      move(run, "wait_ended");
+      continue;
+    }
+    if (stepId === mergeStepId && receipt === "denied") {
+      // The receipt has no reason, so the gate is asked what changed since the approval.
+      move(run, "merge_denied");
+      const verdict = await assessGate(run, scope, operationKey, approvalId);
+      const reason = verdict?.variant === "failed" ? verdict.reasonCode : null;
+      apply(stepId, { type: reason === "ci_failed" ? "final_check_condition_unmet" : "final_check_denied" });
+      if (verdict !== null && (reason === "ci_failed" || reason === "head_moved")) {
+        const decision = gateDecision(verdict, proposal);
+        if (decision.next === "leave") {
+          return leave(run, reason === "ci_failed" ? "ci_failed" : "target_moved", decision.exit);
+        }
+      }
+      return leave(run, "denial_stands", escalated(reason ?? `operation_${plan.tag}`, approvalId));
+    }
+    const events = dispatchEvents(receipt, now());
+    if (events.length === 0)
+      return leave(run, "operation_stopped", escalated(`dispatch_answer_${receipt}`, approvalId));
+    state.ciWaitUntil = null;
     for (const event of events) apply(stepId, event);
     await prove(run, scope, operationId, { stepId, targetRef }, () => plan, apply);
   }
+  move(run, "all_steps_verified");
   return "complete";
 }
 
-/** Probes a dispatched step until it is verified or only the owner can say. Only an answer about it counts. */
+/**
+ * Probes a dispatched step until it is verified or only the owner can say. Only an answer about it counts. A cancel
+ * does not leave: what was sent has to be known before the item closes.
+ */
 async function prove(
   run: ItemRun,
   scope: Scope,
   operationId: Id,
-  { stepId, targetRef }: Pick<ShipOperation["steps"][number], "stepId" | "targetRef">,
+  { stepId, targetRef }: Pick<EffectProposal["steps"][number], "stepId" | "targetRef">,
   plan: () => OperationPlan,
   apply: (stepId: Id, event: StepEvent) => Instant | null,
 ): Promise<void> {
   for (;;) {
     const receipt = plan().steps.find((step) => step.stepKey === stepId)?.receipt;
     if (receipt?.tag !== "observed" && receipt?.tag !== "reconciling") return;
-    const probed = await run.during(orNull(run.call.probeStep({ operationId, stepId, scope, from: receipt.tag })));
+    const probed = await run.finish(orNull(run.call.probeStep({ operationId, stepId, scope, from: receipt.tag })));
     const at = now();
     // The workflow is not told the effect's settle time, so no absence counts as proof and nothing is sent twice.
     const ours = probed !== null && (!("targetRef" in probed) || probed.targetRef === targetRef);
@@ -201,7 +322,7 @@ async function prove(
         probeEvidenceRef: probed.evidenceRef,
         reconcileAttempt: receipt.missedProbes + 1,
       };
-      const settled = await run.during(orNull(run.call.reconcileStep(settle)));
+      const settled = await run.finish(orNull(run.call.reconcileStep(settle)));
       const proven =
         settled?.receiptState === "verified" && settled.operationId === operationId && settled.stepId === stepId;
       if (!proven) outcome = "probe_absent_nonauth_or_unavailable";
@@ -211,6 +332,6 @@ async function prove(
         ? { type: outcome, at }
         : { type: outcome };
     const probeAt = apply(stepId, event);
-    if (probeAt !== null) await run.waitUntil(() => false, probeAt - now());
+    if (probeAt !== null) await run.settle(() => false, probeAt - now());
   }
 }

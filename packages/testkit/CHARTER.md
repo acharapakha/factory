@@ -2,7 +2,8 @@
 kind: testkit
 name: testkit
 purpose: "Test support: named fault points for crash fixtures and builders for lifecycle values."
-imports: [contracts, domain-releases, domain-settings, platform-fault-hook, ports]
+imports: [contracts, domain-releases, domain-settings, domain-work, platform-fault-hook, ports]
+domains: [domain-runs, domain-channel]
 external: []
 entries: [".", "./isolation-manifest"]
 ---
@@ -23,6 +24,7 @@ Test support for the run lifecycle: arming one fault point of `platform-fault-ho
   - `startFaults({ onTrigger? })`: called by test composition once, at process start; a second call throws. Reads `FACTORY_FAULTS`. Unset, nothing is armed. Set, it throws unless `NODE_ENV` is exactly `test` (unset, `production` and any other value refuse) and the value is exactly one registered point; then it installs a handler into `platform-fault-hook` that triggers that point once, the first time it is reached. A point reached while `NODE_ENV` is not `test` disarms it for good. `onTrigger` defaults to killing the process with `SIGKILL`.
   - `aFence`, `aLogicalTurn`, `aTurnCommit` (each `(overrides?) => value`): a default value with the named fields replaced; it throws unless the contract's generated validator and every cross-field rule accept the result, so a built ID is branded by the validator, never by a cast.
   - `aHookSpec`, `aLeaseStatus`, and `aResourceStatus` build and validate default hook, held lease, and active resource values with optional overrides.
+  - `addWaitForEdge` supplies the work domain rule for storage tests.
   - `resolveTestSettings(layers)` uses the settings resolver with a supervised preset and disabled host providers.
   - `aProjectPair()` builds turns with matching local IDs, distinct project IDs, and distinct canaries for isolation tests.
   - `FakeResourceProvider` keeps test targets and live handles in memory. A test registers project targets, probes a live handle with `use()`, and can lose the reply to revocation or reset on either side of the effect.
@@ -32,3 +34,5 @@ Test support for the run lifecycle: arming one fault point of `platform-fault-ho
 ## State
 
 Whether `startFaults` has run, and whether its point is still armed, in module memory.
+
+The live storage proofs pass the domain functions in `testRunRules` and `testChannelRules` to the same repository seams as control.

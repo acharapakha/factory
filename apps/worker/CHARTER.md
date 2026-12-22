@@ -6,6 +6,8 @@ imports:
   [contracts, feature-human-desk, feature-pipeline, feature-session, platform-temporal, platform-bus, platform-db]
 external:
   - { name: "@temporalio/workflow", verdict: direct, reason: Temporal's bundler resolves it from the bundle's entry }
+  - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Time-skipping server for the whole-path test }
+  - { name: yaml, verdict: direct, dev: true, reason: Reads the shipped work type in the whole-path test }
 ---
 
 # worker (app)

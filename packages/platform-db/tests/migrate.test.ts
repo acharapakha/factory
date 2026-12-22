@@ -228,3 +228,22 @@ test("later steps can extend earlier tables and replace a routine by identity", 
   ])
     assert.throws(() => extend(fact), /Invalid migration/);
 });
+
+// A column grant could bypass the append routines just as a table grant would.
+test("later migrations cannot write protected columns", () => {
+  const grant = (table: string, field: string, op: string) =>
+    migrationPlan([{ tables: {}, facts: [["grant", "column", "public", table, field, "factory_app", op]] }]);
+  for (const [table, column] of Object.entries({
+    content_nodes: "labels",
+    label_heads: "last_id",
+    context_label_events: "labels",
+    provenance_records: "record",
+    entry_inputs: "input_labels",
+    artifacts: "storage_ref",
+    ledger_entries: "body",
+  })) {
+    for (const op of ["INSERT", "UPDATE"])
+      assert.throws(() => grant(table, column, op), /Invalid migration/, `${op} ${table}.${column}`);
+  }
+  assert.throws(() => grant("ledger_entries", "missing", "SELECT"), /Invalid migration/);
+});

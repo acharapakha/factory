@@ -20,7 +20,11 @@ export interface Table {
   readonly readers?: readonly string[];
   readonly nullable?: readonly string[];
   readonly unique?: readonly { columns: readonly string[]; nullsNotDistinct?: boolean }[];
-  readonly indexes?: readonly { columns: readonly string[]; where?: { column: string; equals: number | boolean } }[];
+  readonly indexes?: readonly {
+    columns: readonly string[];
+    unique?: boolean;
+    where?: { column: string; equals: number | boolean };
+  }[];
   readonly foreignKeys?: readonly { table: string; columns: readonly string[]; target: readonly string[] }[];
   readonly rights?: readonly {
     feature: string;
@@ -117,8 +121,14 @@ function validateFacts(step: Expansion, known: Map<string, Table>, routines: Map
   }
   for (const fact of facts) {
     const [kind, subject, schema, name, args, role, op] = fact;
-    if (kind === "grant" && (subject === "table" || subject === "view"))
-      requireValid(!migrations.some((m) => name && Object.hasOwn(m.tables, name)));
+    if (kind === "grant" && name && migrations.some((m) => Object.hasOwn(m.tables, name))) {
+      requireValid(subject !== "table" && subject !== "view");
+      if (subject === "column") {
+        const table = known.get(name);
+        requireValid(table && args && Object.hasOwn(table.columns, args));
+        requireValid(op === "SELECT" || table.rights?.some((right) => right.insert || right.update));
+      }
+    }
     if (kind === "index") {
       const index = /^CREATE INDEX [a-z][a-z0-9_]* ON public\.([a-z][a-z0-9_]*) USING btree \(project_id[,)]/.exec(
         schema ?? "",
@@ -185,7 +195,14 @@ function initial(): Expansion {
         { owner: table.owner ?? "platform", scope: table.scope, ...(table.readers ? { readers: table.readers } : {}) },
       ]);
     }
-  requireValid(isDeepStrictEqual(doc.toJS({ maxAliasCount: 0 }), { tables: Object.fromEntries(approved) }));
+  const co_writes = {
+    activity: "session.commitTurn",
+    owner: "messaging",
+    tables: ["deliveries", "messages", "staged_messages", "asks", "spawn_intents"],
+  };
+  // Reserve the entire checkpoint exception before enabling questions or spawns.
+  for (const name of ["asks", "spawn_intents"]) approved.push([name, { owner: "messaging", scope: "tenant" }]);
+  requireValid(isDeepStrictEqual(doc.toJS({ maxAliasCount: 0 }), { tables: Object.fromEntries(approved), co_writes }));
   return {
     tables: { schema_migrations: history },
     sql: [
@@ -231,6 +248,12 @@ function createTable(name: string, table: Table, known: Map<string, Table>) {
     requireValid(list === undefined || Array.isArray(list));
   }
   requireValid(Array.isArray(table.key));
+  // Only the two bounded identifiers in the exact routing FK can cross the scope boundary.
+  const routing = name === "run_tokens" && table.scope === "global";
+  if (routing)
+    requireValid(
+      !table.rights?.length && table.foreignKeys?.length === 1 && table.foreignKeys[0]?.table === "attempts",
+    );
   const tenant = table.scope === "tenant" || table.scope === "installation";
   requireValid(tenant || table.scope === "global");
   requireValid(!known.has(identifier(name)) && table.key.length > 0 && new Set(table.key).size === table.key.length);
@@ -261,7 +284,8 @@ function createTable(name: string, table: Table, known: Map<string, Table>) {
     const text = typeof type === "string" && /^varchar\([1-9][0-9]{0,3}\)$/.test(type);
     requireValid(
       ["uuid", "integer", "smallint", "digest", "instant", "bigint", "boolean"].includes(type) ||
-        (tenant && (text || type === "jsonb")),
+        (tenant && (text || type === "jsonb")) ||
+        (routing && (field === "run_id" || field === "attempt_id") && type === "varchar(128)"),
     );
     const physical = text
       ? `${type.replace("varchar", "character varying")} COLLATE "C"`
@@ -319,7 +343,12 @@ function createTable(name: string, table: Table, known: Map<string, Table>) {
   }
   for (const fk of table.foreignKeys ?? []) {
     closed(fk, ["table", "columns", "target"]);
-    requireValid(known.get(fk.table)?.scope === table.scope && Array.isArray(fk.target));
+    const binding =
+      routing &&
+      fk.table === "attempts" &&
+      isDeepStrictEqual(fk.columns, ["bound_project_id", "run_id", "generation", "attempt_id"]) &&
+      isDeepStrictEqual(fk.target, ["project_id", "run_id", "generation", "attempt_id"]);
+    requireValid((binding || known.get(fk.table)?.scope === table.scope) && Array.isArray(fk.target));
     reference(fk.table, fk.columns, fk.target);
   }
   const checks = [...(table.checks ?? [])];
@@ -338,7 +367,8 @@ function createTable(name: string, table: Table, known: Map<string, Table>) {
     facts.push(["policy", name]);
   }
   for (const [i, index] of (table.indexes ?? []).entries()) {
-    closed(index, ["columns", "where"]);
+    closed(index, ["columns", "where", "unique"]);
+    requireValid(index.unique === undefined || typeof index.unique === "boolean");
     const keys = columns(index.columns);
     const where = index.where;
     let predicate = "";
@@ -354,7 +384,7 @@ function createTable(name: string, table: Table, known: Map<string, Table>) {
       );
       predicate = ` WHERE (${field} = ${value})`;
     }
-    const ddl = `CREATE INDEX ${name}_i${i} ON public.${name} USING btree (${keys})${predicate}`;
+    const ddl = `CREATE ${index.unique ? "UNIQUE " : ""}INDEX ${name}_i${i} ON public.${name} USING btree (${keys})${predicate}`;
     sql.push(ddl);
     facts.push(["index", name, ddl]);
   }

@@ -6,7 +6,6 @@ import {
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { err } from "@acharapakha/factory-contracts/kernel";
-import { openStore, type ProjectContext } from "../bindings.ts";
 import {
   advance,
   claimActivity,
@@ -18,7 +17,8 @@ import {
 } from "../statements/core.ts";
 import { consume } from "../statements/delivery.ts";
 import { ledgerPage } from "../statements/evidence.ts";
-import { type Options, TransactionError, type Tx } from "../transaction.ts";
+import { openStore, type ProjectContext } from "../store.ts";
+import { type Options, type ProjectTx, TransactionError, type Tx } from "../transaction.ts";
 import { type Artifact, appendEntries, type LedgerEntry, labelCursor, raise } from "./evidence.ts";
 import { enqueueIntent, type Intent } from "./outbox.ts";
 
@@ -26,7 +26,7 @@ interface Repository {
   ownerChannel: string | undefined;
   actor: ActorRef;
   principalScopeId: string | undefined;
-  run<T>(write: (tx: Tx) => Promise<T>): Promise<T>;
+  run<T>(write: (tx: ProjectTx) => Promise<T>): Promise<T>;
 }
 const issued = new WeakMap<ProjectContext, Repository>();
 export function repository(ctx: ProjectContext) {
@@ -178,8 +178,11 @@ export function recordActivityWith<Area extends object>(bind: (tx: Tx, projectId
         if (stored.operation !== operation || stored.digest !== hash) throw new Error("IDEMPOTENCY_CONFLICT");
         return stored.result;
       }
-      const area = Object.freeze(bind(tx, project));
-      const batch = structuredClone(await write(Object.freeze({ ...operations(tx, project), area })));
+      const output = await tx.duringWrite((scoped) => {
+        const area = Object.freeze(bind(scoped, project));
+        return write(Object.freeze({ ...operations(scoped, project), area }));
+      });
+      const batch = structuredClone(output);
       rejectNul(batch);
       if (Object.keys(batch).some((field) => !["result", "entries", "artifacts", "intents"].includes(field)))
         throw new Error("Unsupported activity output");

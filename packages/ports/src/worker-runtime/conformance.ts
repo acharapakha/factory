@@ -11,7 +11,6 @@ import {
   type RuntimeEvent,
   RuntimeFault,
   type RuntimeValues,
-  type SessionHandle,
   type SessionSpec,
   TERMINAL_EVENTS,
   type TurnInput,
