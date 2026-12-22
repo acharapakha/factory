@@ -119,6 +119,10 @@ const ACTIVITY_PAIR_CHECKS: {
     }
     return [];
   },
+  "releases.resolveRuntime.v1": (input, output) =>
+    output.variant === "revocation_not_affecting" && input.trigger.variant !== "runtime_revoked"
+      ? ["revocation_not_affecting requires a runtime_revoked trigger"]
+      : [],
 };
 
 /** Failure codes raised by implementActivity at the activity boundary. */

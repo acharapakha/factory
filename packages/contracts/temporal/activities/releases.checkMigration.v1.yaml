@@ -6,12 +6,13 @@ callers:
   - pipeline.WorkItemWorkflow
 input: urn:factory:releases:MigrationRequest:1
 output: urn:factory:releases:MigrationDisposition:1
-identity: none
+identity: workflowEffectSeq
 authority: workflowControl
 evidence:
   - MigrationChecked
 failures:
   - invalid_request
+  - IDEMPOTENCY_CONFLICT
   - MIGRATION_REQUIRED
 lifecycle: draft
 version: 1.0.0

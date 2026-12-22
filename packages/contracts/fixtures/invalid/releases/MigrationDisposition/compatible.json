@@ -3,7 +3,8 @@
     "variant": "compatible",
     "compatibilityEvidenceRef": "ce-1",
     "authorization": "rule",
-    "ruleRef": "rule-1"
+    "ruleRef": "rule-1",
+    "evidenceObligationRefs": ["obl-1"]
   },
   "rejectedBy": "schema"
 }

@@ -1187,13 +1187,13 @@
       "family": "releases",
       "name": "MigrationDisposition",
       "major": 1,
-      "digest": "sha256:78563916ec7fab53f66eeda8fc6b9fe84a44784015600769948c1a8e6b6b6cf0"
+      "digest": "sha256:7c3182b83b123ae82d012177c052b7bbbd280e9cd301e477c837a3fa3515d69d"
     },
     "urn:factory:releases:MigrationRequest:1": {
       "family": "releases",
       "name": "MigrationRequest",
       "major": 1,
-      "digest": "sha256:eee3431d84f336ea6d8421b51e52d40696a1de17b7e8356c6a49b6ec3859404f"
+      "digest": "sha256:0eddff0f052b72daca47f920bcbf4719ff21a6f9efd49ee38d3fc884c3dc8823"
     },
     "urn:factory:releases:OverrideValidationReport:1": {
       "family": "releases",
@@ -1229,7 +1229,7 @@
       "family": "releases",
       "name": "ResolutionScope",
       "major": 1,
-      "digest": "sha256:705c4beee5723243d64289b357877ed207d4136d5f0a167f72a057041624b70a"
+      "digest": "sha256:1626f477be9906f57390760575930a7f07d337686faebf0552f3ea10cb62ebe6"
     },
     "urn:factory:releases:RetirementCheck:1": {
       "family": "releases",
@@ -1259,7 +1259,7 @@
       "family": "releases",
       "name": "RuntimeResolution",
       "major": 1,
-      "digest": "sha256:e1bfd53542eb600db338350e7946c3574ecd119b247855c21adc6948f215fbfb"
+      "digest": "sha256:cf76aa5edbbb4a68d043d1ebeb64e53b5c6e161ae5eb300d2de60f07422e3362"
     },
     "urn:factory:releases:SelectionCommit:1": {
       "family": "releases",
@@ -3454,15 +3454,15 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:releases:MigrationRequest:1",
-      "inputDigest": "sha256:eee3431d84f336ea6d8421b51e52d40696a1de17b7e8356c6a49b6ec3859404f",
+      "inputDigest": "sha256:0eddff0f052b72daca47f920bcbf4719ff21a6f9efd49ee38d3fc884c3dc8823",
       "output": ["urn:factory:releases:MigrationDisposition:1"],
       "outputDigests": {
-        "urn:factory:releases:MigrationDisposition:1": "sha256:78563916ec7fab53f66eeda8fc6b9fe84a44784015600769948c1a8e6b6b6cf0"
+        "urn:factory:releases:MigrationDisposition:1": "sha256:7c3182b83b123ae82d012177c052b7bbbd280e9cd301e477c837a3fa3515d69d"
       },
-      "identity": "none",
+      "identity": "workflowEffectSeq",
       "authority": "workflowControl",
       "evidence": ["MigrationChecked"],
-      "failures": ["invalid_request", "MIGRATION_REQUIRED"],
+      "failures": ["invalid_request", "IDEMPOTENCY_CONFLICT", "MIGRATION_REQUIRED"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -3668,16 +3668,17 @@
       "callers": ["pipeline.WorkItemWorkflow", "session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:releases:ResolutionScope:1",
-      "inputDigest": "sha256:705c4beee5723243d64289b357877ed207d4136d5f0a167f72a057041624b70a",
+      "inputDigest": "sha256:1626f477be9906f57390760575930a7f07d337686faebf0552f3ea10cb62ebe6",
       "output": ["urn:factory:releases:RuntimeResolution:1"],
       "outputDigests": {
-        "urn:factory:releases:RuntimeResolution:1": "sha256:e1bfd53542eb600db338350e7946c3574ecd119b247855c21adc6948f215fbfb"
+        "urn:factory:releases:RuntimeResolution:1": "sha256:cf76aa5edbbb4a68d043d1ebeb64e53b5c6e161ae5eb300d2de60f07422e3362"
       },
-      "identity": "none",
+      "identity": "workflowEffectSeq",
       "authority": "workflowControl",
       "evidence": ["RuntimeResolved"],
       "failures": [
         "invalid_request",
+        "IDEMPOTENCY_CONFLICT",
         "runtime_revoked",
         "MIGRATION_REQUIRED",
         "AUTH_ISOLATION_UNSUPPORTED",
@@ -5223,6 +5224,7 @@
     "record-step-bound",
     "ref-in-project",
     "release-receipt-bound",
+    "release-workflow-bound",
     "remediation-disposition",
     "reserved-trigger",
     "resource-status-state",

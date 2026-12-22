@@ -1,17 +1,29 @@
 import type { Id } from "../common/Id.ts";
 
 /**
- * The result of releases.checkMigration.v1: the migration is compatible, with the authorization it needs and the evidence it owes, or the item must migrate first (MIGRATION_REQUIRED).
+ * The migration check for one item. Only authorized permits a move. Its authorization records the rule or the owner's approval for this item. A pending decision leaves the move unavailable.
  */
 export type MigrationDisposition =
   | {
-      variant: "compatible";
+      variant: "not_needed";
+    }
+  | {
+      variant: "authorized";
+      toBuild: Id;
       compatibilityEvidenceRef: Id;
-      authorization: "rule" | "owner";
-      ruleRef?: Id;
+      authorization:
+        | {
+            variant: "rule";
+            ruleRef: Id;
+          }
+        | {
+            variant: "owner";
+            ownerAuthorizationRef: Id;
+          };
       evidenceObligationRefs: Id[];
     }
   | {
-      variant: "migration_required";
+      variant: "unavailable";
+      reason: "transfer_not_accepted" | "policy_never" | "untested" | "decision_required" | "declined";
       evidenceRef: Id;
     };
