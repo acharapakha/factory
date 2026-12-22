@@ -128,6 +128,10 @@ test("a definition holding non-JSON data fails by its path", () => {
 const planned = stageEdge("planned", "plan", "build");
 const fallback = stageEdge("fallback", "plan", "build");
 const capped = { ...planned, cap: 1, onCap: "fallback" };
+const cycle = [
+  { ...fallback, cap: 1, onCap: "loop" },
+  { ...fallback, edgeId: "loop", cap: 1, onCap: "fallback" },
+] as const;
 
 const routingDefects: readonly {
   why: string;
@@ -149,11 +153,13 @@ const routingDefects: readonly {
     patch: { edges: [{ ...planned, onCap: "fallback" }, fallback] },
     errors: [{ error: "cap_on_cap_mismatch", edgeId: "planned" }],
   },
-  ...[0, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.POSITIVE_INFINITY].map((cap): (typeof routingDefects)[number] => ({
-    why: `edge cap ${cap} is not a positive safe integer`,
-    patch: { edges: [{ ...capped, cap }, fallback] },
-    errors: [{ error: "cap_on_cap_mismatch", edgeId: "planned" }],
-  })),
+  ...[-1, 0, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.POSITIVE_INFINITY].map(
+    (cap): (typeof routingDefects)[number] => ({
+      why: `edge cap ${cap} is not a positive safe integer`,
+      patch: { edges: [{ ...capped, cap }, fallback] },
+      errors: [{ error: "cap_on_cap_mismatch", edgeId: "planned" }],
+    }),
+  ),
   {
     why: "a cap cannot send routing to an undeclared edge",
     patch: { edges: [capped] },
@@ -171,17 +177,20 @@ const routingDefects: readonly {
   },
   {
     why: "a chain entering a multi-edge cycle has no uncapped exit",
-    patch: {
-      edges: [
-        capped,
-        { ...fallback, cap: 1, onCap: "loop" },
-        { ...fallback, edgeId: "loop", cap: 1, onCap: "fallback" },
-      ],
-    },
+    patch: { edges: [capped, ...cycle] },
     errors: [
       { error: "on_cap_cycle", edgeId: "planned" },
       { error: "on_cap_cycle", edgeId: "fallback" },
       { error: "on_cap_cycle", edgeId: "loop" },
+    ],
+  },
+  {
+    why: "a chain entering an already checked cycle still has no uncapped exit",
+    patch: { edges: [...cycle, capped] },
+    errors: [
+      { error: "on_cap_cycle", edgeId: "fallback" },
+      { error: "on_cap_cycle", edgeId: "loop" },
+      { error: "on_cap_cycle", edgeId: "planned" },
     ],
   },
   {
@@ -200,7 +209,7 @@ const routingDefects: readonly {
     },
     errors: [{ error: "missing_route_spawn", edgeId: "planned", typeId: "review" }],
   },
-  ...[0, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN].map((maxTransitions): (typeof routingDefects)[number] => ({
+  ...[-1, 0, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN].map((maxTransitions): (typeof routingDefects)[number] => ({
     why: `transition limit ${maxTransitions} is not a positive safe integer`,
     patch: { limits: { maxTransitions } },
     errors: [{ error: "invalid_max_transitions", maxTransitions }],

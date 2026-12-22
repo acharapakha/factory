@@ -290,6 +290,7 @@ test("an edge named constructor is counted from zero and bounded by the limit", 
 const traversal = { itemId: itemId("item-1"), stageId: "build", traversalSeq: 1 };
 const passed: TraversalOutcome = { variant: "passed" };
 const finding = { findingId: "review", kind: "local_fix" } satisfies TraversalSignals["findings"][number];
+const redesign = { findingId: "design", kind: "systemic_redesign" } satisfies TraversalSignals["findings"][number];
 
 const outcomeCases: readonly {
   why: string;
@@ -309,6 +310,21 @@ const outcomeCases: readonly {
   {
     why: "different classifications of one finding conflict even when redesign would otherwise dominate",
     exitFindings: ["review"],
+    signals: { findings: [finding, { ...finding, kind: "systemic_redesign" }] },
+    outcome: "escalated",
+    reason: "conflicting_findings",
+  },
+  {
+    why: "an unclassified exit finding takes precedence over a failed traversal",
+    exitFindings: ["unknown"],
+    exitOutcome: { variant: "failed", reason: "cyclic" },
+    outcome: "escalated",
+    reason: "unclassified_finding",
+  },
+  {
+    why: "conflicting classifications of one finding take precedence over a failed traversal",
+    exitFindings: ["review"],
+    exitOutcome: { variant: "failed", reason: "cyclic" },
     signals: { findings: [finding, { ...finding, kind: "systemic_redesign" }] },
     outcome: "escalated",
     reason: "conflicting_findings",
@@ -372,6 +388,13 @@ const outcomeCases: readonly {
     reason: "cleared_false_positive",
   },
   {
+    why: "closed remediation conflicts with a false-positive finding",
+    exitFindings: ["review"],
+    signals: { remediation: "closed", findings: [{ ...finding, kind: "cleared_false_positive" }] },
+    outcome: "escalated",
+    reason: "conflicting_findings",
+  },
+  {
     why: "active remediation takes precedence over a stage finding",
     signals: { remediation: "still_active", findings: [finding] },
     outcome: "still_active",
@@ -386,11 +409,25 @@ const outcomeCases: readonly {
     }),
   ),
   {
-    why: "redesign dominates distinct local findings regardless of their order",
+    why: "a redesign finding dominates a following local fix",
     exitFindings: ["review", "design"],
-    signals: { findings: [{ findingId: "design", kind: "systemic_redesign" }, finding] },
+    signals: { findings: [redesign, finding] },
     outcome: "systemic_redesign",
     reason: "systemic_redesign",
+  },
+  {
+    why: "a redesign finding dominates a preceding local fix",
+    exitFindings: ["review", "design"],
+    signals: { findings: [finding, redesign] },
+    outcome: "systemic_redesign",
+    reason: "systemic_redesign",
+  },
+  {
+    why: "redesign and a local fix conflict with a rejection",
+    exitFindings: ["review", "design", "rejection"],
+    signals: { findings: [finding, redesign, { findingId: "rejection", kind: "rejected" }] },
+    outcome: "escalated",
+    reason: "conflicting_findings",
   },
   {
     why: "unrelated dispositions cannot pick a route by array order",

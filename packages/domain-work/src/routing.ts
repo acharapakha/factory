@@ -84,11 +84,10 @@ export function resolveRoutingOutcome(
     case "still_active":
       return { outcome: "still_active", reason: "still_active" };
     case "closed":
+      return kinds.size > 0 ? conflictingFindings() : { outcome: "passed", reason: "remediation_closed" };
     case "cleared_false_positive":
       if (signals.findings.some(({ kind }) => kind !== "cleared_false_positive")) return conflictingFindings();
-      return signals.remediation === "closed"
-        ? { outcome: "passed", reason: "remediation_closed" }
-        : { outcome: "cleared_false_positive", reason: "cleared_false_positive" };
+      return { outcome: "cleared_false_positive", reason: "cleared_false_positive" };
     case undefined:
       break;
     default:
