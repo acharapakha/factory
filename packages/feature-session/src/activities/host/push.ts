@@ -1,5 +1,6 @@
+import { isUtf8 } from "node:buffer";
 import { mkdir, rm } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { isAbsolute, posix, win32 } from "node:path";
 import { type ChangeSummary, type Digest, type Labels, validateContract } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { matchProtected } from "@acharapakha/factory-domain-policy";
@@ -94,6 +95,20 @@ function valid(input: PushInput) {
   );
 }
 
+function unsafeTarget(bytes: Buffer, links: readonly { path: string }[]) {
+  if (!bytes.length || bytes.length > 4096 || bytes.includes(0) || !isUtf8(bytes)) return true;
+  const target = bytes.toString("utf8");
+  if (win32.isAbsolute(target) || target.includes("\\")) return true;
+  // Going up from a named directory is lexically safe but can leave the repo when that name is a link.
+  const segments = target.split("/");
+  const named = segments.findIndex((segment) => segment !== "" && segment !== "." && segment !== "..");
+  if (named !== -1 && segments.includes("..", named)) return true;
+  return links.some(({ path }) => {
+    const resolved = posix.join(posix.dirname(path), target);
+    return resolved === ".." || resolved.startsWith("../");
+  });
+}
+
 async function collect(input: PushInput, add: (bytes: Buffer) => void) {
   const { baseRevision, headRevision } = input;
   const git = mirror(input.mirrorPath, headRevision.length);
@@ -102,27 +117,38 @@ async function collect(input: PushInput, add: (bytes: Buffer) => void) {
   // Include intermediate versions and raw blob bytes, even when the final diff is empty or binary.
   const paths = new Set(combined.files.map((file) => file.path));
   const blobs = new Set(combined.blobs);
-  const symlinks = new Set(combined.symlinks);
+  const links = [...combined.symlinks];
   const patches: Buffer[] = [];
   const names = new Set<string>();
   add(combined.patch);
   for (const { id, parent } of commits) {
     const change = parent === baseRevision && id === headRevision ? combined : await git.changes(parent, id);
     patches.push(change.patch);
-    if (change !== combined) add(change.patch);
+    if (change !== combined) {
+      add(change.patch);
+      for (const link of change.symlinks) links.push(link);
+    }
     add(await git.read("commit", id));
     // Scan tree names once, including unchanged entries. Only changes are subject to path policy.
     const fresh = (await git.treeNames(id)).filter((path) => !names.has(path));
     add(Buffer.from(fresh.join("\n")));
     for (const path of fresh) names.add(path);
-    for (const path of change.symlinks) symlinks.add(path);
     for (const { path } of change.files) paths.add(path);
     for (const blob of change.blobs) blobs.add(blob);
   }
   // Deleted paths may only exist in the base.
-  for (const path of paths) if (!names.has(path)) add(Buffer.from(path));
-  for (const blob of blobs) add(await git.read("blob", blob));
-  return { git, commits, combined, patches, changed: [...paths], symlinks: [...symlinks] };
+  const changed = [...paths];
+  add(Buffer.from(changed.filter((path) => !names.has(path)).join("\n")));
+  const byBlob = Map.groupBy(links, (link) => link.blob);
+  let unsafeLink = false;
+  for (const blob of blobs) {
+    const bytes = await git.read("blob", blob);
+    add(bytes);
+    const uses = byBlob.get(blob);
+    if (uses && unsafeTarget(bytes, uses)) unsafeLink = true;
+  }
+  const symlinks = [...new Set(links.map((link) => link.path))];
+  return { git, commits, combined, patches, changed, symlinks, unsafeLink };
 }
 
 type Collected = Awaited<ReturnType<typeof collect>>;
@@ -140,7 +166,7 @@ async function scanPush(host: PushHost, parts: Buffer[], bytes: Buffer): Promise
   return scan(host, bytes);
 }
 
-function checkPaths(input: PushInput, { changed, symlinks }: Collected): Result<Digest, PushError> {
+function checkPaths(input: PushInput, { changed, symlinks, unsafeLink }: Collected): Result<Digest, PushError> {
   const { protectedPaths, maskedPaths, contractTests, amendedTests } = input;
   function redirects(rules: readonly string[]) {
     if (!symlinks.length) return false;
@@ -149,17 +175,21 @@ function checkPaths(input: PushInput, { changed, symlinks }: Collected): Result<
       const glob = rule.normalize("NFKC");
       for (const match of glob.matchAll(/\/|\*\*/g)) {
         const prefix = glob.slice(0, match.index + (match[0] === "**" ? 2 : 0));
-        if (matchProtected(symlinks, [prefix]).length) return true;
+        if (prefix !== "**" && matchProtected(symlinks, [prefix]).length) return true;
       }
     }
     return false;
   }
   const masks = maskedPaths.map((root) => `${root}/**`);
   if (matchProtected(changed, masks).length || redirects(masks)) return err({ kind: "masked_path" });
-  if (matchProtected(changed, protectedPaths).length || redirects(protectedPaths))
+  if (unsafeLink || matchProtected(changed, protectedPaths).length || redirects(protectedPaths))
     return err({ kind: "protected_path" });
   const tests = matchProtected(changed, contractTests);
-  if (redirects(contractTests) || tests.some((hit) => !("rule" in hit) || !amendedTests.includes(hit.path)))
+  if (
+    matchProtected(symlinks, contractTests).length ||
+    redirects(contractTests) ||
+    tests.some((hit) => !("rule" in hit) || !amendedTests.includes(hit.path))
+  )
     return err({ kind: "contract_unamended" });
 
   return ok(digest({ changed, symlinks, protectedPaths, maskedPaths, contractTests, amendedTests }));

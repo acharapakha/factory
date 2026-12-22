@@ -115,13 +115,15 @@ export function mirror(cwd: string, length: number) {
   let emptyTree: string | undefined;
   async function treeNames(id: string) {
     emptyTree ??= text(await git(["hash-object", "-t", "tree", "--stdin"])).trim();
-    const entries = await git(["ls-tree", "-r", "-t", "-z", "--format=%(objectname)%(path)", id]);
+    // --format quotes unusual names even with -z. Raw entries separate the header and path with a tab.
+    const entries = await git(["ls-tree", "-r", "-t", "-z", id]);
     const names: string[] = [];
     for (let start = 0; start < entries.length; ) {
       const end = entries.indexOf(0, start);
-      requireValid(end > start + length && entries.toString("ascii", start, start + length) !== emptyTree);
+      const tab = entries.indexOf(9, start);
+      requireValid(tab > start + length && end > tab + 1 && entries.toString("ascii", tab - length, tab) !== emptyTree);
       // Decode each path separately so retaining one name cannot pin the whole listing.
-      names.push(text(entries.subarray(start + length, end)));
+      names.push(text(entries.subarray(tab + 1, end)));
       start = end + 1;
     }
     return names;
@@ -134,7 +136,7 @@ export function mirror(cwd: string, length: number) {
     requireValid(fields.pop() === "" && fields.length % 3 === 0);
     const files: ChangeSummary["files"] = [];
     const blobs = new Set<string>();
-    const symlinks = new Set<string>();
+    const symlinks: { path: string; blob: string }[] = [];
     const count = fields.length / 3;
     for (let i = 0; i < count; i++) {
       const header = fields[2 * i];
@@ -147,9 +149,9 @@ export function mirror(cwd: string, length: number) {
       const counts = /^(?:(\d+)\t(\d+)|-\t-)\t(.*)$/s.exec(stat);
       requireValid(match && counts && counts[3] === path);
       const [, mode, blob, kind] = match;
-      if (mode === "120000") symlinks.add(path);
       if (kind !== "D") {
         requireValid(objectId(blob, length));
+        if (mode === "120000") symlinks.push({ path, blob });
         blobs.add(blob);
       }
       files.push({

@@ -86,7 +86,7 @@ function fixture(t: TestContext, format = "sha1") {
       labels: { untrusted: true, uSources: ["run"], sensitive: false, sSources: [] },
       sourceBranch: "task",
       branch: "task",
-      protectedPaths: [".github/**"],
+      protectedPaths: [".github/**", "**/CHARTER.md", "**/policy/**", "**/evals/**"],
       contractTests: ["test"],
       amendedTests: [],
       maskedPaths: [".agents/skills"],
@@ -160,6 +160,31 @@ test("a masked rename source blocks the push", async (t) => {
   await denied(input(commit({ ".agents/skills/a": null, visible: "private\n" })), "masked_path");
 });
 
+// Why: a recursive default rule only protects matching directories, even for links.
+test("default rules allow a relative link but protect nested policy", async (t) => {
+  const { commit, input, host, denied, runPath } = fixture(t);
+  mkdirSync(join(runPath, "docs"));
+  symlinkSync("../old", join(runPath, "docs/latest"));
+  const head = commit({});
+  symlinkSync("latest", join(runPath, "docs/policy"));
+  await denied(input(commit({})), "protected_path");
+  assert.ok((await session.checkPush(host, input(head))).ok);
+});
+
+// Why: the pushed target can differ from the link in the checkout, and `up/..` leaves the repo when `up` is a link.
+for (const target of ["/outside", "../../outside", "up/../outside"]) {
+  test(`refuse a pushed link to ${target}`, async (t) => {
+    const { commit, input, denied, runPath } = fixture(t);
+    const link = join(runPath, "docs/latest");
+    mkdirSync(dirname(link));
+    symlinkSync(target, link);
+    const head = commit({});
+    rmSync(link);
+    symlinkSync("../old", link);
+    await denied(input(head), "protected_path");
+  });
+}
+
 // Why: an intermediate symlink can redirect a whole directory without editing its children.
 test("symlink ancestors follow the same rules as masked, protected and contract paths", async (t) => {
   const { commit, input, denied, runPath, host } = fixture(t);
@@ -169,6 +194,7 @@ test("symlink ancestors follow the same rules as masked, protected and contract 
   await denied({ ...input(head), maskedPaths: ["alias/skills"] }, "masked_path");
   await denied({ ...input(head), protectedPaths: ["a*/skills/**"] }, "protected_path");
   await denied({ ...input(head), contractTests: ["alias/**/file"] }, "contract_unamended");
+  await denied({ ...input(head), contractTests: ["Alias"], amendedTests: ["Alias"] }, "contract_unamended");
   assert.ok((await session.checkPush(host, { ...input(head), maskedPaths: ["aliases/skills"] })).ok);
 });
 
@@ -195,11 +221,26 @@ test("an empty subtree in an intermediate commit invalidates the mirror", async 
   await denied(input(head), "untrusted_fetch");
 });
 
-// Why: unchanged tree names are still present in the new commit even with an empty diff.
-test("the scan includes names absent from the diff", async (t) => {
-  const { commit, input, denied } = fixture(t);
-  const baseRevision = commit({ "synthetic-login/file": "clean" });
-  await denied({ ...input(commit({})), baseRevision }, "exact_match");
+// Why: formatted tree listings can quote unchanged names even with -z, hiding held values.
+for (const name of ["synthetic-ø", 'synthetic"login']) {
+  test(`the scan includes unchanged ${name}`, async (t) => {
+    const { commit, input, denied, host } = fixture(t);
+    const baseRevision = commit({ [`${name}/file`]: "clean" });
+    await denied({ ...input(commit({})), baseRevision }, "exact_match", {
+      activeValues: () => ({ ...host.activeValues(), provider: [Buffer.from(name)] }),
+    });
+  });
+}
+
+// Why: each scanner call starts a process, even for one deleted name.
+test("deleted names share one scanner call", async (t) => {
+  const { commit, input, host } = fixture(t);
+  const baseRevision = commit({ a: "", b: "", c: "" });
+  const request = { ...input(commit({ a: null, b: null, c: null })), baseRevision };
+  const scan = t.mock.fn(host.scanner.scan);
+  assert.ok((await session.checkPush({ ...host, scanner: { scan } }, request)).ok);
+  assert.equal(scan.mock.callCount(), 4); // Patch, commit, tree names, deleted names.
+  assert.ok(scan.mock.calls.some(({ arguments: [part] }) => Buffer.from(part).toString() === "a\nb\nc"));
 });
 
 // Why: both a collection of small parts and a single Git read can exceed the scan budget.
