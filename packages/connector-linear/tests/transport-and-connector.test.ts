@@ -5,9 +5,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { inspect } from "node:util";
+import * as connectorModule from "@acharapakha/factory-connector-linear";
 import {
+  classifyGraphqlResponse,
   createFetchLinearTransport,
-  createLinearClient,
   LINEAR_GRAPHQL_URL,
   LINEAR_OAUTH_TOKEN_URL,
   type LinearCredential,
@@ -125,7 +126,7 @@ describe("createFetchLinearTransport", () => {
   });
 });
 
-describe("LinearClient OAuth2, 401 policy, partial errors, and rate limits", () => {
+describe("linearWorkSource OAuth2, 401 policy, partial errors, and rate limits", () => {
   // Why: concurrent requests starting unauthenticated must share one single-flight OAuth2 client_credentials exchange.
   test("single-flight OAuth2 exchange mints one token for concurrent calls", async () => {
     let tokenCalls = 0;
@@ -147,89 +148,37 @@ describe("LinearClient OAuth2, 401 policy, partial errors, and rate limits", () 
         }
         graphqlCalls += 1;
         assert.equal(req.headers.authorization, `Bearer ${CANARY_ACCESS_TOKEN}`);
-        return {
-          status: 200,
-          headers: {},
-          body: JSON.stringify({ data: { ok: graphqlCalls } }),
-        };
+        return okHealthGraphqlResponse("org-1", ["team-a"]);
       },
     };
 
-    const client = createLinearClient({
+    const source = linearWorkSource({
       instanceId: "lin-1",
-      clientId: CANARY_CLIENT_ID,
-      getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+      organizationId: "org-1",
+      allowedTeamIds: ["team-a"],
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+      },
       transport,
       clock: () => 1_000_000,
     });
 
-    const p1 = client.execute({ operation: "read_a", query: "{ viewer { id } }", isMutation: false });
-    const p2 = client.execute({ operation: "read_b", query: "{ viewer { id } }", isMutation: false });
-    const p3 = client.execute({ operation: "read_c", query: "{ viewer { id } }", isMutation: false });
+    const p1 = source.health();
+    const p2 = source.health();
+    const p3 = source.health();
 
-    // Wait one microtask so all three enter single-flight before releasing.
     await Promise.resolve();
     releaseToken?.();
 
     const results = await Promise.all([p1, p2, p3]);
     assert.equal(tokenCalls, 1);
     assert.equal(graphqlCalls, 3);
-    for (const r of results) assert.equal(r.ok, true);
+    for (const r of results) assert.equal(r.status, "ok");
   });
 
-  // Why: a read receiving 401 must re-mint once and retry; a mutation receiving 401 must NEVER auto-replay.
-  test("401 replays once on reads but never auto-replays on mutations", async () => {
-    let tokenMints = 0;
-    let readDispatches = 0;
-    let mutationDispatches = 0;
-
-    const transport: LinearTransport = {
-      async post(req: LinearTransportRequest): Promise<LinearTransportResponse> {
-        if (req.target === "oauth_token") {
-          tokenMints += 1;
-          return okTokenResponse(`${CANARY_ACCESS_TOKEN}-${tokenMints}`);
-        }
-        const parsed = JSON.parse(req.body) as { query: string };
-        if (parsed.query.startsWith("mutation")) {
-          mutationDispatches += 1;
-          return { status: 401, headers: {}, body: JSON.stringify({ error: "expired" }) };
-        }
-        readDispatches += 1;
-        if (readDispatches === 1) {
-          return { status: 401, headers: {}, body: JSON.stringify({ error: "expired" }) };
-        }
-        return { status: 200, headers: {}, body: JSON.stringify({ data: { viewer: { id: "app-1" } } }) };
-      },
-    };
-
-    const client = createLinearClient({
-      instanceId: "lin-1",
-      clientId: CANARY_CLIENT_ID,
-      getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
-      transport,
-      clock: () => 1_000_000,
-    });
-
-    const readResult = await client.execute({ operation: "read_test", query: "{ viewer { id } }", isMutation: false });
-    assert.equal(readResult.ok, true);
-    assert.equal(readDispatches, 2);
-    assert.equal(tokenMints, 2);
-
-    const mutationResult = await client.execute({
-      operation: "mutate_test",
-      query: "mutation { issueCreate { success } }",
-      isMutation: true,
-    });
-    assert.equal(mutationResult.ok, false);
-    if (!mutationResult.ok) {
-      assert.equal(mutationResult.error.kind, "unauthenticated");
-      assertNoCanaryLeak(mutationResult.error, "mutation 401 error");
-    }
-    assert.equal(mutationDispatches, 1);
-  });
-
-  // Why: two concurrent reads receiving 401 for the same token generation must trigger only one re-mint.
-  test("concurrent 401s on reads share a single re-mint via generation tracking", async () => {
+  // Why: a read receiving 401 must re-mint once and retry; concurrent 401s share one re-mint via generation tracking.
+  test("401 replays once on reads and concurrent 401s share a single re-mint", async () => {
     let tokenMints = 0;
     const seenTokens: string[] = [];
 
@@ -244,110 +193,82 @@ describe("LinearClient OAuth2, 401 policy, partial errors, and rate limits", () 
         if (auth.endsWith("-gen-1")) {
           return { status: 401, headers: {}, body: JSON.stringify({ error: "expired" }) };
         }
-        return { status: 200, headers: {}, body: JSON.stringify({ data: { ok: true } }) };
+        return okHealthGraphqlResponse("org-1", ["team-a"]);
       },
     };
 
-    const client = createLinearClient({
+    const source = linearWorkSource({
       instanceId: "lin-1",
-      clientId: CANARY_CLIENT_ID,
-      getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+      organizationId: "org-1",
+      allowedTeamIds: ["team-a"],
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+      },
       transport,
       clock: () => 1_700_000_000_000,
     });
 
-    const [r1, r2] = await Promise.all([
-      client.execute({ operation: "read_1", query: "{ viewer { id } }", isMutation: false }),
-      client.execute({ operation: "read_2", query: "{ viewer { id } }", isMutation: false }),
-    ]);
-
-    assert.equal(r1.ok, true);
-    assert.equal(r2.ok, true);
+    const [r1, r2] = await Promise.all([source.health(), source.health()]);
+    assert.equal(r1.status, "ok");
+    assert.equal(r2.status, "ok");
     assert.equal(tokenMints, 2);
     assert.equal(seenTokens.length, 4);
   });
 
-  // Why: GraphQL HTTP 200 partial errors must fail closed (ambiguous_uncertain on mutations, unavailable on reads).
-  test("classifies GraphQL HTTP 200 partial errors, rate limits, and mutation transport faults fail-closed", async () => {
-    let nextResponse: LinearTransportResponse | Error = okHealthGraphqlResponse();
-    const transport: LinearTransport = {
-      async post(req: LinearTransportRequest): Promise<LinearTransportResponse> {
-        if (req.target === "oauth_token") return okTokenResponse();
-        if (nextResponse instanceof Error) throw nextResponse;
-        return nextResponse;
-      },
-    };
-
-    const now = 2_000_000;
-    const client = createLinearClient({
-      instanceId: "lin-1",
-      clientId: CANARY_CLIENT_ID,
-      getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
-      transport,
-      clock: () => now,
-    });
-
+  // Why: GraphQL HTTP 200 partial errors fail closed and GraphQL RATELIMITED engages the throttle guard.
+  test("classifies GraphQL HTTP 200 partial errors, rate limits, and transport faults fail-closed", async () => {
     // Partial data + errors on mutation -> ambiguous_uncertain.
-    nextResponse = {
-      status: 200,
-      headers: {},
+    const partialMut = classifyGraphqlResponse({
       body: JSON.stringify({
         data: { issueCreate: { success: true } },
         errors: [{ message: "secondary field failed" }],
       }),
-    };
-    const partialMut = await client.execute({ operation: "create", query: "mutation { x }", isMutation: true });
+      operation: "create",
+      isMutation: true,
+    });
     assert.equal(partialMut.ok, false);
     if (!partialMut.ok) assert.equal(partialMut.error.kind, "ambiguous_uncertain");
 
-    // Partial data + errors on read -> unavailable (never ok).
-    const partialRead = await client.execute({ operation: "read", query: "{ x }", isMutation: false });
+    // Partial data + errors on read -> unavailable.
+    const partialRead = classifyGraphqlResponse({
+      body: JSON.stringify({
+        data: { viewer: { id: "a" } },
+        errors: [{ message: "secondary field failed" }],
+      }),
+      operation: "read",
+      isMutation: false,
+    });
     assert.equal(partialRead.ok, false);
     if (!partialRead.ok) assert.equal(partialRead.error.kind, "unavailable");
 
     // Null data + unknown GraphQL error code on mutation -> ambiguous_uncertain.
-    nextResponse = {
-      status: 200,
-      headers: {},
+    const unknownMut = classifyGraphqlResponse({
       body: JSON.stringify({
         data: null,
         errors: [{ message: "mystery failure", extensions: { code: "SOME_NEW_CODE" } }],
       }),
-    };
-    const unknownMut = await client.execute({ operation: "create", query: "mutation { x }", isMutation: true });
+      operation: "create",
+      isMutation: true,
+    });
     assert.equal(unknownMut.ok, false);
     if (!unknownMut.ok) assert.equal(unknownMut.error.kind, "ambiguous_uncertain");
 
     // Null data + validation error on mutation -> invalid_input.
-    nextResponse = {
-      status: 200,
-      headers: {},
+    const invalidMut = classifyGraphqlResponse({
       body: JSON.stringify({
         data: null,
         errors: [{ message: "bad input", extensions: { code: "INPUT_ERROR" } }],
       }),
-    };
-    const invalidMut = await client.execute({ operation: "create", query: "mutation { x }", isMutation: true });
+      operation: "create",
+      isMutation: true,
+    });
     assert.equal(invalidMut.ok, false);
     if (!invalidMut.ok) assert.equal(invalidMut.error.kind, "invalid_input");
 
-    // HTTP 502 on mutation -> ambiguous_uncertain.
-    nextResponse = { status: 502, headers: {}, body: "bad gateway" };
-    const http5xxMut = await client.execute({ operation: "create", query: "mutation { x }", isMutation: true });
-    assert.equal(http5xxMut.ok, false);
-    if (!http5xxMut.ok) assert.equal(http5xxMut.error.kind, "ambiguous_uncertain");
-
-    // Network error containing a secret canary on mutation -> ambiguous_uncertain with canary redacted.
-    nextResponse = new Error(`socket failed with Bearer ${CANARY_ACCESS_TOKEN}`);
-    const netErrMut = await client.execute({ operation: "create", query: "mutation { x }", isMutation: true });
-    assert.equal(netErrMut.ok, false);
-    if (!netErrMut.ok) {
-      assert.equal(netErrMut.error.kind, "ambiguous_uncertain");
-      assertNoCanaryLeak(netErrMut.error, "network error");
-    }
-
-    // GraphQL RATELIMITED -> rate_limited and engages throttle guard for subsequent calls.
-    nextResponse = {
+    // GraphQL RATELIMITED engages throttle guard so subsequent calls fast-fail without touching transport.
+    const now = 2_000_000;
+    let nextResponse: LinearTransportResponse | Error = {
       status: 200,
       headers: { "x-ratelimit-requests-reset": String(now + 15_000) },
       body: JSON.stringify({
@@ -355,20 +276,34 @@ describe("LinearClient OAuth2, 401 policy, partial errors, and rate limits", () 
         errors: [{ message: "rate limited", extensions: { code: "RATELIMITED" } }],
       }),
     };
-    const rl1 = await client.execute({ operation: "read", query: "{ x }", isMutation: false });
-    assert.equal(rl1.ok, false);
-    if (!rl1.ok) assert.equal(rl1.error.kind, "rate_limited");
+    const observed: WorkSourceRequestMetadata[] = [];
+    const source = linearWorkSource({
+      instanceId: "lin-1",
+      organizationId: "org-1",
+      allowedTeamIds: ["team-a"],
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+      },
+      transport: {
+        async post(req) {
+          if (req.target === "oauth_token") return okTokenResponse();
+          if (nextResponse instanceof Error) throw nextResponse;
+          return nextResponse;
+        },
+      },
+      observer: { onRequest: (m) => observed.push(m) },
+      clock: () => now,
+    });
 
-    // Subsequent call while throttled fast-fails without touching transport.
+    const rl1 = await source.health();
+    assert.equal(rl1.status, "unavailable");
+    assert.equal(observed[0]?.errorKind, "rate_limited");
+
     nextResponse = new Error("transport must not be called while throttled");
-    const rl2 = await client.execute({ operation: "read", query: "{ x }", isMutation: false });
-    assert.equal(rl2.ok, false);
-    if (!rl2.ok) {
-      assert.equal(rl2.error.kind, "rate_limited");
-      if (rl2.error.kind === "rate_limited") {
-        assert.equal(rl2.error.retryAfterMs, 15_000);
-      }
-    }
+    const rl2 = await source.health();
+    assert.equal(rl2.status, "unavailable");
+    assert.equal(observed[1]?.errorKind, "rate_limited");
   });
 });
 
@@ -580,5 +515,321 @@ describe("linearWorkSource capabilities, effectDeclarations, and health", () => 
     const live = await source.liveFacts({ kind: "team", teamId: "team-a" });
     assert.equal(live.ok, false);
     if (!live.ok) assert.equal(live.error.kind, "unsupported");
+  });
+
+  // Why: callback rejection messages and truncated OAuth/GraphQL bodies must never reach health() or errors.
+  test("errors and health reasons use fixed texts and refuse responses containing registered credentials", async () => {
+    const rawSecret = "super-secret-value-1234567890";
+    // 1a: getClientSecret rejects with secret before registration
+    const rejectedSource = linearWorkSource({
+      instanceId: "lin-f1a",
+      organizationId: "org-1",
+      allowedTeamIds: ["team-a"],
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => {
+          throw new Error(`vault boom: ${rawSecret}`);
+        },
+      },
+      transport: {
+        async post() {
+          return okTokenResponse();
+        },
+      },
+      clock: () => 1_700_000_000_000,
+    });
+    const rejHealth = await rejectedSource.health();
+    assert.equal(rejHealth.status, "unavailable");
+    if (rejHealth.status === "unavailable") {
+      assert.equal(rejHealth.reason.includes(rawSecret), false);
+      assert.equal(rejHealth.reason.includes("vault boom"), false);
+    }
+
+    // 1b: OAuth error body with 180 padding chars + 21-char secret
+    const secret21 = "ABCDEFGHIJKLMNOPQRSTU";
+    const paddedBody = `${"x".repeat(180)}${secret21}`;
+    const oauthErrSource = linearWorkSource({
+      instanceId: "lin-f1b",
+      organizationId: "org-1",
+      allowedTeamIds: ["team-a"],
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => makeCredential(secret21),
+      },
+      transport: {
+        async post() {
+          return { status: 400, headers: {}, body: paddedBody };
+        },
+      },
+      clock: () => 1_700_000_000_000,
+    });
+    const oauthHealth = await oauthErrSource.health();
+    assert.equal(oauthHealth.status, "unavailable");
+    if (oauthHealth.status === "unavailable") {
+      assert.equal(oauthHealth.reason.includes("ABCDEFGHIJ"), false);
+      assert.equal(oauthHealth.reason.includes("xxxx"), false);
+      assert.equal(oauthHealth.reason.includes("400"), true);
+    }
+
+    // 1c: GraphQL error body message must not appear in classified error reason
+    const gqlErr = classifyGraphqlResponse({
+      body: JSON.stringify({
+        data: null,
+        errors: [{ message: "upstream-body-leak-xyz", extensions: { code: "FORBIDDEN" } }],
+      }),
+      operation: "read",
+      isMutation: false,
+    });
+    assert.equal(gqlErr.ok, false);
+    if (!gqlErr.ok && "reason" in gqlErr.error) {
+      assert.equal(gqlErr.error.reason.includes("upstream-body-leak-xyz"), false);
+    }
+
+    // 1d: Successful health response echoing minted access token as viewer.id is refused
+    const echoSource = linearWorkSource({
+      instanceId: "lin-f1d",
+      organizationId: "org-1",
+      allowedTeamIds: ["team-a"],
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+      },
+      transport: {
+        async post(req) {
+          if (req.target === "oauth_token") return okTokenResponse(CANARY_ACCESS_TOKEN);
+          return {
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              data: {
+                viewer: { id: CANARY_ACCESS_TOKEN, app: true },
+                organization: { id: "org-1" },
+                teams: { nodes: [{ id: "team-a" }] },
+              },
+            }),
+          };
+        },
+      },
+      clock: () => 1_700_000_000_000,
+    });
+    const echoHealth = await echoSource.health();
+    assert.equal(echoHealth.status, "unavailable");
+    assertNoCanaryLeak(echoHealth, "echoed token health");
+  });
+
+  // Why: getClientSecret must honor timeoutMs; all joined callers fail retryably and late results are dropped.
+  test("getClientSecret timeout fails all joined callers retryably and drops late results", async () => {
+    let resolveSecret: ((cred: LinearCredential) => void) | undefined;
+    let revealed = false;
+    let transportCalls = 0;
+
+    const source = linearWorkSource({
+      instanceId: "lin-f2",
+      organizationId: "org-1",
+      allowedTeamIds: ["team-a"],
+      timeoutMs: 25,
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: () =>
+          new Promise<LinearCredential>((resolve) => {
+            resolveSecret = resolve;
+          }),
+      },
+      transport: {
+        async post() {
+          transportCalls += 1;
+          return okTokenResponse();
+        },
+      },
+      clock: () => 1_700_000_000_000,
+    });
+
+    const both = Promise.all([source.health(), source.health()]);
+    const raced = await Promise.race([both, new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 200))]);
+    assert.notEqual(raced, "hung", "getClientSecret hung past timeoutMs");
+    if (raced !== "hung") {
+      assert.equal(raced[0].status, "unavailable");
+      assert.equal(raced[1].status, "unavailable");
+      if (raced[0].status === "unavailable") {
+        assert.match(raced[0].reason, /^timeout:/);
+      }
+      if (raced[1].status === "unavailable") {
+        assert.match(raced[1].reason, /^timeout:/);
+      }
+    }
+
+    // Late resolution must be dropped without revealing or calling transport
+    resolveSecret?.({
+      reveal: () => {
+        revealed = true;
+        return new Uint8Array();
+      },
+      revealText: () => {
+        revealed = true;
+        return CANARY_CLIENT_SECRET;
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(revealed, false);
+    assert.equal(transportCalls, 0);
+  });
+
+  // Why: free GraphQL execution must not be exported; only named operations are exposed.
+  test("free GraphQL execution is not exported", () => {
+    assert.equal("createLinearClient" in connectorModule, false);
+  });
+
+  // Why: malformed errors fields fail closed and mutations are retryable only when every error says so.
+  test("malformed errors field fails and mixed mutation errors are ambiguous_uncertain", () => {
+    // Object-valued errors alongside data must fail
+    const objErrRead = classifyGraphqlResponse({
+      body: JSON.stringify({ data: { ok: true }, errors: { message: "bad" } }),
+      operation: "read",
+      isMutation: false,
+    });
+    assert.equal(objErrRead.ok, false);
+    if (!objErrRead.ok) assert.equal(objErrRead.error.kind, "malformed_payload");
+
+    const objErrMut = classifyGraphqlResponse({
+      body: JSON.stringify({ data: { ok: true }, errors: { message: "bad" } }),
+      operation: "mutate",
+      isMutation: true,
+    });
+    assert.equal(objErrMut.ok, false);
+    if (!objErrMut.ok) assert.equal(objErrMut.error.kind, "ambiguous_uncertain");
+
+    // Mixed RATELIMITED + unknown error on mutation -> ambiguous_uncertain (not rate_limited)
+    const mixedUnknown = classifyGraphqlResponse({
+      body: JSON.stringify({
+        data: null,
+        errors: [
+          { message: "slow down", extensions: { code: "RATELIMITED" } },
+          { message: "mystery", extensions: { code: "UNKNOWN_CODE" } },
+        ],
+      }),
+      operation: "mutate",
+      isMutation: true,
+    });
+    assert.equal(mixedUnknown.ok, false);
+    if (!mixedUnknown.ok) assert.equal(mixedUnknown.error.kind, "ambiguous_uncertain");
+
+    // Mixed RATELIMITED + INPUT_ERROR on mutation -> ambiguous_uncertain
+    const mixedKnown = classifyGraphqlResponse({
+      body: JSON.stringify({
+        data: null,
+        errors: [
+          { message: "slow down", extensions: { code: "RATELIMITED" } },
+          { message: "bad input", extensions: { code: "INPUT_ERROR" } },
+        ],
+      }),
+      operation: "mutate",
+      isMutation: true,
+    });
+    assert.equal(mixedKnown.ok, false);
+    if (!mixedKnown.ok) assert.equal(mixedKnown.error.kind, "ambiguous_uncertain");
+
+    // All RATELIMITED on mutation -> rate_limited
+    const allRateLimited = classifyGraphqlResponse({
+      body: JSON.stringify({
+        data: null,
+        errors: [
+          { message: "slow down 1", extensions: { code: "RATELIMITED" } },
+          { message: "slow down 2", extensions: { code: "RATELIMITED" } },
+        ],
+      }),
+      operation: "mutate",
+      isMutation: true,
+    });
+    assert.equal(allRateLimited.ok, false);
+    if (!allRateLimited.ok) assert.equal(allRateLimited.error.kind, "rate_limited");
+  });
+
+  // Why: failed refresh preserves its failure kind through cooldown, and Retry-After is honored on 429.
+  test("failed refresh keeps its kind through cooldown and Retry-After is honored on 429", async () => {
+    let now = 1_700_000_000_000;
+    let tokenCalls = 0;
+    let releaseSecond401: (() => void) | undefined;
+    const second401Gate = new Promise<void>((resolve) => {
+      releaseSecond401 = resolve;
+    });
+    let gqlCallCount = 0;
+    const observed: WorkSourceRequestMetadata[] = [];
+
+    const source = linearWorkSource({
+      instanceId: "lin-f5",
+      organizationId: "org-1",
+      allowedTeamIds: ["team-a"],
+      clock: () => now,
+      observer: { onRequest: (m) => observed.push(m) },
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+      },
+      transport: {
+        async post(req) {
+          if (req.target === "oauth_token") {
+            tokenCalls += 1;
+            if (tokenCalls === 1) return okTokenResponse(`${CANARY_ACCESS_TOKEN}-1`);
+            return { status: 503, headers: {}, body: "service unavailable" };
+          }
+          gqlCallCount += 1;
+          if (gqlCallCount === 1) {
+            return { status: 401, headers: {}, body: "expired" };
+          }
+          if (gqlCallCount === 2) {
+            await second401Gate;
+            return { status: 401, headers: {}, body: "expired" };
+          }
+          return okHealthGraphqlResponse("org-1", ["team-a"]);
+        },
+      },
+    });
+
+    // Two concurrent reads start with gen 1; first gets 401 -> refresh 503 -> unavailable
+    const p1 = source.health();
+    const p2 = source.health();
+    const r1 = await p1;
+    assert.equal(r1.status, "unavailable");
+    if (r1.status === "unavailable") assert.match(r1.reason, /^unavailable:/);
+
+    // Delayed sibling 401 arrives during cooldown -> must also get unavailable, not unauthenticated
+    releaseSecond401?.();
+    const r2 = await p2;
+    assert.equal(r2.status, "unavailable");
+    if (r2.status === "unavailable") assert.match(r2.reason, /^unavailable:/);
+
+    // Subsequent caller during cooldown -> must also get unavailable
+    const r3 = await source.health();
+    assert.equal(r3.status, "unavailable");
+    if (r3.status === "unavailable") assert.match(r3.reason, /^unavailable:/);
+
+    // Retry-After on 429: must throttle for 60s, not 1s
+    let rlDispatches = 0;
+    const rlSource = linearWorkSource({
+      instanceId: "lin-f5-rl",
+      organizationId: "org-1",
+      allowedTeamIds: ["team-a"],
+      clock: () => now,
+      credentials: {
+        clientId: CANARY_CLIENT_ID,
+        getClientSecret: async () => makeCredential(CANARY_CLIENT_SECRET),
+      },
+      transport: {
+        async post(req) {
+          if (req.target === "oauth_token") return okTokenResponse();
+          rlDispatches += 1;
+          return { status: 429, headers: { "Retry-After": "60" }, body: "too many requests" };
+        },
+      },
+    });
+    const first429 = await rlSource.health();
+    assert.equal(first429.status, "unavailable");
+    assert.equal(rlDispatches, 1);
+
+    // Advance 2 seconds (past 1s default, still well inside 60s Retry-After)
+    now += 2_000;
+    const duringRetryAfter = await rlSource.health();
+    assert.equal(duringRetryAfter.status, "unavailable");
+    assert.equal(rlDispatches, 1, "must not dispatch again before Retry-After elapses");
   });
 });

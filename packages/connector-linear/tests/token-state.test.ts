@@ -55,7 +55,6 @@ describe("TokenState machine", () => {
     assert.deepEqual(refresh.state, {
       kind: "refreshing",
       generation: 2,
-      previousExpiresAtMs: 1_000_000,
     });
     assert.deepEqual(refresh.action, { kind: "start_fetch", generation: 2 });
 
@@ -127,7 +126,6 @@ describe("TokenState machine", () => {
     assert.deepEqual(firstRead.state, {
       kind: "refreshing",
       generation: 3,
-      previousExpiresAtMs: 2_000_000,
     });
     assert.deepEqual(firstRead.action, { kind: "start_fetch", generation: 3 });
 
@@ -161,7 +159,6 @@ describe("TokenState machine", () => {
     const refreshing: TokenState = {
       kind: "refreshing",
       generation: 3,
-      previousExpiresAtMs: 2_000_000,
     };
 
     const readJoin = transitionTokenState(refreshing, {
@@ -269,6 +266,23 @@ describe("TokenState machine", () => {
     assert.equal(fastFail.ok, true);
     if (!fastFail.ok) return;
     assert.equal(fastFail.action.kind, "fast_fail");
+    if (fastFail.action.kind === "fast_fail") {
+      assert.equal(fastFail.action.errorKind, "unavailable");
+    }
+
+    const stale401DuringCooldown = transitionTokenState(retryableFail.state, {
+      type: "unauthorized_401",
+      tokenGeneration: 0,
+      nowMs: 10_500,
+      isMutation: false,
+      alreadyRetried: false,
+    });
+    assert.equal(stale401DuringCooldown.ok, true);
+    if (!stale401DuringCooldown.ok) return;
+    assert.equal(stale401DuringCooldown.action.kind, "fast_fail");
+    if (stale401DuringCooldown.action.kind === "fast_fail") {
+      assert.equal(stale401DuringCooldown.action.errorKind, "unavailable");
+    }
 
     const retryAfter = retryableFail.state.kind === "auth_failed" ? retryableFail.state.retryAfterMs : 0;
     const retry = transitionTokenState(retryableFail.state, {

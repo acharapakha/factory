@@ -1,33 +1,24 @@
 // Pure OAuth2 app-actor token lifecycle state machine.
-// Tracks token generations so concurrent 401 responses never trigger thundering-herd re-mints
-// and mutations never auto-replay.
+// Tracks token generations so concurrent 401 responses share one re-mint,
+// mutations never auto-replay, and refresh failure kinds persist through cooldown.
 
-/** Proactive re-mint lead time before token expiry (5 minutes). */
 export const TOKEN_REFRESH_LEAD_MS = 300_000;
-/** Minimum retryable backoff after a token fetch failure (1 second). */
-export const TOKEN_BACKOFF_MIN_MS = 1_000;
-/** Maximum retryable backoff after repeated token fetch failures (30 seconds). */
-export const TOKEN_BACKOFF_MAX_MS = 30_000;
-/** Cooldown after a non-retryable (400/401/403) token exchange failure (30 seconds). */
-export const TOKEN_NON_RETRYABLE_BACKOFF_MS = 30_000;
+const TOKEN_BACKOFF_MIN_MS = 1_000;
+const TOKEN_BACKOFF_MAX_MS = 30_000;
+const TOKEN_NON_RETRYABLE_BACKOFF_MS = 30_000;
+
+export type TokenFailureKind = "unauthenticated" | "unavailable" | "timeout";
 
 export type TokenState =
   | { readonly kind: "unauthenticated"; readonly generation: number }
   | { readonly kind: "fetching"; readonly generation: number; readonly previousFailures?: number }
-  | {
-      readonly kind: "valid";
-      readonly generation: number;
-      readonly accessToken: string;
-      readonly expiresAtMs: number;
-    }
-  | {
-      readonly kind: "refreshing";
-      readonly generation: number;
-      readonly previousExpiresAtMs: number;
-    }
+  | { readonly kind: "valid"; readonly generation: number; readonly accessToken: string; readonly expiresAtMs: number }
+  | { readonly kind: "refreshing"; readonly generation: number }
   | {
       readonly kind: "auth_failed";
       readonly generation: number;
+      readonly errorKind: TokenFailureKind;
+      readonly statusCode?: number | null;
       readonly reason: string;
       readonly retryAfterMs: number;
       readonly consecutiveFailures: number;
@@ -53,6 +44,8 @@ export type TokenEvent =
       readonly reason: string;
       readonly nowMs: number;
       readonly retryable: boolean;
+      readonly errorKind?: TokenFailureKind;
+      readonly statusCode?: number | null;
     };
 
 export type TokenAction =
@@ -62,9 +55,20 @@ export type TokenAction =
   | { readonly kind: "retry_with_current"; readonly accessToken: string; readonly generation: number }
   | { readonly kind: "retry_after_inflight" }
   | { readonly kind: "resolved"; readonly accessToken: string; readonly generation: number }
-  | { readonly kind: "fail_waiters"; readonly errorKind: "unauthenticated" | "unavailable"; readonly reason: string }
+  | {
+      readonly kind: "fail_waiters";
+      readonly errorKind: TokenFailureKind;
+      readonly statusCode?: number | null;
+      readonly reason: string;
+    }
   | { readonly kind: "return_unauthenticated"; readonly reason: string }
-  | { readonly kind: "fast_fail"; readonly retryAfterMs: number; readonly reason: string };
+  | {
+      readonly kind: "fast_fail";
+      readonly errorKind: TokenFailureKind;
+      readonly statusCode?: number | null;
+      readonly retryAfterMs: number;
+      readonly reason: string;
+    };
 
 export type TokenTransitionResult =
   | { readonly ok: true; readonly state: TokenState; readonly action: TokenAction }
@@ -88,18 +92,36 @@ function invalid(state: TokenState, event: TokenEvent): TokenTransitionResult {
   return { ok: false, kind: "invalid_state", from: state.kind, event: event.type };
 }
 
+function fastFailFrom(
+  state: Extract<TokenState, { readonly kind: "auth_failed" }>,
+  nowMs: number,
+): TokenTransitionResult {
+  return {
+    ok: true,
+    state,
+    action: {
+      kind: "fast_fail",
+      errorKind: state.errorKind,
+      ...(state.statusCode !== undefined ? { statusCode: state.statusCode } : {}),
+      retryAfterMs: state.retryAfterMs - nowMs,
+      reason: state.reason,
+    },
+  };
+}
+
+function startNextFetch(generation: number, previousFailures = 0): TokenTransitionResult {
+  return {
+    ok: true,
+    state: previousFailures > 0 ? { kind: "fetching", generation, previousFailures } : { kind: "fetching", generation },
+    action: { kind: "start_fetch", generation },
+  };
+}
+
 /** Pure transition function for the OAuth2 app-actor token lifecycle. */
 export function transitionTokenState(state: TokenState, event: TokenEvent): TokenTransitionResult {
   switch (event.type) {
     case "acquire": {
-      if (state.kind === "unauthenticated") {
-        const generation = state.generation + 1;
-        return {
-          ok: true,
-          state: { kind: "fetching", generation },
-          action: { kind: "start_fetch", generation },
-        };
-      }
+      if (state.kind === "unauthenticated") return startNextFetch(state.generation + 1);
       if (state.kind === "fetching" || state.kind === "refreshing") {
         return { ok: true, state, action: { kind: "join_inflight" } };
       }
@@ -112,36 +134,14 @@ export function transitionTokenState(state: TokenState, event: TokenEvent): Toke
           };
         }
         const generation = state.generation + 1;
-        return {
-          ok: true,
-          state: { kind: "refreshing", generation, previousExpiresAtMs: state.expiresAtMs },
-          action: { kind: "start_fetch", generation },
-        };
+        return { ok: true, state: { kind: "refreshing", generation }, action: { kind: "start_fetch", generation } };
       }
-      // auth_failed
-      if (event.nowMs < state.retryAfterMs) {
-        return {
-          ok: true,
-          state,
-          action: { kind: "fast_fail", retryAfterMs: state.retryAfterMs - event.nowMs, reason: state.reason },
-        };
-      }
-      const generation = state.generation + 1;
-      return {
-        ok: true,
-        state: {
-          kind: "fetching",
-          generation,
-          ...(state.consecutiveFailures > 0 ? { previousFailures: state.consecutiveFailures } : {}),
-        },
-        action: { kind: "start_fetch", generation },
-      };
+      if (event.nowMs < state.retryAfterMs) return fastFailFrom(state, event.nowMs);
+      return startNextFetch(state.generation + 1, state.consecutiveFailures);
     }
 
     case "token_received": {
-      if (state.kind !== "fetching" && state.kind !== "refreshing") {
-        return invalid(state, event);
-      }
+      if (state.kind !== "fetching" && state.kind !== "refreshing") return invalid(state, event);
       if (event.accessToken.length === 0 || !Number.isFinite(event.expiresAtMs) || event.expiresAtMs <= event.nowMs) {
         const reason = "OAuth token response was empty or already expired";
         return {
@@ -149,6 +149,7 @@ export function transitionTokenState(state: TokenState, event: TokenEvent): Toke
           state: {
             kind: "auth_failed",
             generation: state.generation,
+            errorKind: "unauthenticated",
             reason,
             retryAfterMs: event.nowMs + TOKEN_NON_RETRYABLE_BACKOFF_MS,
             consecutiveFailures: 1,
@@ -169,24 +170,25 @@ export function transitionTokenState(state: TokenState, event: TokenEvent): Toke
     }
 
     case "fetch_failed": {
-      if (state.kind !== "fetching" && state.kind !== "refreshing") {
-        return invalid(state, event);
-      }
-      const prev = state.kind === "fetching" ? (state.previousFailures ?? 0) : 0;
-      const consecutiveFailures = prev + 1;
+      if (state.kind !== "fetching" && state.kind !== "refreshing") return invalid(state, event);
+      const consecutiveFailures = (state.kind === "fetching" ? (state.previousFailures ?? 0) : 0) + 1;
       const delayMs = event.retryable ? boundedRetryableBackoffMs(consecutiveFailures) : TOKEN_NON_RETRYABLE_BACKOFF_MS;
+      const errorKind: TokenFailureKind = event.errorKind ?? (event.retryable ? "unavailable" : "unauthenticated");
       return {
         ok: true,
         state: {
           kind: "auth_failed",
           generation: state.generation,
+          errorKind,
+          ...(event.statusCode !== undefined ? { statusCode: event.statusCode } : {}),
           reason: event.reason,
           retryAfterMs: event.nowMs + delayMs,
           consecutiveFailures,
         },
         action: {
           kind: "fail_waiters",
-          errorKind: event.retryable ? "unavailable" : "unauthenticated",
+          errorKind,
+          ...(event.statusCode !== undefined ? { statusCode: event.statusCode } : {}),
           reason: event.reason,
         },
       };
@@ -199,17 +201,13 @@ export function transitionTokenState(state: TokenState, event: TokenEvent): Toke
             return {
               ok: true,
               state,
-              action: {
-                kind: "retry_with_current",
-                accessToken: state.accessToken,
-                generation: state.generation,
-              },
+              action: { kind: "retry_with_current", accessToken: state.accessToken, generation: state.generation },
             };
           }
           return {
             ok: true,
             state,
-            action: { kind: "return_unauthenticated", reason: "Linear API rejected request with 401" },
+            action: { kind: "return_unauthenticated", reason: "Linear API returned HTTP 401" },
           };
         }
         if (event.tokenGeneration === state.generation) {
@@ -217,7 +215,7 @@ export function transitionTokenState(state: TokenState, event: TokenEvent): Toke
           if (!event.isMutation && !event.alreadyRetried) {
             return {
               ok: true,
-              state: { kind: "refreshing", generation: nextGen, previousExpiresAtMs: state.expiresAtMs },
+              state: { kind: "refreshing", generation: nextGen },
               action: { kind: "start_fetch", generation: nextGen },
             };
           }
@@ -225,65 +223,36 @@ export function transitionTokenState(state: TokenState, event: TokenEvent): Toke
             return {
               ok: true,
               state: { kind: "unauthenticated", generation: nextGen },
-              action: { kind: "return_unauthenticated", reason: "Linear API rejected mutation with 401" },
+              action: { kind: "return_unauthenticated", reason: "Linear API rejected mutation with HTTP 401" },
             };
           }
+          const reason = "Linear API rejected retried read with HTTP 401";
           return {
             ok: true,
             state: {
               kind: "auth_failed",
               generation: nextGen,
-              reason: "Linear API rejected retried read with 401",
+              errorKind: "unauthenticated",
+              reason,
               retryAfterMs: event.nowMs + TOKEN_NON_RETRYABLE_BACKOFF_MS,
               consecutiveFailures: 1,
             },
-            action: { kind: "return_unauthenticated", reason: "Linear API rejected retried read with 401" },
+            action: { kind: "return_unauthenticated", reason },
           };
         }
         return invalid(state, event);
       }
 
+      if (event.tokenGeneration >= state.generation) return invalid(state, event);
+      if (event.isMutation || event.alreadyRetried) {
+        return { ok: true, state, action: { kind: "return_unauthenticated", reason: "Linear API returned HTTP 401" } };
+      }
       if (state.kind === "fetching" || state.kind === "refreshing") {
-        if (event.tokenGeneration < state.generation) {
-          if (!event.isMutation && !event.alreadyRetried) {
-            return { ok: true, state, action: { kind: "retry_after_inflight" } };
-          }
-          return {
-            ok: true,
-            state,
-            action: { kind: "return_unauthenticated", reason: "Linear API rejected request with 401" },
-          };
-        }
-        return invalid(state, event);
+        return { ok: true, state, action: { kind: "retry_after_inflight" } };
       }
-
-      if (state.kind === "unauthenticated" || state.kind === "auth_failed") {
-        if (event.tokenGeneration < state.generation) {
-          if (event.isMutation || event.alreadyRetried) {
-            return {
-              ok: true,
-              state,
-              action: { kind: "return_unauthenticated", reason: "Linear API rejected request with 401" },
-            };
-          }
-          if (state.kind === "unauthenticated") {
-            const nextGen = state.generation + 1;
-            return {
-              ok: true,
-              state: { kind: "fetching", generation: nextGen },
-              action: { kind: "start_fetch", generation: nextGen },
-            };
-          }
-          return {
-            ok: true,
-            state,
-            action: { kind: "return_unauthenticated", reason: state.reason },
-          };
-        }
-        return invalid(state, event);
-      }
-
-      return invalid(state, event);
+      if (state.kind === "unauthenticated") return startNextFetch(state.generation + 1);
+      if (event.nowMs < state.retryAfterMs) return fastFailFrom(state, event.nowMs);
+      return startNextFetch(state.generation + 1, state.consecutiveFailures);
     }
   }
 }

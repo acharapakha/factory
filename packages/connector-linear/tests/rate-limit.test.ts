@@ -112,5 +112,14 @@ describe("RateLimitState guard", () => {
       1_700_000_000_000,
     );
     assert.equal(garbage.snapshot, undefined);
+
+    const retryAfterSec = parseRateLimitHeaders({ "Retry-After": "60" }, 1_700_000_000_000);
+    assert.equal(retryAfterSec.latestResetAtMs, 1_700_000_060_000);
+
+    const retryAfterDate = parseRateLimitHeaders(
+      { "Retry-After": new Date(1_700_000_120_000).toUTCString() },
+      1_700_000_000_000,
+    );
+    assert.equal(retryAfterDate.latestResetAtMs, 1_700_000_120_000);
   });
 });

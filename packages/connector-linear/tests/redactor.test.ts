@@ -67,4 +67,32 @@ describe("SecretRedactor", () => {
     assert.equal(cred.revealText(), secretText);
     assert.deepEqual(cred.reveal(), bytes);
   });
+
+  // Why: rotating tokens must keep only the current token and those still in use, evicting retired tokens.
+  test("keeps only the current token and tokens still in use", () => {
+    const redactor = createSecretRedactor();
+    const tok1 = "lin-token-gen-1-canary-aaaa";
+    const tok2 = "lin-token-gen-2-canary-bbbb";
+    const tok3 = "lin-token-gen-3-canary-cccc";
+
+    redactor.setCurrentToken(1, tok1);
+    assert.equal(redactor.containsSecret(`hello ${tok1}`), true);
+
+    // Retain gen 1 (simulating in-flight request), rotate to gen 2
+    const releaseGen1 = redactor.retainToken(1);
+    redactor.setCurrentToken(2, tok2);
+    assert.equal(redactor.containsSecret(tok1), true, "in-use gen 1 must still be retained");
+    assert.equal(redactor.containsSecret(tok2), true, "current gen 2 must be retained");
+
+    // Release gen 1 -> must be evicted immediately since gen 2 is current
+    releaseGen1();
+    assert.equal(redactor.containsSecret(tok1), false, "released non-current gen 1 must be evicted");
+    assert.equal(redactor.redact(`val=${tok1}`), `val=${tok1}`);
+    assert.equal(redactor.containsSecret(tok2), true);
+
+    // Rotate from gen 2 (0 refs) to gen 3 -> gen 2 evicted immediately
+    redactor.setCurrentToken(3, tok3);
+    assert.equal(redactor.containsSecret(tok2), false, "unused gen 2 must be evicted on rotation");
+    assert.equal(redactor.containsSecret(tok3), true);
+  });
 });

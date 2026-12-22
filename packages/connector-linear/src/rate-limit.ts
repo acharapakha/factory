@@ -47,7 +47,6 @@ export interface ParsedRateLimitHeaders {
 }
 
 const MIN_THROTTLE_MS = 1_000;
-/** Threshold distinguishing Unix epoch seconds (~1.7e9) from epoch milliseconds (~1.7e12). */
 const EPOCH_MS_THRESHOLD = 100_000_000_000;
 
 export function initialRateLimitState(): RateLimitState {
@@ -60,67 +59,55 @@ function mergeSnapshot(
 ): WorkSourceRateLimitSnapshot | undefined {
   if (next === undefined) return prev;
   if (prev === undefined) return next;
-  const requestsRemaining = next.requestsRemaining ?? prev.requestsRemaining;
-  const requestsResetAtMs = next.requestsResetAtMs ?? prev.requestsResetAtMs;
-  const complexityRemaining = next.complexityRemaining ?? prev.complexityRemaining;
-  const complexityResetAtMs = next.complexityResetAtMs ?? prev.complexityResetAtMs;
-  return {
-    ...(requestsRemaining !== undefined ? { requestsRemaining } : {}),
-    ...(requestsResetAtMs !== undefined ? { requestsResetAtMs } : {}),
-    ...(complexityRemaining !== undefined ? { complexityRemaining } : {}),
-    ...(complexityResetAtMs !== undefined ? { complexityResetAtMs } : {}),
-  };
+  return { ...prev, ...next };
+}
+
+function openState(snapshot?: WorkSourceRateLimitSnapshot): RateLimitState {
+  return snapshot !== undefined ? { kind: "open", snapshot } : { kind: "open" };
+}
+
+function throttledState(
+  resetAtMs: number,
+  scope: RateLimitScope,
+  snapshot?: WorkSourceRateLimitSnapshot,
+): RateLimitState {
+  return snapshot !== undefined
+    ? { kind: "throttled", resetAtMs, scope, snapshot }
+    : { kind: "throttled", resetAtMs, scope };
 }
 
 /** Pure transition function for the rate-limit budget guard. */
 export function transitionRateLimitState(state: RateLimitState, event: RateLimitEvent): RateLimitDecision {
   switch (event.type) {
     case "check": {
-      if (state.kind === "open") {
-        return { allowed: true, state };
-      }
+      if (state.kind === "open") return { allowed: true, state };
       if (event.nowMs < state.resetAtMs) {
-        return {
-          allowed: false,
-          state,
-          retryAfterMs: state.resetAtMs - event.nowMs,
-          scope: state.scope,
-        };
+        return { allowed: false, state, retryAfterMs: state.resetAtMs - event.nowMs, scope: state.scope };
       }
-      const next: RateLimitState =
-        state.snapshot !== undefined ? { kind: "open", snapshot: state.snapshot } : { kind: "open" };
-      return { allowed: true, state: next };
+      return { allowed: true, state: openState(state.snapshot) };
     }
 
     case "headers": {
       const snapshot = mergeSnapshot(state.snapshot, event.snapshot);
       if (state.kind === "throttled") {
         const resetAtMs = Math.max(state.resetAtMs, event.resetAtMs);
-        const next: RateLimitState = {
-          kind: "throttled",
-          resetAtMs,
-          scope: event.resetAtMs > state.resetAtMs ? event.scope : state.scope,
-          ...(snapshot !== undefined ? { snapshot } : {}),
-        };
-        const retryAfterMs = Math.max(0, resetAtMs - event.nowMs);
-        return { allowed: false, state: next, retryAfterMs, scope: next.scope };
-      }
-      if (event.remaining === 0 && event.resetAtMs > event.nowMs) {
-        const next: RateLimitState = {
-          kind: "throttled",
-          resetAtMs: event.resetAtMs,
-          scope: event.scope,
-          ...(snapshot !== undefined ? { snapshot } : {}),
-        };
+        const scope = event.resetAtMs > state.resetAtMs ? event.scope : state.scope;
         return {
           allowed: false,
-          state: next,
+          state: throttledState(resetAtMs, scope, snapshot),
+          retryAfterMs: Math.max(0, resetAtMs - event.nowMs),
+          scope,
+        };
+      }
+      if (event.remaining === 0 && event.resetAtMs > event.nowMs) {
+        return {
+          allowed: false,
+          state: throttledState(event.resetAtMs, event.scope, snapshot),
           retryAfterMs: event.resetAtMs - event.nowMs,
           scope: event.scope,
         };
       }
-      const next: RateLimitState = snapshot !== undefined ? { kind: "open", snapshot } : { kind: "open" };
-      return { allowed: true, state: next };
+      return { allowed: true, state: openState(snapshot) };
     }
 
     case "rate_limited": {
@@ -128,15 +115,9 @@ export function transitionRateLimitState(state: RateLimitState, event: RateLimit
       const flooredReset = Math.max(event.resetAtMs, event.nowMs + MIN_THROTTLE_MS);
       const resetAtMs = state.kind === "throttled" ? Math.max(state.resetAtMs, flooredReset) : flooredReset;
       const scope = state.kind === "throttled" && state.resetAtMs >= flooredReset ? state.scope : event.scope;
-      const next: RateLimitState = {
-        kind: "throttled",
-        resetAtMs,
-        scope,
-        ...(snapshot !== undefined ? { snapshot } : {}),
-      };
       return {
         allowed: false,
-        state: next,
+        state: throttledState(resetAtMs, scope, snapshot),
         retryAfterMs: Math.max(MIN_THROTTLE_MS, resetAtMs - event.nowMs),
         scope,
       };
@@ -158,7 +139,17 @@ function parseResetMs(raw: string | undefined, nowMs: number): number | undefine
   return nowMs >= EPOCH_MS_THRESHOLD && value < EPOCH_MS_THRESHOLD ? value * 1_000 : value;
 }
 
-function getHeaderCaseInsensitive(headers: Readonly<Record<string, string>>, name: string): string | undefined {
+function parseRetryAfterMs(raw: string | undefined, nowMs: number): number | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return undefined;
+  const seconds = parseNonNegativeInt(trimmed);
+  if (seconds !== undefined) return nowMs + seconds * 1_000;
+  const dateMs = Date.parse(trimmed);
+  return Number.isFinite(dateMs) ? dateMs : undefined;
+}
+
+function getHeader(headers: Readonly<Record<string, string>>, name: string): string | undefined {
   const lower = name.toLowerCase();
   for (const [key, value] of Object.entries(headers)) {
     if (key.toLowerCase() === lower) return value;
@@ -166,32 +157,29 @@ function getHeaderCaseInsensitive(headers: Readonly<Record<string, string>>, nam
   return undefined;
 }
 
-/** Parses Linear request and complexity rate-limit headers without throwing on malformed input. */
+/** Parses Linear rate-limit and Retry-After headers without throwing on malformed input. */
 export function parseRateLimitHeaders(
   headers: Readonly<Record<string, string>>,
   nowMs: number,
 ): ParsedRateLimitHeaders {
-  const requestsRemaining = parseNonNegativeInt(getHeaderCaseInsensitive(headers, "x-ratelimit-requests-remaining"));
-  const requestsResetAtMs = parseResetMs(getHeaderCaseInsensitive(headers, "x-ratelimit-requests-reset"), nowMs);
-  const complexityRemaining = parseNonNegativeInt(
-    getHeaderCaseInsensitive(headers, "x-ratelimit-complexity-remaining"),
-  );
-  const complexityResetAtMs = parseResetMs(getHeaderCaseInsensitive(headers, "x-ratelimit-complexity-reset"), nowMs);
+  const requestsRemaining = parseNonNegativeInt(getHeader(headers, "x-ratelimit-requests-remaining"));
+  const requestsResetAtMs = parseResetMs(getHeader(headers, "x-ratelimit-requests-reset"), nowMs);
+  const complexityRemaining = parseNonNegativeInt(getHeader(headers, "x-ratelimit-complexity-remaining"));
+  const complexityResetAtMs = parseResetMs(getHeader(headers, "x-ratelimit-complexity-reset"), nowMs);
+  const retryAfterResetAtMs = parseRetryAfterMs(getHeader(headers, "retry-after"), nowMs);
 
-  const hasAny =
+  const snapshot: WorkSourceRateLimitSnapshot | undefined =
     requestsRemaining !== undefined ||
     requestsResetAtMs !== undefined ||
     complexityRemaining !== undefined ||
-    complexityResetAtMs !== undefined;
-
-  const snapshot: WorkSourceRateLimitSnapshot | undefined = hasAny
-    ? {
-        ...(requestsRemaining !== undefined ? { requestsRemaining } : {}),
-        ...(requestsResetAtMs !== undefined ? { requestsResetAtMs } : {}),
-        ...(complexityRemaining !== undefined ? { complexityRemaining } : {}),
-        ...(complexityResetAtMs !== undefined ? { complexityResetAtMs } : {}),
-      }
-    : undefined;
+    complexityResetAtMs !== undefined
+      ? {
+          ...(requestsRemaining !== undefined ? { requestsRemaining } : {}),
+          ...(requestsResetAtMs !== undefined ? { requestsResetAtMs } : {}),
+          ...(complexityRemaining !== undefined ? { complexityRemaining } : {}),
+          ...(complexityResetAtMs !== undefined ? { complexityResetAtMs } : {}),
+        }
+      : undefined;
 
   let exhausted: { readonly scope: RateLimitScope; readonly resetAtMs: number } | undefined;
   if (requestsRemaining === 0 && requestsResetAtMs !== undefined && requestsResetAtMs > nowMs) {
@@ -206,10 +194,10 @@ export function parseRateLimitHeaders(
     exhausted = { scope: "complexity", resetAtMs: complexityResetAtMs };
   }
 
-  const latestResetAtMs =
-    requestsResetAtMs !== undefined && complexityResetAtMs !== undefined
-      ? Math.max(requestsResetAtMs, complexityResetAtMs)
-      : (requestsResetAtMs ?? complexityResetAtMs);
+  const resets = [requestsResetAtMs, complexityResetAtMs, retryAfterResetAtMs].filter(
+    (v): v is number => v !== undefined,
+  );
+  const latestResetAtMs = resets.length > 0 ? Math.max(...resets) : undefined;
 
   return {
     ...(snapshot !== undefined ? { snapshot } : {}),
