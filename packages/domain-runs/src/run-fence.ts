@@ -1,6 +1,11 @@
 // The run fence: one row per run whose generation every write a run causes is checked against.
-import type { AttemptId, Transition } from "@acharapakha/factory-kernel";
-import { type Builders, type InvalidTransition, machine } from "./machine.ts";
+import {
+  type AttemptId,
+  type Builders,
+  type InvalidTransition,
+  machine,
+  type Transition,
+} from "@acharapakha/factory-kernel";
 import { type RunFenceTransitionId, runFenceStep } from "./machines/run_fence.generated.ts";
 import type { Fence, FenceBumpReason, FenceReason, RunsEffect } from "./types.ts";
 

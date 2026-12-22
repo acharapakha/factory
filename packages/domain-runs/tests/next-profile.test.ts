@@ -111,6 +111,13 @@ test("ordered walk enforces stage snapshot, policy, diversity, model class, capa
     },
   });
 
+  for (const roleProviders of [{}, { lead: "" }, { lead: " " }]) {
+    assert.deepEqual(nextProfile({ ...base, binding: { ...base.binding, chain: ["agy-deep"] }, roleProviders }), {
+      ok: false,
+      error: { code: "no_eligible_profile", skipped: [{ profileId: "agy-deep", reason: "diversity_excluded" }] },
+    });
+  }
+
   // Model class floor rejects claude-fast ("fast") even though its model string sorts after "model-alpha", and picks claude-deep.
   const floorOnly = nextProfile({
     ...base,
