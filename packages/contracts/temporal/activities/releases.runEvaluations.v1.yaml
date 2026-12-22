@@ -1,0 +1,16 @@
+id: releases.runEvaluations.v1
+kind: activity
+execution: control
+owner: promotion
+callers:
+  - promotion.PromotionWorkflow
+input: urn:factory:releases:RunEvaluationsRequest:1
+output: urn:factory:releases:EvaluationReport:1
+identity: operationKey
+authority: workflowControl
+evidence:
+  - EvaluationsCompleted
+failures:
+  - invalid_request
+lifecycle: draft
+version: 1.0.0

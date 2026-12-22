@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:factory:meta:temporal-declaration:1",
+  "title": "TemporalDeclaration",
+  "description": "Meta-schema for one Temporal declaration file under temporal/{activities,children,signals,updates}/<id>.yaml.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "kind",
+    "owner",
+    "callers",
+    "input",
+    "identity",
+    "authority",
+    "evidence",
+    "failures",
+    "lifecycle",
+    "version"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][A-Za-z0-9]*(\\.[A-Za-z0-9]+)+\\.v[1-9][0-9]*$"
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["activity", "child", "signal", "update"]
+    },
+    "execution": {
+      "type": "string",
+      "enum": ["control", "host", "workflow"]
+    },
+    "owner": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+    },
+    "callers": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][A-Za-z0-9]*\\.(dispatcher|[A-Z][A-Za-z0-9]*)$"
+      }
+    },
+    "receivers": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][A-Za-z0-9]*\\.[A-Z][A-Za-z0-9]*$"
+      }
+    },
+    "input": {
+      "type": "string",
+      "pattern": "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$"
+    },
+    "output": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$"
+        },
+        {
+          "type": "array",
+          "minItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$"
+          }
+        }
+      ]
+    },
+    "identity": {
+      "type": "string",
+      "enum": ["logicalTurn", "commandId", "operationKey", "stepKey", "requestIdentity", "none"]
+    },
+    "authority": {
+      "type": "string",
+      "enum": ["activeAttempt", "workflowControl", "policyDecision", "authenticatedDispatcher", "none"]
+    },
+    "evidence": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Z][A-Za-z0-9]*$"
+      }
+    },
+    "failures": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "lifecycle": {
+      "type": "string",
+      "enum": ["draft", "published", "deprecated", "internal_only", "historical_only", "retired"]
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+    },
+    "co_writes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tables"],
+      "properties": {
+        "tables": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          }
+        }
+      }
+    }
+  }
+}

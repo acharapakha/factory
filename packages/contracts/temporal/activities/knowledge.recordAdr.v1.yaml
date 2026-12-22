@@ -1,0 +1,17 @@
+id: knowledge.recordAdr.v1
+kind: activity
+execution: control
+owner: context
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:work:OutcomeInputs:1
+output: urn:factory:work:ArchitectureOutcomeRef:1
+identity: commandId
+authority: workflowControl
+evidence:
+  - AdrRecorded
+failures:
+  - invalid_request
+  - IDEMPOTENCY_CONFLICT
+lifecycle: draft
+version: 1.0.0
