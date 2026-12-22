@@ -12,6 +12,8 @@ import {
   isIdentifier,
   isImportDeclaration,
   isMetaProperty,
+  isNamedExports,
+  isNamedImports,
   isNoSubstitutionTemplateLiteral,
   isPropertyAccessExpression,
   isPropertyAssignment,
@@ -138,6 +140,42 @@ function untraceable(node: Node, generated: boolean): string | undefined {
   return undefined;
 }
 
+/**
+ * `import { type A } from "x"` or `export { type A } from "x"`: every name is an inline
+ * type, but the declaration is not `import type`/`export type`. TypeScript keeps it as a bare
+ * `import "x"` under verbatimModuleSyntax, and so does Node's type stripping, so the module
+ * still runs; dependency-cruiser calls the edge type-only all the same.
+ */
+function inlineTypesOnly(statement: Node): boolean {
+  if (isImportDeclaration(statement)) {
+    const clause = statement.importClause;
+    if (clause === undefined || clause.phaseModifier === SyntaxKind.TypeKeyword || clause.name !== undefined)
+      return false;
+    const bindings = clause.namedBindings;
+    return bindings !== undefined && isNamedImports(bindings) && allTypes(bindings.elements);
+  }
+  if (isExportDeclaration(statement)) {
+    const clause = statement.exportClause;
+    return (
+      !statement.isTypeOnly &&
+      statement.moduleSpecifier !== undefined &&
+      clause !== undefined &&
+      isNamedExports(clause) &&
+      allTypes(clause.elements)
+    );
+  }
+  return false;
+}
+
+function specifierOf(statement: Node): string {
+  const specifier =
+    isImportDeclaration(statement) || isExportDeclaration(statement) ? statement.moduleSpecifier : undefined;
+  return specifier !== undefined && isStringLiteral(specifier) ? `"${specifier.text}"` : "a module";
+}
+
+const allTypes = (elements: readonly { readonly isTypeOnly: boolean }[]): boolean =>
+  elements.length > 0 && elements.every((element) => element.isTypeOnly);
+
 /** An export that could pass a type on: anything but an exported function, class or variable. */
 function passesTypesOn(statement: Node): boolean {
   if (isExportDeclaration(statement) || isExportAssignment(statement)) return true;
@@ -194,7 +232,7 @@ export function checkSources({ root, units, charters, files, imported }: SourceC
               `exports "${key}" as ${target}, outside ${folder ?? "any zone folder"}. Point each zone entry into its zone's folder, so the zone rules see its code`,
             );
         }
-      if (kind === undefined || LOADING_KINDS.has(kind)) continue;
+      if (kind === undefined) continue;
       const own = files.filter(
         (file) =>
           file.startsWith(`${unit.dir}/`) &&
@@ -202,9 +240,19 @@ export function checkSources({ root, units, charters, files, imported }: SourceC
           // A build script loads what it likes, until runtime code imports it.
           (!file.startsWith(`${unit.dir}/scripts/`) || imported.has(file)),
       );
+      const loads = !LOADING_KINDS.has(kind);
       for (const file of own) {
+        const source = parse(file);
+        for (const statement of source.statements)
+          if (inlineTypesOnly(statement))
+            add(
+              "inline-type-import",
+              file,
+              `${isImportDeclaration(statement) ? "imports" : "re-exports"} only inline types from ${specifierOf(statement)}, which still loads that module at run time while the import rules read the edge as type-only. Write import type { … } or export type { … }`,
+            );
+        if (!loads) continue;
         const seen = new Set<string>();
-        walk(parse(file), (node) => {
+        walk(source, (node) => {
           const why = untraceable(node, GENERATED.test(file));
           if (why === undefined || seen.has(why)) return;
           seen.add(why);

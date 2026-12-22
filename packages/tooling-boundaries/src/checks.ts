@@ -42,6 +42,7 @@ export const RULES = {
     "sql-tag-in-platform-db-only",
     "no-circular",
     "import-matrix",
+    "inline-type-import",
   ],
   C4: [
     "domain-global",
