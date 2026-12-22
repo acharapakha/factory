@@ -24,25 +24,35 @@ type OutputSummary = { readonly kind: SessionOutput["kind"]; readonly byteLength
 type OutputError = { readonly kind: OutputReason | "quarantine_failed" | "containment_failed" | "release_failed" };
 
 class Payload {
-  private readonly buffer: Buffer;
+  private readonly limit: number;
+  private buffer = Buffer.alloc(0);
   private length = 0;
 
-  constructor(size: number) {
-    this.buffer = Buffer.alloc(size);
+  constructor(limit: number) {
+    this.limit = limit;
   }
 
   get bytes(): Uint8Array {
-    return this.buffer.subarray(0, this.length);
+    if (this.length === this.buffer.length) return this.buffer;
+    const bytes = Buffer.alloc(this.length);
+    this.buffer.copy(bytes, 0, 0, this.length);
+    return bytes;
   }
 
   // Copy on arrival. The source can reuse its storage on the next write.
   append(chunk: Uint8Array | string): OutputReason | undefined {
-    const size = Buffer.byteLength(chunk);
-    if (this.length + size > EXACT_LIMITS.maxInputBytes) return "overflow";
-    if (this.length + size > this.buffer.length) return "incomplete";
+    const end = this.length + Buffer.byteLength(chunk);
+    if (end > EXACT_LIMITS.maxInputBytes) return "overflow";
+    if (end > this.limit) return "incomplete";
+    if (end > this.buffer.length) {
+      const capacity = Math.min(this.limit, Math.max(end, this.buffer.length * 2));
+      const buffer = Buffer.alloc(capacity);
+      this.buffer.copy(buffer, 0, 0, this.length);
+      this.buffer = buffer;
+    }
     if (typeof chunk === "string") this.buffer.write(chunk, this.length);
     else this.buffer.set(chunk, this.length);
-    this.length += size;
+    this.length = end;
     return undefined;
   }
 
@@ -52,7 +62,7 @@ class Payload {
       const failure = this.append(chunk);
       if (failure) return failure;
     }
-    return this.length === this.buffer.length ? undefined : "incomplete";
+    return this.length === this.limit ? undefined : "incomplete";
   }
 }
 

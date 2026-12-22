@@ -20,7 +20,7 @@ export interface ScanHost<R extends string> {
 function check(bytes: Uint8Array, values: readonly Uint8Array[]): ScanReason | undefined {
   try {
     const result = scanExact(bytes, values);
-    if (!result.ok) return "scan_failed";
+    if (!result.ok) return result.error.kind === "too-many-findings" ? "exact_match" : "scan_failed";
     return result.value.length === 0 ? undefined : "exact_match";
   } catch {
     return "scan_failed";
