@@ -14,13 +14,13 @@ import { accept } from "./fixtures.ts";
 const TUPLE_1: ProbeTuple = {
   cliVersion: "1",
   adapter: "claude@1.0.0",
-  image: "sha256:image-1",
+  cliDigest: "sha256:cli-1",
   config: "sha256:cfg-1",
 };
 const TUPLE_2: ProbeTuple = {
   cliVersion: "1",
   adapter: "claude@1.0.0",
-  image: "sha256:image-2",
+  cliDigest: "sha256:cli-2",
   config: "sha256:cfg-1",
 };
 
@@ -61,7 +61,7 @@ test("probe lifecycle reaches each verdict, treats exact repeats as no-ops, and 
   }
 });
 
-// Why: an image, adapter or config change while a probe is running starts a new tuple; returning to the original
+// Why: a CLI binary, adapter or config change while a probe is running starts a new tuple; returning to the original
 // tuple and starting a new probe increments probeGeneration so the earlier isolated result is discarded as
 // late_completion instead of approving the newer attempt.
 test("a material change during a probe moves to the new tuple and discards old results as late_completion even after returning to the same tuple", () => {
@@ -166,7 +166,7 @@ test("missing evidence, timeouts and inconclusive probe runs fail closed", () =>
 // mismatched start tuples and incomplete tuples must be rejected rather than silently mutating the probe state.
 test("unaccepted events, future or conflicting generations and malformed tuples are rejected", () => {
   assert.throws(
-    () => createCredentialProbe({ cliVersion: "1", adapter: "", image: "sha256:1", config: "sha256:2" }),
+    () => createCredentialProbe({ cliVersion: "1", adapter: "", cliDigest: "sha256:1", config: "sha256:2" }),
     RangeError,
   );
   const unprobed = createCredentialProbe(TUPLE_1);

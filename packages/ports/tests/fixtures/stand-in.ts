@@ -458,7 +458,6 @@ export function openStandIn(
     workspaceToolsUrl: "http://127.0.0.1:8081/mcp",
     profile: { model: "model-a", effort: "medium" },
     ceiling: "ceiling-1",
-    labels,
   };
   const input: TurnInput<StandInValues> = {
     sequence: 1,

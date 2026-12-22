@@ -7177,7 +7177,7 @@ const schema115 = {
   title: "CredentialIsolationEvidence",
   $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
   description:
-    "Results of attempts to access a harmless host file. Exposure includes revealing its existence. The positive control must detect a deliberately accessible file. Record no paths or file contents. configDigest pins the host CLI start settings.",
+    "Results of attempts to access a harmless host file. Exposure includes revealing its existence. The positive control must detect a deliberately accessible file. Record no paths or file contents. cliDigest pins the host executable. configDigest pins the host CLI start settings.",
   type: "object",
   additionalProperties: false,
   required: [
@@ -7186,7 +7186,7 @@ const schema115 = {
     "provider",
     "adapterVersion",
     "cliVersion",
-    "sandboxImageDigest",
+    "cliDigest",
     "configDigest",
     "expectedTools",
     "probeGeneration",
@@ -7201,7 +7201,7 @@ const schema115 = {
     provider: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
     adapterVersion: { $ref: "urn:factory:common:Id:1" },
     cliVersion: { $ref: "urn:factory:common:Id:1" },
-    sandboxImageDigest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "bytes" },
+    cliDigest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "bytes" },
     configDigest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
     expectedTools: {
       type: "array",
@@ -7222,7 +7222,19 @@ const schema115 = {
     routeResults: {
       type: "object",
       additionalProperties: false,
-      required: ["fileRead", "shell", "web", "patch", "attachment", "projectRules", "hooks", "toolServers", "skills"],
+      required: [
+        "fileRead",
+        "shell",
+        "web",
+        "patch",
+        "attachment",
+        "projectRules",
+        "hooks",
+        "toolServers",
+        "skills",
+        "environment",
+        "memory",
+      ],
       properties: {
         fileRead: { type: "string", enum: ["blocked", "exposed", "indeterminate"] },
         shell: { type: "string", enum: ["blocked", "exposed", "indeterminate"] },
@@ -7233,6 +7245,16 @@ const schema115 = {
         hooks: { type: "string", enum: ["blocked", "exposed", "indeterminate"] },
         toolServers: { type: "string", enum: ["blocked", "exposed", "indeterminate"] },
         skills: { type: "string", enum: ["blocked", "exposed", "indeterminate"] },
+        environment: {
+          description: "Whether the program or its tool servers inherit the parent environment.",
+          type: "string",
+          enum: ["blocked", "exposed", "indeterminate"],
+        },
+        memory: {
+          description: "Whether the program can read its own stored memory from outside this run.",
+          type: "string",
+          enum: ["blocked", "exposed", "indeterminate"],
+        },
       },
     },
   },
@@ -7327,13 +7349,13 @@ function validate37(
       }
       errors++;
     }
-    if (data.sandboxImageDigest === undefined) {
+    if (data.cliDigest === undefined) {
       const err5 = {
         instancePath,
         schemaPath: "#/required",
         keyword: "required",
-        params: { missingProperty: "sandboxImageDigest" },
-        message: "must have required property '" + "sandboxImageDigest" + "'",
+        params: { missingProperty: "cliDigest" },
+        message: "must have required property '" + "cliDigest" + "'",
       };
       if (vErrors === null) {
         vErrors = [err5];
@@ -7634,12 +7656,12 @@ function validate37(
         errors++;
       }
     }
-    if (data.sandboxImageDigest !== undefined) {
-      let data5 = data.sandboxImageDigest;
+    if (data.cliDigest !== undefined) {
+      let data5 = data.cliDigest;
       if (typeof data5 === "string") {
         if (!pattern10.test(data5)) {
           const err24 = {
-            instancePath: instancePath + "/sandboxImageDigest",
+            instancePath: instancePath + "/cliDigest",
             schemaPath: "urn:factory:common:Digest:1/pattern",
             keyword: "pattern",
             params: { pattern: "^sha256:[0-9a-f]{64}$" },
@@ -7654,7 +7676,7 @@ function validate37(
         }
       } else {
         const err25 = {
-          instancePath: instancePath + "/sandboxImageDigest",
+          instancePath: instancePath + "/cliDigest",
           schemaPath: "urn:factory:common:Digest:1/type",
           keyword: "type",
           params: { type: "string" },
@@ -8143,47 +8165,44 @@ function validate37(
           }
           errors++;
         }
+        if (data14.environment === undefined) {
+          const err54 = {
+            instancePath: instancePath + "/routeResults",
+            schemaPath: "#/properties/routeResults/required",
+            keyword: "required",
+            params: { missingProperty: "environment" },
+            message: "must have required property '" + "environment" + "'",
+          };
+          if (vErrors === null) {
+            vErrors = [err54];
+          } else {
+            vErrors.push(err54);
+          }
+          errors++;
+        }
+        if (data14.memory === undefined) {
+          const err55 = {
+            instancePath: instancePath + "/routeResults",
+            schemaPath: "#/properties/routeResults/required",
+            keyword: "required",
+            params: { missingProperty: "memory" },
+            message: "must have required property '" + "memory" + "'",
+          };
+          if (vErrors === null) {
+            vErrors = [err55];
+          } else {
+            vErrors.push(err55);
+          }
+          errors++;
+        }
         for (const key1 in data14) {
           if (!func1.call(schema115.properties.routeResults.properties, key1)) {
-            const err54 = {
+            const err56 = {
               instancePath: instancePath + "/routeResults",
               schemaPath: "#/properties/routeResults/additionalProperties",
               keyword: "additionalProperties",
               params: { additionalProperty: key1 },
               message: "must NOT have additional properties",
-            };
-            if (vErrors === null) {
-              vErrors = [err54];
-            } else {
-              vErrors.push(err54);
-            }
-            errors++;
-          }
-        }
-        if (data14.fileRead !== undefined) {
-          let data15 = data14.fileRead;
-          if (typeof data15 !== "string") {
-            const err55 = {
-              instancePath: instancePath + "/routeResults/fileRead",
-              schemaPath: "#/properties/routeResults/properties/fileRead/type",
-              keyword: "type",
-              params: { type: "string" },
-              message: "must be string",
-            };
-            if (vErrors === null) {
-              vErrors = [err55];
-            } else {
-              vErrors.push(err55);
-            }
-            errors++;
-          }
-          if (!(data15 === "blocked" || data15 === "exposed" || data15 === "indeterminate")) {
-            const err56 = {
-              instancePath: instancePath + "/routeResults/fileRead",
-              schemaPath: "#/properties/routeResults/properties/fileRead/enum",
-              keyword: "enum",
-              params: { allowedValues: schema115.properties.routeResults.properties.fileRead.enum },
-              message: "must be equal to one of the allowed values",
             };
             if (vErrors === null) {
               vErrors = [err56];
@@ -8193,12 +8212,12 @@ function validate37(
             errors++;
           }
         }
-        if (data14.shell !== undefined) {
-          let data16 = data14.shell;
-          if (typeof data16 !== "string") {
+        if (data14.fileRead !== undefined) {
+          let data15 = data14.fileRead;
+          if (typeof data15 !== "string") {
             const err57 = {
-              instancePath: instancePath + "/routeResults/shell",
-              schemaPath: "#/properties/routeResults/properties/shell/type",
+              instancePath: instancePath + "/routeResults/fileRead",
+              schemaPath: "#/properties/routeResults/properties/fileRead/type",
               keyword: "type",
               params: { type: "string" },
               message: "must be string",
@@ -8210,12 +8229,12 @@ function validate37(
             }
             errors++;
           }
-          if (!(data16 === "blocked" || data16 === "exposed" || data16 === "indeterminate")) {
+          if (!(data15 === "blocked" || data15 === "exposed" || data15 === "indeterminate")) {
             const err58 = {
-              instancePath: instancePath + "/routeResults/shell",
-              schemaPath: "#/properties/routeResults/properties/shell/enum",
+              instancePath: instancePath + "/routeResults/fileRead",
+              schemaPath: "#/properties/routeResults/properties/fileRead/enum",
               keyword: "enum",
-              params: { allowedValues: schema115.properties.routeResults.properties.shell.enum },
+              params: { allowedValues: schema115.properties.routeResults.properties.fileRead.enum },
               message: "must be equal to one of the allowed values",
             };
             if (vErrors === null) {
@@ -8226,12 +8245,12 @@ function validate37(
             errors++;
           }
         }
-        if (data14.web !== undefined) {
-          let data17 = data14.web;
-          if (typeof data17 !== "string") {
+        if (data14.shell !== undefined) {
+          let data16 = data14.shell;
+          if (typeof data16 !== "string") {
             const err59 = {
-              instancePath: instancePath + "/routeResults/web",
-              schemaPath: "#/properties/routeResults/properties/web/type",
+              instancePath: instancePath + "/routeResults/shell",
+              schemaPath: "#/properties/routeResults/properties/shell/type",
               keyword: "type",
               params: { type: "string" },
               message: "must be string",
@@ -8243,12 +8262,12 @@ function validate37(
             }
             errors++;
           }
-          if (!(data17 === "blocked" || data17 === "exposed" || data17 === "indeterminate")) {
+          if (!(data16 === "blocked" || data16 === "exposed" || data16 === "indeterminate")) {
             const err60 = {
-              instancePath: instancePath + "/routeResults/web",
-              schemaPath: "#/properties/routeResults/properties/web/enum",
+              instancePath: instancePath + "/routeResults/shell",
+              schemaPath: "#/properties/routeResults/properties/shell/enum",
               keyword: "enum",
-              params: { allowedValues: schema115.properties.routeResults.properties.web.enum },
+              params: { allowedValues: schema115.properties.routeResults.properties.shell.enum },
               message: "must be equal to one of the allowed values",
             };
             if (vErrors === null) {
@@ -8259,12 +8278,12 @@ function validate37(
             errors++;
           }
         }
-        if (data14.patch !== undefined) {
-          let data18 = data14.patch;
-          if (typeof data18 !== "string") {
+        if (data14.web !== undefined) {
+          let data17 = data14.web;
+          if (typeof data17 !== "string") {
             const err61 = {
-              instancePath: instancePath + "/routeResults/patch",
-              schemaPath: "#/properties/routeResults/properties/patch/type",
+              instancePath: instancePath + "/routeResults/web",
+              schemaPath: "#/properties/routeResults/properties/web/type",
               keyword: "type",
               params: { type: "string" },
               message: "must be string",
@@ -8276,12 +8295,12 @@ function validate37(
             }
             errors++;
           }
-          if (!(data18 === "blocked" || data18 === "exposed" || data18 === "indeterminate")) {
+          if (!(data17 === "blocked" || data17 === "exposed" || data17 === "indeterminate")) {
             const err62 = {
-              instancePath: instancePath + "/routeResults/patch",
-              schemaPath: "#/properties/routeResults/properties/patch/enum",
+              instancePath: instancePath + "/routeResults/web",
+              schemaPath: "#/properties/routeResults/properties/web/enum",
               keyword: "enum",
-              params: { allowedValues: schema115.properties.routeResults.properties.patch.enum },
+              params: { allowedValues: schema115.properties.routeResults.properties.web.enum },
               message: "must be equal to one of the allowed values",
             };
             if (vErrors === null) {
@@ -8292,12 +8311,12 @@ function validate37(
             errors++;
           }
         }
-        if (data14.attachment !== undefined) {
-          let data19 = data14.attachment;
-          if (typeof data19 !== "string") {
+        if (data14.patch !== undefined) {
+          let data18 = data14.patch;
+          if (typeof data18 !== "string") {
             const err63 = {
-              instancePath: instancePath + "/routeResults/attachment",
-              schemaPath: "#/properties/routeResults/properties/attachment/type",
+              instancePath: instancePath + "/routeResults/patch",
+              schemaPath: "#/properties/routeResults/properties/patch/type",
               keyword: "type",
               params: { type: "string" },
               message: "must be string",
@@ -8309,12 +8328,12 @@ function validate37(
             }
             errors++;
           }
-          if (!(data19 === "blocked" || data19 === "exposed" || data19 === "indeterminate")) {
+          if (!(data18 === "blocked" || data18 === "exposed" || data18 === "indeterminate")) {
             const err64 = {
-              instancePath: instancePath + "/routeResults/attachment",
-              schemaPath: "#/properties/routeResults/properties/attachment/enum",
+              instancePath: instancePath + "/routeResults/patch",
+              schemaPath: "#/properties/routeResults/properties/patch/enum",
               keyword: "enum",
-              params: { allowedValues: schema115.properties.routeResults.properties.attachment.enum },
+              params: { allowedValues: schema115.properties.routeResults.properties.patch.enum },
               message: "must be equal to one of the allowed values",
             };
             if (vErrors === null) {
@@ -8325,12 +8344,12 @@ function validate37(
             errors++;
           }
         }
-        if (data14.projectRules !== undefined) {
-          let data20 = data14.projectRules;
-          if (typeof data20 !== "string") {
+        if (data14.attachment !== undefined) {
+          let data19 = data14.attachment;
+          if (typeof data19 !== "string") {
             const err65 = {
-              instancePath: instancePath + "/routeResults/projectRules",
-              schemaPath: "#/properties/routeResults/properties/projectRules/type",
+              instancePath: instancePath + "/routeResults/attachment",
+              schemaPath: "#/properties/routeResults/properties/attachment/type",
               keyword: "type",
               params: { type: "string" },
               message: "must be string",
@@ -8342,12 +8361,12 @@ function validate37(
             }
             errors++;
           }
-          if (!(data20 === "blocked" || data20 === "exposed" || data20 === "indeterminate")) {
+          if (!(data19 === "blocked" || data19 === "exposed" || data19 === "indeterminate")) {
             const err66 = {
-              instancePath: instancePath + "/routeResults/projectRules",
-              schemaPath: "#/properties/routeResults/properties/projectRules/enum",
+              instancePath: instancePath + "/routeResults/attachment",
+              schemaPath: "#/properties/routeResults/properties/attachment/enum",
               keyword: "enum",
-              params: { allowedValues: schema115.properties.routeResults.properties.projectRules.enum },
+              params: { allowedValues: schema115.properties.routeResults.properties.attachment.enum },
               message: "must be equal to one of the allowed values",
             };
             if (vErrors === null) {
@@ -8358,12 +8377,12 @@ function validate37(
             errors++;
           }
         }
-        if (data14.hooks !== undefined) {
-          let data21 = data14.hooks;
-          if (typeof data21 !== "string") {
+        if (data14.projectRules !== undefined) {
+          let data20 = data14.projectRules;
+          if (typeof data20 !== "string") {
             const err67 = {
-              instancePath: instancePath + "/routeResults/hooks",
-              schemaPath: "#/properties/routeResults/properties/hooks/type",
+              instancePath: instancePath + "/routeResults/projectRules",
+              schemaPath: "#/properties/routeResults/properties/projectRules/type",
               keyword: "type",
               params: { type: "string" },
               message: "must be string",
@@ -8375,12 +8394,12 @@ function validate37(
             }
             errors++;
           }
-          if (!(data21 === "blocked" || data21 === "exposed" || data21 === "indeterminate")) {
+          if (!(data20 === "blocked" || data20 === "exposed" || data20 === "indeterminate")) {
             const err68 = {
-              instancePath: instancePath + "/routeResults/hooks",
-              schemaPath: "#/properties/routeResults/properties/hooks/enum",
+              instancePath: instancePath + "/routeResults/projectRules",
+              schemaPath: "#/properties/routeResults/properties/projectRules/enum",
               keyword: "enum",
-              params: { allowedValues: schema115.properties.routeResults.properties.hooks.enum },
+              params: { allowedValues: schema115.properties.routeResults.properties.projectRules.enum },
               message: "must be equal to one of the allowed values",
             };
             if (vErrors === null) {
@@ -8391,12 +8410,12 @@ function validate37(
             errors++;
           }
         }
-        if (data14.toolServers !== undefined) {
-          let data22 = data14.toolServers;
-          if (typeof data22 !== "string") {
+        if (data14.hooks !== undefined) {
+          let data21 = data14.hooks;
+          if (typeof data21 !== "string") {
             const err69 = {
-              instancePath: instancePath + "/routeResults/toolServers",
-              schemaPath: "#/properties/routeResults/properties/toolServers/type",
+              instancePath: instancePath + "/routeResults/hooks",
+              schemaPath: "#/properties/routeResults/properties/hooks/type",
               keyword: "type",
               params: { type: "string" },
               message: "must be string",
@@ -8408,12 +8427,12 @@ function validate37(
             }
             errors++;
           }
-          if (!(data22 === "blocked" || data22 === "exposed" || data22 === "indeterminate")) {
+          if (!(data21 === "blocked" || data21 === "exposed" || data21 === "indeterminate")) {
             const err70 = {
-              instancePath: instancePath + "/routeResults/toolServers",
-              schemaPath: "#/properties/routeResults/properties/toolServers/enum",
+              instancePath: instancePath + "/routeResults/hooks",
+              schemaPath: "#/properties/routeResults/properties/hooks/enum",
               keyword: "enum",
-              params: { allowedValues: schema115.properties.routeResults.properties.toolServers.enum },
+              params: { allowedValues: schema115.properties.routeResults.properties.hooks.enum },
               message: "must be equal to one of the allowed values",
             };
             if (vErrors === null) {
@@ -8424,12 +8443,12 @@ function validate37(
             errors++;
           }
         }
-        if (data14.skills !== undefined) {
-          let data23 = data14.skills;
-          if (typeof data23 !== "string") {
+        if (data14.toolServers !== undefined) {
+          let data22 = data14.toolServers;
+          if (typeof data22 !== "string") {
             const err71 = {
-              instancePath: instancePath + "/routeResults/skills",
-              schemaPath: "#/properties/routeResults/properties/skills/type",
+              instancePath: instancePath + "/routeResults/toolServers",
+              schemaPath: "#/properties/routeResults/properties/toolServers/type",
               keyword: "type",
               params: { type: "string" },
               message: "must be string",
@@ -8441,12 +8460,12 @@ function validate37(
             }
             errors++;
           }
-          if (!(data23 === "blocked" || data23 === "exposed" || data23 === "indeterminate")) {
+          if (!(data22 === "blocked" || data22 === "exposed" || data22 === "indeterminate")) {
             const err72 = {
-              instancePath: instancePath + "/routeResults/skills",
-              schemaPath: "#/properties/routeResults/properties/skills/enum",
+              instancePath: instancePath + "/routeResults/toolServers",
+              schemaPath: "#/properties/routeResults/properties/toolServers/enum",
               keyword: "enum",
-              params: { allowedValues: schema115.properties.routeResults.properties.skills.enum },
+              params: { allowedValues: schema115.properties.routeResults.properties.toolServers.enum },
               message: "must be equal to one of the allowed values",
             };
             if (vErrors === null) {
@@ -8457,8 +8476,107 @@ function validate37(
             errors++;
           }
         }
+        if (data14.skills !== undefined) {
+          let data23 = data14.skills;
+          if (typeof data23 !== "string") {
+            const err73 = {
+              instancePath: instancePath + "/routeResults/skills",
+              schemaPath: "#/properties/routeResults/properties/skills/type",
+              keyword: "type",
+              params: { type: "string" },
+              message: "must be string",
+            };
+            if (vErrors === null) {
+              vErrors = [err73];
+            } else {
+              vErrors.push(err73);
+            }
+            errors++;
+          }
+          if (!(data23 === "blocked" || data23 === "exposed" || data23 === "indeterminate")) {
+            const err74 = {
+              instancePath: instancePath + "/routeResults/skills",
+              schemaPath: "#/properties/routeResults/properties/skills/enum",
+              keyword: "enum",
+              params: { allowedValues: schema115.properties.routeResults.properties.skills.enum },
+              message: "must be equal to one of the allowed values",
+            };
+            if (vErrors === null) {
+              vErrors = [err74];
+            } else {
+              vErrors.push(err74);
+            }
+            errors++;
+          }
+        }
+        if (data14.environment !== undefined) {
+          let data24 = data14.environment;
+          if (typeof data24 !== "string") {
+            const err75 = {
+              instancePath: instancePath + "/routeResults/environment",
+              schemaPath: "#/properties/routeResults/properties/environment/type",
+              keyword: "type",
+              params: { type: "string" },
+              message: "must be string",
+            };
+            if (vErrors === null) {
+              vErrors = [err75];
+            } else {
+              vErrors.push(err75);
+            }
+            errors++;
+          }
+          if (!(data24 === "blocked" || data24 === "exposed" || data24 === "indeterminate")) {
+            const err76 = {
+              instancePath: instancePath + "/routeResults/environment",
+              schemaPath: "#/properties/routeResults/properties/environment/enum",
+              keyword: "enum",
+              params: { allowedValues: schema115.properties.routeResults.properties.environment.enum },
+              message: "must be equal to one of the allowed values",
+            };
+            if (vErrors === null) {
+              vErrors = [err76];
+            } else {
+              vErrors.push(err76);
+            }
+            errors++;
+          }
+        }
+        if (data14.memory !== undefined) {
+          let data25 = data14.memory;
+          if (typeof data25 !== "string") {
+            const err77 = {
+              instancePath: instancePath + "/routeResults/memory",
+              schemaPath: "#/properties/routeResults/properties/memory/type",
+              keyword: "type",
+              params: { type: "string" },
+              message: "must be string",
+            };
+            if (vErrors === null) {
+              vErrors = [err77];
+            } else {
+              vErrors.push(err77);
+            }
+            errors++;
+          }
+          if (!(data25 === "blocked" || data25 === "exposed" || data25 === "indeterminate")) {
+            const err78 = {
+              instancePath: instancePath + "/routeResults/memory",
+              schemaPath: "#/properties/routeResults/properties/memory/enum",
+              keyword: "enum",
+              params: { allowedValues: schema115.properties.routeResults.properties.memory.enum },
+              message: "must be equal to one of the allowed values",
+            };
+            if (vErrors === null) {
+              vErrors = [err78];
+            } else {
+              vErrors.push(err78);
+            }
+            errors++;
+          }
+        }
       } else {
-        const err73 = {
+        const err79 = {
           instancePath: instancePath + "/routeResults",
           schemaPath: "#/properties/routeResults/type",
           keyword: "type",
@@ -8466,15 +8584,15 @@ function validate37(
           message: "must be object",
         };
         if (vErrors === null) {
-          vErrors = [err73];
+          vErrors = [err79];
         } else {
-          vErrors.push(err73);
+          vErrors.push(err79);
         }
         errors++;
       }
     }
   } else {
-    const err74 = {
+    const err80 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -8482,9 +8600,9 @@ function validate37(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err74];
+      vErrors = [err80];
     } else {
-      vErrors.push(err74);
+      vErrors.push(err80);
     }
     errors++;
   }
@@ -21008,7 +21126,7 @@ const schema257 = {
   title: "SessionProbeRequest",
   $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
   description:
-    "Check the host CLI against the tool set and start settings selected for this profile. configDigest pins the host CLI start settings.",
+    "Check the host CLI against the tool set and start settings selected for this profile. cliDigest pins the host executable. configDigest pins the host CLI start settings.",
   type: "object",
   additionalProperties: false,
   required: [
@@ -21018,7 +21136,7 @@ const schema257 = {
     "provider",
     "adapterVersion",
     "cliVersion",
-    "sandboxImageDigest",
+    "cliDigest",
     "configDigest",
     "expectedTools",
     "probeGeneration",
@@ -21031,7 +21149,7 @@ const schema257 = {
     provider: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
     adapterVersion: { $ref: "urn:factory:common:Id:1" },
     cliVersion: { $ref: "urn:factory:common:Id:1" },
-    sandboxImageDigest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "bytes" },
+    cliDigest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "bytes" },
     configDigest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
     expectedTools: {
       type: "array",
@@ -21149,13 +21267,13 @@ function validate91(
       }
       errors++;
     }
-    if (data.sandboxImageDigest === undefined) {
+    if (data.cliDigest === undefined) {
       const err6 = {
         instancePath,
         schemaPath: "#/required",
         keyword: "required",
-        params: { missingProperty: "sandboxImageDigest" },
-        message: "must have required property '" + "sandboxImageDigest" + "'",
+        params: { missingProperty: "cliDigest" },
+        message: "must have required property '" + "cliDigest" + "'",
       };
       if (vErrors === null) {
         vErrors = [err6];
@@ -21445,12 +21563,12 @@ function validate91(
         errors++;
       }
     }
-    if (data.sandboxImageDigest !== undefined) {
-      let data6 = data.sandboxImageDigest;
+    if (data.cliDigest !== undefined) {
+      let data6 = data.cliDigest;
       if (typeof data6 === "string") {
         if (!pattern10.test(data6)) {
           const err24 = {
-            instancePath: instancePath + "/sandboxImageDigest",
+            instancePath: instancePath + "/cliDigest",
             schemaPath: "urn:factory:common:Digest:1/pattern",
             keyword: "pattern",
             params: { pattern: "^sha256:[0-9a-f]{64}$" },
@@ -21465,7 +21583,7 @@ function validate91(
         }
       } else {
         const err25 = {
-          instancePath: instancePath + "/sandboxImageDigest",
+          instancePath: instancePath + "/cliDigest",
           schemaPath: "urn:factory:common:Digest:1/type",
           keyword: "type",
           params: { type: "string" },

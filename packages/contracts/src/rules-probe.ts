@@ -10,7 +10,12 @@ type Violation = RuleViolation & { readonly rule: (typeof PROBE_RULES)[number] }
 // Both lists are duplicate-free sets on the wire. The CLI may report them in any order.
 function sameTools(expected: readonly string[], actual: readonly string[]): boolean {
   const names = new Set(expected);
-  return names.size === actual.length && actual.every((name) => names.has(name));
+  return (
+    names.size === expected.length &&
+    names.size === actual.length &&
+    new Set(actual).size === actual.length &&
+    actual.every((name) => names.has(name))
+  );
 }
 
 const RESULT_BOUND_FIELDS = ["requestId", "projectId", "profileId", "probeGeneration"] as const;
@@ -20,7 +25,7 @@ const EVIDENCE_BOUND_FIELDS = [
   "provider",
   "adapterVersion",
   "cliVersion",
-  "sandboxImageDigest",
+  "cliDigest",
   "configDigest",
   "probeGeneration",
 ] as const;
