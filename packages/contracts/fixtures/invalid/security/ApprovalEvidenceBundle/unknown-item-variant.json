@@ -1,0 +1,31 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "operationKey": "ship-abc",
+    "items": [
+      {
+        "variant": "screenshot",
+        "ref": {
+          "projectId": "proj-1",
+          "kind": "diff",
+          "id": "diff-1",
+          "schemaId": "urn:factory:common:Ref:1",
+          "labels": {
+            "untrusted": true,
+            "sensitive": false,
+            "uSources": ["prov-1"],
+            "sSources": []
+          },
+          "provenanceRef": "prov-1"
+        },
+        "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+      }
+    ],
+    "labels": {
+      "untrusted": true,
+      "sensitive": false,
+      "uSources": ["prov-1"],
+      "sSources": []
+    }
+  }
+}

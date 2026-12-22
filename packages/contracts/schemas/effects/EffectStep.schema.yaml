@@ -1,0 +1,41 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:effects:EffectStep:1
+title: EffectStep
+description: >-
+  One independently observable step of an effect operation, unique under its operation and step ID. Its
+  receipt state follows the effect_step machine.
+type: object
+additionalProperties: false
+required:
+  [
+    stepId,
+    dependsOn,
+    targetRef,
+    expectedTargetState,
+    inputDigest,
+    destination,
+    probeContract,
+    actionContract,
+    completionContract,
+    receiptState,
+    observations,
+  ]
+properties:
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  dependsOn: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  targetRef: { $ref: "urn:factory:common:Id:1" }
+  expectedTargetState: { $ref: "urn:factory:common:Id:1" }
+  inputDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  destination: { $ref: "urn:factory:common:Destination:1" }
+  probeContract: { $ref: "urn:factory:common:Id:1" }
+  actionContract: { $ref: "urn:factory:common:Id:1" }
+  completionContract: { $ref: "urn:factory:common:Id:1" }
+  receiptState: { $ref: "urn:factory:effects:ReceiptState:1" }
+  authStateRef: { $ref: "urn:factory:common:Id:1" }
+  observations:
+    {
+      description: Observation references in the order they were recorded.,
+      type: array,
+      items: { $ref: "urn:factory:common:Id:1" },
+    }
+  completionEvidenceRef: { $ref: "urn:factory:common:Id:1" }

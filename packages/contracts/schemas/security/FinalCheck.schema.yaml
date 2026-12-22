@@ -1,0 +1,42 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:security:FinalCheck:1
+title: FinalCheck
+description: >-
+  The check immediately before every dispatch attempt. allowed means every check field holds; denied means at
+  least one does not (rule final-check-result in src/rules.ts). A denial whose only false field is
+  conditionsSatisfied is a condition_unmet, which keeps the approval; any other denial is denied.
+type: object
+additionalProperties: false
+required:
+  [
+    operationId,
+    operationKey,
+    stepId,
+    generationValid,
+    policyRevision,
+    targetPreconditionsMatch,
+    digestMatches,
+    audienceMatches,
+    conditionsSatisfied,
+    revocationClear,
+    approvalValid,
+    destination,
+    result,
+    evidenceRef,
+  ]
+properties:
+  approvalId: { $ref: "urn:factory:common:Id:1" }
+  operationId: { $ref: "urn:factory:common:Id:1" }
+  operationKey: { $ref: "urn:factory:common:Id:1" }
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  generationValid: { type: boolean }
+  policyRevision: { $ref: "urn:factory:common:Id:1" }
+  targetPreconditionsMatch: { type: boolean }
+  digestMatches: { type: boolean }
+  audienceMatches: { type: boolean }
+  conditionsSatisfied: { type: boolean }
+  revocationClear: { type: boolean }
+  approvalValid: { type: boolean }
+  destination: { $ref: "urn:factory:common:Destination:1" }
+  result: { type: string, enum: [allowed, denied, reassessment_required] }
+  evidenceRef: { $ref: "urn:factory:common:Id:1" }

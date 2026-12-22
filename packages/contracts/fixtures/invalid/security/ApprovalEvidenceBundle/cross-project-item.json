@@ -1,0 +1,65 @@
+{
+  "rejectedBy": "ref-in-project",
+  "value": {
+    "operationKey": "ship-abc",
+    "items": [
+      {
+        "variant": "diff",
+        "ref": {
+          "projectId": "proj-1",
+          "kind": "diff",
+          "id": "diff-1",
+          "schemaId": "urn:factory:common:Ref:1",
+          "labels": {
+            "untrusted": true,
+            "sensitive": false,
+            "uSources": ["prov-1"],
+            "sSources": []
+          },
+          "provenanceRef": "prov-1"
+        },
+        "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+      },
+      {
+        "variant": "check_result",
+        "ref": {
+          "projectId": "proj-1",
+          "kind": "diff",
+          "id": "ci-1",
+          "schemaId": "urn:factory:common:Ref:1",
+          "labels": {
+            "untrusted": false,
+            "sensitive": false,
+            "uSources": [],
+            "sSources": []
+          },
+          "provenanceRef": "prov-1"
+        },
+        "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+      },
+      {
+        "variant": "other",
+        "ref": {
+          "projectId": "proj-2",
+          "kind": "diff",
+          "id": "x-1",
+          "schemaId": "urn:factory:common:Ref:1",
+          "labels": {
+            "untrusted": false,
+            "sensitive": false,
+            "uSources": [],
+            "sSources": []
+          },
+          "provenanceRef": "prov-1"
+        },
+        "digest": "sha256:9999999999999999999999999999999999999999999999999999999999999999"
+      }
+    ],
+    "labels": {
+      "untrusted": true,
+      "sensitive": false,
+      "uSources": ["prov-1"],
+      "sSources": []
+    }
+  }
+}

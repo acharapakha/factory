@@ -1,0 +1,25 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:security:ApprovalEvidenceBundle:1
+title: ApprovalEvidenceBundle
+description: >-
+  What an approver was shown, by reference and byte digest, never content; evidenceDigest is its digest. The
+  bundle's labels keep every label of every referenced artifact (rule evidence-labels-retained in
+  src/rules.ts), so an approver never sees evidence as cleaner than it is.
+type: object
+additionalProperties: false
+required: [operationKey, items, labels]
+properties:
+  operationKey: { $ref: "urn:factory:common:Id:1" }
+  items:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items:
+      type: object
+      additionalProperties: false
+      required: [variant, ref, digest]
+      properties:
+        variant: { type: string, enum: [diff, migration, check_result, provenance, labels, release_receipt, other] }
+        ref: { $ref: "urn:factory:common:Ref:1" }
+        digest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+  labels: { $ref: "urn:factory:common:Labels:1" }

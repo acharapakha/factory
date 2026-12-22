@@ -1,0 +1,19 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:security:AuthorityContext:1
+title: AuthorityContext
+description: >-
+  The authority a request runs under, derived from the authenticated context and never supplied by the
+  caller: who, in what scope and fence, with which labels, under which policy revision, towards which
+  destination.
+type: object
+additionalProperties: false
+required: [actor, scope, effectiveAccessRef, labels, policyRevision, destination]
+properties:
+  actor: { $ref: "urn:factory:common:ActorRef:1" }
+  scope: { $ref: "urn:factory:common:Scope:1" }
+  fence: { $ref: "urn:factory:common:Fence:1" }
+  effectiveAccessRef: { $ref: "urn:factory:common:Id:1" }
+  authorityCeilingRef: { $ref: "urn:factory:common:Id:1" }
+  labels: { $ref: "urn:factory:common:Labels:1" }
+  policyRevision: { $ref: "urn:factory:common:Id:1" }
+  destination: { $ref: "urn:factory:common:Destination:1" }

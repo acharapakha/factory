@@ -1,0 +1,9 @@
+{
+  "value": {
+    "operationKey": "ship-abc",
+    "stepId": "merge",
+    "policyRevision": "pol-3",
+    "state": "authorized",
+    "finalCheckRef": "fc-1"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "rejectedBy": "step-invocation-key",
+  "value": {
+    "operationKey": "ship-abc",
+    "stepId": "merge",
+    "approvalId": "appr-1",
+    "scopeDigest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+    "policyRevision": "pol-3",
+    "state": "authorized",
+    "invocationState": "reserved",
+    "finalCheckRef": "fc-1"
+  }
+}

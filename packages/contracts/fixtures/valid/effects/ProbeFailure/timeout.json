@@ -1,0 +1,7 @@
+{
+  "value": {
+    "code": "probe_timeout",
+    "retryable": true,
+    "observationRef": "obs-1"
+  }
+}

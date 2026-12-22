@@ -1,0 +1,9 @@
+{
+  "value": {
+    "operationId": "op-1",
+    "stepId": "push",
+    "receiptState": "verified",
+    "observationRefs": ["obs-1"],
+    "completionEvidenceRef": "ev-4"
+  }
+}

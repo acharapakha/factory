@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:security:ApprovalResponse:1
+title: ApprovalResponse
+description: An approver's decision. expectedDigest is the scopeDigest the approver saw; a mismatch is rejected.
+type: object
+additionalProperties: false
+required: [commandId, approvalId, expectedDigest, decision]
+properties:
+  commandId: { $ref: "urn:factory:common:CommandId:1" }
+  approvalId: { $ref: "urn:factory:common:Id:1" }
+  expectedDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  decision: { type: string, enum: [approve, deny] }
+  citationRef: { $ref: "urn:factory:common:Id:1" }
+  stepUpEvidenceRef: { $ref: "urn:factory:common:Id:1" }

@@ -1,0 +1,19 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "payloadDigest": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+    "audience": "aud-1",
+    "approver": {
+      "instanceId": "inst-1",
+      "actorId": "owner-1",
+      "kind": "human"
+    },
+    "policyRevision": "pol-3",
+    "sourceLabels": {
+      "untrusted": false,
+      "sensitive": true,
+      "uSources": [],
+      "sSources": ["src-1"]
+    }
+  }
+}

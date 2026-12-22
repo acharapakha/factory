@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:security:StepTarget:1
+title: StepTarget
+description: What one approved step acts on, in the target system's own terms.
+type: object
+additionalProperties: false
+required: [system, object]
+properties:
+  system: { $ref: "urn:factory:common:Id:1" }
+  object: { type: string, minLength: 1 }
+  revision: { type: string, minLength: 1 }

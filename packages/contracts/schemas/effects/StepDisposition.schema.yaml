@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:effects:StepDisposition:1
+title: StepDisposition
+description: The reported outcome of one effect step, with the observations and evidence behind it.
+type: object
+additionalProperties: false
+required: [operationId, stepId, receiptState, observationRefs]
+properties:
+  operationId: { $ref: "urn:factory:common:Id:1" }
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  receiptState: { $ref: "urn:factory:effects:ReceiptState:1" }
+  authStateRef: { $ref: "urn:factory:common:Id:1" }
+  observationRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" } }
+  completionEvidenceRef: { $ref: "urn:factory:common:Id:1" }
+  recoveryRef: { $ref: "urn:factory:common:Id:1" }

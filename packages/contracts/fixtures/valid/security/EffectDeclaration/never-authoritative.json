@@ -1,0 +1,15 @@
+{
+  "value": {
+    "effectClass": "web_fetch",
+    "reach_floor": "outside",
+    "shipping": false,
+    "caller_controlled": ["url"],
+    "live_facts": ["repo_visibility", "audience", "triggers_executor", "integrations"],
+    "triggers_executor": {
+      "probe": "workflow_triggers_for_ref",
+      "on_unknown": "project_active"
+    },
+    "absenceAuthoritativeAfter": "never",
+    "tier": "T0"
+  }
+}

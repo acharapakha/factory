@@ -1,0 +1,37 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:security:ApprovalStepScope:1
+title: ApprovalStepScope
+description: >-
+  One step of an approval: what that step, and no other, is authorized to do. stepScopeDigest is the digest of
+  this entry without stepScopeDigest (absent optional fields omitted, never null), computed only by
+  stepScopeDigest in the ./digest entry; it keys the step's invocation record with the approval ID.
+type: object
+additionalProperties: false
+required:
+  [
+    operationKey,
+    stepId,
+    action,
+    targetRef,
+    audience,
+    finalRepresentationDigest,
+    evidenceDigest,
+    conditions,
+    maximumInvocations,
+    stepScopeDigest,
+  ]
+properties:
+  operationKey: { $ref: "urn:factory:common:Id:1" }
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  action: { $ref: "urn:factory:common:Id:1" }
+  targetRef: { $ref: "urn:factory:security:StepTarget:1" }
+  audience: { $ref: "urn:factory:common:Digest:1" }
+  finalRepresentationDigest: { $ref: "urn:factory:common:Digest:1" }
+  artifactRevision: { type: string, minLength: 1 }
+  evidenceDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  conditions:
+    description: Ordered; not a set, so reordering changes the digest.
+    type: array
+    items: { $ref: "urn:factory:security:DeterministicCondition:1" }
+  maximumInvocations: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  stepScopeDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }

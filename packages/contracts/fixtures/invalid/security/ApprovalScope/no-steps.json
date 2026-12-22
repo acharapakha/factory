@@ -1,0 +1,19 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "approvalId": "appr-1",
+    "kind": "gate",
+    "actorRef": {
+      "instanceId": "inst-1",
+      "actorId": "owner-1",
+      "kind": "human"
+    },
+    "approverEligibilityRef": "elig-1",
+    "policyRevision": "pol-3",
+    "riskTier": "T3",
+    "evidenceRefs": [],
+    "evidenceDigest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+    "steps": [],
+    "scopeDigest": "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+  }
+}

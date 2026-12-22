@@ -1,0 +1,38 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:security:ApprovalScope:1
+title: ApprovalScope
+description: >-
+  One approval decision over an immutable, ordered, non-empty list of step scopes. scopeDigest covers the
+  whole approval and is never an invocation key: every step of a gate shares it. evidenceDigest is the digest
+  of the whole ApprovalEvidenceBundle shown to the approver.
+type: object
+additionalProperties: false
+required:
+  [
+    approvalId,
+    kind,
+    actorRef,
+    approverEligibilityRef,
+    policyRevision,
+    riskTier,
+    evidenceRefs,
+    evidenceDigest,
+    steps,
+    scopeDigest,
+  ]
+properties:
+  approvalId: { $ref: "urn:factory:common:Id:1" }
+  kind: { type: string, enum: [action, gate] }
+  actionKind: { type: string, enum: [ordinary, release] }
+  actorRef: { $ref: "urn:factory:common:ActorRef:1" }
+  approverEligibilityRef: { $ref: "urn:factory:common:Id:1" }
+  policyRevision: { $ref: "urn:factory:common:Id:1" }
+  expiresAt: { $ref: "urn:factory:common:Instant:1" }
+  riskTier: { type: string, enum: [T0, T1, T2, T3] }
+  evidenceRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  evidenceDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  steps:
+    type: array
+    minItems: 1
+    items: { $ref: "urn:factory:security:ApprovalStepScope:1" }
+  scopeDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
