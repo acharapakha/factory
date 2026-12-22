@@ -2560,13 +2560,14 @@ const schema77 = {
     variant: { $ref: "urn:factory:common:Id:1" },
     parameters: {
       type: "object",
-      "x-factory-map": { key: "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
+      description: "Named string parameters; any name, as the condition defines it.",
+      "x-factory-map": { key: "^[\\s\\S]*$" },
       additionalProperties: false,
-      patternProperties: { "^[A-Za-z][A-Za-z0-9_]{0,63}$": { type: "string" } },
+      patternProperties: { "^[\\s\\S]*$": { type: "string" } },
     },
   },
 };
-const pattern44 = new RegExp("^[A-Za-z][A-Za-z0-9_]{0,63}$", "u");
+const pattern44 = new RegExp("^[\\s\\S]*$", "u");
 function validate35(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -2673,8 +2674,7 @@ function validate35(
             if (typeof data1[key2] !== "string") {
               const err5 = {
                 instancePath: instancePath + "/parameters/" + key2.replace(/~/g, "~0").replace(/\//g, "~1"),
-                schemaPath:
-                  "#/properties/parameters/patternProperties/%5E%5BA-Za-z%5D%5BA-Za-z0-9_%5D%7B0%2C63%7D%24/type",
+                schemaPath: "#/properties/parameters/patternProperties/%5E%5B%5Cs%5CS%5D*%24/type",
                 keyword: "type",
                 params: { type: "string" },
                 message: "must be string",
@@ -5880,7 +5880,8 @@ const schema109 = {
     },
     probe: { type: "string", pattern: "^[a-z][a-z0-9_]{0,63}$" },
     absenceAuthoritativeAfter: {
-      description: "A Duration (whole number and unit), or never when absence can never be established.",
+      description:
+        "A Duration (the pattern of common Duration, repeated because the profile has no untagged union), or never when absence can never be established.",
       type: "string",
       pattern: "^([0-9]+(ms|s|m|h|d|mo)|never)$",
     },
@@ -6549,7 +6550,7 @@ const schema110 = {
   $id: "urn:factory:security:FinalCheck:1",
   title: "FinalCheck",
   description:
-    "The check immediately before every dispatch attempt. allowed means every check field holds; denied means at least one does not (rule final-check-result in src/rules.ts). A denial whose only false field is conditionsSatisfied is a condition_unmet, which keeps the approval; any other denial is denied.",
+    "The check immediately before every dispatch attempt. allowed needs every check field to hold (rule final-check-result in src/rules.ts); denied may hold them all, as a replay at the invocation limit does. A denial whose only false field is conditionsSatisfied is a condition_unmet, which keeps the approval; any other denial is denied.",
   type: "object",
   additionalProperties: false,
   required: [

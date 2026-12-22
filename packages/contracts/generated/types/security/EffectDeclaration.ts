@@ -16,7 +16,7 @@ export interface EffectDeclaration {
   };
   probe?: string;
   /**
-   * A Duration (whole number and unit), or never when absence can never be established.
+   * A Duration (the pattern of common Duration, repeated because the profile has no untagged union), or never when absence can never be established.
    */
   absenceAuthoritativeAfter: string;
   tier: "T0" | "T1" | "T2" | "T3";

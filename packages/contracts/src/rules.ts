@@ -145,22 +145,21 @@ function partialDisposition(node: Readonly<Record<string, unknown>>, path: strin
  */
 function invocationKey(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   if (typeof node.state !== "string" || node.stepId === undefined || node.policyRevision === undefined) return [];
+  const violation = (what: string): RuleViolation[] => [{ rule: "step-invocation-key", path, what }];
   const approval = node.approvalId !== undefined;
-  const step = node.stepScopeDigest !== undefined;
-  const what =
-    approval !== step
-      ? approval
-        ? "approvalId has no stepScopeDigest to key its invocation record"
-        : "stepScopeDigest has no approvalId"
-      : node.invocationState !== undefined && !approval
-        ? "invocationState needs the (approvalId, stepScopeDigest) of its invocation record"
-        : node.scopeDigest !== undefined && !approval
-          ? "scopeDigest has no approvalId"
-          : undefined;
-  return what === undefined ? [] : [{ rule: "step-invocation-key", path, what }];
+  if (approval && node.stepScopeDigest === undefined) {
+    return violation("approvalId has no stepScopeDigest to key its invocation record");
+  }
+  if (approval) return [];
+  if (node.stepScopeDigest !== undefined) return violation("stepScopeDigest has no approvalId");
+  if (node.scopeDigest !== undefined) return violation("scopeDigest has no approvalId");
+  if (node.invocationState !== undefined) {
+    return violation("invocationState needs the (approvalId, stepScopeDigest) of its invocation record");
+  }
+  return [];
 }
 
-/** The fields of a final check; `allowed` needs every one true, `denied` at least one false. */
+/** The fields of a final check; `allowed` needs every one true. */
 const FINAL_CHECKS = [
   "generationValid",
   "targetPreconditionsMatch",
@@ -171,18 +170,15 @@ const FINAL_CHECKS = [
   "approvalValid",
 ] as const;
 
-/** A final check's result agrees with its fields, so the receipt event derived from it is never ambiguous. */
+/**
+ * A final check that failed a field is never `allowed`. A denial may hold every field: the invocation
+ * allowance and current restrictions have no field of their own (a replay at the scope's limit is denied).
+ */
 function finalCheckResult(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
-  const { result } = node;
-  if ((result !== "allowed" && result !== "denied") || typeof node.conditionsSatisfied !== "boolean") return [];
+  if (node.result !== "allowed" || typeof node.conditionsSatisfied !== "boolean") return [];
   const failed = FINAL_CHECKS.filter((name) => node[name] === false);
-  if (result === "allowed" && failed.length > 0) {
-    return [{ rule: "final-check-result", path, what: `result is allowed but ${failed.join(", ")} failed` }];
-  }
-  if (result === "denied" && failed.length === 0) {
-    return [{ rule: "final-check-result", path, what: "result is denied but every check holds" }];
-  }
-  return [];
+  if (failed.length === 0) return [];
+  return [{ rule: "final-check-result", path, what: `result is allowed but ${failed.join(", ")} failed` }];
 }
 
 /** A release receipt (`payloadDigest` beside `destination`) is bound to its destination's audience. */

@@ -43,7 +43,9 @@ properties:
       on_unknown: { type: string, enum: [project_active, outside] }
   probe: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
   absenceAuthoritativeAfter:
-    description: A Duration (whole number and unit), or never when absence can never be established.
+    description: >-
+      A Duration (the pattern of common Duration, repeated because the profile has no untagged union), or never
+      when absence can never be established.
     type: string
     pattern: ^([0-9]+(ms|s|m|h|d|mo)|never)$
   tier: { type: string, enum: [T0, T1, T2, T3] }

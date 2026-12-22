@@ -11,5 +11,6 @@ properties:
   variant: { $ref: "urn:factory:common:Id:1" }
   parameters:
     type: object
-    x-factory-map: { key: "^[A-Za-z][A-Za-z0-9_]{0,63}$" }
+    description: Named string parameters; any name, as the condition defines it.
+    x-factory-map: { key: "^[\\s\\S]*$" }
     additionalProperties: { type: string }

@@ -5,6 +5,9 @@ import type { Id } from "../common/Id.ts";
  */
 export interface DeterministicCondition {
   variant: Id;
+  /**
+   * Named string parameters; any name, as the condition defines it.
+   */
   parameters?: {
     [k: string]: string | undefined;
   };

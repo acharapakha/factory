@@ -179,8 +179,9 @@ test("verification and hashing see one plain snapshot, and nested faults are Inv
 // the digest comparison would not be what refuses it.
 test("nx-step-scope-digest-mismatch fails verifyStepScopeDigest alone", () => {
   const file = resolve(DIR, "..", "..", "negative", "step-scope", "nx-step-scope-digest-mismatch.json");
-  const { value }: { readonly value: ApprovalStepScope } = JSON.parse(readFileSync(file, "utf8"));
-  assert.equal(validateApprovalStepScope(value), true);
+  const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+  const value = typeof parsed === "object" && parsed !== null && "value" in parsed ? parsed.value : undefined;
+  assert.ok(validateApprovalStepScope(value));
   assert.deepEqual(checkRules(value), []);
   assert.equal(verifyStepScopeDigest(value), false);
   const { stepScopeDigest: _stale, ...entryOnly } = value;
