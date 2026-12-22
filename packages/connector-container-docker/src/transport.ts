@@ -325,3 +325,8 @@ export function client(options: DockerEngineOptions, socketPath: string) {
   return { call, startExec };
 }
 export type Client = ReturnType<typeof client>;
+
+export async function connect(options: DockerEngineOptions): Promise<Outcome<Client>> {
+  const socket = await resolveSocket(options).catch(transportFailure);
+  return socket.ok ? ok(client(options, socket.value)) : socket;
+}
