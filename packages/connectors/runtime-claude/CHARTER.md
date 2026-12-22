@@ -22,10 +22,10 @@ Runs the Claude program that is installed and logged in on this machine, one pro
 ## Interface
 
 - `claudeRuntime(options)` implements `WorkerRuntime` for one model, one effort and one list of tools. The host gives the program's path, a private folder for checks and `runToken(fence)`, which is asked for the run's token when a turn starts.
-- `probe(request)` checks the installed program. The request must name what `pins()` returns: versions, the digest of the program file, the digest of the start settings and the tools. The check makes two short calls to a real model.
-- `start(spec)` and `resume(ref, spec)` give a handle for one turn. `sessionRef(nativeSessionId, spec)` makes the reference for a resume. Resume refuses another project, assignment, prompt, program file or settings.
-- `spec.runDir` must not exist yet, in a folder of this user that others can't write to. It is removed when the turn ends.
-- The tool servers are `factory` (`spec.gatewayUrl`) and `sandbox` (`spec.workspaceToolsUrl`). The program skips a server named `workspace` without an error, as it keeps that name for itself.
+- `probe(request)` checks the installed program. The request must name what `pins()` returns: versions, the digest of the program file, the digest of the start settings and the tools. The check makes two short calls to a real model. Checks run one after another. A new request takes the earlier pass away at once, and only the newest result counts.
+- `start(spec)` and `resume(ref, spec)` give a handle for one turn. `sessionRef(nativeSessionId)` gives the reference for a resume. Resume refuses a session that this runtime didn't see start, and another project, assignment, prompt, program file or settings.
+- `spec.runDir` must not exist yet, in a folder of this user that others can't write to. It is removed when the turn ends. The token file goes first, by itself.
+- The tool servers are `factory` (`spec.gatewayUrl`) and `sandbox` (`spec.workspaceToolsUrl`). Both addresses must be `127.0.0.1` or `[::1]`, because they get the run token. The program skips a server named `workspace` without an error, as it keeps that name for itself.
 - One tool call may take two hours, also without a sign of life.
 
 ## The run token
@@ -38,19 +38,27 @@ It is written to `servers.json` (mode 0600) in the turn's folder (mode 0700), an
 2. The closed settings then get the same attempts, on a start and on a resume. A stand-in for the model on this machine forces a call of every tool the open start listed. Each answer must be the program's known refusal, and the same for a file that exists and one that doesn't.
 3. Both starts are repeated with the real model and the installed login, for the way in that needs no tool: a file named in the prompt.
 
-The stand-in starts use an empty settings folder and a placeholder key, so no login is found or sent. Anything not proven closed is not a pass. A passed check is kept in memory: after a restart, a changed program file or changed settings, a new one is needed. The folder for checks should be under the user's temporary folder. In some other places the program doesn't load the open bait, and the check is then `inconclusive`.
+The stand-in starts use an empty settings folder and a placeholder key, so no login is found or sent. Anything not proven closed, and any answer that is missing, is not a pass. Each start has to name the exact tools. A passed check is kept in memory: after a restart, a changed program file or changed settings, a new one is needed. The folder for checks must be absolute and closed to others. It should be under the user's temporary folder. In some other places the program doesn't load the open bait, and the check is then `inconclusive`.
 
 ## State
 
-`claude_session` is the life of one turn. Only a result, no open tool call and exit code 0 together complete it. A stop first interrupts, then kills the whole process group, and is reported as an interruption whatever the exit code.
+`claude_session` is the life of one turn. Only a result, no open tool call and exit code 0 together complete it. The program has five seconds to end after its result; an exit that had to be forced is a failure. A stop first interrupts, then kills the whole process group, and is reported as an interruption whatever the exit code.
+
+If the program answers a call of a tool outside the list with anything but "no such tool", the turn fails with `host_tool_answered` and the pass is taken back. The same happens to the pass when such a call never gets its refusal.
+
+## Limits of time
+
+The time before a start, with the wait for the token, is one minute. A turn may take a day, the whole check three minutes, and reading the version ten seconds. A stop also ends the wait before a start.
 
 ## Left out
 
+- A swap of the program file by another process of the same user, in the moment between the last comparison of its digest and the start. Such a process could do anything the program can. An update by the program itself is noticed: it is compared before each start and again before a pass is kept.
+- A resume after this process was restarted: `session_unknown`. The sessions that started here are kept in memory, like the pass.
 - Another account kind, such as an API key: `account_kind_unsupported`.
 - A fixed answer shape: `output_schema_unsupported`.
 - A stop reason other than a finished answer: `stop_reason_unsupported`.
 - A frame this connector doesn't know: `unknown_frame`. A new program version may need a new adapter version.
 - The reset time and kind of a usage limit. A limit is reported as `rate` with no reset time, and no quota is observed.
-- A child process that leaves the process group on purpose is not found. The program's own tools, which could start one, are off.
+- A child process that leaves the process group on purpose. It is noticed only when it keeps the output open (`process_left_behind`), and it isn't ended. The program's own tools, which could start one, are off.
 
 The program itself writes a session record and logs to its own folders in the user's home. They stay after a turn, because a resume needs the record.

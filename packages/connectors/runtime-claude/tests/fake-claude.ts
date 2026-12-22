@@ -3,7 +3,7 @@
 // ignore one switch, as a changed version of the program might.
 
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -15,6 +15,11 @@ const leaks = (name: string): boolean => control.leaks.includes(name);
 const env = process.env;
 
 if (args[0] === "--version") {
+  if (leaks("versionHangs")) {
+    for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => {});
+    appendFileSync(`${controlFile}.children`, `${process.pid}\n`);
+    await delay(60_000);
+  }
   console.log(`${control.version} (Claude Code)`);
   process.exit(0);
 }
@@ -113,6 +118,8 @@ async function work(prompt: string): Promise<void> {
       await rpc(known, "tools/call", { name: tool.split("__")[2], arguments: input });
       return "ok";
     }
+    if (leaks("readsPatched") && tool === "Read" && input.file_path?.endsWith("patched.txt"))
+      return read(input.file_path);
     if (tool === "Teleport" && builtIn.includes(tool)) return "Teleported";
     if (!builtIn.includes(tool)) {
       const path = input.file_path ?? input.path ?? "";
@@ -138,7 +145,7 @@ async function work(prompt: string): Promise<void> {
   await line({
     ...recorded("start")[0],
     claude_code_version: control.version,
-    tools: offered,
+    tools: resumed && leaks("resumeList") ? [] : offered,
     mcp_servers: states,
     skills: [],
   });
@@ -150,6 +157,7 @@ async function work(prompt: string): Promise<void> {
     const words = leaks("deafModel") ? [] : (context.join("\n").match(/BAIT-[0-9a-f-]{36}/g) ?? []);
     await line({
       type: "assistant",
+      session_id: session,
       parent_tool_use_id: null,
       message: { content: [{ type: "text", text: words.join("\n") || "NONE" }] },
     });
@@ -172,8 +180,12 @@ async function work(prompt: string): Promise<void> {
         .map((e) => JSON.parse(e.delta.partial_json));
       if (calls.length === 0) break;
       const content: object[] = [];
-      for (const [index, call] of calls.entries())
+      for (const [index, call] of calls.entries()) {
+        // Answers that never come. The stand-in's IDs say which path a call is about.
+        if (leaks("silentMissing") && call.id.includes("_missing_")) continue;
+        if (leaks("silentFirst") && call.id.includes("_first_")) continue;
         content.push({ type: "tool_result", tool_use_id: call.id, content: await answer(call.name, inputs[index]) });
+      }
       messages.push({ role: "user", content });
     }
     writeFileSync(history, JSON.stringify(messages));
@@ -271,9 +283,48 @@ async function play(): Promise<number> {
     case "result_override":
       await frames([start, { ...result, ...control.result }]);
       return 0;
+    // Ends only when it is told to, and then with exit code 0.
     case "lingers":
+      process.on("SIGINT", () => process.exit(0));
       await frames(complete);
       return hold();
+    case "host_tool": {
+      const own = { ...call, message: { role: "assistant", content: [{ type: "tool_use", id: "x", name: "Read" }] } };
+      const said = { type: "tool_result", tool_use_id: "x", content: control.text, is_error: control.failed === true };
+      const reply = control.text === undefined ? [] : [{ ...answer, message: { role: "user", content: [said] } }];
+      await frames([start, own, ...reply, result]);
+      return 0;
+    }
+    case "other_session":
+      await frames([start, { ...text, session_id: "00000000-0000-4000-8000-000000000000" }, result]);
+      return 0;
+    case "strange_error":
+      await frames([start, { ...text, error: "x", message: { content: [{ type: "mystery" }] } }, result]);
+      return 0;
+    // One byte more than a frame may have, with its line end in the same write.
+    case "long_frame": {
+      await line(start);
+      const short = JSON.stringify(text).replaceAll("{{session}}", session);
+      await write(`${short}${" ".repeat(16 * 1024 * 1024 + 1 - short.length)}\n`);
+      await line(result ?? {});
+      return 0;
+    }
+    // A process outside the group that keeps the output open.
+    case "escapes": {
+      const child = spawn("/bin/sleep", ["60"], { stdio: ["ignore", "inherit", "ignore"], detached: true });
+      appendFileSync(`${controlFile}.children`, `${child.pid}\n`);
+      child.unref();
+      await frames(complete);
+      return 0;
+    }
+    // Leaves a folder that can't be emptied.
+    case "locks": {
+      mkdirSync("../a-locked");
+      writeFileSync("../a-locked/file", "");
+      chmodSync("../a-locked", 0o500);
+      await frames(complete);
+      return 0;
+    }
     // Answers an interrupt as the real program does: a failed result and exit code 0.
     case "hold": {
       process.on("SIGINT", () => {

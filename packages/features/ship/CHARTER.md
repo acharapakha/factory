@@ -1,0 +1,43 @@
+---
+kind: feature
+name: ship
+purpose: Plan a ship operation, bind evidence for owner review and record the proved merge.
+owner: core
+imports: []
+entries: ["./activities"]
+activities:
+  imports: [contracts, domain-decisions, domain-policy, ports/code-host]
+  implements:
+    - gate.assess.v1
+    - gate.planShip.v1
+    - gate.recordAccepted.v1
+---
+
+# feature-ship (feature)
+
+The ship gate gathers evidence for a single revision. It never grants dispatch authority.
+
+## Boundary
+
+The store selects committed outputs on the current route, the pinned stage, broker records
+and authenticated actors within the requested project. The code host supplies live branch,
+ancestry and check observations. The decisions and policy domains own the rules.
+The broker renders and dispatches steps and checks their conditions again before use.
+
+## Interface
+
+`./activities` exports `shipActivities(store, host)` and the storage types.
+
+- `gate.planShip.v1` resolves a stage request to a push, a pull request creation or update,
+  and a merge. The store pins the first answer per project and request, including the
+  source behind the opaque target references. A missing head raises `stale_revision`.
+- `gate.assess.v1` commits the assessment before returning a failure or a single gate
+  scope for owner review. The stored findings name unresolved inputs.
+- `gate.recordAccepted.v1` binds a verified merge to its decision and carries forward
+  labels from the approved change and accepted first parent.
+
+## State
+
+The store saves the review copy under its bundle reference before linking the assessment
+to the approval. It commits assessments by assessment ID and revisions by target identity.
+Identical writes replay. Conflicting writes must leave the first record intact.

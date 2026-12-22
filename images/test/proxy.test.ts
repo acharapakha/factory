@@ -1,0 +1,226 @@
+// The proxy with real sandbox containers on a real Docker Engine and the public package registry: an agent can
+// install and test this repository in its container, and gets nowhere else.
+// It needs sandbox-base:local from images/build.sh, or another tag in SANDBOX_BASE.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { after, before, test } from "node:test";
+import { dockerRuntime } from "../../packages/connectors/container-docker/src/index.ts";
+import type { ContainerRuntime, ContainerRuntimeResult } from "../../packages/ports/src/container-runtime/index.ts";
+
+const root = resolve(import.meta.dirname, "../..");
+const socketPath =
+  // biome-ignore lint/suspicious/noUndeclaredEnvVars: this test runs directly, not as a cached task
+  process.env.DOCKER_HOST?.replace(/^unix:\/\//, "") ??
+  (process.platform === "darwin" ? join(homedir(), ".orbstack/run/docker.sock") : "/var/run/docker.sock");
+// biome-ignore lint/suspicious/noUndeclaredEnvVars: this test runs directly, not as a cached task
+const image = process.env.SANDBOX_BASE ?? "sandbox-base:local";
+const nodeImage = "node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e";
+const registry = "registry.npmjs.org";
+const docker = (...args: string[]) =>
+  execFileSync("docker", args, {
+    encoding: "utf8",
+    env: { ...process.env, DOCKER_HOST: `unix://${socketPath}` },
+  }).trim();
+
+const instanceId = `proxy-live-${randomUUID()}`;
+const base = realpathSync(mkdtempSync(join(tmpdir(), "proxy-live-")));
+const dataRoot = join(base, "data");
+const settings = join(base, "settings");
+let proxyId: string;
+let runtime: ContainerRuntime;
+
+function value<T>(result: ContainerRuntimeResult<T>): T {
+  if (!result.ok) assert.fail(JSON.stringify(result.error));
+  return result.value;
+}
+
+/** What the runner does for each run: a network, the proxy on it, and a container whose only setting is the proxy. */
+async function startRun(runId: string) {
+  const network = { kind: "sandbox-network", projectId: "p", runId } as const;
+  const scope = { kind: "sandbox", projectId: "p", runId, assignmentId: "a" } as const;
+  const { id: networkId } = value(await runtime.createNetwork({ operationId: "net", scope: network }));
+  value(await runtime.connectNetwork(networkId, network, { role: "proxy", containerId: proxyId }));
+  const { endpoints } = value(await runtime.inspectNetwork(networkId, network));
+  const proxyAddress = endpoints.find(({ containerId }) => containerId === proxyId)?.ipv4;
+  assert.ok(proxyAddress);
+  const workspace = join(dataRoot, "projects/p/runs", runId, "workspace");
+  // The home's folder is one of these two, by the connector's version.
+  const homes = ["projects/p/harness-home/claude/a", `projects/p/runs/${runId}/home/a`];
+  for (const path of [workspace, ...homes.map((home) => join(dataRoot, home))]) {
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+    if (process.platform === "linux")
+      execFileSync("setfacl", [
+        "-m",
+        `u:10001:rwX,d:u:10001:rwX,d:u:${process.getuid?.()}:rwX,d:g::---,d:o::---`,
+        path,
+      ]);
+  }
+  const token = randomUUID();
+  const url = `http://${token}@${proxyAddress}:8080`;
+  const box = value(
+    await runtime.createSandbox({
+      operationId: "box",
+      scope,
+      networkId,
+      provider: "claude",
+      profileClass: "sandbox-base",
+      image,
+      authMode: "native_isolated",
+      workspace: "isolated_clone",
+      env: { HTTPS_PROXY: url, HTTP_PROXY: url, NO_PROXY: "" },
+    }),
+  );
+  value(await runtime.start(box.id, scope));
+  const exec = async (...argv: string[]) => value(await runtime.exec(box.id, scope, { argv, workdir: "/workspace" }));
+  async function inside(...argv: string[]) {
+    const handle = await exec(...argv);
+    const read = async (stream: AsyncIterable<Uint8Array>) => {
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of stream) chunks.push(chunk);
+      return Buffer.concat(chunks).toString();
+    };
+    const [out, err] = await Promise.all([read(handle.stdout), read(handle.stderr)]);
+    return { out: out + err, exitCode: value(await handle.wait()).exitCode };
+  }
+  return { exec, inside, workspace, proxyAddress, token };
+}
+
+type Run = Awaited<ReturnType<typeof startRun>>;
+function allow(runs: readonly { readonly run: Run; readonly hosts: readonly string[] }[]) {
+  const content = {
+    version: 1,
+    runs: runs.map(({ run: { token, proxyAddress }, hosts }) => ({
+      tokenSha256: createHash("sha256").update(token).digest("hex"),
+      proxyAddress,
+      hosts,
+    })),
+  };
+  writeFileSync(join(settings, "new"), JSON.stringify(content));
+  renameSync(join(settings, "new"), join(settings, "settings.json"));
+}
+
+/** In the container: ask the proxy for a host, greet it by a name, and print what came of it. */
+const ask = `const [address, token, host, name] = process.argv.slice(1);
+const request = require("http").request({ host: address, port: 8080, method: "CONNECT", path: host + ":443", timeout: 5000,
+  headers: token ? { "proxy-authorization": "Basic " + Buffer.from(token + ":").toString("base64") } : {} });
+request.on("connect", (reply, socket) => {
+  if (reply.statusCode !== 200) { console.log(reply.statusCode); process.exit(); }
+  const tls = require("tls").connect({ socket, servername: name, rejectUnauthorized: name === host });
+  tls.on("secureConnect", () => { console.log("open", tls.authorized); if (process.argv[5] === undefined) process.exit(); });
+  tls.on("error", () => {}); tls.on("close", () => { console.log("closed"); process.exit(); });
+});
+request.on("timeout", () => { console.log("no way"); process.exit(); });
+request.on("error", (error) => { console.log(error.code); process.exit(); });
+request.end();`;
+const asked = async (from: Run, address: string, token: string, host: string, name = host) =>
+  (await from.inside("node", "-e", ask, address, token, host, name)).out.trim();
+
+let one: Run;
+let two: Run;
+
+before(async () => {
+  for (const path of [dataRoot, settings]) mkdirSync(path, { mode: path === settings ? 0o755 : 0o700 });
+  // As in the proxy's charter.
+  proxyId = docker(
+    ...["run", "--detach", "--label", `factory.proxy-live=${instanceId}`, "--user", "10001:10001", "--read-only"],
+    ...["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--sysctl", "net.ipv4.ip_forward=0"],
+    ...["--memory", "256m", "--pids-limit", "64"],
+    ...["--mount", `type=bind,src=${join(root, "apps/proxy")},dst=/app,readonly`],
+    ...["--mount", `type=bind,src=${settings},dst=/settings,readonly`],
+    ...["--env", "FACTORY_PROXY_SETTINGS=/settings/settings.json", nodeImage, "node", "/app/src/main.ts"],
+  );
+  runtime = value(
+    dockerRuntime({
+      socketPath,
+      dataRoot,
+      instanceId,
+      proxyContainerId: proxyId,
+      profileDir: join(root, "images/sandbox-base"),
+      imagePolicy: {
+        mode: "local_dev",
+        localTrustedImages: {
+          "sandbox-base": { tag: image },
+          "sandbox-agy": { tag: "sandbox-agy:local" },
+          "sandbox-claude": { tag: "sandbox-claude:local" },
+          "sandbox-codex": { tag: "sandbox-codex:local" },
+        },
+      },
+    }),
+  );
+  one = await startRun("one");
+  two = await startRun("two");
+  allow([
+    { run: one, hosts: [registry] },
+    { run: two, hosts: [] },
+  ]);
+});
+
+after(() => {
+  const ids = (...args: string[]) =>
+    docker(...args, "--quiet")
+      .split("\n")
+      .filter(Boolean);
+  const label = `label=factory.instance=${instanceId}`;
+  const containers = [...ids("ps", "--all", "--no-trunc", "--filter", label), ...(proxyId ? [proxyId] : [])];
+  if (containers.length > 0) docker("rm", "--force", "--volumes", ...containers);
+  const networks = ids("network", "ls", "--filter", label);
+  if (networks.length > 0) docker("network", "rm", ...networks);
+  rmSync(base, { recursive: true, force: true });
+});
+
+test("an agent installs this repository and runs a package's tests, with the registry as its only host", async () => {
+  execFileSync("git", ["clone", "--quiet", root, one.workspace]);
+  const install = await one.inside("pnpm", "install", "--frozen-lockfile");
+  assert.equal(install.exitCode, 0, install.out);
+  const tests = await one.inside("pnpm", "--filter", "@acharapakha/factory-ports", "test");
+  assert.equal(tests.exitCode, 0, tests.out);
+  assert.match(tests.out, /pass [1-9]/);
+  // The store and node_modules stay out of the agent's change.
+  const status = await one.inside("git", "-c", "safe.directory=/workspace", "status", "--porcelain");
+  assert.deepEqual(status, { out: "", exitCode: 0 });
+  const hosts = docker("logs", proxyId).match(/"host":"[^"]*"/g);
+  assert.deepEqual([...new Set(hosts)], [`"host":"${registry}"`]);
+});
+
+test("no other host, no direct connection and no outside name", async () => {
+  const at = one.proxyAddress;
+  // Real certificates hold without any setting: the proxy doesn't open the connection.
+  assert.equal(await asked(one, at, one.token, registry), "open true");
+  assert.equal(await asked(one, at, one.token, "example.com"), "403");
+  // An upstream TLS error can also close the socket. Require a fresh refusal from the proxy itself.
+  const before = docker("logs", proxyId);
+  assert.equal(await asked(one, at, one.token, registry, "example.com"), "closed");
+  const refusal = JSON.stringify({ host: registry, sent: 0, received: 0, answer: "wrong_greeting" });
+  assert.ok(docker("logs", proxyId).slice(before.length).split("\n").includes(refusal));
+  const direct = `const dns = require("dns").promises; const net = require("net");
+    const reach = (host) => new Promise((done) => net.connect({ host, port: 443, timeout: 3000 })
+      .on("connect", () => done("connected")).on("error", () => done("no")).on("timeout", () => done("no")));
+    (async () => console.log(await reach("1.1.1.1"), await reach("${registry}"),
+      await dns.lookup("${registry}").catch(() => "no"), await dns.resolve("example.com").catch(() => "no")))()`;
+  assert.equal((await one.inside("node", "-e", direct)).out.trim(), "no no no no");
+});
+
+// Why: the networks and tokens are all that separates two runs at the one proxy they share.
+test("another run gets nothing with its own token, with a stolen one or from the other network", async () => {
+  assert.equal(await asked(two, two.proxyAddress, two.token, registry), "403");
+  assert.equal(await asked(two, two.proxyAddress, one.token, registry), "407");
+  assert.equal(await asked(one, one.proxyAddress, "", registry), "407");
+  assert.match(await asked(two, one.proxyAddress, one.token, registry), /^(no way|E[A-Z]+)$/);
+});
+
+test("taking the registry off the list closes an open connection", async () => {
+  const held = await one.exec("node", "-e", ask, one.proxyAddress, one.token, registry, registry, "hold");
+  let seen = "";
+  for await (const chunk of held.stdout) {
+    // The list changes only once the connection is open.
+    if (seen === "") allow([{ run: one, hosts: [] }]);
+    seen += Buffer.from(chunk).toString();
+  }
+  assert.equal(seen, "open true\nclosed\n");
+  assert.match(docker("logs", proxyId), /"answer":"host_removed"\}\n\{"settings":"applied","runs":1,"closed":1\}/);
+  assert.equal(await asked(one, one.proxyAddress, one.token, registry), "403");
+});

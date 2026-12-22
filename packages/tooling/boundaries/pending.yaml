@@ -1,22 +1,8 @@
-accounting:
-  implementer:
-    - usage.observe.v1
-    - usage.quotaState.v1
-broker:
-  implementer:
-    - effect.dispatch.v1
-    - effect.probe.v1
-    - effect.propose.v1
-    - effect.reconcile.v1
 check-in:
-  implementer:
-    - checkIn.assess.v1
-    - checkIn.prepare.v1
   caller:
     - pipeline.validatorRequested.v1
 context:
   implementer:
-    - context.recordSummary.v1
     - knowledge.recordAdr.v1
 human-desk:
   implementer:
@@ -65,7 +51,6 @@ pipeline:
     - pipeline.assessStage.v1
     - pipeline.checkInAdviceAccepted.v1
     - pipeline.checkInAnswered.v1
-    - pipeline.checkInDue.v1
     - pipeline.checkInTurnClosed.v1
     - pipeline.leaseDenied.v1
     - pipeline.leaseGranted.v1
@@ -75,11 +60,9 @@ pipeline:
     - pipeline.runWait.v1
     - pipeline.snapshotActivated.v1
     - pipeline.spawnRequested.v1
-    - pipeline.successorRequested.v1
     - pipeline.validatorRequested.v1
   caller:
     - checkIn.prepare.v1
-    - gate.planShip.v1
     - humanDesk.checkInQuestion.v1
     - intake.admitLinked.v1
     - knowledge.recordAdr.v1
@@ -98,14 +81,12 @@ pipeline:
     - remediation.rebuildDerived.v1
     - remediation.tombstone.v1
     - remediation.verifyRotation.v1
-    - session.checkInGate.v1
     - session.spawnResolved.v1
     - session.successorStarted.v1
     - settings.recordItemExtension.v1
   receiver:
     - pipeline.checkInAdviceAccepted.v1
     - pipeline.checkInAnswered.v1
-    - pipeline.checkInDue.v1
     - pipeline.checkInTurnClosed.v1
     - pipeline.leaseDenied.v1
     - pipeline.leaseGranted.v1
@@ -113,7 +94,6 @@ pipeline:
     - pipeline.runWait.v1
     - pipeline.snapshotActivated.v1
     - pipeline.spawnRequested.v1
-    - pipeline.successorRequested.v1
     - pipeline.validatorRequested.v1
 projects:
   implementer:
@@ -179,7 +159,6 @@ promotion:
 recovery:
   implementer:
     - recovery.checkDivergence.v1
-    - recovery.ingestJournal.v1
   caller:
     - effect.probe.v1
     - effect.reconcile.v1
@@ -196,7 +175,6 @@ remediation:
 resources:
   implementer:
     - lease.acquire.v1
-    - lease.release.v1
   caller:
     - pipeline.leaseDenied.v1
     - pipeline.leaseGranted.v1
@@ -229,8 +207,3 @@ settings:
   caller:
     - pipeline.snapshotActivated.v1
     - session.snapshotActivated.v1
-ship:
-  implementer:
-    - gate.assess.v1
-    - gate.planShip.v1
-    - gate.recordAccepted.v1

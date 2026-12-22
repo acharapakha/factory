@@ -26,6 +26,14 @@ export const required = [
   "a reconnected bus serves only its verified account",
   "work in flight fails when the bus closes",
   "rotation ends the old credentials and cannot be undone by a stale retry",
+  "machine revisions and pointers commit together and policy stays project scoped",
+  "machine pointer guards reject invalid raw revisions",
+  "citation guards bind authority, evidence and replay independently",
+  "item facts rebuild the route, lineage and edge counts within each project",
+  "item writers serialize revisions and reject wait cycles",
+  "owner citations require the authenticated channel and list only local rows",
+  "runtime releases pin manifests and stage runtimes, refuse revoked releases and block change while items are open",
+  "capacity slots serialize polls and withdrawals, preserve host affinity and require the original fence",
 ];
 
 export const unverified = [
@@ -37,3 +45,18 @@ export const unverified = [
   "Scoped search and resource leasing, telemetry canaries and secret scanning",
   "Quarantine and rebuild visibility, remediation and restore before admission",
 ];
+
+// Promote the session cases together so a partial run cannot certify this group.
+required.push(
+  "assemblies pin run identity, launch content and per-head change summaries",
+  "both token callers lose the binding on a fence bump or expiry",
+  "one reservation wins and native adoption and cleanup preserve its number",
+  "a sealed checkpoint survives attempt replacement without a second launch",
+  "checkpoint replay, publication and delivery acknowledgement are atomic",
+  "run facts follow the machine and compare the prior state before assembly",
+  "a concurrent fence bump admits no partial or late checkpoint",
+);
+const sessionProof = unverified.indexOf(
+  "Live run-token lookup and fencing, checkpoint races and activity crash recovery",
+);
+if (sessionProof >= 0) unverified.splice(sessionProof, 1);

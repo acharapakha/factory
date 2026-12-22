@@ -17,16 +17,15 @@ import { DECEPTIVE_TEXT, workerRuntimeConformance } from "@acharapakha/factory-p
 import { alive, type Control, type Installed, input, install, TOKEN, TOOLS, until } from "./fake.ts";
 
 type Events = RuntimeEvent<ClaudeValues>[];
-const NATIVE = "11111111-1111-4111-8111-111111111111";
 const refusal = (reason: string) => (error: unknown) => error instanceof RuntimeFault && error.reason === reason;
 
 // Why: the port's own rules for every connector, over real processes and pipes. One checked installation serves
 // every case, so the check runs once.
 const shared = install();
-const checked = shared.probe();
+const checked = shared.probe().then(() => startedRef(shared));
 after(() => shared.dispose());
 workerRuntimeConformance("claude", async () => {
-  await checked;
+  const ref = await checked;
   shared.set({ scenario: "completed", text: DECEPTIVE_TEXT });
   const count = () => shared.launches().length;
   const opened = count();
@@ -34,7 +33,7 @@ workerRuntimeConformance("claude", async () => {
   return {
     runtime: shared.runtime,
     spec: shared.spec,
-    ref: await shared.runtime.sessionRef(NATIVE, shared.spec),
+    ref,
     input,
     play: (scenario) => {
       armed = count();
@@ -46,6 +45,13 @@ workerRuntimeConformance("claude", async () => {
     dispose: async () => {},
   };
 });
+
+/** The reference of a session that ran one turn. */
+async function startedRef(installed: Installed) {
+  const [started] = await read(await installed.runtime.start(installed.spec));
+  assert.ok(started?.type === "session.started");
+  return installed.runtime.sessionRef(started.nativeSessionId);
+}
 
 let fake: Installed;
 before(async () => {
@@ -96,7 +102,7 @@ describe("recordings of the real program", () => {
     assert.equal(started.cliVersion, "2.1.356");
 
     fake.set({ scenario: "resume" });
-    const ref = await fake.runtime.sessionRef(started.nativeSessionId, fake.spec);
+    const ref = fake.runtime.sessionRef(started.nativeSessionId);
     // A new attempt has another folder; the session is the same.
     const spec = { ...fake.spec, runDir: `${fake.spec.runDir}-second` };
     const second = await read(await fake.runtime.resume(ref, spec));
@@ -168,10 +174,22 @@ describe("a result decides only what it says", () => {
     [{ is_error: true }, "turn_failed"],
     [{ subtype: "error_max_turns" }, "turn_failed"],
     [{ stop_reason: "max_tokens" }, "stop_reason_unsupported"],
+    [{ terminal_reason: "aborted_streaming" }, "stop_reason_unsupported"],
   ];
   for (const [result, detail] of cases)
     test(`${JSON.stringify(result)}: ${detail}`, async () => {
       const last = (await play({ scenario: "result_override", result })).at(-1);
+      assert.equal(last?.type === "error" ? last.detail : last?.type, detail);
+    });
+
+  // Why: each comes with a result that says success, so only the frame itself shows that something is wrong.
+  for (const [scenario, detail] of [
+    ["other_session", "session_mismatch"],
+    ["strange_error", "unknown_frame"],
+    ["long_frame", "frame_too_large"],
+  ] as const)
+    test(`${scenario} before a success: ${detail}`, async () => {
+      const last = (await play({ scenario })).at(-1);
       assert.equal(last?.type === "error" ? last.detail : last?.type, detail);
     });
 
@@ -184,6 +202,8 @@ describe("a result decides only what it says", () => {
 describe("the start", () => {
   // Why: this is the whole list. An argument or a variable more could open a route that no check has seen.
   test("has exactly the closed arguments and the allowed variables, and the token in one private file", async () => {
+    // Node hands this one to every child by itself.
+    process.env.NODE_V8_COVERAGE = join(fake.root, "coverage");
     let mode = 0;
     let folderMode = 0;
     fake.set({ scenario: "hold" });
@@ -199,6 +219,7 @@ describe("the start", () => {
       assert.equal(readFileSync(rules, "utf8"), fake.spec.prompt);
       break;
     }
+    delete process.env.NODE_V8_COVERAGE;
     assert.equal(mode, 0o600);
     assert.equal(folderMode, 0o700);
     const { args, env, configured, cwd, input: sent } = lastLaunch();
@@ -216,10 +237,17 @@ describe("the start", () => {
     const names = Object.keys(env).filter(
       (name) => !["PWD", "SHLVL", "_", "OLDPWD", "__CF_USER_TEXT_ENCODING"].includes(name),
     );
-    const allowed = ["HOME", "USER", "LOGNAME", "PATH", "LANG", "TMPDIR"];
-    const switches = ["CLAUDE_CODE_DISABLE_ATTACHMENTS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "DISABLE_AUTOUPDATER"];
-    assert.deepEqual(names.filter((name) => !allowed.includes(name)).sort(), switches);
-    assert.equal(env.TMPDIR, join(root, "tmp"));
+    const { HOME, USER, LOGNAME } = process.env;
+    const inherited = Object.entries({ HOME, USER, LOGNAME }).filter(([, value]) => value !== undefined);
+    assert.deepEqual(Object.fromEntries(names.map((name) => [name, env[name]])), {
+      ...Object.fromEntries(inherited),
+      PATH: "/usr/bin:/bin",
+      LANG: "en_US.UTF-8",
+      TMPDIR: join(root, "tmp"),
+      CLAUDE_CODE_DISABLE_ATTACHMENTS: "1",
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+      DISABLE_AUTOUPDATER: "1",
+    });
     assert.equal(cwd, join(root, "work"));
     const headers = { Authorization: `Bearer ${TOKEN}` };
     assert.deepEqual(configured, {
@@ -250,9 +278,11 @@ describe("the start", () => {
   const refused: readonly (readonly [string, Partial<SessionSpec<ClaudeValues>>, string])[] = [
     ["another model", { profile: { model: "claude-opus-5-6", effort: "low" } }, "profile_not_checked"],
     ["no rules", { prompt: " " }, "prompt_missing"],
-    ["plain HTTP to another machine", { gatewayUrl: "http://example.com/mcp" }, "tool_server_url_invalid"],
-    ["a login in an address", { gatewayUrl: "https://a:b@example.com/mcp" }, "tool_server_url_invalid"],
-    ["an address with a variable", { gatewayUrl: "https://example.com/$HOME" }, "tool_server_url_invalid"],
+    ["a gateway on another machine", { gatewayUrl: "https://example.com/mcp" }, "tool_server_url_invalid"],
+    ["tools on another machine", { workspaceToolsUrl: "https://example.com/mcp" }, "tool_server_url_invalid"],
+    ["a name that could lead elsewhere", { gatewayUrl: "http://localhost:1/mcp" }, "tool_server_url_invalid"],
+    ["a login in an address", { gatewayUrl: "http://a:b@127.0.0.1/mcp" }, "tool_server_url_invalid"],
+    ["an address with a variable", { gatewayUrl: "http://127.0.0.1/$HOME" }, "tool_server_url_invalid"],
   ];
   for (const [name, change, reason] of refused)
     test(`refuses ${name}`, async () => {
@@ -316,7 +346,8 @@ describe("the run folder", () => {
 describe("resume", () => {
   // Why: the program would go on with the old rules, or another version would read a session it didn't write.
   test("is refused when the session, rules, project, program or settings differ", async () => {
-    const ref = await fake.runtime.sessionRef(NATIVE, fake.spec);
+    fake.set({ scenario: "completed" });
+    const ref = await startedRef(fake);
     const other = `sha256:${"0".repeat(64)}` as const;
     for (const change of [
       { cliDigest: other },
@@ -335,10 +366,25 @@ describe("resume", () => {
     );
   });
 
+  // Why: an ID from elsewhere could name any session of this user, with text the factory never saw.
+  test("is refused for a session that didn't start here", async () => {
+    fake.set({ scenario: "completed" });
+    const ref = await startedRef(fake);
+    const nativeSessionId = "11111111-1111-4111-8111-111111111111";
+    assert.throws(() => fake.runtime.sessionRef(nativeSessionId), refusal("session_unknown"));
+    await assert.rejects(fake.runtime.resume({ ...ref, nativeSessionId }, fake.spec), refusal("session_unknown"));
+    await assert.rejects(fake.open().resume(ref, fake.spec), refusal("session_unknown"));
+  });
+
   test("needs a passed check too", async () => {
-    const runtime = fake.open();
-    const ref = await runtime.sessionRef(NATIVE, fake.spec);
-    await assert.rejects(runtime.resume(ref, fake.spec), refusal("check_missing"));
+    fake.set({ scenario: "completed", leaks: [] });
+    const ref = await startedRef(fake);
+    fake.set({ leaks: ["Read"] });
+    await fake.probe();
+    await assert.rejects(fake.runtime.resume(ref, fake.spec), refusal("check_missing"));
+    fake.set({ leaks: [] });
+    await fake.probe();
+    await (await fake.runtime.resume(ref, fake.spec)).close();
   });
 });
 

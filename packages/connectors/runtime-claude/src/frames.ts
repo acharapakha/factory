@@ -44,6 +44,8 @@ export type Frame =
       readonly failed: boolean;
       /** The program refused the call: no such tool, or no permission. */
       readonly denied: boolean;
+      /** The tool the refusal says this session doesn't have. */
+      readonly absentTool: string | undefined;
     }
   | {
       readonly kind: "result";
@@ -51,6 +53,7 @@ export type Frame =
       readonly subtype: string;
       readonly failed: boolean;
       readonly stopReason: string | undefined;
+      readonly terminalReason: string | undefined;
       /** The status of the provider's answer when that is what failed. */
       readonly status: number | undefined;
       readonly loggedOut: boolean;
@@ -114,10 +117,7 @@ function initialization(fields: Fields): Frame {
 }
 
 function assistant(fields: Fields): Frame[] {
-  const content = blocks(fields);
-  // The program writes a provider's error as if the model had said it. The result frame carries it as a code.
-  if (typeof fields.error === "string") return [];
-  return content.flatMap((block): Frame[] => {
+  const frames = blocks(fields).flatMap((block): Frame[] => {
     switch (block.type) {
       case "text":
         return [{ kind: "text", text: text(block, "text") }];
@@ -130,8 +130,14 @@ function assistant(fields: Fields): Frame[] {
         throw unknown();
     }
   });
+  // The program writes a provider's error as if the model had said it. The result frame carries it as a code.
+  return typeof fields.error === "string" ? frames.filter((frame) => frame.kind !== "text") : frames;
 }
 
+/** The program's answer to a call of a tool that is off. */
+const ABSENT = /^<tool_use_error>Error: No such tool available: ([A-Za-z0-9_-]+)(?=[.\s<])/;
+/** Which tool an answer says is not there. Undefined: the answer is something else. */
+export const absentTool = (answer: string): string | undefined => ABSENT.exec(answer)?.[1];
 const REFUSED = /^(?:<tool_use_error>Error: No such tool available: |Permission to use \S+ has been denied)/;
 
 function user(fields: Fields): Frame[] {
@@ -139,8 +145,9 @@ function user(fields: Fields): Frame[] {
     switch (block.type) {
       case "tool_result": {
         const failed = block.is_error === true;
-        const denied = failed && typeof block.content === "string" && REFUSED.test(block.content);
-        return [{ kind: "answer", id: text(block, "tool_use_id"), failed, denied }];
+        const said = failed && typeof block.content === "string" ? block.content : "";
+        const id = text(block, "tool_use_id");
+        return [{ kind: "answer", id, failed, denied: REFUSED.test(said), absentTool: absentTool(said) }];
       }
       // The program's own notes to the model, such as "interrupted".
       case "text":
@@ -164,6 +171,7 @@ function result(fields: Fields): Frame {
     subtype: text(fields, "subtype"),
     failed: fields.is_error,
     stopReason: typeof fields.stop_reason === "string" ? fields.stop_reason : undefined,
+    terminalReason: typeof fields.terminal_reason === "string" ? fields.terminal_reason : undefined,
     status: count(fields, "api_error_status"),
     loggedOut: fields.api_error === "no_credential",
     usage: {
@@ -174,8 +182,8 @@ function result(fields: Fields): Frame {
   };
 }
 
-/** What one line says. Frames that only report progress give nothing. */
-export function readFrames(line: string): readonly Frame[] {
+/** What one line of session `sessionId` says. Frames that only report progress give nothing. */
+export function readFrames(line: string, sessionId: string): readonly Frame[] {
   let fields: unknown;
   try {
     fields = JSON.parse(line);
@@ -183,6 +191,8 @@ export function readFrames(line: string): readonly Frame[] {
     throw unknown();
   }
   if (!isFields(fields)) throw unknown();
+  const own = fields.session_id ?? (fields.type === "assistant" || fields.type === "user" ? null : sessionId);
+  if (own !== sessionId) throw new OutputProblem("fatal", "session_mismatch");
   switch (fields.type) {
     case "system":
       if (fields.subtype === "init") return [initialization(fields)];
@@ -221,6 +231,7 @@ export async function* readLines(output: AsyncIterable<Uint8Array>): AsyncGenera
     if (total > TURN_BYTES) throw new OutputProblem("fatal", "turn_too_large");
     let from = 0;
     for (let end = chunk.indexOf(0x0a); end >= 0; end = chunk.indexOf(0x0a, from)) {
+      if (held + end - from > FRAME_BYTES) throw new OutputProblem("fatal", "frame_too_large");
       parts.push(chunk.subarray(from, end));
       const line = decode(parts);
       parts = [];

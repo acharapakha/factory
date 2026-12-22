@@ -42,11 +42,15 @@ export function stepUpConformance(
     function test(name: string, body: () => Promise<void>) {
       nodeTest(name, async (t) => {
         const output: string[] = [];
+        const { stdout } = process;
+        const report = stdout.write.bind(stdout);
         const record = (chunk: unknown) => {
+          // A test file in a process of its own reports over this stream in V8 frames. Without them results get lost.
+          if (chunk instanceof Uint8Array && chunk[0] === 0xff && chunk[1] === 0x0f) return report(chunk);
           output.push(chunk instanceof Uint8Array ? Buffer.from(chunk).toString() : String(chunk));
           return true;
         };
-        t.mock.method(process.stdout, "write", record);
+        t.mock.method(stdout, "write", record);
         t.mock.method(process.stderr, "write", record);
         await body();
         check(output.join(""));

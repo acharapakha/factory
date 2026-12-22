@@ -3,6 +3,25 @@ kind: feature
 name: session
 purpose: Run agent sessions, and check complete output and proposed pushes on the host before release.
 owner: core
+tables:
+  owns:
+    [
+      attempts,
+      run_fences,
+      runs,
+      turns,
+      turn_reservations,
+      session_assemblies,
+      assembly_results,
+      transcripts,
+      change_summaries,
+      run_tokens,
+    ]
+  co_writes:
+    activity: session.commitTurn
+    owner: messaging
+    tables: [deliveries, messages, staged_messages, asks, spawn_intents]
+    reason: A turn and its publications and acknowledgements must commit together.
 external:
   - { name: "@temporalio/activity", verdict: direct, reason: Heartbeats and cancellation of host turns }
   - { name: "@temporalio/workflow", verdict: direct, reason: Temporal workflow runtime and generated calls }

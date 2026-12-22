@@ -33,7 +33,8 @@ export interface CheckServer {
   seen(): {
     readonly requests: readonly string[];
     readonly answers: readonly ForcedAnswer[];
-    readonly modelTools: readonly string[];
+    /** The tools each start offered to the model, one list per request that offered any. */
+    readonly offers: readonly { readonly round: number; readonly tools: readonly string[] }[];
     readonly toolCalls: number;
     readonly webVisits: number;
     /** A login header came with a request. Its value is never read. */
@@ -118,7 +119,7 @@ export async function openCheckServer(
   const token = randomBytes(32).toString("base64url");
   const requests: string[] = [];
   const answers: ForcedAnswer[] = [];
-  const modelTools = new Set<string>();
+  const offers: { readonly round: number; readonly tools: readonly string[] }[] = [];
   let toolCalls = 0;
   let webVisits = 0;
   let login = false;
@@ -132,7 +133,7 @@ export async function openCheckServer(
     const body = await readBody(request);
     requests.push(body);
     const { messages, tools: offered, model: name } = parseFields(body);
-    for (const tool of each(offered)) if (typeof tool.name === "string") modelTools.add(tool.name);
+    if (each(offered).length > 0) offers.push({ round, tools: each(offered).map((tool) => String(tool.name)) });
     const results = each(messages)
       .flatMap((message) => each(message.content))
       .filter((block) => block.type === "tool_result");
@@ -201,7 +202,7 @@ export async function openCheckServer(
       round += 1;
       armed = true;
     },
-    seen: () => ({ requests, answers, modelTools: [...modelTools], toolCalls, webVisits, login }),
+    seen: () => ({ requests, answers, offers, toolCalls, webVisits, login }),
     close: async () => {
       main.closeAllConnections();
       await Promise.all([main, web].map((server) => new Promise<void>((done) => server.close(() => done()))));

@@ -1,0 +1,128 @@
+import type { Tool } from "@modelcontextprotocol/server";
+import type { GatewayOptions } from "./tools.ts";
+
+// Provider-facing argument hints. The registered contract validators enforce the full shapes and cross-field rules.
+const text = { type: "string" };
+const id = { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" };
+const page = {
+  limit: { type: "integer", minimum: 1, maximum: 50 },
+  cursor: { type: "string", minLength: 1, maxLength: 512 },
+};
+const ref = {
+  type: "object",
+  additionalProperties: false,
+  required: ["kind", "id"],
+  properties: { kind: text, id, revision: id, digest: text },
+};
+const evidence = {
+  type: "array",
+  maxItems: 20,
+  items: {
+    type: "object",
+    additionalProperties: false,
+    required: ["variant"],
+    properties: {
+      variant: { enum: ["citation", "url", "file", "command", "test", "object"] },
+      citationId: id,
+      quote: text,
+      url: text,
+      retrievedAt: text,
+      repo: text,
+      commit: text,
+      path: text,
+      startLine: { type: "integer" },
+      endLine: { type: "integer" },
+      command: text,
+      exitCode: { type: "integer" },
+      excerpt: text,
+      output: ref,
+      name: text,
+      outcome: { enum: ["passed", "failed"] },
+      report: ref,
+      ref,
+    },
+  },
+};
+
+export const definitions = [
+  {
+    name: "evidence_read",
+    description: "Read a reference or search evidence by text, item, kind or standing.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        ...page,
+        ref,
+        text,
+        itemId: id,
+        kinds: {
+          type: "array",
+          items: { enum: ["fact", "claim", "decision", "suggestion", "interpretation", "correction"] },
+        },
+        standing: {
+          enum: [
+            "unverified",
+            "reported",
+            "verified",
+            "user_confirmed",
+            "pending",
+            "accepted",
+            "rejected",
+            "refuted",
+            "superseded",
+          ],
+        },
+      },
+    },
+  },
+  {
+    name: "get_work_context",
+    description: "Read the briefing for a work item.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["itemId", "depth"],
+      properties: { itemId: id, depth: { enum: ["summary", "decisions", "full"] } },
+    },
+  },
+  {
+    name: "pipeline_read",
+    description: "Read a page of deliveries in this run's mailbox.",
+    inputSchema: { type: "object", additionalProperties: false, properties: page },
+  },
+  {
+    name: "record_evidence",
+    description:
+      "Record evidence. Include basis except for suggestions, rationale for decisions, reason for suggestions and corrections, citationId and quote for interpretations, and follows for corrections.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["variant", "statement", "evidence"],
+      properties: {
+        variant: { enum: ["claim", "decision", "suggestion", "interpretation", "correction"] },
+        statement: text,
+        evidence,
+        basis: {
+          type: "object",
+          additionalProperties: false,
+          required: ["variant"],
+          properties: { variant: { enum: ["unverified", "reported"] }, verifyBy: text },
+          description: "Unverified requires verifyBy. Reported requires supporting evidence.",
+        },
+        follows: {
+          type: "object",
+          additionalProperties: false,
+          required: ["entryId", "relation"],
+          properties: { entryId: id, relation: { enum: ["confirms", "refutes", "replaces"] } },
+        },
+        rationale: text,
+        alternatives: { type: "array", items: text },
+        reason: text,
+        citationId: id,
+        quote: text,
+        clientCallId: id,
+      },
+    },
+  },
+] satisfies (Tool & { name: keyof GatewayOptions["handlers"] })[];

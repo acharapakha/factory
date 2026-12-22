@@ -29,6 +29,7 @@ export interface Control {
   /** The switches this copy of the program ignores. */
   leaks: string[];
   text?: string;
+  failed?: boolean;
   init?: object;
   result?: object;
 }

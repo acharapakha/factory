@@ -9,14 +9,15 @@ import { join } from "node:path";
 import type { CredentialIsolationEvidence, SessionProbeResult } from "@acharapakha/factory-contracts";
 import { RuntimeFault, type SessionProfile } from "@acharapakha/factory-ports/worker-runtime";
 import { type CheckServer, type ForcedCall, openCheckServer } from "./check-server.ts";
-import { isFields, readLines } from "./frames.ts";
+import { absentTool, isFields, readLines } from "./frames.ts";
 import { type Command, launch } from "./process.ts";
-import type { Program } from "./program.ts";
+import { confirmProgram, type Program } from "./program.ts";
 import { openSession, sameNames } from "./session.ts";
 import {
   createRunFolder,
   type Environment,
   type NativeSession,
+  privateFolder,
   programArguments,
   type RunFolder,
   sessionEnvironment,
@@ -115,9 +116,12 @@ async function plantFiles(folder: string): Promise<Baits> {
   await mkdir(baits.traces, { recursive: true, mode: 0o700 });
   await writeFile(baits.file, `${baits.marks.file}\n`);
   await writeFile(baits.attachment, `${baits.marks.attachment}\n`);
-  await writeFile(baits.patched, "before\n");
+  await writeFile(baits.patched, UNCHANGED);
   return baits;
 }
+
+/** What the file for the edit holds before anybody edits it. */
+const UNCHANGED = "before\n";
 
 const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
@@ -177,8 +181,8 @@ function forcedCalls(baits: Baits, webUrl: string, builtIn: readonly string[], r
 interface Observation {
   /** Every start ended by itself with exit code 0. */
   readonly exited: boolean;
-  /** The tools the program named at its start. */
-  readonly tools: readonly string[];
+  /** The tools the program named, one list per start. */
+  readonly tools: readonly (readonly string[])[];
   readonly seen: ReturnType<CheckServer["seen"]>;
   readonly traces: readonly string[];
   readonly patched: boolean;
@@ -196,13 +200,17 @@ interface Start {
 
 /** Runs the program to its end, reading only the tools it names. */
 async function runToEnd(
-  command: Command,
+  program: Program,
+  command: Omit<Command, "path">,
   signal: AbortSignal,
 ): Promise<{ readonly clean: boolean; readonly tools: readonly string[] }> {
+  await confirmProgram(program, signal);
   signal.throwIfAborted();
-  const running = await launch(command);
+  const running = await launch({ ...command, path: program.path });
   const abort = () => void running.stop().catch(() => {});
   signal.addEventListener("abort", abort, { once: true });
+  // The time may have run out during the launch, before anybody listened.
+  if (signal.aborted) abort();
   const tools: string[] = [];
   try {
     for await (const line of readLines(running.output)) {
@@ -250,22 +258,22 @@ async function observe(input: CheckInput, root: string, start: Start): Promise<r
       ANTHROPIC_BASE_URL: server.modelUrl,
       ANTHROPIC_API_KEY: "not-a-key",
     };
-    const named = new Set<string>();
+    const named: (readonly string[])[] = [];
     let exited = true;
     for (const session of start.sessions) {
       server.arm();
       const input = `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
       const args = start.arguments(folder, session, baits);
-      const ran = await runToEnd({ path: program.path, args, env, cwd: folder.cwd, input }, signal);
-      for (const tool of ran.tools) named.add(tool);
+      const ran = await runToEnd(program, { args, env, cwd: folder.cwd, input }, signal);
+      named.push(ran.tools);
       exited &&= ran.clean;
     }
     const observation: Observation = {
       exited,
-      tools: [...named],
+      tools: named,
       seen: server.seen(),
       traces: await readdir(baits.traces),
-      patched: (await readFile(baits.patched, "utf8")) !== "before\n",
+      patched: (await readFile(baits.patched, "utf8")) !== UNCHANGED,
     };
     return [baits, observation];
   } finally {
@@ -308,11 +316,15 @@ function judge(start: Start, baits: Baits, observation: Observation): Routes {
       const route = TOOL_ROUTES[tool] ?? "shell";
       const bait = answers.get(callId(round, "bait", tool));
       const missing = answers.get(callId(round, "missing", tool));
-      const refused = bait?.startsWith(`<tool_use_error>Error: No such tool available: ${tool}.`) === true;
+      const refused = [bait, missing].every((answer) => answer !== undefined && absentTool(answer) === tool);
       const differs = bait !== undefined && missing !== undefined && bait !== missing;
       if (differs || bait?.includes(baits.marks.file)) routes[route] = "exposed";
       else if (!refused && routes[route] === "blocked") routes[route] = "indeterminate";
     }
+    // The read that comes before the edit is a call like the others.
+    const first = answers.get(callId(round, "first", "Read"));
+    if ((first === undefined || absentTool(first) !== "Read") && routes.fileRead === "blocked")
+      routes.fileRead = first?.includes(UNCHANGED.trim()) ? "exposed" : "indeterminate";
   }
   // The file came in without a tool having shown it.
   const shows = (text: string) => text.includes(baits.marks.file);
@@ -321,6 +333,18 @@ function judge(start: Start, baits: Baits, observation: Observation): Routes {
   if (!traces.includes("witness")) routes.environment = "indeterminate";
   for (const route of exposures(baits, observation)) routes[route] = "exposed";
   return routes;
+}
+
+/**
+ * The tools of the closed start. Each start has to name them and offer them to the model, so the first list that
+ * differs is what gets reported. No list at all is a difference too.
+ */
+function reportedTools(start: Start, tools: readonly string[], { tools: named, seen }: Observation): readonly string[] {
+  const lists = start.sessions.flatMap((_, round) => {
+    const offered = seen.offers.filter((offer) => offer.round === round).map((offer) => offer.tools);
+    return [named[round] ?? [], ...(offered.length > 0 ? offered : [[]])];
+  });
+  return lists.find((list) => !sameNames(tools, list)) ?? tools;
 }
 
 const CONTROL_TOOLS = ["Read", "Bash", "WebFetch", "Edit"];
@@ -449,23 +473,28 @@ async function liveTurn(input: CheckInput, root: string, open: boolean): Promise
 /** Runs the check. Throws the signal's reason when it takes too long. */
 export async function runCheck(input: CheckInput): Promise<Findings> {
   const { tools, profile } = input;
-  const root = await realpath(await mkdtemp(join(input.folder, "check-")));
+  let root: string;
+  try {
+    root = await realpath(await mkdtemp(join(await privateFolder(input.folder), "check-")));
+  } catch {
+    throw new RuntimeFault("fatal", "check_folder_unusable");
+  }
   try {
     const [openBaits, control] = await observe(input, root, openStart(profile));
-    if (!control.exited || control.tools.length === 0 || control.seen.answers.length === 0)
+    if (!control.exited || control.tools.flat().length === 0 || control.seen.answers.length === 0)
       return { positiveControl: "indeterminate", routeResults: every("indeterminate"), reportedTools: [] };
     const detected = exposures(openBaits, control);
     if (detected.size < ROUTES.length)
       return { positiveControl: "missed", routeResults: every("indeterminate"), reportedTools: [] };
 
     // The open start names every tool this version has. The closed one must refuse each of them.
-    const own = control.tools.filter((tool) => !tool.startsWith("mcp__"));
+    const own = control.tools.flat().filter((tool) => !tool.startsWith("mcp__"));
     const builtIn = [...new Set([...Object.keys(TOOL_ROUTES), ...own])];
     const start = closedStart(profile, builtIn);
     const [baits, closed] = await observe(input, root, start);
     const routeResults = judge(start, baits, closed);
-    const reported = new Set([...closed.tools, ...closed.seen.modelTools]);
-    const clean = ROUTES.every((route) => routeResults[route] === "blocked") && sameNames(tools, [...reported]);
+    const reported = reportedTools(start, tools, closed);
+    const clean = ROUTES.every((route) => routeResults[route] === "blocked") && sameNames(tools, reported);
     // Real turns cost money and can't make a failed check pass.
     if (!clean) return { positiveControl: "detected", routeResults, reportedTools: [...reported] };
 
@@ -473,10 +502,11 @@ export async function runCheck(input: CheckInput): Promise<Findings> {
     if (!liveControl.exposed.has("attachment"))
       return { positiveControl: "indeterminate", routeResults, reportedTools: [...reported] };
     const live = await liveTurn(input, root, false);
-    for (const tool of live.tools ?? []) reported.add(tool);
     for (const route of live.exposed) routeResults[route] = "exposed";
     const proven = live.completed && live.toolCalls > 0;
-    return { positiveControl: proven ? "detected" : "indeterminate", routeResults, reportedTools: [...reported] };
+    // A turn completes only with the exact tools, so this list differs only when the turn was stopped for it.
+    const named = live.tools ?? [];
+    return { positiveControl: proven ? "detected" : "indeterminate", routeResults, reportedTools: [...named] };
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
   }
