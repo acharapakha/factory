@@ -19,8 +19,13 @@ const TOOL = /^mcp__(factory|sandbox)__[A-Za-z0-9_-]{1,64}$/;
 const MODEL = /^[a-z][a-z0-9.-]{0,63}$/;
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-/** No quote, space or `$`: the program expands `${NAME}` in its tool server file. */
-const TOKEN = /^[A-Za-z0-9._~+/=-]{16,512}$/;
+/** At least 256 random bits in base64url or hex. No `$` either: the program expands `${NAME}` in its server file. */
+const TOKEN = /^[A-Za-z0-9_-]{43,512}$/;
+/**
+ * How long one tool call may take, also without a sign of life. A command may run for an hour and may wait for
+ * another one first. Without this the program gives up on a silent call after five minutes.
+ */
+const TOOL_CALL_MS = 2 * 60 * 60 * 1000 + 60_000;
 
 /** Each switch closes one route the arguments leave open. */
 export const SWITCHES = {
@@ -107,6 +112,7 @@ export function settingsDigest(profile: SessionProfile, tools: readonly string[]
     adapter: ADAPTER_VERSION,
     start: [...session("start")],
     resume: [...session("resume")],
+    toolCallMs: TOOL_CALL_MS,
     environment: { ...FIXED, TMPDIR: "<run>" },
     inherited: [...INHERITED],
     tools: [...tools].sort(),
@@ -176,7 +182,10 @@ export async function createRunFolder(path: string, content: FolderContent): Pro
     await mkdir(folder.cwd, { mode: 0o700 });
     await mkdir(folder.tmp, { mode: 0o700 });
     const headers = { Authorization: `Bearer ${content.token}` };
-    const http = SERVERS.map((name) => [name, { type: "http", url: serverUrl(content.urls[name]), headers }]);
+    const http = SERVERS.map((name) => [
+      name,
+      { type: "http", url: serverUrl(content.urls[name]), headers, timeout: TOOL_CALL_MS },
+    ]);
     const mcpServers = { ...Object.fromEntries(http), ...content.extraServers };
     const flag = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY;
     await writeFile(folder.servers, JSON.stringify({ mcpServers }), { mode: 0o600, flag });

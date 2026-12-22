@@ -41,7 +41,7 @@ export interface ClaudeSessionRef {
   readonly nativeSessionId: string;
   readonly project: ProjectId;
   readonly assignment: AssignmentId;
-  /** The program keeps the first prompt of a session, so another one would be ignored without a word. */
+  /** A session keeps the rules it began with. Other rules need a new session. */
   readonly promptDigest: Digest;
   readonly cliVersion: string;
   readonly cliDigest: Digest;

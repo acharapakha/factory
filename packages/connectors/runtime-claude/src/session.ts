@@ -66,18 +66,18 @@ export function sameNames(expected: readonly string[], actual: readonly string[]
 
 /** The session must be the closed one that was asked for. `connected` with the exact tools proves the servers answered. */
 function checkInit(init: Init, plan: SessionPlan, program: Program): void {
-  const require = (holds: boolean, errorClass: RuntimeErrorClass, reason: string) => {
+  const must = (holds: boolean, errorClass: RuntimeErrorClass, reason: string) => {
     if (!holds) throw new OutputProblem(errorClass, reason);
   };
   const connected = init.servers.filter((server) => server.status === "connected").map((server) => server.name);
-  require(init.sessionId === plan.native.id, "fatal", "session_mismatch");
-  require(init.version === program.version, "adapter_incompatible", "program_version_mismatch");
-  require(init.permissionMode === "dontAsk", "adapter_incompatible", "permission_mode_mismatch");
-  require(init.apiKeySource === "none", "auth", "account_kind_unsupported");
-  require(init.extras === 0, "adapter_incompatible", "commands_or_skills_loaded");
-  require(init.servers.length === SERVERS.length, "adapter_incompatible", "tool_server_mismatch");
-  require(sameNames(SERVERS, connected), "transient", "tool_server_unavailable");
-  require(sameNames(plan.tools, init.tools), "adapter_incompatible", "tool_list_mismatch");
+  must(init.sessionId === plan.native.id, "fatal", "session_mismatch");
+  must(init.version === program.version, "adapter_incompatible", "program_version_mismatch");
+  must(init.permissionMode === "dontAsk", "adapter_incompatible", "permission_mode_mismatch");
+  must(init.apiKeySource === "none", "auth", "account_kind_unsupported");
+  must(init.extras === 0, "adapter_incompatible", "commands_or_skills_loaded");
+  must(init.servers.length === SERVERS.length, "adapter_incompatible", "tool_server_mismatch");
+  must(sameNames(SERVERS, connected), "transient", "tool_server_unavailable");
+  must(sameNames(plan.tools, init.tools), "adapter_incompatible", "tool_list_mismatch");
 }
 
 /** How the turn ended by what the program said. Only a plain success with a normal stop completes it. */

@@ -2,7 +2,7 @@
 // the model. The stand-in makes the program try every tool, which a real model may decline to do, and sees
 // everything the program would have sent to a model.
 
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { type AddressInfo, createServer, type Server } from "node:net";
 import { isFields } from "./frames.ts";
@@ -115,7 +115,7 @@ export async function openCheckServer(
   tools: readonly string[],
   script: (webUrl: string, round: number) => readonly ForcedCall[],
 ): Promise<CheckServer> {
-  const token = randomUUID();
+  const token = randomBytes(32).toString("base64url");
   const requests: string[] = [];
   const answers: ForcedAnswer[] = [];
   const modelTools = new Set<string>();

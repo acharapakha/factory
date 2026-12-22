@@ -223,8 +223,8 @@ describe("the start", () => {
     assert.equal(cwd, join(root, "work"));
     const headers = { Authorization: `Bearer ${TOKEN}` };
     assert.deepEqual(configured, {
-      factory: { type: "http", url: fake.spec.gatewayUrl, headers },
-      sandbox: { type: "http", url: fake.spec.workspaceToolsUrl, headers },
+      factory: { type: "http", url: fake.spec.gatewayUrl, headers, timeout: 7_260_000 },
+      sandbox: { type: "http", url: fake.spec.workspaceToolsUrl, headers, timeout: 7_260_000 },
     });
     for (const place of [args.join(" "), JSON.stringify(env), sent]) assert.equal(place.includes(TOKEN), false);
     // The ticket's text goes in on standard input, after a line of ours, never as an argument.
@@ -300,7 +300,7 @@ describe("the run folder", () => {
   test("isn't made for a token that can't stand in a header, or when there is none", async () => {
     const answers: readonly (readonly [() => Promise<string>, string])[] = [
       [async () => "short", "run_token_invalid"],
-      [async () => "0123456789abcdef$HOME", "run_token_invalid"],
+      [async () => `$HOME${TOKEN}`, "run_token_invalid"],
       [() => Promise.reject(new Error("no token for /private/run")), "runtime_failed"],
     ];
     for (const [runToken, detail] of answers) {

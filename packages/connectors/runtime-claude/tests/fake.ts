@@ -45,7 +45,7 @@ export interface Launch {
   readonly configured: object;
 }
 
-export const TOKEN = "run-token-0123456789abcdef";
+export const TOKEN = `run-token-${"0123456789abcdef".repeat(3)}`;
 export const TOOLS = ["mcp__factory__record_evidence", "mcp__sandbox__read_file"] as const;
 
 export const input: TurnInput<ClaudeValues> = {
