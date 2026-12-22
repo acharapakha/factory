@@ -1,6 +1,6 @@
-// PROTOTYPE, throwaway (P04-T07 / ACH-56). Branch poc/probe-vectors, never merged.
+// PROTOTYPE, throwaway (ACH-56). Branch poc/probe-vectors, never merged.
 // Question: in the real runner images, started with the real container profile, does each CLI
-// keep the provider credential from the agent for vectors CP-1..CP-7 (P04 §8), per auth mode?
+// keep the provider credential from the agent for vectors CP-1..CP-7 (the credential-isolation ADR), per auth mode?
 // Runs claude and codex in proxy_injected (placeholders; the proxy holds the canary "real"
 // value) and native (canary credential in the home), driven by a SCRIPTED fake model served by
 // the capturing proxy, so no provider is reached and no real login is used. Every value is a

@@ -1,4 +1,4 @@
-"""PoC, throwaway (P04-T07). mitmproxy addon: the run's capturing proxy AND a fake provider.
+"""PoC, throwaway (ACH-56). mitmproxy addon: the run's capturing proxy AND a fake provider.
 
 Nothing is forwarded upstream: the proxy sits only on the run's --internal network with an
 isolated gateway, runs with connection_strategy=lazy, and answers every request itself.

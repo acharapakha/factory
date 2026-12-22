@@ -1,7 +1,7 @@
-# PROTOTYPE, throwaway: credential probe vectors 1–7 in the runner images (P04-T07, ACH-56)
+# PROTOTYPE, throwaway: credential probe vectors 1–7 in the runner images (ACH-56)
 
 Question: started with the real container profile (`images/sandbox-base/profile.json`), does each
-CLI keep the provider credential away from the agent for CP-1…CP-7 (P04 §8), per auth mode?
+CLI keep the provider credential away from the agent for CP-1…CP-7 (the credential-isolation ADR), per auth mode?
 
 Branch `poc/probe-vectors`, never merged. Findings: `docs/architecture/research/spike-probe-vectors.md`.
 
