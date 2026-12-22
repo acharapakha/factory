@@ -79,6 +79,7 @@ test("each settings rule fails its own fixture and nothing else", () => {
 // validator.
 test("the patch types and the patch validators accept and reject the same patches", () => {
   const machine: SettingsPatchForMachine = {
+    "session.skills": ["code-review"],
     "machine.parallelism.max_sessions": 20,
     "machine.parallelism.provider.codex": null,
     "work_type.{id}.loop_caps.{edge}": { "bug.fix": 4 },
@@ -88,6 +89,10 @@ test("the patch types and the patch validators accept and reject the same patche
   // @ts-expect-error a policy key is not settable at the machine layer
   const policyAtMachine: SettingsPatchForMachine = { "policy.preset": "observe" };
   assert.deepEqual(policyAtMachine, rejected("SettingsPatchForMachine", "policy-key"));
+
+  // @ts-expect-error machine settings cannot grant session tools
+  const toolsAtMachine: SettingsPatchForMachine = { "session.tools": ["pipeline_read"] };
+  assert.deepEqual(toolsAtMachine, rejected("SettingsPatchForMachine", "session-tools"));
 
   // @ts-expect-error items.max_lineage_depth has max_layer project, below stage
   const aboveMaxLayer: SettingsPatchForStage = { "items.max_lineage_depth": 5 };
