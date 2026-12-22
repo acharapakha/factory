@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Finding } from "./checks.ts";
+import { GENERATED_DIR } from "./generate.ts";
 
 /**
  * Paths whose change loosens or redefines a boundary. Each needs a
@@ -16,9 +17,6 @@ export const PROTECTED_GLOBS = [
   ".github/**",
   "evals/**",
 ] as const;
-
-/** Files the generator writes: their diff is the effective rule change, shown in full. */
-export const GENERATED_PATHS = ["packages/tooling-boundaries/generated"] as const;
 
 export const CODEOWNERS = ".github/CODEOWNERS";
 
@@ -96,7 +94,7 @@ function fence(text: string): string {
 
 /**
  * The job summary for C10, as Markdown: every protected path changed between `base` and
- * HEAD, then the diff of the generated files. `base` must be a revision, not an option.
+ * HEAD, then the diff of the generated files (the effective rule change). `base` must be a revision, not an option.
  */
 export function protectedSummary(root: string, base: string): string {
   if (base.startsWith("-")) throw new Error(`--base ${base} is not a revision`);
@@ -120,7 +118,7 @@ export function protectedSummary(root: string, base: string): string {
     "### Generated diff",
     "",
   );
-  let diff = git(root, ["diff", "--no-renames", "--end-of-options", base, "HEAD", "--", ...GENERATED_PATHS]);
+  let diff = git(root, ["diff", "--no-renames", "--end-of-options", base, "HEAD", "--", GENERATED_DIR]);
   if (diff === "") {
     lines.push("The generated files did not change.");
     return lines.join("\n");
