@@ -40,7 +40,7 @@ export function quotaState(input: QuotaQuery, options?: AccountingOptions): Quot
   };
 }
 
-export function observe(input: QuotaObservation): ObservationDisposition {
+export function observe(_input: QuotaObservation): ObservationDisposition {
   return {
     variant: "accepted",
     revision: 0,
