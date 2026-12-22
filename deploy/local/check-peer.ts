@@ -8,7 +8,8 @@ export type Probe =
   | { kind: "tcp"; host: string; port: number }
   | { kind: "resolve"; host: string }
   | { kind: "tunnel"; proxy: string; token: string; target: string }
-  | { kind: "postgres" | "nats"; host: string };
+  | { kind: "postgres"; host: string; port: number; database: string }
+  | { kind: "nats"; host: string; port: number };
 
 /** Sends `hello` once connected; resolves with what came back up to `done`, or "" on failure. */
 function talk(host: string, port: number, hello: Buffer | string, done: (reply: string) => boolean) {
@@ -28,15 +29,15 @@ function talk(host: string, port: number, hello: Buffer | string, done: (reply: 
 }
 
 // A protocol 3.0 startup message that names a real role and offers no password.
-function startup() {
-  const body = Buffer.from("user\0factory_app\0database\0postgres\0\0");
+function startup(database: string) {
+  const body = Buffer.from(`user\0factory_app\0database\0${database}\0\0`);
   const head = Buffer.alloc(8);
   head.writeInt32BE(body.length + 8, 0);
   head.writeInt32BE(196608, 4);
   return Buffer.concat([head, body]);
 }
 
-async function answer(probe: Probe): Promise<boolean | string> {
+export async function answer(probe: Probe): Promise<boolean | string> {
   if (probe.kind === "tcp") {
     return new Promise((resolve) => {
       const socket = open(probe);
@@ -62,10 +63,10 @@ async function answer(probe: Probe): Promise<boolean | string> {
   }
   // True only when the server itself says that a login is missing.
   if (probe.kind === "postgres") {
-    const reply = await talk(probe.host, 5432, startup(), (text) => text.length >= 9);
+    const reply = await talk(probe.host, probe.port, startup(probe.database), (text) => text.length >= 9);
     return reply.startsWith("R") && reply.charCodeAt(8) !== 0;
   }
-  const reply = await talk(probe.host, 4222, "CONNECT {}\r\nPING\r\n", (text) => /-ERR|PONG/.test(text));
+  const reply = await talk(probe.host, probe.port, "CONNECT {}\r\nPING\r\n", (text) => /-ERR|PONG/.test(text));
   return reply.includes("Authorization Violation");
 }
 

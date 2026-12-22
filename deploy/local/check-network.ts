@@ -1,21 +1,31 @@
 // The access matrix, probed from temporary containers on the networks each future
 // service will join. check.sh runs it against the running stack; it prints one `ok`
 // line, or a FAIL line per broken rule, and removes what it started either way.
+// A refused path counts only next to a control: the same listener answering where it
+// should, in the same round. A FAIL line names the rule, never a resolved value.
 // Linux Docker Engine keeps unrelated networks apart. OrbStack does not: a container
 // with any normal network reaches published ports and other bridges, so there only
 // internal-only and isolated networks are boundaries.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { type AddressInfo, createServer, connect as open } from "node:net";
+import { type AddressInfo, createServer } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import type { Probe } from "./check-peer.ts";
+import { answer, type Probe } from "./check-peer.ts";
 
 const run = promisify(execFile);
-const command = async (args: string[]) =>
-  (await run("docker", args, { cwd: import.meta.dirname, timeout: 60_000 })).stdout.trim();
+// What may be printed: a sentence written here. Docker's and Node's own errors can quote values.
+class Refusal extends Error {}
+const command = async (args: string[]) => {
+  try {
+    return (await run("docker", args, { cwd: import.meta.dirname, timeout: 60_000 })).stdout.trim();
+  } catch {
+    const words = args[0] === "compose" || args[0] === "network" ? 2 : 1;
+    throw new Refusal(`docker ${args.slice(0, words).join(" ")} failed`);
+  }
+};
 // An interrupt starts nothing new: what is running finishes, then cleanup removes it all.
 let interrupted = false;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
@@ -24,29 +34,21 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
   });
 }
 const docker = async (...args: string[]) => {
-  if (interrupted) throw new Error("interrupted");
+  if (interrupted) throw new Refusal("interrupted");
   return command(args);
 };
 
-const config = JSON.parse(await docker("compose", "config", "--format", "json")) as {
-  name: string;
-  services: Record<string, { image: string }>;
-};
-const project = config.name;
-const engine = await docker("info", "--format", "{{.OperatingSystem}}");
-const orbstack = engine === "OrbStack";
-if (!orbstack && (process.platform !== "linux" || engine === "Docker Desktop")) {
-  console.error(`FAIL  networks: access rules are known for OrbStack and Linux Docker Engine only, not ${engine}`);
-  process.exit(1);
-}
+let project = "";
+let engine = "";
+let orbstack = false;
 
 // Temporary names carry the project, so two checkouts can be checked at once.
-const label = `factory.stack-check=${project}`;
+const label = () => `factory.stack-check=${project}`;
 const scoped = (name: string) => `${project}-check-${name}`;
 async function cleanup() {
-  const containers = await command(["ps", "-aq", "--filter", `label=${label}`]);
+  const containers = await command(["ps", "-aq", "--filter", `label=${label()}`]);
   if (containers) await command(["rm", "-f", "-v", ...containers.split("\n")]);
-  const networks = await command(["network", "ls", "-q", "--filter", `label=${label}`]);
+  const networks = await command(["network", "ls", "-q", "--filter", `label=${label()}`]);
   if (networks) await command(["network", "rm", ...networks.split("\n")]);
 }
 
@@ -68,37 +70,43 @@ const peers = {
   proxy: ["data", "telemetry", "control", "egress", "sandbox-run"],
   sandbox: ["sandbox-run"],
   other: ["sandbox-other"],
+  insider: ["temporal-db"], // no service's place: it shows the isolated addresses are live
 };
 type Peer = keyof typeof peers;
-// Linux needs the mapping to name the host. A sandbox gets it everywhere, to show it opens nothing.
-const mapped: Peer[] = orbstack ? ["sandbox"] : ["worker", "runner", "proxy", "sandbox"];
+type Vantage = Peer | "host";
 
 const failures: string[] = [];
 interface Check {
-  from: Peer;
+  from: Vantage;
   probe: Probe;
   expect: boolean | string;
   what: string;
 }
-async function ask(from: Peer, probes: Probe[]): Promise<(boolean | string)[]> {
+async function ask(from: Vantage, probes: Probe[]): Promise<(boolean | string)[]> {
+  if (from === "host") return Promise.all(probes.map(answer));
   const out = await docker("exec", scoped(from), "node", "/check-peer.ts", "probe", JSON.stringify(probes));
   return JSON.parse(out) as (boolean | string)[];
 }
-/** Answers every check, each peer's in one go. */
-async function answers<T extends { from: Peer; probe: Probe }>(checks: T[]) {
+/** Answers every check at once, each vantage's in one go. */
+async function answers<T extends { from: Vantage; probe: Probe }>(checks: T[]) {
   const results = await Promise.all(
-    (Object.keys(peers) as Peer[]).map(async (from) => {
+    [...new Set(checks.map((c) => c.from))].map(async (from) => {
       const mine = checks.filter((c) => c.from === from);
-      const got = mine.length
-        ? await ask(
-            from,
-            mine.map((c) => c.probe),
-          )
-        : [];
+      const got = await ask(
+        from,
+        mine.map((c) => c.probe),
+      );
       return mine.map((check, i) => ({ check, got: got[i] }));
     }),
   );
   return results.flat();
+}
+function judge(results: { check: Check; got: boolean | string | undefined }[]) {
+  for (const { check, got } of results) {
+    // For a name, only whether it resolved matters, not to what.
+    const seen = check.probe.kind === "resolve" ? got !== "" : got;
+    if (seen !== check.expect) failures.push(check.what);
+  }
 }
 
 // Stand-ins for a model server on the host: one on loopback, and on Linux one on the
@@ -110,18 +118,46 @@ async function listener(address: string) {
   return (server.address() as AddressInfo).port;
 }
 
+// The stack's listeners, and for each a vantage that may reach it by name.
+const services = {
+  postgres: { ports: [5432], witness: "api" },
+  temporal: { ports: [7233, 7243], witness: "runner" },
+  "temporal-ui": { ports: [8080], witness: "runner" },
+  nats: { ports: [4222], witness: "api" },
+  jaeger: { ports: [4317, 4318, 16686], witness: "api" },
+} satisfies Record<string, { ports: number[]; witness: Peer }>;
+type Service = keyof typeof services;
+const names = Object.keys(services) as Service[];
+
 async function matrix() {
+  const config = JSON.parse(await docker("compose", "config", "--format", "json")) as {
+    name: string;
+    services: Record<
+      string,
+      { image: string; networks?: Record<string, unknown>; environment?: Record<string, string> }
+    >;
+  };
+  engine = await docker("info", "--format", "{{.OperatingSystem}}");
+  orbstack = engine === "OrbStack";
+  if (!orbstack && (process.platform !== "linux" || engine === "Docker Desktop")) {
+    throw new Refusal(`access rules are known for OrbStack and Linux Docker Engine only, not ${engine}`);
+  }
+  project = config.name;
+  // Linux needs the mapping to name the host. A sandbox gets it everywhere, to show it opens nothing.
+  const mapped: Peer[] = orbstack ? ["sandbox"] : ["worker", "runner", "proxy", "sandbox"];
+
   await cleanup(); // an interrupted run may have left its containers
   const loopback = await listener("127.0.0.1");
-  const gateway = orbstack
-    ? loopback
-    : await listener(await docker("network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"));
+  const bridge = orbstack
+    ? "127.0.0.1"
+    : await docker("network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}");
+  const gateway = orbstack ? loopback : await listener(bridge);
   const model = `host.docker.internal:${gateway}`;
   const token = randomUUID();
   const revoked = randomUUID();
 
   for (const [name, options] of Object.entries(temporary)) {
-    await docker("network", "create", "--label", label, ...options, scoped(name));
+    await docker("network", "create", "--label", label(), ...options, scoped(name));
   }
   const image = config.services["trace-gate"]?.image ?? "";
   const started = await Promise.allSettled(
@@ -133,7 +169,7 @@ async function matrix() {
         "--name",
         scoped(peer),
         "--label",
-        label,
+        label(),
         "--cap-drop",
         "ALL",
         "--security-opt",
@@ -153,8 +189,8 @@ async function matrix() {
     ),
   );
   // Settled first, so that a failure cannot leave a container starting behind cleanup's back.
-  const refused = started.find((result) => result.status === "rejected");
-  if (refused) throw refused.reason;
+  const rejected = started.find((result) => result.status === "rejected");
+  if (rejected) throw rejected.reason;
   for (const [peer, port] of [
     ["proxy", 3128],
     ["other", 9000],
@@ -166,106 +202,162 @@ async function matrix() {
     if (!listening) throw new Error(`the temporary ${peer} did not start listening`);
   }
 
-  // Every address of every stack service, on each of its networks.
+  // Every address of every stack service, on each network it is configured to join.
   const ids = (await docker("compose", "ps", "-q")).split("\n");
   const inspected = JSON.parse(await docker("inspect", ...ids, scoped("other"))) as {
     Config: { Labels: Record<string, string> };
     NetworkSettings: { Networks: Record<string, { IPAddress: string }> };
   }[];
-  const addresses: Record<string, Record<string, string>> = {};
-  for (const { Config, NetworkSettings } of inspected) {
-    addresses[Config.Labels["com.docker.compose.service"] ?? "other"] = Object.fromEntries(
-      Object.entries(NetworkSettings.Networks).map(([network, at]) => [network, at.IPAddress]),
-    );
-  }
-  const ips = (service: string) => Object.values(addresses[service] ?? {}).filter(Boolean);
-  const [hostIp] = (await ask("runner", [{ kind: "resolve", host: "host.docker.internal" }])) as [string];
-  if (!hostIp) throw new Error("host.docker.internal does not resolve for the runner");
-
-  const services: Record<string, number[]> = {
-    postgres: [5432],
-    temporal: [7233, 7243],
-    "temporal-ui": [8080],
-    nats: [4222],
-    jaeger: [4317, 4318, 16686],
+  const live = new Map(
+    inspected.map((c) => [c.Config.Labels["com.docker.compose.service"] ?? "other", c.NetworkSettings.Networks]),
+  );
+  const address = (service: string, key: string, network: string) => {
+    const ip = live.get(service)?.[network]?.IPAddress;
+    if (!ip) throw new Refusal(`no address for ${service} on ${key}, so a refused path there would prove nothing`);
+    return ip;
   };
-  const published: Record<string, number[]> = {};
-  for (const [service, ports] of Object.entries(services)) {
-    published[service] = [];
-    for (const port of ports.filter((p) => p !== 7243)) {
-      const at = await docker("compose", "port", service, String(port));
-      published[service].push(Number(at.split(":").pop()));
+  const addresses = names.map(
+    (service) =>
+      [
+        service,
+        Object.keys(config.services[service]?.networks ?? {}).map(
+          (key) => [key, address(service, key, `${project}_${key}`)] as const,
+        ),
+      ] as const,
+  );
+  const ips = new Map(addresses);
+  const otherIp = address("other", "its sandbox network", scoped("sandbox-other"));
+  const [hostIp] = (await ask("runner", [{ kind: "resolve", host: "host.docker.internal" }])) as [string];
+  if (!hostIp) throw new Refusal("host.docker.internal does not resolve for the runner");
+
+  const published: { service: Service; port: number; at: number }[] = [];
+  for (const service of names) {
+    for (const port of services[service].ports.filter((p) => p !== 7243)) {
+      const at = Number((await docker("compose", "port", service, String(port))).split(":").pop());
+      if (!at) throw new Refusal(`no published port for ${service}:${port}`);
+      published.push({ service, port, at });
     }
   }
 
   const checks: Check[] = [];
-  const tcp = (from: Peer, host: string, port: number, expect: boolean, what = `${host}:${port}`) =>
-    checks.push({ from, probe: { kind: "tcp", host, port }, expect, what: `${from} -> ${what}` });
+  const tcp = (from: Vantage, host: string, port: number, expect: boolean, what: string) =>
+    checks.push({ from, probe: { kind: "tcp", host, port }, expect, what });
+  const refused = (from: Vantage, host: string, port: number, target: string) =>
+    tcp(from, host, port, false, `${from} must not reach ${target}`);
+  const control = (from: Vantage, host: string, port: number, target: string) =>
+    tcp(from, host, port, true, `control: ${from} must reach ${target}`);
+  const resolves = (from: Vantage, host: string, expect: boolean, what: string) =>
+    checks.push({ from, probe: { kind: "resolve", host }, expect, what });
   // Every way to a service: its name, each of its addresses, and its published ports.
-  const ways = (service: string) => [
-    ...[service, ...ips(service)].flatMap((host) => (services[service] ?? []).map((port) => ({ host, port }))),
-    ...["host.docker.internal", hostIp].flatMap((host) => (published[service] ?? []).map((port) => ({ host, port }))),
+  const ways = (service: Service) => [
+    ...services[service].ports.flatMap((port) => [
+      { host: service as string, port, target: `${service}:${port} by name` },
+      ...(ips.get(service) ?? []).map(([key, host]) => ({
+        host,
+        port,
+        target: `${service}:${port} by its address on ${key}`,
+      })),
+    ]),
+    ...published
+      .filter((p) => p.service === service)
+      .flatMap(({ port, at }) => [
+        { host: "host.docker.internal", port: at, target: `${service}:${port} published, by the host name` },
+        { host: hostIp, port: at, target: `${service}:${port} published, by the host address` },
+      ]),
   ];
-  const closed = (from: Peer, ...targets: string[]) => {
-    for (const { host, port } of targets.flatMap(ways)) tcp(from, host, port, false);
+  const closed = (from: Peer, ...targets: Service[]) => {
+    for (const { host, port, target } of targets.flatMap(ways)) refused(from, host, port, target);
   };
 
-  // Allowed paths, which also prove that a probe can succeed.
-  for (const [service, port] of [
-    ["postgres", 5432],
-    ["nats", 4222],
-    ["jaeger", 4318],
-  ] as const) {
-    tcp("api", service, port, true);
+  // Controls: every listener answers by name and on its published port, and the host
+  // stand-ins answer the host.
+  for (const service of names) {
+    for (const port of services[service].ports) {
+      control(services[service].witness, service, port, `${service}:${port} by name`);
+    }
   }
-  tcp("runner", "temporal", 7233, true);
-  tcp("runner", "jaeger", 4318, true);
+  for (const { service, port, at } of published) control("host", "127.0.0.1", at, `${service}:${port} published`);
+  control("host", "127.0.0.1", loopback, "the host listener on loopback");
+  control("host", bridge, gateway, "the host model address");
+
+  // Allowed paths.
+  control("api", "jaeger", 4318, "jaeger:4318");
+  control("runner", "jaeger", 4318, "jaeger:4318");
 
   // Internal-only services reach neither Temporal nor anything off their networks.
+  resolves(
+    "runner",
+    "example.com",
+    true,
+    "control: the runner must resolve an upstream name (is this machine offline?)",
+  );
   for (const from of ["api", "supervisor", "migrate"] as const) {
     closed(from, "temporal", "temporal-ui");
-    tcp(from, "host.docker.internal", loopback, false);
-    tcp(from, hostIp, loopback, false);
-    tcp(from, hostIp, gateway, false);
-    checks.push({
-      from,
-      probe: { kind: "resolve", host: "example.com" },
-      expect: "",
-      what: `${from} resolves an upstream name`,
-    });
+    refused(from, "host.docker.internal", loopback, "the host listener by the host name");
+    refused(from, hostIp, loopback, "the host listener on loopback");
+    refused(from, hostIp, gateway, "the host model address");
+    resolves(from, "example.com", false, `${from} must not resolve an upstream name`);
   }
 
-  // A sandbox reaches no service, host, other run or upstream name.
-  closed("sandbox", ...Object.keys(services));
+  // A sandbox reaches no service, host or name outside its run.
+  closed("sandbox", ...names);
   for (const host of ["host.docker.internal", hostIp]) {
-    for (const port of new Set([loopback, gateway])) tcp("sandbox", host, port, false);
+    for (const port of new Set([loopback, gateway])) refused("sandbox", host, port, "a listener on the host");
   }
-  const [otherIp = ""] = ips("other");
-  tcp("other", otherIp, 9000, true);
-  tcp("sandbox", otherIp, 9000, false, "another run's sandbox");
-  for (const host of ["postgres", "temporal", scoped("other"), "example.com"]) {
-    checks.push({ from: "sandbox", probe: { kind: "resolve", host }, expect: "", what: `sandbox resolves ${host}` });
+  resolves("api", "postgres", true, "control: api must resolve postgres");
+  resolves("runner", "temporal", true, "control: runner must resolve temporal");
+  resolves("other", scoped("other"), true, "control: the other sandbox must resolve its own name");
+  for (const [host, what] of [
+    ["postgres", "postgres"],
+    ["temporal", "temporal"],
+    [scoped("other"), "the other run's sandbox"],
+    ["example.com", "an upstream name"],
+  ] as const) {
+    resolves("sandbox", host, false, `sandbox must not resolve ${what}`);
   }
 
-  // Nothing outside an isolated network reaches an address on it.
-  const sealed = [
-    [addresses.postgres?.[`${project}_temporal-db`], 5432],
-    [addresses.temporal?.[`${project}_temporal-db`], 7233],
-  ] as const;
-  for (const [ip, port] of sealed) {
-    if (!ip) throw new Error("no address on temporal-db to probe");
-    for (const from of Object.keys(peers) as Peer[]) tcp(from, ip, port, false, `isolated ${ip}:${port}`);
+  // Nothing outside an isolated network reaches an address on it, another run's sandbox
+  // included. The host is probed on Linux only: OrbStack gives it a route to only some
+  // bridges, so there a refusal would not show isolation. Its gateway mode is read instead.
+  for (const key of ["temporal-db", "control", "sandbox-run", "sandbox-other"]) {
+    const mode = await docker(
+      "network",
+      "inspect",
+      key in temporary ? scoped(key) : `${project}_${key}`,
+      "-f",
+      '{{index .Options "com.docker.network.bridge.gateway_mode_ipv4"}}',
+    );
+    if (mode !== "isolated") failures.push(`${key}: gateway_mode_ipv4 is not isolated`);
+  }
+  if (!orbstack) {
+    control("host", address("postgres", "data", `${project}_data`), 5432, "postgres on the internal data network");
+  }
+  const temporalDb = (service: Service) => address(service, "temporal-db", `${project}_temporal-db`);
+  const outside: Vantage[] = [...(Object.keys(peers) as Peer[]), ...(orbstack ? [] : (["host"] as const))];
+  for (const [host, port, witness, target] of [
+    [temporalDb("postgres"), 5432, "insider", "postgres on the isolated temporal-db"],
+    [temporalDb("temporal"), 7233, "insider", "temporal on the isolated temporal-db"],
+    [otherIp, 9000, "other", "another run's sandbox"],
+  ] as const) {
+    control(witness, host, port, target);
+    for (const from of outside) if (from !== witness) refused(from, host, port, target);
   }
 
   // The host's model server: OrbStack reaches loopback, Linux only the gateway.
   for (const from of ["runner", "worker"] as const) {
-    tcp(from, "host.docker.internal", loopback, orbstack, "a host listener on loopback");
-    tcp(from, "host.docker.internal", gateway, true, "the host model address");
+    tcp(
+      from,
+      "host.docker.internal",
+      loopback,
+      orbstack,
+      `${from} must ${orbstack ? "" : "not "}reach a host listener on loopback`,
+    );
+    control(from, "host.docker.internal", gateway, "the host model address");
   }
 
   // The sandbox's one way out.
   for (const [what, held, target, status] of [
-    ["an allowed destination", token, model, "200"],
+    ["to an allowed destination", token, model, "200"],
     ["with a wrong token", "wrong", model, "407"],
     ["for a revoked run", revoked, model, "403"],
     ["to a forbidden destination", token, "temporal:7233", "403"],
@@ -274,17 +366,7 @@ async function matrix() {
       from: "sandbox",
       probe: { kind: "tunnel", proxy: scoped("proxy"), token: held, target },
       expect: status,
-      what: `sandbox CONNECT ${what}`,
-    });
-  }
-
-  // Where a socket is reachable, the server still wants a login.
-  for (const kind of ["postgres", "nats"] as const) {
-    checks.push({
-      from: "worker",
-      probe: { kind, host: kind },
-      expect: true,
-      what: `${kind} refuses a session without a login`,
+      what: `sandbox CONNECT ${what} must get ${status}`,
     });
   }
 
@@ -296,46 +378,53 @@ async function matrix() {
     { from: "proxy", to: "temporal-ui" },
   ] as const;
   const crossings = unshared.flatMap(({ from, to }) =>
-    ways(to).map(({ host, port }) => ({ from, to, probe: { kind: "tcp", host, port } as const })),
+    ways(to).map(({ host, port, target }) => ({
+      from,
+      to,
+      target,
+      probe: { kind: "tcp", host, port } as const,
+    })),
   );
 
   const [ruled, crossed] = await Promise.all([answers(checks), answers(crossings)]);
-  for (const { check, got } of ruled) {
-    if (got !== check.expect) {
-      failures.push(`${check.what}: expected ${JSON.stringify(check.expect)}, got ${JSON.stringify(got)}`);
-    }
-  }
-  for (const [ip, port] of sealed) {
-    const socket = open({ host: ip ?? "", port });
-    const reached = await new Promise<boolean>((resolve) => {
-      socket.setTimeout(1500, () => resolve(false));
-      socket.on("connect", () => resolve(true)).on("error", () => resolve(false));
-    });
-    socket.destroy();
-    if (reached) failures.push(`host -> isolated ${ip}:${port}: expected closed`);
-  }
-  const reachable = new Set<string>();
-  for (const { check, got } of crossed) {
-    if (got !== true) continue;
-    if (orbstack) reachable.add(`${check.from} -> ${check.to}`);
-    else failures.push(`${check.from} -> ${check.to} at ${check.probe.host}:${check.probe.port}: expected closed`);
-  }
+  judge(ruled);
+  const open = crossed.filter(({ got }) => got === true).map(({ check }) => check);
+  if (!orbstack) for (const { from, target } of open) failures.push(`${from} must not reach ${target}`);
+
+  // Wherever a client can open a socket to a server with logins, the server asks for one:
+  // the worker on its own network, and the runner at every address it got through to.
+  const database = config.services.postgres?.environment?.POSTGRES_DB;
+  if (!database) throw new Refusal("postgres has no POSTGRES_DB");
+  const session = (from: Peer, to: "postgres" | "nats", host: string, port: number, target: string): Check => ({
+    from,
+    probe: to === "postgres" ? { kind: to, host, port, database } : { kind: to, host, port },
+    expect: true,
+    what: `a session without a login from ${from} to ${target} must be asked for one`,
+  });
+  judge(
+    await answers([
+      session("worker", "postgres", "postgres", 5432, "postgres:5432 by name"),
+      session("worker", "nats", "nats", 4222, "nats:4222 by name"),
+      ...open.flatMap(({ from, to, probe, target }) =>
+        from === "runner" && (to === "postgres" || to === "nats")
+          ? [session(from, to, probe.host, probe.port, target)]
+          : [],
+      ),
+    ]),
+  );
 
   if (failures.length) return;
-  const [upstream] = (await ask("runner", [{ kind: "resolve", host: "example.com" }])) as [string];
   console.log(`ok    networks: access rules hold on ${engine}; host model at host.docker.internal`);
-  if (reachable.size) console.log(`      OrbStack also opens (accepted): ${[...reachable].sort().join(", ")}`);
-  if (!upstream) console.log("      offline: the refused upstream lookups had no successful control");
+  const accepted = [...new Set(open.map(({ from, to }) => `${from} -> ${to}`))].sort();
+  if (accepted.length) console.log(`      OrbStack also opens (accepted): ${accepted.join(", ")}`);
 }
 
 try {
   await matrix();
 } catch (error) {
-  // A failed command repeats its arguments, so only Docker's own message is shown.
-  const { stderr, message } = error as { stderr?: string; message: string };
-  failures.push(stderr?.trim() || (stderr === undefined ? message : "a docker command failed"));
+  failures.push(error instanceof Refusal ? error.message : "the access checks could not run");
 } finally {
-  await cleanup();
+  if (project) await cleanup().catch(() => failures.push("could not remove the temporary containers and networks"));
 }
 for (const failure of failures) console.error(`FAIL  networks: ${failure}`);
 process.exitCode = interrupted ? 130 : failures.length ? 1 : 0;

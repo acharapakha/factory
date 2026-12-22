@@ -9,7 +9,9 @@ export COMPOSE_PROJECT_NAME NATS_PORT=0
 compose=(docker compose -f "$here/compose.yaml")
 runtime="$here/.runtime/$COMPOSE_PROJECT_NAME"
 
+# The cleanup reads these: none may come from the caller's environment.
 stack_mode=0
+second="" # set only once this run is about to create a second project
 # CI runs the stack smoke check once and reuses its accounts for recovery.
 if [[ ${1:-} == --stack ]]; then
   stack_mode=1
@@ -17,8 +19,6 @@ if [[ ${1:-} == --stack ]]; then
   export OTLP_GRPC_PORT=0 OTLP_HTTP_PORT=0 JAEGER_UI_PORT=0
   up=(pnpm stack:up)
   smoke=(pnpm stack:check)
-  # A second checkout of the same stack, differing only in its project name.
-  second="$COMPOSE_PROJECT_NAME-b"
   wipe=(pnpm stack:reset)
 else
   up=("${compose[@]}" up -d --wait nats)
@@ -30,7 +30,7 @@ cleanup() {
   local result=$?
   if (( result != 0 )); then "${compose[@]}" logs --no-color --tail 100 >&2 || true; fi
   if (( stack_mode == 0 )); then rm -rf "$runtime"; fi
-  if [[ -n ${second:-} ]]; then COMPOSE_PROJECT_NAME="$second" pnpm stack:reset >/dev/null 2>&1 || true; fi
+  if [[ -n $second ]]; then COMPOSE_PROJECT_NAME="$second" pnpm stack:reset >/dev/null 2>&1 || true; fi
   "${wipe[@]}" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -56,24 +56,68 @@ broker="$("${compose[@]}" ps -q nats)"
 started="$(docker inspect -f '{{.State.StartedAt}}' "$broker")"
 [[ "$(docker inspect -f '{{if index .NetworkSettings.Ports "8222/tcp"}}yes{{else}}no{{end}}' "$broker")" == no ]] ||
   fail "published monitoring port"
-"${smoke[@]}"
-[[ "$(docker inspect -f '{{.State.StartedAt}}' "$broker")" == "$started" ]] || fail "broker restarted during push"
+# Each container of a project, with its start time: a replaced or restarted one shows.
+containers() {
+  docker ps -aq --filter "label=com.docker.compose.project=$1" |
+    xargs docker inspect -f '{{.Id}} {{.State.StartedAt}}' | sort
+}
+# Every container of a project sits only on that project's networks.
+own_networks() {
+  local names
+  # The template is Docker's, not the shell's.
+  # shellcheck disable=SC2016
+  names="$(docker ps -q --filter "label=com.docker.compose.project=$1" |
+    xargs docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}')"
+  [[ -n "$names" ]] && ! grep -v -e "^$1_" -e '^$' <<<"$names"
+}
+# probe <from project> <to project>: which of the second one's internal listeners answer
+# a temporary container on the first one's internal networks.
+probe() {
+  local targets="" service port network id ip image
+  # The stack's own Node image, taken from the trace gate that runs it.
+  image="$(docker inspect -f '{{.Config.Image}}' "$COMPOSE_PROJECT_NAME-trace-gate-1")"
+  for service in postgres:5432:data nats:4222:data temporal:7233:orchestration jaeger:4318:telemetry; do
+    IFS=: read -r service port network <<<"$service"
+    id="$(docker ps -q --filter "label=com.docker.compose.project=$2" --filter "label=com.docker.compose.service=$service")"
+    ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$2_$network\").IPAddress}}" "$id")"
+    [[ -n "$ip" ]] || fail "no address for $service on $network"
+    targets+="${targets:+,}{\"kind\":\"tcp\",\"host\":\"$ip\",\"port\":$port}"
+  done
+  docker run --rm --cap-drop ALL --security-opt no-new-privileges:true \
+    --network "$1_data" --network "$1_orchestration" --network "$1_telemetry" \
+    -v "$here/check-peer.ts:/check-peer.ts:ro" "$image" node /check-peer.ts probe "[$targets]"
+}
 
-# Two checkouts run side by side: both pass the whole check at once, and wiping one
-# leaves the other's containers, data and exported credentials alone.
-if (( stack_mode == 1 )); then
+if (( stack_mode == 0 )); then
+  "${smoke[@]}"
+else
+  # Two checkouts run side by side: both pass the whole check at once, neither reaches
+  # the other, and wiping one leaves the other's containers and credentials alone.
+  before="$(containers "$COMPOSE_PROJECT_NAME")"
+  second="$COMPOSE_PROJECT_NAME-b"
   COMPOSE_PROJECT_NAME="$second" pnpm stack:up
   COMPOSE_PROJECT_NAME="$second" pnpm stack:check &
   other=$!
-  "${smoke[@]}" || fail "the first stack failed its check next to a second one"
-  wait "$other" || fail "the second stack failed its check"
+  status=0
+  "${smoke[@]}" || status=1
+  wait "$other" || status=1
+  (( status == 0 )) || fail "a stack failed its check next to a second one"
   [[ -d "$runtime" && -d "$here/.runtime/$second" ]] || fail "the stacks do not have their own .runtime"
-  running="$("${compose[@]}" ps -q | sort)"
+  for project in "$COMPOSE_PROJECT_NAME" "$second"; do
+    own_networks "$project" || fail "a container of $project is on another project's network"
+  done
+  for pair in "$COMPOSE_PROJECT_NAME $second" "$second $COMPOSE_PROJECT_NAME"; do
+    read -r from to <<<"$pair"
+    # The control: the same listeners answer from their own project.
+    [[ "$(probe "$to" "$to")" == "[true,true,true,true]" ]] || fail "$to does not answer its own networks"
+    [[ "$(probe "$from" "$to")" == "[false,false,false,false]" ]] || fail "$from reaches $to"
+  done
   COMPOSE_PROJECT_NAME="$second" pnpm stack:reset
-  [[ "$("${compose[@]}" ps -q | sort)" == "$running" && -d "$runtime" && ! -e "$here/.runtime/$second" ]] ||
-    fail "resetting the second stack touched the first"
-  echo "ok    stack: two checkouts pass side by side and reset alone"
+  [[ "$(containers "$COMPOSE_PROJECT_NAME")" == "$before" && -d "$runtime" && ! -e "$here/.runtime/$second" ]] ||
+    fail "the second stack's run or reset touched the first"
+  echo "ok    stack: two checkouts pass side by side, stay apart and reset alone"
 fi
+[[ "$(docker inspect -f '{{.State.StartedAt}}' "$broker")" == "$started" ]] || fail "broker restarted during push"
 
 # No new claims or replacement keys should be needed after a recreate.
 "${compose[@]}" up -d --wait --force-recreate nats
