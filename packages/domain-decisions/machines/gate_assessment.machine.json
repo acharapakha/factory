@@ -1,0 +1,31 @@
+{
+  "description": "Ship and deployment gate assessment",
+  "initial": "loading",
+  "states": ["loading", "ruling", "failed", "owner_required"],
+  "final": ["failed", "owner_required"],
+  "events": ["inputs_loaded", "rules_applied"],
+  "transitions": [
+    {
+      "from": "loading",
+      "event": "inputs_loaded",
+      "to": "ruling",
+      "guard": "inputs_bound"
+    },
+    {
+      "from": "loading",
+      "event": "inputs_loaded",
+      "to": "failed"
+    },
+    {
+      "from": "ruling",
+      "event": "rules_applied",
+      "to": "failed",
+      "guard": "blocking_finding"
+    },
+    {
+      "from": "ruling",
+      "event": "rules_applied",
+      "to": "owner_required"
+    }
+  ]
+}

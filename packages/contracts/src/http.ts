@@ -46,6 +46,17 @@ export function segment(value: unknown): string {
   return encodeURIComponent(value);
 }
 
+function hasNoStore(response: Response): boolean {
+  const cacheControl = response.headers.get("Cache-Control");
+  // Commas inside quoted directive values do not separate directives.
+  return (
+    cacheControl
+      ?.replace(/"(?:[^"\\]|\\.)*(?:"|\\?$)/g, '""')
+      .split(",")
+      .some((directive) => directive.trim().toLowerCase() === "no-store") ?? false
+  );
+}
+
 export function transport({
   baseUrl,
   token,
@@ -73,6 +84,7 @@ export function transport({
     call: CallOptions = {},
     matches?: (result: T) => boolean,
     body?: unknown,
+    noStore = false,
   ): Promise<T> {
     const signal = deadline(clientSignal, call, 30_000);
     signal.throwIfAborted();
@@ -89,12 +101,17 @@ export function transport({
       redirect: "error",
       credentials: "omit",
       signal,
+      ...(noStore ? { cache: "no-store" } : {}),
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const media = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
     const failed = response.status >= 400;
     const invalid = failed ? "Invalid problem response" : "Invalid API response";
-    if (failed ? media !== "application/problem+json" : response.status !== status || media !== "application/json") {
+    if (
+      failed
+        ? media !== "application/problem+json"
+        : response.status !== status || media !== "application/json" || (noStore && !hasNoStore(response))
+    ) {
       void response.body?.cancel().catch(() => undefined);
       throw new Error(invalid);
     }
