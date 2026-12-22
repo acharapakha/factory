@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:StepNotificationRequest:1
+title: StepNotificationRequest
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Input to humanDesk.notifyStep.v1: notify the assigned human about a pending human step.
+type: object
+additionalProperties: false
+required: [projectId, stepId, assigneeRef, channelRef]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  assigneeRef: { $ref: "urn:factory:common:Id:1" }
+  channelRef: { $ref: "urn:factory:common:Id:1" }

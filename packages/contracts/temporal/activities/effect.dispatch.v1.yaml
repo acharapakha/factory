@@ -1,0 +1,21 @@
+id: effect.dispatch.v1
+kind: activity
+execution: control
+owner: broker
+callers:
+  - pipeline.WorkItemWorkflow
+  - humanDesk.HumanStepWorkflow
+  - promotion.PromotionWorkflow
+input: urn:factory:effects:StepDispatchRequest:1
+output: urn:factory:effects:StepDisposition:1
+identity: stepKey
+authority: policyDecision
+evidence:
+  - StepDispatched
+failures:
+  - invalid_request
+  - attempt_superseded
+  - access_denied
+  - POLICY_STORE_UNAVAILABLE
+lifecycle: published
+version: 1.0.0

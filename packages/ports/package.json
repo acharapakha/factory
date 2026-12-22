@@ -8,6 +8,8 @@
   "exports": {
     "./secret-store": "./src/secret-store/index.ts",
     "./secret-store/conformance": "./src/secret-store/conformance.ts",
+    "./worker-runtime": "./src/worker-runtime/index.ts",
+    "./worker-runtime/conformance": "./src/worker-runtime/conformance.ts",
     "./container-runtime": "./src/container-runtime/index.ts"
   },
   "scripts": {

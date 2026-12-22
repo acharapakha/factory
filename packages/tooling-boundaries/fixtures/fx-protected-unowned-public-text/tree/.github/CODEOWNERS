@@ -10,3 +10,4 @@
 /packages/contracts/scripts/frozen.ts @fixture-owner
 /packages/contracts/settings/keys.yaml @fixture-owner
 /packages/domain-policy/** @fixture-owner
+/pnpm-workspace.yaml @fixture-owner
