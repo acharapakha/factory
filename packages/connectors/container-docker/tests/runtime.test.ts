@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -175,7 +175,7 @@ function setup(t: TestContext, extra: Partial<DockerRuntimeOptions> = {}) {
   const dataRoot = realpathSync(mkdtempSync(join(tmpdir(), "runtime-")));
   t.after(() => rmSync(dataRoot, { recursive: true, force: true }));
   const project = join(dataRoot, "projects/p");
-  const home = join(project, "harness-home/agy/a");
+  const home = join(project, "runs/r/home/a");
   for (const dir of [home, join(project, "runs/r/workspace")]) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const daemon = new Daemon();
   const options: DockerRuntimeOptions = {
@@ -296,6 +296,22 @@ for (const [what, change] of [
     assert.deepEqual(daemon.removed(), []);
   });
 }
+
+// Why: the digests are compared at the create, and the host writes the folder. A later change must not start.
+test("a skill changed after the create stops the start", async (t) => {
+  const { daemon, runtime, home } = setup(t);
+  const skill = join(home, "../../skills/review");
+  mkdirSync(skill, { recursive: true, mode: 0o700 });
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+  const digest = `sha256:${sha(`${sha("one")} - SKILL.md\n`)}`;
+  writeFileSync(join(skill, "SKILL.md"), "one", { mode: 0o444 });
+  const { id } = value((await sandbox(runtime, { skills: [{ skillId: "review", digest }] })).box);
+  rmSync(join(skill, "SKILL.md"));
+  writeFileSync(join(skill, "SKILL.md"), "two", { mode: 0o444 });
+  const refused = error(await runtime.start(id, scope));
+  assert.ok(refused.kind === "policy_violation" && refused.rule === "skills");
+  assert.ok(!daemon.did(`POST /containers/${id}/start`));
+});
 
 // Why: an ID alone must not reach another owner's object, whatever its own labels say.
 test("a complete object of another scope is refused", async (t) => {

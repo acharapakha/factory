@@ -118,18 +118,15 @@ async function inside(container: string, argv: readonly string[], stdin = "", se
 /** A project on a real engine, whose sandboxes start with a login in their home. */
 async function project(t: TestContext, provider: ProviderKind) {
   const execs: Record<string, unknown>[] = [];
-  const { runtime, mounts, dispose } = await docker(
-    {
-      transport: (request) => {
-        if (/^\/containers\/\w+\/exec$/.test(request.path)) {
-          assert.ok(isRecord(request.body));
-          execs.push(request.body);
-        }
-        return httpTransport(request);
-      },
+  const { runtime, mounts, dispose } = await docker({
+    transport: (request) => {
+      if (/^\/containers\/\w+\/exec$/.test(request.path)) {
+        assert.ok(isRecord(request.body));
+        execs.push(request.body);
+      }
+      return httpTransport(request);
     },
-    provider,
-  );
+  });
   t.after(dispose);
   async function start(run: {
     readonly profileClass: SandboxProfileClass;
@@ -627,10 +624,10 @@ test("a sandbox's resolver forwards no query", async (t) => {
   assert.ok(!log.includes(kept), log.join(" "));
 });
 
-// Why: a login belongs to one assignment. Another run must not find it, even in the same project at the same
-// time, while the run that continues the assignment must, or it would need a second login.
+// Why: a login belongs to one run. No other run may find it, not even one of the same project at the same time or
+// the one that continues the assignment.
 for (const profileClass of ["sandbox-agy", "sandbox-codex"] as const) {
-  test(`${profileClass}: a login stays with its assignment while two runs share a project`, async (t) => {
+  test(`${profileClass}: a login stays with its run while two runs share a project`, async (t) => {
     const { provider, login } = table[profileClass];
     const { runtime, start } = await project(t, provider);
     const values = [synthetic(), synthetic()] as const;
@@ -704,7 +701,7 @@ for (const profileClass of ["sandbox-agy", "sandbox-codex"] as const) {
 
     assert.ok((await runtime.stop(lead.id, lead.scope)).ok);
     const successor = await start({ profileClass, runId: "successor", assignmentId: "lead", marker: markers[2] });
-    assert.deepEqual(await search(successor.id), [own, [], [], [], marked]);
+    assert.deepEqual(await search(successor.id), [[], [], [], [], marked]);
   });
 }
 

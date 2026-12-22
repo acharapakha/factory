@@ -1,0 +1,423 @@
+import assert from "node:assert/strict";
+import {
+  type ApprovalScope,
+  type ApprovalStepScope,
+  type StepDispatchRequest,
+  validateEffectProposal,
+} from "@acharapakha/factory-contracts";
+import { approvalScopeDigest, digest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import type { Instant } from "@acharapakha/factory-contracts/kernel";
+import {
+  CODE_HOST_EFFECT_CLASSES,
+  CODE_HOST_REACH_FACTS,
+  type CodeHostEffectClass,
+  type CodeHostLiveFacts,
+  type CodeHostLiveFactsTarget,
+  type MergePrRequest,
+  type OpenPrRequest,
+  type PushBranchRequest,
+  type UpdatePrRequest,
+} from "@acharapakha/factory-ports/code-host";
+import {
+  type BrokerAccess,
+  type BrokerApproval,
+  type BrokerDependencies,
+  type BrokerHost,
+  type BrokerOperation,
+  type BrokerStore,
+  type BrokerTransaction,
+  brokerActivities,
+  type ShipSource,
+} from "../src/activities/index.ts";
+
+export const head = "1".repeat(40);
+export const base = "2".repeat(40);
+export const old = "3".repeat(40);
+export const merged = "4".repeat(40);
+const repo = { owner: "org", name: "repo", defaultBranch: "main" };
+const branch = "work/topic";
+const now = "2026-01-01T00:00:00.000Z";
+const probes = {
+  git_push: "ref_equals_sha",
+  open_pr: "pr_exists_matching",
+  update_pr: "pr_matches_digest",
+  merge: "pr_merged_at_sha",
+} as const;
+
+function proposalFor(existing: boolean) {
+  const step = (stepId: string, action: CodeHostEffectClass, dependsOn: string[]) => ({
+    stepId,
+    dependsOn,
+    targetRef: stepId,
+    expectedTargetState: "target",
+    inputDigest: digest(stepId),
+    destination: {
+      effectClass: action,
+      targetRef: stepId,
+      reach: "local",
+      audience: "caller",
+      shipping: false,
+      triggersExecutor: "no",
+      factsRevision: "caller",
+      checkedAt: now,
+    },
+    actionContract: action,
+    probeContract: probes[action],
+    completionContract: probes[action],
+  });
+  const proposal: unknown = {
+    commandId: "cmd",
+    scope: { projectId: "project", itemId: "item", traversalId: "pass" },
+    operationKey: "ship",
+    effectClass: "merge",
+    inputDigest: digest("ship"),
+    onPartial: "complete_forward",
+    steps: [
+      step("push", "git_push", []),
+      step("pr", existing ? "update_pr" : "open_pr", ["push"]),
+      step("merge", "merge", ["pr"]),
+    ],
+  };
+  assert.ok(validateEffectProposal(proposal));
+  return proposal;
+}
+
+function instant(value: number): value is Instant {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+export class Memory implements BrokerStore {
+  operation: BrokerOperation | null = null;
+  grant: BrokerApproval | null = null;
+  access: BrokerAccess = {
+    identity: "valid",
+    access: "allow",
+    policyRevision: "policy",
+    revocationClear: true,
+    approverEligible: true,
+  };
+  source: ShipSource = {
+    repo,
+    destination: "inside",
+    branch,
+    headRevision: head,
+    baseBranch: "main",
+    baseRevision: base,
+    expectedOldRevision: null,
+    title: "Title",
+    body: "Body",
+    mergeMethod: "merge",
+    requiredChecks: ["test"],
+    labels: { untrusted: true, sensitive: true, uSources: ["source"], sSources: ["repo"] },
+    provenanceDigest: digest("origin"),
+    openPr: null,
+    mirror: { path: "/checked/mirror", headSha: head },
+  };
+  private queue = Promise.resolve();
+  private commands = new Map<string, string>();
+  failCommit = false;
+  afterCommit?: () => Promise<void>;
+
+  async transaction<T>(id: string, work: (tx: BrokerTransaction) => Promise<T>) {
+    const next = Promise.withResolvers<void>();
+    const prior = this.queue;
+    this.queue = next.promise;
+    await prior;
+    try {
+      const commands = new Map(this.commands);
+      const grant = structuredClone(this.grant);
+      const tx: BrokerTransaction = {
+        operation: structuredClone(this.operation?.operationId === id ? this.operation : null),
+        claim: async ({ commandId }) => {
+          if (commands.has(commandId) && commands.get(commandId) !== id) throw new Error("idempotency_conflict");
+          commands.set(commandId, id);
+        },
+        resolve: async () => structuredClone(this.source),
+        lockApproval: async (approvalId) => (grant?.state.scope.approvalId === approvalId ? grant : null),
+        access: async () => this.access,
+      };
+      const answer = await work(tx);
+      if (this.failCommit) {
+        this.failCommit = false;
+        throw new Error("commit_failed");
+      }
+      this.commands = commands;
+      this.operation = structuredClone(tx.operation);
+      this.grant = structuredClone(grant);
+      const hook = this.afterCommit;
+      if (hook) {
+        delete this.afterCommit;
+        next.resolve();
+        await hook();
+      }
+      return answer;
+    } finally {
+      next.resolve();
+    }
+  }
+
+  get op() {
+    assert.ok(this.operation);
+    return this.operation;
+  }
+
+  approve() {
+    const evidenceDigest = digest("evidence");
+    const approval: Omit<ApprovalScope, "scopeDigest"> = {
+      approvalId: "approval",
+      kind: "gate",
+      riskTier: "T3",
+      actorRef: { kind: "service", actorId: "ship", instanceId: "factory" },
+      approverEligibilityRef: "owner",
+      policyRevision: "policy",
+      evidenceRefs: ["ev"],
+      evidenceDigest,
+      steps: this.op.steps.map(({ facts: { headIncludesBase, branchHead, observedAt, checks, ...facts } }) => {
+        const entry: Omit<ApprovalStepScope, "stepScopeDigest"> = { ...facts, evidenceDigest, maximumInvocations: 1 };
+        return { ...entry, stepScopeDigest: stepScopeDigest(entry) };
+      }),
+    };
+    this.grant = {
+      state: { tag: "approved", scope: { ...approval, scopeDigest: approvalScopeDigest(approval) } },
+      rows: [],
+      notifications: [],
+      bindingDigest: this.op.bindingDigest,
+    };
+    return this.grant;
+  }
+}
+
+export function fixture(existing = false) {
+  const store = new Memory();
+  if (existing) {
+    store.source.openPr = 7;
+    store.source.expectedOldRevision = old;
+  }
+  const proposal = proposalFor(existing);
+  const reads: CodeHostLiveFactsTarget[] = [];
+  const sends: (PushBranchRequest | OpenPrRequest | UpdatePrRequest | MergePrRequest)[] = [];
+  const reservations: string[] = [];
+  const remote: {
+    ref: string | null;
+    bodyDigest: ReturnType<typeof digest>;
+    ci: "green" | "failed" | "none" | "pending";
+    checksHead: string;
+    target: string;
+    facts: { -readonly [K in keyof CodeHostLiveFacts]?: CodeHostLiveFacts[K] };
+  } = {
+    ref: store.source.expectedOldRevision,
+    bodyDigest: digest("previous"),
+    ci: "green",
+    checksHead: head,
+    target: "refs/heads/work/topic",
+    facts: {},
+  };
+  const writes = (input: (typeof sends)[number]) => {
+    sends.push(input);
+    reservations.push(store.grant?.rows.find((r) => r.state === "reserved")?.state ?? "missing");
+  };
+  const pr = async (input: OpenPrRequest | UpdatePrRequest) => {
+    writes(input);
+    remote.bodyDigest = input.expectedRepresentationDigest;
+    return {
+      ok: true,
+      value: {
+        prNumber: 7,
+        head: branch,
+        base: "main",
+        headSha: head,
+        state: "open",
+        representationDigest: remote.bodyDigest,
+        url: "https://example.test/7",
+      },
+    } as const;
+  };
+  const host: BrokerHost = {
+    manifest: () =>
+      CODE_HOST_EFFECT_CLASSES.map((effectClass) => ({
+        effectClass,
+        reach_floor: effectClass === "merge" ? "project_active" : "project_inert",
+        shipping: effectClass === "merge",
+        tier: effectClass === "merge" ? "T3" : "T1",
+        caller_controlled: [],
+        live_facts: [...CODE_HOST_REACH_FACTS],
+        triggers_executor: { probe: "workflow_triggers_for_ref", on_unknown: "project_active" },
+        absenceAuthoritativeAfter: "never",
+        probe: probes[effectClass],
+      })),
+    liveFacts: async (input) => {
+      reads.push(input);
+      return {
+        ok: true,
+        value: {
+          checkedAtMs: Date.parse(now),
+          repo_visibility: { status: "known", visibility: "private", ownerType: "Organization", defaultBranch: "main" },
+          audience: { status: "known", members: [], teams: [], appInstallations: [] },
+          integrations: { status: "known", webhooks: [], appInstallations: [] },
+          triggers_executor: { status: "known", triggeredJobs: [] },
+          ref_state: remote.ref
+            ? { status: "known", state: "present", sha: remote.ref }
+            : { status: "known", state: "absent" },
+          branch_protection: { status: "unknown", reason: "missing_permission" },
+          headIncludesBase: { status: "known", headSha: head, baseSha: base, baseBranch: "main", includesBase: true },
+          checks_on_head: {
+            status: "known",
+            checks: {
+              headSha: remote.checksHead,
+              overall: remote.ci,
+              entries: [{ name: "test", kind: "check_run", status: "completed", conclusion: "success" }],
+            },
+          },
+          pr_state: input.prNumber
+            ? {
+                status: "known",
+                pr: {
+                  prNumber: 7,
+                  state: "open",
+                  merged: false,
+                  draft: false,
+                  headRef: branch,
+                  headSha: remote.ref ?? head,
+                  baseRef: "main",
+                  baseSha: base,
+                  title: "Title",
+                  body: "Body",
+                  representationDigest: remote.bodyDigest,
+                },
+              }
+            : { status: "not_applicable" },
+          ...remote.facts,
+        },
+      };
+    },
+    render: ({ payload, proposerLabels }) => {
+      assert.deepEqual(proposerLabels, { untrusted: true, sensitive: true });
+      const body = `Rendered ${payload.body}`;
+      return { ok: true, value: { ...payload, body, safe: true, stripped: [], digest: digest({ ...payload, body }) } };
+    },
+    pushBranch: async (input) => {
+      writes(input);
+      remote.ref = input.headSha;
+      return { ok: true, value: { branch, headSha: head, previousSha: input.expectedOldSha } };
+    },
+    openPr: pr,
+    updatePr: pr,
+    mergePr: async (input) => {
+      writes(input);
+      return {
+        ok: true,
+        value: {
+          prNumber: 7,
+          merged: true,
+          mergeCommitSha: merged,
+          firstParentSha: base,
+          headSha: head,
+          baseRef: "main",
+          representationDigest: remote.bodyDigest,
+        },
+      };
+    },
+    probeRef: async () => ({
+      ok: true,
+      result: {
+        variant: "present_matching",
+        targetId: remote.target,
+        evidence: { probe: "ref_equals_sha", branch, headSha: remote.ref, observedAtMs: Date.parse(now) },
+      },
+    }),
+    probePr: async (input) => ({
+      ok: true,
+      result: {
+        variant: "present_matching",
+        targetId: "org/repo#7",
+        evidence: {
+          probe: input.operationId ? "pr_exists_matching" : "pr_matches_digest",
+          prNumber: 7,
+          baseRef: "main",
+          headSha: head,
+          representationDigest: remote.bodyDigest,
+          observedAtMs: Date.parse(now),
+        },
+      },
+    }),
+    probeMerge: async () => ({
+      ok: true,
+      result: {
+        variant: "present_matching",
+        targetId: "org/repo#7",
+        evidence: {
+          probe: "pr_merged_at_sha",
+          prNumber: 7,
+          baseRef: "main",
+          headSha: head,
+          merged: true,
+          mergeCommitSha: merged,
+          firstParentSha: base,
+          representationDigest: remote.bodyDigest,
+          observedAtMs: Date.parse(now),
+        },
+      },
+    }),
+  };
+  const time = { value: Date.parse(now) };
+  const deps: BrokerDependencies = {
+    store,
+    host,
+    connectorInstanceId: "connector",
+    repositories: [repo],
+    clock: {
+      now: () => {
+        const value = time.value;
+        assert.ok(instant(value));
+        return value;
+      },
+    },
+    audience: () => "project",
+    runner: () => ({ listedRunner: true, probeCurrent: false, destinationsInside: true }),
+  };
+  const api = brokerActivities(deps);
+  let count = 0;
+  function request(stepId = "push"): StepDispatchRequest {
+    const entry = store.grant?.state.scope.steps.find((s) => s.stepId === stepId);
+    return {
+      operationId: store.op.operationId,
+      operationKey: proposal.operationKey,
+      scope: proposal.scope,
+      stepId,
+      dispatchAttemptId: `try-${++count}`,
+      ...(entry ? { approval: { approvalId: "approval", stepScopeDigest: entry.stepScopeDigest } } : {}),
+    };
+  }
+  const dispatch = api["effect.dispatch.v1"];
+  const propose = () => api["effect.propose.v1"](proposal);
+  async function ready() {
+    await propose();
+    store.approve();
+  }
+  const probe = (stepId = "push", from: "observed" | "reconciling" = "observed") =>
+    api["effect.probe.v1"]({ operationId: store.op.operationId, stepId, scope: proposal.scope, from });
+  async function send(stepId: string) {
+    assert.equal((await dispatch(request(stepId))).receiptState, "observed");
+    const proof = await probe(stepId);
+    assert.ok("variant" in proof && proof.variant === "present_matching");
+    return proof;
+  }
+  return {
+    api,
+    store,
+    reads,
+    sends,
+    reservations,
+    host,
+    remote,
+    time,
+    deps,
+    proposal,
+    propose,
+    dispatch,
+    request,
+    ready,
+    probe,
+    send,
+  };
+}

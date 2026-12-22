@@ -1,22 +1,8 @@
-accounting:
-  implementer:
-    - usage.observe.v1
-    - usage.quotaState.v1
-broker:
-  implementer:
-    - effect.dispatch.v1
-    - effect.probe.v1
-    - effect.propose.v1
-    - effect.reconcile.v1
 check-in:
-  implementer:
-    - checkIn.assess.v1
-    - checkIn.prepare.v1
   caller:
     - pipeline.validatorRequested.v1
 context:
   implementer:
-    - context.recordSummary.v1
     - knowledge.recordAdr.v1
 human-desk:
   implementer:
@@ -179,7 +165,6 @@ promotion:
 recovery:
   implementer:
     - recovery.checkDivergence.v1
-    - recovery.ingestJournal.v1
   caller:
     - effect.probe.v1
     - effect.reconcile.v1
@@ -196,7 +181,6 @@ remediation:
 resources:
   implementer:
     - lease.acquire.v1
-    - lease.release.v1
   caller:
     - pipeline.leaseDenied.v1
     - pipeline.leaseGranted.v1
@@ -235,8 +219,3 @@ settings:
   caller:
     - pipeline.snapshotActivated.v1
     - session.snapshotActivated.v1
-ship:
-  implementer:
-    - gate.assess.v1
-    - gate.planShip.v1
-    - gate.recordAccepted.v1
