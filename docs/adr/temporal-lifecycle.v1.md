@@ -40,7 +40,14 @@ An item lives for days: intake, stages, tasks, runs, human steps, effects and le
   - `HumanStepWorkflow`, ID `hs/<stepId>`. It is a child with parent close policy `abandon`, so it survives the parent's continue-as-new. Cancelling an item cancels it explicitly.
   - `ReconcileWorkflow` runs once per project on a schedule. It only flags divergence and never advances control state. `PromotionWorkflow` is ADR-0016's.
 - **Tasks are state, not child workflows.** A stage's task fan-out lives inside `WorkItemWorkflow`, and its work runs as activities. Each run is still its own child `RunWorkflow`.
-- **Messages in and out.** Owner commands are Temporal Updates (ADR-0027). Asynchronous facts are signals: `lease.granted`, `approval.resolved`, `external.observed`, `mailbox.wake`, `runtime.revoked`, `session.runFenced.v1` (the run's `run.fenced`) and `linked.*`. Each one is declared once in `contracts`.
+- **Messages in and out.** Owner commands arrive as the one Update `pipeline.ownerCommand.v1` (ADR-0027). The machines name asynchronous facts by logical event; on the wire each is a signal declared once in `contracts` and listed in ADR-0027's table, which names sender and receiver:
+  - `mailbox.wake` is `session.mailboxReady.v1` (messaging outbox dispatcher → `RunWorkflow`);
+  - `run.fenced` is `session.runFenced.v1` (`WorkItemWorkflow` → `RunWorkflow`);
+  - intake is `pipeline.intakeReceived.v1` (bound ingress dispatcher → `WorkItemWorkflow`);
+  - a human report is `humanDesk.reportReceived.v1` (human desk dispatcher → `HumanStepWorkflow`);
+  - a release approval is `releases.approvalResolved.v1` (declared approval dispatcher → `PromotionWorkflow`).
+  - `external.observed` is not a signal: it is the result of the `humanDesk.observeStep.v1` activity, which `HumanStepWorkflow` calls itself.
+  - `lease.granted`, an item's `approval.resolved`, `runtime.revoked` and `linked.*` have no wire declaration yet. Each gets one in ADR-0027's table before its workflow ships; until then C6 fails on the name (ADR-0027).
 - **Determinism rules:**
   - Workflows import only `kernel`, `contracts`, their own domains and the workflow runtime.
   - Workflows never branch on a ledger read. They branch only on activity results in history.
@@ -50,7 +57,7 @@ An item lives for days: intake, stages, tasks, runs, human steps, effects and le
 - **Continue-as-new:**
   - `WorkItemWorkflow` continues-as-new only at a stage boundary with no open child run, once history passes `item.history_soft_limit`.
   - `RunWorkflow` continues-as-new every `run.turns_per_history` turns (default 50).
-  - `effectSeq` is carried across, so ledger fact identities `(workflowId, effectSeq)` do not restart (ADR-0032).
+  - `effectSeq` is carried across, so ledger fact identities do not restart. The identity is ADR-0032's UUIDv5 over `(namespace, projectId, workflowType, ownerId, effectKey)`; `effectSeq` is only the counter inside `effectKey`.
   - A move onto a new build is a recorded continue-as-new with an `ItemMigration` record (ADR-0006).
 - **Interrupts.** Stop, cancel and `run.fenced` are one parent-level interrupt, serialized against the checkpoint (ADR-0005).
 - **Worker versioning.** Workers run with the Worker Deployments API and `PINNED` behaviour. An execution stays on the build it started on, and new executions start on the current build.

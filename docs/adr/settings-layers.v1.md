@@ -50,7 +50,7 @@ A setting can come from the released pack, the host, the owner, the project, the
 **Widening order for policy keys:** `effective = meet(user, widen(preset, policy.widen.*), work_type, role, stage, session)`, each term only if its layer sets the key, then the floors.
 
 - The project term is the project's `policy.preset`, expanded, then widened by its `policy.widen.<ruleId>` entries (`PolicyWidenDelta`, gated by ADR-0026). The preset is the reference a delta is measured from (`fromBaseline`); a layer-1 value is not an operand of the meet.
-- Only `project` may widen, and only through a delta. A delta never overrides a stricter `user` value or a floor.
+- Only `project` may widen a preset rule, and only through a delta. A delta never overrides a stricter `user` value or a floor. A `min` policy key with a `user` ceiling (`policy.cache_max_age`) has no preset term: it is raised only at its own layer, under its `widen_gate` (ADR-0026), and the raise is queued like every policy loosening (ADR-0009).
 - Layers 5–8 only tighten. A looser `restrict` value there, or any loosening above `project`, is rejected at validation.
 - Presets `observe`, `restricted`, `supervised` (default) and `standard` expand into visible rules. Choosing `standard` over `supervised` is a widen. `settings.explain.v1` traces each value to its layer, preset or delta (`SettingsSnapshot.provenance`).
 

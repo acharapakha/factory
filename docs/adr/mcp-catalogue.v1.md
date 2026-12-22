@@ -59,7 +59,7 @@ The review found tools without declared reach or identity, an approval tool an a
 
 - **Proposals, not effects.** A `propose_*` tool records an intent and returns `ProposalReceipt {proposalId, operationId?, disposition, approvalRef?, permittedNextSteps[]}`. Broker activities execute authorized effects. No tool chooses a connector, a network destination or a free action string.
 - **`request_approval` only reads** an approval that the authorization machine already routed (ADR-0029). It cannot open one, choose an approver, set a scope, change the text or notify anyone.
-- **Never given to an agent:** `force_release`, unrestricted settings writes, approval issuance, promotion, direct merge, credential access. Human and administrator tools are absent from run discovery; a human on MCP gets the same operation as the public API.
+- **Never given to an agent:** `lease_force_release`, unrestricted settings writes, approval issuance, promotion, direct merge, credential access. Human and administrator tools are absent from run discovery; a human on MCP gets the same operation as the public API.
 - **Harness-native and workflow-only operations:**
 
 | Operation                 | Surface                              | Enforcement                                                                                      |
