@@ -71,6 +71,53 @@ test("C10 fails when a protected line names no owner", () => {
   });
 });
 
+// Why: GitHub ignores or flags CODEOWNERS rules with invalid owner tokens; only @user,
+// @org/team and email addresses protect a path, and a malformed token alongside a valid
+// owner or on a trailing line must fail closed.
+test("C10 accepts @user, @org/team and email owners and rejects bare @ or malformed owners", () => {
+  withClean((dir) => {
+    const path = join(dir, ".github/CODEOWNERS");
+    const base = readFileSync(path, "utf8");
+
+    for (const valid of ["@octocat", "@my-org/core_reviewers", "security.owner+alerts@sub.example.org"]) {
+      writeFileSync(path, base.replace("/packages/pack-core/** @fixture-owner", `/packages/pack-core/** ${valid}`));
+      const run = boundaries("check", "--only", "C10", "--root", dir);
+      assert.equal(run.status, 0, `${valid}: ${run.stdout}`);
+    }
+
+    for (const bad of [
+      "@",
+      "@@octocat",
+      "@-octocat",
+      "@octocat-",
+      "@octo--cat",
+      "@octo.cat",
+      "@my-org/",
+      "@/team",
+      "@my-org/team/sub",
+      "@my-org/-team",
+      "owner@",
+      "@example.com",
+      "owner@localhost",
+      ".owner@example.com",
+      "owner..two@example.com",
+      "owner@example..com",
+      "@fixture-owner @",
+      "@fixture-owner not-an-owner",
+    ]) {
+      writeFileSync(path, base.replace("/packages/pack-core/** @fixture-owner", `/packages/pack-core/** ${bad}`));
+      const run = boundaries("check", "--only", "C10", "--root", dir);
+      assert.equal(run.status, 1, `expected C10 failure for "${bad}", got:\n${run.stdout}`);
+      assert.match(run.stdout, /^C10 protected-glob-unowned \.github\/CODEOWNERS: /m, bad);
+    }
+
+    writeFileSync(path, `${base}/packages/ @\n`);
+    const run = boundaries("check", "--only", "C10", "--root", dir);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(run.stdout, /^C10 protected-glob-unowned \.github\/CODEOWNERS: line \d+ "\/packages\/"/m);
+  });
+});
+
 // Why: the ticket's second proof. Reviewers see every protected path a change touches,
 // and the generated rule diff, without reading the whole diff; other paths stay out.
 test("protected lists the changed protected paths and the generated diff, and nothing else", () => {
@@ -87,6 +134,8 @@ test("protected lists the changed protected paths and the generated diff, and no
     write(dir, "packages/domain-alpha/CHARTER.md", "changed\n");
     write(dir, "packages/domain-alpha/src/index.ts", "export {};\n");
     write(dir, "packages/domain-policy/src/index.ts", "export {};\n");
+    write(dir, "packages/pack-core/pack.yaml", "schemaVersion: 1\n");
+    write(dir, "packages/contracts/src/rules-pack.ts", "export {};\n");
     // CODEOWNERS' ** crosses dot-folders, so the summary must too.
     write(dir, ".agents/beta/CHARTER.md", "new\n");
     write(dir, "packages/tooling-boundaries/generated/biome.purity.json", '{"rules":2}\n```\n');
@@ -98,6 +147,8 @@ test("protected lists the changed protected paths and the generated diff, and no
     assert.match(run.stdout, /^packages\/tooling-boundaries\/pending\.yaml$/m);
     assert.match(run.stdout, /^packages\/domain-alpha\/CHARTER\.md$/m);
     assert.match(run.stdout, /^packages\/domain-policy\/src\/index\.ts$/m);
+    assert.match(run.stdout, /^packages\/pack-core\/pack\.yaml$/m);
+    assert.match(run.stdout, /^packages\/contracts\/src\/rules-pack\.ts$/m);
     assert.match(run.stdout, /^packages\/tooling-boundaries\/generated\/biome\.purity\.json$/m);
     assert.match(run.stdout, /^\.agents\/beta\/CHARTER\.md$/m);
     assert.doesNotMatch(run.stdout, /packages\/domain-alpha\/src\/index\.ts/);
