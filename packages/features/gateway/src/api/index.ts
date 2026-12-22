@@ -6,6 +6,7 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import { defaults, expired, within } from "./limits.ts";
 import { type GatewayConfig, type GatewayOptions, problem, toolsFor } from "./tools.ts";
 
+export { type GatewayStoreOptions, gatewayStore } from "../store.ts";
 export type { Admission, GatewayOptions } from "./tools.ts";
 
 const address = "127.0.0.1";

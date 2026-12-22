@@ -63,6 +63,7 @@ export {
 } from "./machines.ts";
 export {
   type EvaluatedFollowUp,
+  evidenceItemIds,
   isFinalStanding,
   type ResolvedCheck,
   type StandingEntryInput,
