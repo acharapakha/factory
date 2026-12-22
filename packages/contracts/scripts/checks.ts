@@ -3,6 +3,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { eventsCheck } from "./events.ts";
 import { fixtures } from "./fixtures.ts";
 import { frozen } from "./frozen.ts";
 import { freshness, settingsCheck } from "./generate.ts";
@@ -66,6 +67,7 @@ export const CHECKS: ReadonlyMap<string, Check> = new Map<string, Check>([
   ["freshness", freshness],
   ["fixtures", fixtures],
   ["frozen", frozen],
+  ["events", eventsCheck],
 ]);
 
 /** Runs the named check, or every check, in order. The caller rejects unknown names first. */

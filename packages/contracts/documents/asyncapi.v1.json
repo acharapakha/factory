@@ -1,0 +1,520 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "Factory events",
+    "version": "1.0.0",
+    "description": "Every project fact event the factory publishes, major 1."
+  },
+  "defaultContentType": "application/json",
+  "channels": {
+    "fact.settings.snapshot_activated.v1": {
+      "address": "project.{projectId}.settings.snapshot_activated.v1",
+      "description": "Internal fact subject of factory.settings.snapshot_activated.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": {
+        "factory.settings.snapshot_activated.v1": {
+          "$ref": "#/components/messages/factory.settings.snapshot_activated.v1"
+        }
+      }
+    },
+    "projectEvents": {
+      "address": "/v1/projects/{projectId}/events",
+      "description": "The public server-sent event stream of a project's committed facts, after authorization. Each event's id: field is its StreamCursor; a client resumes with Last-Event-ID, and an expired cursor is answered with cursor_expired and a fresh StreamSnapshot.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": {
+        "factory.settings.snapshot_activated.v1": {
+          "$ref": "#/components/messages/factory.settings.snapshot_activated.v1"
+        }
+      }
+    },
+    "wake": {
+      "address": "wake.{aggregate}.{event}",
+      "description": "Internal wake-ups: identifiers only; the recipient reads authoritative state.",
+      "parameters": {
+        "aggregate": { "description": "The aggregate kind." },
+        "event": { "description": "The event or work that is ready." }
+      },
+      "messages": { "WakeMessage": { "$ref": "#/components/messages/WakeMessage" } }
+    }
+  },
+  "operations": {
+    "publish.factory.settings.snapshot_activated.v1": {
+      "action": "send",
+      "summary": "settings publishes each committed factory.settings.snapshot_activated.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.settings.snapshot_activated.v1" },
+      "messages": [
+        { "$ref": "#/channels/fact.settings.snapshot_activated.v1/messages/factory.settings.snapshot_activated.v1" }
+      ]
+    },
+    "streamProjectEvents": {
+      "action": "send",
+      "summary": "The API streams each permitted fact to a subscribed client.",
+      "channel": { "$ref": "#/channels/projectEvents" },
+      "messages": [{ "$ref": "#/channels/projectEvents/messages/factory.settings.snapshot_activated.v1" }]
+    },
+    "wake": {
+      "action": "send",
+      "summary": "The outbox relay publishes a wake-up for each committed wake row.",
+      "channel": { "$ref": "#/channels/wake" },
+      "messages": [{ "$ref": "#/channels/wake/messages/WakeMessage" }]
+    }
+  },
+  "components": {
+    "schemas": {
+      "ActorRef_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "ActorRef",
+          "description": "Who acted, derived from the authenticated context and never supplied by the caller. Delegation records the originating principal (onBehalfOf) and the intermediary (via) separately.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["instanceId", "actorId", "kind"],
+          "properties": {
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actorId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "kind": { "type": "string", "enum": ["human", "client", "run", "connector", "service", "instance"] },
+            "onBehalfOf": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "via": { "$ref": "#/components/schemas/Id_v1/schema" }
+          }
+        }
+      },
+      "Causation_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "Causation",
+          "description": "What caused a record: exactly one primary cause, or the root marker for ingress. Supporting observations are referenced separately.",
+          "type": "object",
+          "discriminator": { "propertyName": "variant" },
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["variant", "commandId", "correlationId"],
+              "properties": {
+                "variant": { "const": "command" },
+                "commandId": { "$ref": "#/components/schemas/CommandId_v1/schema" },
+                "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["variant", "eventId", "correlationId"],
+              "properties": {
+                "variant": { "const": "event" },
+                "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+                "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["variant", "requestId", "correlationId"],
+              "properties": {
+                "variant": { "const": "request" },
+                "requestId": { "$ref": "#/components/schemas/Id_v1/schema" },
+                "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["variant", "operationId", "correlationId"],
+              "properties": {
+                "variant": { "const": "operation" },
+                "operationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+                "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["variant", "correlationId"],
+              "properties": {
+                "variant": { "const": "root" },
+                "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" }
+              }
+            }
+          ]
+        }
+      },
+      "CommandId_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "CommandId",
+          "description": "A command's identity (kernel CommandId).",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+          "x-factory-brand": "CommandId"
+        }
+      },
+      "Digest_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "Digest",
+          "description": "A SHA-256 digest: \"sha256:\" and 64 lowercase hex digits, over the RFC 8785 canonical JSON of a value or over raw bytes. A field that holds one says which with x-factory-digest.",
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "Id_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "Id",
+          "description": "An opaque identifier with no kernel brand. ASCII only, so a digest never depends on Unicode normalization.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$"
+        }
+      },
+      "Instant_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "Instant",
+          "description": "A UTC instant in its one spelling, exactly what Date.prototype.toISOString produces. The wire form is this string, not the kernel Instant (epoch milliseconds).",
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        }
+      },
+      "Labels_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "Labels",
+          "description": "Integrity and confidentiality labels with their sources. A set label names at least one source, and a cleared label names none (rules sensitive-sources and untrusted-sources in src/rules.ts). No operation clears a label.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["untrusted", "sensitive", "uSources", "sSources"],
+          "properties": {
+            "untrusted": { "type": "boolean" },
+            "sensitive": { "type": "boolean" },
+            "uSources": {
+              "description": "Provenance references that made the content untrusted.",
+              "type": "array",
+              "items": { "$ref": "#/components/schemas/Id_v1/schema" },
+              "uniqueItems": true,
+              "x-factory-set": true
+            },
+            "sSources": {
+              "description": "Sensitive-source references that made the content sensitive.",
+              "type": "array",
+              "items": { "$ref": "#/components/schemas/Id_v1/schema" },
+              "uniqueItems": true,
+              "x-factory-set": true
+            }
+          }
+        }
+      },
+      "ProjectId_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "ProjectId",
+          "description": "The project an object belongs to (kernel ProjectId). Every project record and every nested reference carries it.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+          "x-factory-brand": "ProjectId"
+        }
+      },
+      "Aggregate_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "Aggregate",
+          "description": "The aggregate a fact belongs to, with the revision allocated atomically with the fact. Revisions order the facts of one aggregate only; consumers detect gaps and rebuild from an authorized snapshot.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "id", "revision"],
+          "properties": {
+            "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+            "id": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+          }
+        }
+      },
+      "WakeMessage_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "WakeMessage",
+          "description": "A wake-up on the internal bus, published on the subject wake.<topic>. It announces a committed fact (by eventId) or available work, and carries identifiers only, never the fact: the recipient reads authoritative state. topic is <aggregate kind>.<event>.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["topic", "projectId"],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "topic": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}$" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" }
+          }
+        }
+      },
+      "SettingsSnapshotActivatedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "SettingsSnapshotActivatedEvent",
+          "description": "The payload of the settings.snapshot_activated.v1 event: a committed settings revision, with the keys it tightened (live at the next check), loosened (at their declared apply point) and applied immediately, and any binding removals.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "projectId",
+            "prevSnapshotHash",
+            "nextSnapshotHash",
+            "policyHash",
+            "policyVersion",
+            "tightenedKeys",
+            "loosenedKeys",
+            "immediateKeys",
+            "bindingRemovals"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "machineId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "prevSnapshotHash": { "$ref": "#/components/schemas/Digest_v1/schema", "x-factory-digest": "canonical" },
+            "nextSnapshotHash": { "$ref": "#/components/schemas/Digest_v1/schema", "x-factory-digest": "canonical" },
+            "policyHash": { "$ref": "#/components/schemas/Digest_v1/schema", "x-factory-digest": "canonical" },
+            "policyVersion": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+            "tightenedKeys": {
+              "type": "array",
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "$ref": "#/components/schemas/SettingsKey_v1/schema" }
+            },
+            "loosenedKeys": {
+              "type": "array",
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "$ref": "#/components/schemas/SettingsKey_v1/schema" }
+            },
+            "immediateKeys": {
+              "type": "array",
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "$ref": "#/components/schemas/SettingsKey_v1/schema" }
+            },
+            "bindingRemovals": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["role", "removedProviders", "mode"],
+                "properties": {
+                  "role": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+                  "removedProviders": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "x-factory-set": true,
+                    "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+                  },
+                  "mode": { "type": "string", "enum": ["drain", "stop_now"] }
+                }
+              }
+            }
+          }
+        }
+      },
+      "SettingsKey_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "SettingsKey",
+          "description": "A key of the settings catalogue; a template key names the whole map.",
+          "type": "string",
+          "enum": [
+            "project.skills.follow",
+            "project.skills.source",
+            "runtime.resolve_at",
+            "project.work_types.{id}.pack_version",
+            "pack.work_type.{id}.migrate_in_flight",
+            "promotion.strategy.{kind}",
+            "machine.release.channel",
+            "project.release.allow_canary",
+            "user.release.canary_scope",
+            "user.release.promote_after",
+            "user.release.rollback_on",
+            "user.release.auto_rollback",
+            "user.release.max_live_builds",
+            "user.evals.schedule",
+            "providers.cli_update_cadence",
+            "contracts.supported_majors",
+            "machine.parallelism.max_sessions",
+            "machine.parallelism.provider.claude",
+            "machine.parallelism.provider.codex",
+            "machine.parallelism.provider.agy",
+            "machine.concurrency.communicator_reserve",
+            "user.parallelism.global_max",
+            "project.parallelism.max_sessions",
+            "project.parallelism.per_item",
+            "leases.max_wait_hold",
+            "items.max_lineage_depth",
+            "work_type.{id}.loop_caps.{edge}",
+            "limits.max_transitions",
+            "poc.box_action",
+            "poc.time_box",
+            "bug.needs_info.auto_close_after",
+            "intake.self_improvement.enabled",
+            "project.intake.untrusted_comments",
+            "project.missing_credential.route",
+            "project.release.on_partial",
+            "project.incident.auto_rollback",
+            "run.turns_per_history",
+            "run.idle_sandbox_ttl",
+            "run.max_recoveries",
+            "run.on_backbone_unavailable",
+            "item.history_soft_limit",
+            "pack.runs.resume_policy",
+            "channel.delivery",
+            "redirect_on_dead_addressee",
+            "channel.ask_deadline",
+            "channel.spawn_on_ask",
+            "project.channel.steer_from_roles",
+            "project.steer.verify",
+            "project.steer.on_violation",
+            "user.attach.default_mode",
+            "project.attach.interactive_allowed",
+            "machine.attach.transport",
+            "user.communication.steer_confirm",
+            "communicator.live_checkin",
+            "spend.warn_thresholds",
+            "spend.hard_cap",
+            "check_in.triggers",
+            "human_step.remind_schedule",
+            "machine.providers.claude.cli_version",
+            "machine.providers.codex.cli_version",
+            "machine.providers.agy.cli_version",
+            "machine.providers.claude.self_test",
+            "machine.providers.codex.self_test",
+            "machine.providers.agy.self_test",
+            "machine.providers.claude",
+            "machine.providers.codex",
+            "machine.providers.agy",
+            "machine.capabilities",
+            "user.model_profiles.{id}",
+            "project.bindings.{role}",
+            "project.bindings.removal_mode",
+            "failover.wait_under",
+            "failover.on_exhausted",
+            "project.placement",
+            "policy.preset",
+            "policy.hard_deny",
+            "policy.protected_paths",
+            "policy.approval.action_ttl",
+            "policy.cache_max_age",
+            "policy.approval.t2_quorum_allowed",
+            "approvals.approver",
+            "approvals.structured_facts_model",
+            "project.ship_gate.policy",
+            "project.boundary",
+            "project.trust.sources",
+            "taint.pinned_dependencies",
+            "ci.tainted_mode",
+            "project.ci.runners",
+            "research.sensitive_web",
+            "research.release.max_bytes",
+            "research.trusted_origins",
+            "policy.research.mode",
+            "secrets.on_detect",
+            "project.knowledge.shared_scopes",
+            "temporal.namespace_mode",
+            "evidence.commit_timeout",
+            "evidence.journal.max_bytes",
+            "evidence.journal.ingest_interval",
+            "reconcile.interval",
+            "recovery.boot_deadline",
+            "outbox.relay_interval",
+            "outbox.stale_after",
+            "outbox.retention",
+            "retention.transcripts",
+            "retention.summaries",
+            "observability.capture_content",
+            "observability.trace_retention",
+            "usage.quota.stale_after",
+            "ledger.chain",
+            "artifacts.root",
+            "decide.local.endpoint",
+            "decide.local.model",
+            "decide.chains.{kind}",
+            "decide.thresholds.{kind}",
+            "decide.ship_gate.quorum_voters",
+            "auth.allow_token_in_sandbox.claude",
+            "auth.allow_token_in_sandbox.codex",
+            "auth.allow_token_in_sandbox.agy",
+            "decide.hosted.enabled",
+            "policy.widen.{ruleId}"
+          ]
+        }
+      },
+      "FactEventOfSettingsSnapshotActivatedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfSettingsSnapshotActivatedEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": {
+              "type": "string",
+              "pattern": "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$"
+            },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/SettingsSnapshotActivatedEvent_v1/schema" }
+          }
+        }
+      }
+    },
+    "messages": {
+      "factory.settings.snapshot_activated.v1": {
+        "name": "factory.settings.snapshot_activated.v1",
+        "summary": "A committed settings revision became the active snapshot.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfSettingsSnapshotActivatedEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "settings",
+        "x-factory-producer": "settings",
+        "x-factory-consumers": ["pipeline", "session", "gateway", "proxy", "scheduling"]
+      },
+      "WakeMessage": {
+        "name": "WakeMessage",
+        "summary": "A wake-up that names a fact or available work and carries no fact.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/WakeMessage_v1" }
+      }
+    }
+  }
+}
