@@ -37,6 +37,7 @@ export type CheckInObservation = {
         readonly logicalTurn: LogicalTurn;
         readonly traversalId: Id;
         readonly failure?: FailureObservation;
+        readonly failures?: readonly FailureObservation[];
       }
   );
 
@@ -54,7 +55,7 @@ export interface CheckInCounters {
     readonly fired: boolean;
     readonly limitMs: number;
   };
-  readonly streak?: Signature & { readonly traversalId: Id; readonly count: number };
+  readonly streaks?: readonly (Signature & { readonly traversalId: Id; readonly count: number })[];
 }
 
 export interface CheckInUpdate {
@@ -79,23 +80,29 @@ function update(counters: CheckInCounters, occurrences: readonly CheckInOccurren
     : { counters, occurrences };
 }
 
-function validWork(
-  scope: Scope,
-  { logicalTurn, traversalId, failure }: Extract<CheckInObservation, { kind: "work_turn" }>,
-): boolean {
+function failures(turn: Extract<CheckInObservation, { kind: "work_turn" }>) {
+  return turn.failure === undefined ? (turn.failures ?? []) : [turn.failure];
+}
+
+function validWork(scope: Scope, turn: Extract<CheckInObservation, { kind: "work_turn" }>): boolean {
+  const { logicalTurn, traversalId } = turn;
   return (
     validateLogicalTurn(logicalTurn) &&
     scope.projectId === logicalTurn.projectId &&
     scope.assignmentId === logicalTurn.assignmentId &&
     validateId(traversalId) &&
-    (failure === undefined ||
-      (failure !== null &&
+    (turn.failures === undefined ||
+      (turn.failure === undefined && Array.isArray(turn.failures) && turn.failures.length <= 32)) &&
+    failures(turn).every(
+      (failure) =>
+        failure != null &&
         validateLogicalTurn(failure.logicalTurn) &&
         sameTurn(logicalTurn, failure.logicalTurn) &&
         validateId(failure.checkId) &&
         validateId(failure.failureClass) &&
         validateId(failure.targetId) &&
-        validateId(failure.resultRef)))
+        validateId(failure.resultRef),
+    )
   );
 }
 
@@ -177,26 +184,22 @@ export function checkInDue(
   }
   if (!active && time?.fired) time = undefined;
 
-  let streak = counters.streak;
-  if (turn !== undefined) {
-    const { failure, traversalId } = turn;
-    if (failure === undefined) {
-      streak = undefined;
-    } else {
-      const { checkId, failureClass, targetId } = failure;
-      const count =
-        streak?.traversalId === traversalId &&
-        streak.checkId === checkId &&
-        streak.failureClass === failureClass &&
-        streak.targetId === targetId
-          ? streak.count + 1
-          : 1;
-      streak = { traversalId, checkId, failureClass, targetId, count };
+  let streaks = counters.streaks ?? [];
+  if (turn) {
+    const current: (typeof streaks)[number][] = [];
+    for (const { checkId, failureClass, targetId } of failures(turn)) {
+      const matches = (s: Signature) =>
+        s.checkId === checkId && s.failureClass === failureClass && s.targetId === targetId;
+      if (current.some(matches)) continue;
+      const prior = streaks.find((s) => s.traversalId === turn.traversalId && matches(s));
+      current.push({ traversalId: turn.traversalId, checkId, failureClass, targetId, count: (prior?.count ?? 0) + 1 });
     }
+    streaks = current;
   }
-  if (workTurn !== undefined && streak !== undefined && streak.count >= same_failure_repeats) {
-    emit("same_failure_repeats", workTurn, streak.traversalId);
-    streak = undefined;
+  const repeated = streaks.find((s) => s.count >= same_failure_repeats);
+  if (workTurn !== undefined && repeated) {
+    emit("same_failure_repeats", workTurn, repeated.traversalId);
+    streaks = streaks.filter((s) => s.count < same_failure_repeats);
   }
 
   return ok(
@@ -207,7 +210,7 @@ export function checkInDue(
         workTurns,
         ...(workTurn === undefined ? {} : { lastWorkTurn: workTurn }),
         ...(time === undefined ? {} : { time }),
-        ...(streak === undefined ? {} : { streak }),
+        ...(streaks.length ? { streaks } : {}),
       },
       occurrences,
     ),

@@ -26,16 +26,18 @@ const control: ActivityOptions = {
   retry: { initialInterval: "1s", maximumInterval: "1m", nonRetryableErrorTypes: finalErrors },
 };
 const write: ActivityOptions = { ...control, startToCloseTimeout: "30s" };
+const HOST_SCHEDULE_TO_START = "60s";
 function host(id: string): ActivityOptions {
   return {
     taskQueue: hostQueue(id),
+    scheduleToStartTimeout: HOST_SCHEDULE_TO_START,
     startToCloseTimeout: "10m",
     retry: { maximumAttempts: 5, nonRetryableErrorTypes: finalErrors },
   };
 }
 function execution(id: string): ActivityOptions {
   return {
-    taskQueue: hostQueue(id),
+    ...host(id),
     startToCloseTimeout: "2h",
     cancellationType: ActivityCancellationType.TRY_CANCEL,
     heartbeatTimeout: "30s",

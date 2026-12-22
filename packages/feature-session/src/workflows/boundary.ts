@@ -33,28 +33,43 @@ export interface Pending {
   dirty: boolean;
   spawns: SpawnResolvedSignal[];
   gates: CheckInGateSignal[];
-  due: (string | null)[];
-  offer?: Gate;
+  due: { key?: string; triggerId?: string; offer?: Gate }[];
   collection?: string;
   advice: string[];
   counters: CheckInCounters;
-  streaks: NonNullable<CheckInCounters["streak"]>[];
   deadline?: number;
   asks: string[];
 }
 
-export function initial(start: RunStart): Pending {
+// Earlier histories carried the head offer and the failure streaks separately.
+export type LegacyPending = Omit<Pending, "due"> & {
+  due: (string | null)[];
+  offer?: Gate;
+  streaks: NonNullable<CheckInCounters["streaks"]>;
+};
+export function initial(start: RunStart, carried?: Pending | LegacyPending): Pending {
+  if (carried) {
+    if (!("streaks" in carried)) return carried;
+    const { streaks, due, offer, ...rest } = carried;
+    return {
+      ...rest,
+      mailbox: true,
+      counters: { ...rest.counters, streaks },
+      due: due.map((triggerId) =>
+        triggerId ? { triggerId, ...(offer?.triggerId === triggerId ? { offer } : {}) } : {},
+      ),
+    };
+  }
   return {
     commands: [],
     seen: [],
-    mailbox: false,
+    mailbox: true,
     dirty: false,
     spawns: [],
     gates: [],
     due: [],
     advice: [],
     counters: createCheckInCounters(start),
-    streaks: [],
     asks: [],
   };
 }
@@ -116,7 +131,7 @@ export function handlers(start: RunStart, p: Pending, state: () => RunState, int
       p.mailbox = true;
   });
   setHandler(receiveSignal("session.snapshotActivated.v1"), (i) => {
-    if (scoped(i) && id(i.eventId) && once(`settings/${i.eventId}`)) p.dirty = true;
+    if (scoped(i) && id(i.eventId)) p.dirty = true;
   });
   setHandler(receiveSignal("session.checkInGate.v1"), (i) => {
     if (!assigned(i) || !id(i.triggerId)) return;
@@ -177,9 +192,8 @@ export function boundary(start: RunStart, p: Pending, io: ReturnType<typeof decl
         (!i.assignmentId || i.assignmentId === assignmentId),
     );
     const key = JSON.stringify([i.trigger, i.sourceId, i.traversalId, i.assignmentId]);
-    if (p.seen.includes(key)) return;
-    p.seen.push(key);
-    p.due.push(i.triggerId ?? null);
+    if (p.due.some((d) => d.key === key)) return;
+    p.due.push(i.triggerId ? { key, triggerId: i.triggerId } : { key });
     count();
     await signalExternal("pipeline.checkInDue.v1", parent, i);
     if (i.triggerId) {
@@ -201,37 +215,15 @@ export function boundary(start: RunStart, p: Pending, io: ReturnType<typeof decl
       settingsRevision,
       evidenceCutRef: turn?.checkpointId ?? settingsRevision,
     };
-    const triggers = settings.values["check_in.triggers"];
-    // Each failure observes the same pre-turn counters. Preserve each consecutive
-    // streak, but advance time and the work-turn count only once.
-    const previous = p.counters;
     const update = checkInDue(
-      previous,
+      p.counters,
       turn
-        ? { ...base, kind: "work_turn", logicalTurn: turn.logicalTurn, traversalId }
+        ? { ...base, kind: "work_turn", logicalTurn: turn.logicalTurn, traversalId, failures: turn.failureObservations }
         : { ...base, kind: "boundary", projectId, assignmentId },
-      triggers,
+      settings.values["check_in.triggers"],
     );
     requireValid(update.ok);
     const occurrences = [...(turn?.checkIns ?? []), ...update.value.occurrences];
-    if (turn) {
-      const streaks: Pending["streaks"] = [];
-      for (const failure of turn.failureObservations) {
-        const prior = p.streaks.find(
-          (s) =>
-            s.checkId === failure.checkId && s.failureClass === failure.failureClass && s.targetId === failure.targetId,
-        );
-        const result = checkInDue(
-          prior ? { ...previous, streak: prior } : previous,
-          { ...base, kind: "work_turn", logicalTurn: turn.logicalTurn, traversalId, failure },
-          triggers,
-        );
-        requireValid(result.ok);
-        if (result.value.counters.streak) streaks.push(result.value.counters.streak);
-        occurrences.push(...result.value.occurrences.filter((i) => i.trigger === "same_failure_repeats"));
-      }
-      p.streaks = streaks;
-    }
     p.counters = update.value.counters;
     delete p.deadline;
     if (update.value.activeDeadlineMs !== undefined) p.deadline = update.value.activeDeadlineMs;
@@ -241,7 +233,8 @@ export function boundary(start: RunStart, p: Pending, io: ReturnType<typeof decl
     if (!p.collection) return;
     const triggerId = p.collection;
     delete p.collection;
-    delete p.offer;
+    const due = p.due.find((d) => d.triggerId === triggerId);
+    if (due) delete due.offer;
     count();
     await signalExternal("pipeline.checkInTurnClosed.v1", parent, {
       triggerId,
@@ -251,24 +244,30 @@ export function boundary(start: RunStart, p: Pending, io: ReturnType<typeof decl
   async function gates(eligible: boolean) {
     for (const i of p.gates.splice(0)) {
       const { triggerId } = i;
+      const due =
+        p.due.find((d) => d.triggerId === triggerId) ??
+        (i.variant === "withdraw" ? undefined : p.due.find((d) => !d.triggerId));
+      if (due) due.triggerId = triggerId;
       if (i.variant === "offer") {
         if (!p.seen.includes(`release/${triggerId}`) && !p.seen.includes(`withdraw/${triggerId}`)) {
-          if (p.due[0] === null) p.due[0] = triggerId;
-          else if (!p.due.includes(triggerId)) p.due.push(triggerId);
-          if (p.due[0] === triggerId) p.offer = i;
+          if (due) due.offer = i;
+          else p.due.push({ triggerId, offer: i });
         }
         continue;
       }
-      if (p.offer?.triggerId === triggerId) delete p.offer;
       if (i.variant === "withdraw") {
+        if (due) delete due.offer;
+        else p.seen = p.seen.filter((key) => key !== `withdraw/${triggerId}`);
         p.advice = p.advice.filter((id) => id !== triggerId);
         continue;
       }
-      const index = p.due.indexOf(triggerId);
-      if (index >= 0) p.due.splice(index, 1);
-      else if (p.due[0] === null) p.due.shift();
+      if (due) p.due.splice(p.due.indexOf(due), 1);
+      p.seen = p.seen.filter((key) => !["offer", "release", "withdraw"].some((k) => key === `${k}/${triggerId}`));
       if (i.advice) {
-        if (eligible) p.advice.push(triggerId);
+        if (eligible) {
+          p.advice.push(triggerId);
+          p.mailbox = true;
+        }
         count();
         await signalExternal("pipeline.checkInAdviceAccepted.v1", parent, {
           projectId,
@@ -278,19 +277,19 @@ export function boundary(start: RunStart, p: Pending, io: ReturnType<typeof decl
         } satisfies AllSignals["pipeline.checkInAdviceAccepted.v1"]);
       }
     }
-    if (p.offer && Date.parse(p.offer.collectUntil) <= Date.now()) delete p.offer;
+    const head = p.due[0];
+    if (head?.offer && Date.parse(head.offer.collectUntil) <= Date.now()) delete head.offer;
   }
 
+  const requested = (i: SpawnResolvedSignal) => p.seen.includes(`intent/${i.askId}/${i.ladderStep}`);
+  const answerReady = () => p.mailbox || p.spawns.some(requested);
   async function waits(settings: SettingsSnapshotResult, cancel = false) {
     p.mailbox = false;
     let deadline: number | undefined;
     let expired = false;
     for (const questionMessageId of [...p.asks]) {
       const request = { projectId, itemId, assignmentId, questionMessageId };
-      p.spawns = p.spawns.filter(
-        (i) => i.askId !== questionMessageId || p.seen.includes(`intent/${questionMessageId}/${i.ladderStep}`),
-      );
-      const index = p.spawns.findIndex((i) => i.askId === questionMessageId);
+      const index = p.spawns.findIndex((i) => i.askId === questionMessageId && requested(i));
       const spawn = index < 0 ? undefined : p.spawns.splice(index, 1)[0];
       const operation = spawn
         ? ({
@@ -312,8 +311,9 @@ export function boundary(start: RunStart, p: Pending, io: ReturnType<typeof decl
       if ("target" in answer) {
         requireValid(!cancel);
         if (answer.target.variant === "agent") {
-          const at = Date.parse(answer.target.deadline);
-          requireValid(at > Date.now());
+          const target = parseWireInstant(answer.target.deadline);
+          requireValid(target !== null);
+          const at = target > Date.now() ? target : Date.now() + 1000;
           deadline = Math.min(deadline ?? at, at);
           const intent = answer.target.spawnIntent;
           const key = `intent/${questionMessageId}/${intent?.ladderStep}`;
@@ -324,6 +324,10 @@ export function boundary(start: RunStart, p: Pending, io: ReturnType<typeof decl
           }
         }
       } else {
+        p.spawns = p.spawns.filter((i) => i.askId !== questionMessageId);
+        p.seen = p.seen.filter(
+          (key) => !key.startsWith(`intent/${questionMessageId}/`) && !key.startsWith(`spawn/${questionMessageId}/`),
+        );
         p.asks = p.asks.filter((id) => id !== questionMessageId);
         if (answer.variant === "timed_out" && !cancel) {
           expired = true;
@@ -344,5 +348,5 @@ export function boundary(start: RunStart, p: Pending, io: ReturnType<typeof decl
     }
     return { deadline, expired };
   }
-  return { observe, gates, close, waits };
+  return { observe, gates, close, waits, answerReady };
 }

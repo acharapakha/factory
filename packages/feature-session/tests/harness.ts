@@ -39,11 +39,11 @@ export function completion(
   } satisfies wire.TurnExecutionResult;
 }
 
-export function fixture() {
+export function fixture(runId: string = crypto.randomUUID()) {
   const start = {
     ...scope,
     assignmentId: "assignment",
-    runId: crypto.randomUUID(),
+    runId,
     provider: account.provider,
     profileId: selected.profileId,
     roleMode: "default",
@@ -90,6 +90,16 @@ export function fixture() {
       last = { runId: i.runId, attemptId, generation: ++generation };
       return last;
     },
+    "session.pollQuota.v1": async ({ provider, providerAccountRef }) => ({
+      variant: "observed",
+      provider,
+      providerAccountRef,
+      observedAt: at,
+      origin: "rpc",
+      windows: [],
+      measurementQuality: "reported",
+      evidenceRef: "poll",
+    }),
     "scheduling.chooseProfile.v1": async () => ({ ...selected, skipped: [] }),
     "usage.quotaState.v1": async () => ({
       ...account,
@@ -243,14 +253,14 @@ export class Lab {
   bundle!: WorkflowBundleWithSourceMap;
   async open() {
     this.env = await TestWorkflowEnvironment.createTimeSkipping();
-    this.bundle = await bundleWorkflowCode({
-      workflowsPath: fileURLToPath(new URL("./test-workflows.ts", import.meta.url)),
-    });
+    const workflowsPath = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
+    this.bundle = await bundleWorkflowCode({ workflowsPath, workflowInterceptorModules: [workflowsPath] });
   }
   handle(f: ReturnType<typeof fixture>) {
     return this.env.client.workflow.getHandle(`run/${f.start.runId}`);
   }
-  async run(f: ReturnType<typeof fixture>, act?: () => Promise<void>) {
+  stopHost!: () => void;
+  async run(f: ReturnType<typeof fixture>, act?: () => Promise<void>, pollHost?: string) {
     const fakes = (site: "host" | "control") =>
       Object.fromEntries(
         activityNames.flatMap((name) => {
@@ -268,8 +278,14 @@ export class Lab {
     });
     const host = await Worker.create({ ...options, activities: fakes("host"), taskQueue: hostQueue("host") });
     const workflowId = `run/${f.start.runId}`;
-    return host.runUntil(() =>
-      control.runUntil(async () => {
+    this.stopHost = () => host.shutdown();
+    const poll = pollHost
+      ? await Worker.create({ ...options, activities: fakes("host"), taskQueue: hostQueue(pollHost) })
+      : undefined;
+    const workers = [host, ...(poll ? [poll] : [])];
+    const running = Promise.all(workers.map((w) => w.run()));
+    try {
+      return await control.runUntil(async () => {
         const handle = await this.env.client.workflow.start("session.RunWorkflow.v1", {
           taskQueue: CONTROL_QUEUE,
           workflowId,
@@ -293,7 +309,10 @@ export class Lab {
         }
         assert.ok(wire.validateRunOutcome(result));
         return { result, histories };
-      }),
-    );
+      });
+    } finally {
+      for (const w of workers) if (w.getState() === "RUNNING") w.shutdown();
+      await running;
+    }
   }
 }

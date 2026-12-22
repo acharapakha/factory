@@ -7,10 +7,13 @@ import {
   CancellationScope,
   condition,
   isCancellation,
+  log,
+  patched,
+  TimeoutFailure,
   uuid4,
   workflowInfo,
 } from "@temporalio/workflow";
-import { boundary, handlers, initial, type Pending } from "./boundary.ts";
+import { boundary, handlers, initial, type LegacyPending, type Pending } from "./boundary.ts";
 import { continueAsNew, signalExternal } from "./generated/calls.ts";
 import { closed, declaredCalls, failure, id, requireValid } from "./io.ts";
 import { type Completion, Turn } from "./turn.ts";
@@ -20,9 +23,10 @@ type Resolved = Extract<wire.RuntimeResolution, { variant: "resolved" }>;
 type Session = { hostId: string; receipt: wire.AssemblyReceipt; native: boolean; fence: wire.Fence; profile: Selected };
 interface Continued {
   effectSeq: number;
-  pending: Pending;
+  pending: Pending | LegacyPending;
   settings: wire.SettingsSnapshotResult;
   session: Session;
+  fenceState?: runs.RunFenceState;
 }
 type Cause = Pick<wire.RunTransitionRequest, "commandKey" | "causeRef" | "causation">;
 
@@ -97,13 +101,14 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   let state: runs.RunState = { runId, tag: carried ? "idle" : "requested" };
   let effectSeq = carried?.effectSeq ?? 0;
   const count = () => ++effectSeq;
-  const pending = carried?.pending ?? initial(start);
+  const pending = initial(start, carried?.pending);
   const io = declaredCalls(count);
   const boundaryIO = boundary(start, pending, io, count);
   let settings = carried?.settings;
   let session = carried?.session;
   let resumable: Session | undefined;
-  let fence = session?.fence;
+  let fenceState: runs.RunFenceState | undefined =
+    carried?.fenceState ?? (session && { tag: "live", fence: session.fence });
   let slot: wire.SlotRelease | undefined;
   let turn: Turn | undefined;
   let commits = 0,
@@ -113,7 +118,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   let polling: Extract<wire.ProfileChoice, { variant: "binding_exhausted" }> | undefined;
   let misses = 0;
   let execution: CancellationScope | undefined;
-  let input = true;
+  const offer = () => pending.due[0]?.offer;
   const enqueue = handlers(
     start,
     pending,
@@ -133,9 +138,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     });
     requireValid(value.effectiveScope.projectId === projectId && value.snapshotRef.projectId === projectId);
     settings = value;
-    return value;
   }
   async function bump(event: runs.RunFenceEvent) {
+    const expected = fenceState && runs.runFenceTransition(fenceState, event);
+    if (expected) requireValid(expected.ok);
     const request = { ...base, requestId: uuid4() };
     const next = await io.fenceAttempt(
       event.type === "fence_new_attempt"
@@ -144,11 +150,15 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           ? { ...request, variant: "fence", fenceReason: event.reason }
           : { ...request, variant: event.type === "successor_created" ? "successor" : "stop" },
     );
-    if (fence) {
-      const expected = runs.runFenceTransition({ tag: "live", fence }, event);
-      requireValid(expected.ok && runs.isCurrent(expected.value.state.fence, next));
-    }
-    fence = next;
+    // Control may have advanced the generation before delivering an external fence.
+    requireValid(
+      next.runId === runId &&
+        (event.type === "fence_new_attempt"
+          ? next.attemptId === event.attemptId && next.attemptId !== fenceState?.fence.attemptId
+          : next.attemptId === fenceState?.fence.attemptId),
+    );
+    requireValid(!expected || next.generation >= expected.value.state.fence.generation);
+    fenceState = { tag: expected?.value.state.tag ?? "live", fence: next };
     return next;
   }
   function isAttemptId(value: string): value is wire.AttemptId {
@@ -164,21 +174,29 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     await io.release({ ...slot, reason });
     slot = undefined;
   }
-  async function teardown() {
+  async function teardown(bestEffort = false) {
     if (!session) return;
     const {
       hostId,
       fence,
       receipt: { sessionId },
     } = session;
-    const removed = await io.teardown(hostId)({ ...base, assignmentId, fence, sessionId });
-    requireValid(removed.sessionId === sessionId);
+    try {
+      const removed = await io.teardown(hostId)({ ...base, assignmentId, fence, sessionId });
+      requireValid(removed.sessionId === sessionId);
+    } catch (error) {
+      if (!bestEffort || !(error instanceof ActivityFailure)) throw error;
+      log.warn("Session teardown failed", { runId, hostId, sessionId });
+    }
     session = undefined;
   }
   async function read(key: wire.ReadTurnRequest) {
     const committed = await io.readTurn(key);
     requireValid(settings);
     commits++;
+    recoveries = 0;
+    pending.mailbox = true;
+    if (!pending.collection && turn?.objectiveRef === pending.advice[0]) pending.advice.shift();
     pending.asks.push(...committed.askIds);
     resultRef = committed.resultRef;
     await boundaryIO.close(key.logicalTurn);
@@ -222,12 +240,13 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     )
       await boundaryIO.observe(settings, false);
     if (event.type === "stop_authorized" && cause.commandKey && session?.native) resumable = session;
-    if (event.type === "run_fenced") {
+    if (fenceState && event.type === "run_fenced") {
       resumable = undefined;
       await bump({ type: "fence_revoke", reason: event.reason });
     }
-    if (event.type === "stop_authorized" || event.type === "run_cancelled") await bump({ type: "fence_stop" });
-    if (event.type === "successor_started") await bump({ type: "successor_created" });
+    if (fenceState && (event.type === "stop_authorized" || event.type === "run_cancelled"))
+      await bump({ type: "fence_stop" });
+    if (fenceState && event.type === "successor_started") await bump({ type: "successor_created" });
     for (const effect of next.value.effects) {
       switch (effect.type) {
         case "release_turn_slot":
@@ -246,6 +265,10 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           break;
         case "interrupt_turn": {
           if (!turn) break;
+          if (turn.state.tag === "attempt_superseded_exit") {
+            await abandon("stop_or_cancel");
+            break;
+          }
           const i = effect.interrupt;
           const effects = turn.step(
             i.kind === "fence"
@@ -320,6 +343,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     hostId: string,
     resume?: wire.AssemblyReceipt,
   ) {
+    // Keep the pinned session through reselection if control rejects a stale assembly.
+    if (session && !patched("assemble-before-teardown")) await teardown();
     const receipt = await io.recordAssembly({
       ...scope,
       fence: current,
@@ -336,6 +361,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       return receipt.errors.some((e) => e.variant === "auth_isolation_unsupported")
         ? "auth_isolation_unsupported"
         : "provision_failed";
+    if (interrupted()) return;
+    await teardown();
     if (interrupted()) return;
     session = { hostId, receipt, profile, fence: current, native: false };
     let result: wire.ProvisionDisposition;
@@ -358,19 +385,28 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     });
     return "sandbox_ready";
   }
-  async function setup(resume?: Cause) {
-    const snapshotValue = await snapshot("next_session");
+  // Recovery retains its grant. All other paths acquire and release their own on retry.
+  async function setup(options: { resume?: Cause; current?: wire.Fence } = {}) {
+    const { resume } = options;
+    const recovering = state.tag === "recovering";
+    const replacing = recovering || state.tag === "suspended" || state.tag === "admitting";
+    const previous = resume ? resumable : session;
+    if (!replacing) await snapshot("next_session");
+    let current = options.current;
     while (!interrupted()) {
-      const current = await attempt();
+      current ??= await attempt();
+      if (interrupted()) return;
       try {
         const { resolution, choice } = await select(current);
+        if (interrupted()) return;
         if (
           choice?.variant !== "selected" ||
           choice.provider !== start.provider ||
           choice.profileId !== start.profileId
         ) {
           if (resume) return move({ type: "resume_explicit", providerEligible: false }, resume);
-          if (choice?.variant === "binding_exhausted" && state.tag === "requested") {
+          if (recovering || state.tag === "suspended") return move({ type: "failover_decided" });
+          if (choice?.variant === "binding_exhausted" && (state.tag === "requested" || state.tag === "admitting")) {
             polling = choice;
             return move({ type: "binding_exhausted" });
           }
@@ -380,20 +416,22 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           );
         }
         requireValid(resolution.variant === "resolved");
-        const hostId = await admit(current, choice);
+        const hostId = recovering ? previous?.hostId : await admit(current, choice);
         if (interrupted()) return;
         if (!hostId) {
+          if (state.tag === "suspended") return;
           if (state.tag === "provisioning") return move({ type: "provision_failed" });
           if (resume) return move({ type: "resume_explicit", providerEligible: false }, resume);
           return move({ type: "binding_exhausted" });
         }
+        requireValid(!replacing || previous?.hostId === hostId);
         if (state.tag === "requested") await move({ type: "slots_granted" });
         if (interrupted()) return;
         const resumeFrom =
-          resume &&
-          resumable?.hostId === hostId &&
-          snapshotValue.values["pack.runs.resume_policy"] === "resume_same_session"
-            ? resumable.receipt
+          previous?.hostId === hostId &&
+          previous.native &&
+          (!resume || settings?.values["pack.runs.resume_policy"] === "resume_same_session")
+            ? previous.receipt
             : undefined;
         const result = await provision(current, choice, resolution, hostId, resumeFrom);
         resumable = undefined;
@@ -402,11 +440,15 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           await release("wait");
           return move({ type: "resume_explicit", providerEligible: result === "sandbox_ready" }, resume);
         }
-        return move({ type: result });
+        if (!replacing) return move({ type: result });
+        if (result === "sandbox_ready") return current;
+        if (recovering) return exhausted();
+        return move({ type: state.tag === "suspended" ? "failover_decided" : "stop_authorized" });
       } catch (error) {
         const cause = failure(error);
         if (!(cause instanceof ApplicationFailure && cause.type === "stale_revision")) throw error;
-        await release("interrupted");
+        if (!recovering) await release("interrupted");
+        current = undefined;
       }
     }
   }
@@ -422,19 +464,22 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   }
 
   async function commit(result: Completion) {
-    requireValid(turn?.batchId && fence);
+    requireValid(turn?.batchId && fenceState?.tag === "live");
+    const { fence } = fenceState;
     const { turn: logicalTurn } = turn.state;
     const { journalRef, journalDigest } = result;
-    const prepared = await io.prepareCommit({ logicalTurn, fence, batchId: turn.batchId, journalRef, journalDigest });
-    if (interrupted()) return;
-    // No cancellation scope or competing abandon can enter this section.
     let stored: wire.TurnDisposition;
+    let prepared: wire.TurnCommit;
     try {
+      prepared = await io.prepareCommit({ logicalTurn, fence, batchId: turn.batchId, journalRef, journalDigest });
+      if (interrupted()) return;
       stored = await io.commitTurn(prepared);
     } catch (error) {
       const cause = failure(error);
-      if (cause instanceof ApplicationFailure && cause.type === "attempt_superseded" && interrupted()) return;
-      throw error;
+      if (!(cause instanceof ApplicationFailure && cause.type === "attempt_superseded")) throw error;
+      turn.step({ type: "attempt_superseded" });
+      await condition(interrupted);
+      return;
     }
     requireValid(
       stored.checkpointId === prepared.checkpointId &&
@@ -444,17 +489,15 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     );
     const logical = runs.logicalTurnTransition(
       { tag: "reserved", turn: logicalTurn, fence: turn.state.fence },
-      { type: "commit", fence: stored.committedFence, current: { tag: "live", fence }, digest: journalDigest },
+      { type: "commit", fence: stored.committedFence, current: fenceState, digest: journalDigest },
     );
     requireValid(logical.ok && logical.value.state.tag === "committed");
     const outcome = result.turnOutcome;
     turn.step({ type: "turn_committed", outcome });
-    turn = undefined;
     await move({ type: "turn_committed", outcome }, { causeRef: stored.checkpointId });
     const committed = await read({ logicalTurn, checkpointId: stored.checkpointId });
     requireValid((outcome === "result") === (committed.resultRef !== undefined));
-    input = true;
-    recoveries = 0;
+    turn = undefined;
   }
 
   async function limit(result: Extract<wire.TurnExecutionResult, { variant: "limit_hit" }>) {
@@ -474,33 +517,49 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     await move({ type: "turn_limit", handoff });
   }
 
+  async function exhausted() {
+    turn?.step({ type: "recovery_exhausted" });
+    return move({ type: "recovery_exhausted" });
+  }
+
+  async function settled(logicalTurn: wire.LogicalTurn, checkpointId: string) {
+    if (state.tag === "recovering") await move({ type: "attempt_started", turn: logicalTurn, providerEligible: true });
+    await move(
+      { type: "turn_committed", outcome: resultRef ? "result" : pending.asks.length ? "waiting_for" : "continue" },
+      { causeRef: checkpointId },
+    );
+  }
+
   async function recover() {
     requireValid(session && turn && settings);
-    if (++recoveries > settings.values["run.max_recoveries"]) {
-      turn.step({ type: "recovery_exhausted" });
-      return move({ type: "recovery_exhausted" });
-    }
+    if (++recoveries > settings.values["run.max_recoveries"]) return exhausted();
     const previous = turn;
     const { turn: logicalTurn, fence: priorFence } = turn.state;
-    const { hostId, receipt, native } = session;
+    const { hostId } = session;
     const current = await attempt();
-    const journal = await io.readJournal(hostId)({
-      ...base,
-      logicalTurn,
-      originalAttemptId: priorFence.attemptId,
-      fence: current,
-    });
+    requireValid(fenceState);
+    const journal = await io
+      .readJournal(hostId)({
+        ...base,
+        logicalTurn,
+        originalAttemptId: priorFence.attemptId,
+        fence: current,
+      })
+      .catch((error: unknown) => {
+        if (!(failure(error) instanceof TimeoutFailure)) throw error;
+        return { variant: "host_unreachable" } as const;
+      });
     if (interrupted()) return;
     if (journal.variant === "found") {
       requireValid(runs.isCurrent(priorFence, journal.fence) && journal.batchId === turn.batchId);
-      const ingestion = await io.ingestJournal(base);
-      if (
-        ingestion.projectId !== projectId ||
-        (ingestion.runId !== undefined && ingestion.runId !== runId) ||
-        ingestion.status !== "complete" ||
-        ingestion.entries.some((e) => e.variant !== "committed")
-      )
-        return move({ type: "recovery_exhausted" });
+      while (true) {
+        const ingestion = await io.ingestJournal(base);
+        requireValid(ingestion.projectId === projectId && (ingestion.runId === undefined || ingestion.runId === runId));
+        if (interrupted()) return;
+        if (ingestion.entries.some((e) => e.variant !== "committed")) return exhausted();
+        if (ingestion.status === "complete") break;
+        if (await condition(interrupted, "5s")) return;
+      }
       if (journal.result?.quotaObservation) await io.observe(journal.result.quotaObservation);
       if (journal.phase === "limit_hit") {
         requireValid(journal.result?.variant === "limit_hit");
@@ -508,103 +567,84 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         return limit(journal.result);
       }
     }
-    const sealed = journal.variant === "found" && journal.phase === "completed";
-    const resumable =
-      native &&
+    session.native =
+      session.native &&
       settings.values["pack.runs.resume_policy"] === "resume_same_session" &&
-      (journal.variant === "missing" || !!journal.resumeRef);
+      (journal.variant === "missing" || (journal.variant === "found" && !!journal.resumeRef));
     const row = { tag: "reserved", turn: logicalTurn, fence: priorFence } as const;
     const plan = runs.recoveryPlan(
-      journal.variant === "missing"
-        ? { status: "missing" }
-        : { status: sealed ? "completed" : "started", turn: journal.logicalTurn },
+      journal.variant !== "found"
+        ? { status: journal.variant }
+        : { status: journal.phase === "completed" ? "completed" : "started", turn: journal.logicalTurn },
       {
-        current: { tag: "live", fence: current },
+        current: fenceState,
         predecessorId: null,
         bump: "new_attempt",
-        native: resumable ? "resumable" : "gone",
+        native: session.native ? "resumable" : "gone",
       },
       row,
       { nativeResumeAcrossRuns: false },
     );
-    requireValid(plan.ok);
-    const { action } = plan.value;
-    requireValid(action !== "committed");
-    const continuation = plan.value.continuation;
-    requireValid(
-      continuation === "fresh_rehydration" ||
-        continuation === "adopt_native_resume" ||
-        continuation === "adopt_completed_journal",
-    );
-    const { resolution, choice } = await select(current);
-    if (interrupted()) return;
-    if (
-      resolution.variant !== "resolved" ||
-      choice?.variant !== "selected" ||
-      choice.provider !== start.provider ||
-      choice.profileId !== start.profileId
-    )
+    requireValid(plan.ok && plan.value.action !== "committed");
+    const { continuation } = plan.value;
+    if (continuation === "failover_fresh_session") {
+      turn.step({ type: "provider_down" });
       return move({ type: "failover_decided" });
+    }
+    const collection = pending.collection;
     if (continuation === "fresh_rehydration") {
       const disposition = await abandon(continuation);
-      if (disposition.variant === "already_committed") return move({ type: "stop_authorized" });
-    } else {
-      const adopted = runs.logicalTurnTransition(row, { type: continuation, fence: current });
-      requireValid(adopted.ok);
+      if (disposition.variant === "already_committed") return settled(logicalTurn, disposition.checkpointId);
     }
-    await teardown();
-    const ready = await provision(
-      current,
-      choice,
-      resolution,
-      hostId,
-      continuation === "fresh_rehydration" ? undefined : receipt,
-    );
-    if (interrupted()) return;
-    if (ready !== "sandbox_ready") return move({ type: "recovery_exhausted" });
-    const adoption =
-      continuation === "fresh_rehydration"
-        ? undefined
-        : continuation === "adopt_native_resume"
-          ? ({ variant: continuation, turn: logicalTurn, priorFence } as const)
-          : journal.variant === "found"
-            ? ({ variant: continuation, turn: logicalTurn, priorFence, journalDigest: journal.digest } as const)
-            : undefined;
-    const reserved = await reserve(current, adoption);
+    const sealed = continuation === "adopt_completed_journal";
+    const replacement = sealed && patched("commit-sealed-before-provision") ? current : await setup({ current });
+    if (!replacement || interrupted()) return;
+    if (collection && continuation === "fresh_rehydration") {
+      await move({ type: "attempt_started", turn: logicalTurn, providerEligible: true });
+      return move({ type: "turn_abandoned", waitingFor: false });
+    }
+    let adoption: wire.TurnReservationRequest["adoption"];
+    if (continuation !== "fresh_rehydration") {
+      requireValid(continuation === "adopt_native_resume" || sealed);
+      requireValid(runs.logicalTurnTransition(row, { type: continuation, fence: replacement }).ok);
+      if (sealed) {
+        requireValid(journal.variant === "found");
+        adoption = { variant: continuation, turn: logicalTurn, priorFence, journalDigest: journal.digest };
+      } else adoption = { variant: continuation, turn: logicalTurn, priorFence };
+    }
+    const reserved = await reserve(replacement, adoption);
     turn = previous;
-    turn.step({ type: "attempt_replaced", turn: reserved, fence: current, continuation });
-    if (continuation === "fresh_rehydration") {
+    turn.step({ type: "attempt_replaced", turn: reserved, fence: replacement, continuation });
+    if (!adoption) {
       delete turn.batchId;
-      delete turn.objectiveRef;
+      if (turn.objectiveRef !== pending.advice[0]) delete turn.objectiveRef;
     }
     turn.adopted = continuation === "adopt_native_resume";
     await move({ type: "attempt_started", turn: reserved, providerEligible: true });
-    if (continuation === "adopt_completed_journal") {
+    if (sealed && !interrupted()) {
       requireValid(journal.variant === "found" && journal.result?.variant === "completed");
-      if (!interrupted()) await commit(journal.result);
+      await commit(journal.result);
     }
   }
 
   async function execute() {
     requireValid(turn && settings && session);
     // An offer can expire or be withdrawn while the slot or binding is pending.
+    const offered = offer();
     const withdrawn = () =>
       pending.collection !== undefined &&
-      (!pending.offer ||
-        Date.parse(pending.offer.collectUntil) <= Date.now() ||
+      (!offered ||
+        Date.parse(offered.collectUntil) <= Date.now() ||
         pending.gates.some((g) => g.triggerId === pending.collection && g.variant !== "offer"));
     const invocation = await turn.present(io, () => interrupted() || withdrawn());
     if (interrupted()) return;
     if (!invocation) {
       turn.step({ type: "inbox_empty", objectiveWaiting: pending.asks.length > 0 });
       const waitingFor = turn.state.tag === "awaiting_input_handoff";
-      input = withdrawn();
+      if (withdrawn()) pending.mailbox = true;
       const disposition = await abandon("nothing_presented");
       if (disposition.variant === "already_committed")
-        return move({
-          type: "turn_committed",
-          outcome: resultRef ? "result" : pending.asks.length ? "waiting_for" : "continue",
-        });
+        return settled(disposition.logicalTurn, disposition.checkpointId);
       return move({ type: "turn_abandoned", waitingFor });
     }
     await boundaryIO.observe(settings, true);
@@ -662,40 +702,28 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       requireValid(t !== null);
       return t;
     };
-    const delay = runs.profileRetryDelayMs(polling, { now }, misses++);
-    if (await condition(wake, delay)) return;
+    const delay = runs.profileRetryDelayMs(polling, { now }, misses);
+    if (await condition(() => pending.commands.length > 0, delay)) return;
+    delete polling.resetsAt;
     const reading = await io.pollQuota(hostId)({ projectId, provider, providerAccountRef });
     await io.observe(reading);
     const quota = await io.quotaState({ provider, providerAccountRef });
     requireValid(quota.provider === provider && quota.providerAccountRef === providerAccountRef);
-    if (quota.freshness !== "fresh" || quota.availability !== "available") return;
+    if (quota.freshness !== "fresh" || quota.availability !== "available") {
+      misses++;
+      return;
+    }
     misses = 0;
     if (turn && session) {
       if (!session.native) return move({ type: "failover_decided" });
-      const current = await attempt();
-      const { resolution, choice } = await select(current);
-      if (
-        resolution.variant !== "resolved" ||
-        choice?.variant !== "selected" ||
-        choice.provider !== start.provider ||
-        choice.profileId !== start.profileId
-      )
-        return move({ type: "failover_decided" });
-      const receipt = session.receipt;
-      if (interrupted()) return;
-      const granted = await admit(current, choice);
-      if (interrupted() || !granted) return;
-      await teardown();
-      if ((await provision(current, choice, resolution, hostId, receipt)) !== "sandbox_ready") {
-        if (!interrupted()) await move({ type: "failover_decided" });
-        return;
-      }
+      if (!(await setup())) return;
     }
     if (!interrupted()) await move({ type: "quota_reset" });
   }
 
   async function admission() {
-    requireValid(session);
+    requireValid(session && fenceState?.tag === "live");
+    if (!runs.isCurrent(session.fence, fenceState.fence) && !(await setup({ current: fenceState.fence }))) return;
     const { fence, profile } = session;
     const hostId = slot?.reservationIds ? session.hostId : await admit(fence, profile);
     if (interrupted()) return;
@@ -710,21 +738,20 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       turn.batchId = prior.batchId;
       turn.adopted = true;
       if (prior.objectiveRef) turn.objectiveRef = prior.objectiveRef;
-    } else if (pending.offer) {
-      pending.collection = pending.offer.triggerId;
-      turn.objectiveRef = pending.offer.offerRef;
     } else {
-      const advice = pending.advice.shift();
-      if (advice) turn.objectiveRef = advice;
+      const gate = offer();
+      if (gate) pending.collection = gate.triggerId;
+      const objective = gate?.offerRef ?? pending.advice[0];
+      if (objective) turn.objectiveRef = objective;
     }
-    pending.mailbox = false;
+    if (!pending.collection) pending.mailbox = false;
     await move({ type: "turn_reserved", turn: reserved });
   }
 
   async function command(c: Pending["commands"][number]) {
     if ("successorRunId" in c) {
-      successorRunId = c.successorRunId;
-      await move({ type: "successor_started" }, { causeRef: successorRunId });
+      await move({ type: "successor_started" }, { causeRef: c.successorRunId });
+      if (state.tag === "superseded") successorRunId = c.successorRunId;
       return;
     }
     const source: Cause =
@@ -736,8 +763,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     if (!("kind" in c)) return move({ type: "run_fenced", reason: c.reason }, source);
     if (c.kind === "resume") {
       if (state.tag === "stopped") {
-        input = true;
-        await setup(source);
+        pending.mailbox = true;
+        await setup({ resume: source });
       } else await move({ type: "resume_explicit", providerEligible: false }, source);
       return;
     }
@@ -746,7 +773,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
 
   async function finish(outcome: wire.RunOutcome) {
     await release("ended");
-    await teardown();
+    await teardown(true);
     await boundaryIO.gates(false);
     const scan = await io.scanMailbox({ variant: "dead_run", ...base });
     for (const deliveryId of scan.pendingDeliveryIds) await io.redirect({ projectId, deliveryId, deadRunId: runId });
@@ -773,7 +800,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       }
       if (state.tag === "stopped") {
         await release("interrupted");
-        await teardown();
+        await teardown(true);
       }
       const next = pending.commands.shift();
       if (next) {
@@ -781,29 +808,43 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         continue;
       }
       if (pending.dirty) await snapshot("next_turn");
+      if (state.tag === "awaiting_input" || (state.tag === "idle" && pending.asks.length)) {
+        requireValid(settings);
+        const { deadline, expired } = await boundaryIO.waits(settings);
+        if (!pending.asks.length) {
+          pending.mailbox = true;
+          if (state.tag === "awaiting_input") await move({ type: expired ? "ask_no_answer" : "input_available" });
+        } else {
+          const ready = () => wake() || boundaryIO.answerReady();
+          if (deadline === undefined) await condition(ready);
+          else await condition(ready, Math.max(1, deadline - Date.now()));
+        }
+        continue;
+      }
       switch (state.tag) {
         case "requested":
           await setup();
           break;
         case "idle": {
-          requireValid(settings && session);
+          requireValid(settings && session && fenceState);
           await boundaryIO.gates(!resultRef);
           if (resultRef) {
             await move({ type: "task_result_submitted" }, { causeRef: resultRef });
             break;
           }
           if (commits >= settings.values["run.turns_per_history"]) {
-            return continueAsNew(start, { session, settings, pending, effectSeq } satisfies Continued);
+            return continueAsNew(start, { session, settings, pending, effectSeq, fenceState } satisfies Continued);
           }
-          if ((pending.due.length && !pending.offer) || (!input && !pending.mailbox)) {
-            await condition(() => wake() || pending.gates.length > 0 || (!pending.due.length && pending.mailbox));
+          const runnable = () => (pending.due.length ? !!offer() : pending.mailbox);
+          if (!runnable()) {
+            await condition(() => wake() || pending.gates.length > 0 || runnable());
             break;
           }
           await snapshot("next_turn");
           if (!wake() && !pending.gates.length)
             await move({
               type: "admit_requested",
-              inputAvailable: input || pending.mailbox,
+              inputAvailable: runnable(),
               paused: false,
               ownerInput: false,
             });
@@ -824,19 +865,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         case "stopping":
           await move({ type: "interrupt_confirmed" });
           break;
-        case "awaiting_input": {
-          requireValid(settings);
-          const { deadline, expired } = await boundaryIO.waits(settings);
-          if (!pending.asks.length) {
-            await move({ type: expired ? "ask_no_answer" : "input_available" });
-            input = true;
-            break;
-          }
-          const ready = () => wake() || pending.mailbox || pending.spawns.some((i) => pending.asks.includes(i.askId));
-          if (deadline === undefined) await condition(ready);
-          else await condition(ready, Math.max(1, deadline - Date.now()));
-          break;
-        }
         case "stopped":
         case "awaiting_approval":
           await condition(wake);
@@ -853,7 +881,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       // A failed call does not prove the reservation is uncommitted. Leave it for reconciliation.
       if (error instanceof ActivityFailure || error instanceof ApplicationFailure) {
         await release("interrupted");
-        await teardown();
+        await teardown(true);
       }
       throw error;
     }

@@ -1,4 +1,10 @@
-import { condition, defineSignal, setHandler } from "@temporalio/workflow";
+import {
+  condition,
+  defineSignal,
+  setHandler,
+  type WorkflowInterceptorsFactory,
+  workflowInfo,
+} from "@temporalio/workflow";
 
 export * from "../src/workflows/index.ts";
 
@@ -18,3 +24,16 @@ export async function Inbox(count: number) {
   await condition(() => messages.length === count);
   return messages;
 }
+
+// The test server waits in real time for unpolled queues. Compress only the dead-host fixture.
+export const interceptors: WorkflowInterceptorsFactory = () => ({
+  outbound: [
+    {
+      scheduleActivity(input, next) {
+        if (workflowInfo().workflowId === "run/unreachable" && input.options.scheduleToStartTimeout === "60s")
+          return next({ ...input, options: { ...input.options, scheduleToStartTimeout: "1s" } });
+        return next(input);
+      },
+    },
+  ],
+});
