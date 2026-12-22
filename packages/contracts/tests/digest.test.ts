@@ -140,3 +140,29 @@ test("canonicalInstant spells an instant as toISOString does, and refuses what h
   assert.throws(() => canonicalInstant(at(253402300800000)), /outside years 0000–9999/);
   assert.throws(() => canonicalInstant(at(1.5)), /not whole milliseconds/);
 });
+
+// Why: RFC 8785 sorts keys by UTF-16 code units; a port that sorts by code point would put
+// U+E000 before an emoji and get a different digest for the same object.
+test("key-order vector: keys sort by UTF-16 code units, not code points", () => {
+  const v = readJson(join(FIXTURES, "key-order", "v01-utf16-order.json"));
+  const e = expectOf(v);
+  assert.ok(!("rejected" in e));
+  assert.equal(canonicalJson(field(v, "input")), e.canonical);
+  assert.equal(digest(field(v, "input")), e.digest);
+});
+
+// Why: what is hashed must be exactly the plain data a reader sees; a toJSON hook, an accessor or
+// a hidden property lets the hashed bytes differ from the value that was checked or stored.
+test("values with serialization hooks, accessors or hidden properties are refused", () => {
+  const withHook = { a: 1 };
+  Object.defineProperty(withHook, "toJSON", { value: () => ({ a: 2 }), enumerable: false });
+  const withGetter = Object.defineProperty({}, "a", { get: () => 1, enumerable: true });
+  const withHidden = Object.defineProperty({ a: 1 }, "b", { value: 2, enumerable: false });
+  for (const [name, value] of [
+    ["hook", withHook],
+    ["getter", withGetter],
+    ["hidden", withHidden],
+  ] as const) {
+    assert.throws(() => canonicalJson({ nested: [value] }), /\$\.nested\[0\]/, name);
+  }
+});

@@ -9,33 +9,45 @@ import { INSTANT_PATTERN } from "./formats.ts";
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | { readonly [key: string]: JsonValue };
 
 /**
- * Refuses what plain JSON cannot carry instead of letting the serializer guess: `undefined`
- * (would hash as absent), non-finite numbers, lone surrogates, and objects that are not plain
- * data (a `Date` or a class instance would serialize through `toJSON` or lose fields).
+ * A plain-data copy of a JSON value, so that what is checked and what is hashed are the same
+ * bytes. Refuses what plain JSON cannot carry instead of letting the serializer guess:
+ * `undefined` (would hash as absent), non-finite numbers, lone surrogates, non-plain objects (a
+ * `Date`, a class instance), and anything that can make serialization differ from the visible
+ * data: accessors, non-enumerable or symbol-keyed properties, array holes and extra array keys.
  */
-function assertJson(value: unknown, path: string, open: Set<object>): void {
+export function plainJson(value: unknown, path = "$", open: Set<object> = new Set()): JsonValue {
   switch (typeof value) {
     case "boolean":
-      return;
+      return value;
     case "string":
       if (!value.isWellFormed()) throw new TypeError(`${path} has a lone surrogate, which has no UTF-8 form`);
-      return;
+      return value;
     case "number":
       if (!Number.isFinite(value)) throw new TypeError(`${path} is ${value}, not a JSON number`);
-      return;
+      return value;
     case "object": {
-      if (value === null) return;
+      if (value === null) return null;
       if (open.has(value)) throw new TypeError(`${path} refers back to an enclosing value`);
+      const isArray = Array.isArray(value);
+      const length = Array.isArray(value) ? value.length : 0;
       const proto: unknown = Object.getPrototypeOf(value);
-      if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) {
+      if (isArray ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) {
         throw new TypeError(`${path} is not a plain object or array`);
       }
+      const keys = Reflect.ownKeys(value).filter((key) => !(isArray && key === "length"));
       open.add(value);
-      if (Array.isArray(value)) {
-        for (const [i, item] of value.entries()) assertJson(item, `${path}[${i}]`, open);
-      } else for (const [key, item] of Object.entries(value)) assertJson(item, `${path}.${key}`, open);
+      const entries = keys.map((key, i): [string, JsonValue] => {
+        if (typeof key === "symbol") throw new TypeError(`${path} has a symbol-keyed property`);
+        if (isArray && key !== String(i)) throw new TypeError(`${path} has a hole or a non-index key "${key}"`);
+        const at = isArray ? `${path}[${key}]` : `${path}.${key}`;
+        const d = Object.getOwnPropertyDescriptor(value, key);
+        if (d === undefined || !("value" in d)) throw new TypeError(`${at} is an accessor, not data`);
+        if (!d.enumerable) throw new TypeError(`${at} is a hidden (non-enumerable) property`);
+        return [key, plainJson(d.value, at, open)];
+      });
       open.delete(value);
-      return;
+      if (isArray && entries.length !== length) throw new TypeError(`${path} has holes`);
+      return isArray ? entries.map(([, item]) => item) : Object.fromEntries(entries);
     }
     default:
       throw new TypeError(`${path} is ${typeof value}, not a JSON value`);
@@ -44,8 +56,7 @@ function assertJson(value: unknown, path: string, open: Set<object>): void {
 
 /** The RFC 8785 canonical form of a JSON value. Throws on anything that is not plain JSON. */
 export function canonicalJson(value: JsonValue): string {
-  assertJson(value, "$", new Set());
-  const text = canonicalize(value);
+  const text = canonicalize(plainJson(value));
   if (text === undefined) throw new TypeError("$ has no JSON form");
   return text;
 }

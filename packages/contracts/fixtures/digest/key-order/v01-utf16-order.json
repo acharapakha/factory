@@ -1,0 +1,13 @@
+{
+  "vector": "v01-utf16-order",
+  "description": "Keys sort by UTF-16 code units, not code points: the emoji (D83D DE00) sorts before U+E000, though its code point is higher",
+  "function": "digest",
+  "input": {
+    "": "private use",
+    "😀": "emoji"
+  },
+  "expect": {
+    "canonical": "{\"😀\":\"emoji\",\"\":\"private use\"}",
+    "digest": "sha256:9ad38f6e50794f1ee248b80027707e74932249af207322ceb60994a9f4c0b765"
+  }
+}

@@ -15,9 +15,15 @@ export function dateTime(value: string): boolean {
   return !Number.isNaN(ms) && new Date(ms).toISOString() === value;
 }
 
-/** `uri`: an absolute RFC 3986 URI (a scheme, then printable ASCII with no spaces). */
+/**
+ * `uri`: an absolute RFC 3986 URI: a scheme, then only the characters RFC 3986 allows, with every
+ * `%` starting a two-hex-digit escape.
+ */
 export function uri(value: string): boolean {
-  return /^[A-Za-z][A-Za-z0-9+.-]*:[\x21-\x7e]*$/.test(value) && URL.canParse(value);
+  return (
+    /^[A-Za-z][A-Za-z0-9+.-]*:(?:[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=]|%[0-9A-Fa-f]{2})*$/.test(value) &&
+    URL.canParse(value)
+  );
 }
 
 /** `uuid`: the RFC 9562 hyphenated form, lowercase only, so one UUID has one spelling. */

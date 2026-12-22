@@ -3,7 +3,7 @@
 
 import { createHash } from "node:crypto";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020.js";
-import { canonicalJson, type JsonValue } from "./canonical.ts";
+import { canonicalJson, type JsonValue, plainJson } from "./canonical.ts";
 
 export { canonicalInstant, canonicalJson, type JsonValue, sortSet } from "./canonical.ts";
 
@@ -134,13 +134,22 @@ const validateStored = ajv.compile({
   additionalProperties: false,
 });
 
-function check(validate: ValidateFunction, value: object): void {
-  // The validator skips a property whose value is undefined; refuse it here, under the same error.
-  const undefinedKeys = Object.entries(value).filter(([, v]) => v === undefined);
-  if (undefinedKeys.length > 0) {
-    throw new InvalidStepScope(undefinedKeys.map(([k]) => `/${k} is undefined; leave an absent field out`));
+function isJsonObject(value: JsonValue): value is { readonly [key: string]: JsonValue } {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * A plain-data snapshot of the entry, checked against the schema. Validation and hashing both use
+ * this snapshot, so hidden properties or serialization hooks cannot make them see different data.
+ */
+function checked(validate: ValidateFunction, value: unknown): JsonValue {
+  let snapshot: JsonValue;
+  try {
+    snapshot = plainJson(value);
+  } catch (e) {
+    throw new InvalidStepScope([e instanceof Error ? e.message : String(e)]);
   }
-  if (validate(value)) return;
+  if (validate(snapshot)) return snapshot;
   throw new InvalidStepScope(
     (validate.errors ?? []).map((e) => {
       const extra: unknown = e.params.additionalProperty;
@@ -152,15 +161,15 @@ function check(validate: ValidateFunction, value: object): void {
 
 /** The step-scope digest of an entry. Throws `InvalidStepScope` before hashing an invalid entry. */
 export function stepScopeDigest(entry: Omit<ApprovalStepScope, "stepScopeDigest">): Digest {
-  check(validateEntry, entry);
-  return digest(entry);
+  return digest(checked(validateEntry, entry));
 }
 
 /** Whether a stored entry's `stepScopeDigest` equals the digest recomputed from the entry. */
 export function verifyStepScopeDigest(entry: ApprovalStepScope): boolean {
-  check(validateStored, entry);
-  const { stepScopeDigest: stored, ...rest } = entry;
-  return stepScopeDigest(rest) === stored;
+  const snapshot = checked(validateStored, entry);
+  if (!isJsonObject(snapshot)) throw new InvalidStepScope(["/ is not an object"]);
+  const { stepScopeDigest: stored, ...rest } = snapshot;
+  return digest(checked(validateEntry, rest)) === stored;
 }
 
 /**

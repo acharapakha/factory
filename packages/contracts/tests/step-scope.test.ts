@@ -142,3 +142,18 @@ test("ambiguous or undefined fields are refused with InvalidStepScope", () => {
   const withExtra = { ...entry("v01-base"), extra: "x" };
   assert.throws(() => stepScopeDigest(withExtra), /must NOT have additional properties: extra/);
 });
+
+// Why: verification must check the same data it hashes; a hidden toJSON that serializes the old
+// target would let a changed target pass as approved, and a nested undefined must not escape the
+// error callers catch.
+test("verification and hashing see one plain snapshot, and nested faults are InvalidStepScope", () => {
+  const original = entry("v01-base");
+  const changedTarget = { system: "vcs", object: "example-org/other-repo#1" };
+  Object.defineProperty(changedTarget, "toJSON", { value: () => original.targetRef, enumerable: false });
+  const stored: ApprovalStepScope = { ...original, targetRef: changedTarget, stepScopeDigest: expected("v01-base") };
+  assert.throws(() => verifyStepScopeDigest(stored), InvalidStepScope);
+
+  const nestedUndefined = { ...original, targetRef: { ...original.targetRef, revision: undefined } };
+  // @ts-expect-error: undefined is not an absent field; the runtime check matters for untyped callers.
+  assert.throws(() => stepScopeDigest(nestedUndefined), InvalidStepScope);
+});

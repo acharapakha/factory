@@ -20,12 +20,18 @@ test("date-time accepts only real UTC instants in the toISOString spelling", () 
   }
 });
 
-// Why: Problem.type must be an absolute URI; a relative reference or a value with spaces or
-// non-ASCII text is not one.
+// Why: Problem.type must be an absolute RFC 3986 URI; a relative reference, a malformed percent
+// escape, or a character RFC 3986 does not allow (space, non-ASCII, "<") is not one.
 test("uri accepts absolute URIs only", () => {
   assert.equal(formats.uri("https://example.com/problems/conflict"), true);
   assert.equal(formats.uri("about:blank"), true);
-  for (const bad of ["/problems/conflict", "https://example.com/a b", "https://example.com/é"]) {
+  for (const bad of [
+    "/problems/conflict",
+    "https://example.com/a b",
+    "https://example.com/é",
+    "https://example.com/%zz",
+    "https://example.com/a<b",
+  ]) {
     assert.equal(formats.uri(bad), false, bad);
   }
 });
