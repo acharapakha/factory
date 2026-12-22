@@ -1,0 +1,11 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "assignmentId": "asg-1",
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 3
+    }
+  }
+}

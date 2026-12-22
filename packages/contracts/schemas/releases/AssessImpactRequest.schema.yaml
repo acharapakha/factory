@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:AssessImpactRequest:1
+title: AssessImpactRequest
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The input of releases.assessImpact.v1: fan out the impact of a halt, revocation or rollback across the affected projects.
+type: object
+additionalProperties: false
+required: [releaseId, candidateRef, trigger, triggerRef, affectedScope]
+properties:
+  releaseId: { $ref: "urn:factory:common:Id:1" }
+  candidateRef: { $ref: "urn:factory:common:Id:1" }
+  trigger: { type: string, enum: [halt, revocation, rollback] }
+  triggerRef: { $ref: "urn:factory:common:Id:1" }
+  affectedScope: { $ref: "urn:factory:common:Scope:1" }

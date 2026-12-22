@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:ValidateOverridesRequest:1
+title: ValidateOverridesRequest
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The input of releases.validateProjectOverrides.v1: validate a frozen candidate against the settings overrides of each project that follows the channel.
+type: object
+additionalProperties: false
+required: [releaseId, candidateRef]
+properties:
+  releaseId: { $ref: "urn:factory:common:Id:1" }
+  candidateRef: { $ref: "urn:factory:common:Id:1" }

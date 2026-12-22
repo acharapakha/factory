@@ -1,0 +1,11 @@
+{
+  "value": {
+    "variant": "turn_start",
+    "logicalTurn": {
+      "projectId": "proj-1",
+      "assignmentId": "asg-1",
+      "logicalTurnSeq": 7
+    }
+  },
+  "rejectedBy": "schema"
+}

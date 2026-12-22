@@ -1,0 +1,7 @@
+{
+  "value": {
+    "variant": "reserved",
+    "reservationId": "res-1",
+    "families": ["session"]
+  }
+}

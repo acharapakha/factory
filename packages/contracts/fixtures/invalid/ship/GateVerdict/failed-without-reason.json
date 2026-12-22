@@ -1,0 +1,7 @@
+{
+  "value": {
+    "variant": "failed",
+    "findingRefs": ["f-1"]
+  },
+  "rejectedBy": "schema"
+}

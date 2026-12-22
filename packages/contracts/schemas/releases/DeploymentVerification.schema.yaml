@@ -1,0 +1,29 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:DeploymentVerification:1
+title: DeploymentVerification
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The result of releases.verifyDeployment.v1: the serving build matches, with its health evidence; it does not; or the outcome is uncertain and goes to reconciliation.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, servingBuild, healthEvidenceRef]
+    properties:
+      variant: { const: verified }
+      servingBuild: { $ref: "urn:factory:releases:ComponentRef:1" }
+      healthEvidenceRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, evidenceRef]
+    properties:
+      variant: { const: failed }
+      evidenceRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, evidenceRef]
+    properties:
+      variant: { const: uncertain }
+      evidenceRef: { $ref: "urn:factory:common:Id:1" }

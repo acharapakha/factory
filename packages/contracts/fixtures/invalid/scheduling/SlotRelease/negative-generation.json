@@ -1,0 +1,14 @@
+{
+  "value": {
+    "runId": "run-1",
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 3
+    },
+    "reservationIds": ["slot-1"],
+    "generation": -1,
+    "reason": "ended"
+  },
+  "rejectedBy": "schema"
+}

@@ -1,0 +1,9 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "recipientAssignmentId": "asg-1",
+    "eventId": "evt-1",
+    "body": "hello"
+  },
+  "rejectedBy": "schema"
+}

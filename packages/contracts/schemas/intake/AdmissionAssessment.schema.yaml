@@ -1,0 +1,33 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:intake:AdmissionAssessment:1
+title: AdmissionAssessment
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  What intake.prepareAdmission.v1 concludes about an intake record: admit it, hold it, refuse it for lineage depth, or dismiss it. Every outcome other than admit names its reason.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: admit }
+  - type: object
+    additionalProperties: false
+    required: [variant, reasonRef]
+    properties:
+      variant: { const: held }
+      reasonRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, reasonRef]
+    properties:
+      variant: { const: refused_depth }
+      reasonRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, reasonRef]
+    properties:
+      variant: { const: dismissed }
+      reasonRef: { $ref: "urn:factory:common:Id:1" }

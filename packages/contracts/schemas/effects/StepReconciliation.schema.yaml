@@ -1,0 +1,30 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:effects:StepReconciliation:1
+title: StepReconciliation
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of effect.reconcile.v1: settle an uncertain step from a probe's evidence, within the reconcile budget, or by the owner's cited decision.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, operationId, stepId, scope, probeEvidenceRef, reconcileAttempt]
+    properties:
+      variant: { const: probe }
+      operationId: { $ref: "urn:factory:common:Id:1" }
+      stepId: { $ref: "urn:factory:common:Id:1" }
+      scope: { $ref: "urn:factory:common:Scope:1" }
+      probeEvidenceRef: { $ref: "urn:factory:common:Id:1" }
+      reconcileAttempt: { type: integer, minimum: 1, maximum: 1000 }
+  - type: object
+    additionalProperties: false
+    required: [variant, operationId, stepId, scope, decision, citationRef]
+    properties:
+      variant: { const: owner }
+      operationId: { $ref: "urn:factory:common:Id:1" }
+      stepId: { $ref: "urn:factory:common:Id:1" }
+      scope: { $ref: "urn:factory:common:Scope:1" }
+      decision: { type: string, enum: [adopt, retry, abandon] }
+      citationRef: { $ref: "urn:factory:common:Id:1" }

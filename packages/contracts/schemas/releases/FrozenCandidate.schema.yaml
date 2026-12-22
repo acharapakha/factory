@@ -1,0 +1,38 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:FrozenCandidate:1
+title: FrozenCandidate
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The result of releases.freeze.v1: the immutable inputs every later promotion step receives, with the settings snapshots of the target scope, bound by digest. A first release has no predecessor.
+type: object
+additionalProperties: false
+required:
+  [
+    candidateRef,
+    releaseId,
+    manifestRef,
+    targetScope,
+    sourceRevision,
+    suiteRef,
+    checkPlanRef,
+    settingsSnapshotRefs,
+    strategy,
+    changedFamilies,
+    digest,
+  ]
+properties:
+  candidateRef: { $ref: "urn:factory:common:Id:1" }
+  releaseId: { $ref: "urn:factory:common:Id:1" }
+  manifestRef: { $ref: "urn:factory:common:Id:1" }
+  predecessorRef: { $ref: "urn:factory:common:Id:1" }
+  targetScope: { $ref: "urn:factory:common:Scope:1" }
+  sourceRevision: { $ref: "urn:factory:common:Id:1" }
+  suiteRef: { $ref: "urn:factory:common:Id:1" }
+  checkPlanRef: { $ref: "urn:factory:common:Id:1" }
+  settingsSnapshotRefs:
+    { type: array, minItems: 1, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  strategy: { type: string, enum: [all_at_once, canary] }
+  changedFamilies:
+    { type: array, items: { type: string, pattern: "^[a-z][a-z0-9-]*$" }, uniqueItems: true, x-factory-set: true }
+  digest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }

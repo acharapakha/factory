@@ -1,0 +1,8 @@
+{
+  "value": {
+    "releaseId": "rel-1",
+    "candidateRef": "cand-1",
+    "families": []
+  },
+  "rejectedBy": "schema"
+}

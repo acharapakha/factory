@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:AdmissionScope:1
+title: AdmissionScope
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of releases.resolveItemManifest.v1: the item whose manifest is selected once, under its admission identity, for its work type and risk.
+type: object
+additionalProperties: false
+required: [projectId, itemId, admissionId, workType, riskRef]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  admissionId: { $ref: "urn:factory:common:Id:1" }
+  workType: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  riskRef: { $ref: "urn:factory:common:Id:1" }

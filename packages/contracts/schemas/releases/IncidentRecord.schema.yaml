@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:IncidentRecord:1
+title: IncidentRecord
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The result of releases.recordIncident.v1: the incident and its one deduplicated notification.
+type: object
+additionalProperties: false
+required: [incidentId, notificationRef]
+properties:
+  incidentId: { $ref: "urn:factory:common:Id:1" }
+  notificationRef: { $ref: "urn:factory:common:Id:1" }

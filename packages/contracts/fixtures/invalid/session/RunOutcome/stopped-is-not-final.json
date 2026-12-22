@@ -1,0 +1,7 @@
+{
+  "value": {
+    "variant": "stopped",
+    "runId": "run-1"
+  },
+  "rejectedBy": "schema"
+}

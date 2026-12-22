@@ -1,0 +1,11 @@
+{
+  "value": {
+    "variant": "declined",
+    "decline": {
+      "code": "stale_revision",
+      "recovery": {
+        "variant": "none"
+      }
+    }
+  }
+}

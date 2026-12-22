@@ -1,0 +1,17 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:usage:QuotaWindow:1
+title: QuotaWindow
+description: >-
+  One quota window of a provider account. remaining can be unknown (absent); limitReached is always stated, so an observed limit survives a missing remaining.
+type: object
+additionalProperties: false
+required: [kind, unit, limitReached]
+properties:
+  kind:
+    description: The provider-defined interval, such as 5h or 7d.
+    type: string
+    pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"
+  remaining: { type: number, minimum: 0 }
+  unit: { type: string, enum: [percent, tokens, requests, unknown] }
+  resetsAt: { $ref: "urn:factory:common:Instant:1" }
+  limitReached: { type: boolean }

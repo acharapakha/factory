@@ -1,0 +1,7 @@
+{
+  "value": {
+    "variant": "granted",
+    "reservationIds": ["slot-1", "acct-res-1"],
+    "generation": 4
+  }
+}

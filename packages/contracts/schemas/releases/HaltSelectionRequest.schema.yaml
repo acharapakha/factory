@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:HaltSelectionRequest:1
+title: HaltSelectionRequest
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The input of releases.haltSelection.v1: stop new selection of a release in a scope at once, for a named trigger and its evidence.
+type: object
+additionalProperties: false
+required: [releaseId, candidateRef, trigger, triggerEvidenceRef, affectedScope]
+properties:
+  releaseId: { $ref: "urn:factory:common:Id:1" }
+  candidateRef: { $ref: "urn:factory:common:Id:1" }
+  trigger: { type: string, enum: [regression_or_withdrawal, incident, evidence_invalidated, containment] }
+  triggerEvidenceRef: { $ref: "urn:factory:common:Id:1" }
+  affectedScope: { $ref: "urn:factory:common:Scope:1" }

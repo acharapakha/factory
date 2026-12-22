@@ -1,0 +1,13 @@
+{
+  "value": {
+    "releaseId": "rel-1",
+    "candidateRef": "cand-1",
+    "experimentId": "exp-1",
+    "manifestRef": "rm-2",
+    "targetScope": {
+      "projectId": "proj-1"
+    },
+    "expectedPointerRevision": "4"
+  },
+  "rejectedBy": "schema"
+}

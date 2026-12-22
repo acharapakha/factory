@@ -1,0 +1,24 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:RetirementCheck:1
+title: RetirementCheck
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The result of releases.checkRetirement.v1: one retirement report per contract family and major the build serves, and whether the build may retire or what still blocks it (a live execution, rollback retention).
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, reports]
+    properties:
+      variant: { const: retire }
+      reports: { type: array, minItems: 1, items: { $ref: "urn:factory:inventory:RetirementReport:1" } }
+  - type: object
+    additionalProperties: false
+    required: [variant, reports, blockingRefs]
+    properties:
+      variant: { const: blocked }
+      reports: { type: array, minItems: 1, items: { $ref: "urn:factory:inventory:RetirementReport:1" } }
+      blockingRefs:
+        { type: array, minItems: 1, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }

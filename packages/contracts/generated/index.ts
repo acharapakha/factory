@@ -1,5 +1,6 @@
 export type { BootstrapProblem } from "./types/bootstrap/BootstrapProblem.ts";
 export type { VersionsResponse } from "./types/bootstrap/VersionsResponse.ts";
+export type { AssessmentInput } from "./types/check-in/AssessmentInput.ts";
 export type { CommandDecline } from "./types/commands/CommandDecline.ts";
 export type { CommandDisposition } from "./types/commands/CommandDisposition.ts";
 export type { CommandReceipt } from "./types/commands/CommandReceipt.ts";
@@ -32,13 +33,18 @@ export type { Scope } from "./types/common/Scope.ts";
 export type { Text } from "./types/common/Text.ts";
 export type { TurnSeq } from "./types/common/TurnSeq.ts";
 export type { EffectOperation } from "./types/effects/EffectOperation.ts";
+export type { EffectProposal } from "./types/effects/EffectProposal.ts";
 export type { EffectStep } from "./types/effects/EffectStep.ts";
+export type { EffectStepPlan } from "./types/effects/EffectStepPlan.ts";
 export type { OperationState } from "./types/effects/OperationState.ts";
 export type { PartialDisposition } from "./types/effects/PartialDisposition.ts";
 export type { ProbeFailure } from "./types/effects/ProbeFailure.ts";
 export type { ProbeResult } from "./types/effects/ProbeResult.ts";
 export type { ReceiptState } from "./types/effects/ReceiptState.ts";
+export type { StepDispatchRequest } from "./types/effects/StepDispatchRequest.ts";
 export type { StepDisposition } from "./types/effects/StepDisposition.ts";
+export type { StepProbeRequest } from "./types/effects/StepProbeRequest.ts";
+export type { StepReconciliation } from "./types/effects/StepReconciliation.ts";
 export type { Aggregate } from "./types/events/Aggregate.ts";
 export type { StreamCursor } from "./types/events/StreamCursor.ts";
 export type { StreamSnapshot } from "./types/events/StreamSnapshot.ts";
@@ -47,21 +53,40 @@ export type { EvidenceAcceptance } from "./types/evidence/EvidenceAcceptance.ts"
 export type { EvidenceBody } from "./types/evidence/EvidenceBody.ts";
 export type { Observation } from "./types/evidence/Observation.ts";
 export type { WorkContext } from "./types/evidence/WorkContext.ts";
+export type { ApprovalRef } from "./types/human-desk/ApprovalRef.ts";
+export type { ExternalObservation } from "./types/human-desk/ExternalObservation.ts";
+export type { HumanReportRef } from "./types/human-desk/HumanReportRef.ts";
+export type { HumanStepObservationRequest } from "./types/human-desk/HumanStepObservationRequest.ts";
+export type { HumanStepStart } from "./types/human-desk/HumanStepStart.ts";
+export type { PolicyApprovalRequest } from "./types/human-desk/PolicyApprovalRequest.ts";
+export type { VerifiedHumanOutcome } from "./types/human-desk/VerifiedHumanOutcome.ts";
+export type { AdmissionAssessment } from "./types/intake/AdmissionAssessment.ts";
 export type { AdmissionResult } from "./types/intake/AdmissionResult.ts";
 export type { IngressResult } from "./types/intake/IngressResult.ts";
 export type { IntakeRecord } from "./types/intake/IntakeRecord.ts";
+export type { IntakeRef } from "./types/intake/IntakeRef.ts";
+export type { LinkedIntakeRequest } from "./types/intake/LinkedIntakeRequest.ts";
 export type { SourceEvent } from "./types/intake/SourceEvent.ts";
 export type { SourceObject } from "./types/intake/SourceObject.ts";
 export type { ContractConsumer } from "./types/inventory/ContractConsumer.ts";
 export type { ContractLifecycleState } from "./types/inventory/ContractLifecycleState.ts";
 export type { HistoricalRepresentation } from "./types/inventory/HistoricalRepresentation.ts";
 export type { RetirementReport } from "./types/inventory/RetirementReport.ts";
+export type { BatchRequest } from "./types/messaging/BatchRequest.ts";
+export type { BoundBatch } from "./types/messaging/BoundBatch.ts";
 export type { Delivery } from "./types/messaging/Delivery.ts";
+export type { DeliveryDisposition } from "./types/messaging/DeliveryDisposition.ts";
 export type { DeliveryState } from "./types/messaging/DeliveryState.ts";
+export type { MailboxScanDisposition } from "./types/messaging/MailboxScanDisposition.ts";
+export type { MailboxScanRequest } from "./types/messaging/MailboxScanRequest.ts";
 export type { Message } from "./types/messaging/Message.ts";
 export type { MessageIdentity } from "./types/messaging/MessageIdentity.ts";
 export type { MessageKind } from "./types/messaging/MessageKind.ts";
+export type { PresentationDisposition } from "./types/messaging/PresentationDisposition.ts";
+export type { PresentationRequest } from "./types/messaging/PresentationRequest.ts";
 export type { RedirectDisposition } from "./types/messaging/RedirectDisposition.ts";
+export type { RedirectRequest } from "./types/messaging/RedirectRequest.ts";
+export type { RefusedDelivery } from "./types/messaging/RefusedDelivery.ts";
 export type { StagedRequest } from "./types/messaging/StagedRequest.ts";
 export type { SteerResolution } from "./types/messaging/SteerResolution.ts";
 export type { SystemMessageKind } from "./types/messaging/SystemMessageKind.ts";
@@ -69,17 +94,66 @@ export type { TurnCommit } from "./types/messaging/TurnCommit.ts";
 export type { TurnDisposition } from "./types/messaging/TurnDisposition.ts";
 export type { TurnState } from "./types/messaging/TurnState.ts";
 export type { TypedMessageBody } from "./types/messaging/TypedMessageBody.ts";
+export type { BoundIntakeSignal } from "./types/pipeline/BoundIntakeSignal.ts";
+export type { OwnerCommand } from "./types/pipeline/OwnerCommand.ts";
+export type { OwnerCommandDisposition } from "./types/pipeline/OwnerCommandDisposition.ts";
 export type { Publication } from "./types/publication/Publication.ts";
+export type { PublicationDisposition } from "./types/publication/PublicationDisposition.ts";
+export type { PublicationRef } from "./types/publication/PublicationRef.ts";
+export type { PublicationStepPlan } from "./types/publication/PublicationStepPlan.ts";
 export type { ReviewedPlan } from "./types/publication/ReviewedPlan.ts";
+export type { ReviewedPlanRef } from "./types/publication/ReviewedPlanRef.ts";
+export type { DivergenceReport } from "./types/recovery/DivergenceReport.ts";
+export type { IngestionDisposition } from "./types/recovery/IngestionDisposition.ts";
+export type { ReconciliationScope } from "./types/recovery/ReconciliationScope.ts";
+export type { AdmissionScope } from "./types/releases/AdmissionScope.ts";
+export type { ApprovalResolved } from "./types/releases/ApprovalResolved.ts";
+export type { AssessImpactRequest } from "./types/releases/AssessImpactRequest.ts";
+export type { CheckRetirementRequest } from "./types/releases/CheckRetirementRequest.ts";
 export type { Cohort } from "./types/releases/Cohort.ts";
+export type { CommitSelectionRequest } from "./types/releases/CommitSelectionRequest.ts";
 export type { CompatibilityEvidence } from "./types/releases/CompatibilityEvidence.ts";
 export type { ComponentRef } from "./types/releases/ComponentRef.ts";
+export type { ComponentVerification } from "./types/releases/ComponentVerification.ts";
+export type { DeploymentVerification } from "./types/releases/DeploymentVerification.ts";
+export type { EvaluationReport } from "./types/releases/EvaluationReport.ts";
+export type { ExposureChanged } from "./types/releases/ExposureChanged.ts";
+export type { ExposureReport } from "./types/releases/ExposureReport.ts";
+export type { FreezeRequest } from "./types/releases/FreezeRequest.ts";
+export type { FrozenCandidate } from "./types/releases/FrozenCandidate.ts";
+export type { HaltRecord } from "./types/releases/HaltRecord.ts";
+export type { HaltSelectionRequest } from "./types/releases/HaltSelectionRequest.ts";
+export type { HealthChanged } from "./types/releases/HealthChanged.ts";
+export type { ImpactAssessment } from "./types/releases/ImpactAssessment.ts";
+export type { IncidentRecord } from "./types/releases/IncidentRecord.ts";
 export type { ItemManifest } from "./types/releases/ItemManifest.ts";
+export type { MigrationDisposition } from "./types/releases/MigrationDisposition.ts";
+export type { MigrationRequest } from "./types/releases/MigrationRequest.ts";
+export type { OverrideValidationReport } from "./types/releases/OverrideValidationReport.ts";
+export type { ReadExposureReportRequest } from "./types/releases/ReadExposureReportRequest.ts";
+export type { RecordIncidentRequest } from "./types/releases/RecordIncidentRequest.ts";
+export type { ReleaseRevoked } from "./types/releases/ReleaseRevoked.ts";
+export type { ReserveBuildSlotsRequest } from "./types/releases/ReserveBuildSlotsRequest.ts";
+export type { ResolutionScope } from "./types/releases/ResolutionScope.ts";
+export type { RetirementCheck } from "./types/releases/RetirementCheck.ts";
+export type { RollbackRequested } from "./types/releases/RollbackRequested.ts";
+export type { RunEvaluationsRequest } from "./types/releases/RunEvaluationsRequest.ts";
 export type { RuntimeManifest } from "./types/releases/RuntimeManifest.ts";
 export type { RuntimeResolution } from "./types/releases/RuntimeResolution.ts";
+export type { SelectionCommit } from "./types/releases/SelectionCommit.ts";
+export type { SelectionPointer } from "./types/releases/SelectionPointer.ts";
 export type { SessionAssembly } from "./types/releases/SessionAssembly.ts";
+export type { SetCanarySelectionRequest } from "./types/releases/SetCanarySelectionRequest.ts";
+export type { SlotReservation } from "./types/releases/SlotReservation.ts";
 export type { StageRuntime } from "./types/releases/StageRuntime.ts";
+export type { ValidateOverridesRequest } from "./types/releases/ValidateOverridesRequest.ts";
+export type { VerifyComponentsRequest } from "./types/releases/VerifyComponentsRequest.ts";
+export type { VerifyDeploymentRequest } from "./types/releases/VerifyDeploymentRequest.ts";
 export type { VersionSetAdvanced } from "./types/releases/VersionSetAdvanced.ts";
+export type { AdmissionRequest } from "./types/scheduling/AdmissionRequest.ts";
+export type { ReleaseDisposition } from "./types/scheduling/ReleaseDisposition.ts";
+export type { SlotDisposition } from "./types/scheduling/SlotDisposition.ts";
+export type { SlotRelease } from "./types/scheduling/SlotRelease.ts";
 export type { AcceptedRevision } from "./types/security/AcceptedRevision.ts";
 export type { ApprovalEvidenceBundle } from "./types/security/ApprovalEvidenceBundle.ts";
 export type { ApprovalResponse } from "./types/security/ApprovalResponse.ts";
@@ -92,6 +166,23 @@ export type { EffectDeclaration } from "./types/security/EffectDeclaration.ts";
 export type { FinalCheck } from "./types/security/FinalCheck.ts";
 export type { ReleaseReceipt } from "./types/security/ReleaseReceipt.ts";
 export type { StepTarget } from "./types/security/StepTarget.ts";
+export type { AssemblyReceipt } from "./types/session/AssemblyReceipt.ts";
+export type { AttemptRequest } from "./types/session/AttemptRequest.ts";
+export type { FenceReason } from "./types/session/FenceReason.ts";
+export type { JournalRef } from "./types/session/JournalRef.ts";
+export type { JournalRequest } from "./types/session/JournalRequest.ts";
+export type { MailboxWakeup } from "./types/session/MailboxWakeup.ts";
+export type { ProvisionDisposition } from "./types/session/ProvisionDisposition.ts";
+export type { QuotaPollRequest } from "./types/session/QuotaPollRequest.ts";
+export type { RunFence } from "./types/session/RunFence.ts";
+export type { RunOutcome } from "./types/session/RunOutcome.ts";
+export type { RunStart } from "./types/session/RunStart.ts";
+export type { TurnAbandonDisposition } from "./types/session/TurnAbandonDisposition.ts";
+export type { TurnAbandonEvent } from "./types/session/TurnAbandonEvent.ts";
+export type { TurnAbandonRequest } from "./types/session/TurnAbandonRequest.ts";
+export type { TurnExecution } from "./types/session/TurnExecution.ts";
+export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
+export type { TurnReservationRequest } from "./types/session/TurnReservationRequest.ts";
 export type { PolicyWidenDelta } from "./types/settings/PolicyWidenDelta.ts";
 export type { SettingsApplyPoint } from "./types/settings/SettingsApplyPoint.ts";
 export type { SettingsKey } from "./types/settings/SettingsKey.ts";
@@ -112,6 +203,8 @@ export type { SettingsSnapshotRequest } from "./types/settings/SettingsSnapshotR
 export type { SettingsSnapshotResult } from "./types/settings/SettingsSnapshotResult.ts";
 export type { SettingsValues } from "./types/settings/SettingsValues.ts";
 export type { SettingsWriteCommand } from "./types/settings/SettingsWriteCommand.ts";
+export type { GateAssessmentInput } from "./types/ship/GateAssessmentInput.ts";
+export type { GateVerdict } from "./types/ship/GateVerdict.ts";
 export type { AssessmentOutcome } from "./types/tools/AssessmentOutcome.ts";
 export type { CheckInReport } from "./types/tools/CheckInReport.ts";
 export type { LeaseDisposition } from "./types/tools/LeaseDisposition.ts";
@@ -120,18 +213,25 @@ export type { ProposalReceipt } from "./types/tools/ProposalReceipt.ts";
 export type { StagedReportReceipt } from "./types/tools/StagedReportReceipt.ts";
 export type { ToolCatalogueEntry } from "./types/tools/ToolCatalogueEntry.ts";
 export type { MeasurementQuality } from "./types/usage/MeasurementQuality.ts";
+export type { ObservationDisposition } from "./types/usage/ObservationDisposition.ts";
+export type { QuotaObservation } from "./types/usage/QuotaObservation.ts";
+export type { QuotaQuery } from "./types/usage/QuotaQuery.ts";
 export type { QuotaState } from "./types/usage/QuotaState.ts";
+export type { QuotaWindow } from "./types/usage/QuotaWindow.ts";
 export type { SpendRollup } from "./types/usage/SpendRollup.ts";
 export type { SpendTotal } from "./types/usage/SpendTotal.ts";
 export type { UsageEntry } from "./types/usage/UsageEntry.ts";
 export type { UsageQuantity } from "./types/usage/UsageQuantity.ts";
 export type { ArchitectureOutcome } from "./types/work/ArchitectureOutcome.ts";
+export type { ArchitectureOutcomeRef } from "./types/work/ArchitectureOutcomeRef.ts";
 export type { Dissent } from "./types/work/Dissent.ts";
 export type { ItemLink } from "./types/work/ItemLink.ts";
 export type { LineageGrant } from "./types/work/LineageGrant.ts";
 export type { LinkedOutcome } from "./types/work/LinkedOutcome.ts";
+export type { OutcomeInputs } from "./types/work/OutcomeInputs.ts";
 export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
 export { validateBootstrapProblem, validateVersionsResponse } from "./validators/bootstrap.js";
+export { validateAssessmentInput } from "./validators/check-in.js";
 export {
   validateCommandDecline,
   validateCommandDisposition,
@@ -169,13 +269,18 @@ export {
 } from "./validators/common.js";
 export {
   validateEffectOperation,
+  validateEffectProposal,
   validateEffectStep,
+  validateEffectStepPlan,
   validateOperationState,
   validatePartialDisposition,
   validateProbeFailure,
   validateProbeResult,
   validateReceiptState,
+  validateStepDispatchRequest,
   validateStepDisposition,
+  validateStepProbeRequest,
+  validateStepReconciliation,
 } from "./validators/effects.js";
 export {
   validateAggregate,
@@ -190,9 +295,21 @@ export {
   validateWorkContext,
 } from "./validators/evidence.js";
 export {
+  validateApprovalRef,
+  validateExternalObservation,
+  validateHumanReportRef,
+  validateHumanStepObservationRequest,
+  validateHumanStepStart,
+  validatePolicyApprovalRequest,
+  validateVerifiedHumanOutcome,
+} from "./validators/human-desk.js";
+export {
+  validateAdmissionAssessment,
   validateAdmissionResult,
   validateIngressResult,
   validateIntakeRecord,
+  validateIntakeRef,
+  validateLinkedIntakeRequest,
   validateSourceEvent,
   validateSourceObject,
 } from "./validators/intake.js";
@@ -203,12 +320,21 @@ export {
   validateRetirementReport,
 } from "./validators/inventory.js";
 export {
+  validateBatchRequest,
+  validateBoundBatch,
   validateDelivery,
+  validateDeliveryDisposition,
   validateDeliveryState,
+  validateMailboxScanDisposition,
+  validateMailboxScanRequest,
   validateMessage,
   validateMessageIdentity,
   validateMessageKind,
+  validatePresentationDisposition,
+  validatePresentationRequest,
   validateRedirectDisposition,
+  validateRedirectRequest,
+  validateRefusedDelivery,
   validateStagedRequest,
   validateSteerResolution,
   validateSystemMessageKind,
@@ -217,18 +343,76 @@ export {
   validateTurnState,
   validateTypedMessageBody,
 } from "./validators/messaging.js";
-export { validatePublication, validateReviewedPlan } from "./validators/publication.js";
 export {
+  validateBoundIntakeSignal,
+  validateOwnerCommand,
+  validateOwnerCommandDisposition,
+} from "./validators/pipeline.js";
+export {
+  validatePublication,
+  validatePublicationDisposition,
+  validatePublicationRef,
+  validatePublicationStepPlan,
+  validateReviewedPlan,
+  validateReviewedPlanRef,
+} from "./validators/publication.js";
+export {
+  validateDivergenceReport,
+  validateIngestionDisposition,
+  validateReconciliationScope,
+} from "./validators/recovery.js";
+export {
+  validateAdmissionScope,
+  validateApprovalResolved,
+  validateAssessImpactRequest,
+  validateCheckRetirementRequest,
   validateCohort,
+  validateCommitSelectionRequest,
   validateCompatibilityEvidence,
   validateComponentRef,
+  validateComponentVerification,
+  validateDeploymentVerification,
+  validateEvaluationReport,
+  validateExposureChanged,
+  validateExposureReport,
+  validateFreezeRequest,
+  validateFrozenCandidate,
+  validateHaltRecord,
+  validateHaltSelectionRequest,
+  validateHealthChanged,
+  validateImpactAssessment,
+  validateIncidentRecord,
   validateItemManifest,
+  validateMigrationDisposition,
+  validateMigrationRequest,
+  validateOverrideValidationReport,
+  validateReadExposureReportRequest,
+  validateRecordIncidentRequest,
+  validateReleaseRevoked,
+  validateReserveBuildSlotsRequest,
+  validateResolutionScope,
+  validateRetirementCheck,
+  validateRollbackRequested,
+  validateRunEvaluationsRequest,
   validateRuntimeManifest,
   validateRuntimeResolution,
+  validateSelectionCommit,
+  validateSelectionPointer,
   validateSessionAssembly,
+  validateSetCanarySelectionRequest,
+  validateSlotReservation,
   validateStageRuntime,
+  validateValidateOverridesRequest,
+  validateVerifyComponentsRequest,
+  validateVerifyDeploymentRequest,
   validateVersionSetAdvanced,
 } from "./validators/releases.js";
+export {
+  validateAdmissionRequest,
+  validateReleaseDisposition,
+  validateSlotDisposition,
+  validateSlotRelease,
+} from "./validators/scheduling.js";
 export {
   validateAcceptedRevision,
   validateApprovalEvidenceBundle,
@@ -243,6 +427,25 @@ export {
   validateReleaseReceipt,
   validateStepTarget,
 } from "./validators/security.js";
+export {
+  validateAssemblyReceipt,
+  validateAttemptRequest,
+  validateFenceReason,
+  validateJournalRef,
+  validateJournalRequest,
+  validateMailboxWakeup,
+  validateProvisionDisposition,
+  validateQuotaPollRequest,
+  validateRunFence,
+  validateRunOutcome,
+  validateRunStart,
+  validateTurnAbandonDisposition,
+  validateTurnAbandonEvent,
+  validateTurnAbandonRequest,
+  validateTurnExecution,
+  validateTurnExecutionResult,
+  validateTurnReservationRequest,
+} from "./validators/session.js";
 export {
   validatePolicyWidenDelta,
   validateSettingsApplyPoint,
@@ -267,6 +470,7 @@ export {
   validateSettingsPatchForWorkType,
   validateSettingsWriteCommand,
 } from "./validators/settings-patch.js";
+export { validateGateAssessmentInput, validateGateVerdict } from "./validators/ship.js";
 export {
   validateAssessmentOutcome,
   validateCheckInReport,
@@ -278,7 +482,11 @@ export {
 } from "./validators/tools.js";
 export {
   validateMeasurementQuality,
+  validateObservationDisposition,
+  validateQuotaObservation,
+  validateQuotaQuery,
   validateQuotaState,
+  validateQuotaWindow,
   validateSpendRollup,
   validateSpendTotal,
   validateUsageEntry,
@@ -286,9 +494,11 @@ export {
 } from "./validators/usage.js";
 export {
   validateArchitectureOutcome,
+  validateArchitectureOutcomeRef,
   validateDissent,
   validateItemLink,
   validateLineageGrant,
   validateLinkedOutcome,
+  validateOutcomeInputs,
   validateWorkDefinition,
 } from "./validators/work.js";

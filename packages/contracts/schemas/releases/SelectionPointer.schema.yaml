@@ -1,0 +1,29 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:SelectionPointer:1
+title: SelectionPointer
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  Which manifest a channel of a scope selects, at a revision that every change compares and sets. A canary pointer names its experiment.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, scope, revision, releaseId, manifestRef]
+    properties:
+      variant: { const: stable }
+      scope: { $ref: "urn:factory:common:Scope:1" }
+      revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      releaseId: { $ref: "urn:factory:common:Id:1" }
+      manifestRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, scope, revision, releaseId, manifestRef, experimentId]
+    properties:
+      variant: { const: canary }
+      scope: { $ref: "urn:factory:common:Scope:1" }
+      revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      releaseId: { $ref: "urn:factory:common:Id:1" }
+      manifestRef: { $ref: "urn:factory:common:Id:1" }
+      experimentId: { $ref: "urn:factory:common:Id:1" }

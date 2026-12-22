@@ -1,0 +1,12 @@
+{
+  "value": {
+    "variant": "nothing_presented",
+    "batchId": "batch-1",
+    "refused": [
+      {
+        "deliveryId": "dl-1",
+        "rule": "reach"
+      }
+    ]
+  }
+}

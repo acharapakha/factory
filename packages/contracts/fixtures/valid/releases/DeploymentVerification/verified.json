@@ -1,0 +1,15 @@
+{
+  "value": {
+    "variant": "verified",
+    "servingBuild": {
+      "kind": "workflow_build",
+      "family": "factory-worker",
+      "version": "1.4.0",
+      "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "sourceRevision": "rev-factory-worker",
+      "provenanceRef": "prov-factory-worker",
+      "contractRefs": ["contract-work-1"]
+    },
+    "healthEvidenceRef": "health-1"
+  }
+}

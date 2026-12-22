@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:TurnReservationRequest:1
+title: TurnReservationRequest
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of session.reserveTurn.v1: reserve the next logical turn of an assignment under the current fence.
+type: object
+additionalProperties: false
+required: [projectId, assignmentId, fence]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  fence: { $ref: "urn:factory:common:Fence:1" }
