@@ -1,0 +1,13 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "scopeRef": "scope-1",
+    "causation": {
+      "variant": "command",
+      "commandId": "cmd-1",
+      "correlationId": "cor-1"
+    },
+    "extra": true
+  },
+  "rejectedBy": "schema"
+}

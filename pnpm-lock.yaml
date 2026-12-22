@@ -281,6 +281,12 @@ importers:
 
   packages/pack-core: {}
 
+  packages/platform-agents-layout:
+    dependencies:
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
+
   packages/platform-db: {}
 
   packages/platform-fault-hook: {}

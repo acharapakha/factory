@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:remediation:RebuildDerivedRequest:1
+title: RebuildDerivedRequest
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Input to remediation.rebuildDerived.v1: rebuild derived summaries and indexes after quarantine or redaction.
+type: object
+additionalProperties: false
+required: [projectId, scopeRef, causation]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  scopeRef: { $ref: "urn:factory:common:Id:1" }
+  causation: { $ref: "urn:factory:common:Causation:1" }

@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:RunStopSignal:1
+title: RunStopSignal
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Signal session.stopAuthorized.v1: stop the receiving run immediately through the control channel.
+type: object
+additionalProperties: false
+required: [reason]
+properties:
+  reason: { type: string, minLength: 1, maxLength: 256 }
+  causeRef: { $ref: "urn:factory:common:Id:1" }

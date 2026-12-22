@@ -62,6 +62,12 @@
       "package": "@acharapakha/factory-pack-core"
     },
     {
+      "dir": "packages/platform-agents-layout",
+      "kind": "platform",
+      "name": "agents-layout",
+      "package": "@acharapakha/factory-platform-agents-layout"
+    },
+    {
       "dir": "packages/platform-db",
       "kind": "platform",
       "name": "db",

@@ -1,0 +1,18 @@
+id: checkIn.assess.v1
+kind: activity
+execution: control
+owner: check-in
+callers:
+  - session.RunWorkflow
+  - pipeline.WorkItemWorkflow
+input: urn:factory:check-in:AssessmentInput:1
+output: urn:factory:tools:AssessmentOutcome:1
+identity: none
+authority: workflowControl
+evidence:
+  - CheckInAssessed
+failures:
+  - invalid_request
+  - POLICY_STORE_UNAVAILABLE
+lifecycle: draft
+version: 1.0.0

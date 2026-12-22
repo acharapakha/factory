@@ -1,0 +1,16 @@
+id: releases.haltSelection.v1
+kind: activity
+execution: control
+owner: promotion
+callers:
+  - promotion.PromotionWorkflow
+input: urn:factory:releases:HaltSelectionRequest:1
+output: urn:factory:releases:HaltRecord:1
+identity: commandId
+authority: workflowControl
+evidence:
+  - SelectionHalted
+failures:
+  - invalid_request
+lifecycle: draft
+version: 1.0.0
