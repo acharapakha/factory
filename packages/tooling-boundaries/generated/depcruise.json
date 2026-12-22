@@ -143,7 +143,7 @@
           "^packages/kernel/",
           "^packages/ports/",
           "^(\\.|/)",
-          "^(@acharapakha/factory-connector-secrets-file|@acharapakha/factory-contracts|@acharapakha/factory-domain-work|@acharapakha/factory-kernel|@acharapakha/factory-platform-fault-hook|@acharapakha/factory-ports|@acharapakha/factory-testkit|@acharapakha/factory-tooling-boundaries|@acharapakha/factory-tooling-sim)(/|$)"
+          "^(@acharapakha/factory-connector-secrets-file|@acharapakha/factory-contracts|@acharapakha/factory-domain-runs|@acharapakha/factory-domain-work|@acharapakha/factory-kernel|@acharapakha/factory-platform-fault-hook|@acharapakha/factory-ports|@acharapakha/factory-testkit|@acharapakha/factory-tooling-boundaries|@acharapakha/factory-tooling-sim)(/|$)"
         ],
         "dependencyTypesNot": [
           "type-only"
@@ -255,6 +255,22 @@
           "^packages/contracts/src/temporal\\.ts$",
           "^packages/contracts/src/sdk\\.ts$",
           "^packages/contracts/src/digest\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "tests-through-entry-points:domain-runs",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^packages/domain-runs/(|.*/)(tests?|__tests__)/",
+          "^packages/domain-runs/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
+      },
+      "to": {
+        "path": "^packages/domain-runs/src/",
+        "pathNot": [
+          "^packages/domain-runs/src/index\\.ts$"
         ]
       }
     },
