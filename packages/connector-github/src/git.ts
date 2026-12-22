@@ -1,0 +1,213 @@
+import { lstatSync } from "node:fs";
+import { opendir } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
+import {
+  type CodeHost,
+  type CodeHostError,
+  type CodeHostProbeFailureCode,
+  type CodeHostProbeOutcome,
+  type CodeHostRepo,
+  type CodeHostResult,
+  GIT_BRANCH_NAME,
+  GIT_OBJECT_ID,
+  POC_BRANCH_NAME,
+} from "@acharapakha/factory-ports/code-host";
+import type { GitReply, gitRunner } from "./git-runner.ts";
+import { authFailed, fail, invalid, ok, unavailable, validRepo } from "./http.ts";
+
+// Only the caller's own object store may be visible to Git, including loose objects and packs.
+async function objectStore(mirrorPath: string) {
+  try {
+    const path = resolve(mirrorPath);
+    if (!lstatSync(path).isDirectory()) return;
+    const dotGit = join(path, ".git");
+    const nested = lstatSync(dotGit, { throwIfNoEntry: false });
+    if (nested && !nested.isDirectory()) return;
+    const objects = join(nested ? dotGit : path, "objects");
+    if (!lstatSync(objects).isDirectory()) return;
+    for await (const entry of await opendir(objects, { recursive: true })) {
+      if (entry.isSymbolicLink() || /^(http-)?alternates$/i.test(entry.name)) return;
+    }
+    return objects;
+  } catch {
+    return;
+  }
+}
+
+const environment = {
+  PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+  HOME: "/nonexistent",
+  LC_ALL: "C",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_TERMINAL_PROMPT: "0",
+};
+
+const flags = [
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "credential.helper=",
+  "-c",
+  "protocol.version=2",
+  "-c",
+  "http.followRedirects=false",
+];
+const sha = (value: unknown) => typeof value === "string" && GIT_OBJECT_ID.test(value) && !/^0+$/.test(value);
+const validBranch = (branch: unknown) => typeof branch === "string" && GIT_BRANCH_NAME.test(branch);
+const ambiguous = () => fail({ kind: "ambiguous", operation: "git_push", reason: "Git push outcome unknown" });
+
+function failure(code: CodeHostProbeFailureCode, retryable: boolean): CodeHostProbeOutcome {
+  return { ok: false, failure: { code, retryable, reason: "Could not verify GitHub ref" } };
+}
+
+function probeError(error: CodeHostError) {
+  switch (error.kind) {
+    case "auth_failed":
+    case "permission_denied":
+    case "invalid_spec":
+      return failure(error.kind, false);
+    case "rate_limited":
+      return failure(error.kind, true);
+    default:
+      return failure("upstream_unavailable", error.kind === "unavailable" && error.retryable);
+  }
+}
+
+type Access = (
+  repo: CodeHostRepo,
+  permission: "push" | "read",
+) => Promise<CodeHostResult<{ token: { reveal(): string } }>>;
+
+export function gitOperations(
+  access: Access,
+  runner: ReturnType<typeof gitRunner>,
+  base: CodeHostResult<string>,
+  now: () => number,
+): Pick<CodeHost, "pushBranch" | "probeRef"> {
+  async function dispatch(
+    repo: CodeHostRepo,
+    args: string[],
+    ref: string,
+    objectId: string,
+    mirrorPath?: string,
+  ): Promise<CodeHostResult<GitReply>> {
+    if (!base.ok) return base;
+    if (runner.signal.aborted) return authFailed("Installation disposed");
+    const { owner, name } = repo;
+    const objects = mirrorPath && (await objectStore(mirrorPath));
+    if (mirrorPath && !objects) return invalid("mirrorPath");
+    const url = `https://github.com/${owner}/${name}.git`;
+    // Both operations must ignore mirror and ancestor configuration.
+    return runner.run(async (execute) => {
+      const format = objectId.length === 64 ? "sha256" : "sha1";
+      const init = await execute(["init", "--bare", "--template=", `--object-format=${format}`], environment);
+      if (init.code !== 0) return unavailable("Could not prepare Git repository");
+      const result = await access({ owner, name }, objects ? "push" : "read");
+      if (!result.ok) return result;
+      const basic = Buffer.from(`x-access-token:${result.value.token.reveal()}`).toString("base64");
+      return ok(
+        await execute([...flags, ...args, url, objects ? `${objectId}:${ref}` : ref], {
+          ...environment,
+          ...(objects && { GIT_OBJECT_DIRECTORY: objects }),
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "http.https://github.com/.extraHeader",
+          GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
+        }),
+      );
+    });
+  }
+
+  return {
+    async pushBranch({ repo, branch, headSha, expectedOldSha, branchPolicy, workType, mirrorPath }) {
+      if (!validRepo(repo?.owner, repo?.name)) return invalid("repo");
+      if (!validBranch(branch)) return invalid("branch");
+      if (!sha(headSha)) return invalid("headSha");
+      if (expectedOldSha !== null && (!sha(expectedOldSha) || headSha.length !== expectedOldSha.length))
+        return invalid("expectedOldSha");
+      if (typeof mirrorPath !== "string" || !isAbsolute(mirrorPath) || mirrorPath.includes("\0"))
+        return invalid("mirrorPath");
+      if (branchPolicy !== undefined && branchPolicy !== "standard" && branchPolicy !== "poc_only")
+        return invalid("branchPolicy");
+      if (workType !== undefined && typeof workType !== "string") return invalid("workType");
+      if ((workType === "poc" || branchPolicy === "poc_only") && !POC_BRANCH_NAME.test(branch))
+        return fail({
+          kind: "policy_violation",
+          rule: "poc_branch_required",
+          reason: "Exploratory push requires poc/*",
+        });
+      const ref = `refs/heads/${branch}`;
+      const lease = `--force-with-lease=${ref}:${expectedOldSha ?? ""}`;
+      try {
+        const reply = await dispatch(
+          repo,
+          ["push", "--porcelain", "--atomic", "--no-verify", lease],
+          ref,
+          headSha,
+          mirrorPath,
+        );
+        if (!reply.ok) return reply;
+        const { code, stdout, timedOut } = reply.value;
+        if (timedOut) return ambiguous();
+        const statuses = stdout.split("\n").filter((line) => line[1] === "\t");
+        const [flag, spec, summary] = statuses[0]?.split("\t") ?? [];
+        if (statuses.length !== 1 || spec !== `${headSha}:${ref}` || !summary) return ambiguous();
+        if (code === 0) {
+          // Git skips the lease check for an up-to-date ref.
+          if (flag === "*" || flag === "+" || flag === " " || (flag === "=" && expectedOldSha === headSha))
+            return ok({ branch, headSha, previousSha: expectedOldSha });
+          if (flag !== "=") return ambiguous();
+        } else {
+          if (code !== 1 || flag !== "!") return ambiguous();
+          if (summary === "[remote rejected] (atomic transaction failed)")
+            return fail({ kind: "conflict", resource: "ref", reason: "Atomic ref update rejected" });
+          if (summary !== "[rejected] (stale info)") return ambiguous();
+        }
+        return fail({
+          kind: "precondition_failed",
+          expected: expectedOldSha ?? "absent",
+          actual: "different",
+          reason: "Stale ref lease",
+        });
+      } catch {
+        return ambiguous();
+      }
+    },
+    async probeRef({ repo, branch, expectedSha }) {
+      if (!validRepo(repo?.owner, repo?.name) || !validBranch(branch) || !sha(expectedSha))
+        return failure("invalid_spec", false);
+      const targetId = `refs/heads/${branch}`;
+      try {
+        const reply = await dispatch(repo, ["ls-remote", "--exit-code", "--refs"], targetId, expectedSha);
+        if (!reply.ok) return probeError(reply.error);
+        const { code, stdout, timedOut } = reply.value;
+        if (timedOut) return failure("timeout", true);
+        const observedAt = now();
+        const evidence = { probe: "ref_equals_sha" as const, observedAtMs: observedAt, branch };
+        if (code === 2 && stdout === "")
+          return {
+            ok: true,
+            result: { variant: "absent", authoritative: false, observedAt, evidence: { ...evidence, headSha: null } },
+          };
+        if (code !== 0) return failure("upstream_unavailable", true);
+        const actual = stdout.split("\t")[0];
+        if (!actual || !sha(actual) || stdout !== `${actual}\t${targetId}\n`) return failure("invalid_response", false);
+        const found = { targetId, evidence: { ...evidence, headSha: actual } };
+        if (actual === expectedSha) return { ok: true, result: { variant: "present_matching", ...found } };
+        return {
+          ok: true,
+          result: {
+            variant: "present_conflicting",
+            ...found,
+            difference: {
+              summary: "Remote branch SHA differs from expected",
+              mismatches: [{ field: "headSha", expected: expectedSha, actual }],
+            },
+          },
+        };
+      } catch {
+        return failure("upstream_unavailable", true);
+      }
+    },
+  };
+}

@@ -1,10 +1,35 @@
 // Generated from http/operations.yaml. Do not edit.
-import type { SpendRollup, WorkContext } from "../generated/index.ts";
+import type {
+  LeaseAcquireInput,
+  LeaseForceReleaseInput,
+  LeaseListInput,
+  LeaseReleaseInput,
+  LeaseRenewInput,
+  ResourceRegisterInput,
+  ResourceRetireInput,
+  SpendRollup,
+  WorkContext,
+} from "../generated/index.ts";
 import { validateVersionsResponse } from "../generated/validators/bootstrap.js";
 import { validateCommandReceipt, validateMachineCommandReceipt } from "../generated/validators/commands.js";
+import { validateCommandId, validateId } from "../generated/validators/common.js";
 import { validateWorkContext } from "../generated/validators/evidence.js";
+import {
+  validateLeaseAcquireInput,
+  validateLeaseForceReleaseInput,
+  validateLeaseListInput,
+  validateLeasePage,
+  validateLeaseQueuePositionInput,
+  validateLeaseReleaseInput,
+  validateLeaseRenewInput,
+  validateQueuePosition,
+  validateResourceRegisterInput,
+  validateResourceRetireInput,
+} from "../generated/validators/tools.js";
 import { validateSpendRollup } from "../generated/validators/usage.js";
+import type { Command } from "../src/generics.ts";
 import { type CallOptions, type ClientOptions, poll, segment, transport } from "../src/http.ts";
+import { checkRules } from "../src/rules.ts";
 
 export function createClient(options: ClientOptions) {
   const { projectId, signal: clientSignal } = options;
@@ -15,6 +40,7 @@ export function createClient(options: ClientOptions) {
     },
     async getWorkContext(id: string, depth: WorkContext["depth"], call?: CallOptions) {
       if (!Number.isInteger(depth) || depth < 0 || depth > 16) throw new TypeError("Invalid request");
+
       return request(
         `/v1/projects/${segment(projectId)}/work/${segment(id)}/context?depth=${depth}`,
         "GET",
@@ -26,6 +52,7 @@ export function createClient(options: ClientOptions) {
     },
     async getSpend(id: string, scope: SpendRollup["scope"], call?: CallOptions) {
       if (!["own", "chain"].includes(scope)) throw new TypeError("Invalid request");
+
       return request(
         `/v1/projects/${segment(projectId)}/work/${segment(id)}/spend?scope=${scope}`,
         "GET",
@@ -33,6 +60,232 @@ export function createClient(options: ClientOptions) {
         validateSpendRollup,
         call,
         (result) => result.rootItemId === id && result.scope === scope,
+      );
+    },
+    async registerResource(
+      body: Command<ResourceRegisterInput, "urn:factory:tools:ResourceRegisterInput:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:tools:ResourceRegisterInput:1" ||
+        !validateResourceRegisterInput(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        body.payload.commandId !== body.commandId ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/resources`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "RegisterResource" &&
+          (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:tools:ResourceRef:1"),
+        body,
+      );
+    },
+    async retireResource(
+      resourceId: string,
+      body: Command<ResourceRetireInput, "urn:factory:tools:ResourceRetireInput:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:tools:ResourceRetireInput:1" ||
+        !validateResourceRetireInput(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        body.payload.resourceId !== resourceId ||
+        body.payload.commandId !== body.commandId ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/resources/${segment(resourceId)}/retire`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "RetireResource" &&
+          (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:tools:ResourceStatus:1"),
+        body,
+      );
+    },
+    async acquireLease(body: Command<LeaseAcquireInput, "urn:factory:tools:LeaseAcquireInput:1">, call?: CallOptions) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:tools:LeaseAcquireInput:1" ||
+        !validateLeaseAcquireInput(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/leases`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "AcquireLease" &&
+          (result.resultingRef === undefined ||
+            result.resultingRef.schemaId === "urn:factory:tools:LeaseDisposition:1"),
+        body,
+      );
+    },
+    async listLeases(filters: LeaseListInput = {}, call?: CallOptions) {
+      if (!validateLeaseListInput(filters)) throw new TypeError("Invalid request");
+      const query = new URLSearchParams();
+      for (const [name, value] of Object.entries(filters)) {
+        if (value !== undefined) query.set(name, String(value));
+      }
+      return request(
+        `/v1/projects/${segment(projectId)}/leases${query.size ? `?${query.toString()}` : ""}`,
+        "GET",
+        200,
+        validateLeasePage,
+        call,
+      );
+    },
+    async getLeaseQueuePosition(requestId: string, call?: CallOptions) {
+      if (!validateLeaseQueuePositionInput({ requestId })) throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/leases/queue/${segment(requestId)}`,
+        "GET",
+        200,
+        validateQueuePosition,
+        call,
+        (result) => result.requestId === requestId,
+      );
+    },
+    async renewLease(
+      leaseId: string,
+      body: Command<LeaseRenewInput, "urn:factory:tools:LeaseRenewInput:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:tools:LeaseRenewInput:1" ||
+        !validateLeaseRenewInput(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        body.payload.leaseId !== leaseId ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/leases/${segment(leaseId)}/renew`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "RenewLease" &&
+          (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:tools:LeaseStatus:1"),
+        body,
+      );
+    },
+    async releaseLease(
+      leaseId: string,
+      body: Command<LeaseReleaseInput, "urn:factory:tools:LeaseReleaseInput:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:tools:LeaseReleaseInput:1" ||
+        !validateLeaseReleaseInput(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        body.payload.leaseId !== leaseId ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/leases/${segment(leaseId)}/release`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "ReleaseLease" &&
+          (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:tools:LeaseStatus:1"),
+        body,
+      );
+    },
+    async forceReleaseLease(
+      leaseId: string,
+      body: Command<LeaseForceReleaseInput, "urn:factory:tools:LeaseForceReleaseInput:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:tools:LeaseForceReleaseInput:1" ||
+        !validateLeaseForceReleaseInput(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        body.payload.leaseId !== leaseId ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/leases/${segment(leaseId)}/force-release`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "ForceReleaseLease" &&
+          (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:tools:LeaseStatus:1"),
+        body,
       );
     },
     async getCommand(commandId: string, call?: CallOptions) {

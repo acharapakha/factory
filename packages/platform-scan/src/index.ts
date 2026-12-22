@@ -20,4 +20,5 @@ export {
   type ScanLimits,
   type Scanner,
   type ScannerOptions,
+  type TrustedScanner,
 } from "./scanner.ts";
