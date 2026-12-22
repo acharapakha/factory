@@ -5,20 +5,29 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { afterEach, describe, test } from "node:test";
+import { describe, test } from "node:test";
 import { inspect } from "node:util";
 import {
+  type AuthenticatedWebhookEvent,
+  type AuthenticatedWebhookPayload,
+  type ObjectAuthorshipEvidence,
   type PollCursor,
+  type ScopedWebhookEvent,
+  type UnattributedAuthorshipReason,
   type WebhookAction,
   type WebhookAuthenticateInput,
   WORK_SOURCE_EFFECT_CLASSES,
   WORKFLOW_STATE_CATEGORIES,
   type WorkflowStateCategory,
   type WorkSource,
+  type WorkSourceCapabilities,
+  type WorkSourceComment,
   type WorkSourceContentLabels,
   type WorkSourceEffectClass,
   type WorkSourceError,
   type WorkSourceIntegrationSnapshot,
+  type WorkSourceIssue,
+  type WorkSourceProbeQuery,
   type WorkSourceProbeResult,
   type WorkSourceRelationType,
   type WorkSourceResult,
@@ -88,36 +97,38 @@ export interface ConformanceWebhookFixtures {
   }): WebhookAuthenticateInput;
 }
 
+export interface ConformanceSeedAuthor {
+  readonly accountId: string | null;
+  readonly actorKind: "human" | "bot" | "app" | "unknown";
+  readonly groupedHistory?: boolean;
+  readonly historyTruncated?: boolean;
+  readonly via?: string;
+  readonly onBehalfOf?: string;
+}
+
 export interface ConformanceSeedIssueInput {
   readonly id?: string;
   readonly teamId: string;
   readonly title: string;
   readonly description: string;
   readonly stateId?: string;
+  readonly labelIds?: readonly string[];
+  readonly milestoneId?: string;
+  readonly priority?: number;
   readonly archived?: boolean;
+  readonly createdAtMs?: number;
   readonly updatedAtMs?: number;
-  readonly author?: {
-    readonly accountId: string | null;
-    readonly actorKind: "human" | "bot" | "app" | "unknown";
-    readonly groupedHistory?: boolean;
-    readonly historyTruncated?: boolean;
-    readonly via?: string;
-    readonly onBehalfOf?: string;
-  };
+  readonly author?: ConformanceSeedAuthor;
 }
 
 export interface ConformanceSeedCommentInput {
   readonly id?: string;
   readonly issueId: string;
   readonly body: string;
+  readonly createdAtMs?: number;
   readonly updatedAtMs?: number;
   readonly editedAtMs?: number | null;
-  readonly author?: {
-    readonly accountId: string | null;
-    readonly actorKind: "human" | "bot" | "app" | "unknown";
-    readonly via?: string;
-    readonly onBehalfOf?: string;
-  };
+  readonly author?: Omit<ConformanceSeedAuthor, "groupedHistory" | "historyTruncated">;
 }
 
 export interface ConformanceSeedRelationInput {
@@ -158,6 +169,16 @@ export interface ConformanceWorkSource {
   ): Promise<void>;
   setFault(fault: WorkSourceFaultMode | null): void;
   readonly dispose: () => Promise<void>;
+}
+
+/** How a conformance case opens a fresh work-source connector bound to a synthetic tracker. */
+export type OpenWorkSource = (canaries: WorkSourceSecretCanaries) => Promise<ConformanceWorkSource>;
+
+/** One conformance case: its name, why it exists, and its runnable body. */
+export interface WorkSourceCase {
+  readonly name: string;
+  readonly why: string;
+  run(): Promise<void>;
 }
 
 const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
@@ -283,1650 +304,2409 @@ function parseAbsenceDurationMs(value: string): number | "never" | null {
 
 function assertAbsenceAuthority(
   harness: ConformanceWorkSource,
-  effectClass: WorkSourceEffectClass,
+  effectClasses: readonly WorkSourceEffectClass[],
   result: WorkSourceProbeResult,
   elapsedSinceDispatchMs: number | undefined,
 ): void {
-  assert.equal(result.variant, "absent", `${effectClass} probe must report absent`);
+  assert.equal(result.variant, "absent", `${effectClasses.join("/")} probe must report absent`);
   if (result.variant !== "absent") return;
-  const decl = harness.source.effectDeclarations().find((candidate) => candidate.effectClass === effectClass);
-  assert.ok(decl !== undefined, `missing effect declaration for ${effectClass}`);
-  const parsed = parseAbsenceDurationMs(decl.absenceAuthoritativeAfter);
-  assert.notEqual(parsed, null, `${effectClass} declared invalid absenceAuthoritativeAfter`);
-  if (parsed === "never") {
-    assert.equal(result.authoritative, false, `${effectClass} with absenceAuthoritativeAfter=never must not authorize`);
-    return;
+  for (const effectClass of effectClasses) {
+    const decl = harness.source.effectDeclarations().find((candidate) => candidate.effectClass === effectClass);
+    assert.ok(decl !== undefined, `missing effect declaration for ${effectClass}`);
+    const parsed = parseAbsenceDurationMs(decl.absenceAuthoritativeAfter);
+    assert.notEqual(parsed, null, `${effectClass} declared invalid absenceAuthoritativeAfter`);
+    if (parsed === "never") {
+      assert.equal(
+        result.authoritative,
+        false,
+        `${effectClass} with absenceAuthoritativeAfter=never must not authorize`,
+      );
+    } else if (
+      typeof parsed === "number" &&
+      (elapsedSinceDispatchMs === undefined || elapsedSinceDispatchMs < parsed)
+    ) {
+      assert.equal(
+        result.authoritative,
+        false,
+        `${effectClass} must not report authoritative absence before ${decl.absenceAuthoritativeAfter}`,
+      );
+    }
   }
-  if (typeof parsed === "number" && (elapsedSinceDispatchMs === undefined || elapsedSinceDispatchMs < parsed)) {
+}
+
+type ExpectedAuthorship =
+  | { readonly verdict: "attributed"; readonly accountId: string }
+  | { readonly verdict: "unattributed"; readonly reason?: UnattributedAuthorshipReason };
+
+function expectedAuthorshipFor(
+  author: ConformanceSeedAuthor | undefined,
+  editedAtMs: number | null,
+  perRevisionAuthor: boolean,
+): ExpectedAuthorship {
+  if (editedAtMs !== null) return { verdict: "unattributed", reason: "comment_edited" };
+  if (author === undefined) return { verdict: "unattributed", reason: "bot_or_delegated" };
+  if (author.groupedHistory === true) return { verdict: "unattributed", reason: "grouped_history" };
+  if (author.historyTruncated === true) return { verdict: "unattributed", reason: "history_truncated" };
+  if (author.accountId === null || author.actorKind === "unknown") {
+    return { verdict: "unattributed", reason: "missing_actor" };
+  }
+  if (author.actorKind !== "human" || author.via !== undefined || author.onBehalfOf !== undefined) {
+    return { verdict: "unattributed", reason: "bot_or_delegated" };
+  }
+  if (!perRevisionAuthor) return { verdict: "unattributed" };
+  return { verdict: "attributed", accountId: author.accountId };
+}
+
+function assertAuthorshipMatches(
+  actual: ObjectAuthorshipEvidence,
+  expected: {
+    readonly instanceId: string;
+    readonly sourceObjectId: string;
+    readonly objectKind: "issue" | "comment";
+    readonly sourceRevision: string;
+    readonly authorship: ExpectedAuthorship;
+  },
+  label: string,
+): void {
+  assert.equal(actual.connectorInstanceId, expected.instanceId, `${label}: connectorInstanceId`);
+  assert.equal(actual.sourceObjectId, expected.sourceObjectId, `${label}: sourceObjectId`);
+  assert.equal(actual.objectKind, expected.objectKind, `${label}: objectKind`);
+  assert.equal(actual.sourceRevision, expected.sourceRevision, `${label}: sourceRevision`);
+  assert.equal(actual.verdict, expected.authorship.verdict, `${label}: verdict`);
+  if (expected.authorship.verdict === "attributed") {
+    assert.deepEqual(
+      actual.author,
+      { authorAccountId: expected.authorship.accountId, actorKind: "human" },
+      `${label}: attributed author`,
+    );
+  } else if (expected.authorship.reason !== undefined) {
+    assert.equal(actual.unattributedReason, expected.authorship.reason, `${label}: unattributedReason`);
+  }
+}
+
+interface SeededIssueExpectation {
+  readonly id: string;
+  readonly identifier: string;
+  readonly teamId: string;
+  readonly title: string;
+  readonly description: string;
+  readonly stateId: string;
+  readonly labelIds: readonly string[];
+  readonly milestoneId?: string;
+  readonly priority: number;
+  readonly archived: boolean;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+  readonly authorship: ExpectedAuthorship;
+}
+
+function assertIssueMatchesSeed(
+  actual: WorkSourceIssue,
+  expected: SeededIssueExpectation,
+  caps: WorkSourceCapabilities,
+  instanceId: string,
+): void {
+  assert.equal(actual.id, expected.id);
+  assert.equal(actual.identifier, expected.identifier);
+  assert.equal(actual.teamId, expected.teamId);
+  assert.equal(actual.title, expected.title);
+  assert.equal(actual.description, expected.description);
+  assert.equal(actual.state.id, expected.stateId);
+  assert.deepEqual([...actual.labelIds].sort(), [...expected.labelIds].sort());
+  assert.equal(actual.priority, expected.priority);
+  assert.equal(actual.archived, expected.archived);
+  assert.equal(actual.createdAtMs, expected.createdAtMs);
+  assert.equal(actual.updatedAtMs, expected.updatedAtMs);
+  if (caps.milestones) {
+    assert.equal(actual.milestoneId, expected.milestoneId);
+  }
+  assertAuthorshipMatches(
+    actual.authorship,
+    {
+      instanceId,
+      sourceObjectId: expected.id,
+      objectKind: "issue",
+      sourceRevision: actual.sourceRevision,
+      authorship: expected.authorship,
+    },
+    `issue ${expected.id}`,
+  );
+}
+
+interface SeededCommentExpectation {
+  readonly id: string;
+  readonly issueId: string;
+  readonly teamId: string;
+  readonly body: string;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+  readonly editedAtMs: number | null;
+  readonly authorship: ExpectedAuthorship;
+}
+
+function assertCommentMatchesSeed(
+  actual: WorkSourceComment,
+  expected: SeededCommentExpectation,
+  instanceId: string,
+): void {
+  assert.equal(actual.id, expected.id);
+  assert.equal(actual.issueId, expected.issueId);
+  assert.equal(actual.body, expected.body);
+  assert.equal(actual.createdAtMs, expected.createdAtMs);
+  assert.equal(actual.updatedAtMs, expected.updatedAtMs);
+  assert.equal(actual.editedAtMs, expected.editedAtMs);
+  assertAuthorshipMatches(
+    actual.authorship,
+    {
+      instanceId,
+      sourceObjectId: expected.id,
+      objectKind: "comment",
+      sourceRevision: actual.sourceRevision,
+      authorship: expected.authorship,
+    },
+    `comment ${expected.id}`,
+  );
+}
+
+function expectedWebhookPayload(
+  spec: Exclude<ConformanceWebhookEventSpec, { readonly kind: "unsupported_entity" }>,
+): AuthenticatedWebhookPayload {
+  switch (spec.kind) {
+    case "issue":
+      return {
+        entityType: "Issue",
+        id: spec.id,
+        ...(spec.teamId !== undefined ? { teamId: spec.teamId } : {}),
+      };
+    case "comment":
+      return {
+        entityType: "Comment",
+        id: spec.id,
+        issueId: spec.issueId,
+      };
+    case "relation":
+      return {
+        entityType: "IssueRelation",
+        id: spec.id,
+        issueId: spec.issueId,
+        relatedIssueId: spec.relatedIssueId,
+      };
+  }
+}
+
+function assertWebhookAuthenticatedMatches(
+  actual: AuthenticatedWebhookEvent,
+  expected: {
+    readonly instanceId: string;
+    readonly organizationId: string;
+    readonly sourceEventId: `wh:${string}`;
+    readonly action: WebhookAction;
+    readonly timestampMs: number;
+    readonly payload: AuthenticatedWebhookPayload;
+  },
+): void {
+  assert.equal(actual.connectorInstanceId, expected.instanceId);
+  assert.equal(actual.organizationId, expected.organizationId);
+  assert.equal(actual.sourceEventId, expected.sourceEventId);
+  assert.equal(actual.action, expected.action);
+  assert.equal(actual.webhookTimestampMs, expected.timestampMs);
+  assert.deepEqual(actual.payload, expected.payload);
+}
+
+function assertWebhookScopedMatches(
+  actual: ScopedWebhookEvent,
+  expectedEvent: AuthenticatedWebhookEvent,
+  expectedTeamIds: readonly string[],
+  expectedIssueIds: readonly string[],
+): void {
+  assert.deepEqual(actual.event, expectedEvent);
+  assert.deepEqual([...actual.resolvedTeamIds].sort(), [...expectedTeamIds].sort());
+  assert.deepEqual([...actual.resolvedIssueIds].sort(), [...expectedIssueIds].sort());
+}
+
+interface WriteLifecycleEntry<R> {
+  readonly name: string;
+  readonly replayPolicy: "idempotent_no_dispatch" | "idempotent_ok" | "idempotent_or_conflict";
+  readonly runNormal: () => Promise<WorkSourceResult<R>>;
+  readonly assertSameReceipt: (first: R, replayed: R) => void;
+  readonly verifyNormalRemote: (receipt: R) => Promise<void>;
+  readonly runPostCommit: () => Promise<WorkSourceResult<R>>;
+  readonly probePostCommit: () => Promise<WorkSourceResult<WorkSourceProbeResult>>;
+  readonly verifyPostCommitRemote: () => Promise<void>;
+}
+
+async function runWriteLifecycle<R>(harness: ConformanceWorkSource, entry: WriteLifecycleEntry<R>): Promise<void> {
+  const before = harness.mutationDispatchCount();
+  const first = succeeded(await entry.runNormal());
+  assert.equal(harness.mutationDispatchCount(), before + 1, `${entry.name}: normal write must dispatch once`);
+  await entry.verifyNormalRemote(first);
+
+  const beforeReplay = harness.mutationDispatchCount();
+  const replay = await entry.runNormal();
+  if (entry.replayPolicy === "idempotent_no_dispatch") {
+    const replayed = succeeded(replay);
     assert.equal(
-      result.authoritative,
-      false,
-      `${effectClass} must not report authoritative absence before ${decl.absenceAuthoritativeAfter}`,
+      harness.mutationDispatchCount(),
+      beforeReplay,
+      `${entry.name}: identical replay must not dispatch a second write`,
+    );
+    entry.assertSameReceipt(first, replayed);
+  } else if (entry.replayPolicy === "idempotent_ok") {
+    const replayed = succeeded(replay);
+    assert.ok(
+      harness.mutationDispatchCount() <= beforeReplay + 1,
+      `${entry.name}: identical replay must never auto-retry`,
+    );
+    entry.assertSameReceipt(first, replayed);
+  } else {
+    if (replay.ok) {
+      entry.assertSameReceipt(first, replay.value);
+    } else {
+      assert.equal(replay.error.kind, "conflict", `${entry.name}: replay must return existing receipt or conflict`);
+    }
+    assert.ok(
+      harness.mutationDispatchCount() <= beforeReplay + 1,
+      `${entry.name}: identical replay must never auto-retry`,
     );
   }
+  await entry.verifyNormalRemote(first);
+
+  harness.setFault("post_commit_ambiguous");
+  const beforeLoss = harness.mutationDispatchCount();
+  const lossErr = failed(await entry.runPostCommit());
+  assert.equal(
+    lossErr.kind,
+    "ambiguous_uncertain",
+    `${entry.name}: post-commit response loss must classify as ambiguous_uncertain`,
+  );
+  assert.equal(
+    harness.mutationDispatchCount(),
+    beforeLoss + 1,
+    `${entry.name}: post-commit response loss must dispatch once without auto-retry`,
+  );
+  harness.setFault(null);
+
+  const reconciled = succeeded(await entry.probePostCommit());
+  assert.equal(
+    reconciled.variant,
+    "present_matching",
+    `${entry.name}: probe must reconcile committed write after response loss`,
+  );
+  await entry.verifyPostCommitRemote();
 }
 
 const CLEAN_LABELS: WorkSourceContentLabels = { untrusted: false, sensitive: false };
 const TAINTED_SENSITIVE_LABELS: WorkSourceContentLabels = { untrusted: true, sensitive: true };
 
 const CLIENT_ISSUE_ID = "3f29a8d4-7c1e-4b9a-9e21-5d6f7a8b9c01";
+const CLIENT_ISSUE_ID_LOSS = "4a30b9e5-8d2f-4c0b-a032-6e7f8a9b0c12";
 const CLIENT_RELATION_ID = "8b14c2e0-5a3d-4f6b-a712-9c0d1e2f3a45";
+const CLIENT_RELATION_ID_LOSS = "9c25d3f1-6b4e-407c-b823-ad1e2f3a4b56";
+const MISSING_ISSUE_ID = "00000000-0000-4000-8000-000000000099";
 
-/** Registers the black-box work-source conformance suite under `label`. */
-export function workSourceConformance(
-  label: string,
-  open: (canaries: WorkSourceSecretCanaries) => Promise<ConformanceWorkSource>,
-): void {
-  describe(`work-source conformance: ${label}`, () => {
-    let opened: ConformanceWorkSource[] = [];
-    const fresh = async (): Promise<ConformanceWorkSource> => {
-      const instance = await open(CANARIES);
-      opened.push(instance);
-      return instance;
-    };
-    afterEach(async () => {
-      for (const instance of opened) await instance.dispose();
-      opened = [];
-    });
+const TRANSPORT_FAULTS = ["unavailable", "rate_limited", "partial_error"] as const;
+const ELAPSED_WINDOWS = [undefined, 0, 999_999] as const;
 
-    // Why: registries and pre-flight checks inspect capabilities() and health() before admitting work; an unauthenticated connector must report unavailable without leaking credentials.
-    test("capabilities and health report connector readiness and fail closed on auth faults", async () => {
-      const harness = await fresh();
-      const caps = harness.source.capabilities();
-      assert.equal(caps.port, "work-source");
-      assert.match(caps.connector, /^[a-z][a-z0-9-]*$/);
-      assert.equal(typeof caps.webhooks, "boolean");
-      assert.equal(typeof caps.polling, "boolean");
-      assert.equal(typeof caps.clientSuppliedIds, "boolean");
-      assert.equal(typeof caps.perRevisionAuthor, "boolean");
-      assert.equal(typeof caps.blockingRelations, "boolean");
-      assert.equal(typeof caps.milestones, "boolean");
-      assert.ok(caps.webhooks || caps.polling, "connector must support webhooks or polling");
-
-      const healthy = await harness.source.health();
-      assert.equal(healthy.status, "ok");
-      if (healthy.status === "ok") {
-        assert.equal(healthy.workspaceId, harness.organizationId);
-        assert.ok(healthy.actorId.length > 0);
-        assert.ok(healthy.actorKind === "app" || healthy.actorKind === "service");
+/** Returns the individual black-box work-source conformance cases for direct verification or mutant testing. */
+export function workSourceCases(open: OpenWorkSource): readonly WorkSourceCase[] {
+  const define = (
+    name: string,
+    why: string,
+    body: (harness: ConformanceWorkSource) => Promise<void>,
+  ): WorkSourceCase => ({
+    name,
+    why,
+    run: async () => {
+      const harness = await open(CANARIES);
+      try {
+        await body(harness);
+      } finally {
+        await harness.dispose();
       }
+    },
+  });
 
-      harness.setFault("unauthenticated");
-      const unhealthy = await harness.source.health();
-      assert.equal(unhealthy.status, "unavailable");
-      if (unhealthy.status === "unavailable") {
-        assert.ok(unhealthy.reason.length > 0);
-        assertNoLeak(unhealthy.reason, "health unavailable reason");
-      }
-    });
+  return [
+    define(
+      "capabilities and health report connector readiness and fail closed on auth faults",
+      "registries and pre-flight checks inspect capabilities() and health() before admitting work; an unauthenticated connector must report unavailable without leaking credentials",
+      async (harness) => {
+        const caps = harness.source.capabilities();
+        assert.equal(caps.port, "work-source");
+        assert.match(caps.connector, /^[a-z][a-z0-9-]*$/);
+        assert.equal(typeof caps.webhooks, "boolean");
+        assert.equal(typeof caps.polling, "boolean");
+        assert.equal(typeof caps.clientSuppliedIds, "boolean");
+        assert.equal(typeof caps.perRevisionAuthor, "boolean");
+        assert.equal(typeof caps.blockingRelations, "boolean");
+        assert.equal(typeof caps.milestones, "boolean");
+        assert.ok(caps.webhooks || caps.polling, "connector must support webhooks or polling");
 
-    // Why: policy reach evaluation and deterministic authorization rely on every write class declaring honest caller-controlled fields, safe floors and never authorizing absence retries before consistency and expiry are proven.
-    test("effectDeclarations cover all five write classes with honest caller-controlled fields and safe floors", async () => {
-      const harness = await fresh();
-      const declarations = harness.source.effectDeclarations();
-      const byClass = new Map(declarations.map((decl) => [decl.effectClass, decl]));
-      assert.equal(declarations.length, WORK_SOURCE_EFFECT_CLASSES.length);
-      for (const effectClass of WORK_SOURCE_EFFECT_CLASSES) {
-        const decl = byClass.get(effectClass);
-        assert.ok(decl !== undefined, `missing declaration for ${effectClass}`);
-        assert.equal(decl.reach_floor, "project_inert");
-        assert.equal(decl.shipping, false);
-        assert.ok(decl.live_facts.includes("audience"), `${effectClass} must declare audience`);
-        assert.ok(decl.live_facts.includes("integrations"), `${effectClass} must declare integrations`);
-        assert.ok(
-          decl.live_facts.every(
-            (fact) => fact === "audience" || fact === "integrations" || fact === "triggers_executor",
-          ),
-          `${effectClass} declared unrecognized live fact`,
-        );
-        assert.ok(
-          decl.triggers_executor.on_unknown === "project_active" || decl.triggers_executor.on_unknown === "outside",
-        );
-        assert.match(decl.triggers_executor.probe, /^[a-z][a-z0-9_]{0,63}$/);
-        assert.match(decl.probe, /^[a-z][a-z0-9_]{0,63}$/);
-        if (harness.provenAuthoritativeAbsence === true) {
-          assert.notEqual(
-            parseAbsenceDurationMs(decl.absenceAuthoritativeAfter),
-            null,
-            `${effectClass} must declare never or a strictly positive settle duration`,
-          );
-        } else {
-          assert.equal(
-            decl.absenceAuthoritativeAfter,
-            "never",
-            `${effectClass} must declare absenceAuthoritativeAfter=never until consistency and expiry are proven`,
-          );
+        const healthy = await harness.source.health();
+        assert.equal(healthy.status, "ok");
+        if (healthy.status === "ok") {
+          assert.equal(healthy.workspaceId, harness.organizationId);
+          assert.ok(healthy.actorId.length > 0);
+          assert.ok(healthy.actorKind === "app" || healthy.actorKind === "service");
         }
-        assert.equal(new Set(decl.caller_controlled).size, decl.caller_controlled.length);
-        assert.equal(new Set(decl.live_facts).size, decl.live_facts.length);
-        assert.equal(decl.tier, effectClass === "work_source_update_status" ? "T0" : "T1");
-      }
-      assert.deepEqual([...(byClass.get("work_source_create_issue")?.caller_controlled ?? [])].sort(), [
-        "description",
-        "labels",
-        "milestone",
-        "priority",
-        "title",
-      ]);
-      assert.deepEqual([...(byClass.get("work_source_update_issue")?.caller_controlled ?? [])].sort(), [
-        "description",
-        "labels",
-        "milestone",
-        "priority",
-        "title",
-      ]);
-      assert.deepEqual(byClass.get("work_source_update_status")?.caller_controlled, []);
-      assert.deepEqual(byClass.get("work_source_comment")?.caller_controlled, ["body"]);
-      assert.deepEqual(byClass.get("work_source_create_relation")?.caller_controlled, []);
-    });
 
-    // Why: finalRepresentationDigest hashes rendered bytes before approval, so render() must deterministically bind every dispatched field including title, embed canonical markers and reject spoofed markers.
-    test("render is deterministic, binds every dispatched field into bytes and protects canonical markers", async () => {
-      const harness = await fresh();
-      const dest = {
-        effectClass: "work_source_create_issue",
-        targetRef: harness.inScopeTeamId,
-      } as const;
-      const basePayload = {
-        kind: "create_issue",
-        teamId: harness.inScopeTeamId,
-        title: "Build work-source port",
-        description: "Line one\r\nLine two",
-        labelIds: ["lbl-b", "lbl-a"],
-        milestoneId: "ms-1",
-        priority: 2,
-        markerKey: "plan-1:node-1",
-      } as const;
+        harness.setFault("unauthenticated");
+        const unhealthy = await harness.source.health();
+        assert.equal(unhealthy.status, "unavailable");
+        if (unhealthy.status === "unavailable") {
+          assert.ok(unhealthy.reason.length > 0);
+          assertNoLeak(unhealthy.reason, "health unavailable reason");
+        }
+      },
+    ),
 
-      const first = succeeded(harness.source.render(dest, basePayload, CLEAN_LABELS));
-      const second = succeeded(harness.source.render(dest, basePayload, CLEAN_LABELS));
-      assert.deepEqual(first.bytes, second.bytes);
-      assert.equal(first.format, "markdown");
-      assert.equal(first.downgradedToPlain, false);
-      assert.equal(first.renderedFields.kind, "create_issue");
-      if (first.renderedFields.kind === "create_issue") {
-        assert.ok(first.renderedFields.description.includes("Line one\nLine two"));
-        assert.ok(!first.renderedFields.description.includes("\r\n"));
-        assert.ok(first.renderedFields.description.includes("<!-- factory:key=plan-1:node-1 -->"));
-      }
+    define(
+      "effectDeclarations cover all five write classes with honest caller-controlled fields and safe floors",
+      "policy reach evaluation and deterministic authorization rely on every write class declaring honest caller-controlled fields, safe floors and never authorizing absence retries before consistency and expiry are proven",
+      async (harness) => {
+        const declarations = harness.source.effectDeclarations();
+        const byClass = new Map(declarations.map((decl) => [decl.effectClass, decl]));
+        assert.equal(declarations.length, WORK_SOURCE_EFFECT_CLASSES.length);
+        for (const effectClass of WORK_SOURCE_EFFECT_CLASSES) {
+          const decl = byClass.get(effectClass);
+          assert.ok(decl !== undefined, `missing declaration for ${effectClass}`);
+          assert.equal(decl.reach_floor, "project_inert");
+          assert.equal(decl.shipping, false);
+          assert.ok(decl.live_facts.includes("audience"), `${effectClass} must declare audience`);
+          assert.ok(decl.live_facts.includes("integrations"), `${effectClass} must declare integrations`);
+          assert.ok(
+            decl.live_facts.every(
+              (fact) => fact === "audience" || fact === "integrations" || fact === "triggers_executor",
+            ),
+            `${effectClass} declared unrecognized live fact`,
+          );
+          assert.ok(
+            decl.triggers_executor.on_unknown === "project_active" || decl.triggers_executor.on_unknown === "outside",
+          );
+          assert.match(decl.triggers_executor.probe, /^[a-z][a-z0-9_]{0,63}$/);
+          assert.match(decl.probe, /^[a-z][a-z0-9_]{0,63}$/);
+          if (harness.provenAuthoritativeAbsence === true) {
+            assert.notEqual(
+              parseAbsenceDurationMs(decl.absenceAuthoritativeAfter),
+              null,
+              `${effectClass} must declare never or a strictly positive settle duration`,
+            );
+          } else {
+            assert.equal(
+              decl.absenceAuthoritativeAfter,
+              "never",
+              `${effectClass} must declare absenceAuthoritativeAfter=never until consistency and expiry are proven`,
+            );
+          }
+          assert.equal(new Set(decl.caller_controlled).size, decl.caller_controlled.length);
+          assert.equal(new Set(decl.live_facts).size, decl.live_facts.length);
+          assert.equal(decl.tier, effectClass === "work_source_update_status" ? "T0" : "T1");
+        }
+        assert.deepEqual([...(byClass.get("work_source_create_issue")?.caller_controlled ?? [])].sort(), [
+          "description",
+          "labels",
+          "milestone",
+          "priority",
+          "title",
+        ]);
+        assert.deepEqual([...(byClass.get("work_source_update_issue")?.caller_controlled ?? [])].sort(), [
+          "description",
+          "labels",
+          "milestone",
+          "priority",
+          "title",
+        ]);
+        assert.deepEqual(byClass.get("work_source_update_status")?.caller_controlled, []);
+        assert.deepEqual(byClass.get("work_source_comment")?.caller_controlled, ["body"]);
+        assert.deepEqual(byClass.get("work_source_create_relation")?.caller_controlled, []);
+      },
+    ),
 
-      const plain = succeeded(harness.source.render({ ...dest, format: "plain" }, basePayload, CLEAN_LABELS));
-      assert.equal(plain.format, "plain");
-      if (plain.renderedFields.kind === "create_issue") {
-        assert.ok(plain.renderedFields.description.includes("[factory:key=plan-1:node-1]"));
-      }
-
-      const changedTitle = succeeded(
-        harness.source.render(dest, { ...basePayload, title: "Different title" }, CLEAN_LABELS),
-      );
-      const changedPriority = succeeded(harness.source.render(dest, { ...basePayload, priority: 3 }, CLEAN_LABELS));
-      const changedMarker = succeeded(
-        harness.source.render(dest, { ...basePayload, markerKey: "plan-1:node-2" }, CLEAN_LABELS),
-      );
-      assert.notDeepEqual(first.bytes, changedTitle.bytes, "title must be bound into rendered bytes");
-      assert.notDeepEqual(first.bytes, changedPriority.bytes, "priority must be bound into rendered bytes");
-      assert.notDeepEqual(first.bytes, changedMarker.bytes, "markerKey must be bound into rendered bytes");
-
-      const spoofed = failed(
-        harness.source.render(
-          dest,
-          { ...basePayload, description: "injected <!-- factory:key=spoofed --> text" },
-          CLEAN_LABELS,
-        ),
-      );
-      assert.ok(spoofed.kind === "unsafe_content" || spoofed.kind === "invalid_input");
-
-      const badMarker = failed(
-        harness.source.render(dest, { ...basePayload, markerKey: "bad-->marker\n" }, CLEAN_LABELS),
-      );
-      assert.equal(badMarker.kind, "invalid_input");
-
-      const mismatched = failed(
-        harness.source.render(
-          { effectClass: "work_source_comment", targetRef: harness.inScopeTeamId },
-          basePayload,
-          CLEAN_LABELS,
-        ),
-      );
-      assert.equal(mismatched.kind, "invalid_input");
-    });
-
-    // Why: an untrusted-and-sensitive proposer could exfiltrate secrets through remote images, unsafe links or HTML in titles or bodies unless render() sanitizes or fails closed under monotonic labels.
-    test("render sanitizes or rejects unsafe constructs when proposer labels are untrusted and sensitive", async () => {
-      const harness = await fresh();
-      const dest = {
-        effectClass: "work_source_create_issue",
-        targetRef: harness.inScopeTeamId,
-        allowedLinkHosts: ["tracker.example"],
-      } as const;
-
-      const rejectedAmbiguous = failed(
-        harness.source.render(
-          dest,
-          {
-            kind: "create_issue",
-            teamId: harness.inScopeTeamId,
-            title: "Normal title",
-            description: "Payload <<img src=https://evil.example/leak.png\u0000 unclosed",
-            markerKey: "k-1",
-          },
-          TAINTED_SENSITIVE_LABELS,
-        ),
-      );
-      assert.equal(rejectedAmbiguous.kind, "unsafe_content");
-
-      const strictOrStripped = harness.source.render(
-        dest,
-        {
+    define(
+      "render is deterministic, binds every dispatched field into bytes and protects canonical markers",
+      "finalRepresentationDigest hashes rendered bytes before approval, so render() must deterministically bind every dispatched field including title and milestone, embed canonical markers and reject spoofed markers",
+      async (harness) => {
+        const dest = {
+          effectClass: "work_source_create_issue",
+          targetRef: harness.inScopeTeamId,
+        } as const;
+        const basePayload = {
           kind: "create_issue",
           teamId: harness.inScopeTeamId,
-          title: "Reviewed plan item",
-          description: "Body ![pixel](https://evil.example/leak.png) and [ok](https://tracker.example/doc)",
-          markerKey: "k-plan",
-        },
-        TAINTED_SENSITIVE_LABELS,
-      );
-      if (strictOrStripped.ok) {
-        assert.equal(strictOrStripped.value.renderedFields.kind, "create_issue");
-        if (strictOrStripped.value.renderedFields.kind === "create_issue") {
-          assert.ok(!strictOrStripped.value.renderedFields.description.includes("evil.example"));
-          assert.ok(!strictOrStripped.value.renderedFields.description.includes("!["));
-          assert.ok(strictOrStripped.value.renderedFields.description.includes("factory:key=k-plan"));
+          title: "Build work-source port",
+          description: "Line one\r\nLine two",
+          labelIds: ["lbl-b", "lbl-a"],
+          milestoneId: "ms-1",
+          priority: 2,
+          markerKey: "plan-1:node-1",
+        } as const;
+
+        const first = succeeded(harness.source.render(dest, basePayload, CLEAN_LABELS));
+        const second = succeeded(harness.source.render(dest, basePayload, CLEAN_LABELS));
+        assert.deepEqual(first.bytes, second.bytes);
+        assert.equal(first.format, "markdown");
+        assert.equal(first.downgradedToPlain, false);
+        assert.equal(first.renderedFields.kind, "create_issue");
+        if (first.renderedFields.kind === "create_issue") {
+          assert.equal(first.renderedFields.title, "Build work-source port");
+          assert.deepEqual(first.renderedFields.labelIds, ["lbl-a", "lbl-b"]);
+          assert.equal(first.renderedFields.milestoneId, "ms-1");
+          assert.equal(first.renderedFields.priority, 2);
+          assert.ok(first.renderedFields.description.includes("Line one\nLine two"));
+          assert.ok(!first.renderedFields.description.includes("\r\n"));
+          assert.ok(first.renderedFields.description.includes("<!-- factory:key=plan-1:node-1 -->"));
         }
-      } else {
-        assert.equal(strictOrStripped.error.kind, "unsafe_content");
-      }
 
-      const downgraded = succeeded(
-        harness.source.render(
-          { ...dest, allowPlainFallback: true },
+        const plain = succeeded(harness.source.render({ ...dest, format: "plain" }, basePayload, CLEAN_LABELS));
+        assert.equal(plain.format, "plain");
+        if (plain.renderedFields.kind === "create_issue") {
+          assert.ok(plain.renderedFields.description.includes("[factory:key=plan-1:node-1]"));
+        }
+
+        const fieldVariants = [
+          ["title", { ...basePayload, title: "Different title" }],
+          ["priority", { ...basePayload, priority: 3 }],
+          ["milestoneId", { ...basePayload, milestoneId: "ms-2" }],
+          ["labelIds", { ...basePayload, labelIds: ["lbl-a", "lbl-c"] }],
+          ["markerKey", { ...basePayload, markerKey: "plan-1:node-2" }],
+        ] as const;
+        for (const [fieldName, variant] of fieldVariants) {
+          const renderedVariant = succeeded(harness.source.render(dest, variant, CLEAN_LABELS));
+          assert.notDeepEqual(first.bytes, renderedVariant.bytes, `${fieldName} must be bound into rendered bytes`);
+        }
+
+        const spoofed = failed(
+          harness.source.render(
+            dest,
+            { ...basePayload, description: "injected <!-- factory:key=spoofed --> text" },
+            CLEAN_LABELS,
+          ),
+        );
+        assert.ok(spoofed.kind === "unsafe_content" || spoofed.kind === "invalid_input");
+
+        const badMarker = failed(
+          harness.source.render(dest, { ...basePayload, markerKey: "bad-->marker\n" }, CLEAN_LABELS),
+        );
+        assert.equal(badMarker.kind, "invalid_input");
+
+        const mismatched = failed(
+          harness.source.render(
+            { effectClass: "work_source_comment", targetRef: harness.inScopeTeamId },
+            basePayload,
+            CLEAN_LABELS,
+          ),
+        );
+        assert.equal(mismatched.kind, "invalid_input");
+      },
+    ),
+
+    define(
+      "render sanitizes or rejects unsafe constructs when proposer labels are untrusted and sensitive",
+      "an untrusted-and-sensitive proposer could exfiltrate secrets through remote images, unsafe links or HTML in titles or bodies unless render() sanitizes or fails closed under monotonic labels",
+      async (harness) => {
+        const dest = {
+          effectClass: "work_source_create_issue",
+          targetRef: harness.inScopeTeamId,
+          allowedLinkHosts: ["tracker.example"],
+        } as const;
+
+        const rejectedAmbiguous = failed(
+          harness.source.render(
+            dest,
+            {
+              kind: "create_issue",
+              teamId: harness.inScopeTeamId,
+              title: "Normal title",
+              description: "Payload <<img src=https://evil.example/leak.png\u0000 unclosed",
+              markerKey: "k-1",
+            },
+            TAINTED_SENSITIVE_LABELS,
+          ),
+        );
+        assert.equal(rejectedAmbiguous.kind, "unsafe_content");
+
+        const strictOrStripped = harness.source.render(
+          dest,
           {
             kind: "create_issue",
             teamId: harness.inScopeTeamId,
-            title: "Title\nwith\t<b>tags</b> and http://evil.example/path",
-            description:
-              "See ![leak](https://evil.example/p.png), [ok](https://tracker.example/doc), [bad](https://evil.example/x), <<img src=x\u0000\n[ref]: https://evil.example/r",
-            markerKey: "k-2",
+            title: "Reviewed plan item",
+            description: "Body ![pixel](https://evil.example/leak.png) and [ok](https://tracker.example/doc)",
+            markerKey: "k-plan",
           },
           TAINTED_SENSITIVE_LABELS,
-        ),
-      );
-      assert.equal(downgraded.downgradedToPlain, true);
-      assert.equal(downgraded.format, "plain");
-      if (downgraded.renderedFields.kind === "create_issue") {
-        assert.ok(!downgraded.renderedFields.title.includes("\n"));
-        assert.ok(!downgraded.renderedFields.title.includes("<b>"));
-        assert.ok(!downgraded.renderedFields.title.includes("http://evil.example"));
-        assert.ok(!downgraded.renderedFields.description.includes("https://evil.example"));
-        assert.ok(!downgraded.renderedFields.description.includes("<img"));
-        assert.ok(downgraded.renderedFields.description.includes("[factory:key=k-2]"));
-      }
-
-      const emptyAfterSanitize = failed(
-        harness.source.render(
-          { ...dest, allowPlainFallback: true },
-          {
-            kind: "create_issue",
-            teamId: harness.inScopeTeamId,
-            title: "<b></b> http://evil.example/only",
-            description: "Safe body",
-          },
-          TAINTED_SENSITIVE_LABELS,
-        ),
-      );
-      assert.ok(emptyAfterSanitize.kind === "unsafe_content" || emptyAfterSanitize.kind === "invalid_input");
-    });
-
-    // Why: reach evaluation at the final check requires live (uncached) target facts and relies on unknown rather than private or empty defaults whenever any sub-query fails or truncates.
-    test("liveFacts is uncached and fails closed to unknown on faults, truncation or scope denial", async () => {
-      const harness = await fresh();
-      await harness.setTeamLiveState(harness.inScopeTeamId, {
-        visibility: "private",
-        memberAccountIds: ["acct-1"],
-        hasGuests: false,
-        integrations: [],
-      });
-      const initial = succeeded(await harness.source.liveFacts({ kind: "team", teamId: harness.inScopeTeamId }));
-      assert.equal(initial.teamVisibility, "private");
-      assert.deepEqual(initial.audience, { memberAccountIds: ["acct-1"], hasGuests: false });
-      assert.deepEqual(initial.integrations, []);
-
-      await harness.setTeamLiveState(harness.inScopeTeamId, {
-        visibility: "workspace",
-        memberAccountIds: ["acct-1", "guest-1"],
-        hasGuests: true,
-        integrations: [{ id: "wh-1", kind: "webhook", url: "https://hooks.example/tracker" }],
-      });
-      const updated = succeeded(await harness.source.liveFacts({ kind: "team", teamId: harness.inScopeTeamId }));
-      assert.equal(updated.teamVisibility, "workspace");
-      assert.deepEqual(updated.audience, { memberAccountIds: ["acct-1", "guest-1"], hasGuests: true });
-      assert.equal(Array.isArray(updated.integrations) ? updated.integrations.length : 0, 1);
-
-      for (const fault of ["unavailable", "partial_error", "truncated"] as const) {
-        harness.setFault(fault);
-        const degraded = await harness.source.liveFacts({ kind: "team", teamId: harness.inScopeTeamId });
-        if (degraded.ok) {
-          assert.ok(
-            degraded.value.teamVisibility === "unknown" ||
-              degraded.value.audience === "unknown" ||
-              degraded.value.integrations === "unknown",
-            `fault ${fault} must degrade facts to unknown`,
-          );
-          if (fault !== "truncated") {
-            assert.equal(degraded.value.teamVisibility, "unknown");
-            assert.equal(degraded.value.audience, "unknown");
-            assert.equal(degraded.value.integrations, "unknown");
-          } else {
-            assert.equal(degraded.value.audience, "unknown");
-            assert.equal(degraded.value.integrations, "unknown");
+        );
+        if (strictOrStripped.ok) {
+          assert.equal(strictOrStripped.value.renderedFields.kind, "create_issue");
+          if (strictOrStripped.value.renderedFields.kind === "create_issue") {
+            assert.ok(!strictOrStripped.value.renderedFields.description.includes("evil.example"));
+            assert.ok(!strictOrStripped.value.renderedFields.description.includes("!["));
+            assert.ok(strictOrStripped.value.renderedFields.description.includes("factory:key=k-plan"));
           }
+        } else {
+          assert.equal(strictOrStripped.error.kind, "unsafe_content");
         }
-        harness.setFault(null);
-      }
 
-      const outOfScope = await harness.source.liveFacts({ kind: "team", teamId: harness.outOfScopeTeamId });
-      if (outOfScope.ok) {
-        assert.equal(outOfScope.value.teamVisibility, "unknown");
-        assert.equal(outOfScope.value.audience, "unknown");
-        assert.equal(outOfScope.value.integrations, "unknown");
-      } else {
-        assert.ok(outOfScope.error.kind === "not_found" || outOfScope.error.kind === "scope_violation");
-      }
-    });
+        const downgraded = succeeded(
+          harness.source.render(
+            { ...dest, allowPlainFallback: true },
+            {
+              kind: "create_issue",
+              teamId: harness.inScopeTeamId,
+              title: "Title\nwith\t<b>tags</b> and http://evil.example/path",
+              description:
+                "See ![leak](https://evil.example/p.png), [ok](https://tracker.example/doc), [bad](https://evil.example/x), <<img src=x\u0000\n[ref]: https://evil.example/r",
+              markerKey: "k-2",
+            },
+            TAINTED_SENSITIVE_LABELS,
+          ),
+        );
+        assert.equal(downgraded.downgradedToPlain, true);
+        assert.equal(downgraded.format, "plain");
+        if (downgraded.renderedFields.kind === "create_issue") {
+          assert.ok(!downgraded.renderedFields.title.includes("\n"));
+          assert.ok(!downgraded.renderedFields.title.includes("<b>"));
+          assert.ok(!downgraded.renderedFields.title.includes("http://evil.example"));
+          assert.ok(!downgraded.renderedFields.description.includes("https://evil.example"));
+          assert.ok(!downgraded.renderedFields.description.includes("<img"));
+          assert.ok(downgraded.renderedFields.description.includes("[factory:key=k-2]"));
+        }
 
-    // Why: status transitions depend on all seven tracker state categories, and an unrecognized remote category must fail closed rather than silently misclassify completion or cancellation.
-    test("listWorkflowStates maps all seven categories and fails closed on an unknown category", async () => {
-      const harness = await fresh();
-      const states = succeeded(await harness.source.listWorkflowStates(harness.inScopeTeamId));
-      const categories = new Set(states.map((state) => state.category));
-      for (const expected of WORKFLOW_STATE_CATEGORIES) {
-        assert.ok(categories.has(expected), `missing workflow state category ${expected}`);
-      }
+        const emptyAfterSanitize = failed(
+          harness.source.render(
+            { ...dest, allowPlainFallback: true },
+            {
+              kind: "create_issue",
+              teamId: harness.inScopeTeamId,
+              title: "<b></b> http://evil.example/only",
+              description: "Safe body",
+            },
+            TAINTED_SENSITIVE_LABELS,
+          ),
+        );
+        assert.ok(emptyAfterSanitize.kind === "unsafe_content" || emptyAfterSanitize.kind === "invalid_input");
+      },
+    ),
 
-      await harness.seedUnknownWorkflowState(harness.inScopeTeamId, "unexpected_vendor_category");
-      const broken = failed(await harness.source.listWorkflowStates(harness.inScopeTeamId));
-      assert.equal(broken.kind, "malformed_payload");
-    });
-
-    // Why: a project-bound connector instance must never reveal or mutate issues in teams outside allowedTeamIds.
-    test("cross-team reads and probes return not_found without leaking existence, and out-of-scope writes fail with scope_violation", async () => {
-      const harness = await fresh();
-      const foreign = await harness.seedIssue({
-        teamId: harness.outOfScopeTeamId,
-        title: "Confidential sibling team issue",
-        description: "Must stay invisible",
-      });
-
-      const readForeign = failed(await harness.source.getIssue({ kind: "id", id: foreign.id }));
-      const readMissing = failed(
-        await harness.source.getIssue({ kind: "id", id: "00000000-0000-4000-8000-000000000099" }),
-      );
-      assert.equal(readForeign.kind, "not_found");
-      assert.equal(readMissing.kind, "not_found");
-      if (readForeign.kind === "not_found" && readMissing.kind === "not_found") {
-        assert.equal(readForeign.resource, readMissing.resource);
-      }
-
-      const probeForeign = failed(
-        await harness.source.probe({ kind: "issue_state", issueId: foreign.id, expectedStateId: "st-1" }),
-      );
-      assert.equal(probeForeign.kind, "not_found");
-
-      const page = succeeded(await harness.source.listIssues({}));
-      assert.ok(page.issues.every((issue) => issue.id !== foreign.id));
-
-      const renderedOut = succeeded(
-        harness.source.render(
-          { effectClass: "work_source_create_issue", targetRef: harness.outOfScopeTeamId },
-          {
-            kind: "create_issue",
-            teamId: harness.outOfScopeTeamId,
-            title: "Out of scope write",
-            description: "Blocked",
-          },
-          CLEAN_LABELS,
-        ),
-      );
-      const createOut = failed(await harness.source.createIssue({ rendered: renderedOut }));
-      assert.equal(createOut.kind, "scope_violation");
-    });
-
-    // Why: policy lifts untrusted taint only for a single verified human revision; grouped history, truncated history, missing actors, apps, bots, delegation, status updates and edited comments must remain unattributed.
-    test("getIssue emits per-revision authorship evidence and keeps ambiguous, nonhuman or edited objects unattributed", async () => {
-      const harness = await fresh();
-      const humanIssue = await harness.seedIssue({
-        teamId: harness.inScopeTeamId,
-        title: "Owner authored ticket",
-        description: "Clean single revision",
-        author: { accountId: "acct-owner", actorKind: "human" },
-      });
-      const ownerCommentRef = await harness.seedComment({
-        issueId: humanIssue.id,
-        body: "Unedited owner comment",
-        editedAtMs: null,
-        author: { accountId: "acct-owner", actorKind: "human" },
-      });
-      const collabCommentRef = await harness.seedComment({
-        issueId: humanIssue.id,
-        body: "Unedited collaborator comment",
-        editedAtMs: null,
-        author: { accountId: "acct-collaborator", actorKind: "human" },
-      });
-      const editedCommentRef = await harness.seedComment({
-        issueId: humanIssue.id,
-        body: "Edited comment whose prior author history is unavailable",
-        editedAtMs: 1_700_000_500_000,
-        author: { accountId: "acct-owner", actorKind: "human" },
-      });
-      const appCommentRef = await harness.seedComment({
-        issueId: humanIssue.id,
-        body: "App-authored comment",
-        editedAtMs: null,
-        author: { accountId: "app-factory", actorKind: "app" },
-      });
-      const botCommentRef = await harness.seedComment({
-        issueId: humanIssue.id,
-        body: "Bot-authored comment",
-        editedAtMs: null,
-        author: { accountId: "bot-1", actorKind: "bot" },
-      });
-      const delegatedCommentRef = await harness.seedComment({
-        issueId: humanIssue.id,
-        body: "Delegated comment",
-        editedAtMs: null,
-        author: { accountId: "acct-owner", actorKind: "human", via: "sync-app" },
-      });
-
-      const renderedAppComment = succeeded(
-        harness.source.render(
-          { effectClass: "work_source_comment", targetRef: humanIssue.id },
-          { kind: "comment", issueId: humanIssue.id, body: "Factory status note", markerKey: "auth-note-1" },
-          CLEAN_LABELS,
-        ),
-      );
-      const factoryCommentReceipt = succeeded(await harness.source.createComment({ rendered: renderedAppComment }));
-
-      const loaded = succeeded(await harness.source.getIssue({ kind: "id", id: humanIssue.id }));
-      assert.equal(loaded.authorship.connectorInstanceId, harness.instanceId);
-      assert.equal(loaded.authorship.sourceObjectId, humanIssue.id);
-      assert.equal(loaded.authorship.objectKind, "issue");
-      assert.equal(loaded.authorship.sourceRevision, loaded.sourceRevision);
-      if (harness.source.capabilities().perRevisionAuthor) {
-        assert.equal(loaded.authorship.verdict, "attributed");
-        assert.deepEqual(loaded.authorship.author, {
-          authorAccountId: "acct-owner",
-          actorKind: "human",
+    define(
+      "liveFacts is uncached and fails closed to unknown on faults, truncation or scope denial",
+      "reach evaluation at the final check requires live (uncached) target facts and relies on unknown rather than private or empty defaults whenever any sub-query fails or truncates",
+      async (harness) => {
+        await harness.setTeamLiveState(harness.inScopeTeamId, {
+          visibility: "private",
+          memberAccountIds: ["acct-1"],
+          hasGuests: false,
+          integrations: [],
         });
-      } else {
-        assert.equal(loaded.authorship.verdict, "unattributed");
-      }
+        const initial = succeeded(await harness.source.liveFacts({ kind: "team", teamId: harness.inScopeTeamId }));
+        assert.equal(initial.teamVisibility, "private");
+        assert.deepEqual(initial.audience, { memberAccountIds: ["acct-1"], hasGuests: false });
+        assert.deepEqual(initial.integrations, []);
 
-      const commentById = new Map(loaded.comments.map((comment) => [comment.id, comment]));
-      for (const comment of loaded.comments) {
-        assert.equal(comment.authorship.connectorInstanceId, harness.instanceId);
-        assert.equal(comment.authorship.sourceObjectId, comment.id);
-        assert.equal(comment.authorship.objectKind, "comment");
-        assert.equal(comment.authorship.sourceRevision, comment.sourceRevision);
-      }
-
-      const ownerComment = commentById.get(ownerCommentRef.id);
-      const collabComment = commentById.get(collabCommentRef.id);
-      const editedComment = commentById.get(editedCommentRef.id);
-      const appComment = commentById.get(appCommentRef.id);
-      const botComment = commentById.get(botCommentRef.id);
-      const delegatedComment = commentById.get(delegatedCommentRef.id);
-      const factoryComment = commentById.get(factoryCommentReceipt.commentId);
-      assert.ok(
-        ownerComment !== undefined &&
-          collabComment !== undefined &&
-          editedComment !== undefined &&
-          appComment !== undefined &&
-          botComment !== undefined &&
-          delegatedComment !== undefined &&
-          factoryComment !== undefined,
-      );
-
-      if (harness.source.capabilities().perRevisionAuthor) {
-        assert.equal(ownerComment.authorship.verdict, "attributed");
-        assert.deepEqual(ownerComment.authorship.author, {
-          authorAccountId: "acct-owner",
-          actorKind: "human",
+        const expectedIntegrations: readonly WorkSourceIntegrationSnapshot[] = [
+          { id: "wh-1", kind: "webhook", url: "https://hooks.example/tracker" },
+        ];
+        await harness.setTeamLiveState(harness.inScopeTeamId, {
+          visibility: "workspace",
+          memberAccountIds: ["acct-1", "guest-1"],
+          hasGuests: true,
+          integrations: expectedIntegrations,
         });
-        assert.equal(collabComment.authorship.verdict, "attributed");
-        assert.deepEqual(collabComment.authorship.author, {
-          authorAccountId: "acct-collaborator",
-          actorKind: "human",
+        const updated = succeeded(await harness.source.liveFacts({ kind: "team", teamId: harness.inScopeTeamId }));
+        assert.equal(updated.teamVisibility, "workspace");
+        assert.deepEqual(updated.audience, { memberAccountIds: ["acct-1", "guest-1"], hasGuests: true });
+        assert.deepEqual(updated.integrations, expectedIntegrations);
+
+        for (const fault of ["unavailable", "partial_error", "truncated"] as const) {
+          harness.setFault(fault);
+          const degraded = await harness.source.liveFacts({ kind: "team", teamId: harness.inScopeTeamId });
+          if (degraded.ok) {
+            assert.equal(degraded.value.audience, "unknown", `fault ${fault} must degrade audience to unknown`);
+            assert.equal(degraded.value.integrations, "unknown", `fault ${fault} must degrade integrations to unknown`);
+            if (fault !== "truncated") {
+              assert.equal(
+                degraded.value.teamVisibility,
+                "unknown",
+                `fault ${fault} must degrade teamVisibility to unknown`,
+              );
+            }
+          }
+          harness.setFault(null);
+        }
+
+        const outOfScope = await harness.source.liveFacts({ kind: "team", teamId: harness.outOfScopeTeamId });
+        if (outOfScope.ok) {
+          assert.equal(outOfScope.value.teamVisibility, "unknown");
+          assert.equal(outOfScope.value.audience, "unknown");
+          assert.equal(outOfScope.value.integrations, "unknown");
+        } else {
+          assert.ok(outOfScope.error.kind === "not_found" || outOfScope.error.kind === "scope_violation");
+        }
+      },
+    ),
+
+    define(
+      "listWorkflowStates maps all seven categories and fails closed on an unknown category",
+      "status transitions depend on all seven tracker state categories, and an unrecognized remote category must fail closed rather than silently misclassify completion or cancellation",
+      async (harness) => {
+        const states = succeeded(await harness.source.listWorkflowStates(harness.inScopeTeamId));
+        const categories = new Set(states.map((state) => state.category));
+        for (const expected of WORKFLOW_STATE_CATEGORIES) {
+          assert.ok(categories.has(expected), `missing workflow state category ${expected}`);
+        }
+
+        await harness.seedUnknownWorkflowState(harness.inScopeTeamId, "unexpected_vendor_category");
+        const broken = failed(await harness.source.listWorkflowStates(harness.inScopeTeamId));
+        assert.equal(broken.kind, "malformed_payload");
+      },
+    ),
+
+    define(
+      "cross-team reads and probes return not_found without leaking existence, and out-of-scope writes fail with scope_violation",
+      "a project-bound connector instance must never reveal or mutate issues in teams outside allowedTeamIds",
+      async (harness) => {
+        const foreign = await harness.seedIssue({
+          teamId: harness.outOfScopeTeamId,
+          title: "Confidential sibling team issue",
+          description: "Must stay invisible",
+          createdAtMs: 1_700_000_100_000,
+          updatedAtMs: 1_700_000_200_000,
         });
-      } else {
-        assert.equal(ownerComment.authorship.verdict, "unattributed");
-        assert.equal(collabComment.authorship.verdict, "unattributed");
-      }
 
-      assert.equal(editedComment.authorship.verdict, "unattributed");
-      assert.equal(editedComment.authorship.unattributedReason, "comment_edited");
-      assert.equal(appComment.authorship.verdict, "unattributed");
-      assert.equal(appComment.authorship.unattributedReason, "bot_or_delegated");
-      assert.equal(botComment.authorship.verdict, "unattributed");
-      assert.equal(botComment.authorship.unattributedReason, "bot_or_delegated");
-      assert.equal(delegatedComment.authorship.verdict, "unattributed");
-      assert.equal(delegatedComment.authorship.unattributedReason, "bot_or_delegated");
-      assert.equal(factoryComment.authorship.verdict, "unattributed", "app-created comments must stay unattributed");
-      assert.equal(factoryComment.authorship.unattributedReason, "bot_or_delegated");
+        const readForeign = failed(await harness.source.getIssue({ kind: "id", id: foreign.id }));
+        const readMissing = failed(await harness.source.getIssue({ kind: "id", id: MISSING_ISSUE_ID }));
+        assert.equal(readForeign.kind, "not_found");
+        assert.equal(readMissing.kind, "not_found");
+        if (readForeign.kind === "not_found" && readMissing.kind === "not_found") {
+          assert.equal(readForeign.resource, readMissing.resource);
+        }
 
-      // Status updates by the connector advance sourceRevision and must not retain stale human authorship.
-      const statusReceipt = succeeded(
-        await harness.source.updateIssueStatus({
-          issueId: humanIssue.id,
-          stateId: harness.workflowStateIdsByCategory.started,
-        }),
-      );
-      const afterStatus = succeeded(await harness.source.getIssue({ kind: "id", id: humanIssue.id }));
-      assert.equal(afterStatus.sourceRevision, statusReceipt.sourceRevision);
-      assert.notEqual(afterStatus.sourceRevision, loaded.sourceRevision);
-      assert.equal(afterStatus.authorship.sourceRevision, afterStatus.sourceRevision);
-      assert.equal(afterStatus.authorship.verdict, "unattributed");
+        const probeForeign = failed(
+          await harness.source.probe({ kind: "issue_state", issueId: foreign.id, expectedStateId: "st-1" }),
+        );
+        assert.equal(probeForeign.kind, "not_found");
 
-      const unattributedCases: readonly [NonNullable<ConformanceSeedIssueInput["author"]>, string][] = [
-        [{ accountId: "acct-owner", actorKind: "human", groupedHistory: true }, "grouped_history"],
-        [{ accountId: "acct-owner", actorKind: "human", historyTruncated: true }, "history_truncated"],
-        [{ accountId: null, actorKind: "unknown" }, "missing_actor"],
-        [{ accountId: "app-factory", actorKind: "app" }, "bot_or_delegated"],
-        [{ accountId: "bot-1", actorKind: "bot" }, "bot_or_delegated"],
-        [{ accountId: "acct-owner", actorKind: "human", via: "sync-app" }, "bot_or_delegated"],
-        [{ accountId: "acct-owner", actorKind: "human", onBehalfOf: "ext-user" }, "bot_or_delegated"],
-      ];
+        const page = succeeded(await harness.source.listIssues({}));
+        assert.ok(page.issues.every((issue) => issue.id !== foreign.id));
 
-      for (const [author, expectedReason] of unattributedCases) {
-        const seeded = await harness.seedIssue({
+        const renderedOut = succeeded(
+          harness.source.render(
+            { effectClass: "work_source_create_issue", targetRef: harness.outOfScopeTeamId },
+            {
+              kind: "create_issue",
+              teamId: harness.outOfScopeTeamId,
+              title: "Out of scope write",
+              description: "Blocked",
+            },
+            CLEAN_LABELS,
+          ),
+        );
+        const createOut = failed(await harness.source.createIssue({ rendered: renderedOut }));
+        assert.equal(createOut.kind, "scope_violation");
+      },
+    ),
+
+    define(
+      "getIssue emits per-revision authorship evidence and keeps ambiguous, nonhuman or edited objects unattributed",
+      "policy lifts untrusted taint only for a single verified human revision; grouped history, truncated history, missing actors, apps, bots, delegation, status updates and edited comments must remain unattributed",
+      async (harness) => {
+        const caps = harness.source.capabilities();
+        const baseMs = 1_700_000_400_000;
+        const issueStateId = harness.workflowStateIdsByCategory.unstarted;
+        const humanIssue = await harness.seedIssue({
           teamId: harness.inScopeTeamId,
-          title: `Case ${expectedReason}`,
-          description: "Body",
-          author,
+          title: "Owner authored ticket",
+          description: "Clean single revision",
+          stateId: issueStateId,
+          labelIds: ["lbl-alpha", "lbl-beta"],
+          ...(caps.milestones ? { milestoneId: "ms-auth-1" } : {}),
+          priority: 2,
+          createdAtMs: baseMs - 5_000,
+          updatedAtMs: baseMs,
+          author: { accountId: "acct-owner", actorKind: "human" },
         });
-        const issue = succeeded(await harness.source.getIssue({ kind: "id", id: seeded.id }));
-        assert.equal(issue.authorship.connectorInstanceId, harness.instanceId);
-        assert.equal(issue.authorship.sourceObjectId, seeded.id);
-        assert.equal(issue.authorship.objectKind, "issue");
-        assert.equal(issue.authorship.sourceRevision, issue.sourceRevision);
-        assert.equal(issue.authorship.verdict, "unattributed", expectedReason);
-        assert.equal(issue.authorship.unattributedReason, expectedReason);
-      }
-    });
 
-    // Why: idempotent publication and ticket updates depend on validated lowercase UUIDv4 client IDs, tamper-evident rendered bytes, single-dispatch mutations and ambiguous_uncertain classification on post-commit failures.
-    test("issue and comment mutations validate UUIDv4 and rendered bytes, dispatch once and classify post-commit failures as ambiguous_uncertain", async () => {
-      const harness = await fresh();
-      const caps = harness.source.capabilities();
-      const renderedCreate = succeeded(
-        harness.source.render(
-          { effectClass: "work_source_create_issue", targetRef: harness.inScopeTeamId },
+        const commentSeeds: readonly {
+          readonly body: string;
+          readonly createdAtMs: number;
+          readonly updatedAtMs: number;
+          readonly editedAtMs: number | null;
+          readonly author: NonNullable<ConformanceSeedCommentInput["author"]>;
+        }[] = [
           {
-            kind: "create_issue",
-            teamId: harness.inScopeTeamId,
-            title: "Published plan ticket",
-            description: "Acceptance criteria here",
-            stateId: harness.workflowStateIdsByCategory.unstarted,
-            priority: 1,
-            markerKey: "pub-1:node-a",
+            body: "Unedited owner comment",
+            createdAtMs: baseMs + 1_000,
+            updatedAtMs: baseMs + 1_500,
+            editedAtMs: null,
+            author: { accountId: "acct-owner", actorKind: "human" },
           },
-          CLEAN_LABELS,
-        ),
-      );
+          {
+            body: "Unedited collaborator comment",
+            createdAtMs: baseMs + 2_000,
+            updatedAtMs: baseMs + 2_700,
+            editedAtMs: null,
+            author: { accountId: "acct-collaborator", actorKind: "human" },
+          },
+          {
+            body: "Unedited reviewer comment",
+            createdAtMs: baseMs + 3_000,
+            updatedAtMs: baseMs + 3_600,
+            editedAtMs: null,
+            author: { accountId: "acct-reviewer", actorKind: "human" },
+          },
+          {
+            body: "Edited comment whose prior author history is unavailable",
+            createdAtMs: baseMs + 4_000,
+            updatedAtMs: baseMs + 5_200,
+            editedAtMs: baseMs + 5_200,
+            author: { accountId: "acct-owner", actorKind: "human" },
+          },
+          {
+            body: "App-authored comment",
+            createdAtMs: baseMs + 6_000,
+            updatedAtMs: baseMs + 6_400,
+            editedAtMs: null,
+            author: { accountId: "app-factory", actorKind: "app" },
+          },
+          {
+            body: "Bot-authored comment",
+            createdAtMs: baseMs + 7_000,
+            updatedAtMs: baseMs + 7_300,
+            editedAtMs: null,
+            author: { accountId: "bot-1", actorKind: "bot" },
+          },
+          {
+            body: "Delegated comment",
+            createdAtMs: baseMs + 8_000,
+            updatedAtMs: baseMs + 8_900,
+            editedAtMs: null,
+            author: { accountId: "acct-owner", actorKind: "human", via: "sync-app" },
+          },
+        ];
 
-      for (const badId of [
-        "not-a-uuid",
-        "3F29A8D4-7C1E-4B9A-9E21-5D6F7A8B9C01",
-        "3f29a8d4-7c1e-1b9a-9e21-5d6f7a8b9c01",
-      ]) {
-        const bad = failed(await harness.source.createIssue({ rendered: renderedCreate, clientIssueId: badId }));
-        assert.ok(
-          bad.kind === "invalid_input" || (!caps.clientSuppliedIds && bad.kind === "unsupported"),
-          `unexpected error ${bad.kind} for ${badId}`,
+        const expectedComments = new Map<string, SeededCommentExpectation>();
+        for (const seed of commentSeeds) {
+          const ref = await harness.seedComment({ issueId: humanIssue.id, ...seed });
+          expectedComments.set(ref.id, {
+            id: ref.id,
+            issueId: humanIssue.id,
+            teamId: harness.inScopeTeamId,
+            body: seed.body,
+            createdAtMs: seed.createdAtMs,
+            updatedAtMs: seed.updatedAtMs,
+            editedAtMs: seed.editedAtMs,
+            authorship: expectedAuthorshipFor(seed.author, seed.editedAtMs, caps.perRevisionAuthor),
+          });
+        }
+
+        const renderedAppComment = succeeded(
+          harness.source.render(
+            { effectClass: "work_source_comment", targetRef: humanIssue.id },
+            { kind: "comment", issueId: humanIssue.id, body: "Factory status note", markerKey: "auth-note-1" },
+            CLEAN_LABELS,
+          ),
         );
-      }
+        const factoryCommentReceipt = succeeded(await harness.source.createComment({ rendered: renderedAppComment }));
 
-      if (!caps.clientSuppliedIds) {
-        const unsupportedClientId = failed(
-          await harness.source.createIssue({ rendered: renderedCreate, clientIssueId: CLIENT_ISSUE_ID }),
+        const loaded = succeeded(await harness.source.getIssue({ kind: "id", id: humanIssue.id }));
+        assertIssueMatchesSeed(
+          loaded,
+          {
+            id: humanIssue.id,
+            identifier: humanIssue.identifier,
+            teamId: harness.inScopeTeamId,
+            title: "Owner authored ticket",
+            description: "Clean single revision",
+            stateId: issueStateId,
+            labelIds: ["lbl-alpha", "lbl-beta"],
+            ...(caps.milestones ? { milestoneId: "ms-auth-1" } : {}),
+            priority: 2,
+            archived: false,
+            createdAtMs: baseMs - 5_000,
+            updatedAtMs: baseMs,
+            authorship: expectedAuthorshipFor(
+              { accountId: "acct-owner", actorKind: "human" },
+              null,
+              caps.perRevisionAuthor,
+            ),
+          },
+          caps,
+          harness.instanceId,
         );
-        assert.equal(unsupportedClientId.kind, "unsupported");
-      }
 
-      if (renderedCreate.renderedFields.kind === "create_issue") {
-        const tampered = {
-          ...renderedCreate,
-          renderedFields: { ...renderedCreate.renderedFields, title: "Tampered post-approval title" },
-        };
-        const rejected = failed(await harness.source.createIssue({ rendered: tampered }));
-        assert.equal(rejected.kind, "invalid_input");
-      }
+        const commentById = new Map(loaded.comments.map((comment) => [comment.id, comment]));
+        assert.equal(loaded.comments.length, expectedComments.size + 1);
+        for (const [id, expected] of expectedComments) {
+          const actual = commentById.get(id);
+          assert.ok(actual !== undefined, `missing seeded comment ${id}`);
+          assertCommentMatchesSeed(actual, expected, harness.instanceId);
+        }
 
-      const beforeCreate = harness.mutationDispatchCount();
-      const created = succeeded(
-        await harness.source.createIssue({
+        const factoryComment = commentById.get(factoryCommentReceipt.commentId);
+        assert.ok(factoryComment !== undefined, "missing factory-created comment");
+        assertAuthorshipMatches(
+          factoryComment.authorship,
+          {
+            instanceId: harness.instanceId,
+            sourceObjectId: factoryComment.id,
+            objectKind: "comment",
+            sourceRevision: factoryComment.sourceRevision,
+            authorship: { verdict: "unattributed", reason: "bot_or_delegated" },
+          },
+          "factory comment",
+        );
+
+        // Status updates by the connector advance sourceRevision and must not retain stale human authorship.
+        const statusReceipt = succeeded(
+          await harness.source.updateIssueStatus({
+            issueId: humanIssue.id,
+            stateId: harness.workflowStateIdsByCategory.started,
+          }),
+        );
+        const afterStatus = succeeded(await harness.source.getIssue({ kind: "id", id: humanIssue.id }));
+        assert.equal(afterStatus.sourceRevision, statusReceipt.sourceRevision);
+        assert.notEqual(afterStatus.sourceRevision, loaded.sourceRevision);
+        assertAuthorshipMatches(
+          afterStatus.authorship,
+          {
+            instanceId: harness.instanceId,
+            sourceObjectId: humanIssue.id,
+            objectKind: "issue",
+            sourceRevision: afterStatus.sourceRevision,
+            authorship: { verdict: "unattributed" },
+          },
+          "post-status-update issue",
+        );
+
+        const unattributedCases: readonly [ConformanceSeedAuthor, UnattributedAuthorshipReason][] = [
+          [{ accountId: "acct-owner", actorKind: "human", groupedHistory: true }, "grouped_history"],
+          [{ accountId: "acct-owner", actorKind: "human", historyTruncated: true }, "history_truncated"],
+          [{ accountId: null, actorKind: "unknown" }, "missing_actor"],
+          [{ accountId: "app-factory", actorKind: "app" }, "bot_or_delegated"],
+          [{ accountId: "bot-1", actorKind: "bot" }, "bot_or_delegated"],
+          [{ accountId: "acct-owner", actorKind: "human", via: "sync-app" }, "bot_or_delegated"],
+          [{ accountId: "acct-owner", actorKind: "human", onBehalfOf: "ext-user" }, "bot_or_delegated"],
+        ];
+
+        for (const [author, expectedReason] of unattributedCases) {
+          const seeded = await harness.seedIssue({
+            teamId: harness.inScopeTeamId,
+            title: `Case ${expectedReason}`,
+            description: "Body",
+            createdAtMs: baseMs + 10_000,
+            updatedAtMs: baseMs + 12_000,
+            author,
+          });
+          const issue = succeeded(await harness.source.getIssue({ kind: "id", id: seeded.id }));
+          assertAuthorshipMatches(
+            issue.authorship,
+            {
+              instanceId: harness.instanceId,
+              sourceObjectId: seeded.id,
+              objectKind: "issue",
+              sourceRevision: issue.sourceRevision,
+              authorship: { verdict: "unattributed", reason: expectedReason },
+            },
+            expectedReason,
+          );
+        }
+      },
+    ),
+
+    define(
+      "all five write operations validate inputs, handle identical replay once and classify post-commit loss as ambiguous_uncertain",
+      "every write operation must validate rendered bytes, UUIDv4 IDs and capabilities, dispatch once without duplicating remote objects on identical replay, round-trip milestones when supported and classify post-commit response loss as ambiguous_uncertain",
+      async (harness) => {
+        const caps = harness.source.capabilities();
+        const renderedCreate = succeeded(
+          harness.source.render(
+            { effectClass: "work_source_create_issue", targetRef: harness.inScopeTeamId },
+            {
+              kind: "create_issue",
+              teamId: harness.inScopeTeamId,
+              title: "Published plan ticket",
+              description: "Acceptance criteria here",
+              stateId: harness.workflowStateIdsByCategory.unstarted,
+              labelIds: ["lbl-b", "lbl-a"],
+              ...(caps.milestones ? { milestoneId: "ms-create-1" } : {}),
+              priority: 1,
+              markerKey: "pub-1:node-a",
+            },
+            CLEAN_LABELS,
+          ),
+        );
+
+        for (const badId of [
+          "not-a-uuid",
+          "3F29A8D4-7C1E-4B9A-9E21-5D6F7A8B9C01",
+          "3f29a8d4-7c1e-1b9a-9e21-5d6f7a8b9c01",
+        ]) {
+          const bad = failed(await harness.source.createIssue({ rendered: renderedCreate, clientIssueId: badId }));
+          assert.ok(
+            bad.kind === "invalid_input" || (!caps.clientSuppliedIds && bad.kind === "unsupported"),
+            `unexpected error ${bad.kind} for ${badId}`,
+          );
+        }
+
+        if (!caps.clientSuppliedIds) {
+          const unsupportedClientId = failed(
+            await harness.source.createIssue({ rendered: renderedCreate, clientIssueId: CLIENT_ISSUE_ID }),
+          );
+          assert.equal(unsupportedClientId.kind, "unsupported");
+        }
+
+        if (renderedCreate.renderedFields.kind === "create_issue") {
+          const tampered = {
+            ...renderedCreate,
+            renderedFields: { ...renderedCreate.renderedFields, title: "Tampered post-approval title" },
+          };
+          assert.equal(failed(await harness.source.createIssue({ rendered: tampered })).kind, "invalid_input");
+        }
+
+        const renderedLossCreate = succeeded(
+          harness.source.render(
+            { effectClass: "work_source_create_issue", targetRef: harness.inScopeTeamId },
+            {
+              kind: "create_issue",
+              teamId: harness.inScopeTeamId,
+              title: "Committed before response loss",
+              description: "Must reconcile without duplicating",
+              stateId: harness.workflowStateIdsByCategory.unstarted,
+              labelIds: ["lbl-loss"],
+              ...(caps.milestones ? { milestoneId: "ms-loss-1" } : {}),
+              priority: 3,
+              markerKey: "ambig-1:node-1",
+            },
+            CLEAN_LABELS,
+          ),
+        );
+
+        let createdIssueId = "";
+        let createdIdentifier = "";
+        const createInput = {
           rendered: renderedCreate,
           ...(caps.clientSuppliedIds ? { clientIssueId: CLIENT_ISSUE_ID } : {}),
-        }),
-      );
-      assert.equal(harness.mutationDispatchCount(), beforeCreate + 1, "createIssue must dispatch exactly once");
-      if (caps.clientSuppliedIds) {
-        assert.equal(created.issueId, CLIENT_ISSUE_ID);
-      }
+        };
+        const lossCreateInput = {
+          rendered: renderedLossCreate,
+          ...(caps.clientSuppliedIds ? { clientIssueId: CLIENT_ISSUE_ID_LOSS } : {}),
+        };
 
-      const renderedUpdate = succeeded(
-        harness.source.render(
-          { effectClass: "work_source_update_issue", targetRef: created.issueId },
-          {
-            kind: "update_issue",
-            issueId: created.issueId,
-            title: "Published plan ticket (updated)",
-            priority: 2,
+        await runWriteLifecycle(harness, {
+          name: "createIssue",
+          replayPolicy: "idempotent_or_conflict",
+          runNormal: () => harness.source.createIssue(createInput),
+          assertSameReceipt: (a, b) => assert.equal(b.issueId, a.issueId),
+          verifyNormalRemote: async (receipt) => {
+            createdIssueId = receipt.issueId;
+            createdIdentifier = receipt.identifier;
+            if (caps.clientSuppliedIds) assert.equal(receipt.issueId, CLIENT_ISSUE_ID);
+            const byMarker = succeeded(await harness.source.listIssues({ markerPrefix: "pub-1:node-a" }));
+            assert.equal(byMarker.issues.length, 1, "createIssue must leave exactly one remote issue");
+            const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: receipt.issueId }));
+            const byIdentifier = succeeded(
+              await harness.source.getIssue({ kind: "identifier", identifier: createdIdentifier }),
+            );
+            assert.equal(byIdentifier.id, receipt.issueId);
+            assert.equal(fetched.teamId, harness.inScopeTeamId);
+            assert.equal(fetched.title, "Published plan ticket");
+            assert.equal(
+              fetched.description,
+              renderedCreate.renderedFields.kind === "create_issue" ? renderedCreate.renderedFields.description : "",
+            );
+            assert.equal(fetched.state.id, harness.workflowStateIdsByCategory.unstarted);
+            assert.deepEqual([...fetched.labelIds].sort(), ["lbl-a", "lbl-b"]);
+            assert.equal(fetched.priority, 1);
+            if (caps.milestones) assert.equal(fetched.milestoneId, "ms-create-1");
           },
-          CLEAN_LABELS,
-        ),
-      );
-      const beforeUpdate = harness.mutationDispatchCount();
-      succeeded(await harness.source.updateIssue({ rendered: renderedUpdate }));
-      assert.equal(harness.mutationDispatchCount(), beforeUpdate + 1, "updateIssue must dispatch exactly once");
-
-      const beforeStatus = harness.mutationDispatchCount();
-      succeeded(
-        await harness.source.updateIssueStatus({
-          issueId: created.issueId,
-          stateId: harness.workflowStateIdsByCategory.started,
-        }),
-      );
-      assert.equal(harness.mutationDispatchCount(), beforeStatus + 1, "updateIssueStatus must dispatch exactly once");
-
-      const renderedComment = succeeded(
-        harness.source.render(
-          { effectClass: "work_source_comment", targetRef: created.issueId },
-          {
-            kind: "comment",
-            issueId: created.issueId,
-            body: "Progress update from factory",
-            markerKey: "pub-1:comment-1",
-          },
-          CLEAN_LABELS,
-        ),
-      );
-      const beforeComment = harness.mutationDispatchCount();
-      const commentReceipt = succeeded(await harness.source.createComment({ rendered: renderedComment }));
-      assert.equal(harness.mutationDispatchCount(), beforeComment + 1, "createComment must dispatch exactly once");
-
-      const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: created.issueId }));
-      assert.equal(fetched.title, "Published plan ticket (updated)");
-      assert.equal(fetched.priority, 2);
-      assert.equal(fetched.state.category, "started");
-      assert.equal(
-        fetched.comments.filter((comment) => comment.body.includes("pub-1:comment-1")).length,
-        1,
-        "createComment must leave exactly one remote comment",
-      );
-      assert.ok(fetched.comments.some((comment) => comment.id === commentReceipt.commentId));
-
-      const byIdentifier = succeeded(
-        await harness.source.getIssue({ kind: "identifier", identifier: created.identifier }),
-      );
-      assert.equal(byIdentifier.id, created.issueId);
-
-      const byMarker = succeeded(await harness.source.listIssues({ markerPrefix: "pub-1:" }));
-      assert.equal(byMarker.issues.length, 1, "createIssue must leave exactly one remote issue");
-      assert.equal(byMarker.issues[0]?.id, created.issueId);
-
-      // Post-commit response loss must never auto-retry and must classify as ambiguous_uncertain so probe() reconciles.
-      const renderedAmbigIssue = succeeded(
-        harness.source.render(
-          { effectClass: "work_source_create_issue", targetRef: harness.inScopeTeamId },
-          {
-            kind: "create_issue",
-            teamId: harness.inScopeTeamId,
-            title: "Committed before response loss",
-            description: "Must reconcile without duplicating",
-            priority: 2,
-            markerKey: "ambig-1:node-1",
-          },
-          CLEAN_LABELS,
-        ),
-      );
-      harness.setFault("post_commit_ambiguous");
-      const beforeAmbigIssue = harness.mutationDispatchCount();
-      const ambigIssueErr = failed(await harness.source.createIssue({ rendered: renderedAmbigIssue }));
-      assert.equal(ambigIssueErr.kind, "ambiguous_uncertain");
-      assert.equal(
-        harness.mutationDispatchCount(),
-        beforeAmbigIssue + 1,
-        "createIssue must never auto-retry after post-commit failure",
-      );
-      harness.setFault(null);
-
-      const reconciledIssue = succeeded(
-        await harness.source.probe({
-          kind: "issue",
-          teamId: harness.inScopeTeamId,
-          markerKey: "ambig-1:node-1",
-          expectedRendered: renderedAmbigIssue,
-        }),
-      );
-      assert.equal(reconciledIssue.variant, "present_matching");
-      const listedAmbig = succeeded(await harness.source.listIssues({ markerPrefix: "ambig-1:" }));
-      assert.equal(listedAmbig.issues.length, 1, "post-commit failure must leave exactly one remote issue");
-
-      const renderedAmbigComment = succeeded(
-        harness.source.render(
-          { effectClass: "work_source_comment", targetRef: created.issueId },
-          {
-            kind: "comment",
-            issueId: created.issueId,
-            body: "Comment committed before response loss",
-            markerKey: "ambig-1:comment-1",
-          },
-          CLEAN_LABELS,
-        ),
-      );
-      harness.setFault("post_commit_ambiguous");
-      const beforeAmbigComment = harness.mutationDispatchCount();
-      const ambigCommentErr = failed(await harness.source.createComment({ rendered: renderedAmbigComment }));
-      assert.equal(ambigCommentErr.kind, "ambiguous_uncertain");
-      assert.equal(
-        harness.mutationDispatchCount(),
-        beforeAmbigComment + 1,
-        "createComment must never auto-retry after post-commit failure",
-      );
-      harness.setFault(null);
-
-      const reconciledComment = succeeded(
-        await harness.source.probe({
-          kind: "comment",
-          issueId: created.issueId,
-          markerKey: "ambig-1:comment-1",
-          expectedRendered: renderedAmbigComment,
-        }),
-      );
-      assert.equal(reconciledComment.variant, "present_matching");
-      const afterAmbigComment = succeeded(await harness.source.getIssue({ kind: "id", id: created.issueId }));
-      assert.equal(
-        afterAmbigComment.comments.filter((comment) => comment.body.includes("ambig-1:comment-1")).length,
-        1,
-        "post-commit failure must leave exactly one remote comment",
-      );
-    });
-
-    // Why: some trackers silently replace conflicting relations between a pair, so createBlockingRelation must check both directions first and fail with conflict (or report unsupported when not advertised).
-    test("createBlockingRelation is idempotent for identical blocks edges and fails with conflict on any conflicting relation", async () => {
-      const harness = await fresh();
-      const caps = harness.source.capabilities();
-      const first = await harness.seedIssue({
-        teamId: harness.inScopeTeamId,
-        title: "Blocker",
-        description: "First",
-      });
-      const second = await harness.seedIssue({
-        teamId: harness.inScopeTeamId,
-        title: "Blocked",
-        description: "Second",
-      });
-      const third = await harness.seedIssue({
-        teamId: harness.inScopeTeamId,
-        title: "Third",
-        description: "Third",
-      });
-
-      if (!caps.blockingRelations) {
-        const unsupportedRel = failed(
-          await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: second.id }),
-        );
-        assert.equal(unsupportedRel.kind, "unsupported");
-        return;
-      }
-
-      const selfLink = failed(
-        await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: first.id }),
-      );
-      assert.equal(selfLink.kind, "invalid_input");
-
-      const badUuid = failed(
-        await harness.source.createBlockingRelation({
-          issueId: first.id,
-          relatedIssueId: second.id,
-          clientRelationId: "UPPERCASE-NOT-VALID",
-        }),
-      );
-      assert.ok(badUuid.kind === "invalid_input" || (!caps.clientSuppliedIds && badUuid.kind === "unsupported"));
-
-      const created = succeeded(
-        await harness.source.createBlockingRelation({
-          issueId: first.id,
-          relatedIssueId: second.id,
-          ...(caps.clientSuppliedIds ? { clientRelationId: CLIENT_RELATION_ID } : {}),
-        }),
-      );
-      assert.equal(created.relationType, "blocks");
-      const idempotent = succeeded(
-        await harness.source.createBlockingRelation({
-          issueId: first.id,
-          relatedIssueId: second.id,
-        }),
-      );
-      assert.equal(idempotent.relationId, created.relationId);
-
-      const reverseConflict = failed(
-        await harness.source.createBlockingRelation({
-          issueId: second.id,
-          relatedIssueId: first.id,
-        }),
-      );
-      assert.equal(reverseConflict.kind, "conflict");
-
-      await harness.seedRelation({ issueId: first.id, relatedIssueId: third.id, type: "related" });
-      const typeConflict = failed(
-        await harness.source.createBlockingRelation({
-          issueId: first.id,
-          relatedIssueId: third.id,
-        }),
-      );
-      assert.equal(typeConflict.kind, "conflict");
-
-      const afterConflict = succeeded(await harness.source.getIssue({ kind: "id", id: first.id }));
-      assert.ok(
-        afterConflict.relations.some(
-          (rel) => rel.relatedIssueId === third.id && rel.type === "related" && rel.direction === "forward",
-        ),
-        "conflicting related edge must remain untouched",
-      );
-    });
-
-    // Why: effect reconciliation relies on probe() to match complete canonical markers, compare every requested field, enforce absence authority on every probe kind, and never mistake transport or API errors for absent.
-    test("probe classifies absent, present_matching and present_conflicting targets and never maps errors to absent", async () => {
-      const harness = await fresh();
-      const caps = harness.source.capabilities();
-
-      for (const elapsed of [undefined, 0, 999_999] as const) {
-        const absentIssue = succeeded(
-          await harness.source.probe({
-            kind: "issue",
-            teamId: harness.inScopeTeamId,
-            clientIssueId: CLIENT_ISSUE_ID,
-            markerKey: "k10",
-            ...(elapsed !== undefined ? { elapsedSinceDispatchMs: elapsed } : {}),
-          }),
-        );
-        assertAbsenceAuthority(harness, "work_source_create_issue", absentIssue, elapsed);
-      }
-
-      const renderedIssue = succeeded(
-        harness.source.render(
-          { effectClass: "work_source_create_issue", targetRef: harness.inScopeTeamId },
-          {
-            kind: "create_issue",
-            teamId: harness.inScopeTeamId,
-            title: "Probed ticket",
-            description: "Body",
-            priority: 2,
-            labelIds: ["lbl-a"],
-            markerKey: "k10",
-          },
-          CLEAN_LABELS,
-        ),
-      );
-      const receipt = succeeded(
-        await harness.source.createIssue({
-          rendered: renderedIssue,
-          ...(caps.clientSuppliedIds ? { clientIssueId: CLIENT_ISSUE_ID } : {}),
-        }),
-      );
-
-      // Prefix marker `k1` must NOT falsely match canonical marker `k10`.
-      const prefixAbsentIssue = succeeded(
-        await harness.source.probe({
-          kind: "issue",
-          teamId: harness.inScopeTeamId,
-          markerKey: "k1",
-          elapsedSinceDispatchMs: 0,
-        }),
-      );
-      assertAbsenceAuthority(harness, "work_source_create_issue", prefixAbsentIssue, 0);
-
-      const matchedByMarker = succeeded(
-        await harness.source.probe({
-          kind: "issue",
-          teamId: harness.inScopeTeamId,
-          markerKey: "k10",
-          expectedRendered: renderedIssue,
-        }),
-      );
-      assert.equal(matchedByMarker.variant, "present_matching");
-
-      const divergentTitle = succeeded(
-        harness.source.render(
-          { effectClass: "work_source_create_issue", targetRef: harness.inScopeTeamId },
-          {
-            kind: "create_issue",
-            teamId: harness.inScopeTeamId,
-            title: "Different expected title",
-            description: "Body",
-            priority: 2,
-            labelIds: ["lbl-a"],
-            markerKey: "k10",
-          },
-          CLEAN_LABELS,
-        ),
-      );
-      assert.equal(
-        succeeded(
-          await harness.source.probe({
-            kind: "issue",
-            mappedExternalId: receipt.issueId,
-            expectedRendered: divergentTitle,
-          }),
-        ).variant,
-        "present_conflicting",
-      );
-
-      const divergentPriority = succeeded(
-        harness.source.render(
-          { effectClass: "work_source_create_issue", targetRef: harness.inScopeTeamId },
-          {
-            kind: "create_issue",
-            teamId: harness.inScopeTeamId,
-            title: "Probed ticket",
-            description: "Body",
-            priority: 4,
-            labelIds: ["lbl-a"],
-            markerKey: "k10",
-          },
-          CLEAN_LABELS,
-        ),
-      );
-      const priorityConflict = succeeded(
-        await harness.source.probe({
-          kind: "issue",
-          mappedExternalId: receipt.issueId,
-          expectedRendered: divergentPriority,
-        }),
-      );
-      assert.equal(priorityConflict.variant, "present_conflicting");
-      if (priorityConflict.variant === "present_conflicting" && priorityConflict.conflict.kind === "fields") {
-        assert.ok(priorityConflict.conflict.fields.includes("priority"));
-      }
-
-      const unappliedPriorityUpdate = succeeded(
-        harness.source.render(
-          { effectClass: "work_source_update_issue", targetRef: receipt.issueId },
-          {
-            kind: "update_issue",
-            issueId: receipt.issueId,
-            priority: 4,
-          },
-          CLEAN_LABELS,
-        ),
-      );
-      const statePriorityConflict = succeeded(
-        await harness.source.probe({
-          kind: "issue_state",
-          issueId: receipt.issueId,
-          expectedRendered: unappliedPriorityUpdate,
-        }),
-      );
-      assert.equal(statePriorityConflict.variant, "present_conflicting");
-      if (statePriorityConflict.variant === "present_conflicting" && statePriorityConflict.conflict.kind === "fields") {
-        assert.ok(statePriorityConflict.conflict.fields.includes("priority"));
-      }
-
-      const matchingUpdate = succeeded(
-        harness.source.render(
-          { effectClass: "work_source_update_issue", targetRef: receipt.issueId },
-          {
-            kind: "update_issue",
-            issueId: receipt.issueId,
-            priority: 2,
-            labelIds: ["lbl-a"],
-          },
-          CLEAN_LABELS,
-        ),
-      );
-      assert.equal(
-        succeeded(
-          await harness.source.probe({
-            kind: "issue_state",
-            issueId: receipt.issueId,
-            expectedRendered: matchingUpdate,
-          }),
-        ).variant,
-        "present_matching",
-      );
-
-      for (const elapsed of [undefined, 0, 999_999] as const) {
-        const absentComment = succeeded(
-          await harness.source.probe({
-            kind: "comment",
-            issueId: receipt.issueId,
-            markerKey: "c10",
-            ...(elapsed !== undefined ? { elapsedSinceDispatchMs: elapsed } : {}),
-          }),
-        );
-        assertAbsenceAuthority(harness, "work_source_comment", absentComment, elapsed);
-      }
-
-      const renderedComment = succeeded(
-        harness.source.render(
-          { effectClass: "work_source_comment", targetRef: receipt.issueId },
-          {
-            kind: "comment",
-            issueId: receipt.issueId,
-            body: "Comment body",
-            markerKey: "c10",
-          },
-          CLEAN_LABELS,
-        ),
-      );
-      succeeded(await harness.source.createComment({ rendered: renderedComment }));
-
-      // Prefix marker `c1` must NOT falsely match canonical comment marker `c10`.
-      const prefixAbsentComment = succeeded(
-        await harness.source.probe({
-          kind: "comment",
-          issueId: receipt.issueId,
-          markerKey: "c1",
-          elapsedSinceDispatchMs: 0,
-        }),
-      );
-      assertAbsenceAuthority(harness, "work_source_comment", prefixAbsentComment, 0);
-
-      assert.equal(
-        succeeded(
-          await harness.source.probe({
-            kind: "comment",
-            issueId: receipt.issueId,
-            markerKey: "c10",
-            expectedRendered: renderedComment,
-          }),
-        ).variant,
-        "present_matching",
-      );
-
-      assert.equal(
-        succeeded(
-          await harness.source.probe({
-            kind: "issue_state",
-            issueId: receipt.issueId,
-            expectedStateId: harness.workflowStateIdsByCategory.completed,
-          }),
-        ).variant,
-        "present_conflicting",
-      );
-
-      const peer = await harness.seedIssue({
-        teamId: harness.inScopeTeamId,
-        title: "Peer",
-        description: "Peer",
-      });
-      const forwardTarget = await harness.seedIssue({
-        teamId: harness.inScopeTeamId,
-        title: "Forward blocked",
-        description: "Forward",
-      });
-      if (!caps.blockingRelations) {
-        const unsupportedProbe = failed(
-          await harness.source.probe({
-            kind: "blocking_relation",
-            issueId: receipt.issueId,
-            relatedIssueId: forwardTarget.id,
-          }),
-        );
-        assert.equal(unsupportedProbe.kind, "unsupported");
-      } else {
-        for (const elapsed of [undefined, 0, 999_999] as const) {
-          const absentRel = succeeded(
-            await harness.source.probe({
-              kind: "blocking_relation",
-              issueId: receipt.issueId,
-              relatedIssueId: forwardTarget.id,
-              ...(elapsed !== undefined ? { elapsedSinceDispatchMs: elapsed } : {}),
+          runPostCommit: () => harness.source.createIssue(lossCreateInput),
+          probePostCommit: () =>
+            harness.source.probe({
+              kind: "issue",
+              teamId: harness.inScopeTeamId,
+              ...(caps.clientSuppliedIds ? { clientIssueId: CLIENT_ISSUE_ID_LOSS } : {}),
+              markerKey: "ambig-1:node-1",
+              expectedRendered: renderedLossCreate,
             }),
+          verifyPostCommitRemote: async () => {
+            const listed = succeeded(await harness.source.listIssues({ markerPrefix: "ambig-1:node-1" }));
+            assert.equal(listed.issues.length, 1, "post-commit createIssue must leave exactly one remote issue");
+            const item = listed.issues[0];
+            assert.ok(item !== undefined);
+            if (caps.clientSuppliedIds) assert.equal(item.id, CLIENT_ISSUE_ID_LOSS);
+            assert.equal(item.title, "Committed before response loss");
+            assert.equal(item.priority, 3);
+            assert.deepEqual([...item.labelIds].sort(), ["lbl-loss"]);
+            if (caps.milestones) assert.equal(item.milestoneId, "ms-loss-1");
+          },
+        });
+
+        // Exercise disabled milestone capability honestly, or milestone round-trip and clearing when enabled.
+        if (!caps.milestones) {
+          const renderedWithMilestone = harness.source.render(
+            { effectClass: "work_source_create_issue", targetRef: harness.inScopeTeamId },
+            {
+              kind: "create_issue",
+              teamId: harness.inScopeTeamId,
+              title: "Unsupported milestone create",
+              description: "Must fail unsupported",
+              milestoneId: "ms-disabled",
+            },
+            CLEAN_LABELS,
           );
-          assertAbsenceAuthority(harness, "work_source_create_relation", absentRel, elapsed);
+          if (renderedWithMilestone.ok) {
+            assert.equal(
+              failed(await harness.source.createIssue({ rendered: renderedWithMilestone.value })).kind,
+              "unsupported",
+              "createIssue with milestoneId must return unsupported when milestones capability is false",
+            );
+          } else {
+            assert.equal(renderedWithMilestone.error.kind, "unsupported");
+          }
+          const renderedUpdateMilestone = harness.source.render(
+            { effectClass: "work_source_update_issue", targetRef: createdIssueId },
+            { kind: "update_issue", issueId: createdIssueId, milestoneId: "ms-disabled" },
+            CLEAN_LABELS,
+          );
+          if (renderedUpdateMilestone.ok) {
+            assert.equal(
+              failed(await harness.source.updateIssue({ rendered: renderedUpdateMilestone.value })).kind,
+              "unsupported",
+              "updateIssue with milestoneId must return unsupported when milestones capability is false",
+            );
+          } else {
+            assert.equal(renderedUpdateMilestone.error.kind, "unsupported");
+          }
         }
+
+        const renderedUpdate = succeeded(
+          harness.source.render(
+            { effectClass: "work_source_update_issue", targetRef: createdIssueId },
+            {
+              kind: "update_issue",
+              issueId: createdIssueId,
+              title: "Published plan ticket (updated)",
+              description: "Updated criteria",
+              labelIds: ["lbl-c", "lbl-a"],
+              ...(caps.milestones ? { milestoneId: "ms-update-2" } : {}),
+              priority: 2,
+              markerKey: "pub-1:node-a",
+            },
+            CLEAN_LABELS,
+          ),
+        );
+        const renderedLossUpdate = succeeded(
+          harness.source.render(
+            { effectClass: "work_source_update_issue", targetRef: createdIssueId },
+            {
+              kind: "update_issue",
+              issueId: createdIssueId,
+              title: "Published plan ticket (post-commit)",
+              labelIds: ["lbl-d"],
+              ...(caps.milestones ? { milestoneId: "ms-update-3" } : {}),
+              priority: 4,
+            },
+            CLEAN_LABELS,
+          ),
+        );
+
+        await runWriteLifecycle(harness, {
+          name: "updateIssue",
+          replayPolicy: "idempotent_ok",
+          runNormal: () => harness.source.updateIssue({ rendered: renderedUpdate }),
+          assertSameReceipt: (a, b) => assert.equal(b.issueId, a.issueId),
+          verifyNormalRemote: async () => {
+            const listed = succeeded(await harness.source.listIssues({ markerPrefix: "pub-1:node-a" }));
+            assert.equal(listed.issues.length, 1);
+            const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
+            assert.equal(fetched.title, "Published plan ticket (updated)");
+            assert.equal(fetched.priority, 2);
+            assert.deepEqual([...fetched.labelIds].sort(), ["lbl-a", "lbl-c"]);
+            if (caps.milestones) assert.equal(fetched.milestoneId, "ms-update-2");
+          },
+          runPostCommit: () => harness.source.updateIssue({ rendered: renderedLossUpdate }),
+          probePostCommit: () =>
+            harness.source.probe({
+              kind: "issue_state",
+              issueId: createdIssueId,
+              expectedRendered: renderedLossUpdate,
+            }),
+          verifyPostCommitRemote: async () => {
+            const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
+            assert.equal(fetched.title, "Published plan ticket (post-commit)");
+            assert.equal(fetched.priority, 4);
+            assert.deepEqual([...fetched.labelIds].sort(), ["lbl-d"]);
+            if (caps.milestones) assert.equal(fetched.milestoneId, "ms-update-3");
+          },
+        });
+
+        if (caps.milestones) {
+          const clearMilestone = succeeded(
+            harness.source.render(
+              { effectClass: "work_source_update_issue", targetRef: createdIssueId },
+              { kind: "update_issue", issueId: createdIssueId, milestoneId: null },
+              CLEAN_LABELS,
+            ),
+          );
+          succeeded(await harness.source.updateIssue({ rendered: clearMilestone }));
+          const cleared = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
+          assert.equal(cleared.milestoneId, undefined, "updateIssue with milestoneId: null must clear milestone");
+        }
+
+        const statusStarted = {
+          issueId: createdIssueId,
+          stateId: harness.workflowStateIdsByCategory.started,
+        } as const;
+        const statusCompleted = {
+          issueId: createdIssueId,
+          stateId: harness.workflowStateIdsByCategory.completed,
+        } as const;
+        await runWriteLifecycle(harness, {
+          name: "updateIssueStatus",
+          replayPolicy: "idempotent_ok",
+          runNormal: () => harness.source.updateIssueStatus(statusStarted),
+          assertSameReceipt: (a, b) => assert.equal(b.issueId, a.issueId),
+          verifyNormalRemote: async () => {
+            const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
+            assert.equal(fetched.state.id, harness.workflowStateIdsByCategory.started);
+            assert.equal(fetched.state.category, "started");
+          },
+          runPostCommit: () => harness.source.updateIssueStatus(statusCompleted),
+          probePostCommit: () =>
+            harness.source.probe({
+              kind: "issue_state",
+              issueId: createdIssueId,
+              expectedStateId: harness.workflowStateIdsByCategory.completed,
+            }),
+          verifyPostCommitRemote: async () => {
+            const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
+            assert.equal(fetched.state.id, harness.workflowStateIdsByCategory.completed);
+            assert.equal(fetched.state.category, "completed");
+          },
+        });
+
+        const renderedComment = succeeded(
+          harness.source.render(
+            { effectClass: "work_source_comment", targetRef: createdIssueId },
+            {
+              kind: "comment",
+              issueId: createdIssueId,
+              body: "Progress update from factory",
+              markerKey: "pub-1:comment-1",
+            },
+            CLEAN_LABELS,
+          ),
+        );
+        const renderedLossComment = succeeded(
+          harness.source.render(
+            { effectClass: "work_source_comment", targetRef: createdIssueId },
+            {
+              kind: "comment",
+              issueId: createdIssueId,
+              body: "Comment committed before response loss",
+              markerKey: "ambig-1:comment-1",
+            },
+            CLEAN_LABELS,
+          ),
+        );
+
+        await runWriteLifecycle(harness, {
+          name: "createComment",
+          replayPolicy: "idempotent_or_conflict",
+          runNormal: () => harness.source.createComment({ rendered: renderedComment }),
+          assertSameReceipt: (a, b) => assert.equal(b.commentId, a.commentId),
+          verifyNormalRemote: async (receipt) => {
+            const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
+            const matching = fetched.comments.filter((comment) => comment.body.includes("pub-1:comment-1"));
+            assert.equal(matching.length, 1, "createComment must leave exactly one remote comment");
+            assert.equal(matching[0]?.id, receipt.commentId);
+            assert.equal(
+              matching[0]?.body,
+              renderedComment.renderedFields.kind === "comment" ? renderedComment.renderedFields.body : "",
+            );
+          },
+          runPostCommit: () => harness.source.createComment({ rendered: renderedLossComment }),
+          probePostCommit: () =>
+            harness.source.probe({
+              kind: "comment",
+              issueId: createdIssueId,
+              markerKey: "ambig-1:comment-1",
+              expectedRendered: renderedLossComment,
+            }),
+          verifyPostCommitRemote: async () => {
+            const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: createdIssueId }));
+            const matching = fetched.comments.filter((comment) => comment.body.includes("ambig-1:comment-1"));
+            assert.equal(matching.length, 1, "post-commit createComment must leave exactly one remote comment");
+            assert.equal(
+              matching[0]?.body,
+              renderedLossComment.renderedFields.kind === "comment" ? renderedLossComment.renderedFields.body : "",
+            );
+          },
+        });
+
+        const blocker = await harness.seedIssue({
+          teamId: harness.inScopeTeamId,
+          title: "Blocker issue",
+          description: "Blocks target",
+        });
+        const blocked = await harness.seedIssue({
+          teamId: harness.inScopeTeamId,
+          title: "Blocked issue",
+          description: "Blocked target",
+        });
+        const lossBlocked = await harness.seedIssue({
+          teamId: harness.inScopeTeamId,
+          title: "Loss blocked issue",
+          description: "Post-commit target",
+        });
+
+        if (!caps.blockingRelations) {
+          assert.equal(
+            failed(await harness.source.createBlockingRelation({ issueId: blocker.id, relatedIssueId: blocked.id }))
+              .kind,
+            "unsupported",
+          );
+          return;
+        }
+
+        if (!caps.clientSuppliedIds) {
+          assert.equal(
+            failed(
+              await harness.source.createBlockingRelation({
+                issueId: blocker.id,
+                relatedIssueId: blocked.id,
+                clientRelationId: CLIENT_RELATION_ID,
+              }),
+            ).kind,
+            "unsupported",
+          );
+        }
+
+        const relInput = {
+          issueId: blocker.id,
+          relatedIssueId: blocked.id,
+          ...(caps.clientSuppliedIds ? { clientRelationId: CLIENT_RELATION_ID } : {}),
+        };
+        const lossRelInput = {
+          issueId: blocker.id,
+          relatedIssueId: lossBlocked.id,
+          ...(caps.clientSuppliedIds ? { clientRelationId: CLIENT_RELATION_ID_LOSS } : {}),
+        };
+
+        await runWriteLifecycle(harness, {
+          name: "createBlockingRelation",
+          replayPolicy: "idempotent_no_dispatch",
+          runNormal: () => harness.source.createBlockingRelation(relInput),
+          assertSameReceipt: (a, b) => assert.deepEqual(b, a),
+          verifyNormalRemote: async (receipt) => {
+            assert.equal(receipt.relationType, "blocks");
+            if (caps.clientSuppliedIds) assert.equal(receipt.relationId, CLIENT_RELATION_ID);
+            const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: blocker.id }));
+            const matching = fetched.relations.filter(
+              (rel) =>
+                rel.direction === "forward" &&
+                rel.issueId === blocker.id &&
+                rel.relatedIssueId === blocked.id &&
+                rel.type === "blocks",
+            );
+            assert.equal(matching.length, 1, "createBlockingRelation must leave exactly one remote edge");
+            assert.equal(matching[0]?.id, receipt.relationId);
+          },
+          runPostCommit: () => harness.source.createBlockingRelation(lossRelInput),
+          probePostCommit: () =>
+            harness.source.probe({
+              kind: "blocking_relation",
+              issueId: blocker.id,
+              relatedIssueId: lossBlocked.id,
+            }),
+          verifyPostCommitRemote: async () => {
+            const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: blocker.id }));
+            const matching = fetched.relations.filter(
+              (rel) =>
+                rel.direction === "forward" &&
+                rel.issueId === blocker.id &&
+                rel.relatedIssueId === lossBlocked.id &&
+                rel.type === "blocks",
+            );
+            assert.equal(matching.length, 1, "post-commit createBlockingRelation must leave exactly one remote edge");
+            if (caps.clientSuppliedIds) assert.equal(matching[0]?.id, CLIENT_RELATION_ID_LOSS);
+          },
+        });
+      },
+    ),
+
+    define(
+      "createBlockingRelation rejects self-links, invalid UUIDv4 IDs and any conflicting relation",
+      "some trackers silently replace conflicting relations between a pair, so createBlockingRelation must check both directions first and fail with conflict without touching existing edges",
+      async (harness) => {
+        const caps = harness.source.capabilities();
+        const first = await harness.seedIssue({
+          teamId: harness.inScopeTeamId,
+          title: "Blocker",
+          description: "First",
+        });
+        const second = await harness.seedIssue({
+          teamId: harness.inScopeTeamId,
+          title: "Blocked",
+          description: "Second",
+        });
+        const third = await harness.seedIssue({
+          teamId: harness.inScopeTeamId,
+          title: "Third",
+          description: "Third",
+        });
+
+        if (!caps.blockingRelations) {
+          assert.equal(
+            failed(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: second.id })).kind,
+            "unsupported",
+          );
+          return;
+        }
+
+        assert.equal(
+          failed(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: first.id })).kind,
+          "invalid_input",
+        );
+
+        const badUuid = failed(
+          await harness.source.createBlockingRelation({
+            issueId: first.id,
+            relatedIssueId: second.id,
+            clientRelationId: "UPPERCASE-NOT-VALID",
+          }),
+        );
+        assert.ok(badUuid.kind === "invalid_input" || (!caps.clientSuppliedIds && badUuid.kind === "unsupported"));
+
         succeeded(
           await harness.source.createBlockingRelation({
-            issueId: receipt.issueId,
-            relatedIssueId: forwardTarget.id,
+            issueId: first.id,
+            relatedIssueId: second.id,
+            ...(caps.clientSuppliedIds ? { clientRelationId: CLIENT_RELATION_ID } : {}),
           }),
         );
+
+        assert.equal(
+          failed(await harness.source.createBlockingRelation({ issueId: second.id, relatedIssueId: first.id })).kind,
+          "conflict",
+        );
+
+        await harness.seedRelation({ issueId: first.id, relatedIssueId: third.id, type: "related" });
+        assert.equal(
+          failed(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: third.id })).kind,
+          "conflict",
+        );
+
+        const afterConflict = succeeded(await harness.source.getIssue({ kind: "id", id: first.id }));
+        assert.ok(
+          afterConflict.relations.some(
+            (rel) => rel.relatedIssueId === third.id && rel.type === "related" && rel.direction === "forward",
+          ),
+          "conflicting related edge must remain untouched",
+        );
+      },
+    ),
+
+    define(
+      "probe classifies absent, present_matching and present_conflicting across every probe kind and never maps errors to absent",
+      "effect reconciliation relies on probe() to enforce absence authority and fail closed on transport faults for every probe kind, match exact canonical markers, compare every requested field including rendered status updates and reject incompatible queries",
+      async (harness) => {
+        const caps = harness.source.capabilities();
+        const renderedIssue = succeeded(
+          harness.source.render(
+            { effectClass: "work_source_create_issue", targetRef: harness.inScopeTeamId },
+            {
+              kind: "create_issue",
+              teamId: harness.inScopeTeamId,
+              title: "Probed ticket",
+              description: "Body",
+              stateId: harness.workflowStateIdsByCategory.unstarted,
+              priority: 2,
+              labelIds: ["lbl-a"],
+              ...(caps.milestones ? { milestoneId: "ms-probe-1" } : {}),
+              markerKey: "k10",
+            },
+            CLEAN_LABELS,
+          ),
+        );
+        const receipt = succeeded(
+          await harness.source.createIssue({
+            rendered: renderedIssue,
+            ...(caps.clientSuppliedIds ? { clientIssueId: CLIENT_ISSUE_ID } : {}),
+          }),
+        );
+
+        const renderedComment = succeeded(
+          harness.source.render(
+            { effectClass: "work_source_comment", targetRef: receipt.issueId },
+            { kind: "comment", issueId: receipt.issueId, body: "Comment body", markerKey: "c10" },
+            CLEAN_LABELS,
+          ),
+        );
+        succeeded(await harness.source.createComment({ rendered: renderedComment }));
+
+        const peer = await harness.seedIssue({ teamId: harness.inScopeTeamId, title: "Peer", description: "Peer" });
+        const forwardTarget = await harness.seedIssue({
+          teamId: harness.inScopeTeamId,
+          title: "Forward blocked",
+          description: "Forward",
+        });
+
+        // Table: every probe kind goes through missing-target absence authority and transport-failure checks.
+        const probeRows: readonly {
+          readonly kind: WorkSourceProbeQuery["kind"];
+          readonly supported: boolean;
+          readonly effectClasses: readonly WorkSourceEffectClass[];
+          readonly missingQueries: (elapsed: number | undefined) => readonly WorkSourceProbeQuery[];
+          readonly existingQuery: WorkSourceProbeQuery;
+        }[] = [
+          {
+            kind: "issue",
+            supported: true,
+            effectClasses: ["work_source_create_issue"],
+            missingQueries: (elapsed) => [
+              {
+                kind: "issue",
+                teamId: harness.inScopeTeamId,
+                clientIssueId: CLIENT_ISSUE_ID_LOSS,
+                markerKey: "k-missing",
+                ...(elapsed !== undefined ? { elapsedSinceDispatchMs: elapsed } : {}),
+              },
+              {
+                kind: "issue",
+                teamId: harness.inScopeTeamId,
+                markerKey: "k1",
+                ...(elapsed !== undefined ? { elapsedSinceDispatchMs: elapsed } : {}),
+              },
+            ],
+            existingQuery: { kind: "issue", mappedExternalId: receipt.issueId },
+          },
+          {
+            kind: "issue_state",
+            supported: true,
+            effectClasses: ["work_source_update_issue", "work_source_update_status"],
+            missingQueries: (elapsed) => [
+              {
+                kind: "issue_state",
+                issueId: MISSING_ISSUE_ID,
+                expectedStateId: harness.workflowStateIdsByCategory.started,
+                ...(elapsed !== undefined ? { elapsedSinceDispatchMs: elapsed } : {}),
+              },
+            ],
+            existingQuery: {
+              kind: "issue_state",
+              issueId: receipt.issueId,
+              expectedStateId: harness.workflowStateIdsByCategory.unstarted,
+            },
+          },
+          {
+            kind: "comment",
+            supported: true,
+            effectClasses: ["work_source_comment"],
+            missingQueries: (elapsed) => [
+              {
+                kind: "comment",
+                issueId: receipt.issueId,
+                markerKey: "c1",
+                ...(elapsed !== undefined ? { elapsedSinceDispatchMs: elapsed } : {}),
+              },
+              {
+                kind: "comment",
+                issueId: MISSING_ISSUE_ID,
+                markerKey: "c10",
+                ...(elapsed !== undefined ? { elapsedSinceDispatchMs: elapsed } : {}),
+              },
+            ],
+            existingQuery: { kind: "comment", issueId: receipt.issueId, markerKey: "c10" },
+          },
+          {
+            kind: "blocking_relation",
+            supported: caps.blockingRelations,
+            effectClasses: ["work_source_create_relation"],
+            missingQueries: (elapsed) => [
+              {
+                kind: "blocking_relation",
+                issueId: receipt.issueId,
+                relatedIssueId: forwardTarget.id,
+                ...(elapsed !== undefined ? { elapsedSinceDispatchMs: elapsed } : {}),
+              },
+              {
+                kind: "blocking_relation",
+                issueId: MISSING_ISSUE_ID,
+                relatedIssueId: forwardTarget.id,
+                ...(elapsed !== undefined ? { elapsedSinceDispatchMs: elapsed } : {}),
+              },
+            ],
+            existingQuery: { kind: "blocking_relation", issueId: receipt.issueId, relatedIssueId: forwardTarget.id },
+          },
+        ];
+
+        for (const row of probeRows) {
+          if (!row.supported) {
+            assert.equal(failed(await harness.source.probe(row.existingQuery)).kind, "unsupported");
+            continue;
+          }
+          for (const elapsed of ELAPSED_WINDOWS) {
+            for (const missingQuery of row.missingQueries(elapsed)) {
+              const res = await harness.source.probe(missingQuery);
+              if (res.ok) {
+                assertAbsenceAuthority(harness, row.effectClasses, res.value, elapsed);
+              } else {
+                assert.equal(
+                  res.error.kind,
+                  "not_found",
+                  `${row.kind} missing-target probe must return absent or not_found, got ${res.error.kind}`,
+                );
+              }
+            }
+          }
+          for (const fault of TRANSPORT_FAULTS) {
+            harness.setFault(fault);
+            const faulted = await harness.source.probe(row.existingQuery);
+            assert.equal(faulted.ok, false, `${row.kind} probe under ${fault} must return an error, never absent`);
+            harness.setFault(null);
+          }
+        }
+
+        // Exact matches and field-level conflict detection across issue, issue_state, comment and relation probes.
         assert.equal(
           succeeded(
             await harness.source.probe({
-              kind: "blocking_relation",
-              issueId: receipt.issueId,
-              relatedIssueId: forwardTarget.id,
+              kind: "issue",
+              teamId: harness.inScopeTeamId,
+              markerKey: "k10",
+              expectedRendered: renderedIssue,
             }),
           ).variant,
           "present_matching",
         );
 
-        await harness.seedRelation({ issueId: peer.id, relatedIssueId: receipt.issueId, type: "blocks" });
-        const reverseRelationProbe = succeeded(
-          await harness.source.probe({
-            kind: "blocking_relation",
-            issueId: receipt.issueId,
-            relatedIssueId: peer.id,
-          }),
-        );
-        assert.equal(reverseRelationProbe.variant, "present_conflicting");
-        if (reverseRelationProbe.variant === "present_conflicting") {
-          assert.equal(reverseRelationProbe.conflict.kind, "relation");
-          if (reverseRelationProbe.conflict.kind === "relation") {
-            assert.equal(reverseRelationProbe.conflict.direction, "inverse");
-            assert.equal(reverseRelationProbe.conflict.relationType, "blocks");
+        const issueDivergences = [
+          ["title", { title: "Different expected title" }],
+          ["priority", { priority: 4 }],
+          ["labelIds", { labelIds: ["lbl-other"] }],
+          ...(caps.milestones ? ([["milestoneId", { milestoneId: "ms-other" }]] as const) : []),
+        ] as const;
+        for (const [field, override] of issueDivergences) {
+          const divergent = succeeded(
+            harness.source.render(
+              { effectClass: "work_source_create_issue", targetRef: harness.inScopeTeamId },
+              {
+                kind: "create_issue",
+                teamId: harness.inScopeTeamId,
+                title: "Probed ticket",
+                description: "Body",
+                stateId: harness.workflowStateIdsByCategory.unstarted,
+                priority: 2,
+                labelIds: ["lbl-a"],
+                ...(caps.milestones ? { milestoneId: "ms-probe-1" } : {}),
+                markerKey: "k10",
+                ...override,
+              },
+              CLEAN_LABELS,
+            ),
+          );
+          const conflict = succeeded(
+            await harness.source.probe({
+              kind: "issue",
+              mappedExternalId: receipt.issueId,
+              expectedRendered: divergent,
+            }),
+          );
+          assert.equal(conflict.variant, "present_conflicting", `issue probe must detect ${field} conflict`);
+          if (conflict.variant === "present_conflicting" && conflict.conflict.kind === "fields") {
+            assert.ok(conflict.conflict.fields.includes(field), `issue probe conflict must name ${field}`);
           }
         }
-      }
 
-      for (const fault of ["unavailable", "rate_limited", "partial_error"] as const) {
-        harness.setFault(fault);
-        const faulted = await harness.source.probe({
-          kind: "issue",
-          mappedExternalId: receipt.issueId,
+        const unappliedUpdate = succeeded(
+          harness.source.render(
+            { effectClass: "work_source_update_issue", targetRef: receipt.issueId },
+            {
+              kind: "update_issue",
+              issueId: receipt.issueId,
+              priority: 4,
+              ...(caps.milestones ? { milestoneId: "ms-other" } : {}),
+            },
+            CLEAN_LABELS,
+          ),
+        );
+        const updateConflict = succeeded(
+          await harness.source.probe({
+            kind: "issue_state",
+            issueId: receipt.issueId,
+            expectedRendered: unappliedUpdate,
+          }),
+        );
+        assert.equal(updateConflict.variant, "present_conflicting");
+        if (updateConflict.variant === "present_conflicting" && updateConflict.conflict.kind === "fields") {
+          assert.ok(updateConflict.conflict.fields.includes("priority"));
+          if (caps.milestones) assert.ok(updateConflict.conflict.fields.includes("milestoneId"));
+        }
+
+        const matchingUpdate = succeeded(
+          harness.source.render(
+            { effectClass: "work_source_update_issue", targetRef: receipt.issueId },
+            {
+              kind: "update_issue",
+              issueId: receipt.issueId,
+              priority: 2,
+              labelIds: ["lbl-a"],
+              ...(caps.milestones ? { milestoneId: "ms-probe-1" } : {}),
+            },
+            CLEAN_LABELS,
+          ),
+        );
+        assert.equal(
+          succeeded(
+            await harness.source.probe({
+              kind: "issue_state",
+              issueId: receipt.issueId,
+              expectedRendered: matchingUpdate,
+            }),
+          ).variant,
+          "present_matching",
+        );
+
+        // Rendered update_status on issue_state probe must compare stateId or reject incompatible queries, never report present_matching.
+        const renderedCompletedStatus = succeeded(
+          harness.source.render(
+            { effectClass: "work_source_update_status", targetRef: receipt.issueId },
+            {
+              kind: "update_status",
+              issueId: receipt.issueId,
+              stateId: harness.workflowStateIdsByCategory.completed,
+            },
+            CLEAN_LABELS,
+          ),
+        );
+        const statusRenderProbe = await harness.source.probe({
+          kind: "issue_state",
+          issueId: receipt.issueId,
+          expectedRendered: renderedCompletedStatus,
         });
-        assert.equal(faulted.ok, false, `probe under ${fault} must return an error, never absent`);
-        harness.setFault(null);
-      }
-    });
-
-    // Why: inbound webhooks arrive from the public internet with unsigned headers, so HMAC verification must reject forged valid JSON and mutated signed bytes before parsing, deduplicate by signed raw bytes and enforce team scope across Issue, Comment and IssueRelation events (or return unsupported when webhooks are not advertised).
-    test("two-stage webhook verification checks raw-byte HMAC before parse, deduplicates signed bytes and enforces team scope", async () => {
-      const harness = await fresh();
-      const nowMs = 1_700_001_000_000;
-
-      if (!harness.source.capabilities().webhooks) {
-        const authUnsupported = failed(
-          await harness.source.authenticateWebhook({
-            rawBody: encode("{}"),
-            headers: {},
-            nowMs,
-          }),
-        );
-        assert.equal(authUnsupported.kind, "unsupported");
-        const scopeUnsupported = failed(
-          await harness.source.resolveWebhookScope({
-            connectorInstanceId: harness.instanceId,
-            sourceEventId: `wh:${sha256Hex(encode("{}"))}`,
-            organizationId: harness.organizationId,
-            action: "create",
-            webhookTimestampMs: nowMs,
-            payload: { entityType: "Issue", id: "iss-1", teamId: harness.inScopeTeamId },
-          }),
-        );
-        assert.equal(scopeUnsupported.kind, "unsupported");
-        return;
-      }
-
-      const webhooks = harness.webhooks;
-      assert.ok(webhooks !== undefined, "connector advertising webhooks: true must supply harness.webhooks fixtures");
-
-      const inScopeIssue = await harness.seedIssue({
-        teamId: harness.inScopeTeamId,
-        title: "In scope",
-        description: "Body",
-      });
-      const secondTeamIssue = await harness.seedIssue({
-        teamId: harness.secondInScopeTeamId,
-        title: "Second allowed team",
-        description: "Body",
-      });
-      const outScopeIssue = await harness.seedIssue({
-        teamId: harness.outOfScopeTeamId,
-        title: "Out of scope",
-        description: "Body",
-      });
-
-      const badSigOnMalformed = failed(
-        await harness.source.authenticateWebhook(webhooks.buildMalformed({ nowMs, signature: "invalid" })),
-      );
-      assert.equal(badSigOnMalformed.kind, "invalid_signature");
-
-      const validSigOnMalformed = failed(
-        await harness.source.authenticateWebhook(webhooks.buildMalformed({ nowMs, signature: "valid" })),
-      );
-      assert.equal(validSigOnMalformed.kind, "malformed_payload");
-
-      // Valid well-formed JSON with invalid or missing signature, or modified signed bytes, must fail invalid_signature.
-      const forgedValidJson = failed(
-        await harness.source.authenticateWebhook(
-          webhooks.buildEvent(
-            { kind: "issue", action: "create", id: inScopeIssue.id, teamId: harness.inScopeTeamId },
-            { nowMs, signature: "invalid" },
-          ),
-        ),
-      );
-      assert.equal(forgedValidJson.kind, "invalid_signature");
-
-      const missingSigValidJson = failed(
-        await harness.source.authenticateWebhook(
-          webhooks.buildEvent(
-            { kind: "issue", action: "create", id: inScopeIssue.id, teamId: harness.inScopeTeamId },
-            { nowMs, signature: "missing" },
-          ),
-        ),
-      );
-      assert.equal(missingSigValidJson.kind, "invalid_signature");
-
-      const validSigned = webhooks.buildEvent(
-        { kind: "issue", action: "create", id: inScopeIssue.id, teamId: harness.inScopeTeamId },
-        { nowMs, signature: "valid" },
-      );
-      const tamperedSignedBytes = failed(
-        await harness.source.authenticateWebhook({
-          ...validSigned,
-          rawBody: appendSpaceByte(validSigned.rawBody),
-        }),
-      );
-      assert.equal(tamperedSignedBytes.kind, "invalid_signature");
-
-      const stale = failed(
-        await harness.source.authenticateWebhook(
-          webhooks.buildEvent(
-            {
-              kind: "issue",
-              action: "create",
-              id: inScopeIssue.id,
-              teamId: harness.inScopeTeamId,
-              timestampMs: nowMs - 61_000,
-            },
-            { nowMs, signature: "valid" },
-          ),
-        ),
-      );
-      assert.equal(stale.kind, "stale_timestamp");
-
-      const wrongOrg = failed(
-        await harness.source.authenticateWebhook(
-          webhooks.buildEvent(
-            {
-              kind: "issue",
-              action: "create",
-              id: inScopeIssue.id,
-              teamId: harness.inScopeTeamId,
-              organizationId: harness.otherOrganizationId,
-            },
-            { nowMs, signature: "valid" },
-          ),
-        ),
-      );
-      assert.equal(wrongOrg.kind, "scope_violation");
-
-      const ignoredEntity = succeeded(
-        await harness.source.authenticateWebhook(
-          webhooks.buildEvent(
-            { kind: "unsupported_entity", action: "update", id: "other-1" },
-            { nowMs, signature: "valid" },
-          ),
-        ),
-      );
-      assert.equal(ignoredEntity.kind, "ignored");
-
-      const authAndResolve = async (spec: ConformanceWebhookEventSpec) => {
-        const input = webhooks.buildEvent(spec, { nowMs, signature: "valid" });
-        const authed = succeeded(await harness.source.authenticateWebhook(input));
-        assert.equal(authed.kind, "authenticated", `expected authenticated for ${spec.kind}:${spec.action}`);
-        if (authed.kind !== "authenticated") assert.fail("expected authenticated");
-        assert.equal(authed.event.sourceEventId, `wh:${sha256Hex(input.rawBody)}`);
-        return harness.source.resolveWebhookScope(authed.event);
-      };
-
-      // Authenticated Issue create, update and remove webhooks must be accepted with exact resolved IDs.
-      for (const action of ["create", "update", "remove"] as const) {
-        const acceptedIssue = succeeded(
-          await authAndResolve({
-            kind: "issue",
-            action,
-            id: inScopeIssue.id,
-            teamId: harness.inScopeTeamId,
-          }),
-        );
-        assert.equal(acceptedIssue.kind, "accepted", `Issue ${action} must be accepted`);
-        if (acceptedIssue.kind === "accepted") {
-          assert.deepEqual(acceptedIssue.scoped.resolvedTeamIds, [harness.inScopeTeamId]);
-          assert.deepEqual(acceptedIssue.scoped.resolvedIssueIds, [inScopeIssue.id]);
+        if (statusRenderProbe.ok) {
+          assert.equal(
+            statusRenderProbe.value.variant,
+            "present_conflicting",
+            "unstarted issue probed with rendered completed update_status must not report present_matching",
+          );
+          if (
+            statusRenderProbe.value.variant === "present_conflicting" &&
+            statusRenderProbe.value.conflict.kind === "fields"
+          ) {
+            assert.ok(statusRenderProbe.value.conflict.fields.includes("stateId"));
+          }
+          const renderedMatchingStatus = succeeded(
+            harness.source.render(
+              { effectClass: "work_source_update_status", targetRef: receipt.issueId },
+              {
+                kind: "update_status",
+                issueId: receipt.issueId,
+                stateId: harness.workflowStateIdsByCategory.unstarted,
+              },
+              CLEAN_LABELS,
+            ),
+          );
+          assert.equal(
+            succeeded(
+              await harness.source.probe({
+                kind: "issue_state",
+                issueId: receipt.issueId,
+                expectedRendered: renderedMatchingStatus,
+              }),
+            ).variant,
+            "present_matching",
+          );
+        } else {
+          assert.equal(statusRenderProbe.error.kind, "invalid_input");
         }
-      }
 
-      const removeWithoutTeam = succeeded(
-        await authAndResolve({ kind: "issue", action: "remove", id: inScopeIssue.id }),
-      );
-      assert.equal(removeWithoutTeam.kind, "accepted");
-      if (removeWithoutTeam.kind === "accepted") {
-        assert.deepEqual(removeWithoutTeam.scoped.resolvedTeamIds, [harness.inScopeTeamId]);
-        assert.deepEqual(removeWithoutTeam.scoped.resolvedIssueIds, [inScopeIssue.id]);
-      }
+        // Passing an incompatible rendered payload kind to issue, issue_state or comment probes must fail closed.
+        const incompatibleProbes: readonly WorkSourceProbeQuery[] = [
+          { kind: "issue", mappedExternalId: receipt.issueId, expectedRendered: renderedComment },
+          { kind: "issue_state", issueId: receipt.issueId, expectedRendered: renderedComment },
+          { kind: "comment", issueId: receipt.issueId, markerKey: "c10", expectedRendered: renderedIssue },
+        ];
+        for (const badQuery of incompatibleProbes) {
+          assert.equal(
+            failed(await harness.source.probe(badQuery)).kind,
+            "invalid_input",
+            `${badQuery.kind} probe must reject incompatible expectedRendered kind`,
+          );
+        }
 
-      const unresolvableIssueRemove = succeeded(
-        await authAndResolve({
-          kind: "issue",
-          action: "remove",
-          id: "00000000-0000-4000-8000-000000000000",
-        }),
-      );
-      assert.equal(unresolvableIssueRemove.kind, "ignored");
-      if (unresolvableIssueRemove.kind === "ignored") {
-        assert.equal(unresolvableIssueRemove.reason, "unresolvable_removal");
-      }
+        assert.equal(
+          succeeded(
+            await harness.source.probe({
+              kind: "issue_state",
+              issueId: receipt.issueId,
+              expectedStateId: harness.workflowStateIdsByCategory.completed,
+            }),
+          ).variant,
+          "present_conflicting",
+        );
 
-      const crossTeamIssueUpdate = failed(
-        await authAndResolve({
-          kind: "issue",
-          action: "update",
-          id: outScopeIssue.id,
+        assert.equal(
+          succeeded(
+            await harness.source.probe({
+              kind: "comment",
+              issueId: receipt.issueId,
+              markerKey: "c10",
+              expectedRendered: renderedComment,
+            }),
+          ).variant,
+          "present_matching",
+        );
+        const divergentComment = succeeded(
+          harness.source.render(
+            { effectClass: "work_source_comment", targetRef: receipt.issueId },
+            { kind: "comment", issueId: receipt.issueId, body: "Different body", markerKey: "c10" },
+            CLEAN_LABELS,
+          ),
+        );
+        const commentConflict = succeeded(
+          await harness.source.probe({
+            kind: "comment",
+            issueId: receipt.issueId,
+            markerKey: "c10",
+            expectedRendered: divergentComment,
+          }),
+        );
+        assert.equal(commentConflict.variant, "present_conflicting");
+        if (commentConflict.variant === "present_conflicting" && commentConflict.conflict.kind === "fields") {
+          assert.ok(commentConflict.conflict.fields.includes("body"));
+        }
+
+        if (caps.blockingRelations) {
+          succeeded(
+            await harness.source.createBlockingRelation({
+              issueId: receipt.issueId,
+              relatedIssueId: forwardTarget.id,
+            }),
+          );
+          assert.equal(
+            succeeded(
+              await harness.source.probe({
+                kind: "blocking_relation",
+                issueId: receipt.issueId,
+                relatedIssueId: forwardTarget.id,
+              }),
+            ).variant,
+            "present_matching",
+          );
+
+          await harness.seedRelation({ issueId: peer.id, relatedIssueId: receipt.issueId, type: "blocks" });
+          const reverseRelationProbe = succeeded(
+            await harness.source.probe({
+              kind: "blocking_relation",
+              issueId: receipt.issueId,
+              relatedIssueId: peer.id,
+            }),
+          );
+          assert.equal(reverseRelationProbe.variant, "present_conflicting");
+          if (reverseRelationProbe.variant === "present_conflicting") {
+            assert.equal(reverseRelationProbe.conflict.kind, "relation");
+            if (reverseRelationProbe.conflict.kind === "relation") {
+              assert.equal(reverseRelationProbe.conflict.direction, "inverse");
+              assert.equal(reverseRelationProbe.conflict.relationType, "blocks");
+            }
+          }
+        }
+      },
+    ),
+
+    define(
+      "two-stage webhook verification checks raw-byte HMAC before parse, deduplicates signed bytes and enforces team scope",
+      "every webhook entity must fail closed on missing signature, wrong signature and modified signed bytes, and authenticated and scoped events must preserve exact actions, payloads and team scope",
+      async (harness) => {
+        const nowMs = 1_700_001_000_000;
+
+        if (!harness.source.capabilities().webhooks) {
+          assert.equal(
+            failed(await harness.source.authenticateWebhook({ rawBody: encode("{}"), headers: {}, nowMs })).kind,
+            "unsupported",
+          );
+          assert.equal(
+            failed(
+              await harness.source.resolveWebhookScope({
+                connectorInstanceId: harness.instanceId,
+                sourceEventId: `wh:${sha256Hex(encode("{}"))}`,
+                organizationId: harness.organizationId,
+                action: "create",
+                webhookTimestampMs: nowMs,
+                payload: { entityType: "Issue", id: "iss-1", teamId: harness.inScopeTeamId },
+              }),
+            ).kind,
+            "unsupported",
+          );
+          return;
+        }
+
+        const webhooks = harness.webhooks;
+        assert.ok(webhooks !== undefined, "connector advertising webhooks: true must supply harness.webhooks fixtures");
+
+        const inScopeIssue = await harness.seedIssue({
+          teamId: harness.inScopeTeamId,
+          title: "In scope",
+          description: "Body",
+        });
+        const secondTeamIssue = await harness.seedIssue({
+          teamId: harness.secondInScopeTeamId,
+          title: "Second allowed team",
+          description: "Body",
+        });
+        const outScopeIssue = await harness.seedIssue({
           teamId: harness.outOfScopeTeamId,
-        }),
-      );
-      assert.equal(crossTeamIssueUpdate.kind, "scope_violation");
+          title: "Out of scope",
+          description: "Body",
+        });
 
-      const firstCommentInput = webhooks.buildEvent(
-        { kind: "comment", action: "create", id: "cmt-wh-1", issueId: inScopeIssue.id },
-        { nowMs, signature: "valid", deliveryId: "delivery-1" },
-      );
-      const replayedCommentInput = webhooks.buildEvent(
-        { kind: "comment", action: "create", id: "cmt-wh-1", issueId: inScopeIssue.id },
-        { nowMs, signature: "valid", deliveryId: "delivery-2-forged" },
-      );
-      const firstDelivery = succeeded(await harness.source.authenticateWebhook(firstCommentInput));
-      const replayedWithMutatedDelivery = succeeded(await harness.source.authenticateWebhook(replayedCommentInput));
-      assert.equal(firstDelivery.kind, "authenticated");
-      assert.equal(replayedWithMutatedDelivery.kind, "authenticated");
-      if (firstDelivery.kind === "authenticated" && replayedWithMutatedDelivery.kind === "authenticated") {
-        assert.equal(firstDelivery.event.sourceEventId, `wh:${sha256Hex(firstCommentInput.rawBody)}`);
-        assert.equal(firstDelivery.event.sourceEventId, replayedWithMutatedDelivery.event.sourceEventId);
+        assert.equal(
+          failed(await harness.source.authenticateWebhook(webhooks.buildMalformed({ nowMs, signature: "invalid" })))
+            .kind,
+          "invalid_signature",
+        );
+        assert.equal(
+          failed(await harness.source.authenticateWebhook(webhooks.buildMalformed({ nowMs, signature: "valid" }))).kind,
+          "malformed_payload",
+        );
 
-        const resolvedComment = succeeded(await harness.source.resolveWebhookScope(firstDelivery.event));
-        assert.equal(resolvedComment.kind, "accepted");
-        if (resolvedComment.kind === "accepted") {
-          assert.deepEqual(resolvedComment.scoped.resolvedTeamIds, [harness.inScopeTeamId]);
-          assert.deepEqual(resolvedComment.scoped.resolvedIssueIds, [inScopeIssue.id]);
+        // Table: every webhook entity (plus unsupported entities) goes through missing signature, wrong signature, changed bytes, stale timestamp and wrong org.
+        const entityNegativeSpecs: readonly ConformanceWebhookEventSpec[] = [
+          { kind: "issue", action: "update", id: inScopeIssue.id, teamId: harness.inScopeTeamId },
+          { kind: "comment", action: "create", id: "cmt-wh-neg", issueId: inScopeIssue.id },
+          {
+            kind: "relation",
+            action: "create",
+            id: "rel-wh-neg",
+            issueId: inScopeIssue.id,
+            relatedIssueId: secondTeamIssue.id,
+          },
+          { kind: "unsupported_entity", action: "update", id: "other-neg" },
+        ];
+
+        for (const spec of entityNegativeSpecs) {
+          assert.equal(
+            failed(await harness.source.authenticateWebhook(webhooks.buildEvent(spec, { nowMs, signature: "missing" })))
+              .kind,
+            "invalid_signature",
+            `${spec.kind}: missing signature must fail invalid_signature`,
+          );
+          assert.equal(
+            failed(await harness.source.authenticateWebhook(webhooks.buildEvent(spec, { nowMs, signature: "invalid" })))
+              .kind,
+            "invalid_signature",
+            `${spec.kind}: wrong signature must fail invalid_signature`,
+          );
+          const valid = webhooks.buildEvent(spec, { nowMs, signature: "valid" });
+          assert.equal(
+            failed(
+              await harness.source.authenticateWebhook({
+                ...valid,
+                rawBody: appendSpaceByte(valid.rawBody),
+              }),
+            ).kind,
+            "invalid_signature",
+            `${spec.kind}: modified signed bytes must fail invalid_signature`,
+          );
+          assert.equal(
+            failed(
+              await harness.source.authenticateWebhook(
+                webhooks.buildEvent({ ...spec, timestampMs: nowMs - 61_000 }, { nowMs, signature: "valid" }),
+              ),
+            ).kind,
+            "stale_timestamp",
+            `${spec.kind}: stale timestamp must fail stale_timestamp`,
+          );
+          assert.equal(
+            failed(
+              await harness.source.authenticateWebhook(
+                webhooks.buildEvent(
+                  { ...spec, organizationId: harness.otherOrganizationId },
+                  { nowMs, signature: "valid" },
+                ),
+              ),
+            ).kind,
+            "scope_violation",
+            `${spec.kind}: wrong organization must fail scope_violation`,
+          );
         }
-      }
 
-      const bothInScopeRel = succeeded(
-        await authAndResolve({
-          kind: "relation",
-          action: "create",
-          id: "rel-1",
-          issueId: inScopeIssue.id,
-          relatedIssueId: secondTeamIssue.id,
-        }),
-      );
-      assert.equal(bothInScopeRel.kind, "accepted");
-      if (bothInScopeRel.kind === "accepted") {
-        assert.deepEqual(
-          [...bothInScopeRel.scoped.resolvedTeamIds].sort(),
-          [harness.inScopeTeamId, harness.secondInScopeTeamId].sort(),
+        const ignoredEntity = succeeded(
+          await harness.source.authenticateWebhook(
+            webhooks.buildEvent(
+              { kind: "unsupported_entity", action: "update", id: "other-1" },
+              { nowMs, signature: "valid" },
+            ),
+          ),
         );
-        assert.deepEqual(
-          [...bothInScopeRel.scoped.resolvedIssueIds].sort(),
-          [inScopeIssue.id, secondTeamIssue.id].sort(),
+        assert.equal(ignoredEntity.kind, "ignored");
+
+        const authAndAssert = async (
+          spec: Exclude<ConformanceWebhookEventSpec, { readonly kind: "unsupported_entity" }>,
+          deliveryId?: string,
+        ) => {
+          const input = webhooks.buildEvent(spec, {
+            nowMs,
+            signature: "valid",
+            ...(deliveryId !== undefined ? { deliveryId } : {}),
+          });
+          const authed = succeeded(await harness.source.authenticateWebhook(input));
+          assert.equal(authed.kind, "authenticated", `expected authenticated for ${spec.kind}:${spec.action}`);
+          if (authed.kind !== "authenticated") assert.fail("expected authenticated");
+          assertWebhookAuthenticatedMatches(authed.event, {
+            instanceId: harness.instanceId,
+            organizationId: spec.organizationId ?? harness.organizationId,
+            sourceEventId: `wh:${sha256Hex(input.rawBody)}`,
+            action: spec.action,
+            timestampMs: spec.timestampMs ?? nowMs,
+            payload: expectedWebhookPayload(spec),
+          });
+          return authed.event;
+        };
+
+        // Table: every entity x action verifies full authenticated event and scoped event equality.
+        const positiveTable: readonly {
+          readonly spec: Exclude<ConformanceWebhookEventSpec, { readonly kind: "unsupported_entity" }>;
+          readonly teamIds: readonly string[];
+          readonly issueIds: readonly string[];
+        }[] = [
+          ...(["create", "update", "remove"] as const).map((action) => ({
+            spec: { kind: "issue" as const, action, id: inScopeIssue.id, teamId: harness.inScopeTeamId },
+            teamIds: [harness.inScopeTeamId],
+            issueIds: [inScopeIssue.id],
+          })),
+          {
+            spec: { kind: "issue", action: "remove", id: inScopeIssue.id },
+            teamIds: [harness.inScopeTeamId],
+            issueIds: [inScopeIssue.id],
+          },
+          ...(["create", "update", "remove"] as const).map((action) => ({
+            spec: { kind: "comment" as const, action, id: `cmt-wh-${action}`, issueId: inScopeIssue.id },
+            teamIds: [harness.inScopeTeamId],
+            issueIds: [inScopeIssue.id],
+          })),
+          ...(["create", "update", "remove"] as const).map((action) => ({
+            spec: {
+              kind: "relation" as const,
+              action,
+              id: `rel-wh-${action}`,
+              issueId: inScopeIssue.id,
+              relatedIssueId: secondTeamIssue.id,
+            },
+            teamIds: [harness.inScopeTeamId, harness.secondInScopeTeamId],
+            issueIds: [inScopeIssue.id, secondTeamIssue.id],
+          })),
+        ];
+
+        for (const row of positiveTable) {
+          const event = await authAndAssert(row.spec);
+          const resolved = succeeded(await harness.source.resolveWebhookScope(event));
+          assert.equal(resolved.kind, "accepted", `${row.spec.kind}:${row.spec.action} must be accepted`);
+          if (resolved.kind === "accepted") {
+            assertWebhookScopedMatches(resolved.scoped, event, row.teamIds, row.issueIds);
+          }
+        }
+
+        // Delivery header tampering must not change sourceEventId.
+        const firstEvent = await authAndAssert(
+          { kind: "comment", action: "update", id: "cmt-dedupe", issueId: inScopeIssue.id },
+          "delivery-1",
         );
-      }
+        const replayEvent = await authAndAssert(
+          { kind: "comment", action: "update", id: "cmt-dedupe", issueId: inScopeIssue.id },
+          "delivery-2-forged",
+        );
+        assert.equal(firstEvent.sourceEventId, replayEvent.sourceEventId);
 
-      const crossScopeRel = failed(
-        await authAndResolve({
-          kind: "relation",
-          action: "create",
-          id: "rel-2",
-          issueId: inScopeIssue.id,
-          relatedIssueId: outScopeIssue.id,
-        }),
-      );
-      assert.equal(crossScopeRel.kind, "scope_violation");
+        // Cross-scope and unresolvable removal checks across entities.
+        const crossScopeSpecs: readonly Exclude<
+          ConformanceWebhookEventSpec,
+          { readonly kind: "unsupported_entity" }
+        >[] = [
+          { kind: "issue", action: "update", id: outScopeIssue.id, teamId: harness.outOfScopeTeamId },
+          { kind: "comment", action: "create", id: "cmt-cross", issueId: outScopeIssue.id },
+          { kind: "comment", action: "create", id: "cmt-orphan", issueId: MISSING_ISSUE_ID },
+          {
+            kind: "relation",
+            action: "create",
+            id: "rel-cross",
+            issueId: inScopeIssue.id,
+            relatedIssueId: outScopeIssue.id,
+          },
+        ];
+        for (const spec of crossScopeSpecs) {
+          const event = await authAndAssert(spec);
+          assert.equal(failed(await harness.source.resolveWebhookScope(event)).kind, "scope_violation");
+        }
 
-      const unresolvableRemove = succeeded(
-        await authAndResolve({
-          kind: "comment",
-          action: "remove",
-          id: "cmt-gone",
-          issueId: "00000000-0000-4000-8000-000000000000",
-        }),
-      );
-      assert.equal(unresolvableRemove.kind, "ignored");
-      if (unresolvableRemove.kind === "ignored") {
-        assert.equal(unresolvableRemove.reason, "unresolvable_removal");
-      }
+        const unresolvableRemovals: readonly Exclude<
+          ConformanceWebhookEventSpec,
+          { readonly kind: "unsupported_entity" }
+        >[] = [
+          { kind: "issue", action: "remove", id: MISSING_ISSUE_ID },
+          { kind: "comment", action: "remove", id: "cmt-gone", issueId: MISSING_ISSUE_ID },
+          {
+            kind: "relation",
+            action: "remove",
+            id: "rel-gone",
+            issueId: inScopeIssue.id,
+            relatedIssueId: MISSING_ISSUE_ID,
+          },
+        ];
+        for (const spec of unresolvableRemovals) {
+          const event = await authAndAssert(spec);
+          const resolved = succeeded(await harness.source.resolveWebhookScope(event));
+          assert.equal(resolved.kind, "ignored");
+          if (resolved.kind === "ignored") assert.equal(resolved.reason, "unresolvable_removal");
+        }
 
-      const missingParentCreate = failed(
-        await authAndResolve({
-          kind: "comment",
-          action: "create",
-          id: "cmt-orphan",
-          issueId: "00000000-0000-4000-8000-000000000000",
-        }),
-      );
-      assert.equal(missingParentCreate.kind, "scope_violation");
-
-      harness.setFault("unavailable");
-      const transientRemoveFailure = failed(
-        await authAndResolve({
+        const transientEvent = await authAndAssert({
           kind: "comment",
           action: "remove",
           id: "cmt-transient",
           issueId: inScopeIssue.id,
-        }),
-      );
-      assert.equal(transientRemoveFailure.kind, "unavailable");
-      harness.setFault(null);
-    });
-
-    // Why: bounded-window polling must drain all issue and comment pages with exact deterministic event IDs, multiplicity 1, complete seeded membership, valid authorship bindings and replay stability across overlapping windows (or return unsupported when polling is not advertised).
-    test("pollChanges drains multi-page windows across issues and comments before advancing watermarkMs", async () => {
-      const harness = await fresh();
-      const caps = harness.source.capabilities();
-      if (!caps.polling) {
-        const unsupportedPoll = failed(await harness.source.pollChanges({ watermarkMs: 0 }));
-        assert.equal(unsupportedPoll.kind, "unsupported");
-        return;
-      }
-
-      const baseMs = 1_700_002_000_000;
-      const expectedIssueIds = new Set<string>();
-      const authorByIssueId = new Map<string, "acct-owner" | "acct-collaborator" | "app">();
-      for (let i = 0; i < 55; i += 1) {
-        const authorSpec =
-          i === 0
-            ? { accountId: "acct-owner", actorKind: "human" as const }
-            : i === 1
-              ? { accountId: "acct-collaborator", actorKind: "human" as const }
-              : { accountId: "app-factory", actorKind: "app" as const };
-        const seeded = await harness.seedIssue({
-          teamId: harness.inScopeTeamId,
-          title: `Polled issue ${i}`,
-          description: "Window item",
-          archived: i === 54,
-          // Include timestamp ties across page boundaries.
-          updatedAtMs: baseMs + Math.floor(i / 3) * 100,
-          author: authorSpec,
         });
-        expectedIssueIds.add(seeded.id);
-        authorByIssueId.set(seeded.id, i === 0 ? "acct-owner" : i === 1 ? "acct-collaborator" : "app");
-      }
-      const commentedIssueId = [...expectedIssueIds][0] ?? "";
-      const seededComment = await harness.seedComment({
-        issueId: commentedIssueId,
-        body: "Polled comment",
-        updatedAtMs: baseMs + 5_000,
-        author: { accountId: "acct-collaborator", actorKind: "human" },
-      });
-      const foreignIssue = await harness.seedIssue({
-        teamId: harness.outOfScopeTeamId,
-        title: "Foreign polled issue",
-        description: "Excluded",
-        updatedAtMs: baseMs + 1_000,
-      });
+        harness.setFault("unavailable");
+        assert.equal(failed(await harness.source.resolveWebhookScope(transientEvent)).kind, "unavailable");
+        harness.setFault(null);
+      },
+    ),
 
-      const drainWindow = async (startCursor: PollCursor) => {
-        const issueCounts = new Map<string, number>();
-        const commentCounts = new Map<string, number>();
-        const issueEventIdById = new Map<string, string>();
-        const commentEventIdById = new Map<string, string>();
-        const seenEventIds = new Set<string>();
-        let cursor = startCursor;
-        let pages = 0;
-        let completed = false;
-        while (!completed && pages < 20) {
-          pages += 1;
-          // Copy cursor to simulate mid-window persistence and restart without sharing object references.
-          const persistedCursor: PollCursor =
-            cursor.inProgress === undefined
-              ? { watermarkMs: cursor.watermarkMs }
-              : { watermarkMs: cursor.watermarkMs, inProgress: { ...cursor.inProgress } };
-          const batch = succeeded(await harness.source.pollChanges(persistedCursor));
-          for (const change of batch.changes) {
-            assert.equal(
-              seenEventIds.has(change.sourceEventId),
-              false,
-              `duplicate sourceEventId within one window drain: ${change.sourceEventId}`,
-            );
-            seenEventIds.add(change.sourceEventId);
-            if (change.kind === "issue") {
-              assert.notEqual(change.issue.id, foreignIssue.id);
-              assert.equal(change.observedAtMs, change.issue.updatedAtMs);
-              assert.equal(change.sourceEventId, `poll:issue:${change.issue.id}:${change.issue.updatedAtMs}`);
-              assert.equal(change.issue.authorship.connectorInstanceId, harness.instanceId);
-              assert.equal(change.issue.authorship.sourceObjectId, change.issue.id);
-              assert.equal(change.issue.authorship.objectKind, "issue");
-              assert.equal(change.issue.authorship.sourceRevision, change.issue.sourceRevision);
-              const expectedAuthor = authorByIssueId.get(change.issue.id);
-              if (expectedAuthor === "app") {
-                assert.equal(change.issue.authorship.verdict, "unattributed");
-              } else if (expectedAuthor !== undefined && caps.perRevisionAuthor) {
-                assert.equal(change.issue.authorship.verdict, "attributed");
-                assert.deepEqual(change.issue.authorship.author, {
-                  authorAccountId: expectedAuthor,
-                  actorKind: "human",
-                });
-              }
-              issueCounts.set(change.issue.id, (issueCounts.get(change.issue.id) ?? 0) + 1);
-              issueEventIdById.set(change.issue.id, change.sourceEventId);
-            } else {
-              assert.equal(change.observedAtMs, change.comment.updatedAtMs);
-              assert.equal(change.sourceEventId, `poll:comment:${change.comment.id}:${change.comment.updatedAtMs}`);
-              assert.equal(change.comment.authorship.connectorInstanceId, harness.instanceId);
-              assert.equal(change.comment.authorship.sourceObjectId, change.comment.id);
-              assert.equal(change.comment.authorship.objectKind, "comment");
-              assert.equal(change.comment.authorship.sourceRevision, change.comment.sourceRevision);
-              if (caps.perRevisionAuthor && change.comment.id === seededComment.id) {
-                assert.equal(change.comment.authorship.verdict, "attributed");
-                assert.deepEqual(change.comment.authorship.author, {
-                  authorAccountId: "acct-collaborator",
-                  actorKind: "human",
-                });
-              }
-              commentCounts.set(change.comment.id, (commentCounts.get(change.comment.id) ?? 0) + 1);
-              commentEventIdById.set(change.comment.id, change.sourceEventId);
-            }
-          }
-          if (!batch.windowCompleted) {
-            assert.equal(
-              batch.nextCursor.watermarkMs,
-              startCursor.watermarkMs,
-              "watermarkMs must not advance mid-window",
-            );
-            assert.ok(batch.nextCursor.inProgress !== undefined);
-          } else {
-            assert.equal(batch.nextCursor.inProgress, undefined);
-            assert.ok(batch.nextCursor.watermarkMs >= startCursor.watermarkMs);
-          }
-          cursor = batch.nextCursor;
-          completed = batch.windowCompleted;
+    define(
+      "pollChanges drains multi-page windows across issues and comments before advancing watermarkMs",
+      "bounded-window polling must drain every page of issues and comments with non-coincidental timestamps, exact whole-object fidelity, distinct authors, edited comments on later pages, complete overlap membership and distinct event IDs after updates",
+      async (harness) => {
+        const caps = harness.source.capabilities();
+        if (!caps.polling) {
+          assert.equal(failed(await harness.source.pollChanges({ watermarkMs: 0 })).kind, "unsupported");
+          return;
         }
-        return { cursor, pages, completed, issueCounts, commentCounts, issueEventIdById, commentEventIdById };
-      };
 
-      const firstDrain = await drainWindow({ watermarkMs: baseMs - 1_000 });
-      assert.equal(firstDrain.completed, true);
-      assert.ok(firstDrain.pages >= 2, "55 issues plus comments must require multiple bounded pages");
-      assert.ok(firstDrain.cursor.watermarkMs >= baseMs + 5_000);
-      assert.equal(firstDrain.issueCounts.size, expectedIssueIds.size);
-      for (const id of expectedIssueIds) {
-        assert.equal(firstDrain.issueCounts.get(id), 1, `issue ${id} must be emitted exactly once`);
-      }
-      assert.equal(firstDrain.commentCounts.size, 1);
-      assert.equal(firstDrain.commentCounts.get(seededComment.id), 1, "seeded comment must be emitted exactly once");
+        const baseMs = 1_700_002_000_000;
+        const authors: readonly ConformanceSeedAuthor[] = [
+          { accountId: "acct-owner", actorKind: "human" },
+          { accountId: "acct-collaborator", actorKind: "human" },
+          { accountId: "acct-reviewer", actorKind: "human" },
+          { accountId: "app-factory", actorKind: "app" },
+          { accountId: "bot-triage", actorKind: "bot" },
+          { accountId: "acct-owner", actorKind: "human", via: "sync-app" },
+        ];
 
-      // Overlapping next window must replay unchanged items with identical deterministic sourceEventIds.
-      const overlapDrain = await drainWindow(firstDrain.cursor);
-      assert.equal(overlapDrain.completed, true);
-      for (const [id, eventId] of overlapDrain.issueEventIdById) {
-        assert.equal(eventId, firstDrain.issueEventIdById.get(id), `overlapping replay changed event ID for ${id}`);
-        assert.equal(overlapDrain.issueCounts.get(id), 1);
-      }
-      for (const [id, eventId] of overlapDrain.commentEventIdById) {
-        assert.equal(eventId, firstDrain.commentEventIdById.get(id), `overlapping replay changed comment event ID`);
-        assert.equal(overlapDrain.commentCounts.get(id), 1);
-      }
-      assert.equal(
-        overlapDrain.commentEventIdById.get(seededComment.id),
-        firstDrain.commentEventIdById.get(seededComment.id),
-        "overlapping window must replay recent comment with identical sourceEventId",
-      );
+        const expectedIssues = new Map<string, SeededIssueExpectation>();
+        const seededIssueIds: string[] = [];
+        const issueTeamById = new Map<string, string>();
+        let maxSeededUpdatedAtMs = baseMs;
 
-      // Updating an issue must emit a new sourceEventId distinct from its prior revision.
-      authorByIssueId.set(commentedIssueId, "app");
-      succeeded(
-        await harness.source.updateIssueStatus({
-          issueId: commentedIssueId,
-          stateId: harness.workflowStateIdsByCategory.started,
-        }),
-      );
-      const afterUpdateDrain = await drainWindow(overlapDrain.cursor);
-      assert.equal(afterUpdateDrain.completed, true);
-      const updatedEventId = afterUpdateDrain.issueEventIdById.get(commentedIssueId);
-      assert.ok(updatedEventId !== undefined, "updated issue must appear in subsequent poll");
-      assert.notEqual(
-        updatedEventId,
-        firstDrain.issueEventIdById.get(commentedIssueId),
-        "new revision must emit a distinct sourceEventId",
-      );
-    });
+        // 55 issues spanning multiple pages, distinct created/updated times, timestamp ties, milestones and authors.
+        for (let i = 0; i < 55; i += 1) {
+          const teamId = i % 4 === 0 ? harness.secondInScopeTeamId : harness.inScopeTeamId;
+          const author = authors[i % authors.length] ?? { accountId: "app-factory", actorKind: "app" as const };
+          const createdAtMs = baseMs - 90_000 - i * 137;
+          const updatedAtMs = i >= 50 ? baseMs + 9_600 + (i - 50) * 80 : baseMs + Math.floor(i / 3) * 100;
+          if (updatedAtMs > maxSeededUpdatedAtMs) maxSeededUpdatedAtMs = updatedAtMs;
+          const stateId =
+            teamId === harness.inScopeTeamId
+              ? i % 2 === 0
+                ? harness.workflowStateIdsByCategory.unstarted
+                : harness.workflowStateIdsByCategory.started
+              : undefined;
+          const labelIds = [`lbl-${i % 3}`, `grp-${i % 2}`];
+          const milestoneId = caps.milestones && i % 5 === 0 ? `ms-poll-${(i % 2) + 1}` : undefined;
+          const priority = (i % 4) + 1;
+          const archived = i === 54;
+          const seeded = await harness.seedIssue({
+            teamId,
+            title: `Polled issue ${i}`,
+            description: `Window item ${i}`,
+            ...(stateId !== undefined ? { stateId } : {}),
+            labelIds,
+            ...(milestoneId !== undefined ? { milestoneId } : {}),
+            priority,
+            archived,
+            createdAtMs,
+            updatedAtMs,
+            author,
+          });
+          seededIssueIds.push(seeded.id);
+          issueTeamById.set(seeded.id, teamId);
+          const fetched = succeeded(await harness.source.getIssue({ kind: "id", id: seeded.id }));
+          expectedIssues.set(seeded.id, {
+            id: seeded.id,
+            identifier: seeded.identifier,
+            teamId,
+            title: `Polled issue ${i}`,
+            description: `Window item ${i}`,
+            stateId: fetched.state.id,
+            labelIds,
+            ...(milestoneId !== undefined ? { milestoneId } : {}),
+            priority,
+            archived,
+            createdAtMs,
+            updatedAtMs,
+            authorship: expectedAuthorshipFor(author, null, caps.perRevisionAuthor),
+          });
+        }
 
-    // Why: OAuth secrets, bearer tokens and webhook secrets live strictly on the control plane and must never appear in stdout, stderr, console logs, return values or error objects.
-    test("no operation leaks secret canaries into output, return values or errors", async () => {
-      const harness = await fresh();
-      const caps = harness.source.capabilities();
-      const seen: unknown[] = [];
-      const output = await captureOutput(async () => {
-        seen.push(harness.source.capabilities());
-        seen.push(harness.source.effectDeclarations());
-        seen.push(await harness.source.health());
-        seen.push(await harness.source.liveFacts({ kind: "team", teamId: harness.inScopeTeamId }));
-        if (caps.webhooks && harness.webhooks !== undefined) {
-          const nowMs = 1_700_003_000_000;
-          const badSigRes = await harness.source.authenticateWebhook(
-            harness.webhooks.buildEvent(
-              { kind: "issue", action: "create", id: "iss-canary", teamId: harness.inScopeTeamId },
-              { nowMs, signature: "invalid" },
-            ),
+        // 55 comments spanning multiple pages with distinct created/updated times, distinct authors and edited comments on early and late pages.
+        const expectedComments = new Map<string, SeededCommentExpectation>();
+        const editedIndices = new Set([2, 30, 53]);
+        for (let i = 0; i < 55; i += 1) {
+          const targetIssueId = seededIssueIds[i % 10] ?? "";
+          const teamId = issueTeamById.get(targetIssueId) ?? harness.inScopeTeamId;
+          const isEdited = editedIndices.has(i);
+          const rawAuthor = isEdited
+            ? { accountId: "acct-owner", actorKind: "human" as const }
+            : (authors[(i + 1) % authors.length] ?? { accountId: "app-factory", actorKind: "app" as const });
+          const createdAtMs = baseMs - 60_000 - i * 97;
+          const updatedAtMs = i >= 50 ? baseMs + 9_650 + (i - 50) * 70 : baseMs + 2_000 + Math.floor(i / 2) * 100;
+          if (updatedAtMs > maxSeededUpdatedAtMs) maxSeededUpdatedAtMs = updatedAtMs;
+          const editedAtMs = isEdited ? updatedAtMs : null;
+          const seeded = await harness.seedComment({
+            issueId: targetIssueId,
+            body: `Polled comment ${i}${isEdited ? " (edited)" : ""}`,
+            createdAtMs,
+            updatedAtMs,
+            editedAtMs,
+            author: rawAuthor,
+          });
+          expectedComments.set(seeded.id, {
+            id: seeded.id,
+            issueId: targetIssueId,
+            teamId,
+            body: `Polled comment ${i}${isEdited ? " (edited)" : ""}`,
+            createdAtMs,
+            updatedAtMs,
+            editedAtMs,
+            authorship: expectedAuthorshipFor(rawAuthor, editedAtMs, caps.perRevisionAuthor),
+          });
+        }
+
+        const foreignIssue = await harness.seedIssue({
+          teamId: harness.outOfScopeTeamId,
+          title: "Foreign polled issue",
+          description: "Excluded",
+          createdAtMs: baseMs - 5_000,
+          updatedAtMs: baseMs + 1_000,
+        });
+        const foreignComment = await harness.seedComment({
+          issueId: foreignIssue.id,
+          body: "Foreign polled comment",
+          createdAtMs: baseMs - 4_000,
+          updatedAtMs: baseMs + 2_000,
+        });
+
+        const drainWindow = async (startCursor: PollCursor) => {
+          const issueCounts = new Map<string, number>();
+          const commentCounts = new Map<string, number>();
+          const issueEventIdById = new Map<string, string>();
+          const commentEventIdById = new Map<string, string>();
+          const seenEventIds = new Set<string>();
+          let cursor = startCursor;
+          let pages = 0;
+          let issuePages = 0;
+          let commentPages = 0;
+          let completed = false;
+          while (!completed && pages < 30) {
+            pages += 1;
+            const persistedCursor: PollCursor =
+              cursor.inProgress === undefined
+                ? { watermarkMs: cursor.watermarkMs }
+                : { watermarkMs: cursor.watermarkMs, inProgress: { ...cursor.inProgress } };
+            const batch = succeeded(await harness.source.pollChanges(persistedCursor));
+            if (batch.changes.some((change) => change.kind === "issue")) issuePages += 1;
+            if (batch.changes.some((change) => change.kind === "comment")) commentPages += 1;
+
+            for (const change of batch.changes) {
+              assert.equal(
+                seenEventIds.has(change.sourceEventId),
+                false,
+                `duplicate sourceEventId within one window drain: ${change.sourceEventId}`,
+              );
+              seenEventIds.add(change.sourceEventId);
+              if (change.kind === "issue") {
+                assert.notEqual(change.issue.id, foreignIssue.id);
+                const expected = expectedIssues.get(change.issue.id);
+                assert.ok(expected !== undefined, `unexpected polled issue ${change.issue.id}`);
+                assert.equal(change.observedAtMs, expected.updatedAtMs);
+                assert.equal(change.sourceEventId, `poll:issue:${expected.id}:${expected.updatedAtMs}`);
+                assertIssueMatchesSeed(change.issue, expected, caps, harness.instanceId);
+                issueCounts.set(change.issue.id, (issueCounts.get(change.issue.id) ?? 0) + 1);
+                issueEventIdById.set(change.issue.id, change.sourceEventId);
+              } else {
+                assert.notEqual(change.comment.id, foreignComment.id);
+                const expected = expectedComments.get(change.comment.id);
+                assert.ok(expected !== undefined, `unexpected polled comment ${change.comment.id}`);
+                assert.equal(change.issueId, expected.issueId);
+                assert.equal(change.teamId, expected.teamId);
+                assert.equal(change.observedAtMs, expected.updatedAtMs);
+                assert.equal(change.sourceEventId, `poll:comment:${expected.id}:${expected.updatedAtMs}`);
+                assertCommentMatchesSeed(change.comment, expected, harness.instanceId);
+                commentCounts.set(change.comment.id, (commentCounts.get(change.comment.id) ?? 0) + 1);
+                commentEventIdById.set(change.comment.id, change.sourceEventId);
+              }
+            }
+            if (!batch.windowCompleted) {
+              assert.equal(
+                batch.nextCursor.watermarkMs,
+                startCursor.watermarkMs,
+                "watermarkMs must not advance mid-window",
+              );
+              assert.ok(batch.nextCursor.inProgress !== undefined);
+            } else {
+              assert.equal(batch.nextCursor.inProgress, undefined);
+              assert.ok(batch.nextCursor.watermarkMs >= startCursor.watermarkMs);
+            }
+            cursor = batch.nextCursor;
+            completed = batch.windowCompleted;
+          }
+          return {
+            cursor,
+            pages,
+            issuePages,
+            commentPages,
+            completed,
+            issueCounts,
+            commentCounts,
+            issueEventIdById,
+            commentEventIdById,
+          };
+        };
+
+        const firstDrain = await drainWindow({ watermarkMs: baseMs - 1_000 });
+        assert.equal(firstDrain.completed, true);
+        assert.ok(firstDrain.issuePages >= 2, "55 issues must span multiple bounded pages");
+        assert.ok(firstDrain.commentPages >= 2, "55 comments must span multiple bounded pages");
+        assert.ok(firstDrain.cursor.watermarkMs >= maxSeededUpdatedAtMs);
+        assert.equal(firstDrain.issueCounts.size, expectedIssues.size);
+        for (const id of expectedIssues.keys()) {
+          assert.equal(firstDrain.issueCounts.get(id), 1, `issue ${id} must be emitted exactly once`);
+        }
+        assert.equal(firstDrain.commentCounts.size, expectedComments.size);
+        for (const id of expectedComments.keys()) {
+          assert.equal(firstDrain.commentCounts.get(id), 1, `comment ${id} must be emitted exactly once`);
+        }
+
+        // Overlapping next window must include every recent issue and comment (complete overlap membership) with identical sourceEventIds.
+        const overlapDrain = await drainWindow(firstDrain.cursor);
+        assert.equal(overlapDrain.completed, true);
+        const recentThresholdMs = firstDrain.cursor.watermarkMs - 1_000;
+        const expectedOverlapIssueIds = [...expectedIssues.values()]
+          .filter((item) => item.updatedAtMs >= recentThresholdMs)
+          .map((item) => item.id);
+        const expectedOverlapCommentIds = [...expectedComments.values()]
+          .filter((item) => item.updatedAtMs >= recentThresholdMs)
+          .map((item) => item.id);
+        assert.ok(expectedOverlapIssueIds.length >= 5, "overlap window must contain seeded recent issues");
+        assert.ok(expectedOverlapCommentIds.length >= 5, "overlap window must contain seeded recent comments");
+
+        for (const id of expectedOverlapIssueIds) {
+          assert.equal(overlapDrain.issueCounts.get(id), 1, `overlapping window dropped recent issue ${id}`);
+          assert.equal(
+            overlapDrain.issueEventIdById.get(id),
+            firstDrain.issueEventIdById.get(id),
+            `overlapping replay changed event ID for issue ${id}`,
           );
-          assert.equal(failed(badSigRes).kind, "invalid_signature");
-          seen.push(badSigRes);
-          seen.push(
-            await harness.source.authenticateWebhook(
+        }
+        for (const id of expectedOverlapCommentIds) {
+          assert.equal(overlapDrain.commentCounts.get(id), 1, `overlapping window dropped recent comment ${id}`);
+          assert.equal(
+            overlapDrain.commentEventIdById.get(id),
+            firstDrain.commentEventIdById.get(id),
+            `overlapping replay changed event ID for comment ${id}`,
+          );
+        }
+        for (const [id, eventId] of overlapDrain.issueEventIdById) {
+          assert.equal(eventId, firstDrain.issueEventIdById.get(id));
+          assert.equal(overlapDrain.issueCounts.get(id), 1);
+        }
+        for (const [id, eventId] of overlapDrain.commentEventIdById) {
+          assert.equal(eventId, firstDrain.commentEventIdById.get(id));
+          assert.equal(overlapDrain.commentCounts.get(id), 1);
+        }
+
+        // Updating an issue must emit a new sourceEventId distinct from its prior revision and unattributed authorship.
+        const mutatedIssueId = seededIssueIds.find((id) => issueTeamById.get(id) === harness.inScopeTeamId) ?? "";
+        const priorExpectation = expectedIssues.get(mutatedIssueId);
+        assert.ok(priorExpectation !== undefined);
+        const updateReceipt = succeeded(
+          await harness.source.updateIssueStatus({
+            issueId: mutatedIssueId,
+            stateId: harness.workflowStateIdsByCategory.completed,
+          }),
+        );
+        expectedIssues.set(mutatedIssueId, {
+          ...priorExpectation,
+          stateId: harness.workflowStateIdsByCategory.completed,
+          updatedAtMs: updateReceipt.updatedAtMs,
+          authorship: { verdict: "unattributed" },
+        });
+        const afterUpdateDrain = await drainWindow(overlapDrain.cursor);
+        assert.equal(afterUpdateDrain.completed, true);
+        const updatedEventId = afterUpdateDrain.issueEventIdById.get(mutatedIssueId);
+        assert.ok(updatedEventId !== undefined, "updated issue must appear in subsequent poll");
+        assert.notEqual(
+          updatedEventId,
+          firstDrain.issueEventIdById.get(mutatedIssueId),
+          "new revision must emit a distinct sourceEventId",
+        );
+      },
+    ),
+
+    define(
+      "no operation leaks secret canaries into output, return values or errors",
+      "OAuth secrets, bearer tokens and webhook secrets live strictly on the control plane and must never appear in stdout, stderr, console logs, return values or error objects",
+      async (harness) => {
+        const caps = harness.source.capabilities();
+        const seen: unknown[] = [];
+        const output = await captureOutput(async () => {
+          seen.push(harness.source.capabilities());
+          seen.push(harness.source.effectDeclarations());
+          seen.push(await harness.source.health());
+          seen.push(await harness.source.liveFacts({ kind: "team", teamId: harness.inScopeTeamId }));
+          if (caps.webhooks && harness.webhooks !== undefined) {
+            const nowMs = 1_700_003_000_000;
+            const badSigRes = await harness.source.authenticateWebhook(
               harness.webhooks.buildEvent(
                 { kind: "issue", action: "create", id: "iss-canary", teamId: harness.inScopeTeamId },
-                { nowMs, signature: "valid" },
+                { nowMs, signature: "invalid" },
               ),
-            ),
-          );
+            );
+            assert.equal(failed(badSigRes).kind, "invalid_signature");
+            seen.push(badSigRes);
+            seen.push(
+              await harness.source.authenticateWebhook(
+                harness.webhooks.buildEvent(
+                  { kind: "issue", action: "create", id: "iss-canary", teamId: harness.inScopeTeamId },
+                  { nowMs, signature: "valid" },
+                ),
+              ),
+            );
+          }
+          harness.setFault("unauthenticated");
+          seen.push(await harness.source.health());
+          seen.push(await harness.source.getIssue({ kind: "id", id: "missing" }));
+          if (caps.polling) {
+            seen.push(await harness.source.pollChanges({ watermarkMs: 0 }));
+          }
+          seen.push(await harness.source.probe({ kind: "issue", mappedExternalId: "missing" }));
+        });
+        assertNoLeak(output, "captured process output");
+        for (const rendering of seen.flatMap(renderings)) {
+          assertNoLeak(rendering, "operation result or error");
         }
-        harness.setFault("unauthenticated");
-        seen.push(await harness.source.health());
-        seen.push(await harness.source.getIssue({ kind: "id", id: "missing" }));
-        if (caps.polling) {
-          seen.push(await harness.source.pollChanges({ watermarkMs: 0 }));
-        }
-        seen.push(await harness.source.probe({ kind: "issue", mappedExternalId: "missing" }));
-      });
-      assertNoLeak(output, "captured process output");
-      for (const rendering of seen.flatMap(renderings)) {
-        assertNoLeak(rendering, "operation result or error");
-      }
-    });
+      },
+    ),
+  ];
+}
+
+/** Registers the black-box work-source conformance suite under `label`. */
+export function workSourceConformance(label: string, open: OpenWorkSource): void {
+  describe(`work-source conformance: ${label}`, () => {
+    for (const { name, run } of workSourceCases(open)) {
+      // Why: the justification for each case lives in its `why` field in `workSourceCases`.
+      test(name, run);
+    }
   });
 }
