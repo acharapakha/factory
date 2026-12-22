@@ -15,6 +15,7 @@ entries:
   - ./worker-runtime
   - ./worker-runtime/conformance
   - ./container-runtime
+  - ./container-runtime/conformance
   - ./work-source
   - ./work-source/conformance
   - ./code-host
@@ -63,6 +64,14 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - `ContainerRuntime` covers image inspection, isolated network lifecycle (`createNetwork`, `inspectNetwork`, `connectNetwork`, `disconnectNetwork`, `removeNetwork`), separate `createSandbox` and `createResource` methods, `start`, streaming `exec` (with `OutputScanner` for exact secret blocking and confirmed `cancel`), `wait`, `stop`, `remove`, `inspect` and resource-only `logs`.
   - Every fallible call returns `ContainerRuntimeResult<T>` over the closed `ContainerRuntimeError` union; `ContainerExit` reports exit codes and sticky `oomKillSeen` without signal names.
   - `transitionNetwork(state, event)` and `transitionContainer(state, event)` are pure state-transition functions for `NetworkState` and `ContainerState`, failing closed with `invalid_state`, `invalid_spec`, `policy_violation` or `not_found`.
+- `./container-runtime/conformance`: `containerRuntimeConformance(label, open)` registers the black-box conformance suite every container-runtime connector must pass, given a factory for a fresh runtime fixture. It covers capabilities, live health and isolated-gateway readiness, isolated network lifecycle and in-use refusal (including stopped attachments), operation-ID reconciliation and duplicate-create refusal (including colliding joined-name scopes for networks and containers), sandbox and resource lifecycles with resource isolation, fixture-synchronized log readiness and hardening read-back (before and after start), fast stop right after start, immediate exit as `start_failed`, sandbox `logs` returning `unsupported`, exec out-of-memory attribution, harness config restoration across exec turns, confirmed exec cancellation, frame-driven sliding-window output scanning (every 2-frame split, 3-frame splits, stderr splits, secrets longer than fixed overlaps, over-window buffers, per-exec scanner overrides, and fixed-text `scan_unavailable` fail-closed), full ownership-scope refusal on every operation, authoritative orphan reaping (exact cutoff boundary and running protected containers staying running), lost-reply recovery (committed and uncommitted), and diagnostic canary redaction. What the suite does not prove:
+  - Engine-specific kernel enforcement details (actual seccomp, AppArmor, cgroup or firewall rules beyond what the fixture's `verifyHardening` and `probeUpstreamDns` probes execute).
+  - Live resource-limit enforcement under CPU, memory or PID pressure (only spec validation and OOM attribution via `triggerOom` are checked).
+  - Concurrency races or daemon crash recovery beyond the injected single-operation faults.
+  - Arbitrary live socket/pipe fragmentation, streaming backpressure, or incremental-flush latency (the suite verifies deterministic `emitFrames` boundaries and intact over-window delivery, not whether a connector streams incrementally vs buffering).
+  - Secret redaction for encodings outside the checked canary forms, binary or non-UTF-8 byte splits across chunks, or leaks inside container images and persistent volumes.
+  - Engine-specific name truncation or case-folding collisions outside the checked joined-name scope collisions.
+  - Cross-instance or multi-host isolation (every case runs against a single connector instance).
 - `./work-source`: the `WorkSource` effect port for issue trackers.
   - `capabilities()` declares webhook, polling, client-supplied ID, per-revision authorship, blocking-relation and milestone support; `effectDeclarations()` declares the five write effect classes (`work_source_create_issue`, `work_source_update_issue`, `work_source_update_status`, `work_source_comment`, `work_source_create_relation`); `health()` reports workspace readiness without secret values.
   - `render(destination, payload, labels)` deterministically renders and canonicalizes the complete dispatched fields (including `title`) under monotonic provenance labels, sanitizes or rejects unsafe constructs for untrusted-and-sensitive content, and embeds canonical markers; `liveFacts(target)` reads uncached `teamVisibility`, `audience` and `integrations`, failing closed to `"unknown"`.

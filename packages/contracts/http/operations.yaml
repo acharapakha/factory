@@ -1,4 +1,5 @@
 # Each mutation names the payload inside Command or MachineCommand.
+# resultSchemaId, when present, names the result referenced by an applied receipt.
 # A pending row reserves its route until its public shape is authored.
 operations:
   - operationId: GetVersions
@@ -394,13 +395,47 @@ operations:
         unsupported_version,
         client_too_old,
         IDEMPOTENCY_CONFLICT,
-        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        quarantined,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:tools:ResourceRegisterInput:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+    resultSchemaId: urn:factory:tools:ResourceRef:1
+
+  - operationId: ListResources
+    method: GET
+    path: /v1/projects/{projectId}/resources
+    actors: [reader]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    # The resource list needs a response that includes attributes.
+    outputSchemaId: urn:factory:resources:ResourcePage:1
+    pending: true
+
+  - operationId: RetireResource
+    method: POST
+    path: /v1/projects/{projectId}/resources/{resourceId}/retire
+    actors: [resource_administrator]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
         POLICY_STORE_UNAVAILABLE,
       ]
     status: 202
-    inputSchemaId: urn:factory:resources:RegisterResource:1
-    pending: true
+    inputSchemaId: urn:factory:tools:ResourceRetireInput:1
     outputSchemaId: urn:factory:commands:CommandReceipt:1
+    resultSchemaId: urn:factory:tools:ResourceStatus:1
 
   - operationId: AcquireLease
     method: POST
@@ -416,14 +451,142 @@ operations:
         unsupported_version,
         client_too_old,
         IDEMPOTENCY_CONFLICT,
-        stale_revision,
         POLICY_STORE_UNAVAILABLE,
         attempt_superseded,
       ]
     status: 202
-    inputSchemaId: urn:factory:resources:AcquireLease:1
-    pending: true
+    inputSchemaId: urn:factory:tools:LeaseAcquireInput:1
     outputSchemaId: urn:factory:commands:CommandReceipt:1
+    resultSchemaId: urn:factory:tools:LeaseDisposition:1
+
+  - operationId: ListLeases
+    method: GET
+    path: /v1/projects/{projectId}/leases
+    actors: [reader, run_gateway]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        attempt_superseded,
+      ]
+    status: 200
+    inputSchemaId: urn:factory:tools:LeaseListInput:1
+    outputSchemaId: urn:factory:tools:LeasePage:1
+
+  - operationId: GetLeaseQueuePosition
+    method: GET
+    path: /v1/projects/{projectId}/leases/queue/{requestId}
+    actors: [requesting_run, resource_administrator]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        attempt_superseded,
+      ]
+    status: 200
+    inputSchemaId: urn:factory:tools:LeaseQueuePositionInput:1
+    outputSchemaId: urn:factory:tools:QueuePosition:1
+
+  - operationId: RenewLease
+    method: POST
+    path: /v1/projects/{projectId}/leases/{leaseId}/renew
+    actors: [holding_run]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        POLICY_STORE_UNAVAILABLE,
+        attempt_superseded,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:tools:LeaseRenewInput:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+    resultSchemaId: urn:factory:tools:LeaseStatus:1
+
+  - operationId: ReleaseLease
+    method: POST
+    path: /v1/projects/{projectId}/leases/{leaseId}/release
+    actors: [holding_run]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        POLICY_STORE_UNAVAILABLE,
+        attempt_superseded,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:tools:LeaseReleaseInput:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+    resultSchemaId: urn:factory:tools:LeaseStatus:1
+
+  - operationId: ForceReleaseLease
+    method: POST
+    path: /v1/projects/{projectId}/leases/{leaseId}/force-release
+    actors: [human_owner]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        POLICY_STORE_UNAVAILABLE,
+        attempt_superseded,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:tools:LeaseForceReleaseInput:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+    resultSchemaId: urn:factory:tools:LeaseStatus:1
+
+  - operationId: ExtendVerificationHold
+    method: POST
+    path: /v1/projects/{projectId}/leases/{leaseId}/extend-hold
+    actors: [human_owner]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+      ]
+    status: 202
+    # The command payload has not been specified.
+    inputSchemaId: urn:factory:resources:ExtendVerificationHold:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+    pending: true
 
   - operationId: GetEffectiveSettings
     method: GET

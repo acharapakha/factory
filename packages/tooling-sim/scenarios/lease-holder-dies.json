@@ -34,6 +34,7 @@
     {
       "i": "lease",
       "e": "reset_verified",
+      "g": { "reset_attempt_and_revocation_verified": true },
       "expect": "available",
       "note": "grant only after reset"
     },
@@ -45,6 +46,7 @@
     {
       "i": "hold",
       "e": "renew_due",
+      "g": { "before_hold_deadline": true },
       "expect": "held_for_verification"
     },
     {
@@ -61,6 +63,7 @@
     {
       "i": "hold",
       "e": "reset_verified",
+      "g": { "reset_attempt_and_revocation_verified": true },
       "expect": "available"
     },
     {
@@ -71,12 +74,14 @@
     {
       "i": "q",
       "e": "force_release",
+      "g": { "actor_is_human_owner": true },
       "expect": "resetting",
       "note": "owner-only; the reset runs again before any grant"
     },
     {
       "i": "q",
       "e": "reset_verified",
+      "g": { "reset_attempt_and_revocation_verified": true },
       "expect": "available"
     }
   ],
