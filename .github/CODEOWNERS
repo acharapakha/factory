@@ -3,6 +3,7 @@
 # boundaries` fails if one is missing or loses its owner. Add other owners above these lines.
 **/CHARTER.md @acharapakha
 /packages/tooling-boundaries/** @acharapakha
+/packages/domain-policy/** @acharapakha
 /.dependency-cruiser.cjs @acharapakha
 /biome.json @acharapakha
 /packages/contracts/schemas/** @acharapakha
