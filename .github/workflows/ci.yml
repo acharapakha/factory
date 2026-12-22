@@ -2,7 +2,8 @@ name: ci
 # One pipeline, drawn as a graph on the run page:
 #
 #   prepare ──┬── lint
-#             └── package / <each workspace package>: typecheck → test → build → smoke
+#             └── package / <each affected package on a PR, every package on main>:
+#                 typecheck → test → build → smoke
 #   audit (lockfile only, runs at once)
 #   prepare ── local-stack (only when deploy/local, dependabot.yml or this file changed)
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
@@ -28,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Frozen install once (every later job restores this exact node_modules), then
-    # list the workspace packages for the matrix below.
+    # list the workspace packages for the matrix below (on a PR, the affected ones).
     outputs:
       packages: ${{ steps.discover.outputs.packages }}
       releases: ${{ steps.discover.outputs.releases }}
@@ -44,6 +45,9 @@ jobs:
           mode: install
       - id: discover
         uses: ./.github/actions/discover
+        with:
+          # PRs run only the packages the change affects (and their dependents); main runs all.
+          since: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
       - id: changes
         # The local stack job runs only when its files (or what drives it) changed.
         run: |
@@ -115,8 +119,8 @@ jobs:
       package: ${{ toJSON(matrix.package) }}
 
   ci-ok:
-    # The single status to require on main. Skipped stages (no packages yet)
-    # pass; any failure or cancellation fails.
+    # The single status to require on main. Skipped stages (no packages, or none
+    # affected on a PR) pass; any failure or cancellation fails.
     if: always()
     needs: [prepare, audit, lint, local-stack, package]
     runs-on: ubuntu-latest

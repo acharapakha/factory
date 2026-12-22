@@ -3,13 +3,21 @@ description: >
   Lists the workspace packages (from pnpm) and the skills (skills/<name>/SKILL.md)
   as JSON matrices. A package entry is {name, version, dir, id, publishable, scripts, bins};
   releases lists the publishable ones that have a build script.
-  Needs pnpm and jq on the runner.
+  With "since" set (a pull request), packages holds only the affected ones: those with a
+  changed file since that commit, plus every package that depends on them (pnpm's
+  "...[<since>]" filter). A changed file outside every package that could still change
+  a package's result (lockfile, root config, CI) selects all of them.
+  Needs pnpm, jq and the "since" commit in the checkout.
+inputs:
+  since:
+    description: Commit to compare against; empty lists every package (main)
+    default: ""
 outputs:
   packages:
-    description: JSON array of package entries
+    description: JSON array of package entries (only the affected ones when since is set)
     value: ${{ steps.list.outputs.packages }}
   releases:
-    description: JSON array of the publishable package entries that build a tarball
+    description: JSON array of the publishable package entries that build a tarball (all packages)
     value: ${{ steps.list.outputs.releases }}
   skills:
     description: JSON array of skill folder names
@@ -19,6 +27,8 @@ runs:
   steps:
     - id: list
       shell: bash
+      env:
+        SINCE: ${{ inputs.since }}
       run: |
         set -euo pipefail
         root="$(pwd -P)"
@@ -49,9 +59,38 @@ runs:
               | awk -F/ '{print $2}' | sort | jq -Rsc 'split("\n") | map(select(. != ""))'
           )"
         fi
+        # Releases come from the full list: they run on main only, where nothing is scoped.
         releases="$(echo "$packages" | jq -c '[.[] | select(.publishable and (.scripts | index("build")))]')"
+        all="$(echo "$packages" | jq length)"
+        if [ -n "$SINCE" ]; then
+          # A file inside a package's folder is scoped by pnpm below. Files that change no
+          # package's result: docs, Markdown at the root, the local stack (its own job) and
+          # dependabot.yml. Any other file (lockfile, root package.json, tsconfig.base.json,
+          # .nvmrc, turbo.json, CI, a folder under packages/ that is not a package) can
+          # change every package, so it keeps the full matrix.
+          # No "|| true" here: if listing the changed files fails, the step fails.
+          changed="$(git diff --name-only "$SINCE" HEAD)"
+          global="$(
+            jq -rn --argjson packages "$packages" --arg changed "$changed" '
+              ($packages | map(.dir + "/")) as $dirs
+              | $changed | split("\n")[]
+              | select(. != "")
+              | select(. as $f | $dirs | any(. as $d | $f | startswith($d)) | not)
+              | select(test("^(docs/|deploy/local/|[^/]+\\.md$|\\.github/dependabot\\.yml$)") | not)'
+          )"
+          if [ -n "$global" ]; then
+            echo "Full matrix: these changed files are outside every package:"
+            echo "$global"
+          else
+            affected="$(
+              pnpm -r ls --depth -1 --json --filter "...[$SINCE]" \
+                | jq -c --arg root "$root" '[.[] | select(.path != $root) | .name]'
+            )"
+            packages="$(echo "$packages" | jq -c --argjson affected "$affected" '[.[] | select(.name as $n | $affected | index($n))]')"
+          fi
+        fi
         echo "packages=$packages" >> "$GITHUB_OUTPUT"
         echo "releases=$releases" >> "$GITHUB_OUTPUT"
         echo "skills=$skills" >> "$GITHUB_OUTPUT"
-        echo "packages: $packages"
+        echo "packages ($(echo "$packages" | jq length) of $all): $packages"
         echo "skills: $skills"
