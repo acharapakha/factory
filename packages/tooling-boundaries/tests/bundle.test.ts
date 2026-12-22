@@ -56,3 +56,23 @@ test("C7 starts a fresh worker after an idle exit", async (t) => {
   assert.equal(next.state, "passed", JSON.stringify(next.outcomes));
   assert.equal(workers.length, 2);
 });
+
+// Why: generated validators grow with the contracts. Size alone must not make them unreadable,
+// and a forbidden name at the very end of such a file must still be found.
+test("C7 reads a large generated file to its end", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "boundaries-large-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(join(FIXTURES_DIR, "clean"), root, { recursive: true });
+  linkWorkspace(root);
+  const file = join(root, "apps/api/src/generated.js");
+  const code = 'if (validate(data, "field")) { errors.push(data); }\n'.repeat(25_000);
+
+  writeFileSync(file, code);
+  const large = await runGate(root, ["C7"]);
+  assert.equal(large.state, "passed", JSON.stringify(large.outcomes));
+
+  writeFileSync(file, `${code}options["ignore" + "Modules"] = [];\n`);
+  const hidden = await runGate(root, ["C7"]);
+  assert.equal(hidden.state, "failed");
+  assert.match(JSON.stringify(hidden.outcomes), /generated\.js.*names the bundler's ignoreModules/);
+});
