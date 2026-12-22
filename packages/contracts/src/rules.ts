@@ -32,6 +32,7 @@ export const RULES = [
   "problem-consistent",
   "fence-advances",
   "staged-in-turn",
+  "failure-in-turn",
   "message-identity",
   "message-body-kind",
   "message-labels-retained",
@@ -95,6 +96,11 @@ export const RULES = [
   "remediation-disposition",
   "summary-run-bound",
   "run-transition-bound",
+  "run-transition-source",
+  "run-start-bound",
+  "slot-grant",
+  "turn-adoption",
+  "turn-journal",
   "signal-identity",
   "migration-plan-pair",
   ...PROBE_RULES,
@@ -1887,7 +1893,9 @@ function fenceRules(node: Readonly<Record<string, unknown>>, path: string): Rule
  * commit can never promote another turn's or another assignment's request. The project is ref-in-project's.
  */
 function stagedInTurn(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
-  const { logicalTurn, stagedRequestIds } = node;
+  const field = node.variant === "completed" && node.journalRef !== undefined ? "stagedRequests" : "stagedRequestIds";
+  const logicalTurn = node.logicalTurn;
+  const stagedRequestIds = node[field];
   if (!isRecord(logicalTurn) || !Array.isArray(stagedRequestIds)) return [];
   const out: RuleViolation[] = [];
   stagedRequestIds.forEach((request: unknown, i) => {
@@ -1896,12 +1904,28 @@ function stagedInTurn(node: Readonly<Record<string, unknown>>, path: string): Ru
     if (turn.assignmentId !== logicalTurn.assignmentId || turn.logicalTurnSeq !== logicalTurn.logicalTurnSeq) {
       out.push({
         rule: "staged-in-turn",
-        path: `${path}/stagedRequestIds/${i}`,
+        path: `${path}/${field}/${i}`,
         what: `request of turn ${String(turn.assignmentId)}#${String(turn.logicalTurnSeq)} is not this turn's`,
       });
     }
   });
   return out;
+}
+
+/** Apply the same turn check to live results, sealed journal results and committed reads. */
+function failureInTurn(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!Array.isArray(node.failureObservations) || !isRecord(node.logicalTurn)) return [];
+  for (const [index, observation] of node.failureObservations.entries()) {
+    if (isRecord(observation) && !sameJson(observation.logicalTurn, node.logicalTurn))
+      return [
+        {
+          rule: "failure-in-turn",
+          path: `${path}/failureObservations/${index}/logicalTurn`,
+          what: "check failure belongs to another turn",
+        },
+      ];
+  }
+  return [];
 }
 
 /** The kinds only the system sends; mirrors schemas/messaging/SystemMessageKind. */
@@ -2866,6 +2890,100 @@ function runTransitionBound(node: Readonly<Record<string, unknown>>, path: strin
   return [{ rule: "run-transition-bound", path: `${path}/workflowId`, what: "workflowId must name this run" }];
 }
 
+/** A journal can supply a checkpoint only for its own sealed turn and original attempt. */
+function journalRules(node: Readonly<Record<string, unknown>>): RuleViolation[] {
+  if (node.variant !== "found") return [];
+  const fail = (field: string, what: string): RuleViolation[] => [{ rule: "turn-journal", path: `/${field}`, what }];
+  if ((node.phase === "lost") !== (node.loss !== undefined)) return fail("loss", "only a lost turn has fault details");
+  if (isRecord(node.loss) && node.loss.journalId !== undefined && node.loss.journalId !== node.journalId)
+    return fail("loss/journalId", "fault names another journal");
+  const sealed = node.phase === "completed" || node.phase === "limit_hit";
+  const result = node.result;
+  if (!sealed) return result === undefined ? [] : fail("result", "this phase has no sealed result");
+  if (!isRecord(result) || result.variant !== node.phase) return fail("result", "expected the sealed phase result");
+  for (const field of ["logicalTurn", "fence"]) {
+    if (!sameJson(node[field], result[field])) return fail(`result/${field}`, "result belongs to another execution");
+  }
+  if (result.variant === "completed") {
+    if (result.journalRef !== node.journalId) return fail("result/journalRef", "completion names another journal");
+    if (result.journalDigest !== node.digest)
+      return fail("result/journalDigest", "completion digest differs from the seal");
+  }
+  return [];
+}
+
+function sessionRules(node: Readonly<Record<string, unknown>>, schemaId: string | undefined): RuleViolation[] {
+  switch (schemaId) {
+    case "urn:factory:session:RunTransitionRequest:1":
+      if ([node.causation, node.commandKey, node.causeRef].filter((source) => source !== undefined).length !== 1)
+        return [
+          {
+            rule: "run-transition-source",
+            path: "",
+            what: "exactly one of causation, commandKey or causeRef is required",
+          },
+        ];
+      break;
+    case "urn:factory:session:RunStart:1":
+      if (isRecord(node.stageRuntime)) {
+        for (const field of ["itemId", "traversalId"]) {
+          if (node[field] !== node.stageRuntime[field])
+            return [
+              { rule: "run-start-bound", path: `/stageRuntime/${field}`, what: "runtime belongs to another traversal" },
+            ];
+        }
+      }
+      break;
+    case "urn:factory:scheduling:SlotRelease:1":
+      if ((node.reservationIds === undefined) !== (node.generation === undefined))
+        return [{ rule: "slot-grant", path: "/generation", what: "reservationIds and generation must occur together" }];
+      break;
+    case "urn:factory:session:CommittedTurn:1": {
+      if (!Array.isArray(node.checkIns) || !isRecord(node.logicalTurn)) break;
+      const out: RuleViolation[] = [];
+      for (const [index, entry] of node.checkIns.entries()) {
+        if (!isRecord(entry)) continue;
+        const path = `/checkIns/${index}`;
+        if (entry.assignmentId !== undefined && entry.assignmentId !== node.logicalTurn.assignmentId)
+          out.push({
+            rule: "assignment-consistent",
+            path: `${path}/assignmentId`,
+            what: "check-in belongs to another assignment",
+          });
+        for (const v of pipelineRules(entry, "urn:factory:check-in:CheckInOccurrence:1"))
+          out.push({ ...v, path: path + v.path });
+      }
+      return out;
+    }
+    case "urn:factory:session:JournalRef:1":
+      return journalRules(node);
+    case "urn:factory:session:TurnReservationRequest:1": {
+      const { adoption, fence } = node;
+      if (!isRecord(adoption) || !isRecord(fence)) break;
+      const { turn, priorFence } = adoption;
+      if (isRecord(turn) && turn.assignmentId !== node.assignmentId)
+        return [{ rule: "turn-adoption", path: "/adoption/turn", what: "only this assignment can adopt its turn" }];
+      if (
+        isRecord(priorFence) &&
+        (priorFence.runId !== fence.runId ||
+          priorFence.attemptId === fence.attemptId ||
+          (typeof priorFence.generation === "number" &&
+            typeof fence.generation === "number" &&
+            priorFence.generation >= fence.generation))
+      )
+        return [
+          {
+            rule: "turn-adoption",
+            path: "/adoption/priorFence",
+            what: "adoption requires a new attempt of this run at a higher generation",
+          },
+        ];
+      break;
+    }
+  }
+  return [];
+}
+
 /** Both signal identities can be absent at the schema level, so use the declared signal to check the pair. */
 function signalRules(node: Readonly<Record<string, unknown>>, schemaId: string | undefined): RuleViolation[] {
   const run = schemaId === "urn:factory:session:RunCommandSignal:1";
@@ -2928,6 +3046,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...problemRules(node, path),
       ...fenceRules(node, path),
       ...stagedInTurn(node, path),
+      ...failureInTurn(node, path),
       ...messageIdentity(node, path),
       ...messageBodyKind(node, path),
       ...messageLabels(node, path),
@@ -2990,7 +3109,11 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
     for (const [key, child] of Object.entries(node)) visit(child, `${path}/${pointer(key)}`);
   };
   if (isRecord(value)) {
-    out.push(...signalRules(value, context.schemaId), ...pipelineRules(value, context.schemaId));
+    out.push(
+      ...signalRules(value, context.schemaId),
+      ...pipelineRules(value, context.schemaId),
+      ...sessionRules(value, context.schemaId),
+    );
   }
   visit(value, "");
   const ids = projectIds(value).filter(([path]) => !instanceCitations.has(path));

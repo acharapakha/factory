@@ -12,6 +12,7 @@ import type {
   OwnerCommand,
   OwnerCommandDisposition,
   PipelineApprovalResolved,
+  RunStart,
   StageBinding,
   WorkDefinition,
 } from "@acharapakha/factory-contracts";
@@ -35,6 +36,7 @@ export interface TaskPlan {
   readonly taskId: AssignmentId;
   readonly provider: string;
   readonly profileId: Id;
+  readonly roleMode: RunStart["roleMode"];
   readonly dependsOn?: readonly AssignmentId[];
   /** A setup step only a human can do, asked for when the task starts, until it is settled. */
   readonly humanSetup?: HumanStepRequest["origin"];

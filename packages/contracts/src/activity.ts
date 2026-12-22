@@ -4,9 +4,18 @@
 
 import { ACTIVITY_VALIDATORS } from "../documents/activity-validators.ts";
 import type { ActivityName, ActivityRef, AllActivities } from "../documents/temporal.ts";
+import type { Fence, LogicalTurn } from "../generated/index.ts";
 import { type JsonValue, plainJson } from "./canonical.ts";
 import { checkSessionProbeResult } from "./rules-probe.ts";
 import { checkGateVerdict } from "./rules-ship.ts";
+
+function sameFence(a: Fence, b: Fence): boolean {
+  return a.runId === b.runId && a.attemptId === b.attemptId && a.generation === b.generation;
+}
+
+function sameTurn(a: LogicalTurn, b: LogicalTurn): boolean {
+  return a.projectId === b.projectId && a.assignmentId === b.assignmentId && a.logicalTurnSeq === b.logicalTurnSeq;
+}
 
 /**
  * Cross-input/output checks that require both the validated input and the validated output. Each finding is
@@ -30,14 +39,71 @@ const ACTIVITY_PAIR_CHECKS: {
     }
     return [];
   },
+  "session.fenceAttempt.v1": (input, output) =>
+    input.runId === output.runId && (input.variant !== "new_attempt" || input.attemptId === output.attemptId)
+      ? []
+      : ["fence: belongs to another run or attempt"],
+  "session.recordAssembly.v1": (input, output) => {
+    if ("refused" in output) return [];
+    for (const key of ["projectId", "assignmentId", "sessionId", "provider"] as const) {
+      if (input[key] !== output[key]) return [`${key}: the receipt changed it`];
+    }
+    if (!sameFence(input.fence, output)) return ["fence: the receipt changed it"];
+    if (input.resumeFromDigest !== undefined && input.resumeFromDigest !== output.assemblyDigest)
+      return ["assemblyDigest: a native resume changed it"];
+    return [];
+  },
+  "session.provision.v1": (input, output) => {
+    if (output.variant !== "ready") return [];
+    if (!sameFence(input, output.fence)) return ["fence: provisioning changed it"];
+    return input.sessionId === output.sessionId ? [] : ["sessionId: provisioning changed it"];
+  },
+  "session.bindRunToken.v1": (input, output) => (sameFence(input.fence, output) ? [] : ["fence: bound another"]),
+  "session.reserveTurn.v1": (input, output) => {
+    if (input.projectId !== output.projectId || input.assignmentId !== output.assignmentId)
+      return ["assignmentId: the reservation belongs to another"];
+    return input.adoption && !sameTurn(input.adoption.turn, output) ? ["logicalTurn: the adoption changed it"] : [];
+  },
+  "session.runTurn.v1": (input, output) => {
+    if (!sameTurn(input.logicalTurn, output.logicalTurn) || !sameFence(input.fence, output.fence))
+      return ["logicalTurn or fence: the result belongs to another"];
+    if (output.variant === "completed") {
+      const presented = new Set(input.deliveryIds);
+      if (output.consumedDeliveryIds.some((id) => !presented.has(id)))
+        return ["consumedDeliveryIds: a delivery was not presented"];
+    }
+    return [];
+  },
+  "session.readJournal.v1": (input, output) => {
+    if (input.projectId !== output.projectId || input.runId !== output.runId)
+      return ["runId: the journal belongs to another"];
+    if (!sameTurn(input.logicalTurn, output.logicalTurn)) return ["logicalTurn: the journal changed it"];
+    return output.variant === "found" && output.fence.attemptId !== input.originalAttemptId
+      ? ["attemptId: the journal belongs to another"]
+      : [];
+  },
+  "session.prepareCommit.v1": (input, output) => {
+    if (!sameTurn(input.logicalTurn, output.logicalTurn) || !sameFence(input.fence, output.fence))
+      return ["logicalTurn or fence: the checkpoint belongs to another"];
+    if (input.batchId !== output.batchId) return ["batchId: the checkpoint changed it"];
+    return input.journalRef === output.journalRef && input.journalRef === output.outcomeRef
+      ? []
+      : ["journalRef: the checkpoint must name the sealed journal"];
+  },
+  "session.readTurn.v1": (input, output) =>
+    sameTurn(input.logicalTurn, output.logicalTurn) && input.checkpointId === output.checkpointId
+      ? []
+      : ["checkpointId: the observations belong to another"],
+  "session.abandonTurn.v1": (input, output) =>
+    sameTurn(input.logicalTurn, output.logicalTurn) ? [] : ["logicalTurn: abandoned another"],
+  "session.pollQuota.v1": (input, output) =>
+    input.provider === output.provider && input.providerAccountRef === output.providerAccountRef
+      ? []
+      : ["providerAccountRef: the quota belongs to another"],
+  "messaging.redirect.v1": (input, output) =>
+    input.deliveryId === output.deliveryId ? [] : ["deliveryId: the redirect changed it"],
   "messaging.bindBatch.v1": (input, output) => {
-    const turn = input.logicalTurn;
-    const bound = output.logicalTurn;
-    if (
-      turn.projectId !== bound.projectId ||
-      turn.assignmentId !== bound.assignmentId ||
-      turn.logicalTurnSeq !== bound.logicalTurnSeq
-    ) {
+    if (!sameTurn(input.logicalTurn, output.logicalTurn)) {
       return ["logicalTurn: the batch belongs to another"];
     }
     if (output.variant !== "empty" && input.objectiveRef !== undefined && input.objectiveRef !== output.objectiveRef) {

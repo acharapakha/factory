@@ -292,6 +292,7 @@ export type { AdmissionRequest } from "./types/scheduling/AdmissionRequest.ts";
 export type { ProfileChoice } from "./types/scheduling/ProfileChoice.ts";
 export type { ProfileChoiceRequest } from "./types/scheduling/ProfileChoiceRequest.ts";
 export type { ReleaseDisposition } from "./types/scheduling/ReleaseDisposition.ts";
+export type { SkippedProfile } from "./types/scheduling/SkippedProfile.ts";
 export type { SlotDisposition } from "./types/scheduling/SlotDisposition.ts";
 export type { SlotRelease } from "./types/scheduling/SlotRelease.ts";
 export type { AcceptedRevision } from "./types/security/AcceptedRevision.ts";
@@ -308,15 +309,22 @@ export type { ReleaseReceipt } from "./types/security/ReleaseReceipt.ts";
 export type { StepTarget } from "./types/security/StepTarget.ts";
 export type { SubmitApprovalDecision } from "./types/security/SubmitApprovalDecision.ts";
 export type { AssemblyReceipt } from "./types/session/AssemblyReceipt.ts";
+export type { AssemblyRefusal } from "./types/session/AssemblyRefusal.ts";
+export type { AssemblyRequest } from "./types/session/AssemblyRequest.ts";
 export type { AttemptRequest } from "./types/session/AttemptRequest.ts";
+export type { BindRunTokenRequest } from "./types/session/BindRunTokenRequest.ts";
 export type { CheckInGateSignal } from "./types/session/CheckInGateSignal.ts";
+export type { CommittedTurn } from "./types/session/CommittedTurn.ts";
 export type { CredentialIsolationEvidence } from "./types/session/CredentialIsolationEvidence.ts";
+export type { FailureObservations } from "./types/session/FailureObservations.ts";
 export type { FenceReason } from "./types/session/FenceReason.ts";
 export type { JournalRef } from "./types/session/JournalRef.ts";
 export type { JournalRequest } from "./types/session/JournalRequest.ts";
 export type { MailboxWakeup } from "./types/session/MailboxWakeup.ts";
+export type { PrepareCommitRequest } from "./types/session/PrepareCommitRequest.ts";
 export type { ProvisionDisposition } from "./types/session/ProvisionDisposition.ts";
 export type { QuotaPollRequest } from "./types/session/QuotaPollRequest.ts";
+export type { ReadTurnRequest } from "./types/session/ReadTurnRequest.ts";
 export type { RunCommandSignal } from "./types/session/RunCommandSignal.ts";
 export type { RunFence } from "./types/session/RunFence.ts";
 export type { RunOutcome } from "./types/session/RunOutcome.ts";
@@ -333,6 +341,7 @@ export type { TurnAbandonEvent } from "./types/session/TurnAbandonEvent.ts";
 export type { TurnAbandonRequest } from "./types/session/TurnAbandonRequest.ts";
 export type { TurnExecution } from "./types/session/TurnExecution.ts";
 export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
+export type { TurnLoss } from "./types/session/TurnLoss.ts";
 export type { TurnReservationRequest } from "./types/session/TurnReservationRequest.ts";
 export type { ItemExtensionReceipt } from "./types/settings/ItemExtensionReceipt.ts";
 export type { ItemExtensionRequest } from "./types/settings/ItemExtensionRequest.ts";
@@ -756,6 +765,7 @@ export {
   validateProfileChoice,
   validateProfileChoiceRequest,
   validateReleaseDisposition,
+  validateSkippedProfile,
   validateSlotDisposition,
   validateSlotRelease,
 } from "./validators/scheduling.js";
@@ -776,15 +786,22 @@ export {
 } from "./validators/security.js";
 export {
   validateAssemblyReceipt,
+  validateAssemblyRefusal,
+  validateAssemblyRequest,
   validateAttemptRequest,
+  validateBindRunTokenRequest,
   validateCheckInGateSignal,
+  validateCommittedTurn,
   validateCredentialIsolationEvidence,
+  validateFailureObservations,
   validateFenceReason,
   validateJournalRef,
   validateJournalRequest,
   validateMailboxWakeup,
+  validatePrepareCommitRequest,
   validateProvisionDisposition,
   validateQuotaPollRequest,
+  validateReadTurnRequest,
   validateRunCommandSignal,
   validateRunFence,
   validateRunOutcome,
@@ -801,6 +818,7 @@ export {
   validateTurnAbandonRequest,
   validateTurnExecution,
   validateTurnExecutionResult,
+  validateTurnLoss,
   validateTurnReservationRequest,
 } from "./validators/session.js";
 export {

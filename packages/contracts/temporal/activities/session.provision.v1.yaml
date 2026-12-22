@@ -6,7 +6,7 @@ callers:
   - session.RunWorkflow
 input: urn:factory:session:AssemblyReceipt:1
 output: urn:factory:session:ProvisionDisposition:1
-identity: none
+identity: fence
 authority: activeAttempt
 evidence:
   - SessionProvisioned
@@ -15,5 +15,6 @@ failures:
   - attempt_superseded
   - runtime_revoked
   - AUTH_ISOLATION_UNSUPPORTED
+  - IDEMPOTENCY_CONFLICT
 lifecycle: draft
 version: 1.0.0

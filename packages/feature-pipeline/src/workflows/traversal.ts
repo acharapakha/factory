@@ -166,7 +166,7 @@ async function runTasks(run: ItemRun, plan: StagePlan, runtime: StageRuntime): P
 
 async function startTask(run: ItemRun, plan: TaskPlan, runtime: StageRuntime): Promise<void> {
   const { state } = run;
-  const { taskId, provider, profileId, humanSetup } = plan;
+  const { taskId, provider, profileId, roleMode, humanSetup } = plan;
   if (state.tasks[taskId]?.tag === "pending") await run.task(taskId, { type: "deps_satisfied" });
   const task = state.tasks[taskId];
   if (task?.tag !== "ready") return;
@@ -209,6 +209,8 @@ async function startTask(run: ItemRun, plan: TaskPlan, runtime: StageRuntime): P
         runId,
         provider,
         profileId,
+        roleMode,
+        purpose: "standard",
         stageRuntime: runtime,
         ...(predecessor === undefined ? {} : { predecessor }),
       },

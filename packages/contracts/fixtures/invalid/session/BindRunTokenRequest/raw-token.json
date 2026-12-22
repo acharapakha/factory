@@ -1,0 +1,14 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 3
+    },
+    "assemblyDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "tokenHash": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "token": "forbidden"
+  },
+  "rejectedBy": "schema"
+}

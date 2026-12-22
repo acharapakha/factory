@@ -6,12 +6,13 @@ callers:
   - session.RunWorkflow
 input: urn:factory:scheduling:AdmissionRequest:1
 output: urn:factory:scheduling:SlotDisposition:1
-identity: none
+identity: requestIdentity
 authority: activeAttempt
 evidence:
   - SlotAdmitted
 failures:
   - invalid_request
   - attempt_superseded
+  - IDEMPOTENCY_CONFLICT
 lifecycle: draft
 version: 1.0.0

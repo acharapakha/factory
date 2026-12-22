@@ -114,6 +114,7 @@ interface CatalogueDeclaration {
   readonly failures: readonly string[];
   readonly outputDigests: Readonly<Record<string, string>>;
   readonly identity: string;
+  readonly authority: string;
 }
 
 interface Catalogue {
@@ -130,6 +131,7 @@ interface ExpectedDeclaration {
   readonly execution?: "control" | "host" | "workflow";
   readonly callers: readonly string[];
   readonly identity: string;
+  readonly authority?: string;
 }
 
 /** Independent inventory of every declared Temporal contract (caller, execution and retry identity). */
@@ -330,14 +332,16 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
-    identity: "logicalTurn",
+    authority: "activeAttempt",
+    identity: "logicalTurnAndFence",
   },
   {
     id: "messaging.present.v1",
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
-    identity: "logicalTurn",
+    authority: "activeAttempt",
+    identity: "fenceAndBatchId",
   },
   {
     id: "messaging.publishOwner.v1",
@@ -351,13 +355,15 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow", "pipeline.WorkItemWorkflow"],
-    identity: "none",
+    authority: "workflowControl",
+    identity: "deliveryId",
   },
   {
     id: "messaging.resolveWait.v1",
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow", "pipeline.WorkItemWorkflow"],
+    authority: "workflowControl",
     identity: "none",
   },
   {
@@ -365,6 +371,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow", "recovery.ReconcileWorkflow"],
+    authority: "workflowControl",
     identity: "none",
   },
   {
@@ -686,13 +693,15 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
-    identity: "none",
+    authority: "activeAttempt",
+    identity: "requestIdentity",
   },
   {
     id: "scheduling.chooseProfile.v1",
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
+    authority: "activeAttempt",
     identity: "none",
   },
   {
@@ -700,7 +709,8 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
-    identity: "none",
+    authority: "workflowControl",
+    identity: "requestIdentity",
   },
   {
     id: "session.RunWorkflow.v1",
@@ -714,7 +724,16 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
+    authority: "workflowControl",
     identity: "logicalTurn",
+  },
+  {
+    id: "session.bindRunToken.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    authority: "activeAttempt",
+    identity: "fence",
   },
   {
     id: "session.checkInGate.v1",
@@ -727,6 +746,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
+    authority: "activeAttempt",
     identity: "logicalTurn",
   },
   {
@@ -734,7 +754,8 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
-    identity: "none",
+    authority: "workflowControl",
+    identity: "requestIdentity",
   },
   {
     id: "session.mailboxReady.v1",
@@ -747,7 +768,16 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "host",
     callers: ["session.RunWorkflow"],
+    authority: "workflowControl",
     identity: "none",
+  },
+  {
+    id: "session.prepareCommit.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    authority: "activeAttempt",
+    identity: "logicalTurnAndFence",
   },
   {
     id: "session.probe.v1",
@@ -755,19 +785,30 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     execution: "host",
     callers: ["session.RunWorkflow"],
     identity: "requestIdentity",
+    authority: "workflowControl",
   },
   {
     id: "session.provision.v1",
     kind: "activity",
     execution: "host",
     callers: ["session.RunWorkflow"],
-    identity: "none",
+    authority: "activeAttempt",
+    identity: "fence",
   },
   {
     id: "session.readJournal.v1",
     kind: "activity",
     execution: "host",
     callers: ["session.RunWorkflow", "recovery.ReconcileWorkflow"],
+    authority: "workflowControl",
+    identity: "none",
+  },
+  {
+    id: "session.readTurn.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    authority: "workflowControl",
     identity: "none",
   },
   {
@@ -775,13 +816,15 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
-    identity: "none",
+    authority: "activeAttempt",
+    identity: "fence",
   },
   {
     id: "session.recordTransition.v1",
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
+    authority: "workflowControl",
     identity: "workflowEffectSeq",
   },
   {
@@ -789,7 +832,8 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
-    identity: "logicalTurn",
+    authority: "activeAttempt",
+    identity: "requestIdentity",
   },
   {
     id: "session.runCommand.v1",
@@ -808,7 +852,8 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "host",
     callers: ["session.RunWorkflow"],
-    identity: "logicalTurn",
+    authority: "activeAttempt",
+    identity: "logicalTurnAndFence",
   },
   {
     id: "session.snapshotActivated.v1",
@@ -827,6 +872,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "host",
     callers: ["session.RunWorkflow"],
+    authority: "workflowControl",
     identity: "none",
   },
   {
@@ -849,6 +895,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     execution: "control",
     callers: ["session.RunWorkflow"],
     identity: "none",
+    authority: "workflowControl",
   },
   {
     id: "usage.quotaState.v1",
@@ -856,6 +903,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     execution: "control",
     callers: ["session.RunWorkflow"],
     identity: "none",
+    authority: "workflowControl",
   },
 ];
 
@@ -944,8 +992,37 @@ test("the catalogue distinguishes a pending assessment from conflicting messagin
   const failures = (id: string) => declarations.find((d) => d.id === id)?.failures;
   assert.ok(failures("checkIn.assess.v1")?.includes("validator_pending"));
   assert.equal(HTTP_STATUS.validator_pending, 503);
-  assert.ok(failures("messaging.bindBatch.v1")?.includes("IDEMPOTENCY_CONFLICT"));
   assert.ok(failures("messaging.resolveWait.v1")?.includes("IDEMPOTENCY_CONFLICT"));
+});
+
+test("runTurn declares turn_lost as a shared service failure", () => {
+  const { declarations } = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
+  const runTurn = declarations.find((d) => d.id === "session.runTurn.v1");
+  assert.ok(runTurn?.failures.includes("turn_lost"));
+  assert.equal(HTTP_STATUS.turn_lost, 503);
+});
+
+test("RunWorkflow activities declare retry identities, authority and conflicting writes", () => {
+  const { declarations } = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
+  const actual = declarations.filter(
+    (d) =>
+      d.kind === "activity" &&
+      d.callers.includes("session.RunWorkflow") &&
+      /^(session|messaging|scheduling|usage)\./.test(d.id),
+  );
+  const expected = EXPECTED_DECLARATIONS.filter((d) => d.authority !== undefined);
+  assert.deepEqual(
+    actual.map(({ id, identity, authority }) => ({ id, identity, authority })),
+    expected.map(({ id, identity, authority }) => ({ id, identity, authority })),
+  );
+  for (const { id, identity, authority, failures } of actual) {
+    if (identity !== "none") assert.ok(failures.includes("IDEMPOTENCY_CONFLICT"), id);
+    if (authority === "activeAttempt") assert.ok(failures.includes("attempt_superseded"), id);
+  }
+  assert.deepEqual(declarations.find((d) => d.id === "session.recordAssembly.v1")?.output, [
+    "urn:factory:session:AssemblyReceipt:1",
+    "urn:factory:session:AssemblyRefusal:1",
+  ]);
 });
 
 // Why: the pending list is the remaining work, so it must exclude obsolete declarations.
@@ -968,7 +1045,7 @@ test("checkSignal accepts only the closed run command payload", () => {
   const resume = { kind: "resume", commandKey };
   const causeRef = "task-1";
   for (const payload of [stop, cancel, resume, { kind: "cancel", causeRef }]) {
-    assert.deepEqual(checkSignal(command, payload), payload);
+    assert.deepEqual(checkSignal(command, { projectId: "proj-1", ...payload }), { projectId: "proj-1", ...payload });
   }
   for (const payload of [
     { ...stop, kind: "pause" },
@@ -982,7 +1059,7 @@ test("checkSignal accepts only the closed run command payload", () => {
     { ...stop, reason: "inline reason text" },
     { ...stop, runId: "run-1" },
   ]) {
-    assert.throws(() => checkSignal(command, payload), SignalContractError);
+    assert.throws(() => checkSignal(command, { projectId: "proj-1", ...payload }), SignalContractError);
   }
 });
 
@@ -1038,7 +1115,10 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
     callers: d.callers,
     identity: d.identity,
   }));
-  assert.deepEqual(actualInventory, EXPECTED_DECLARATIONS);
+  assert.deepEqual(
+    actualInventory,
+    EXPECTED_DECLARATIONS.map(({ authority: _authority, ...entry }) => entry),
+  );
 
   // Exported name tuples match the independent inventory.
   assert.deepEqual(
@@ -1091,22 +1171,49 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
     assert.ok(stated.reason.trim().length > 0, `${declId} alternate identity field must state a reason`);
   }
   const missingRequestIdentity: string[] = [];
+  const fenceRef = "urn:factory:common:Fence:1";
+  const idRef = "urn:factory:common:Id:1";
+  const identityRefs: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+    fence: { fence: fenceRef },
+    deliveryId: { deliveryId: idRef },
+    logicalTurnAndFence: { logicalTurn: "urn:factory:common:LogicalTurn:1", fence: fenceRef },
+    fenceAndBatchId: { fence: fenceRef, batchId: idRef },
+  };
   for (const decl of catalogue.declarations) {
-    if (decl.identity !== "requestIdentity") continue;
+    // Provision takes an AssemblyReceipt with the fence fields at the top level.
+    if (decl.id === "session.provision.v1") {
+      const receipt = expandedById.get(decl.input);
+      const fence = expandedById.get(fenceRef);
+      assert.ok(receipt && Array.isArray(receipt.required) && isRecord(receipt.properties));
+      assert.ok(fence && Array.isArray(fence.required) && isRecord(fence.properties));
+      for (const field of fence.required) {
+        assert.ok(typeof field === "string" && receipt.required.includes(field));
+        assert.deepEqual(receipt.properties[field], fence.properties[field]);
+      }
+      continue;
+    }
     const stated = STATED_REQUEST_IDENTITY_FIELDS[decl.id];
-    const field = stated?.field ?? "requestId";
-    const expectedRef = stated?.ref ?? "urn:factory:common:Id:1";
+    const fields =
+      decl.identity === "requestIdentity"
+        ? { [stated?.field ?? "requestId"]: stated?.ref ?? idRef }
+        : identityRefs[decl.identity];
+    if (!fields) continue;
     const inputSchema = expandedById.get(decl.input);
-    const required = isRecord(inputSchema) && Array.isArray(inputSchema.required) ? inputSchema.required : [];
-    const props = isRecord(inputSchema) && isRecord(inputSchema.properties) ? inputSchema.properties : undefined;
-    const fieldSchema = props !== undefined && isRecord(props[field]) ? props[field] : undefined;
-    if (
-      !isRecord(inputSchema) ||
-      inputSchema.type !== "object" ||
-      !required.includes(field) ||
-      fieldSchema?.$ref !== expectedRef
-    ) {
-      missingRequestIdentity.push(`${decl.id} (${decl.input}): missing required ${field} ($ref ${expectedRef})`);
+    const branches = isRecord(inputSchema) && Array.isArray(inputSchema.oneOf) ? inputSchema.oneOf : [inputSchema];
+    for (const branch of branches) {
+      for (const [field, expectedRef] of Object.entries(fields)) {
+        if (
+          !isRecord(branch) ||
+          branch.type !== "object" ||
+          !Array.isArray(branch.required) ||
+          !branch.required.includes(field) ||
+          !isRecord(branch.properties) ||
+          !isRecord(branch.properties[field]) ||
+          branch.properties[field].$ref !== expectedRef
+        ) {
+          missingRequestIdentity.push(`${decl.id} (${decl.input}): missing required ${field} ($ref ${expectedRef})`);
+        }
+      }
     }
   }
   assert.deepEqual(missingRequestIdentity, []);
@@ -1208,7 +1315,7 @@ test("co_writes on any declaration other than session.commitTurn.v1 fails the te
 test("unknown identity, authority, failure code or schema each fail the temporal check", () => {
   const rel = "temporal/activities/session.fenceAttempt.v1.yaml";
 
-  const badIdentity = withDeclEdit(rel, (t) => t.replace("identity: none", "identity: inventedKey"));
+  const badIdentity = withDeclEdit(rel, (t) => t.replace("identity: requestIdentity", "identity: inventedKey"));
   assert.equal(badIdentity.code, 1);
   assert.deepEqual(badIdentity.found, [`malformed ${rel}`]);
 
@@ -1266,6 +1373,7 @@ test("edited temporal outputs fail freshness and deleting temporal/ fails the te
 test("implementActivity accepts valid I/O and rejects invalid input and invalid result", async () => {
   const rawInput: unknown = {
     variant: "new_attempt",
+    requestId: "bump-1",
     projectId: "proj-1",
     runId: "run-1",
     attemptId: "att-2",
@@ -1405,6 +1513,7 @@ test("registerActivities builds a keyed activities object and rejects duplicates
   assert.deepEqual(Object.keys(registered).sort(), ["session.fenceAttempt.v1", "session.reserveTurn.v1"]);
   const rawInput: unknown = {
     variant: "new_attempt",
+    requestId: "bump-1",
     projectId: "proj-1",
     runId: "run-1",
     attemptId: "att-1",

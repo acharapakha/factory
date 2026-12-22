@@ -1,0 +1,23 @@
+{
+  "value": {
+    "variant": "found",
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "logicalTurn": {
+      "projectId": "proj-1",
+      "assignmentId": "asg-1",
+      "logicalTurnSeq": 7
+    },
+    "journalId": "jr-1",
+    "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 3
+    },
+    "batchId": "batch-1",
+    "phase": "completed",
+    "resumeRef": "native-1"
+  },
+  "rejectedBy": "turn-journal"
+}

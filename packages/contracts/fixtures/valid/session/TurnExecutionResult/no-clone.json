@@ -1,0 +1,29 @@
+{
+  "value": {
+    "variant": "completed",
+    "logicalTurn": {
+      "projectId": "proj-1",
+      "assignmentId": "asg-1",
+      "logicalTurnSeq": 7
+    },
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 3
+    },
+    "journalRef": "jr-1",
+    "journalDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "consumedDeliveryIds": ["dl-1"],
+    "failureObservations": [],
+    "stagedRequests": [],
+    "stopReason": "end",
+    "turnOutcome": "continue",
+    "usageRef": "use-1",
+    "quotaObservation": {
+      "variant": "unavailable",
+      "provider": "provider-a",
+      "providerAccountRef": "acct-1",
+      "observedAt": "2026-12-22T10:00:00.000Z"
+    }
+  }
+}

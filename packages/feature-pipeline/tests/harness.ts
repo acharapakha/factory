@@ -11,6 +11,7 @@ import type {
   OwnerCommand,
   OwnerCommandDisposition,
   PipelineApprovalResolved,
+  RunStart,
   SettingsSnapshotResult,
   WorkDefinition,
 } from "@acharapakha/factory-contracts";
@@ -27,7 +28,7 @@ import {
   type WorkItemSnapshot,
   type WorkItemStart,
 } from "../src/workflows/index.ts";
-import { checkHistories, contractChecked, type Fakes, type Sent, sentSignals } from "./contract-checks.ts";
+import { checkHistories, childStarts, contractChecked, type Fakes, type Sent, sentSignals } from "./contract-checks.ts";
 
 export const PROJECT = "proj-1" as ProjectId;
 export const DIGEST: Digest = `sha256:${"a".repeat(64)}`;
@@ -40,6 +41,7 @@ export const task = (taskId: string, profileId = "default", dependsOn: readonly 
   taskId: taskId as AssignmentId,
   provider: "codex",
   profileId,
+  roleMode: "default",
   dependsOn: dependsOn as readonly AssignmentId[],
 });
 export const stage = (...tasks: TaskPlan[]): StagePlan => ({ gates: [], tasks });
@@ -437,6 +439,11 @@ export class Item {
   /** Ends the step's own workflow; while one is open the shared test server skips no time. */
   endStep(stepId: string): Promise<void> {
     return this.#env.client.workflow.getHandle(`hs/${stepId}`).signal("test.finish");
+  }
+
+  /** What the item started its runs with so far, in order. */
+  async runStarts(): Promise<RunStart[]> {
+    return childStarts(await this.#handle.fetchHistory(), "session.RunWorkflow.v1") as RunStart[];
   }
 
   /** The signals the item sent so far, in order. */

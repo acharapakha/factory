@@ -651,6 +651,7 @@ test("session.probe.v1 declaration validates input and output through implementA
     () =>
       otherActivityBadResult.run({
         variant: "new_attempt",
+        requestId: "bump-1",
         projectId: PROJECT,
         runId: "run-1" as RunId,
         attemptId: "att-1" as AttemptId,
@@ -670,6 +671,7 @@ test("session.probe.v1 declaration validates input and output through implementA
     () =>
       otherActivityBadResult.run({
         variant: "new_attempt",
+        requestId: "bump-1",
         projectId: PROJECT,
         runId: "run-1",
         attemptId: "att-1",

@@ -1,0 +1,27 @@
+{
+  "value": {
+    "requestId": "reserve-wrong-assignment",
+    "projectId": "proj-1",
+    "assignmentId": "other",
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-2",
+      "generation": 4
+    },
+    "adoption": {
+      "turn": {
+        "projectId": "proj-1",
+        "assignmentId": "asg-1",
+        "logicalTurnSeq": 7
+      },
+      "priorFence": {
+        "runId": "run-1",
+        "attemptId": "att-1",
+        "generation": 3
+      },
+      "variant": "adopt_completed_journal",
+      "journalDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    }
+  },
+  "rejectedBy": "turn-adoption"
+}

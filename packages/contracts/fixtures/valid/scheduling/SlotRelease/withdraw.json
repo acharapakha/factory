@@ -1,0 +1,13 @@
+{
+  "value": {
+    "runId": "run-1",
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 3
+    },
+    "reason": "interrupted",
+    "projectId": "proj-1",
+    "requestId": "slot-request-1"
+  }
+}

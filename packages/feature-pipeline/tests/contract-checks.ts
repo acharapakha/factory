@@ -78,6 +78,12 @@ export function sentSignals(history: History): Sent[] {
   );
 }
 
+export function childStarts(history: History, type: string): unknown[] {
+  return (history.events ?? []).flatMap(({ startChildWorkflowExecutionInitiatedEventAttributes: child }) =>
+    child?.workflowType?.name === type ? [first(child.input)] : [],
+  );
+}
+
 /** Checks children and signals of every run in the chain that ends at `workflowId`, and replays each run. */
 export async function checkHistories(
   client: TestWorkflowEnvironment["client"]["workflow"],

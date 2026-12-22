@@ -19,7 +19,9 @@
     },
     "predecessor": {
       "runId": "run-1"
-    }
+    },
+    "roleMode": "default",
+    "purpose": "standard"
   },
   "rejectedBy": "schema"
 }

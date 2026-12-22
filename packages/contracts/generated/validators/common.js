@@ -3655,6 +3655,7 @@ const schema79 = {
     "EMPTY_ACTIVE_BINDING",
     "UNVERIFIED_CLOSING_EVIDENCE",
     "validator_pending",
+    "turn_lost",
   ],
 };
 const formats4 = req0.uri;
@@ -4934,7 +4935,8 @@ function validate37(
           data3 === "SETTINGS_VALIDATION_FAILED" ||
           data3 === "EMPTY_ACTIVE_BINDING" ||
           data3 === "UNVERIFIED_CLOSING_EVIDENCE" ||
-          data3 === "validator_pending"
+          data3 === "validator_pending" ||
+          data3 === "turn_lost"
         )
       ) {
         const err17 = {
@@ -5329,7 +5331,8 @@ function validate42(
       data === "SETTINGS_VALIDATION_FAILED" ||
       data === "EMPTY_ACTIVE_BINDING" ||
       data === "UNVERIFIED_CLOSING_EVIDENCE" ||
-      data === "validator_pending"
+      data === "validator_pending" ||
+      data === "turn_lost"
     )
   ) {
     const err1 = {

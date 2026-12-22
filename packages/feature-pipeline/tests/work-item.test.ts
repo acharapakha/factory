@@ -300,6 +300,21 @@ describe("WorkItemWorkflow", () => {
     });
   });
 
+  // Why: the role decides what a run may do, so it has to be the one its task was planned with.
+  test("a run starts in its task's role, for its task alone", async () => {
+    const plan = stage({ ...task("t1"), roleMode: "web" }, task("t2"));
+    await lab.item({ stagePlans: { build: plan } }, {}, async (item) => {
+      await item.result();
+      assert.deepEqual(
+        (await item.runStarts()).map(({ assignmentId, roleMode, purpose }) => [assignmentId, roleMode, purpose]),
+        [
+          ["t1", "web", "standard"],
+          ["t2", "default", "standard"],
+        ],
+      );
+    });
+  });
+
   // Why: what arrives in one run of the workflow must hold in the next: the count, the commands and a migration.
   test("continue-as-new carries the state, the command keys and a pending migration", async () => {
     const stagePlans = { build: stage(task("t1", "held")), check: stage(task("t2")) };
@@ -366,8 +381,8 @@ describe("WorkItemWorkflow", () => {
       const after = await item.until("restarted", (s) => running(1)(s) && !Object.hasOwn(s.runs, old ?? ""));
       const toOld = (await item.sent()).filter(({ to }) => to === `run/${old}`);
       assert.partialDeepStrictEqual(toOld, [
-        { name: "session.runFenced.v1", payload: { reason: "revoked", causeRef: "revo-1" } },
-        { name: "session.runCommand.v1", payload: { kind: "cancel", causeRef: "revo-1" } },
+        { name: "session.runFenced.v1", payload: { projectId: PROJECT, reason: "revoked", causeRef: "revo-1" } },
+        { name: "session.runCommand.v1", payload: { projectId: PROJECT, kind: "cancel", causeRef: "revo-1" } },
       ]);
       assert.equal(after.previousRuntime, "rt-2");
       const scopes = item.inputs("releases.resolveRuntime.v1") as ResolutionScope[];

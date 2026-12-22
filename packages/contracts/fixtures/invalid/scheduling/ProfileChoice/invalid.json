@@ -2,7 +2,9 @@
   "value": {
     "profileId": "prof-1",
     "provider": "BAD",
-    "providerAccountRef": "acct-1"
+    "providerAccountRef": "acct-1",
+    "variant": "selected",
+    "skipped": []
   },
   "rejectedBy": "schema"
 }

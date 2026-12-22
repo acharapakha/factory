@@ -42,6 +42,7 @@ export const HTTP_STATUS = {
   EMPTY_ACTIVE_BINDING: 409,
   UNVERIFIED_CLOSING_EVIDENCE: 422,
   validator_pending: 503,
+  turn_lost: 503,
   rate_limited: 429,
 } as const satisfies Readonly<Record<KnownProblemCode, number>>;
 

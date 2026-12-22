@@ -331,14 +331,17 @@ export class ItemRun {
   }
 
   async commandRun(runId: RunId, kind: RunCommandSignal["kind"], cause: Cause): Promise<void> {
-    const { runs } = this.state;
+    const { projectId, runs } = this.state;
     if (runs[runId] === undefined) return;
-    const command: RunCommandSignal = { kind, ...cause };
+    const command: RunCommandSignal = { projectId, kind, ...cause };
     await this.#signal(() => signalExternal("session.runCommand.v1", `run/${runId}`, command));
   }
 
   async fenceRun(runId: RunId, causeRef: Id): Promise<void> {
-    await this.#signal(() => signalExternal("session.runFenced.v1", `run/${runId}`, { reason: "revoked", causeRef }));
+    const { projectId } = this.state;
+    await this.#signal(() =>
+      signalExternal("session.runFenced.v1", `run/${runId}`, { projectId, reason: "revoked", causeRef }),
+    );
   }
 
   /** A signal to a child that already closed has nothing left to do. */

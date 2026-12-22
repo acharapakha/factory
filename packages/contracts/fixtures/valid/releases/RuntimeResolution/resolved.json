@@ -4,6 +4,6 @@
     "stageRuntimeRef": "sr-1",
     "runtimeManifestRef": "rm-1",
     "compatibilityEvidenceRef": "ce-1",
-    "selectionRevision": 0
+    "selectionRevision": 1
   }
 }

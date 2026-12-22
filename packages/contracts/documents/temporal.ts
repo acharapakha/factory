@@ -111,7 +111,6 @@ import type { RunEvaluationsRequest } from "../generated/types/releases/RunEvalu
 import type { RuntimeResolution } from "../generated/types/releases/RuntimeResolution.ts";
 import type { SelectionCommit } from "../generated/types/releases/SelectionCommit.ts";
 import type { SelectionPointer } from "../generated/types/releases/SelectionPointer.ts";
-import type { SessionAssembly } from "../generated/types/releases/SessionAssembly.ts";
 import type { SetCanarySelectionRequest } from "../generated/types/releases/SetCanarySelectionRequest.ts";
 import type { SlotReservation } from "../generated/types/releases/SlotReservation.ts";
 import type { ValidateOverridesRequest } from "../generated/types/releases/ValidateOverridesRequest.ts";
@@ -137,13 +136,19 @@ import type { SlotDisposition } from "../generated/types/scheduling/SlotDisposit
 import type { SlotRelease } from "../generated/types/scheduling/SlotRelease.ts";
 import type { AcceptedRevision } from "../generated/types/security/AcceptedRevision.ts";
 import type { AssemblyReceipt } from "../generated/types/session/AssemblyReceipt.ts";
+import type { AssemblyRefusal } from "../generated/types/session/AssemblyRefusal.ts";
+import type { AssemblyRequest } from "../generated/types/session/AssemblyRequest.ts";
 import type { AttemptRequest } from "../generated/types/session/AttemptRequest.ts";
+import type { BindRunTokenRequest } from "../generated/types/session/BindRunTokenRequest.ts";
 import type { CheckInGateSignal } from "../generated/types/session/CheckInGateSignal.ts";
+import type { CommittedTurn } from "../generated/types/session/CommittedTurn.ts";
 import type { JournalRef } from "../generated/types/session/JournalRef.ts";
 import type { JournalRequest } from "../generated/types/session/JournalRequest.ts";
 import type { MailboxWakeup } from "../generated/types/session/MailboxWakeup.ts";
+import type { PrepareCommitRequest } from "../generated/types/session/PrepareCommitRequest.ts";
 import type { ProvisionDisposition } from "../generated/types/session/ProvisionDisposition.ts";
 import type { QuotaPollRequest } from "../generated/types/session/QuotaPollRequest.ts";
+import type { ReadTurnRequest } from "../generated/types/session/ReadTurnRequest.ts";
 import type { RunCommandSignal } from "../generated/types/session/RunCommandSignal.ts";
 import type { RunFence } from "../generated/types/session/RunFence.ts";
 import type { RunOutcome } from "../generated/types/session/RunOutcome.ts";
@@ -242,12 +247,15 @@ export const activityNames = [
   "scheduling.chooseProfile.v1",
   "scheduling.release.v1",
   "session.abandonTurn.v1",
+  "session.bindRunToken.v1",
   "session.commitTurn.v1",
   "session.fenceAttempt.v1",
   "session.pollQuota.v1",
+  "session.prepareCommit.v1",
   "session.probe.v1",
   "session.provision.v1",
   "session.readJournal.v1",
+  "session.readTurn.v1",
   "session.recordAssembly.v1",
   "session.recordTransition.v1",
   "session.reserveTurn.v1",
@@ -395,12 +403,15 @@ export const activities = {
   } as const,
   "scheduling.release.v1": { kind: "activity", name: "scheduling.release.v1", execution: "control" } as const,
   "session.abandonTurn.v1": { kind: "activity", name: "session.abandonTurn.v1", execution: "control" } as const,
+  "session.bindRunToken.v1": { kind: "activity", name: "session.bindRunToken.v1", execution: "control" } as const,
   "session.commitTurn.v1": { kind: "activity", name: "session.commitTurn.v1", execution: "control" } as const,
   "session.fenceAttempt.v1": { kind: "activity", name: "session.fenceAttempt.v1", execution: "control" } as const,
   "session.pollQuota.v1": { kind: "activity", name: "session.pollQuota.v1", execution: "host" } as const,
+  "session.prepareCommit.v1": { kind: "activity", name: "session.prepareCommit.v1", execution: "control" } as const,
   "session.probe.v1": { kind: "activity", name: "session.probe.v1", execution: "host" } as const,
   "session.provision.v1": { kind: "activity", name: "session.provision.v1", execution: "host" } as const,
   "session.readJournal.v1": { kind: "activity", name: "session.readJournal.v1", execution: "host" } as const,
+  "session.readTurn.v1": { kind: "activity", name: "session.readTurn.v1", execution: "control" } as const,
   "session.recordAssembly.v1": { kind: "activity", name: "session.recordAssembly.v1", execution: "control" } as const,
   "session.recordTransition.v1": {
     kind: "activity",
@@ -485,13 +496,16 @@ export interface AllActivities {
   readonly "scheduling.chooseProfile.v1": (input: ProfileChoiceRequest) => Promise<ProfileChoice>;
   readonly "scheduling.release.v1": (input: SlotRelease) => Promise<ReleaseDisposition>;
   readonly "session.abandonTurn.v1": (input: TurnAbandonRequest) => Promise<TurnAbandonDisposition>;
+  readonly "session.bindRunToken.v1": (input: BindRunTokenRequest) => Promise<Fence>;
   readonly "session.commitTurn.v1": (input: TurnCommit) => Promise<TurnDisposition>;
   readonly "session.fenceAttempt.v1": (input: AttemptRequest) => Promise<Fence>;
   readonly "session.pollQuota.v1": (input: QuotaPollRequest) => Promise<QuotaObservation>;
+  readonly "session.prepareCommit.v1": (input: PrepareCommitRequest) => Promise<TurnCommit>;
   readonly "session.probe.v1": (input: SessionProbeRequest) => Promise<SessionProbeResult>;
   readonly "session.provision.v1": (input: AssemblyReceipt) => Promise<ProvisionDisposition>;
   readonly "session.readJournal.v1": (input: JournalRequest) => Promise<JournalRef>;
-  readonly "session.recordAssembly.v1": (input: SessionAssembly) => Promise<AssemblyReceipt>;
+  readonly "session.readTurn.v1": (input: ReadTurnRequest) => Promise<CommittedTurn>;
+  readonly "session.recordAssembly.v1": (input: AssemblyRequest) => Promise<AssemblyReceipt | AssemblyRefusal>;
   readonly "session.recordTransition.v1": (input: RunTransitionRequest) => Promise<RunTransitionReceipt>;
   readonly "session.reserveTurn.v1": (input: TurnReservationRequest) => Promise<LogicalTurn>;
   readonly "session.runTurn.v1": (input: TurnExecution) => Promise<TurnExecutionResult>;

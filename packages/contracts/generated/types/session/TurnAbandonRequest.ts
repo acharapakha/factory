@@ -3,7 +3,7 @@ import type { LogicalTurn } from "../common/LogicalTurn.ts";
 import type { TurnAbandonEvent } from "../session/TurnAbandonEvent.ts";
 
 /**
- * The input of session.abandonTurn.v1: move a reserved turn to abandoned under the current fence, for the event that ends it. It writes only turns.
+ * The owning workflow names the reservation fence even after a stop or replacement. Control locks the current fence and reservation, checks ownership and the intervening cleanup reason, and replays a stored disposition. A committed turn stays committed.
  */
 export interface TurnAbandonRequest {
   logicalTurn: LogicalTurn;

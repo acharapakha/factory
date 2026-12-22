@@ -72,6 +72,10 @@ export interface TemporalDeclaration {
     | "stepAssignmentId"
     | "reportId"
     | "workflowEffectSeq"
+    | "fence"
+    | "fenceAndBatchId"
+    | "logicalTurnAndFence"
+    | "deliveryId"
     | "requestIdentity"
     | "none";
   readonly authority: "activeAttempt" | "workflowControl" | "policyDecision" | "authenticatedDispatcher" | "none";
