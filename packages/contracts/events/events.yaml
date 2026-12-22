@@ -1,0 +1,11 @@
+# The event catalogue: every project fact event the factory publishes, with its payload, aggregate,
+# producer and allowed consumers. "contracts generate" turns it into documents/asyncapi.v1.json; each
+# event appears on the public stream, on its internal fact subject and as a wake-up.
+events:
+  - type: factory.settings.snapshot_activated.v1
+    version: 1.0.0
+    summary: A committed settings revision became the active snapshot.
+    data: urn:factory:settings:SettingsSnapshotActivatedEvent:1
+    aggregate: settings
+    producer: settings
+    consumers: [pipeline, session, gateway, proxy, scheduling]
