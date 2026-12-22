@@ -16,7 +16,7 @@ import { discover, relPath } from "./workspace.ts";
  */
 const PRIVATE_TEXT: readonly { readonly name: string; readonly pattern: RegExp }[] = [
   { name: "design document reference", pattern: /\bA\d{1,2}\b/g },
-  { name: "section sign", pattern: /§/g },
+  { name: "section sign", pattern: /\u00a7/g },
   { name: "identifier", pattern: /\b(?!SHA-|UTF-)[A-Z]{1,4}(?:-[A-Z]{1,4})*-\d+[A-Z]?\b/g },
   { name: "identifier", pattern: /\b[A-Z]\d{2}-[A-Z]\d{2}\b/g },
 ];
