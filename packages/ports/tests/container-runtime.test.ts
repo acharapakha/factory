@@ -10,12 +10,14 @@ import {
   type ContainerRuntimeError,
   type ContainerRuntimeResult,
   type ContainerState,
+  type ContainerStatus,
   type ImageClassPolicy,
   type NetworkAttachmentTarget,
   type NetworkEvent,
   type NetworkHandle,
   type NetworkSpec,
   type NetworkState,
+  type NetworkStatus,
   type OutputScanner,
   type ResourceContainerSpec,
   SAFE_ID,
@@ -1003,6 +1005,59 @@ describe("transitionContainer", () => {
       "policy_violation",
     );
 
+    // Every profile entry in imagePolicy (not only the requested profile) must be validated, refusing unknown fields anywhere.
+    const dirtyLocalDevPolicy = asRuntimeInput<ImageClassPolicy>({
+      mode: "local_dev",
+      localTrustedImages: {
+        ...localDevPolicy.localTrustedImages,
+        "sandbox-codex": { tag: "sandbox-codex:dev", expectedImageId: `sha256:${SHA256_A}`, privileged: true },
+      },
+    });
+    assert.equal(
+      failed(
+        transitionContainer(absentContainer, {
+          type: "create_sandbox",
+          spec: { ...baseSandboxSpec, image: "sandbox-claude:dev" },
+          imagePolicy: dirtyLocalDevPolicy,
+        }),
+      ).kind,
+      "invalid_spec",
+    );
+    const badUnusedLocalDevPolicy = asRuntimeInput<ImageClassPolicy>({
+      mode: "local_dev",
+      localTrustedImages: {
+        ...localDevPolicy.localTrustedImages,
+        "sandbox-agy": { tag: "sandbox-agy:dev", expectedImageId: "not-a-sha256" },
+      },
+    });
+    assert.equal(
+      failed(
+        transitionContainer(absentContainer, {
+          type: "create_sandbox",
+          spec: { ...baseSandboxSpec, image: "sandbox-claude:dev" },
+          imagePolicy: badUnusedLocalDevPolicy,
+        }),
+      ).kind,
+      "invalid_spec",
+    );
+    const dirtyManifestPolicy = asRuntimeInput<ImageClassPolicy>({
+      mode: "manifest",
+      approvedDigests: {
+        ...manifestPolicy.approvedDigests,
+        "sandbox-codex": [{ token: "x" }],
+      },
+    });
+    assert.equal(
+      failed(
+        transitionContainer(absentContainer, {
+          type: "create_sandbox",
+          spec: baseSandboxSpec,
+          imagePolicy: dirtyManifestPolicy,
+        }),
+      ).kind,
+      "invalid_spec",
+    );
+
     // Host network mode and *.sock mounts on resource containers are policy violations.
     assert.equal(
       failed(
@@ -1354,6 +1409,32 @@ describe("transitionContainer", () => {
       ).kind,
       "invalid_spec",
     );
+    // Fake AbortSignal look-alikes (plain objects or prototype-spoofed objects) must be rejected with invalid_spec.
+    assert.equal(
+      failed(
+        transitionContainer(
+          runningNative,
+          asRuntimeInput<ContainerEvent>({
+            type: "exec",
+            cmd: { argv: ["node", "-v"], signal: { aborted: false, privileged: true } },
+          }),
+        ),
+      ).kind,
+      "invalid_spec",
+    );
+    const spoofedSignal = Object.defineProperty(Object.create(AbortSignal.prototype), "aborted", {
+      value: false,
+      enumerable: true,
+    });
+    assert.equal(
+      failed(
+        transitionContainer(
+          runningNative,
+          asRuntimeInput<ContainerEvent>({ type: "exec", cmd: { argv: ["node", "-v"], signal: spoofedSignal } }),
+        ),
+      ).kind,
+      "invalid_spec",
+    );
     // Valid Uint8Array stdin and real AbortSignal must pass exec validation.
     const abortController = new AbortController();
     assert.equal(
@@ -1364,6 +1445,43 @@ describe("transitionContainer", () => {
         }),
       ).status,
       "running",
+    );
+
+    // Array proxies with throwing get/descriptor traps or self-revocation during ownKeys must never throw;
+    // array length is read via its own descriptor rather than triggering [[Get]].
+    let argvGetCalls = 0;
+    const throwingGetArgv = new Proxy(["sh"], {
+      get() {
+        argvGetCalls++;
+        throw new Error("boom");
+      },
+    });
+    assert.equal(
+      succeeded(transitionContainer(runningNative, { type: "exec", cmd: { argv: throwingGetArgv } })).status,
+      "running",
+    );
+    assert.equal(argvGetCalls, 0);
+
+    const revocableArgv = Proxy.revocable(["sh"], {
+      ownKeys(target) {
+        revocableArgv.revoke();
+        return Reflect.ownKeys(target);
+      },
+    });
+    assert.equal(
+      failed(transitionContainer(runningNative, { type: "exec", cmd: { argv: revocableArgv.proxy } })).kind,
+      "invalid_spec",
+    );
+
+    const throwingLengthDescArgv = new Proxy(["sh"], {
+      getOwnPropertyDescriptor(target, prop) {
+        if (prop === "length") throw new Error("length descriptor trap");
+        return Reflect.getOwnPropertyDescriptor(target, prop);
+      },
+    });
+    assert.equal(
+      failed(transitionContainer(runningNative, { type: "exec", cmd: { argv: throwingLengthDescArgv } })).kind,
+      "invalid_spec",
     );
   });
 
@@ -1410,7 +1528,7 @@ test("exhaustively proves ownership preservation and absence of non-final dead e
     readonly isFinal: (state: S) => boolean;
     readonly isConfirmedRemovalEvent: (event: E) => boolean;
     readonly checkState?: (state: S) => void;
-  }): { readonly reachableCount: number; readonly sequencesChecked: number } {
+  }): { readonly reachedStatuses: ReadonlySet<S["status"]>; readonly sequencesChecked: number } {
     const statesByKey = new Map<string, S>();
     const edges = new Map<string, Set<string>>();
     const reverseEdges = new Map<string, Set<string>>();
@@ -1542,8 +1660,19 @@ test("exhaustively proves ownership preservation and absence of non-final dead e
       }
     }
 
-    return { reachableCount: statesByKey.size, sequencesChecked };
+    const reachedStatuses = new Set<S["status"]>();
+    for (const state of statesByKey.values()) {
+      reachedStatuses.add(state.status);
+    }
+
+    return { reachedStatuses, sequencesChecked };
   }
+
+  const competingSandboxNetworkHandle: NetworkHandle = {
+    id: "net-competing",
+    name: "sandbox-run-run-1-alt",
+    scope: sandboxNetworkSpec.scope,
+  };
 
   const networkEvents: readonly NetworkEvent[] = [
     { type: "create", spec: sandboxNetworkSpec, proxyContainerId: proxyTarget.containerId },
@@ -1560,8 +1689,10 @@ test("exhaustively proves ownership preservation and absence of non-final dead e
     { type: "fail", error: timeoutError },
     { type: "reconcile", observed: "absent" },
     { type: "reconcile", observed: "active", handle: sandboxNetworkHandle },
+    { type: "reconcile", observed: "active", handle: competingSandboxNetworkHandle },
     { type: "reconcile", observed: "failed" },
     { type: "reconcile", observed: "failed", handle: sandboxNetworkHandle },
+    { type: "reconcile", observed: "failed", handle: competingSandboxNetworkHandle },
   ];
 
   const netStats = verifyMachine<NetworkState, NetworkEvent>({
@@ -1575,7 +1706,10 @@ test("exhaustively proves ownership preservation and absence of non-final dead e
     isFinal: (s) => s.status === "removed" || (s.status === "failed" && s.handle === undefined),
     isConfirmedRemovalEvent: (e) => e.type === "removed" || (e.type === "reconcile" && e.observed === "absent"),
   });
-  assert.ok(netStats.reachableCount >= 7, `expected all network statuses reachable, saw ${netStats.reachableCount}`);
+  assert.deepEqual(
+    netStats.reachedStatuses,
+    new Set<NetworkStatus>(["absent", "creating", "active", "removing", "removed", "uncertain", "failed"]),
+  );
 
   const sandboxValidating: ContainerState = {
     status: "validating",
@@ -1588,6 +1722,13 @@ test("exhaustively proves ownership preservation and absence of non-final dead e
       authMode: baseSandboxSpec.authMode,
       hasOutputScanner: false,
     },
+  };
+
+  const competingSandboxHandle: ContainerHandle = {
+    id: "ctr-competing",
+    name: "sbx-run-1-alt",
+    scope: baseSandboxSpec.scope,
+    imageId: `sha256:${SHA256_A}`,
   };
 
   const sandboxEvents: readonly ContainerEvent[] = [
@@ -1608,10 +1749,14 @@ test("exhaustively proves ownership preservation and absence of non-final dead e
     { type: "fail", error: timeoutError },
     { type: "reconcile", observed: "absent" },
     { type: "reconcile", observed: "created", handle: sandboxHandle },
+    { type: "reconcile", observed: "created", handle: competingSandboxHandle },
     { type: "reconcile", observed: "running", handle: sandboxHandle },
+    { type: "reconcile", observed: "running", handle: competingSandboxHandle },
     { type: "reconcile", observed: "exited", handle: sandboxHandle, exit: normalExit },
+    { type: "reconcile", observed: "exited", handle: competingSandboxHandle, exit: normalExit },
     { type: "reconcile", observed: "failed" },
     { type: "reconcile", observed: "failed", handle: sandboxHandle },
+    { type: "reconcile", observed: "failed", handle: competingSandboxHandle },
   ];
 
   const sbxStats = verifyMachine<ContainerState, ContainerEvent>({
@@ -1631,7 +1776,30 @@ test("exhaustively proves ownership preservation and absence of non-final dead e
       }
     },
   });
-  assert.ok(sbxStats.reachableCount >= 12, `expected all container statuses reachable, saw ${sbxStats.reachableCount}`);
+  assert.deepEqual(
+    sbxStats.reachedStatuses,
+    new Set<ContainerStatus>([
+      "absent",
+      "validating",
+      "creating",
+      "created",
+      "starting",
+      "running",
+      "stopping",
+      "exited",
+      "removing",
+      "removed",
+      "uncertain",
+      "failed",
+    ]),
+  );
+
+  const competingResourceHandle: ContainerHandle = {
+    id: "ctr-res-competing",
+    name: "res-proj-1-postgres-1-alt",
+    scope: baseResourceSpec.scope,
+    imageId: `sha256:${SHA256_A}`,
+  };
 
   const resourceEvents: readonly ContainerEvent[] = [
     { type: "create_resource", spec: baseResourceSpec },
@@ -1650,9 +1818,13 @@ test("exhaustively proves ownership preservation and absence of non-final dead e
     { type: "fail", error: timeoutError },
     { type: "reconcile", observed: "absent" },
     { type: "reconcile", observed: "created", handle: resourceHandle },
+    { type: "reconcile", observed: "created", handle: competingResourceHandle },
     { type: "reconcile", observed: "running", handle: resourceHandle },
+    { type: "reconcile", observed: "running", handle: competingResourceHandle },
     { type: "reconcile", observed: "exited", handle: resourceHandle, exit: normalExit },
+    { type: "reconcile", observed: "exited", handle: competingResourceHandle, exit: normalExit },
     { type: "reconcile", observed: "failed" },
+    { type: "reconcile", observed: "failed", handle: competingResourceHandle },
   ];
 
   const resStats = verifyMachine<ContainerState, ContainerEvent>({
@@ -1672,5 +1844,20 @@ test("exhaustively proves ownership preservation and absence of non-final dead e
       }
     },
   });
-  assert.ok(resStats.reachableCount >= 11, `expected resource statuses reachable, saw ${resStats.reachableCount}`);
+  assert.deepEqual(
+    resStats.reachedStatuses,
+    new Set<ContainerStatus>([
+      "absent",
+      "creating",
+      "created",
+      "starting",
+      "running",
+      "stopping",
+      "exited",
+      "removing",
+      "removed",
+      "uncertain",
+      "failed",
+    ]),
+  );
 });
