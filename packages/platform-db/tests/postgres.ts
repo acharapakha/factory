@@ -19,7 +19,7 @@ import { aProjectPair, resolveTestSettings } from "@acharapakha/factory-testkit"
 import { Client, DatabaseError } from "pg";
 // These three files are private. The boundary check admits them for this proof file alone.
 import { openAdmin } from "../src/admin.ts";
-import { openStore, TransactionError, type Tx } from "../src/bindings.ts";
+import { openStore, recordActivityWith, TransactionError, type Tx } from "../src/bindings.ts";
 import {
   type Artifact,
   acceptCommand,
@@ -2039,4 +2039,131 @@ test("owner citations require the authenticated channel and list only local rows
   const app = await login("factory_app");
   t.after(() => app.end());
   await assert.rejects(app.query("select count(*) from public.citations"), { code: "42501" });
+});
+
+// A matching body alone cannot authorize a replay that adds a source or dependency.
+test("every content kind rejects stronger replay metadata", async (t) => {
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await app.query(`set app.project_id='${p1}'`);
+  const labelCursor = Number((await app.query("select public.lock_labels() as n")).rows[0]?.n);
+  const aggregate = { kind: "item", id: "retry" };
+  const provenance = { ...artifact.provenance, sourceKind: "service", provenanceId: "retry", labels: clear };
+  const base = {
+    ...artifact,
+    labelCursor,
+    aggregate,
+    contexts: [aggregate],
+    labels: clear,
+    provenance,
+    digest: artifact.digest.slice(7),
+    header: {},
+    body: { variant: "fact", statement: "ok", factType: "saved", subjectId: "retry", evidence: [] },
+  };
+  const append = async (doc: object) =>
+    (await app.query("select public.append_content($1) as status", [JSON.stringify(doc)])).rows[0]?.status;
+  const source = { kind: "artifact", id: "retry-source" };
+  assert.equal(await append({ ...base, ...source }), "inserted");
+  const secret = { ...clear, sensitive: true, sSources: ["private"] };
+  for (const kind of ["ledger", "artifact", "citation"]) {
+    const node = { ...base, kind, id: "retry", inputs: [source] };
+    assert.equal(await append(node), "inserted");
+    assert.equal(await append(node), "replay");
+    if (kind === "ledger")
+      assert.equal(
+        await append({ ...node, provenance: { ...provenance, observedAt: "2026-02-01T00:00:00Z" } }),
+        "replay",
+      );
+    for (const change of [
+      { labels: marked },
+      { labels: secret },
+      { provenance: { ...provenance, labels: marked } },
+      { provenance: { ...provenance, labels: secret } },
+      { contexts: [aggregate, observation.aggregate] },
+      { aggregate: observation.aggregate },
+      { inputs: [source, attachment] },
+      { inputs: [attachment] },
+      { inputs: [{ ...source, digest: digest("different") }] },
+    ])
+      assert.equal(await append({ ...node, ...change }), "conflict", `${kind} ${JSON.stringify(change)}`);
+  }
+  // The same context can carry more labels by the time the caller retries.
+  await app.query("begin");
+  const raised = await app.query("select public.raise_labels($1) as n", [
+    JSON.stringify({ ...aggregate, labels: secret, source: "private" }),
+  ]);
+  for (const kind of ["ledger", "artifact", "citation"]) {
+    const node = { ...base, kind, id: "retry", inputs: [source], labelCursor: Number(raised.rows[0]?.n) };
+    assert.equal(await append(node), "conflict", kind);
+  }
+  await app.query("rollback");
+});
+
+// An area write, its fact and the result must have one lifetime, including deferred failures.
+test("bound activity writes commit and roll back with facts and close before publication", async (t) => {
+  const { db, owner } = await repositories(t);
+  const scope = await db.resolveScope(worker, p1);
+  assert.ok(scope.ok);
+  const ctx = scope.value;
+  await owner.query(`set app.project_id='${p1}'`);
+  const notes = async () => (await owner.query("select id from public.notes where id <= -100")).rows;
+  const before = await listPositions(ctx);
+  const fact = {
+    ...observation,
+    eventId: "bound",
+    body: { variant: "fact", statement: "saved", factType: "saved", subjectId: "same", evidence: [] },
+  } satisfies LedgerEntry;
+  let bindings = 0;
+  let writes = 0;
+  let retained: (() => Promise<unknown>) | undefined;
+  const record = recordActivityWith((tx, project) => {
+    bindings++;
+    assert.equal(project, p1);
+    return { save: (id: number) => tx.query(sql.addNote, project, id) };
+  });
+  const request = { ...activity, workflowId: "bound" };
+  const save = (labels: typeof marked) =>
+    record(ctx, request, async (ops) => {
+      writes++;
+      assert.ok(Object.isFrozen(ops.area));
+      retained = () => ops.area.save(-104);
+      await ops.area.save(-100);
+      return { result: writes, entries: [{ ...fact, labels, labelCursor: await ops.labelCursor() }] };
+    });
+  await assert.rejects(save(clear), code("rejected"));
+  assert.deepEqual(await notes(), []);
+  assert.deepEqual(await listPositions(ctx), before);
+  assert.equal(await save(marked), 2);
+  assert.equal(await save(marked), 2);
+  assert.equal(bindings, 2);
+  assert.equal(writes, 2);
+  assert.ok(retained);
+  await assert.rejects(retained(), code("rejected"));
+  assert.equal((await readLedger(ctx, before.length, 1))[0]?.eventId, fact.eventId);
+
+  const next = { ...request, effectSeq: 2 };
+  await assert.rejects(
+    record(ctx, next, async (ops) => {
+      void ops.area.save(-101);
+      return { result: 3 };
+    }),
+    code("rejected"),
+  );
+  let late: Promise<void> | undefined;
+  await assert.rejects(
+    record(ctx, next, async (ops) => {
+      await ops.area.save(-102);
+      // The second microtask runs after the continuation awaiting write.
+      queueMicrotask(() =>
+        queueMicrotask(() => {
+          late = assert.rejects(ops.area.save(-103), code("rejected"));
+        }),
+      );
+      return { result: 4 };
+    }),
+    code("rejected"),
+  );
+  assert.ok(late);
+  await late;
+  assert.deepEqual(await notes(), [{ id: -100 }]);
 });
