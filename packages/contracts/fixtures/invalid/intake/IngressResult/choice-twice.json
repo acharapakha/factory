@@ -1,0 +1,7 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "variant": "project_required",
+    "authorizedChoices": ["proj-1", "proj-1"]
+  }
+}

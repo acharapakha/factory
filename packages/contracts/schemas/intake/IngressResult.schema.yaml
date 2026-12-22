@@ -1,0 +1,33 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:intake:IngressResult:1
+title: IngressResult
+description: >-
+  What the stateless ingress resolver decided: bound to one project, a project choice the caller must make
+  (only projects the caller is authorized for), or unroutable (audited at machine scope; nothing is stored in any
+  project). A project named inside content has no authority.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, bindingRef, projectId]
+    properties:
+      variant: { const: bound }
+      bindingRef: { $ref: "urn:factory:common:Id:1" }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, authorizedChoices]
+    properties:
+      variant: { const: project_required }
+      authorizedChoices:
+        type: array
+        items: { $ref: "urn:factory:common:ProjectId:1" }
+        uniqueItems: true
+        x-factory-set: true
+  - type: object
+    additionalProperties: false
+    required: [variant, auditRef]
+    properties:
+      variant: { const: unroutable }
+      auditRef: { $ref: "urn:factory:common:Id:1" }

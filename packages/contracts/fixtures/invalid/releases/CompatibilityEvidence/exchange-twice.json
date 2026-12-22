@@ -1,0 +1,52 @@
+{
+  "rejectedBy": "compatibility-evidence",
+  "value": {
+    "evidenceId": "ce-1",
+    "testedManifestIds": ["rm-1"],
+    "subjectManifestRefs": ["rm-1"],
+    "itemContractRef": "contract-item-1",
+    "workDefinitionRefs": ["wd-feature-2"],
+    "mode": "session",
+    "suiteRef": "suite-1",
+    "goldenTaskRefs": ["golden-1"],
+    "goldenResults": ["golden-result-1"],
+    "mixedSetTaskRefs": ["mixed-1"],
+    "exchanges": [
+      {
+        "producerAssemblyRef": "asm-1",
+        "consumerAssemblyRef": "asm-2",
+        "artifactContractRef": "contract-plan-1",
+        "direction": "producer_to_consumer",
+        "fixtureRef": "fx-1",
+        "observedResultRef": "obs-1",
+        "schemaPass": true,
+        "semanticPass": true,
+        "gateMeaningPreserved": true
+      },
+      {
+        "producerAssemblyRef": "asm-1",
+        "consumerAssemblyRef": "asm-2",
+        "artifactContractRef": "contract-plan-1",
+        "direction": "producer_to_consumer",
+        "fixtureRef": "fx-3",
+        "observedResultRef": "obs-1",
+        "schemaPass": true,
+        "semanticPass": true,
+        "gateMeaningPreserved": true
+      }
+    ],
+    "credentialProbeRefs": ["probe-a"],
+    "servingBuilds": [
+      {
+        "kind": "workflow_build",
+        "family": "factory-worker",
+        "version": "1.4.0",
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "sourceRevision": "rev-factory-worker",
+        "provenanceRef": "prov-factory-worker",
+        "contractRefs": ["contract-work-1"]
+      }
+    ],
+    "outcome": "pass"
+  }
+}

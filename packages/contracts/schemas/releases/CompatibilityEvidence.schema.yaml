@@ -1,0 +1,73 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:CompatibilityEvidence:1
+title: CompatibilityEvidence
+description: >-
+  What a compatibility suite showed for a set of manifests: golden and mixed-set results and each tested
+  producer-to-consumer artifact exchange. An absent, incomplete or failed comparison cannot authorize advancement:
+  outcome pass needs a golden task, a result for each, an exchange in session mode, and every exchange passing its
+  schema, semantic and gate-meaning checks; no exchange is listed twice (rule compatibility-evidence in
+  src/rules-work.ts).
+type: object
+additionalProperties: false
+required:
+  [
+    evidenceId,
+    testedManifestIds,
+    subjectManifestRefs,
+    itemContractRef,
+    workDefinitionRefs,
+    mode,
+    suiteRef,
+    goldenTaskRefs,
+    goldenResults,
+    mixedSetTaskRefs,
+    exchanges,
+    credentialProbeRefs,
+    servingBuilds,
+    outcome,
+  ]
+properties:
+  evidenceId: { $ref: "urn:factory:common:Id:1" }
+  testedManifestIds: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  subjectManifestRefs:
+    { type: array, minItems: 1, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  itemContractRef: { $ref: "urn:factory:common:Id:1" }
+  workDefinitionRefs:
+    { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  mode: { type: string, enum: [stage, session] }
+  suiteRef: { $ref: "urn:factory:common:Id:1" }
+  goldenTaskRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  goldenResults: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  mixedSetTaskRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  exchanges:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          producerAssemblyRef,
+          consumerAssemblyRef,
+          artifactContractRef,
+          direction,
+          fixtureRef,
+          observedResultRef,
+          schemaPass,
+          semanticPass,
+          gateMeaningPreserved,
+        ]
+      properties:
+        producerAssemblyRef: { $ref: "urn:factory:common:Id:1" }
+        consumerAssemblyRef: { $ref: "urn:factory:common:Id:1" }
+        artifactContractRef: { $ref: "urn:factory:common:Id:1" }
+        direction: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+        fixtureRef: { $ref: "urn:factory:common:Id:1" }
+        observedResultRef: { $ref: "urn:factory:common:Id:1" }
+        schemaPass: { type: boolean }
+        semanticPass: { type: boolean }
+        gateMeaningPreserved: { type: boolean }
+  replayReportRef: { $ref: "urn:factory:common:Id:1" }
+  credentialProbeRefs:
+    { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  servingBuilds: { type: array, items: { $ref: "urn:factory:releases:ComponentRef:1" } }
+  outcome: { type: string, enum: [pass, fail, incomplete] }

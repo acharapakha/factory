@@ -1,0 +1,10 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "connectorInstanceId": "conn-1",
+    "sourceEventId": "evt-9",
+    "sourceRevision": "r3",
+    "observedAt": "2026-12-22T11:00:00+01:00",
+    "provenanceRef": "prov-9"
+  }
+}

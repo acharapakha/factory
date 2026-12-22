@@ -1,0 +1,151 @@
+{
+  "rejectedBy": "work-edges",
+  "value": {
+    "schemaVersion": 1,
+    "typeId": "feature",
+    "version": "2.0.1",
+    "initialStage": "design",
+    "stages": [
+      {
+        "stageId": "design"
+      },
+      {
+        "stageId": "build"
+      },
+      {
+        "stageId": "review",
+        "verificationHold": {
+          "maxWaitHoldMs": 14400000
+        }
+      }
+    ],
+    "edges": [
+      {
+        "edgeId": "design-done",
+        "from": "design",
+        "onOutcome": "passed",
+        "to": {
+          "variant": "stage",
+          "stageId": "build"
+        }
+      },
+      {
+        "edgeId": "build-done",
+        "from": "build",
+        "onOutcome": "passed",
+        "to": {
+          "variant": "stage",
+          "stageId": "review"
+        }
+      },
+      {
+        "edgeId": "research",
+        "from": "build",
+        "onOutcome": "needs_research",
+        "to": {
+          "variant": "task",
+          "role": "researcher"
+        }
+      },
+      {
+        "edgeId": "spawn-bug",
+        "from": "build",
+        "onOutcome": "bug_found",
+        "to": {
+          "variant": "spawn",
+          "typeId": "bug"
+        },
+        "cap": 2,
+        "onCap": "build-escalate"
+      },
+      {
+        "edgeId": "build-escalate",
+        "from": "build",
+        "onOutcome": "capped",
+        "to": {
+          "variant": "terminate",
+          "outcomeId": "escalated"
+        }
+      },
+      {
+        "edgeId": "fix",
+        "from": "review",
+        "onOutcome": "failed",
+        "to": {
+          "variant": "stage",
+          "stageId": "build"
+        },
+        "cap": 3,
+        "onCap": "fix"
+      },
+      {
+        "edgeId": "review-escalate",
+        "from": "review",
+        "onOutcome": "capped",
+        "to": {
+          "variant": "terminate",
+          "outcomeId": "escalated"
+        }
+      },
+      {
+        "edgeId": "ship",
+        "from": "review",
+        "onOutcome": "passed",
+        "to": {
+          "variant": "terminate",
+          "outcomeId": "delivered"
+        }
+      }
+    ],
+    "requiredOutputs": [
+      {
+        "outputId": "change_set",
+        "stageId": "build"
+      }
+    ],
+    "humanCheckpoints": [
+      {
+        "checkpointId": "owner_review",
+        "stageId": "review"
+      }
+    ],
+    "permittedEffectClasses": ["git_push", "open_pr"],
+    "completionPredicates": [
+      {
+        "variant": "output_committed",
+        "outputId": "change_set"
+      },
+      {
+        "variant": "checkpoint_passed",
+        "checkpointId": "owner_review"
+      }
+    ],
+    "terminationOutcomes": [
+      {
+        "outcomeId": "delivered",
+        "successful": true
+      },
+      {
+        "outcomeId": "escalated",
+        "successful": false
+      }
+    ],
+    "linkedAdmissionRules": [
+      {
+        "variant": "route_spawn",
+        "typeId": "bug",
+        "edgeId": "spawn-bug"
+      },
+      {
+        "variant": "proposed_follow_up",
+        "typeId": "feature"
+      }
+    ],
+    "lineageRules": {
+      "maximumDepth": 3
+    },
+    "limits": {
+      "maxTransitions": 30
+    }
+  }
+}

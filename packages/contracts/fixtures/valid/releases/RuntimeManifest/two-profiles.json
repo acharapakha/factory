@@ -1,0 +1,158 @@
+{
+  "value": {
+    "manifestId": "rm-1",
+    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "cohort": {
+      "variant": "stable"
+    },
+    "components": [
+      {
+        "kind": "skill",
+        "family": "review-checklist",
+        "version": "3.1.0",
+        "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "sourceRevision": "rev-review-checklist",
+        "provenanceRef": "prov-review-checklist",
+        "contractRefs": []
+      },
+      {
+        "kind": "tool",
+        "family": "repo-search",
+        "version": "0.9.2",
+        "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+        "sourceRevision": "rev-repo-search",
+        "provenanceRef": "prov-repo-search",
+        "contractRefs": []
+      },
+      {
+        "kind": "sandbox_image",
+        "family": "worker-image",
+        "version": "2026.12.1",
+        "digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+        "sourceRevision": "rev-worker-image",
+        "provenanceRef": "prov-worker-image",
+        "contractRefs": []
+      },
+      {
+        "kind": "adapter",
+        "family": "provider-a-adapter",
+        "version": "1.0.0",
+        "digest": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+        "sourceRevision": "rev-provider-a-adapter",
+        "provenanceRef": "prov-provider-a-adapter",
+        "contractRefs": []
+      },
+      {
+        "kind": "cli",
+        "family": "provider-a-cli",
+        "version": "4.2.0",
+        "digest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+        "sourceRevision": "rev-provider-a-cli",
+        "provenanceRef": "prov-provider-a-cli",
+        "contractRefs": []
+      },
+      {
+        "kind": "adapter",
+        "family": "provider-b-adapter",
+        "version": "1.1.0",
+        "digest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+        "sourceRevision": "rev-provider-b-adapter",
+        "provenanceRef": "prov-provider-b-adapter",
+        "contractRefs": []
+      },
+      {
+        "kind": "cli",
+        "family": "provider-b-cli",
+        "version": "2.0.0",
+        "digest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+        "sourceRevision": "rev-provider-b-cli",
+        "provenanceRef": "prov-provider-b-cli",
+        "contractRefs": []
+      }
+    ],
+    "skills": [
+      {
+        "kind": "skill",
+        "family": "review-checklist",
+        "version": "3.1.0",
+        "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "sourceRevision": "rev-review-checklist",
+        "provenanceRef": "prov-review-checklist",
+        "contractRefs": []
+      }
+    ],
+    "tools": [
+      {
+        "kind": "tool",
+        "family": "repo-search",
+        "version": "0.9.2",
+        "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+        "sourceRevision": "rev-repo-search",
+        "provenanceRef": "prov-repo-search",
+        "contractRefs": []
+      }
+    ],
+    "sandboxImage": {
+      "kind": "sandbox_image",
+      "family": "worker-image",
+      "version": "2026.12.1",
+      "digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+      "sourceRevision": "rev-worker-image",
+      "provenanceRef": "prov-worker-image",
+      "contractRefs": []
+    },
+    "profiles": [
+      {
+        "profileId": "prof-a",
+        "provider": "provider-a",
+        "adapter": {
+          "kind": "adapter",
+          "family": "provider-a-adapter",
+          "version": "1.0.0",
+          "digest": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "sourceRevision": "rev-provider-a-adapter",
+          "provenanceRef": "prov-provider-a-adapter",
+          "contractRefs": []
+        },
+        "cli": {
+          "kind": "cli",
+          "family": "provider-a-cli",
+          "version": "4.2.0",
+          "digest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+          "sourceRevision": "rev-provider-a-cli",
+          "provenanceRef": "prov-provider-a-cli",
+          "contractRefs": []
+        },
+        "capabilityRef": "cap-a",
+        "credentialProbeRef": "probe-a"
+      },
+      {
+        "profileId": "prof-b",
+        "provider": "provider-b",
+        "adapter": {
+          "kind": "adapter",
+          "family": "provider-b-adapter",
+          "version": "1.1.0",
+          "digest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+          "sourceRevision": "rev-provider-b-adapter",
+          "provenanceRef": "prov-provider-b-adapter",
+          "contractRefs": []
+        },
+        "cli": {
+          "kind": "cli",
+          "family": "provider-b-cli",
+          "version": "2.0.0",
+          "digest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+          "sourceRevision": "rev-provider-b-cli",
+          "provenanceRef": "prov-provider-b-cli",
+          "contractRefs": []
+        },
+        "capabilityRef": "cap-b",
+        "credentialProbeRef": "probe-b"
+      }
+    ],
+    "providerAlternatives": ["prof-a", "prof-b"],
+    "compatibilityRef": "compat-1",
+    "compatibilityEvidenceRefs": ["ce-1"]
+  }
+}

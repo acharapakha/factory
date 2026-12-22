@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:intake:SourceObject:1
+title: SourceObject
+description: >-
+  A source object as one connector instance knows it; (projectId, connectorInstanceId, sourceObjectId) is the
+  intake-record key. Equal local IDs under different connector instances are different objects.
+type: object
+additionalProperties: false
+required: [projectId, connectorInstanceId, sourceObjectId]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  connectorInstanceId: { $ref: "urn:factory:common:Id:1" }
+  sourceObjectId: { $ref: "urn:factory:common:Id:1" }

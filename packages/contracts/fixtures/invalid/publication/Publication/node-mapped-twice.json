@@ -1,0 +1,65 @@
+{
+  "rejectedBy": "ids-distinct",
+  "value": {
+    "publicationId": "pub-1",
+    "planId": "plan-1",
+    "reviewedRevision": "plan-rev-2",
+    "targetRef": "tracker-1",
+    "operationId": "op-publish-1",
+    "nodeMappings": [
+      {
+        "projectId": "proj-1",
+        "targetRef": "tracker-1",
+        "planId": "plan-1",
+        "nodeId": "node-a",
+        "externalId": "ext-101",
+        "verifiedDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      {
+        "projectId": "proj-1",
+        "targetRef": "tracker-1",
+        "planId": "plan-1",
+        "nodeId": "node-b",
+        "externalId": "ext-102",
+        "verifiedDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      {
+        "projectId": "proj-1",
+        "targetRef": "tracker-1",
+        "planId": "plan-1",
+        "nodeId": "node-c",
+        "externalId": "ext-103"
+      },
+      {
+        "projectId": "proj-1",
+        "targetRef": "tracker-1",
+        "planId": "plan-1",
+        "nodeId": "node-c",
+        "externalId": "ext-104"
+      }
+    ],
+    "edgeMappings": [
+      {
+        "projectId": "proj-1",
+        "targetRef": "tracker-1",
+        "planId": "plan-1",
+        "edgeId": "e-ab",
+        "externalId": "rel-1"
+      }
+    ],
+    "readinessByNode": [
+      {
+        "nodeId": "node-a",
+        "readiness": "verified"
+      },
+      {
+        "nodeId": "node-b",
+        "readiness": "verified"
+      },
+      {
+        "nodeId": "node-c",
+        "readiness": "unverified"
+      }
+    ]
+  }
+}

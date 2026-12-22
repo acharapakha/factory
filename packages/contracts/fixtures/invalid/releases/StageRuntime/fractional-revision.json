@@ -1,0 +1,13 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "traversalId": "trav-1",
+    "itemManifestRef": "im-1",
+    "runtimeManifestRef": "rm-1",
+    "selectionRevision": 1.5,
+    "settingsSnapshotRef": "snap-1",
+    "compatibilityEvidenceRef": "ce-1"
+  }
+}

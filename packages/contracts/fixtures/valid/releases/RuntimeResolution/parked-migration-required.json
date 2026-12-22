@@ -1,0 +1,7 @@
+{
+  "value": {
+    "variant": "parked",
+    "reason": "MIGRATION_REQUIRED",
+    "evidenceRef": "mig-ev-1"
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "traversalId": "trav-2",
+    "oldDigests": [
+      "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+    ],
+    "newDigests": [
+      "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    ],
+    "selectionRevision": 2,
+    "compatibilityEvidenceRef": "ce-2",
+    "effectiveBoundary": "stage",
+    "reason": "promotion"
+  }
+}

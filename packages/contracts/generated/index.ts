@@ -46,6 +46,11 @@ export type { EvidenceAcceptance } from "./types/evidence/EvidenceAcceptance.ts"
 export type { EvidenceBody } from "./types/evidence/EvidenceBody.ts";
 export type { Observation } from "./types/evidence/Observation.ts";
 export type { WorkContext } from "./types/evidence/WorkContext.ts";
+export type { AdmissionResult } from "./types/intake/AdmissionResult.ts";
+export type { IngressResult } from "./types/intake/IngressResult.ts";
+export type { IntakeRecord } from "./types/intake/IntakeRecord.ts";
+export type { SourceEvent } from "./types/intake/SourceEvent.ts";
+export type { SourceObject } from "./types/intake/SourceObject.ts";
 export type { ContractConsumer } from "./types/inventory/ContractConsumer.ts";
 export type { ContractLifecycleState } from "./types/inventory/ContractLifecycleState.ts";
 export type { HistoricalRepresentation } from "./types/inventory/HistoricalRepresentation.ts";
@@ -63,6 +68,17 @@ export type { TurnCommit } from "./types/messaging/TurnCommit.ts";
 export type { TurnDisposition } from "./types/messaging/TurnDisposition.ts";
 export type { TurnState } from "./types/messaging/TurnState.ts";
 export type { TypedMessageBody } from "./types/messaging/TypedMessageBody.ts";
+export type { Publication } from "./types/publication/Publication.ts";
+export type { ReviewedPlan } from "./types/publication/ReviewedPlan.ts";
+export type { Cohort } from "./types/releases/Cohort.ts";
+export type { CompatibilityEvidence } from "./types/releases/CompatibilityEvidence.ts";
+export type { ComponentRef } from "./types/releases/ComponentRef.ts";
+export type { ItemManifest } from "./types/releases/ItemManifest.ts";
+export type { RuntimeManifest } from "./types/releases/RuntimeManifest.ts";
+export type { RuntimeResolution } from "./types/releases/RuntimeResolution.ts";
+export type { SessionAssembly } from "./types/releases/SessionAssembly.ts";
+export type { StageRuntime } from "./types/releases/StageRuntime.ts";
+export type { VersionSetAdvanced } from "./types/releases/VersionSetAdvanced.ts";
 export type { AcceptedRevision } from "./types/security/AcceptedRevision.ts";
 export type { ApprovalEvidenceBundle } from "./types/security/ApprovalEvidenceBundle.ts";
 export type { ApprovalResponse } from "./types/security/ApprovalResponse.ts";
@@ -108,6 +124,12 @@ export type { SpendRollup } from "./types/usage/SpendRollup.ts";
 export type { SpendTotal } from "./types/usage/SpendTotal.ts";
 export type { UsageEntry } from "./types/usage/UsageEntry.ts";
 export type { UsageQuantity } from "./types/usage/UsageQuantity.ts";
+export type { ArchitectureOutcome } from "./types/work/ArchitectureOutcome.ts";
+export type { Dissent } from "./types/work/Dissent.ts";
+export type { ItemLink } from "./types/work/ItemLink.ts";
+export type { LineageGrant } from "./types/work/LineageGrant.ts";
+export type { LinkedOutcome } from "./types/work/LinkedOutcome.ts";
+export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
 export { validateBootstrapProblem, validateVersionsResponse } from "./validators/bootstrap.js";
 export {
   validateCommandDecline,
@@ -162,6 +184,13 @@ export {
   validateWorkContext,
 } from "./validators/evidence.js";
 export {
+  validateAdmissionResult,
+  validateIngressResult,
+  validateIntakeRecord,
+  validateSourceEvent,
+  validateSourceObject,
+} from "./validators/intake.js";
+export {
   validateContractConsumer,
   validateContractLifecycleState,
   validateHistoricalRepresentation,
@@ -182,6 +211,18 @@ export {
   validateTurnState,
   validateTypedMessageBody,
 } from "./validators/messaging.js";
+export { validatePublication, validateReviewedPlan } from "./validators/publication.js";
+export {
+  validateCohort,
+  validateCompatibilityEvidence,
+  validateComponentRef,
+  validateItemManifest,
+  validateRuntimeManifest,
+  validateRuntimeResolution,
+  validateSessionAssembly,
+  validateStageRuntime,
+  validateVersionSetAdvanced,
+} from "./validators/releases.js";
 export {
   validateAcceptedRevision,
   validateApprovalEvidenceBundle,
@@ -237,3 +278,11 @@ export {
   validateUsageEntry,
   validateUsageQuantity,
 } from "./validators/usage.js";
+export {
+  validateArchitectureOutcome,
+  validateDissent,
+  validateItemLink,
+  validateLineageGrant,
+  validateLinkedOutcome,
+  validateWorkDefinition,
+} from "./validators/work.js";

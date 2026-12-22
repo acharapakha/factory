@@ -1,0 +1,56 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:publication:Publication:1
+title: Publication
+description: >-
+  The publication of a reviewed plan revision to a work-source target. Each node and relationship maps under its
+  stable external identity (project, target, plan, logical ID), which survives revisions; the mapping's target and
+  plan are the publication's and no two logical IDs share an external object (rule publication-mapping-bound in
+  src/rules-work.ts). A node is verified only when its mapping records the verified digest (rule
+  publication-readiness).
+type: object
+additionalProperties: false
+required: [publicationId, planId, reviewedRevision, targetRef, operationId, nodeMappings, edgeMappings, readinessByNode]
+properties:
+  publicationId: { $ref: "urn:factory:common:Id:1" }
+  planId: { $ref: "urn:factory:common:Id:1" }
+  reviewedRevision: { $ref: "urn:factory:common:Id:1" }
+  targetRef: { $ref: "urn:factory:common:Id:1" }
+  operationId: { $ref: "urn:factory:common:Id:1" }
+  nodeMappings:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [projectId, targetRef, planId, nodeId, externalId]
+      properties:
+        projectId: { $ref: "urn:factory:common:ProjectId:1" }
+        targetRef: { $ref: "urn:factory:common:Id:1" }
+        planId: { $ref: "urn:factory:common:Id:1" }
+        nodeId: { $ref: "urn:factory:common:Id:1" }
+        externalId: { $ref: "urn:factory:common:Id:1" }
+        verifiedDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  edgeMappings:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [projectId, targetRef, planId, edgeId, externalId]
+      properties:
+        projectId: { $ref: "urn:factory:common:ProjectId:1" }
+        targetRef: { $ref: "urn:factory:common:Id:1" }
+        planId: { $ref: "urn:factory:common:Id:1" }
+        edgeId: { $ref: "urn:factory:common:Id:1" }
+        externalId: { $ref: "urn:factory:common:Id:1" }
+  reconciliationEvidenceRef: { $ref: "urn:factory:common:Id:1" }
+  readinessByNode:
+    description: >-
+      Per node: unverified until the remote graph matches the reviewed graph; intake admits a node only when
+      verified.
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [nodeId, readiness]
+      properties:
+        nodeId: { $ref: "urn:factory:common:Id:1" }
+        readiness: { type: string, enum: [unverified, verified] }

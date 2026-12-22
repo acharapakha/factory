@@ -1,0 +1,8 @@
+{
+  "value": {
+    "planRevision": "plan-rev-2",
+    "permittedChildren": ["node-a", "node-b"],
+    "maximumDepth": 4,
+    "citationRef": "cite-7"
+  }
+}

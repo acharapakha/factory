@@ -1,0 +1,21 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:intake:IntakeRecord:1
+title: IntakeRecord
+description: >-
+  One source object's intake before admission. Its event comes from the object's own connector instance (rule
+  intake-source-bound in src/rules-work.ts). disposition is the intake-record machine's state; admittedItemId is
+  present exactly when admitted, and rejectionRef records why a record is held, refused for depth or dismissed
+  (rule intake-disposition). contentRef carries the content's project, labels and provenance.
+type: object
+additionalProperties: false
+required: [intakeId, sourceObject, sourceEvent, bindingRef, contentRef, disposition]
+properties:
+  intakeId: { $ref: "urn:factory:common:Id:1" }
+  sourceObject: { $ref: "urn:factory:intake:SourceObject:1" }
+  sourceEvent: { $ref: "urn:factory:intake:SourceEvent:1" }
+  bindingRef: { $ref: "urn:factory:common:Id:1" }
+  contentRef: { $ref: "urn:factory:common:Ref:1" }
+  proposedType: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  disposition: { type: string, enum: [observed, held, refused_depth, admitting, admitted, dismissed] }
+  admittedItemId: { $ref: "urn:factory:common:ItemId:1" }
+  rejectionRef: { $ref: "urn:factory:common:Id:1" }
