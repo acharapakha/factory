@@ -31,6 +31,7 @@ import {
   type WorkflowFileSnapshot,
 } from "@acharapakha/factory-ports/code-host";
 import { invalid, ok, type Reply, record, validRepo } from "./http.ts";
+import { splitOperation } from "./operation.ts";
 import { normalizePrText, prRepresentationDigest } from "./render.ts";
 import { analyzeWorkflowTriggers } from "./workflows.ts";
 
@@ -823,7 +824,11 @@ async function fetchBranchProtection(
   };
 }
 
-async function fetchChecksOnHead(session: ReadSession, target: CodeHostLiveFactsTarget): Promise<ChecksOnHeadFact> {
+async function fetchChecksOnHead(
+  session: ReadSession,
+  target: Pick<CodeHostLiveFactsTarget, "repo" | "effectClass" | "headSha">,
+  evidenceIds?: (number | null)[],
+): Promise<ChecksOnHeadFact> {
   if (target.headSha === undefined) {
     return target.effectClass === "merge" || target.effectClass === "git_push"
       ? unknownFact("upstream_error")
@@ -848,23 +853,26 @@ async function fetchChecksOnHead(session: ReadSession, target: CodeHostLiveFacts
     if (expectedRunsTotal === undefined) expectedRunsTotal = page.total_count;
     else if (expectedRunsTotal !== page.total_count) return unknownFact("upstream_error");
     for (const run of page.check_runs) {
+      if (!record(run)) return unknownFact("upstream_error");
+      const status =
+        run.status === "waiting" || run.status === "requested" || run.status === "pending" ? "queued" : run.status;
       if (
-        !record(run) ||
         !isPositiveInt(run.id) ||
         runIds.has(run.id) ||
         !matchesUrl(run.url, session.repoUrl, `/check-runs/${run.id}`) ||
         run.head_sha !== sha ||
         !isNonEmptyString(run.name) ||
-        (run.status !== "queued" && run.status !== "in_progress" && run.status !== "completed") ||
+        (status !== "queued" && status !== "in_progress" && status !== "completed") ||
         (run.conclusion !== null && !isCheckConclusion(run.conclusion))
       ) {
         return unknownFact("upstream_error");
       }
       runIds.add(run.id);
+      evidenceIds?.push(run.id);
       entries.push({
         name: run.name,
         kind: "check_run",
-        status: run.status,
+        status,
         conclusion: run.conclusion,
       });
     }
@@ -878,7 +886,8 @@ async function fetchChecksOnHead(session: ReadSession, target: CodeHostLiveFacts
   const statusRes = await session.getPages(`${session.repoUrl}/commits/${sha}/status?per_page=100`);
   if (!statusRes.ok) return unknownFact(mapErrorReason(statusRes.error, "truncated_checks"));
   let expectedStatusTotal: number | undefined;
-  let readStatusCount = 0;
+  const contexts = new Set<string>();
+  let statusGreen = true;
   for (const page of statusRes.value) {
     if (
       !entity(page, session.repoUrl, `/commits/${sha}/status`) ||
@@ -890,12 +899,16 @@ async function fetchChecksOnHead(session: ReadSession, target: CodeHostLiveFacts
     ) {
       return unknownFact("upstream_error");
     }
+    if (page.state !== undefined && page.state !== "success" && !(page.state === "pending" && page.total_count === 0))
+      statusGreen = false;
     if (expectedStatusTotal === undefined) expectedStatusTotal = page.total_count;
     else if (expectedStatusTotal !== page.total_count) return unknownFact("upstream_error");
     for (const item of page.statuses) {
       if (
         !entity(item, session.repoUrl, `/statuses/${sha}`) ||
         !isNonEmptyString(item.context) ||
+        contexts.has(item.context) ||
+        (item.id !== undefined && !isPositiveInt(item.id)) ||
         typeof item.state !== "string"
       ) {
         return unknownFact("upstream_error");
@@ -914,15 +927,14 @@ async function fetchChecksOnHead(session: ReadSession, target: CodeHostLiveFacts
       } else {
         return unknownFact("upstream_error");
       }
-      readStatusCount++;
+      contexts.add(item.context);
+      evidenceIds?.push(isPositiveInt(item.id) ? item.id : null);
       entries.push({ name: item.context, kind: "commit_status", status, conclusion });
     }
   }
-  if (expectedStatusTotal === undefined || readStatusCount !== expectedStatusTotal) {
+  if (expectedStatusTotal === undefined || contexts.size !== expectedStatusTotal) {
     return unknownFact(
-      expectedStatusTotal !== undefined && readStatusCount < expectedStatusTotal
-        ? "truncated_checks"
-        : "upstream_error",
+      expectedStatusTotal !== undefined && contexts.size < expectedStatusTotal ? "truncated_checks" : "upstream_error",
     );
   }
 
@@ -937,6 +949,7 @@ async function fetchChecksOnHead(session: ReadSession, target: CodeHostLiveFacts
     overall = "green";
   }
 
+  if (overall === "green" && !statusGreen) return unknownFact("upstream_error");
   return { status: "known", checks: { headSha: sha, overall, entries } };
 }
 
@@ -947,13 +960,20 @@ async function fetchPrState(session: ReadSession, target: CodeHostLiveFactsTarge
       : { status: "not_applicable" };
   }
   if (!session.hasPermission("pull_requests")) return unknownFact("missing_permission");
-  const { owner, name } = target.repo;
   const res = await session.get(`${session.repoUrl}/pulls/${target.prNumber}`);
   if (!res.ok) return unknownFact(mapErrorReason(res.error));
-  const { body } = res.value;
+  return parsePr(session, target.repo, target.prNumber, res.value.body);
+}
+
+export function parsePr(
+  session: ReadSession,
+  { owner, name }: CodeHostRepo,
+  prNumber: number,
+  body: unknown,
+): PrStateFact {
   if (
-    !entity(body, session.repoUrl, `/pulls/${target.prNumber}`) ||
-    body.number !== target.prNumber ||
+    !entity(body, session.repoUrl, `/pulls/${prNumber}`) ||
+    body.number !== prNumber ||
     (body.state !== "open" && body.state !== "closed") ||
     typeof body.merged !== "boolean" ||
     typeof body.draft !== "boolean" ||
@@ -972,11 +992,12 @@ async function fetchPrState(session: ReadSession, target: CodeHostLiveFactsTarge
     !entity(body.base.repo, session.repoUrl, "") ||
     !matchesFullName(body.base.repo.full_name, owner, name) ||
     typeof body.title !== "string" ||
-    (body.body !== null && typeof body.body !== "string")
+    !body.title.isWellFormed() ||
+    (body.body !== null && (typeof body.body !== "string" || !body.body.isWellFormed()))
   ) {
     return unknownFact("upstream_error");
   }
-  const normalized = normalizePrText({ title: body.title, body: body.body ?? "" });
+  const normalized = normalizePrText({ title: body.title, body: splitOperation(body.body ?? "").body });
   const representationDigest = prRepresentationDigest({
     head: body.head.ref,
     base: body.base.ref,
@@ -986,7 +1007,7 @@ async function fetchPrState(session: ReadSession, target: CodeHostLiveFactsTarge
   return {
     status: "known",
     pr: {
-      prNumber: target.prNumber,
+      prNumber,
       state: body.state,
       merged: body.merged,
       draft: body.draft,
@@ -1175,3 +1196,19 @@ async function readFacts(
     headIncludesBase,
   });
 }
+
+export {
+  entity,
+  fetchBranchProtection,
+  fetchChecksOnHead,
+  fetchHeadIncludesBase,
+  fetchRepoVisibility,
+  fetchWorkflowFilesAtCommit,
+  gitObject,
+  is404,
+  isPositiveInt,
+  isTimeout,
+  lookupBranchRef,
+  matchesFullName,
+  matchesUrl,
+};
