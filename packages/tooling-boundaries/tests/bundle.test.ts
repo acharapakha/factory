@@ -56,3 +56,24 @@ test("C7 starts a fresh worker after an idle exit", async (t) => {
   assert.equal(next.state, "passed", JSON.stringify(next.outcomes));
   assert.equal(workers.length, 2);
 });
+
+// Why: generated validators grow with the contracts. Size alone must not make them unreadable,
+// and a forbidden name at the very end of such a file must still be found.
+test("C7 reads a large generated file to its end", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "boundaries-large-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // Without a workflow zone nothing is bundled, so only the scan runs.
+  for (const path of ["pnpm-workspace.yaml", "packages/kernel"])
+    cpSync(join(FIXTURES_DIR, "clean", path), join(root, path), { recursive: true });
+  const file = join(root, "packages/kernel/src/generated.js");
+  const code = "a(b, c);\n".repeat(60_000);
+
+  writeFileSync(file, code);
+  const large = await runGate(root, ["C7"]);
+  assert.equal(large.state, "passed", JSON.stringify(large.outcomes));
+
+  writeFileSync(file, `${code}options["ignore" + "Modules"] = [];\n`);
+  const hidden = await runGate(root, ["C7"]);
+  assert.equal(hidden.state, "failed");
+  assert.match(JSON.stringify(hidden.outcomes), /generated\.js.*names the bundler's ignoreModules/);
+});
