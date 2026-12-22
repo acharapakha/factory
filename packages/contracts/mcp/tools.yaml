@@ -1,0 +1,358 @@
+# The MCP tool catalogue: one entry per tool, in the shape of urn:factory:tools:ToolCatalogueEntry:1.
+# outageSafe defaults to false. An entry with "pending: true" cannot be served yet: a shape it names is not
+# authored, or its input accepts a field the host must supply (an actor, project, fence, labels or approval).
+# The lint still applies every rule to it, but it stays out of documents/mcp-catalogue.v1.json, so no gateway
+# can serve it, until both hold and "pending" is removed. "contracts generate" writes the
+# catalogue; "contracts check --only tools" runs the lint.
+tools:
+  - name: pipeline_send
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:PipelineSendInput:1
+    outputSchemaId: urn:factory:tools:StagedMessage:1
+    owner: messaging
+    requiredScope: channel.send
+    actors: [run]
+    audience: run
+    idempotency: [T]
+    labels: [L, D]
+    reach: [local, project_inert]
+    effects: []
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+  - name: pipeline_ask
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:PipelineAskInput:1
+    outputSchemaId: urn:factory:tools:StagedQuestion:1
+    owner: messaging
+    requiredScope: channel.ask
+    actors: [run]
+    audience: run
+    idempotency: [T]
+    labels: [L, D, F]
+    reach: [local, project_inert]
+    effects: []
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+  - name: pipeline_read
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:PipelineReadInput:1
+    outputSchemaId: urn:factory:tools:DeliveryPage:1
+    owner: messaging
+    requiredScope: channel.read
+    actors: [run]
+    audience: run
+    idempotency: [R]
+    labels: [D]
+    reach: [local]
+    effects: []
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, cursor_expired]
+  - name: check_in
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:CheckInReport:1
+    outputSchemaId: urn:factory:tools:StagedReportReceipt:1
+    owner: check-in
+    requiredScope: run.check_in
+    actors: [run]
+    audience: run
+    idempotency: [T]
+    labels: [L]
+    reach: [local]
+    effects: []
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+  - name: get_work_context
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:GetWorkContextInput:1
+    outputSchemaId: urn:factory:evidence:WorkContext:1
+    owner: context
+    requiredScope: work.context.read
+    actors: [run]
+    audience: run
+    idempotency: [R]
+    labels: [D]
+    reach: [local, project_inert]
+    effects: []
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE]
+  - name: evidence_read
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:EvidenceReadInput:1
+    outputSchemaId: urn:factory:tools:EvidenceView:1
+    owner: context
+    requiredScope: evidence.read
+    actors: [run]
+    audience: run
+    idempotency: [R]
+    labels: [D]
+    reach: [local]
+    effects: []
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE]
+  - name: record_evidence
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:evidence:EvidenceBody:1
+    outputSchemaId: urn:factory:evidence:EvidenceAcceptance:1
+    owner: context
+    requiredScope: evidence.report
+    actors: [run]
+    audience: run
+    idempotency: [H]
+    labels: [L]
+    reach: [local]
+    effects: []
+    failures: [access_denied, attempt_superseded]
+    outageSafe: true
+  - name: knowledge_search
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:KnowledgeSearchInput:1
+    outputSchemaId: urn:factory:tools:KnowledgeRefs:1
+    owner: context
+    requiredScope: knowledge.read
+    actors: [run]
+    audience: run
+    idempotency: [R]
+    labels: [L, D]
+    reach: [local, project_inert]
+    effects: []
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE]
+  - name: propose_edit
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:ProposeEditInput:1
+    outputSchemaId: urn:factory:tools:ProposalReceipt:1
+    owner: context
+    requiredScope: knowledge.propose_edit
+    actors: [run]
+    audience: run
+    idempotency: [C]
+    labels: [L, D, F]
+    reach: [local]
+    effects: []
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT, stale_revision]
+  - name: usage_get
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:UsageGetInput:1
+    outputSchemaId: urn:factory:usage:SpendRollup:1
+    owner: accounting
+    requiredScope: usage.read
+    actors: [run]
+    audience: run
+    idempotency: [R]
+    labels: [D]
+    reach: [local]
+    effects: []
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE]
+  - name: lease_acquire
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:LeaseAcquireInput:1
+    outputSchemaId: urn:factory:tools:LeaseDisposition:1
+    owner: resources
+    requiredScope: lease.acquire
+    actors: [run]
+    audience: run
+    idempotency: [C]
+    labels: [L]
+    reach: [local]
+    effects: []
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+  - name: lease_queue_position
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:LeaseQueuePositionInput:1
+    outputSchemaId: urn:factory:tools:QueuePosition:1
+    owner: resources
+    requiredScope: lease.read
+    actors: [run]
+    audience: run
+    idempotency: [R]
+    labels: [D]
+    reach: [local]
+    effects: []
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE]
+  - name: lease_renew
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:LeaseRenewInput:1
+    outputSchemaId: urn:factory:tools:LeaseStatus:1
+    owner: resources
+    requiredScope: lease.renew
+    actors: [run]
+    audience: run
+    idempotency: [C]
+    labels: [L]
+    reach: [local]
+    effects: []
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+  - name: lease_release
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:LeaseReleaseInput:1
+    outputSchemaId: urn:factory:tools:LeaseStatus:1
+    owner: resources
+    requiredScope: lease.release
+    actors: [run]
+    audience: run
+    idempotency: [C]
+    labels: [L]
+    reach: [local]
+    effects: []
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+  - name: lease_list
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:LeaseListInput:1
+    outputSchemaId: urn:factory:tools:LeasePage:1
+    owner: resources
+    requiredScope: lease.read
+    actors: [run]
+    audience: run
+    idempotency: [R]
+    labels: [D]
+    reach: [local]
+    effects: []
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE]
+  - name: lease_force_release
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:LeaseForceReleaseInput:1
+    outputSchemaId: urn:factory:tools:LeaseStatus:1
+    owner: resources
+    requiredScope: lease.force_release
+    actors: [human]
+    audience: human
+    idempotency: [C]
+    labels: [L, F]
+    reach: [local]
+    effects: []
+    failures: [access_denied, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+  - name: resource_register
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:ResourceRegisterInput:1
+    outputSchemaId: urn:factory:tools:ResourceRef:1
+    owner: resources
+    requiredScope: resource.register
+    actors: [human]
+    audience: administrator
+    idempotency: [C]
+    labels: [L, F]
+    reach: [local]
+    effects: []
+    failures: [access_denied, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+  - name: request_approval
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:RequestApprovalInput:1
+    outputSchemaId: urn:factory:tools:ApprovalRef:1
+    owner: human-desk
+    requiredScope: approval.read
+    actors: [run]
+    audience: run
+    idempotency: [R]
+    labels: [D]
+    reach: [local]
+    effects: []
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE]
+  - name: request_human_step
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:RequestHumanStepInput:1
+    outputSchemaId: urn:factory:tools:HumanStepRef:1
+    owner: human-desk
+    requiredScope: handover.request
+    actors: [run]
+    audience: run
+    idempotency: [C]
+    labels: [L, F]
+    reach: [project_inert, outside]
+    effects: []
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+  - name: propose_git_push
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:ProposeGitPushInput:1
+    outputSchemaId: urn:factory:tools:ProposalReceipt:1
+    owner: broker
+    requiredScope: effect.propose.push
+    actors: [run]
+    audience: run
+    idempotency: [C, O]
+    labels: [L, F]
+    reach: [project_inert, project_active, outside]
+    effects: [git_push]
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+  - name: propose_open_pr
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:ProposeOpenPrInput:1
+    outputSchemaId: urn:factory:tools:ProposalReceipt:1
+    owner: broker
+    requiredScope: effect.propose.pr
+    actors: [run]
+    audience: run
+    idempotency: [C, O]
+    labels: [L, F]
+    reach: [project_inert, project_active, outside]
+    effects: [open_pr]
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+  - name: propose_plan_publication
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:ProposePlanPublicationInput:1
+    outputSchemaId: urn:factory:tools:ProposalReceipt:1
+    owner: intake
+    requiredScope: effect.propose.plan
+    actors: [run]
+    audience: run
+    idempotency: [C, O]
+    labels: [L, F]
+    reach: [project_inert, outside]
+    effects: [plan_publication]
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+  - name: propose_artifact_publish
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:ProposeArtifactPublishInput:1
+    outputSchemaId: urn:factory:tools:ProposalReceipt:1
+    owner: broker
+    requiredScope: effect.propose.artifact
+    actors: [run]
+    audience: run
+    idempotency: [C, O]
+    labels: [L, F]
+    reach: [project_inert, project_active, outside]
+    effects: [artifact_publish]
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+  - name: propose_deploy
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:ProposeDeployInput:1
+    outputSchemaId: urn:factory:tools:ProposalReceipt:1
+    owner: broker
+    requiredScope: effect.propose.deploy
+    actors: [run]
+    audience: run
+    idempotency: [C, O]
+    labels: [L, F]
+    reach: [project_active, outside]
+    effects: [deploy]
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+  - name: propose_release
+    pending: true
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:ProposeReleaseInput:1
+    outputSchemaId: urn:factory:tools:ProposalReceipt:1
+    owner: promotion
+    requiredScope: releases.propose
+    actors: [run]
+    audience: run
+    idempotency: [C, O]
+    labels: [L, F]
+    reach: [local]
+    effects: [release]
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]

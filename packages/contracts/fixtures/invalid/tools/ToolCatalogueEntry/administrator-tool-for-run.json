@@ -5,7 +5,7 @@
     "inputSchemaId": "urn:factory:security:EffectDeclaration:1",
     "outputSchemaId": "urn:factory:tools:LeaseDisposition:1",
     "owner": "resources",
-    "requiredScope": "lease.force_release",
+    "requiredScope": "resource.register",
     "actors": ["run"],
     "audience": "administrator",
     "idempotency": ["C"],
