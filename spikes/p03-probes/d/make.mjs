@@ -163,4 +163,22 @@ write("http.urn-rev-instant-pattern.json", http(urnRev));
 const bundledRev = clone(schemas);
 bundledRev.Instant_v1.pattern = "^\\d{4}-\\d{2}-\\d{2}$";
 write("http.instant-pattern.json", http(bundledRev));
+// HTTP only: an optional response field added to a closed object.
+const added = clone(schemas);
+added.RunView_v1.properties.progress = { type: "integer" };
+write("http.response-optional-field-added.json", http(added));
+// Open enum (x-factory-open): `enum` with a boolean marker, and the x-extensible-enum array form oasdiff reads.
+const openFlag = clone(schemas);
+openFlag.RunView_v1.properties.state["x-extensible-enum"] = true;
+write("http.open-flag-base.json", http(openFlag));
+const openFlagRev = clone(openFlag);
+openFlagRev.RunView_v1.properties.state.enum.push("paused");
+write("http.open-flag-enum-addition.json", http(openFlagRev));
+const openArr = clone(schemas);
+openArr.RunView_v1.properties.state["x-extensible-enum"] = openArr.RunView_v1.properties.state.enum;
+delete openArr.RunView_v1.properties.state.enum;
+write("http.open-array-base.json", http(openArr));
+const openArrRev = clone(openArr);
+openArrRev.RunView_v1.properties.state["x-extensible-enum"] = [...openArr.RunView_v1.properties.state["x-extensible-enum"], "paused"];
+write("http.open-array-enum-addition.json", http(openArrRev));
 console.log(Object.keys(changes).length, "changes written");

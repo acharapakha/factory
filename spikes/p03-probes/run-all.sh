@@ -41,6 +41,9 @@ run d-oasdiff.txt "$OASDIFF" changelog --level INFO -f singleline d/docs/http.ba
 run d-oasdiff.txt "$OASDIFF" breaking --fail-on WARN --severity-levels d/severity-levels.txt -f singleline \
   d/docs/http.base.json d/docs/http.removed-response-field.json
 run d-oasdiff.txt "$OASDIFF" breaking --fail-on WARN -f singleline d/docs/http.base.json d/docs/http.instant-pattern.json
+run d-oasdiff.txt "$OASDIFF" breaking --fail-on WARN -f singleline d/docs/http.base.json d/docs/http.response-optional-field-added.json
+run d-oasdiff.txt "$OASDIFF" breaking --fail-on WARN -f singleline d/docs/http.open-flag-base.json d/docs/http.open-flag-enum-addition.json
+run d-oasdiff.txt "$OASDIFF" breaking --fail-on WARN -f singleline d/docs/http.open-array-base.json d/docs/http.open-array-enum-addition.json
 run d-oasdiff.txt "$OASDIFF" breaking --fail-on WARN -f singleline d/docs/http.urn-base.json d/docs/http.urn-rev-instant-pattern.json
 
 run e-asyncapi.txt node e/probe.ts strict
