@@ -3,4 +3,5 @@ export { FIXTURES_DIR, type FixtureMode, type FixtureResult, runFixtures } from 
 export { type CheckOutcome, formatRun, type GateRun, runGate } from "./gate.ts";
 export { GENERATED_DIR, staleFiles, writeGenerated } from "./generate.ts";
 export { REGISTRY } from "./parity.ts";
+export { checkProtectedOwners, GENERATED_PATHS, PROTECTED_GLOBS, protectedSummary } from "./protected.ts";
 export { KINDS, type Kind } from "./workspace.ts";

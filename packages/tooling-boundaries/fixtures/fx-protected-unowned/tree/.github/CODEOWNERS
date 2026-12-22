@@ -1,0 +1,7 @@
+# Fixture: every protected glob (C10) has an owner.
+/packages/tooling-boundaries/** @fixture-owner
+/.dependency-cruiser.cjs @fixture-owner
+/biome.json @fixture-owner
+/packages/contracts/schemas/** @fixture-owner
+/.github/** @fixture-owner
+/evals/** @fixture-owner

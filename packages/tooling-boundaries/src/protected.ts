@@ -1,0 +1,124 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join, matchesGlob } from "node:path";
+import type { Finding } from "./checks.ts";
+
+/**
+ * Paths whose change loosens or redefines a boundary (spec §10.6). Each needs a
+ * CODEOWNERS line of its own, and the `boundaries` job summary lists every one a PR changes.
+ */
+export const PROTECTED_GLOBS = [
+  "**/CHARTER.md",
+  "packages/tooling-boundaries/**",
+  ".dependency-cruiser.cjs",
+  "biome.json",
+  "packages/contracts/schemas/**",
+  ".github/**",
+  "evals/**",
+] as const;
+
+/** Files the generator writes: their diff is the effective rule change, shown in full. */
+export const GENERATED_PATHS = ["packages/tooling-boundaries/generated"] as const;
+
+export const CODEOWNERS = ".github/CODEOWNERS";
+
+/** GitHub's limit for one step summary is 1 MiB; the diff is cut well below it. */
+const MAX_DIFF_BYTES = 512 * 1024;
+
+interface OwnersLine {
+  readonly line: number;
+  readonly pattern: string;
+  readonly owners: readonly string[];
+}
+
+function parseCodeowners(text: string): OwnersLine[] {
+  return text.split("\n").flatMap((raw, index): OwnersLine[] => {
+    const [pattern, ...owners] = raw.replace(/#.*$/, "").trim().split(/\s+/);
+    if (pattern === undefined || pattern === "") return [];
+    return [{ line: index + 1, pattern, owners: owners.filter((o) => o.includes("@")) }];
+  });
+}
+
+/** A CODEOWNERS pattern written for a glob: the glob itself, anchored at the root or not. */
+const isLineFor = (glob: string, pattern: string): boolean => pattern === glob || pattern === `/${glob}`;
+
+/**
+ * C10: every protected glob has a CODEOWNERS line of its own with an owner, and no
+ * owner-less line comes after it (CODEOWNERS applies the last matching line).
+ */
+export function checkProtectedOwners(root: string): Finding[] {
+  const findings: Finding[] = [];
+  const add = (detail: string): void => {
+    findings.push({ check: "C10", rule: "protected-glob-unowned", file: CODEOWNERS, detail });
+  };
+  const path = join(root, CODEOWNERS);
+  const lines = existsSync(path) ? parseCodeowners(readFileSync(path, "utf8")) : [];
+  let firstProtected = Number.POSITIVE_INFINITY;
+  for (const glob of PROTECTED_GLOBS) {
+    const own = lines.filter((l) => isLineFor(glob, l.pattern)).at(-1);
+    if (own === undefined) {
+      add(`protected glob ${glob} has no line. Add "/${glob} <owner>"`);
+    } else if (own.owners.length === 0) {
+      add(`line ${own.line} "${own.pattern}" names no owner for protected glob ${glob}. Add an owner`);
+    } else {
+      firstProtected = Math.min(firstProtected, own.line);
+    }
+  }
+  for (const l of lines) {
+    if (l.line > firstProtected && l.owners.length === 0 && !PROTECTED_GLOBS.some((g) => isLineFor(g, l.pattern))) {
+      add(
+        `line ${l.line} "${l.pattern}" has no owner and comes after a protected line, so it can remove that line's owner. Move it above the protected lines`,
+      );
+    }
+  }
+  return findings;
+}
+
+function git(root: string, args: readonly string[]): string {
+  return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+}
+
+/** A code fence longer than any backtick run in `text`, so the text cannot close it. */
+function fence(text: string): string {
+  const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+  return "`".repeat(Math.max(3, longest + 1));
+}
+
+/**
+ * The job summary for C10, as Markdown: every protected path changed between `base` and
+ * HEAD, then the diff of the generated files. `base` must be a revision, not an option.
+ */
+export function protectedSummary(root: string, base: string): string {
+  if (base.startsWith("-")) throw new Error(`--base ${base} is not a revision`);
+  const changed = git(root, ["diff", "--name-only", "--no-renames", "-z", "--end-of-options", base, "HEAD", "--"])
+    .split("\0")
+    .filter((p) => p !== "");
+  const hits = changed.filter((p) => PROTECTED_GLOBS.some((glob) => matchesGlob(p, glob)));
+  const lines = ["## Protected paths (C10)", ""];
+  if (hits.length === 0) {
+    lines.push("No protected paths changed.");
+    return lines.join("\n");
+  }
+  const list = hits.join("\n");
+  lines.push(
+    `This change touches ${hits.length} protected path${hits.length === 1 ? "" : "s"}; it needs the owner's review.`,
+    "",
+    fence(list),
+    list,
+    fence(list),
+    "",
+    "### Generated diff",
+    "",
+  );
+  let diff = git(root, ["diff", "--no-renames", "--end-of-options", base, "HEAD", "--", ...GENERATED_PATHS]);
+  if (diff === "") {
+    lines.push("The generated files did not change.");
+    return lines.join("\n");
+  }
+  if (Buffer.byteLength(diff) > MAX_DIFF_BYTES) {
+    diff = `${Buffer.from(diff).subarray(0, MAX_DIFF_BYTES).toString("utf8")}\n… cut at ${MAX_DIFF_BYTES} bytes; run git diff locally for the rest.`;
+  }
+  const f = fence(diff);
+  lines.push(`${f}diff`, diff.trimEnd(), f);
+  return lines.join("\n");
+}

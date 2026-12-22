@@ -1,5 +1,6 @@
 import { type CheckId, checkCharters, checkDevOnlyDependencies, type Finding } from "./checks.ts";
 import { checkParity } from "./parity.ts";
+import { checkProtectedOwners } from "./protected.ts";
 import { discover, type Unit } from "./workspace.ts";
 
 export type CheckOutcome =
@@ -18,6 +19,7 @@ const RUN: Record<CheckId, (root: string, units: readonly Unit[]) => readonly Fi
   C1: checkCharters,
   C2: checkParity,
   C9: checkDevOnlyDependencies,
+  C10: checkProtectedOwners,
 };
 
 /** Runs the given checks over the workspace at `root`. Every check runs, so one run lists every finding. */

@@ -94,7 +94,10 @@ test("check prints one line per finding and the same finding as JSON, and exits 
       text.stdout,
       /^C9 dev-only-in-runtime-deps apps\/api\/package\.json: dependencies lists @fixture\/testkit, a dev-only testkit unit\. Move it to devDependencies$/m,
     );
-    assert.match(text.stdout, /^boundaries failed: C1 passed \(7 units\), C2 failed, C9 failed$/m);
+    assert.match(
+      text.stdout,
+      /^boundaries failed: C1 passed \(7 units\), C2 failed, C9 failed, C10 passed \(7 units\)$/m,
+    );
 
     const json = boundaries("check", "--only", "C9", "--json", "--root", dir);
     assert.equal(json.status, 1);
@@ -125,7 +128,7 @@ test("a check with no workspace to read is unavailable and fails", () => {
     const run = boundaries("check", "--root", empty);
     assert.equal(run.status, 1);
     assert.match(run.stdout, /^C1 unavailable: no pnpm-workspace\.yaml in /m);
-    assert.match(run.stdout, /^boundaries failed: C1 unavailable, C2 unavailable, C9 unavailable$/m);
+    assert.match(run.stdout, /^boundaries failed: C1 unavailable, C2 unavailable, C9 unavailable, C10 unavailable$/m);
   } finally {
     rmSync(empty, { recursive: true, force: true });
   }
