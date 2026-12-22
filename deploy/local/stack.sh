@@ -11,8 +11,8 @@ case "$cmd" in
 esac
 shift
 [[ ${COMPOSE_PROJECT_NAME-unset} != "" ]] || fail "empty COMPOSE_PROJECT_NAME"
-# An overlay's name can hide an empty .env assignment in the merged config.
-if [[ -f .env ]]; then docker compose -f compose.yaml config -q; fi
+# An overlay's name can hide an empty project name from an env file.
+if [[ -f .env || -n ${COMPOSE_ENV_FILES:-} ]]; then docker compose -f compose.yaml config -q; fi
 
 # Compose owns file selection and interpolation. Keep credentials out of argv.
 plan=$(docker compose config --format json | node -e '
@@ -36,18 +36,15 @@ plan=$(docker compose config --format json | node -e '
   }
   if (command === "up" || command === "check") {
     for (const [service, spec] of Object.entries(services)) {
+      if (spec.network_mode === "host") fail(service + " must not use host networking");
       for (const port of spec.ports ?? []) {
         if (port.host_ip !== "127.0.0.1") fail(service + ":" + port.target + " must bind 127.0.0.1");
       }
     }
-    const job = services.migrate;
-    if (job && (job.network_mode || Object.keys(job.networks ?? {}).join() !== "data"))
-      fail("migrate must use only the data network");
   }
-  const standalone = services.migrate && !Object.values(services).some(s => s.depends_on?.migrate);
-  console.log(name, standalone ? "standalone" : "normal", ...Object.keys(services));
+  console.log(name, ...Object.keys(services));
 ' "$cmd")
-read -r project mode services <<<"$plan"
+read -r project services <<<"$plan"
 read -r -a active <<<"$services"
 
 # An interrupted wait must not leave the partially started project running.
@@ -63,7 +60,7 @@ cancel() {
 }
 
 is_job() {
-  case "$1" in postgres-bootstrap|temporal-schema|temporal-namespace|nats-bootstrap|migrate) return 0 ;; esac
+  case "$1" in postgres-bootstrap|temporal-schema|temporal-namespace|nats-bootstrap) return 0 ;; esac
   return 1
 }
 
@@ -95,17 +92,6 @@ case "$cmd" in
     done
     (( ${#targets[@]} )) || fail "no long-running services"
     start -d --wait --wait-timeout 300 "${targets[@]}"
-    # Without a dependent, --wait treats a completed one-shot as a stopped service.
-    if [[ "$mode" == standalone ]]; then
-      start -d --no-deps migrate
-      while true; do
-        status=$(docker compose ps -a --format '{{.ExitCode}} {{.State}}' migrate)
-        [[ "$status" != "0 exited" ]] || break
-        [[ "$status" == *" running" && $SECONDS -lt 300 ]] ||
-          fail "migrate did not finish cleanly ($status). See pnpm stack:logs migrate"
-        sleep 1
-      done
-    fi
     ;;
   down|reset)
     runtime=".runtime/$project"

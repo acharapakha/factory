@@ -36,15 +36,7 @@ for (const override of [false, true]) {
 COMPOSE_PROJECT_NAME=\${BRANCH}
 COMPOSE_FILE=compose.yaml:overlay.yaml
 POSTGRES_PORT=15432`,
-          `
-services:
-  migrate:
-    image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
-    security_opt: ["no-new-privileges:true"]
-    cap_drop: [ALL]
-    networks: [data]
-    entrypoint: ["true"]
-`,
+          "name: ignored\n",
         )
       : render(t);
     checkCompose(doc, project, override);

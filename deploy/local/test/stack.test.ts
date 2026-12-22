@@ -29,21 +29,17 @@ cd "$FIXTURE"
 if [[ $1 == compose ]]; then shift; fi
 [[ ! -f "fail-$1" ]] || exit 42
 case "$1" in
+  -f) ! grep -qx 'COMPOSE_PROJECT_NAME=' "\${COMPOSE_ENV_FILES:-.env}" ;;
   config) cat config.json ;;
   port) echo "127.0.0.1:12345" ;;
   inspect) exit 42 ;;
   up)
     touch running
-    if [[ " $* " == *" migrate "* ]]; then
-      [[ "$*" != *--wait* ]] || exit 1
-      touch migrated
-    fi
     if [[ -f block ]]; then exec sleep 15; fi
     [[ ! -f unhealthy ]] ;;
   ps)
     if [[ -f unhealthy ]]; then echo 'temporal|running|0|unhealthy'
     elif [[ "$*" == *Health* ]]; then echo healthy
-    elif [[ "$*" == *migrate* && -f failed-job ]]; then echo '1 exited'
     elif [[ "$*" == *ExitCode* ]]; then echo '0 exited'
     elif [[ -f running ]]; then echo container; fi ;;
   down)
@@ -66,6 +62,7 @@ esac
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${dir}:${process.env.PATH}`, FIXTURE: dir };
   delete env.COMPOSE_PROJECT_NAME;
   delete env.COMPOSE_FILE;
+  delete env.COMPOSE_ENV_FILES;
   const script = path("stack.sh");
   const render = (services: object, volumes: object = { db: { name: "blue_db" } }) =>
     put("config.json", JSON.stringify({ name: "blue", services, volumes }));
@@ -100,6 +97,14 @@ test("up rejects missing and wildcard host IPs before starting containers", (t) 
   }
 });
 
+test("up rejects host networking even without published ports", (t) => {
+  const { run, render, has } = stack(t);
+  assert.equal(run("down").status, 0);
+  render({ postgres: {}, debug: { network_mode: "host" } });
+  assert.notEqual(run("up").status, 0);
+  assert.ok(!has("running"));
+});
+
 // A missing inspection must not give the stack a clean bill of health.
 test("check stops when it cannot inspect a live port binding", (t) => {
   const { render, run } = stack(t);
@@ -119,20 +124,6 @@ test("cleanup fails on listing errors or a surviving project network", (t) => {
   }
 });
 
-// No dependent starts or waits for this job. It must not reach orchestration.
-test("up runs standalone migrate only on data", (t) => {
-  const { run, render, has, put } = stack(t);
-  render({ postgres: {}, migrate: { networks: { data: null, orchestration: null } } });
-  assert.notEqual(run("up").status, 0);
-  assert.ok(!has("migrated"));
-  render({ postgres: {}, migrate: { networks: { data: null } } });
-  const result = run("up");
-  assert.equal(result.status, 0, result.stderr);
-  assert.ok(has("migrated"));
-  put("failed-job");
-  assert.match(run("up").stderr, /pnpm stack:logs migrate/);
-});
-
 // The rendered name can come from an overlay even without a shell override.
 test("down preserves data and reset removes only the rendered project's state", (t) => {
   const { run, has, put, render } = stack(t);
@@ -148,6 +139,14 @@ test("down preserves data and reset removes only the rendered project's state", 
 test("reset refuses an explicitly empty project", (t) => {
   const { env, run, has } = stack(t);
   env.COMPOSE_PROJECT_NAME = "";
+  assert.notEqual(run("reset").status, 0);
+  assert.ok(has("running") && has("blue_db"));
+});
+
+test("reset refuses an empty project in COMPOSE_ENV_FILES despite a named overlay", (t) => {
+  const { env, run, has, put } = stack(t);
+  env.COMPOSE_ENV_FILES = "dev.env";
+  put("dev.env", "COMPOSE_PROJECT_NAME=\nCOMPOSE_FILE=compose.yaml:overlay.yaml\n");
   assert.notEqual(run("reset").status, 0);
   assert.ok(has("running") && has("blue_db"));
 });

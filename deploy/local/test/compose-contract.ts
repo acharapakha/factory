@@ -45,8 +45,7 @@ const ports = {
 
 export function checkCompose(doc: RenderedCompose, project: string, override: boolean) {
   assert.equal(doc.name, project);
-  const expected: Record<string, string[]> = override ? { ...memberships, migrate: ["data"] } : memberships;
-  const networks = new Set(Object.values(expected).flat());
+  const networks = new Set(Object.values(memberships).flat());
   assert.deepEqual(new Set(Object.keys(doc.networks)), networks);
   for (const [key, network] of Object.entries(doc.networks)) {
     assert.equal(network.name, `${project}_${key}`);
@@ -59,10 +58,10 @@ export function checkCompose(doc: RenderedCompose, project: string, override: bo
     }
   }
 
-  assert.deepEqual(Object.keys(doc.services).sort(), Object.keys(expected).sort());
+  assert.deepEqual(Object.keys(doc.services).sort(), Object.keys(memberships).sort());
   const published: string[] = [];
   for (const [key, service] of Object.entries(doc.services)) {
-    assert.deepEqual(Object.keys(service.networks ?? {}).sort(), expected[key], key);
+    assert.deepEqual(Object.keys(service.networks ?? {}).sort(), memberships[key], key);
     assert.equal(service.network_mode, modes[key], key);
     assert.match(service.image, /:[\w.-]+@sha256:[0-9a-f]{64}$/, key);
     assert.ok(service.security_opt.includes("no-new-privileges:true"), key);
