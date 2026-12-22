@@ -1,0 +1,30 @@
+{
+  "value": {
+    "commandId": "cmd-1",
+    "name": "staging-chrome",
+    "kind": "browser_staging",
+    "capacity": 1,
+    "attributes": {
+      "region": "eu-west",
+      "tier": "staging"
+    },
+    "providerConnector": "resource-container",
+    "hooks": {
+      "reset": {
+        "hookId": "staging.reset",
+        "executionSite": "control",
+        "targetRef": "res-staging-1",
+        "declaredReach": "project_active",
+        "triggersExecutor": false,
+        "shipping": false,
+        "args": {
+          "profile": "chrome-clean"
+        },
+        "timeoutMs": 120000
+      }
+    },
+    "defaultTtlMs": 300000,
+    "maxTtlMs": 1800000,
+    "healthCheckIntervalMs": 60000
+  }
+}

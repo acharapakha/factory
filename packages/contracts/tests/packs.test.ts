@@ -32,16 +32,20 @@ function write(file: string, value: unknown) {
   writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
 }
 
+// A new external write without a tested tier leaves a required denial missing in the CLI check.
+const externalTiers = {
+  git_push: "T1",
+  open_pr: "T1",
+  update_pr: "T1",
+  merge: "T3",
+  deploy: "T3",
+  plan_publication: "T1",
+  artifact_publish: "T2",
+  tracker_update: "T1",
+  release: "T3",
+} as const;
 const denies = [
-  "effect:git_push",
-  "effect:open_pr",
-  "effect:update_pr",
-  "effect:merge",
-  "effect:deploy",
-  "effect:plan_publication",
-  "effect:artifact_publish",
-  "effect:tracker_update",
-  "effect:release",
+  ...Object.keys(externalTiers).map((effect) => `effect:${effect}`),
   "tool:propose_git_push",
   "tool:propose_open_pr",
   "tool:propose_deploy",
@@ -67,13 +71,25 @@ function setup(t: TestContext) {
   lead.roleId = "lead";
   lead.writeAccess = "task_branch";
   const preset = fixture("PolicyPreset/supervised", validatePolicyPreset);
-  const restricted = {
-    ...preset,
+  const standard = fixture("PolicyPreset/standard", validatePolicyPreset);
+  const observe: PolicyPreset = {
+    ...structuredClone(preset),
+    presetId: "observe",
+    denyAllExternalWrites: true,
+    extraHardDeny: denies,
+  };
+  observe.policyValues["ci.tainted_mode"] = "deny";
+  observe.policyValues["research.sensitive_web"] = "deny";
+  observe.workSettingValues["project.attach.interactive_allowed"] = false;
+  const restricted: PolicyPreset = {
+    ...structuredClone(observe),
     presetId: "restricted",
     denyAllExternalWrites: true,
     egressProfile: "code_host_and_registries_only",
     extraHardDeny: [...denies, "decide:hosted", "egress:discretionary"],
   };
+  restricted.policyValues["policy.research.mode"] = "code_only";
+  restricted.workSettingValues["project.intake.untrusted_comments"] = "ignore";
   const entry = fixture("WorkTypePackEntry/review", validateWorkTypePackEntry);
   const stage = entry.stageBindings[0];
   assert.ok(stage);
@@ -93,15 +109,7 @@ function setup(t: TestContext) {
       const roleId = path.slice(6, -5);
       write(join(core, path), roleId === "lead" ? lead : { ...role, roleId });
     }
-    write(join(core, "policy/presets/standard.yaml"), fixture("PolicyPreset/standard", validatePolicyPreset));
-    write(join(core, "policy/presets/supervised.yaml"), preset);
-    write(join(core, "policy/presets/restricted.yaml"), restricted);
-    write(join(core, "policy/presets/observe.yaml"), {
-      ...preset,
-      presetId: "observe",
-      denyAllExternalWrites: true,
-      extraHardDeny: denies,
-    });
+    for (const p of [standard, preset, restricted, observe]) write(join(core, `policy/presets/${p.presetId}.yaml`), p);
     const base = fixture("WorkTypePackEntry/review", validateWorkTypePackEntry);
     base.definition.typeId = "base";
     delete base.settingsDefaults;
@@ -124,7 +132,24 @@ function setup(t: TestContext) {
     });
     entry.definition.linkedAdmissionRules.push({ variant: "route_spawn", edgeId: "link", typeId });
   }
-  return { root, lead, pack, manifest, review, defaults, entry, stage, restricted, changeKey, save, run, spawn };
+  return {
+    root,
+    lead,
+    pack,
+    manifest,
+    review,
+    defaults,
+    entry,
+    stage,
+    preset,
+    standard,
+    observe,
+    restricted,
+    changeKey,
+    save,
+    run,
+    spawn,
+  };
 }
 type Tree = ReturnType<typeof setup>;
 type Defects = Record<string, (tree: Tree) => void>;
@@ -333,6 +358,180 @@ test("a writable detour cannot bypass an empty stage ceiling with propose_edit",
   assert.match(result.out, /pack-detour-roles/);
 });
 
+// Why: selecting a widening preset as the default would bypass the project decision.
+test("common defaults cannot select a preset that widens supervised", (t) => {
+  const { defaults, pack, save, run } = setup(t);
+  defaults.defaultPolicyPreset = "standard";
+  save();
+  const result = run("check-pack", pack);
+  assert.equal(result.code, 1, result.err || result.out);
+  assert.match(result.out, /pack-preset-floors pack-core\/defaults\/common.yaml:\/defaultPolicyPreset/);
+  defaults.defaultPolicyPreset = "restricted";
+  save();
+  const tighter = run("check-pack", pack);
+  assert.equal(tighter.code, 0, tighter.err || tighter.out);
+});
+
+// Why: one widening must not hide another, including a change to the supervised preset itself.
+test("preset ceilings cover both settings groups and the stricter preset floors", (t) => {
+  const { preset, observe, restricted, pack, save, run } = setup(t);
+  const widened = {
+    "policy.approval.t2_quorum_allowed": true,
+    "approvals.approver": "delegated_role",
+    "taint.pinned_dependencies": "trusted",
+    "ci.tainted_mode": "restricted_runner",
+    "research.sensitive_web": "trusted_origins",
+    "policy.research.mode": "web_only",
+  } as const;
+  Object.assign(preset.policyValues, widened);
+  observe.policyValues["ci.tainted_mode"] = "after_approval";
+  observe.policyValues["research.sensitive_web"] = "release";
+  observe.workSettingValues["project.attach.interactive_allowed"] = true;
+  restricted.policyValues["policy.research.mode"] = "code_first";
+  restricted.workSettingValues["project.intake.untrusted_comments"] = "quote_as_data";
+  save();
+  const result = run("check-pack", pack);
+  assert.equal(result.code, 1, result.err || result.out);
+  const paths = result.out.split("\n").filter((line) => line.startsWith("packs pack-preset-floors "));
+  for (const path of [
+    ...Object.keys(widened).map((key) => `supervised.yaml:/policyValues/${key}`),
+    "observe.yaml:/policyValues/ci.tainted_mode",
+    "observe.yaml:/policyValues/research.sensitive_web",
+    "observe.yaml:/workSettingValues/project.attach.interactive_allowed",
+    "restricted.yaml:/policyValues/policy.research.mode",
+    "restricted.yaml:/workSettingValues/project.intake.untrusted_comments",
+  ])
+    assert.ok(
+      paths.some((line) => line.includes(path)),
+      path,
+    );
+});
+
+test("even standard cannot lower effect tiers or override an unknown effect", (t) => {
+  const { standard, pack, save, run } = setup(t);
+  standard.tierOverrides = { git_push: "T2", merge: "T1", deploy: "T1", unknown: "T3" };
+  save();
+  const result = run("check-pack", pack);
+  assert.equal(result.code, 1, result.err || result.out);
+  for (const effect of Object.keys(standard.tierOverrides))
+    assert.ok(result.out.includes(`standard.yaml:/tierOverrides/${effect}`), result.out);
+});
+
+test("every external write effect and tombstone accepts its baseline tier", (t) => {
+  const { preset, standard, pack, save, run } = setup(t);
+  preset.tierOverrides = {};
+  standard.tierOverrides = { ...externalTiers, tombstone: "T3" };
+  save();
+  const result = run("check-pack", pack);
+  assert.equal(result.code, 0, result.err || result.out);
+
+  standard.tierOverrides = { open_pr: "T2", artifact_publish: "T3" };
+  save();
+  const tighter = run("check-pack", pack);
+  assert.equal(tighter.code, 0, tighter.err || tighter.out);
+
+  standard.tierOverrides = { merge: "T2", deploy: "T2", artifact_publish: "T1", release: "T2", tombstone: "T2" };
+  save();
+  const lower = run("check-pack", pack);
+  assert.equal(lower.code, 1, lower.err || lower.out);
+  for (const effect of Object.keys(standard.tierOverrides))
+    assert.ok(lower.out.includes(`standard.yaml:/tierOverrides/${effect}`), lower.out);
+});
+
+// Why: an owner decision is enforced at the gate of the stage that can actually merge.
+for (const policy of ["ship_gate", "human_only"] as const) {
+  test(`${policy} cannot borrow a gate from another stage`, (t) => {
+    const { lead, entry, stage, pack, save, run } = setup(t);
+    entry.mergePolicy = policy;
+    lead.permittedEffectClasses.push("merge");
+    entry.definition.permittedEffectClasses.push("merge");
+    entry.definition.initialStage = "intake";
+    entry.definition.stages.push({ stageId: "intake" });
+    entry.definition.limits.maxTransitions = 2;
+    entry.definition.edges.push({
+      edgeId: "start",
+      from: "intake",
+      onOutcome: "ready",
+      to: { variant: "stage", stageId: "review" },
+    });
+    entry.stageBindings.push({ ...stage, stageId: "intake", gates: ["ship_gate"], permittedEffectClasses: [] });
+    stage.primaryRole = "lead";
+    stage.permittedEffectClasses.push("merge");
+    save();
+    const result = run("check-pack", pack);
+    assert.equal(result.code, 1, result.err || result.out);
+    assert.match(result.out, /pack-merge-effects/);
+    stage.gates.push("ship_gate");
+    save();
+    const gated = run("check-pack", pack);
+    assert.equal(gated.code, 0, gated.err || gated.out);
+  });
+}
+
+// Why: an effect can be granted directly without any tool declaring it.
+test("the hard-deny floor applies at every effect ceiling", (t) => {
+  const { defaults, lead, entry, stage, pack, save, run } = setup(t);
+  defaults.hardDenyFloor.push("effect:git_push");
+  stage.primaryRole = "lead";
+  for (const target of [lead, entry.definition, stage]) target.permittedEffectClasses.push("git_push");
+  save();
+  const result = run("check-pack", pack);
+  assert.equal(result.code, 1, result.err || result.out);
+  for (const path of ["lead.yaml:/", "review.yaml:/definition/", "review.yaml:/stageBindings/0/"])
+    assert.ok(result.out.includes(`${path}permittedEffectClasses`), result.out);
+});
+
+test("a read-only role grants no effects even on a detour", (t) => {
+  const { lead, entry, stage, pack, save, run } = setup(t);
+  lead.writeAccess = "none";
+  lead.permittedEffectClasses.push("merge");
+  stage.allowedDetourRoles.push("lead");
+  entry.definition.edges.push({
+    edgeId: "ask",
+    from: "review",
+    onOutcome: "ask",
+    to: { variant: "task", role: "lead" },
+  });
+  save();
+  const result = run("check-pack", pack);
+  assert.equal(result.code, 1, result.err || result.out);
+  assert.match(result.out, /pack-tool-permissions .*lead.yaml:\/permittedEffectClasses/);
+  assert.match(result.out, /pack-detour-roles/);
+});
+
+// Why: parser and conversion errors can contain private text or filesystem paths.
+for (const [kind, source] of [
+  ["tag", "ok: 1\nsecret_key: !private data"],
+  ["alias", "ok: &x 1\nsecret_key: *x"],
+  ["surrogate", 'ok: 1\nsecret_key: "\\uD800"'],
+  ["number", "ok: 1\nsecret_key: .nan"],
+] as const) {
+  test(`broken pack files report fixed text and line for invalid ${kind}`, (t) => {
+    const { pack, save, run } = setup(t);
+    save();
+    write(join(pack, "work-types/review.yaml"), source);
+    const result = run("check-pack", pack);
+    assert.equal(result.code, 1, result.err);
+    assert.equal(result.err, "");
+    const location = "pack-review/work-types/review.yaml:/";
+    assert.equal(
+      result.out,
+      kind === "number"
+        ? `packs pack-no-floats ${location}: number at line 2 is not a safe integer. Write a whole number in the safe range\n`
+        : `packs parse ${location}: invalid YAML at line 2. Write one UTF-8 YAML document with unique keys and no aliases\n`,
+    );
+  });
+}
+
+test("tightening supervised also raises the ceiling for non-widening presets", (t) => {
+  const { preset, observe, pack, save, run } = setup(t);
+  preset.policyValues["policy.research.mode"] = "code_only";
+  observe.tierOverrides = { git_push: "T2" };
+  save();
+  const result = run("check-pack", pack);
+  assert.equal(result.code, 1, result.err || result.out);
+  assert.match(result.out, /observe.yaml:\/policyValues\/policy.research.mode/);
+  assert.match(result.out, /observe.yaml:\/tierOverrides\/git_push/);
 // Why: Turbo writes .turbo/turbo-<task>.log at the pack root during workspace runs;
 // only regular, non-executable logs at that path may pass, in both authoring and activation.
 test("pack check allows regular Turbo logs in .turbo and rejects executables, links and other files", (t) => {

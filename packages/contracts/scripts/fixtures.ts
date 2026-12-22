@@ -112,13 +112,13 @@ export function fixtures(root: string): readonly Finding[] {
             out.push(finding("malformed", rel, fixture, 'Write { "value": …, "projectId"?: …, "rejectedBy"?: … }'));
             continue;
           }
+          const ruleContext = {
+            ...(fixture.projectId === undefined ? {} : { projectId: fixture.projectId }),
+            schemaId: String(schema.schema.$id),
+          };
           const rejected = [
             ...(validate(fixture.value) ? [] : ["schema"]),
-            ...new Set(
-              checkRules(fixture.value, fixture.projectId === undefined ? {} : { projectId: fixture.projectId }).map(
-                (v) => v.rule,
-              ),
-            ),
+            ...new Set(checkRules(fixture.value, ruleContext).map((v) => v.rule)),
           ];
           const schemaError = validate.errors?.[0];
           const why =

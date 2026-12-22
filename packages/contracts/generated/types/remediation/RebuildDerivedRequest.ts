@@ -1,5 +1,4 @@
 import type { Causation } from "../common/Causation.ts";
-import type { Id } from "../common/Id.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 
 /**
@@ -7,6 +6,6 @@ import type { ProjectId } from "../common/ProjectId.ts";
  */
 export interface RebuildDerivedRequest {
   projectId: ProjectId;
-  scopeRef: Id;
+  scopeRef: string;
   causation: Causation;
 }

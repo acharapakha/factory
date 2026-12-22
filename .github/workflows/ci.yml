@@ -147,17 +147,11 @@ jobs:
         with:
           mode: none
       - run: docker compose -f deploy/local/compose.yaml config -q
-      - run: shellcheck deploy/local/check.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/test/*.sh
-      - run: pnpm stack:up
-      - run: pnpm stack:check
-      # The upgrade test starts its own stack, so stop this one first.
-      - run: pnpm stack:down --volumes
+      - run: shellcheck deploy/local/check.sh deploy/local/nats/*.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/test/*.sh
+      # Run stack:up and stack:check once, then test recovery with those accounts.
+      - run: deploy/local/test/nats.test.sh --stack
       # A volume from before the Postgres roles, with workflow data, upgrades in place.
       - run: deploy/local/test/upgrade.test.sh
-      - if: failure()
-        run: docker compose -f deploy/local/compose.yaml logs --no-color --tail 100
-      - if: always()
-        run: pnpm stack:down --volumes
 
   images:
     # Sandbox images (container profile requirements): build all four locally on the runner (nothing is pushed),
@@ -175,6 +169,7 @@ jobs:
         with:
           mode: restore
       - run: shellcheck images/build.sh images/sandbox-base/sandbox-entry images/sandbox-claude/claude
+      - run: for f in images/sandbox-agy/agy images/sandbox-agy/guard images/test/agy-sandbox.pl; do perl -cw "$f"; done
       - run: pnpm exec tsc -p images
       - name: audit the pinned CLI lockfiles
         run: |
@@ -182,6 +177,8 @@ jobs:
             (cd "$dir" && npm audit --audit-level low)
           done
       - run: images/build.sh
+      - name: load sandbox-agy's AppArmor profile (profile.json exceptions)
+        run: sudo apparmor_parser -r -W images/sandbox-agy/apparmor
       - run: node --test images/test/sandbox.test.ts
       - name: image sizes
         if: always()

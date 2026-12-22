@@ -50,7 +50,9 @@
     "policy_failover_next_profile",
     "attempt_replaced",
     "provider_down",
-    "commit_retry"
+    "commit_retry",
+    "journal_limit",
+    "recovery_exhausted"
   ],
   "transitions": [
     {
@@ -268,6 +270,17 @@
       "from": "recovering_handoff",
       "event": "run_fenced",
       "to": "stopping_handoff"
+    },
+    {
+      "from": "recovering_handoff",
+      "event": "journal_limit",
+      "to": "limit_hit",
+      "guard": "journal_matches"
+    },
+    {
+      "from": "recovering_handoff",
+      "event": "recovery_exhausted",
+      "to": "failover_handoff"
     }
   ]
 }

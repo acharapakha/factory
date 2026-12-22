@@ -1,0 +1,11 @@
+{
+  "value": {
+    "requestId": "req-1",
+    "resourceIds": ["res-1", "res-2"],
+    "itemId": "item-1",
+    "assignmentId": "asgn-1",
+    "runId": "run-1",
+    "priority": 100,
+    "position": 2
+  }
+}

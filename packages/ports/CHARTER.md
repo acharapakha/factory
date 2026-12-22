@@ -6,10 +6,20 @@ owner: core
 imports: []
 external: []
 entries:
+  - ./attach-view
+  - ./attach-view/conformance
+  - ./step-up
+  - ./step-up/conformance
   - ./secret-store
   - ./secret-store/conformance
   - ./worker-runtime
   - ./worker-runtime/conformance
+  - ./container-runtime
+  - ./container-runtime/conformance
+  - ./work-source
+  - ./work-source/conformance
+  - ./code-host
+  - ./code-host/conformance
 ---
 
 # ports (module)
@@ -24,6 +34,13 @@ The typed contracts the factory uses for any product a user might swap: trackers
 
 ## Interface
 
+- `./attach-view` exposes `AttachView`. A host starts a private view, appends validated metadata and opens read-only terminals under a continuously verified grant. Handles are local. Close and stop are idempotent.
+- `./attach-view/conformance` registers `attachViewConformance(label, open)` with synthetic grants and real terminals. It checks isolation, bounded display, input rejection, renewal and teardown.
+- `./step-up` exposes the `StepUp` port for one authenticated owner. `capabilities()` identifies the connector and `health()` checks readiness without changing owner state.
+  - `challenge(approvalId, aggregateDigest)` returns a challenge ID on success. `verify(challengeId, code, expectedDigest)` returns a `StepUpRef` bound to that challenge, approval and digest. Both use `StepUpResult`. No answer or seed leaves the port.
+  - Wrong answers, replays and digest mismatches count across all challenges. `attemptsLeft` reports the owner's remaining attempts. The fifth consecutive failure closes all challenges and locks the owner for fifteen minutes. Only that call signals an owner notice. Success or lock expiry resets the count.
+  - Challenges expire after five minutes. Opening a challenge closes all expired challenges. A wall clock correction cannot extend a challenge or alter the lock duration. Issue and verification serialize across the owner. Only the winning answer spends a credential.
+- `./step-up/conformance` exposes `stepUpConformance(label, open, { validCode, otherCode, seed })`. Each case gets a fresh binding with a controlled clock and two distinct valid answers. The suite checks races, read-only health and disclosure of either answer or the fixture seed in results, errors and output.
 - `./secret-store`: the `SecretStore` port.
   - `capabilities()` declares the port, the connector and `atomicPut: true`; `health()` reports `ok` or `unavailable` with a reason that names no value.
   - `get(name)` returns the whole value as a `Secret`.
@@ -41,6 +58,35 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - `RuntimeEvent`: `session.started` first, then `assistant.text`, paired `tool.requested` and `tool.completed`, `usage` (an unreported count is absent, never zero), `rate_limit_observed`, and exactly one terminal event last: `turn.completed`, `turn.limit` or `error`; a refusal before the session opens is a lone `turn.limit` or `error`. Details are fixed codes (`REASON_CODE`), never raw output.
   - `RuntimeFault(errorClass, reason)` is the only failure a method throws before streaming; classes are `transient`, `auth`, `adapter_incompatible` and `fatal`.
 - `./worker-runtime/conformance`: `workerRuntimeConformance(label, open)` registers the suite every worker-runtime connector must pass, given a factory for a runtime over synthetic pipes (`ConformanceRuntime`: the runtime, a spec, a session reference, a turn input, `play(scenario)` to arm what the next launch delivers, `launches()`, `running()` for processes not yet stopped, `launchEntered()` so a case can act during a launch without sleeping). It covers event order and one terminal, frames split at every byte, a limit (before or after the session opens), a second result, a resume with another native ID, an unpaired tool result, denied and failed tool calls, deceptive text, an unknown frame, bytes that are not UTF-8, a truncated stream, a failed exit after a result, no launch on start or resume, a single-use handle, no turn after close, breaking out of the iteration, interrupt and close, cancel during launch, and provider, health and capabilities. `workerRuntimeCases(open)` gives the same cases one by one and `orderProblem(events)` the order check, so tests can show a faulty runtime fails. Size limits (a frame, a turn, standard error) are not covered here: their cases come with the first connector, which has the real decoder and pipes they measure.
+- `./container-runtime`: the `ContainerRuntime` port for isolated agent sandboxes and project-scoped resource containers, plus pure lifecycle machines.
+  - `capabilities()` declares the port, connector, isolation model (`oci_container` or `microvm`) and supported security controls (`isolatedGateway`, `selectivePathUnmask`, `seccomp`, `appArmor`, `exec`, `resourceContainers`); `health()` reports live engine and security readiness or `unavailable`.
+  - Scoped operations require full `OwnershipScope` (`ContainerScope` for sandboxes and resources; `NetworkScope` for sandbox and resource networks) and safe identifiers (`SAFE_ID`), with operation-ID reconciliation (`reconcileNetwork`, `reconcileContainer`) and authoritative orphan cleanup (`listManaged`, `reapOrphans`).
+  - `ContainerRuntime` covers image inspection, isolated network lifecycle (`createNetwork`, `inspectNetwork`, `connectNetwork`, `disconnectNetwork`, `removeNetwork`), separate `createSandbox` and `createResource` methods, `start`, streaming `exec` (with `OutputScanner` for exact secret blocking and confirmed `cancel`), `wait`, `stop`, `remove`, `inspect` and resource-only `logs`.
+  - Every fallible call returns `ContainerRuntimeResult<T>` over the closed `ContainerRuntimeError` union; `ContainerExit` reports exit codes and sticky `oomKillSeen` without signal names.
+  - `transitionNetwork(state, event)` and `transitionContainer(state, event)` are pure state-transition functions for `NetworkState` and `ContainerState`, failing closed with `invalid_state`, `invalid_spec`, `policy_violation` or `not_found`.
+- `./container-runtime/conformance`: `containerRuntimeConformance(label, open)` registers the black-box conformance suite every container-runtime connector must pass, given a factory for a fresh runtime fixture. It covers capabilities, live health and isolated-gateway readiness, isolated network lifecycle and in-use refusal (including stopped attachments), operation-ID reconciliation and duplicate-create refusal (including colliding joined-name scopes for networks and containers), sandbox and resource lifecycles with resource isolation, fixture-synchronized log readiness and hardening read-back (before and after start), fast stop right after start, immediate exit as `start_failed`, sandbox `logs` returning `unsupported`, exec out-of-memory attribution, harness config restoration across exec turns, confirmed exec cancellation, frame-driven sliding-window output scanning (every 2-frame split, 3-frame splits, stderr splits, secrets longer than fixed overlaps, over-window buffers, per-exec scanner overrides, and fixed-text `scan_unavailable` fail-closed), full ownership-scope refusal on every operation, authoritative orphan reaping (exact cutoff boundary and running protected containers staying running), lost-reply recovery (committed and uncommitted), and diagnostic canary redaction. What the suite does not prove:
+  - Engine-specific kernel enforcement details (actual seccomp, AppArmor, cgroup or firewall rules beyond what the fixture's `verifyHardening` and `probeUpstreamDns` probes execute).
+  - Live resource-limit enforcement under CPU, memory or PID pressure (only spec validation and OOM attribution via `triggerOom` are checked).
+  - Concurrency races or daemon crash recovery beyond the injected single-operation faults.
+  - Arbitrary live socket/pipe fragmentation, streaming backpressure, or incremental-flush latency (the suite verifies deterministic `emitFrames` boundaries and intact over-window delivery, not whether a connector streams incrementally vs buffering).
+  - Secret redaction for encodings outside the checked canary forms, binary or non-UTF-8 byte splits across chunks, or leaks inside container images and persistent volumes.
+  - Engine-specific name truncation or case-folding collisions outside the checked joined-name scope collisions.
+  - Cross-instance or multi-host isolation (every case runs against a single connector instance).
+- `./work-source`: the `WorkSource` effect port for issue trackers.
+  - `capabilities()` declares webhook, polling, client-supplied ID, per-revision authorship, blocking-relation and milestone support; `effectDeclarations()` declares the five write effect classes (`work_source_create_issue`, `work_source_update_issue`, `work_source_update_status`, `work_source_comment`, `work_source_create_relation`); `health()` reports workspace readiness without secret values.
+  - `render(destination, payload, labels)` deterministically renders and canonicalizes the complete dispatched fields (including `title`) under monotonic provenance labels, sanitizes or rejects unsafe constructs for untrusted-and-sensitive content, and embeds canonical markers; `liveFacts(target)` reads uncached `teamVisibility`, `audience` and `integrations`, failing closed to `"unknown"`.
+  - Reads (`getIssue`, `listIssues`, `listWorkflowStates`) enforce allowed-team scope (`not_found` across teams), map the seven `WorkflowStateCategory` values (failing closed on unknown categories), and emit per-revision `ObjectAuthorshipEvidence`.
+  - Inbound synchronization separates raw-byte HMAC webhook authentication (`authenticateWebhook`, deduplicated by signed bytes) from async team-scope resolution (`resolveWebhookScope`), alongside bounded-window Relay polling (`pollChanges`).
+  - Writes (`createIssue`, `updateIssue`, `updateIssueStatus`, `createComment`, `createBlockingRelation`) validate lowercase `UUID_V4` client IDs and rendered bytes, restrict relation mutations to `blocks` with bidirectional conflict checks, and reconcile through `probe()` without mapping errors to `absent`.
+- `./work-source/conformance`: `workSourceConformance(label, open)` registers the black-box suite every work-source connector must pass, covering capabilities, health, effect declarations, deterministic rendering and sanitization, uncached live facts, workflow states, team-scope isolation, authorship evidence, mutations, blocking-relation conflicts, probes, two-stage webhooks, multi-page polling, and secret-canary non-leakage.
+- `./code-host`: the `CodeHost` effect port.
+  - `capabilities()` declares the port, the connector, non-human service authentication, SHA-256 repository support, branch-protection verification support, and whether per-revision edit authorship is proven; `manifest()` returns the four effect declarations (`git_push`, `open_pr`, `update_pr`, and `merge` with `reach_floor: "project_active"`, `shipping: true`, and `absenceAuthoritativeAfter: "never"`); `health(repo?)` reports `ok` or `unavailable` naming no secret.
+  - `render(req)` deterministically renders a pull request payload against a strict `Destination` and mandatory `proposerLabels`, rejects spoofed factory markers, strips remote images, raw HTML and external links for untrusted-and-sensitive content, and returns a canonical SHA-256 representation digest.
+  - `liveFacts(target)` returns uncached `repo_visibility`, `audience`, `triggers_executor`, `integrations`, `ref_state`, `branch_protection`, `checks_on_head` and `pr_state`, failing closed to `unknown` whenever enumeration or access verification is incomplete.
+  - `pushBranch(req)`, `openPr(req)`, `updatePr(req)` and `mergePr(req)` perform atomic compare-and-swap pushes (40-hex SHA-1 and 64-hex SHA-256), idempotent pull request creation keyed by `operationId`, precondition-checked pull request updates (`expectedPreviousRepresentationDigest`), and pre-checked merges (refusing co-author trailers and exploratory `poc/*` merges or protected-branch pull requests); `probeRef`, `probePr` and `probeMerge` return `CodeHostProbeOutcome` (`CodeHostProbeObservation` or `CodeHostProbeFailure { code, retryable, reason }`).
+  - `getChecks`, `getPr`, `listPrReviews` and `listPrComments` read commit check summaries and pull request provenance with explicit `RevisionAuthorship` (`proven` or `unknown`); `verifyPocBranchProtection` audits required status-check protection for exploratory `poc/*` branches; `verifyWebhook` verifies host webhook authenticity in constant time and normalizes events without mutating state.
+  - Errors belong to the `CodeHostError` union (`invalid_spec`, `policy_violation`, `auth_failed`, `permission_denied`, `not_found`, `conflict`, `precondition_failed`, `rate_limited`, `ambiguous`, `unavailable`, `webhook_invalid`, `unsupported`) and carry no secret value.
+- `./code-host/conformance`: `codeHostConformance(label, open)` registers the black-box conformance suite every code-host connector must pass: capabilities and health, manifest floors and reach facts, deterministic `render` and untrusted-and-sensitive sanitization, atomic ref push (including stale non-null leases) and `probeRef`, exploratory `poc/*` refusal and protection audit, pull request lifecycle (stable `operationId` replay reconciliation, ambiguous historical match rejection, and `expectedPreviousRepresentationDigest` enforcement), pre-merge live-head/integrity checks, single-mutation merge replay and post-merge drift probes, fault-injected probe failures and lost write responses, uncached `liveFacts` and fail-closed authorship, host-neutral webhook verification, and zero secret leakage across output, every write/receipt, probes and errors.
 - Other ports join as entries when the parts that need them land.
 
 ## State

@@ -1,0 +1,42 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:HumanStepRequest:1
+title: HumanStepRequest
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Input to humanDesk.requestStep.v1: open or join a human step from a work item workflow, either via a
+  missing-credential route (with a closed reason code) or a reference to an agent preparation stored
+  over the API path. Carries no free text so secrets cannot enter workflow history. When
+  scope.assignmentId is present, it must equal assignmentId (rule assignment-consistent).
+type: object
+additionalProperties: false
+required: [scope, assignmentId, commandId, origin]
+properties:
+  scope: { $ref: "urn:factory:common:Scope:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  commandId: { $ref: "urn:factory:common:CommandId:1" }
+  origin:
+    type: object
+    discriminator: { propertyName: variant }
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant, bindingRef, effectClass, reason]
+        properties:
+          variant: { const: missing_credential }
+          bindingRef: { $ref: "urn:factory:common:Id:1" }
+          effectClass: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+          reason:
+            type: string
+            enum:
+              - missing_binding
+              - binding_unverified
+              - binding_failing
+              - credential_expired
+              - credential_revoked
+      - type: object
+        additionalProperties: false
+        required: [variant, preparationRef]
+        properties:
+          variant: { const: agent_request }
+          preparationRef: { type: string, format: uuid }

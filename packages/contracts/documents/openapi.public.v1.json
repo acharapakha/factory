@@ -1,0 +1,2477 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Factory public", "version": "1.0.0" },
+  "paths": {
+    "/versions": {
+      "get": {
+        "operationId": "GetVersions",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VersionsResponse_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": { "schema": { "$ref": "#/components/schemas/BootstrapProblem_v1" } }
+            }
+          }
+        },
+        "x-factory-actors": ["public"],
+        "x-factory-scope": "bootstrap",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": ["invalid_request"],
+        "security": []
+      }
+    },
+    "/v1/projects/{projectId}/work/{id}/context": {
+      "get": {
+        "operationId": "GetWorkContext",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } },
+          {
+            "name": "depth",
+            "in": "query",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/WorkContext_v1/properties/depth" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkContext_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "quarantined, redacted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old, transcript_expired",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["reader", "communicator"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "quarantined",
+          "redacted",
+          "transcript_expired"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/work/{id}/spend": {
+      "get": {
+        "operationId": "GetSpend",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/SpendRollup_v1/properties/scope" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SpendRollup_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["usage_reader"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/resources": {
+      "post": {
+        "operationId": "RegisterResource",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["resource_administrator"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "POLICY_STORE_UNAVAILABLE",
+          "quarantined"
+        ],
+        "x-factory-result": { "$ref": "#/components/schemas/ResourceRef_v1" },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CommandOfResourceRegisterInput_v1" } }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/resources/{resourceId}/retire": {
+      "post": {
+        "operationId": "RetireResource",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "resourceId", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["resource_administrator"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "POLICY_STORE_UNAVAILABLE"
+        ],
+        "x-factory-result": { "$ref": "#/components/schemas/ResourceStatus_v1" },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CommandOfResourceRetireInput_v1" } }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/leases": {
+      "post": {
+        "operationId": "AcquireLease",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, attempt_superseded",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["run_gateway"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "POLICY_STORE_UNAVAILABLE",
+          "attempt_superseded"
+        ],
+        "x-factory-result": { "$ref": "#/components/schemas/LeaseDisposition_v1" },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CommandOfLeaseAcquireInput_v1" } }
+          }
+        }
+      },
+      "get": {
+        "operationId": "ListLeases",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          {
+            "name": "resourceId",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/LeaseListInput_v1/properties/resourceId" }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/LeaseListInput_v1/properties/kind" }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/LeaseListInput_v1/properties/state" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/LeaseListInput_v1/properties/limit" }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/LeaseListInput_v1/properties/cursor" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LeasePage_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "attempt_superseded",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["reader", "run_gateway"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "attempt_superseded"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/leases/queue/{requestId}": {
+      "get": {
+        "operationId": "GetLeaseQueuePosition",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          {
+            "name": "requestId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/LeaseQueuePositionInput_v1/properties/requestId" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/QueuePosition_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "attempt_superseded",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["requesting_run", "resource_administrator"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "attempt_superseded"
+        ]
+      }
+    },
+    "/v1/projects/{projectId}/leases/{leaseId}/renew": {
+      "post": {
+        "operationId": "RenewLease",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "leaseId", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, attempt_superseded",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["holding_run"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "POLICY_STORE_UNAVAILABLE",
+          "attempt_superseded"
+        ],
+        "x-factory-result": { "$ref": "#/components/schemas/LeaseStatus_v1" },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CommandOfLeaseRenewInput_v1" } }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/leases/{leaseId}/release": {
+      "post": {
+        "operationId": "ReleaseLease",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "leaseId", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, attempt_superseded",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["holding_run"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "POLICY_STORE_UNAVAILABLE",
+          "attempt_superseded"
+        ],
+        "x-factory-result": { "$ref": "#/components/schemas/LeaseStatus_v1" },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CommandOfLeaseReleaseInput_v1" } }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/leases/{leaseId}/force-release": {
+      "post": {
+        "operationId": "ForceReleaseLease",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "leaseId", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, attempt_superseded",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["human_owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "POLICY_STORE_UNAVAILABLE",
+          "attempt_superseded"
+        ],
+        "x-factory-result": { "$ref": "#/components/schemas/LeaseStatus_v1" },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CommandOfLeaseForceReleaseInput_v1" } }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/commands/{commandId}": {
+      "get": {
+        "operationId": "GetCommand",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          {
+            "name": "commandId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/CommandId_v1" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["originator", "auditor"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE"
+        ]
+      }
+    }
+  },
+  "security": [{ "bearer": [] }],
+  "components": {
+    "securitySchemes": { "bearer": { "type": "http", "scheme": "bearer" } },
+    "schemas": {
+      "BootstrapProblem_v1": {
+        "title": "BootstrapProblem",
+        "description": "The authentication and version-negotiation error, served as application/problem+json (RFC 9457). Frozen at major 1 so a client of any age decodes it: it refers to no other family, and the bootstrap-frozen check allows no change but new code values and documentation. Its code is open: a client keeps an unknown code as a string.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "title", "status", "code", "retryable", "correlationId"],
+        "properties": {
+          "type": {
+            "description": "urn:factory:problem:<code>.",
+            "type": "string",
+            "format": "uri",
+            "pattern": "^urn:factory:problem:[A-Za-z][A-Za-z0-9_]{0,63}$"
+          },
+          "title": {
+            "description": "A short summary of the code; the same for every occurrence (RFC 9457 §3.1.3).",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "status": {
+            "description": "The HTTP status of the response that carries it.",
+            "type": "integer",
+            "minimum": 400,
+            "maximum": 599
+          },
+          "code": {
+            "description": "rate_limited is reserved; nothing produces it in major 1.",
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+            "x-factory-open": true,
+            "x-extensible-enum": [
+              "unauthenticated",
+              "client_too_old",
+              "unsupported_version",
+              "invalid_request",
+              "access_denied",
+              "rate_limited"
+            ]
+          },
+          "retryable": { "type": "boolean" },
+          "correlationId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+          "requestedMajor": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "minimumSupportedMajor": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "currentMajor": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "family": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+          "upgradeHint": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "retryAfterMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+        }
+      },
+      "VersionsResponse_v1": {
+        "title": "VersionsResponse",
+        "description": "The answer of the public, unversioned GET /versions: the majors served per family. Frozen at major 1 like BootstrapProblem, so a client of any age can find a major it speaks.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["bootstrap", "families"],
+        "properties": {
+          "bootstrap": { "const": 1 },
+          "families": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["family", "majors", "current", "deprecated"],
+              "properties": {
+                "family": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+                "majors": {
+                  "description": "Every major served, current and deprecated ones included.",
+                  "type": "array",
+                  "items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "x-factory-set": true
+                },
+                "current": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                "deprecated": {
+                  "type": "array",
+                  "items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "uniqueItems": true,
+                  "x-factory-set": true
+                }
+              }
+            }
+          }
+        }
+      },
+      "CommandDecline_v1": {
+        "title": "CommandDecline",
+        "description": "Why the consumer of an accepted command declined it (a stale precondition, an invalid transition or a closed target), and the recovery it permits: a reference to it, or explicitly none. Content-free, so a machine receipt carries it too.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "recovery"],
+        "properties": {
+          "code": { "$ref": "#/components/schemas/ProblemCode_v1" },
+          "recovery": {
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "recoveryRef"],
+                "properties": { "variant": { "const": "ref" }, "recoveryRef": { "$ref": "#/components/schemas/Id_v1" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant"],
+                "properties": { "variant": { "const": "none" } }
+              }
+            ]
+          }
+        }
+      },
+      "CommandDisposition_v1": {
+        "title": "CommandDisposition",
+        "description": "The disposition a stored command receipt holds: the states of the command receipt machine that a durably accepted command can be in. The other states (received, checking, rejected, conflict, replayed) are outcomes of one request and are never stored on a receipt; a matching retry returns the stored receipt.",
+        "type": "string",
+        "enum": ["accepted", "applied", "declined"]
+      },
+      "CommandReceipt_v1": {
+        "title": "CommandReceipt",
+        "description": "The stored disposition of an accepted project command, read with GET /commands/{commandId} or followed on the event stream. Its key is (instanceId, projectId, principalScopeId, commandId); the commandKey derived from that whole key (./digest commandKey) is the command's delivery identity, never the bare commandId. normalizedInputDigest is over { operationName, target, preconditions, payload } after defaults, without transport details, credentials, trace headers or retry counters. A declined receipt records why and the permitted recovery in decline, and only a declined one does; it has no resultingRef (rule receipt-disposition).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "instanceId",
+          "projectId",
+          "commandId",
+          "principalScopeId",
+          "operationName",
+          "normalizedInputDigest",
+          "originalSchemaId",
+          "actor",
+          "acceptedAt",
+          "disposition",
+          "causation",
+          "servingBuild"
+        ],
+        "properties": {
+          "instanceId": { "$ref": "#/components/schemas/Id_v1" },
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "principalScopeId": { "$ref": "#/components/schemas/Id_v1" },
+          "operationName": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,127}$" },
+          "normalizedInputDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
+          "originalSchemaId": {
+            "type": "string",
+            "pattern": "^urn:factory:[a-z][a-z0-9-]{0,63}:[A-Z][A-Za-z0-9]{0,63}:[1-9][0-9]{0,8}$"
+          },
+          "actor": { "$ref": "#/components/schemas/ActorRef_v1" },
+          "acceptedAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "disposition": { "$ref": "#/components/schemas/CommandDisposition_v1" },
+          "decline": { "$ref": "#/components/schemas/CommandDecline_v1" },
+          "resultingRef": { "$ref": "#/components/schemas/Ref_v1" },
+          "causation": { "$ref": "#/components/schemas/Causation_v1" },
+          "servingBuild": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "ActorRef_v1": {
+        "title": "ActorRef",
+        "description": "Who acted, derived from the authenticated context and never supplied by the caller. Delegation records the originating principal (onBehalfOf) and the intermediary (via) separately.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["instanceId", "actorId", "kind"],
+        "properties": {
+          "instanceId": { "$ref": "#/components/schemas/Id_v1" },
+          "actorId": { "$ref": "#/components/schemas/Id_v1" },
+          "kind": { "type": "string", "enum": ["human", "client", "run", "connector", "service", "instance"] },
+          "onBehalfOf": { "$ref": "#/components/schemas/Id_v1" },
+          "via": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "AssignmentId_v1": {
+        "title": "AssignmentId",
+        "description": "An assignment of a work item to an agent (kernel AssignmentId).",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+        "x-factory-brand": "AssignmentId"
+      },
+      "Causation_v1": {
+        "title": "Causation",
+        "description": "What caused a record: exactly one primary cause, or the root marker for ingress. Supporting observations are referenced separately.",
+        "type": "object",
+        "discriminator": { "propertyName": "variant" },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "commandId", "correlationId"],
+            "properties": {
+              "variant": { "const": "command" },
+              "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+              "correlationId": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "eventId", "correlationId"],
+            "properties": {
+              "variant": { "const": "event" },
+              "eventId": { "$ref": "#/components/schemas/Id_v1" },
+              "correlationId": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "requestId", "correlationId"],
+            "properties": {
+              "variant": { "const": "request" },
+              "requestId": { "$ref": "#/components/schemas/Id_v1" },
+              "correlationId": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "operationId", "correlationId"],
+            "properties": {
+              "variant": { "const": "operation" },
+              "operationId": { "$ref": "#/components/schemas/Id_v1" },
+              "correlationId": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "correlationId"],
+            "properties": { "variant": { "const": "root" }, "correlationId": { "$ref": "#/components/schemas/Id_v1" } }
+          }
+        ]
+      },
+      "CommandId_v1": {
+        "title": "CommandId",
+        "description": "A command's identity (kernel CommandId).",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+        "x-factory-brand": "CommandId"
+      },
+      "Digest_v1": {
+        "title": "Digest",
+        "description": "A SHA-256 digest: \"sha256:\" and 64 lowercase hex digits, over the RFC 8785 canonical JSON of a value or over raw bytes. A field that holds one says which with x-factory-digest.",
+        "type": "string",
+        "pattern": "^sha256:[0-9a-f]{64}$"
+      },
+      "Id_v1": {
+        "title": "Id",
+        "description": "An opaque identifier with no kernel brand. ASCII only, so a digest never depends on Unicode normalization.",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$"
+      },
+      "Instant_v1": {
+        "title": "Instant",
+        "description": "A UTC instant in its one spelling, exactly what Date.prototype.toISOString produces. The wire form is this string, not the kernel Instant (epoch milliseconds).",
+        "type": "string",
+        "format": "date-time",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+      },
+      "ItemId_v1": {
+        "title": "ItemId",
+        "description": "A work item (kernel ItemId).",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+        "x-factory-brand": "ItemId"
+      },
+      "Labels_v1": {
+        "title": "Labels",
+        "description": "Integrity and confidentiality labels with their sources. A set label names at least one source, and a cleared label names none (rules sensitive-sources and untrusted-sources in src/rules.ts). No operation clears a label.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["untrusted", "sensitive", "uSources", "sSources"],
+        "properties": {
+          "untrusted": { "type": "boolean" },
+          "sensitive": { "type": "boolean" },
+          "uSources": {
+            "description": "Provenance references that made the content untrusted.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Id_v1" },
+            "uniqueItems": true,
+            "x-factory-set": true
+          },
+          "sSources": {
+            "description": "Sensitive-source references that made the content sensitive.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Id_v1" },
+            "uniqueItems": true,
+            "x-factory-set": true
+          }
+        }
+      },
+      "Money_v1": {
+        "title": "Money",
+        "description": "An exact decimal amount with its currency or unit; never a binary floating-point number.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["amount", "currency"],
+        "properties": {
+          "amount": { "type": "string", "pattern": "^-?\\d+(\\.\\d+)?$" },
+          "currency": { "type": "string", "minLength": 1 }
+        }
+      },
+      "Problem_v1": {
+        "title": "Problem",
+        "description": "A business error, served as application/problem+json (RFC 9457) and major-versioned with this family. Its type, title, status, code, retryable and correlationId members mean what they mean in the frozen BootstrapProblem, whose open code takes every ProblemCode, so a client of any age reads that core (decodeProblemCore in src/problems.ts). Text that may hold user data travels only in message, as labelled Content.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "title", "status", "code", "retryable", "correlationId"],
+        "properties": {
+          "type": {
+            "description": "urn:factory:problem:<code>.",
+            "type": "string",
+            "format": "uri",
+            "pattern": "^urn:factory:problem:[A-Za-z][A-Za-z0-9_]{0,63}$"
+          },
+          "title": {
+            "description": "A short summary of the code; the same for every occurrence (RFC 9457 §3.1.3).",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "status": {
+            "description": "The HTTP status the code maps to, and the status of the response that carries it.",
+            "type": "integer",
+            "minimum": 400,
+            "maximum": 599
+          },
+          "code": { "$ref": "#/components/schemas/ProblemCode_v1" },
+          "retryable": { "type": "boolean" },
+          "correlationId": { "$ref": "#/components/schemas/Id_v1" },
+          "message": { "$ref": "#/components/schemas/ContentOfText_v1" },
+          "currentRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "retryAfterMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "recovery": {
+            "description": "What the caller may do next.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind"],
+            "properties": {
+              "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+              "permittedAction": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+              "reference": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          }
+        }
+      },
+      "ProblemCode_v1": {
+        "title": "ProblemCode",
+        "description": "The closed error vocabulary every surface shares. Codes are kept verbatim from the designs that own them, mixed casing included. HTTP maps each code to a status (HTTP_STATUS in src/problems.ts); a Temporal activity failure carries the code as its ApplicationFailure type, so a workflow can branch on it.",
+        "type": "string",
+        "enum": [
+          "unauthenticated",
+          "invalid_request",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "attempt_superseded",
+          "access_denied",
+          "project_required",
+          "unroutable",
+          "client_too_old",
+          "unsupported_version",
+          "cursor_expired",
+          "transcript_expired",
+          "MIGRATION_REQUIRED",
+          "runtime_revoked",
+          "AUTH_ISOLATION_UNSUPPORTED",
+          "quarantined",
+          "redacted",
+          "POLICY_STORE_UNAVAILABLE",
+          "FORBIDDEN_AGENT_CONFIG_WRITE",
+          "INVARIANT_FLOOR_VIOLATION",
+          "PRIVILEGED_KEY_UNCITED",
+          "SETTINGS_VALIDATION_FAILED",
+          "EMPTY_ACTIVE_BINDING",
+          "UNVERIFIED_CLOSING_EVIDENCE"
+        ]
+      },
+      "ProjectId_v1": {
+        "title": "ProjectId",
+        "description": "The project an object belongs to (kernel ProjectId). Every project record and every nested reference carries it.",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+        "x-factory-brand": "ProjectId"
+      },
+      "Ref_v1": {
+        "title": "Ref",
+        "description": "A reference to a stored object. It carries its project (a reference never crosses projects: rule ref-in-project in src/rules.ts), its labels and its provenance. An opaque ID gives no access.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "kind", "id", "schemaId", "labels", "provenanceRef"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+          "id": { "$ref": "#/components/schemas/Id_v1" },
+          "revision": { "$ref": "#/components/schemas/Id_v1" },
+          "digest": { "$ref": "#/components/schemas/Digest_v1" },
+          "schemaId": { "type": "string", "pattern": "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" },
+          "labels": { "$ref": "#/components/schemas/Labels_v1" },
+          "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
+          "released": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "RunId_v1": {
+        "title": "RunId",
+        "description": "One run of an assignment (kernel RunId).",
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+        "x-factory-brand": "RunId"
+      },
+      "Text_v1": {
+        "title": "Text",
+        "description": "Human-readable text. A field that carries it as content instantiates Content with it as the argument.",
+        "type": "string"
+      },
+      "WorkContext_v1": {
+        "title": "WorkContext",
+        "description": "The briefing for an item at one revision and depth, as get_work_context returns it after the presentation check. Every reference carries its project and labels; labels is their join, so the briefing never reads cleaner than anything it points to (rule context-labels-retained), and its spend is the spend of this item (rule context-item-bound). A reference appears once per list (rule keys-distinct). An expired transcript is expired, distinct from quarantined and redacted, and does not erase the decisions.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "projectId",
+          "itemRef",
+          "asOfRevision",
+          "depth",
+          "status",
+          "summaryRefs",
+          "timelineRefs",
+          "decisions",
+          "artifactRefs",
+          "sessionRefs",
+          "pullRequestRefs",
+          "checkIns",
+          "adrRefs",
+          "knowledgeRefs",
+          "openThreads",
+          "openSteers",
+          "humanSteps",
+          "linkedItems",
+          "spend",
+          "transcriptAvailability",
+          "labels"
+        ],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "itemRef": { "$ref": "#/components/schemas/ItemId_v1" },
+          "asOfRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "depth": { "type": "integer", "minimum": 0, "maximum": 16 },
+          "status": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+          "summaryRefs": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "timelineRefs": {
+            "description": "In timeline order.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "decisions": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "artifactRefs": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "sessionRefs": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "pullRequestRefs": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "checkIns": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "adrRefs": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "knowledgeRefs": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "openThreads": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "openSteers": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "humanSteps": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Ref_v1" }
+          },
+          "linkedItems": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["itemId", "kind"],
+              "properties": {
+                "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+                "kind": { "type": "string", "enum": ["spawned", "blocks", "informs", "revisits", "relates"] }
+              }
+            }
+          },
+          "spend": { "$ref": "#/components/schemas/SpendRollup_v1" },
+          "transcriptAvailability": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["sessionId", "status"],
+              "properties": {
+                "sessionId": { "$ref": "#/components/schemas/Id_v1" },
+                "status": { "type": "string", "enum": ["available", "expired", "quarantined", "redacted"] }
+              }
+            }
+          },
+          "labels": { "$ref": "#/components/schemas/Labels_v1" }
+        }
+      },
+      "HookSpec_v1": {
+        "title": "HookSpec",
+        "description": "Reference to a provider-registered control-side resource lifecycle hook with declared reach, project-bound target reference and bounded non-secret string arguments. The registering side validates arguments against the provider's definition for hookId; arbitrary shell commands are not permitted.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["hookId", "executionSite", "targetRef", "declaredReach", "triggersExecutor", "shipping"],
+        "properties": {
+          "hookId": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$" },
+          "executionSite": { "type": "string", "const": "control" },
+          "targetRef": { "$ref": "#/components/schemas/Id_v1" },
+          "declaredReach": { "type": "string", "enum": ["local", "project_inert", "project_active", "outside"] },
+          "triggersExecutor": { "type": "boolean" },
+          "shipping": { "type": "boolean" },
+          "args": {
+            "type": "object",
+            "description": "Bounded non-secret arguments; the registering side validates keys and values against the provider's definition for hookId. Authority field names are excluded.",
+            "maxProperties": 32,
+            "x-factory-map": {
+              "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[a-z][a-z0-9_.-]{0,63}$"
+            },
+            "additionalProperties": false,
+            "patternProperties": {
+              "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[a-z][a-z0-9_.-]{0,63}$": {
+                "type": "string",
+                "maxLength": 512
+              }
+            }
+          },
+          "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        }
+      },
+      "LeaseAcquireInput_v1": {
+        "title": "LeaseAcquireInput",
+        "description": "Input to the lease_acquire MCP tool: request exclusive or pooled project resources under a project-unique requestId. Run identity, project and attempt fence come from the gateway session.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId", "resourceIds", "waitMode"],
+        "properties": {
+          "requestId": { "$ref": "#/components/schemas/Id_v1" },
+          "resourceIds": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Id_v1" }
+          },
+          "priority": { "type": "integer", "minimum": 0, "maximum": 1000 },
+          "ttlMs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "waitMode": { "type": "string", "enum": ["wait", "no_wait"] }
+        }
+      },
+      "LeaseDisposition_v1": {
+        "title": "LeaseDisposition",
+        "description": "The answer to a lease request. A held lease carries the generation that fences every later renew and release.",
+        "type": "object",
+        "discriminator": { "propertyName": "variant" },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "requestId", "position"],
+            "properties": {
+              "variant": { "const": "queued" },
+              "requestId": { "$ref": "#/components/schemas/Id_v1" },
+              "position": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "leaseId", "generation", "expiresAt"],
+            "properties": {
+              "variant": { "const": "held" },
+              "leaseId": { "$ref": "#/components/schemas/Id_v1" },
+              "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "expiresAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "reasonCode"],
+            "properties": {
+              "variant": { "const": "denied" },
+              "reasonCode": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+              "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+              "denialEvidenceId": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "resourceRef"],
+            "properties": {
+              "variant": { "const": "quarantined" },
+              "resourceRef": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          }
+        ]
+      },
+      "LeaseForceReleaseInput_v1": {
+        "title": "LeaseForceReleaseInput",
+        "description": "Input to the human-only lease_force_release MCP tool: move a quarantined lease into resetting with a fresh generation and verified reset.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["leaseId", "leaseGeneration", "reason"],
+        "properties": {
+          "leaseId": { "$ref": "#/components/schemas/Id_v1" },
+          "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "reason": { "type": "string", "minLength": 1, "maxLength": 512 }
+        }
+      },
+      "LeaseListInput_v1": {
+        "title": "LeaseListInput",
+        "description": "Input to the lease_list MCP tool: list project-scoped leases with optional resource, kind, state and pagination filters.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "resourceId": { "$ref": "#/components/schemas/Id_v1" },
+          "kind": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$" },
+          "state": {
+            "type": "string",
+            "enum": ["held_by_run", "held_for_verification", "release_pending", "resetting", "available", "quarantined"]
+          },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
+          "cursor": { "type": "string", "minLength": 1, "maxLength": 512 }
+        }
+      },
+      "LeasePage_v1": {
+        "title": "LeasePage",
+        "description": "One page of project-scoped lease statuses returned by lease_list.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["items"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/LeaseStatus_v1" } },
+          "nextCursor": { "type": "string", "minLength": 1, "maxLength": 512 }
+        }
+      },
+      "LeaseQueuePositionInput_v1": {
+        "title": "LeaseQueuePositionInput",
+        "description": "Input to the lease_queue_position MCP tool: inspect the current queue or disposition state of a lease request by its requestId.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId"],
+        "properties": { "requestId": { "$ref": "#/components/schemas/Id_v1" } }
+      },
+      "LeaseReleaseInput_v1": {
+        "title": "LeaseReleaseInput",
+        "description": "Input to the lease_release MCP tool: release a held lease at its current leaseGeneration, revoking holder access and scheduling a control-side reset.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["leaseId", "leaseGeneration"],
+        "properties": {
+          "leaseId": { "$ref": "#/components/schemas/Id_v1" },
+          "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "reason": { "type": "string", "minLength": 1, "maxLength": 256 }
+        }
+      },
+      "LeaseRenewInput_v1": {
+        "title": "LeaseRenewInput",
+        "description": "Input to the lease_renew MCP tool: extend a held lease fenced by its leaseGeneration and receipted by heartbeatId.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["leaseId", "leaseGeneration", "heartbeatId"],
+        "properties": {
+          "leaseId": { "$ref": "#/components/schemas/Id_v1" },
+          "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "heartbeatId": { "$ref": "#/components/schemas/Id_v1" },
+          "extendTtlMs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        }
+      },
+      "LeaseStatus_v1": {
+        "title": "LeaseStatus",
+        "description": "Current state of one lease, including its fencing generation, holder identity, expiry, optional verification hold deadline and non-secret access handle reference.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["leaseId", "resourceIds", "leaseGeneration", "state", "queueDepth", "updatedAt"],
+        "properties": {
+          "leaseId": { "$ref": "#/components/schemas/Id_v1" },
+          "resourceIds": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Id_v1" }
+          },
+          "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "state": {
+            "type": "string",
+            "enum": ["held_by_run", "held_for_verification", "release_pending", "resetting", "available", "quarantined"]
+          },
+          "holderKind": { "type": "string", "enum": ["run", "workflow"] },
+          "holderRunId": { "$ref": "#/components/schemas/RunId_v1" },
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "assignmentId": { "$ref": "#/components/schemas/AssignmentId_v1" },
+          "verificationRef": { "$ref": "#/components/schemas/Id_v1" },
+          "expiresAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "holdDeadline": { "$ref": "#/components/schemas/Instant_v1" },
+          "accessHandleRef": { "$ref": "#/components/schemas/Id_v1" },
+          "queueDepth": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "failureReason": {
+            "type": "string",
+            "enum": ["revocation_failed", "reset_failed", "reset_claim_expired_ambiguous", "hook_authorization_denied"]
+          },
+          "updatedAt": { "$ref": "#/components/schemas/Instant_v1" }
+        }
+      },
+      "QueuePosition_v1": {
+        "title": "QueuePosition",
+        "description": "Result of lease_queue_position: current queue rank, granted lease reference, or denial/quarantine state for a lease request.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId", "status", "resourceIds"],
+        "properties": {
+          "requestId": { "$ref": "#/components/schemas/Id_v1" },
+          "status": { "type": "string", "enum": ["queued", "held", "denied", "cancelled", "quarantined"] },
+          "position": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "resourceIds": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Id_v1" }
+          },
+          "leaseId": { "$ref": "#/components/schemas/Id_v1" },
+          "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "reasonCode": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+        }
+      },
+      "ResourceRef_v1": {
+        "title": "ResourceRef",
+        "description": "Reference and summary returned when a project resource is registered.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["resourceId", "name", "kind", "capacity", "status", "providerConnector", "createdAt"],
+        "properties": {
+          "resourceId": { "$ref": "#/components/schemas/Id_v1" },
+          "name": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$" },
+          "kind": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$" },
+          "capacity": { "type": "integer", "minimum": 1, "maximum": 10000 },
+          "status": {
+            "type": "string",
+            "enum": ["registering", "active", "unhealthy", "draining", "retired", "registration_failed"]
+          },
+          "providerConnector": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+          "createdAt": { "$ref": "#/components/schemas/Instant_v1" }
+        }
+      },
+      "ResourceRegisterInput_v1": {
+        "title": "ResourceRegisterInput",
+        "description": "Input to the administrator-only resource_register MCP tool: dynamically register a project-owned resource with its capacity, non-secret attributes, provider connector and registered hook specifications.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "name", "kind", "capacity", "attributes", "providerConnector", "hooks"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "name": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$" },
+          "kind": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$" },
+          "capacity": { "type": "integer", "minimum": 1, "maximum": 10000 },
+          "attributes": {
+            "type": "object",
+            "description": "Bounded non-secret resource attributes; authority field names are excluded.",
+            "maxProperties": 32,
+            "x-factory-map": {
+              "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[a-z][a-z0-9_.-]{0,63}$"
+            },
+            "additionalProperties": false,
+            "patternProperties": {
+              "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[a-z][a-z0-9_.-]{0,63}$": {
+                "type": "string",
+                "maxLength": 512
+              }
+            }
+          },
+          "providerConnector": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+          "hooks": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["reset"],
+            "properties": {
+              "setup": { "$ref": "#/components/schemas/HookSpec_v1" },
+              "reset": { "$ref": "#/components/schemas/HookSpec_v1" },
+              "healthCheck": { "$ref": "#/components/schemas/HookSpec_v1" },
+              "teardown": { "$ref": "#/components/schemas/HookSpec_v1" }
+            }
+          },
+          "defaultTtlMs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "maxTtlMs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "healthCheckIntervalMs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        }
+      },
+      "ResourceRetireInput_v1": {
+        "title": "ResourceRetireInput",
+        "description": "Input to the administrator-only resource_retire MCP tool: drain queued waiters and retire a project resource.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "resourceId", "reason"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "resourceId": { "$ref": "#/components/schemas/Id_v1" },
+          "reason": { "type": "string", "minLength": 1, "maxLength": 512 }
+        }
+      },
+      "ResourceStatus_v1": {
+        "title": "ResourceStatus",
+        "description": "Current lifecycle status and active lease counts of a project resource.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["resourceId", "name", "kind", "capacity", "status", "activeLeaseCount", "updatedAt"],
+        "properties": {
+          "resourceId": { "$ref": "#/components/schemas/Id_v1" },
+          "name": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$" },
+          "kind": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$" },
+          "capacity": { "type": "integer", "minimum": 1, "maximum": 10000 },
+          "status": {
+            "type": "string",
+            "enum": ["registering", "active", "unhealthy", "draining", "retired", "registration_failed"]
+          },
+          "activeLeaseCount": { "type": "integer", "minimum": 0, "maximum": 10000 },
+          "drainedRequestCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "updatedAt": { "$ref": "#/components/schemas/Instant_v1" }
+        }
+      },
+      "MeasurementQuality_v1": {
+        "title": "MeasurementQuality",
+        "description": "The one shared measurement-quality enum. measured is a verified direct measurement; reported is a provider or harness assertion with no independent measurement; estimated is an inferred quantity. Quality, availability and freshness are independent.",
+        "type": "string",
+        "enum": ["measured", "reported", "estimated"]
+      },
+      "SpendRollup_v1": {
+        "title": "SpendRollup",
+        "description": "The spend of an item (own) or of its spawn lineage from that root (chain), at one consistent snapshot (asOfCursor). Members are deduplicated and include the root; an own rollup has the root alone, and every per-item entry and component names a member (rule spend-members). Currencies, units and qualities stay separate (rule keys-distinct). An unavailable cost is listed as an unavailable component, never counted as zero, and a rollup with an unavailable cost, a hidden member or a corrupt cycle is incomplete and says why, so a partial view never passes as a complete total (rule spend-completeness).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "projectId",
+          "rootItemId",
+          "asOfCursor",
+          "scope",
+          "includedItemIds",
+          "byItem",
+          "totalsByCurrency",
+          "quantitiesByUnit",
+          "estimatedComponents",
+          "unavailableComponents",
+          "completeness",
+          "gaps",
+          "evidenceRefs"
+        ],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "rootItemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "asOfCursor": { "$ref": "#/components/schemas/Id_v1" },
+          "scope": { "type": "string", "enum": ["own", "chain"] },
+          "includedItemIds": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/ItemId_v1" }
+          },
+          "byItem": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["itemId", "totalsByCurrency", "quantitiesByUnit"],
+              "properties": {
+                "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+                "totalsByCurrency": { "type": "array", "items": { "$ref": "#/components/schemas/SpendTotal_v1" } },
+                "quantitiesByUnit": { "type": "array", "items": { "$ref": "#/components/schemas/UsageQuantity_v1" } }
+              }
+            }
+          },
+          "totalsByCurrency": { "type": "array", "items": { "$ref": "#/components/schemas/SpendTotal_v1" } },
+          "quantitiesByUnit": { "type": "array", "items": { "$ref": "#/components/schemas/UsageQuantity_v1" } },
+          "estimatedComponents": {
+            "description": "The usage entries whose quantity or cost is estimated.",
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["itemId", "usageId"],
+              "properties": {
+                "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+                "usageId": { "$ref": "#/components/schemas/Id_v1" }
+              }
+            }
+          },
+          "unavailableComponents": {
+            "description": "The usage entries whose cost is unknown; none of them is counted in a total.",
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["itemId", "usageId"],
+              "properties": {
+                "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+                "usageId": { "$ref": "#/components/schemas/Id_v1" }
+              }
+            }
+          },
+          "completeness": { "type": "string", "enum": ["complete", "incomplete"] },
+          "gaps": {
+            "description": "Why the rollup is incomplete; empty exactly when it is complete.",
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "string", "enum": ["unavailable_cost", "hidden_members", "corrupt_cycle"] }
+          },
+          "evidenceRefs": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Id_v1" }
+          }
+        }
+      },
+      "SpendTotal_v1": {
+        "title": "SpendTotal",
+        "description": "A total in one currency at one measurement quality. Totals of different currencies or qualities are never added together, so a list of them is keyed by (currency, measurementQuality) (rule keys-distinct).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["total", "measurementQuality"],
+        "properties": {
+          "total": { "$ref": "#/components/schemas/Money_v1" },
+          "measurementQuality": { "$ref": "#/components/schemas/MeasurementQuality_v1" }
+        }
+      },
+      "UsageQuantity_v1": {
+        "title": "UsageQuantity",
+        "description": "A quantity in one unit at one measurement quality. A list of them is keyed by (unit, measurementQuality) (rule keys-distinct).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["unit", "quantity", "measurementQuality"],
+        "properties": {
+          "unit": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+          "quantity": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "measurementQuality": { "$ref": "#/components/schemas/MeasurementQuality_v1" }
+        }
+      },
+      "ContentOfText_v1": {
+        "title": "ContentOfText",
+        "description": "The envelope of every contract that carries content: the value inline or by reference, with its labels, provenance and disclosure scope. A template: a field uses it as x-factory-generic { of: Content, arg: <id> }.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schemaId", "value", "labels", "provenanceRef", "disclosureScopeRef"],
+        "properties": {
+          "schemaId": {
+            "description": "The schema of the content, inline or referenced; each instance pins it to its argument.",
+            "const": "urn:factory:common:Text:1"
+          },
+          "value": {
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "data"],
+                "properties": { "variant": { "const": "inline" }, "data": { "$ref": "#/components/schemas/Text_v1" } }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "ref"],
+                "properties": {
+                  "variant": { "const": "ref" },
+                  "ref": {
+                    "description": "A reference to a stored object. It carries its project (a reference never crosses projects: rule ref-in-project in src/rules.ts), its labels and its provenance. An opaque ID gives no access.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["projectId", "kind", "id", "schemaId", "labels", "provenanceRef"],
+                    "properties": {
+                      "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+                      "kind": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+                      "id": { "$ref": "#/components/schemas/Id_v1" },
+                      "revision": { "$ref": "#/components/schemas/Id_v1" },
+                      "digest": { "$ref": "#/components/schemas/Digest_v1" },
+                      "schemaId": { "const": "urn:factory:common:Text:1" },
+                      "labels": { "$ref": "#/components/schemas/Labels_v1" },
+                      "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
+                      "released": { "$ref": "#/components/schemas/Id_v1" }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "labels": { "$ref": "#/components/schemas/Labels_v1" },
+          "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
+          "disclosureScopeRef": { "$ref": "#/components/schemas/Id_v1" },
+          "released": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "CommandOfResourceRegisterInput_v1": {
+        "title": "CommandOfResourceRegisterInput",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:tools:ResourceRegisterInput:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/ResourceRegisterInput_v1" }
+        }
+      },
+      "CommandOfResourceRetireInput_v1": {
+        "title": "CommandOfResourceRetireInput",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:tools:ResourceRetireInput:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/ResourceRetireInput_v1" }
+        }
+      },
+      "CommandOfLeaseAcquireInput_v1": {
+        "title": "CommandOfLeaseAcquireInput",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:tools:LeaseAcquireInput:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/LeaseAcquireInput_v1" }
+        }
+      },
+      "CommandOfLeaseRenewInput_v1": {
+        "title": "CommandOfLeaseRenewInput",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:tools:LeaseRenewInput:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/LeaseRenewInput_v1" }
+        }
+      },
+      "CommandOfLeaseReleaseInput_v1": {
+        "title": "CommandOfLeaseReleaseInput",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:tools:LeaseReleaseInput:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/LeaseReleaseInput_v1" }
+        }
+      },
+      "CommandOfLeaseForceReleaseInput_v1": {
+        "title": "CommandOfLeaseForceReleaseInput",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:tools:LeaseForceReleaseInput:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/LeaseForceReleaseInput_v1" }
+        }
+      }
+    }
+  }
+}

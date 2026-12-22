@@ -1,0 +1,13 @@
+{
+  "value": {
+    "goal": "Install app.",
+    "whyHuman": "Owner login required.",
+    "removal": "Stored once.",
+    "environment": { "kind": "browser" },
+    "actions": [{ "variant": "visit", "url": "javascript:alert(1)", "what": "Click." }],
+    "success": ["Check passes."],
+    "failureModes": [],
+    "reportBack": "Report done."
+  },
+  "rejectedBy": "schema"
+}

@@ -19,7 +19,17 @@ function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
 /** A copy of what the tools check reads, to break without touching the real tree. */
 function copyOfPackage(): string {
   const dir = mkdtempSync(join(tmpdir(), "contracts-tools-"));
-  for (const part of ["package.json", "schemas", "settings", "generated", "events", "mcp", "temporal", "documents"]) {
+  for (const part of [
+    "package.json",
+    "schemas",
+    "settings",
+    "generated",
+    "events",
+    "mcp",
+    "http",
+    "temporal",
+    "documents",
+  ]) {
     cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
   }
   return dir;
@@ -79,8 +89,8 @@ test("a human tool in the run audience fails the tools check", () => {
   assert.deepEqual(privileged.found, ["tool-privileged mcp/tools.yaml"]);
 
   const renamedForRun = withTools(
-    "  - name: lease_force_release\n    pending: true\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:LeaseForceReleaseInput:1\n    outputSchemaId: urn:factory:tools:LeaseStatus:1\n    owner: resources\n    requiredScope: lease.force_release\n    actors: [human]\n    audience: human\n",
-    "  - name: force_release\n    pending: true\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:LeaseForceReleaseInput:1\n    outputSchemaId: urn:factory:tools:LeaseStatus:1\n    owner: resources\n    requiredScope: lease.force_release\n    actors: [run]\n    audience: run\n",
+    "  - name: lease_force_release\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:LeaseForceReleaseInput:1\n    outputSchemaId: urn:factory:tools:LeaseStatus:1\n    owner: resources\n    requiredScope: lease.force_release\n    actors: [human]\n    audience: human\n",
+    "  - name: force_release\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:LeaseForceReleaseInput:1\n    outputSchemaId: urn:factory:tools:LeaseStatus:1\n    owner: resources\n    requiredScope: lease.force_release\n    actors: [run]\n    audience: run\n",
   );
   assert.equal(renamedForRun.code, 1);
   assert.deepEqual(renamedForRun.found, ["tool-privileged mcp/tools.yaml"]);
@@ -106,6 +116,17 @@ test("serving a tool whose input holds an authority field fails the tools check"
   const r = withTools("  - name: record_evidence\n    pending: true\n", "  - name: record_evidence\n");
   assert.equal(r.code, 1);
   assert.deepEqual(r.found, ["input-authority mcp/tools.yaml"]);
+});
+
+// Why: callers reference stored project objects through InputRef so the host resolves projectId and labels
+// itself; serving a tool whose input is InputRef must pass input-authority and the rest of the tools check.
+test("serving a tool whose input is InputRef passes the tools check", () => {
+  const r = withTools(
+    "  - name: evidence_read\n    pending: true\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:EvidenceReadInput:1\n    outputSchemaId: urn:factory:tools:EvidenceView:1\n",
+    "  - name: evidence_read\n    version: 1.0.0\n    inputSchemaId: urn:factory:common:InputRef:1\n    outputSchemaId: urn:factory:evidence:EvidenceAcceptance:1\n",
+  );
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.found, []);
 });
 
 // Why: an input can admit an authority field without naming it: here through a map whose key pattern matches
@@ -188,7 +209,10 @@ test("deleting tools.yaml fails the gate, with or without the generated catalogu
   try {
     rmSync(join(dir, TOOLS));
     assert.deepEqual(findings(dir).found, ["missing mcp/tools.yaml"]);
-    assert.deepEqual(findings(dir, "freshness").found, ["extra documents/mcp-catalogue.v1.json"]);
+    assert.deepEqual(findings(dir, "freshness").found, [
+      "stale documents/catalogue.json",
+      "extra documents/mcp-catalogue.v1.json",
+    ]);
     rmSync(join(dir, CATALOGUE));
     const r = findings(dir);
     assert.equal(r.code, 1);
