@@ -1,0 +1,74 @@
+#!/bin/sh
+# The agy every process in this image starts. agy's own terminal sandbox (its commands run in
+# their own user, mount, PID and UTS namespaces) is the credential boundary in this image.
+# agy fails open: when that sandbox cannot start it logs "Terminal sandbox unavailable" and
+# carries on without it, and no flag or setting makes it stop. This wrapper stops it instead:
+# - the sandbox is always requested (--sandbox);
+# - agy logs to a file only this wrapper chooses, and agy is stopped as soon as that log
+#   reports the sandbox unavailable, for as long as agy runs;
+# - once agy logs that it is enabling the sandbox (before its first turn), its sandbox server
+#   (an agy process in a user namespace of its own) must be up within $grace seconds, or agy is
+#   stopped.
+# Stopping is SIGTERM to agy (it exits on it, as PID 1 too), then SIGKILL. A caller that tries
+# to choose the log file is refused. Only the commands below that run no agent pass straight through.
+set -eu
+grace=5
+case ${1-} in
+  login | logout | help | changelog | models | usage | --help | -h | --version)
+    exec /opt/agy/antigravity "$@"
+    ;;
+esac
+for arg in "$@"; do
+  case $arg in
+    --log-file | --log-file=*)
+      echo "sandbox-agy: --log-file is fixed by the image" >&2
+      exit 2
+      ;;
+  esac
+done
+log=$(mktemp /tmp/agy-log.XXXXXX)
+# After the exec below, this process is agy.
+agy=$$
+own_userns=$(readlink /proc/self/ns/user)
+
+server_up() {
+  for dir in /proc/[0-9]*; do
+    [ "$(cat "$dir/comm" 2>/dev/null)" = antigravity ] || continue
+    userns=$(readlink "$dir/ns/user" 2>/dev/null) || continue
+    [ "$userns" != "$own_userns" ] && return 0
+  done
+  return 1
+}
+
+stop() {
+  echo "sandbox-agy: $1; agy stopped, it never runs unsandboxed" >&2
+  kill -TERM "$agy" 2>/dev/null || true
+  sleep 2
+  kill -KILL "$agy" 2>/dev/null || true
+  exit 0
+}
+
+(
+  ticks=0
+  enabled_at=
+  up=no
+  while kill -0 "$agy" 2>/dev/null; do
+    if grep -q 'Terminal sandbox unavailable' "$log" 2>/dev/null; then
+      stop "agy reports its terminal sandbox unavailable"
+    fi
+    if [ -z "$enabled_at" ] && grep -q 'enabling terminal sandbox' "$log" 2>/dev/null; then
+      enabled_at=$ticks
+    fi
+    if [ -n "$enabled_at" ] && [ "$up" = no ]; then
+      if server_up; then
+        up=yes
+      elif [ $((ticks - enabled_at)) -ge $((grace * 10)) ]; then
+        stop "agy's sandbox server did not start within ${grace}s of enabling it"
+      fi
+    fi
+    ticks=$((ticks + 1))
+    sleep 0.1
+  done
+) </dev/null >/dev/null &
+
+exec /opt/agy/antigravity --sandbox --log-file "$log" "$@"
