@@ -2,68 +2,20 @@
 // images/build.sh and, on a host with AppArmor, the sandbox-agy profile loaded.
 // Every object carries a label or instance name unique to its fixture, and only those are removed.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import {
-  type DockerRuntimeOptions,
-  dockerRuntime,
-  type EngineRequest,
-  type EngineTransport,
-  httpTransport,
-} from "@acharapakha/factory-connector-container-docker";
-import type {
-  ContainerRuntime,
-  ContainerScope,
-  ProviderKind,
-  SandboxCreateSpec,
-  SandboxProfileClass,
-} from "@acharapakha/factory-ports/container-runtime";
+import { type EngineTransport, httpTransport } from "@acharapakha/factory-connector-container-docker";
+import type { ProviderKind, SandboxProfileClass } from "@acharapakha/factory-ports/container-runtime";
 import {
   type ConformanceRuntime,
   containerRuntimeConformance,
-  type ExpectedMount,
 } from "@acharapakha/factory-ports/container-runtime/conformance";
+import { attempt, daemon, docker, idOf, node, removeLabelled, serve, withHostConfig } from "./docker.ts";
 
-const profileDir = resolve(import.meta.dirname, "../../../images/sandbox-base");
-const socketPath =
-  process.env.DOCKER_HOST?.replace(/^unix:\/\//, "") ??
-  (process.platform === "darwin" ? join(homedir(), ".orbstack/run/docker.sock") : "/var/run/docker.sock");
 const testLabel = "factory-conformance";
-const localImage = (name: SandboxProfileClass) => ({ tag: `${name}:local` });
 
-async function daemon(method: EngineRequest["method"], path: string, body?: unknown): Promise<unknown> {
-  const reply = await httpTransport({ socketPath, method, path, ...(body !== undefined && { body }) });
-  const chunks: Uint8Array[] = [];
-  for await (const chunk of reply.body) chunks.push(chunk);
-  const text = Buffer.concat(chunks).toString();
-  assert.ok(reply.statusCode < 300, `${method} ${path.split("?")[0]} answered ${reply.statusCode}`);
-  return path.includes("/logs") || !text ? text : JSON.parse(text);
-}
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
-function idOf(value: unknown): string {
-  assert.ok(isRecord(value) && typeof value.Id === "string");
-  return value.Id;
-}
-async function listed(path: string, label: string): Promise<string[]> {
-  const query = `filters=${encodeURIComponent(JSON.stringify({ label: [label] }))}`;
-  const items = await daemon("GET", `${path}${query}`);
-  assert.ok(Array.isArray(items));
-  return items.map(idOf);
-}
-
-// The host prepares each directory before a create: owner only, plus the sandbox user on Linux.
-function provision(path: string) {
-  mkdirSync(path, { recursive: true, mode: 0o700 });
-  if (process.platform !== "linux") return;
-  const acl = `u:10001:rwX,d:u:10001:rwX,d:u:${process.getuid?.()}:rwX,d:g::---,d:o::---`;
-  execFileSync("setfacl", ["-m", acl, path]);
-}
-
-type SandboxScope = Extract<ContainerScope, { kind: "sandbox" }>;
 interface Faults {
   create?: "before" | "after";
   readback?: boolean;
@@ -85,74 +37,10 @@ function faulty(faults: Faults): EngineTransport {
     const reply = await httpTransport(request);
     if (!faults.readback || method !== "GET" || !/^\/containers\/\w+\/json$/.test(path)) return reply;
     faults.readback = false;
-    const chunks: Uint8Array[] = [];
-    for await (const chunk of reply.body) chunks.push(chunk);
-    const seen: unknown = JSON.parse(Buffer.concat(chunks).toString());
-    assert.ok(isRecord(seen) && isRecord(seen.HostConfig));
-    seen.HostConfig.ReadonlyRootfs = false;
-    return {
-      ...reply,
-      body: (async function* () {
-        yield Buffer.from(JSON.stringify(seen));
-      })(),
-    };
+    return withHostConfig(reply, { ReadonlyRootfs: false });
   };
 }
 
-async function docker(options: Partial<DockerRuntimeOptions> = {}, provider: ProviderKind = "agy") {
-  const dataRoot = realpathSync(mkdtempSync(join(tmpdir(), "factory-conformance-")));
-  const instanceId = `conformance-${randomUUID()}`;
-  const mounts = (scope: SandboxScope, workspace: SandboxCreateSpec["workspace"]): ExpectedMount[] => {
-    const project = join(dataRoot, "projects", scope.projectId);
-    const home = join(project, "harness-home", provider, scope.assignmentId);
-    return [
-      ...(workspace === "none"
-        ? []
-        : [{ source: join(project, "runs", scope.runId, "workspace"), target: "/workspace", readOnly: false }]),
-      { source: home, target: "/home/sandbox", readOnly: false },
-    ];
-  };
-  const made = dockerRuntime({
-    socketPath,
-    profileDir,
-    dataRoot,
-    instanceId,
-    imagePolicy: {
-      mode: "local_dev",
-      localTrustedImages: {
-        "sandbox-base": localImage("sandbox-base"),
-        "sandbox-agy": localImage("sandbox-agy"),
-        "sandbox-claude": localImage("sandbox-claude"),
-        "sandbox-codex": localImage("sandbox-codex"),
-      },
-    },
-    ...options,
-  });
-  assert.ok(made.ok);
-  const real = made.value;
-  const runtime: ContainerRuntime = {
-    ...real,
-    async createSandbox(spec) {
-      for (const { source } of mounts(spec.scope, spec.workspace)) provision(source);
-      // A small limit makes the memory kill quick and spares a shared machine.
-      return real.createSandbox({ limits: { memoryBytes: 256 * 1024 * 1024 }, ...spec });
-    },
-    // The base image's default command is a shell, which ends at once without a terminal.
-    createResource: (spec) => real.createResource({ command: serve(""), ...spec }),
-  };
-  async function dispose() {
-    const label = `factory.instance=${instanceId}`;
-    for (const id of await listed("/containers/json?all=true&", label))
-      await daemon("DELETE", `/containers/${id}?force=1&v=1`);
-    for (const id of await listed("/networks?", label)) await daemon("DELETE", `/networks/${id}`);
-    rmSync(dataRoot, { recursive: true, force: true });
-  }
-  return { runtime, dataRoot, mounts, dispose };
-}
-
-const node = (script: string, ...args: string[]) => ["node", "-e", script, ...args];
-const serve = (marker: string) =>
-  node("process.on('SIGTERM',()=>process.exit(0));console.log(process.argv[1]);setInterval(()=>{},1e6)", marker);
 const settings = "$HOME/.gemini/antigravity-cli/settings.json";
 
 async function open(): Promise<ConformanceRuntime> {
@@ -235,9 +123,7 @@ async function open(): Promise<ConformanceRuntime> {
       },
     },
     async dispose() {
-      for (const container of await listed("/containers/json?all=true&", `${testLabel}=${id}`))
-        await daemon("DELETE", `/containers/${container}?force=1&v=1`);
-      await dispose();
+      await attempt([() => removeLabelled(`${testLabel}=${id}`), dispose]);
     },
   };
 }

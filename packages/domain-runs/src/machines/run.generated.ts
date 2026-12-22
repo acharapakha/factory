@@ -123,6 +123,9 @@ export type RunTransitionId =
   | "idle.admit_requested.admitting"
   | "admitting.turn_reserved.in_turn"
   | "admitting.binding_exhausted.suspended"
+  | "admitting.failover_decided.superseded"
+  | "admitting.provision_failed.failed"
+  | "admitting.auth_isolation_unsupported.failed"
   | "admitting.stop_authorized.stopped"
   | "admitting.run_cancelled.cancelled"
   | "attached.admit_requested.admitting"
@@ -417,6 +420,15 @@ export function runStep(
       }
       if (type === "binding_exhausted") {
         return { id: "admitting.binding_exhausted.suspended", to: "suspended" };
+      }
+      if (type === "failover_decided") {
+        return { id: "admitting.failover_decided.superseded", to: "superseded" };
+      }
+      if (type === "provision_failed") {
+        return { id: "admitting.provision_failed.failed", to: "failed" };
+      }
+      if (type === "auth_isolation_unsupported") {
+        return { id: "admitting.auth_isolation_unsupported.failed", to: "failed" };
       }
       if (type === "stop_authorized") {
         return { id: "admitting.stop_authorized.stopped", to: "stopped" };

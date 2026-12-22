@@ -1,0 +1,7 @@
+{
+  "value": {
+    "key": "project.bindings.{role}",
+    "member": "constructor"
+  },
+  "rejectedBy": "schema"
+}

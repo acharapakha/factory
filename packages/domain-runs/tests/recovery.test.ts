@@ -21,6 +21,7 @@ const rows = {
 } as const satisfies Record<string, LogicalTurnState>;
 
 const journals = {
+  unreachable: { status: "host_unreachable" },
   missing: { status: "missing" },
   started: { status: "started", turn: T1 },
   completed: { status: "completed", turn: T1 },
@@ -49,6 +50,7 @@ const refused: Outcome = { rejected: "completed_journal_of_another_run" };
 type Line = [keyof typeof rows, keyof typeof runs, keyof typeof journals, Outcome, Outcome, Outcome, Outcome];
 /** The last four columns: session resumable without and with resume across runs, then session gone, the same. */
 const table: readonly Line[] = [
+  ["reserved", "same", "unreachable", failover, failover, failover, failover],
   ["reserved", "same", "missing", resumed, resumed, fresh, fresh],
   ["reserved", "same", "started", resumed, resumed, fresh, fresh],
   ["reserved", "same", "completed", returned, returned, returned, returned],

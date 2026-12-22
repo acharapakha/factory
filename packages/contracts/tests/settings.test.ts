@@ -8,6 +8,8 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import {
+  compareDurations,
+  compareSettings,
   type FixedDefaultSettingsKey,
   type MemberDefaultSettingsKey,
   type PolicyKey,
@@ -271,8 +273,9 @@ test("a conditional apply point follows the value it depends on", () => {
 
 // Why: Biome skips a file over 1 MiB, so an oversized validator module goes unformatted and unlinted.
 test("each settings validator module stays under 1 MiB", () => {
-  for (const file of ["settings.js", "settings-patch.js"]) {
-    const size = statSync(join(PACKAGE, "generated", "validators", file)).size;
+  const validators = join(PACKAGE, "generated", "validators");
+  for (const file of readdirSync(validators).filter((name) => /^settings(?:-.*)?\.js$/.test(name))) {
+    const size = statSync(join(validators, file)).size;
     assert.ok(size < 1024 * 1024, `${file} is ${size} bytes`);
   }
 });
@@ -558,4 +561,39 @@ test("patch and command types reject forbidden keys and missing proofs through v
   // @ts-expect-error project.ship_gate.policy needs privilegedGrantRef even through an intermediate variable
   const missingGrantViaVar: SettingsWriteCommand = { ...head, patch: projectWithCitation, stepUpProof: "stepup-1" };
   assert.equal(validateSettingsWriteCommand(missingGrantViaVar), false);
+});
+
+// Why: every consumer reads strictness here; a guess where two values have no order, or a rounded duration, would let
+// a wider value pass as the stricter one.
+test("compareSettings orders what is ordered and says why when no value satisfies both", () => {
+  const at = (key: Parameters<typeof compareSettings>[0], from: unknown, to: unknown) => compareSettings(key, from, to);
+  assert.deepEqual(at("ci.tainted_mode", "after_approval", "restricted_runner"), {
+    relation: "incomparable",
+    meet: "deny",
+  });
+  assert.deepEqual(at("policy.research.mode", "code_only", "web_only"), {
+    relation: "incomparable",
+    conflict: "no_common_value",
+  });
+  assert.deepEqual(at("project.boundary", ["a", "b"], ["b", "c"]), { relation: "mixed", meet: ["b"] });
+  assert.deepEqual(at("policy.approval.action_ttl", { t2: "1h", t3: "1m" }, { t2: "60m", t3: "2m" }), {
+    relation: "looser",
+    meet: { t2: "60m", t3: "1m" },
+  });
+  assert.deepEqual(compareDurations("9007199254740993ms", "9007199254740992ms"), {
+    relation: "tighter",
+    meet: "9007199254740992ms",
+  });
+  assert.deepEqual(compareDurations("2mo", "1mo"), { relation: "tighter", meet: "1mo" });
+  for (const [key, from, to, conflict] of [
+    ["leases.max_wait_hold", "1mo", "30d", "duration_conflict"],
+    ["reconcile.interval", "5m", "0s", "duration_conflict"],
+    ["reconcile.interval", "5m", "9007199254740992ms", "duration_conflict"],
+    ["spend.hard_cap", { variant: "off" }, { variant: "tokens" }, "unit_conflict"],
+    ["policy.preset", "standard", "Standard", "invalid_value"],
+    ["project.parallelism.per_item", 1, Number.NaN, "invalid_value"],
+    ["project.boundary", ["a"], "a", "invalid_value"],
+    ["user.release.promote_after", {}, null, "invalid_value"],
+  ] as const)
+    assert.deepEqual(at(key, from, to), { relation: "incomparable", conflict }, `${key} ${JSON.stringify(to)}`);
 });

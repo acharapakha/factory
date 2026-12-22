@@ -73,6 +73,8 @@ GRANT CONNECT ON DATABASE :"DBNAME"
 
 ALTER SCHEMA public OWNER TO factory_migrator;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+-- A SELECT could call this to switch to another project. Only a superuser can revoke it.
+REVOKE EXECUTE ON FUNCTION pg_catalog.set_config(text, text, boolean) FROM PUBLIC;
 SQL
 
 # On an older volume the superuser owns Temporal's objects: hand them to `temporal`, object by

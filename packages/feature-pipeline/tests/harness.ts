@@ -219,6 +219,10 @@ function healthy(): Fakes {
       evidenceRef: "ev-1",
     }),
     "pipeline.recordTransition.v1": async ({ itemId }) => ({ itemId, revision: ++revision, recordedAt: AT }),
+    "pipeline.assessStage.v1": async ({ requestId, ...stageOf }) => ({
+      variant: "passed",
+      evidence: { ...stageOf, assessmentRef: `sa-${requestId}`, outputs: [], checkpoints: [] },
+    }),
     "lease.release.v1": async () => RELEASED,
     "humanDesk.requestStep.v1": async () => ({ refused: true, reason: "unsupported_step" }),
     "effect.propose.v1": async () => ({
@@ -272,7 +276,7 @@ function timedOut(error: unknown): boolean {
 
 type Command = OwnerCommand extends infer C
   ? C extends OwnerCommand
-    ? Omit<C, "commandKey" | "itemId">
+    ? Omit<C, "commandKey" | "projectId" | "itemId">
     : never
   : never;
 
@@ -405,12 +409,18 @@ export class Item {
   /** `updateId` differs from the key by default, as two clients' deliveries would. */
   command(command: Command, commandKey: string = crypto.randomUUID()): Promise<OwnerCommandDisposition> {
     return this.#handle.executeUpdate<OwnerCommandDisposition, [OwnerCommand]>("pipeline.ownerCommand.v1", {
-      args: [{ ...command, commandKey, itemId: this.itemId } as OwnerCommand],
+      args: [{ ...command, commandKey, projectId: PROJECT, itemId: this.itemId } as OwnerCommand],
     });
   }
 
   resolveApproval(state: PipelineApprovalResolved["state"], change: Partial<PipelineApprovalResolved> = {}) {
-    const answer: PipelineApprovalResolved = { approvalId: "appr-1", scopeDigest: DIGEST, state, ...change };
+    const answer: PipelineApprovalResolved = {
+      projectId: PROJECT,
+      approvalId: "appr-1",
+      scopeDigest: DIGEST,
+      state,
+      ...change,
+    };
     return this.signal("pipeline.approvalResolved.v1", answer);
   }
 

@@ -14,7 +14,7 @@ const schema31 = {
   $comment:
     "lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.",
   description:
-    "What intake.prepareAdmission.v1 concludes about an intake record: admit it, hold it, refuse it for lineage depth, or dismiss it. Every outcome other than admit names its reason.",
+    "What intake.prepareAdmission.v1 concludes about an intake record: admit it, hold it, refuse it for lineage depth, or dismiss it. Every outcome other than admit names its reason. Before returning refused_depth, intake.prepareAdmission.v1 prepares the depth_exceeded check-in for the bound item with frozen refusal evidence. Return the same triggerId on retry so the workflow can call checkIn.assess.v1 directly.",
   type: "object",
   discriminator: { propertyName: "variant" },
   oneOf: [
@@ -28,8 +28,12 @@ const schema31 = {
     {
       type: "object",
       additionalProperties: false,
-      required: ["variant", "reasonRef"],
-      properties: { variant: { const: "refused_depth" }, reasonRef: { $ref: "urn:factory:common:Id:1" } },
+      required: ["variant", "reasonRef", "triggerId"],
+      properties: {
+        variant: { const: "refused_depth" },
+        triggerId: { $ref: "urn:factory:common:Id:1" },
+        reasonRef: { $ref: "urn:factory:common:Id:1" },
+      },
     },
     {
       type: "object",
@@ -283,31 +287,29 @@ function validate20(
             }
             errors++;
           }
+          if (data.triggerId === undefined) {
+            const err13 = {
+              instancePath,
+              schemaPath: "#/oneOf/2/required",
+              keyword: "required",
+              params: { missingProperty: "triggerId" },
+              message: "must have required property '" + "triggerId" + "'",
+            };
+            if (vErrors === null) {
+              vErrors = [err13];
+            } else {
+              vErrors.push(err13);
+            }
+            errors++;
+          }
           for (const key2 in data) {
-            if (!(key2 === "variant" || key2 === "reasonRef")) {
-              const err13 = {
+            if (!(key2 === "variant" || key2 === "triggerId" || key2 === "reasonRef")) {
+              const err14 = {
                 instancePath,
                 schemaPath: "#/oneOf/2/additionalProperties",
                 keyword: "additionalProperties",
                 params: { additionalProperty: key2 },
                 message: "must NOT have additional properties",
-              };
-              if (vErrors === null) {
-                vErrors = [err13];
-              } else {
-                vErrors.push(err13);
-              }
-              errors++;
-            }
-          }
-          if (data.variant !== undefined) {
-            if ("refused_depth" !== data.variant) {
-              const err14 = {
-                instancePath: instancePath + "/variant",
-                schemaPath: "#/oneOf/2/properties/variant/const",
-                keyword: "const",
-                params: { allowedValue: "refused_depth" },
-                message: "must be equal to constant",
               };
               if (vErrors === null) {
                 vErrors = [err14];
@@ -317,11 +319,62 @@ function validate20(
               errors++;
             }
           }
-          if (data.reasonRef !== undefined) {
-            let data4 = data.reasonRef;
+          if (data.variant !== undefined) {
+            if ("refused_depth" !== data.variant) {
+              const err15 = {
+                instancePath: instancePath + "/variant",
+                schemaPath: "#/oneOf/2/properties/variant/const",
+                keyword: "const",
+                params: { allowedValue: "refused_depth" },
+                message: "must be equal to constant",
+              };
+              if (vErrors === null) {
+                vErrors = [err15];
+              } else {
+                vErrors.push(err15);
+              }
+              errors++;
+            }
+          }
+          if (data.triggerId !== undefined) {
+            let data4 = data.triggerId;
             if (typeof data4 === "string") {
               if (!pattern4.test(data4)) {
-                const err15 = {
+                const err16 = {
+                  instancePath: instancePath + "/triggerId",
+                  schemaPath: "urn:factory:common:Id:1/pattern",
+                  keyword: "pattern",
+                  params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                  message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+                };
+                if (vErrors === null) {
+                  vErrors = [err16];
+                } else {
+                  vErrors.push(err16);
+                }
+                errors++;
+              }
+            } else {
+              const err17 = {
+                instancePath: instancePath + "/triggerId",
+                schemaPath: "urn:factory:common:Id:1/type",
+                keyword: "type",
+                params: { type: "string" },
+                message: "must be string",
+              };
+              if (vErrors === null) {
+                vErrors = [err17];
+              } else {
+                vErrors.push(err17);
+              }
+              errors++;
+            }
+          }
+          if (data.reasonRef !== undefined) {
+            let data5 = data.reasonRef;
+            if (typeof data5 === "string") {
+              if (!pattern4.test(data5)) {
+                const err18 = {
                   instancePath: instancePath + "/reasonRef",
                   schemaPath: "urn:factory:common:Id:1/pattern",
                   keyword: "pattern",
@@ -329,14 +382,14 @@ function validate20(
                   message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
                 };
                 if (vErrors === null) {
-                  vErrors = [err15];
+                  vErrors = [err18];
                 } else {
-                  vErrors.push(err15);
+                  vErrors.push(err18);
                 }
                 errors++;
               }
             } else {
-              const err16 = {
+              const err19 = {
                 instancePath: instancePath + "/reasonRef",
                 schemaPath: "urn:factory:common:Id:1/type",
                 keyword: "type",
@@ -344,15 +397,15 @@ function validate20(
                 message: "must be string",
               };
               if (vErrors === null) {
-                vErrors = [err16];
+                vErrors = [err19];
               } else {
-                vErrors.push(err16);
+                vErrors.push(err19);
               }
               errors++;
             }
           }
         } else {
-          const err17 = {
+          const err20 = {
             instancePath,
             schemaPath: "#/oneOf/2/type",
             keyword: "type",
@@ -360,9 +413,9 @@ function validate20(
             message: "must be object",
           };
           if (vErrors === null) {
-            vErrors = [err17];
+            vErrors = [err20];
           } else {
-            vErrors.push(err17);
+            vErrors.push(err20);
           }
           errors++;
         }
@@ -372,7 +425,7 @@ function validate20(
       } else if (tag0 === "dismissed") {
         if (data && typeof data == "object" && !Array.isArray(data)) {
           if (data.variant === undefined) {
-            const err18 = {
+            const err21 = {
               instancePath,
               schemaPath: "#/oneOf/3/required",
               keyword: "required",
@@ -380,14 +433,14 @@ function validate20(
               message: "must have required property '" + "variant" + "'",
             };
             if (vErrors === null) {
-              vErrors = [err18];
+              vErrors = [err21];
             } else {
-              vErrors.push(err18);
+              vErrors.push(err21);
             }
             errors++;
           }
           if (data.reasonRef === undefined) {
-            const err19 = {
+            const err22 = {
               instancePath,
               schemaPath: "#/oneOf/3/required",
               keyword: "required",
@@ -395,71 +448,20 @@ function validate20(
               message: "must have required property '" + "reasonRef" + "'",
             };
             if (vErrors === null) {
-              vErrors = [err19];
+              vErrors = [err22];
             } else {
-              vErrors.push(err19);
+              vErrors.push(err22);
             }
             errors++;
           }
           for (const key3 in data) {
             if (!(key3 === "variant" || key3 === "reasonRef")) {
-              const err20 = {
+              const err23 = {
                 instancePath,
                 schemaPath: "#/oneOf/3/additionalProperties",
                 keyword: "additionalProperties",
                 params: { additionalProperty: key3 },
                 message: "must NOT have additional properties",
-              };
-              if (vErrors === null) {
-                vErrors = [err20];
-              } else {
-                vErrors.push(err20);
-              }
-              errors++;
-            }
-          }
-          if (data.variant !== undefined) {
-            if ("dismissed" !== data.variant) {
-              const err21 = {
-                instancePath: instancePath + "/variant",
-                schemaPath: "#/oneOf/3/properties/variant/const",
-                keyword: "const",
-                params: { allowedValue: "dismissed" },
-                message: "must be equal to constant",
-              };
-              if (vErrors === null) {
-                vErrors = [err21];
-              } else {
-                vErrors.push(err21);
-              }
-              errors++;
-            }
-          }
-          if (data.reasonRef !== undefined) {
-            let data6 = data.reasonRef;
-            if (typeof data6 === "string") {
-              if (!pattern4.test(data6)) {
-                const err22 = {
-                  instancePath: instancePath + "/reasonRef",
-                  schemaPath: "urn:factory:common:Id:1/pattern",
-                  keyword: "pattern",
-                  params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
-                  message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
-                };
-                if (vErrors === null) {
-                  vErrors = [err22];
-                } else {
-                  vErrors.push(err22);
-                }
-                errors++;
-              }
-            } else {
-              const err23 = {
-                instancePath: instancePath + "/reasonRef",
-                schemaPath: "urn:factory:common:Id:1/type",
-                keyword: "type",
-                params: { type: "string" },
-                message: "must be string",
               };
               if (vErrors === null) {
                 vErrors = [err23];
@@ -469,8 +471,59 @@ function validate20(
               errors++;
             }
           }
+          if (data.variant !== undefined) {
+            if ("dismissed" !== data.variant) {
+              const err24 = {
+                instancePath: instancePath + "/variant",
+                schemaPath: "#/oneOf/3/properties/variant/const",
+                keyword: "const",
+                params: { allowedValue: "dismissed" },
+                message: "must be equal to constant",
+              };
+              if (vErrors === null) {
+                vErrors = [err24];
+              } else {
+                vErrors.push(err24);
+              }
+              errors++;
+            }
+          }
+          if (data.reasonRef !== undefined) {
+            let data7 = data.reasonRef;
+            if (typeof data7 === "string") {
+              if (!pattern4.test(data7)) {
+                const err25 = {
+                  instancePath: instancePath + "/reasonRef",
+                  schemaPath: "urn:factory:common:Id:1/pattern",
+                  keyword: "pattern",
+                  params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                  message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+                };
+                if (vErrors === null) {
+                  vErrors = [err25];
+                } else {
+                  vErrors.push(err25);
+                }
+                errors++;
+              }
+            } else {
+              const err26 = {
+                instancePath: instancePath + "/reasonRef",
+                schemaPath: "urn:factory:common:Id:1/type",
+                keyword: "type",
+                params: { type: "string" },
+                message: "must be string",
+              };
+              if (vErrors === null) {
+                vErrors = [err26];
+              } else {
+                vErrors.push(err26);
+              }
+              errors++;
+            }
+          }
         } else {
-          const err24 = {
+          const err27 = {
             instancePath,
             schemaPath: "#/oneOf/3/type",
             keyword: "type",
@@ -478,9 +531,9 @@ function validate20(
             message: "must be object",
           };
           if (vErrors === null) {
-            vErrors = [err24];
+            vErrors = [err27];
           } else {
-            vErrors.push(err24);
+            vErrors.push(err27);
           }
           errors++;
         }
@@ -488,7 +541,7 @@ function validate20(
           props0 = true;
         }
       } else {
-        const err25 = {
+        const err28 = {
           instancePath,
           schemaPath: "#/discriminator",
           keyword: "discriminator",
@@ -496,14 +549,14 @@ function validate20(
           message: 'value of tag "variant" must be in oneOf',
         };
         if (vErrors === null) {
-          vErrors = [err25];
+          vErrors = [err28];
         } else {
-          vErrors.push(err25);
+          vErrors.push(err28);
         }
         errors++;
       }
     } else {
-      const err26 = {
+      const err29 = {
         instancePath,
         schemaPath: "#/discriminator",
         keyword: "discriminator",
@@ -511,14 +564,14 @@ function validate20(
         message: 'tag "variant" must be string',
       };
       if (vErrors === null) {
-        vErrors = [err26];
+        vErrors = [err29];
       } else {
-        vErrors.push(err26);
+        vErrors.push(err29);
       }
       errors++;
     }
   } else {
-    const err27 = {
+    const err30 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -526,9 +579,9 @@ function validate20(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err27];
+      vErrors = [err30];
     } else {
-      vErrors.push(err27);
+      vErrors.push(err30);
     }
     errors++;
   }
@@ -538,7 +591,7 @@ function validate20(
 }
 validate20.evaluated = { dynamicProps: true, dynamicItems: false };
 export const validateAdmissionResult = validate21;
-const schema35 = {
+const schema36 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:intake:AdmissionResult:1",
   title: "AdmissionResult",
@@ -589,7 +642,7 @@ const schema35 = {
     },
   ],
 };
-const schema36 = {
+const schema37 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:ItemId:1",
   title: "ItemId",
@@ -1421,7 +1474,7 @@ function validate21(
 }
 validate21.evaluated = { dynamicProps: true, dynamicItems: false };
 export const validateIngressResult = validate22;
-const schema43 = {
+const schema44 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:intake:IngressResult:1",
   title: "IngressResult",
@@ -1462,7 +1515,7 @@ const schema43 = {
     },
   ],
 };
-const schema45 = {
+const schema46 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:ProjectId:1",
   title: "ProjectId",
@@ -1986,7 +2039,7 @@ function validate22(
 }
 validate22.evaluated = { dynamicProps: true, dynamicItems: false };
 export const validateIntakeRecord = validate23;
-const schema48 = {
+const schema49 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:intake:IntakeRecord:1",
   title: "IntakeRecord",
@@ -2008,8 +2061,8 @@ const schema48 = {
   },
 };
 const func2 = Object.prototype.hasOwnProperty;
-const pattern38 = new RegExp("^[a-z][a-z0-9_-]{0,63}$", "u");
-const schema50 = {
+const pattern39 = new RegExp("^[a-z][a-z0-9_-]{0,63}$", "u");
+const schema51 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:intake:SourceObject:1",
   title: "SourceObject",
@@ -2222,7 +2275,7 @@ function validate24(
   return errors === 0;
 }
 validate24.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-const schema54 = {
+const schema55 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:intake:SourceEvent:1",
   title: "SourceEvent",
@@ -2239,7 +2292,7 @@ const schema54 = {
     provenanceRef: { $ref: "urn:factory:common:Id:1" },
   },
 };
-const schema58 = {
+const schema59 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Instant:1",
   title: "Instant",
@@ -2249,7 +2302,7 @@ const schema58 = {
   format: "date-time",
   pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
 };
-const pattern25 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
+const pattern26 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
 const formats0 = req1["date-time"];
 function validate26(
   data,
@@ -2456,7 +2509,7 @@ function validate26(
     if (data.observedAt !== undefined) {
       let data3 = data.observedAt;
       if (typeof data3 === "string") {
-        if (!pattern25.test(data3)) {
+        if (!pattern26.test(data3)) {
           const err11 = {
             instancePath: instancePath + "/observedAt",
             schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -2555,7 +2608,7 @@ function validate26(
   return errors === 0;
 }
 validate26.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-const schema61 = {
+const schema62 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Ref:1",
   title: "Ref",
@@ -2576,7 +2629,7 @@ const schema61 = {
     released: { $ref: "urn:factory:common:Id:1" },
   },
 };
-const schema65 = {
+const schema66 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Digest:1",
   title: "Digest",
@@ -2585,10 +2638,10 @@ const schema65 = {
   type: "string",
   pattern: "^sha256:[0-9a-f]{64}$",
 };
-const pattern29 = new RegExp("^[a-z][a-z0-9_]{0,63}$", "u");
-const pattern32 = new RegExp("^sha256:[0-9a-f]{64}$", "u");
-const pattern33 = new RegExp("^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$", "u");
-const schema66 = {
+const pattern30 = new RegExp("^[a-z][a-z0-9_]{0,63}$", "u");
+const pattern33 = new RegExp("^sha256:[0-9a-f]{64}$", "u");
+const pattern34 = new RegExp("^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$", "u");
+const schema67 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Labels:1",
   title: "Labels",
@@ -3023,7 +3076,7 @@ function validate28(
       errors++;
     }
     for (const key0 in data) {
-      if (!func2.call(schema61.properties, key0)) {
+      if (!func2.call(schema62.properties, key0)) {
         const err6 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -3076,7 +3129,7 @@ function validate28(
     if (data.kind !== undefined) {
       let data1 = data.kind;
       if (typeof data1 === "string") {
-        if (!pattern29.test(data1)) {
+        if (!pattern30.test(data1)) {
           const err9 = {
             instancePath: instancePath + "/kind",
             schemaPath: "#/properties/kind/pattern",
@@ -3178,7 +3231,7 @@ function validate28(
     if (data.digest !== undefined) {
       let data4 = data.digest;
       if (typeof data4 === "string") {
-        if (!pattern32.test(data4)) {
+        if (!pattern33.test(data4)) {
           const err15 = {
             instancePath: instancePath + "/digest",
             schemaPath: "urn:factory:common:Digest:1/pattern",
@@ -3212,7 +3265,7 @@ function validate28(
     if (data.schemaId !== undefined) {
       let data5 = data.schemaId;
       if (typeof data5 === "string") {
-        if (!pattern33.test(data5)) {
+        if (!pattern34.test(data5)) {
           const err17 = {
             instancePath: instancePath + "/schemaId",
             schemaPath: "#/properties/schemaId/pattern",
@@ -3450,7 +3503,7 @@ function validate23(
       errors++;
     }
     for (const key0 in data) {
-      if (!func2.call(schema48.properties, key0)) {
+      if (!func2.call(schema49.properties, key0)) {
         const err6 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -3579,7 +3632,7 @@ function validate23(
     if (data.proposedType !== undefined) {
       let data5 = data.proposedType;
       if (typeof data5 === "string") {
-        if (!pattern38.test(data5)) {
+        if (!pattern39.test(data5)) {
           const err11 = {
             instancePath: instancePath + "/proposedType",
             schemaPath: "#/properties/proposedType/pattern",
@@ -3641,7 +3694,7 @@ function validate23(
           instancePath: instancePath + "/disposition",
           schemaPath: "#/properties/disposition/enum",
           keyword: "enum",
-          params: { allowedValues: schema48.properties.disposition.enum },
+          params: { allowedValues: schema49.properties.disposition.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -3740,7 +3793,7 @@ function validate23(
 }
 validate23.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateIntakeRef = validate32;
-const schema73 = {
+const schema74 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:intake:IntakeRef:1",
   title: "IntakeRef",
@@ -3902,7 +3955,7 @@ function validate32(
 }
 validate32.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateLinkedIntakeRequest = validate33;
-const schema76 = {
+const schema77 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:intake:LinkedIntakeRequest:1",
   title: "LinkedIntakeRequest",

@@ -1,0 +1,14 @@
+id: pipeline.successorRequested.v1
+kind: signal
+owner: pipeline
+callers:
+  - session.RunWorkflow
+receivers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:pipeline:SuccessorRequestedSignal:1
+identity: commandKey
+authority: workflowControl
+evidence: []
+failures: []
+lifecycle: draft
+version: 1.0.0

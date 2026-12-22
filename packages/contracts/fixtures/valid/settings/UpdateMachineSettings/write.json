@@ -1,0 +1,8 @@
+{
+  "value": {
+    "expectedRevision": 0,
+    "patch": {
+      "machine.parallelism.max_sessions": 2
+    }
+  }
+}

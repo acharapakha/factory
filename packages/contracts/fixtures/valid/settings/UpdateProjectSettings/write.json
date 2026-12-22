@@ -1,0 +1,9 @@
+{
+  "value": {
+    "expectedRevision": 0,
+    "patch": {
+      "project.configuration": "cfg-1"
+    },
+    "stepUpProof": "proof-1"
+  }
+}

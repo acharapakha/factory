@@ -1,0 +1,10 @@
+{
+  "value": {
+    "expectedRevision": 0,
+    "patch": {
+      "machine.parallelism.total": 2
+    },
+    "scopeId": "scope-1"
+  },
+  "rejectedBy": "schema"
+}

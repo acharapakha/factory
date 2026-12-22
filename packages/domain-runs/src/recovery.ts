@@ -5,9 +5,10 @@ import type { LogicalTurnEvent, LogicalTurnState } from "./logical-turn.ts";
 import { isNewAttempt, type RunFenceState } from "./run-fence.ts";
 import { type FenceBumpReason, type LogicalTurn, sameTurn } from "./types.ts";
 
-/** The runner's journal of the unfinished turn: never written, written `started`, or renamed `completed`. */
+/** Only a reachable host can confirm that no journal was written. */
 export type TurnJournal =
-  { readonly status: "missing" } | { readonly status: "started" | "completed"; readonly turn: LogicalTurn };
+  | { readonly status: "missing" | "host_unreachable" }
+  | { readonly status: "started" | "completed"; readonly turn: LogicalTurn };
 
 /** The run that recovers the turn, as control storage records it. */
 export interface RecoveringRun {
@@ -82,11 +83,12 @@ export function recoveryPlan(
 ): Result<RecoveryPlan, RecoveryRefused> {
   if (row.tag === "committed") return ok({ action: "committed" });
   if (row.tag === "abandoned") return ok({ action: "rehydrate", continuation: null });
-  if (journal.status !== "missing" && !sameTurn(journal.turn, row.turn)) {
+  if ("turn" in journal && !sameTurn(journal.turn, row.turn)) {
     return err({ rejected: "journal_of_another_turn" });
   }
   const run = takeover(row, session);
   if (!run.ok) return run;
+  if (journal.status === "host_unreachable") return ok({ action: "rehydrate", continuation: "failover_fresh_session" });
   const resumable = session.native === "resumable";
   if (run.value === "successor") {
     if (!resumable || !caps.nativeResumeAcrossRuns) {

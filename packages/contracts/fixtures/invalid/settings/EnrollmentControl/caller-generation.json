@@ -1,0 +1,8 @@
+{
+  "value": {
+    "variant": "verify",
+    "connectorInstanceId": "conn-1",
+    "generation": 1
+  },
+  "rejectedBy": "schema"
+}

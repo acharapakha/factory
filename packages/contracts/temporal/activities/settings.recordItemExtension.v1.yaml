@@ -6,12 +6,14 @@ callers:
   - pipeline.WorkItemWorkflow
 input: urn:factory:settings:ItemExtensionRequest:1
 output: urn:factory:settings:ItemExtensionReceipt:1
-identity: requestIdentity
+identity: commandKey
 authority: workflowControl
 evidence:
   - ItemExtensionRecorded
 failures:
   - invalid_request
+  - access_denied
+  - IDEMPOTENCY_CONFLICT
   - SETTINGS_VALIDATION_FAILED
   - PRIVILEGED_KEY_UNCITED
 lifecycle: draft

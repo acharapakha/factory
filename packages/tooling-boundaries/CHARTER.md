@@ -112,7 +112,7 @@ A unit is a folder with a charter. It is a package of its own, or one of the fol
       - `compilerOptions.paths` in a unit's effective `tsconfig.json`;
       - a feature zone entry whose `exports` target is outside its zone folder (`./src/<zone>/`).
     - `undeclared-import`: in a package that several units share, an import of a unit its charter does not list, or of a third-party package missing from its `external` (or listed `dev: true` and used outside tests and `scripts/`). The package installs every unit's dependencies for all of them, so only this rule keeps them apart.
-    - `tests-through-entry-points`: a unit's test code reaches its `src/` only through the files its `exports` name. Test code is `tests/`, `test/`, `__tests__/`, `*.test.*` and `*.spec.*`.
+    - `tests-through-entry-points`: a unit's test code reaches its `src/` only through the files its `exports` name. Test code is `tests/`, `test/`, `__tests__/`, `*.test.*` and `*.spec.*`. The one exception is `packages/platform-db/tests/postgres.ts`, the live isolation proof. It may also import `admin.ts`, `bindings.ts` and `statements.ts` from its unit's `src/`, which no entry exports.
     - `cowrite-type-confined`: take the `co_writes` activity `<feature>.<method>`.
       - Only `src/activities/<method-kebab>.ts` imports `src/generated/<method-kebab>-tx.ts`.
       - That file exports only functions, classes and constants: no types, export lists, re-exports or defaults (checked on its syntax tree).

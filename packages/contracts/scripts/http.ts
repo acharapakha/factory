@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { openapi } from "@readme/openapi-schemas";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { parseDocument } from "yaml";
+import { ENROLLMENT_UPLOAD } from "../src/http.ts";
 import { HTTP_STATUS, type KnownProblemCode } from "../src/problems.ts";
 import { authorityFields } from "./authority.ts";
 import type { Finding } from "./checks.ts";
@@ -18,6 +19,7 @@ import { envelope, pathParameterNames, queryOf, readFields, renderSdk, targetFie
 const FILE = "http/operations.yaml";
 const PROJECT = "/v1/projects/{projectId}";
 const INSTANCE = "/v1/instance";
+const UPLOAD = `${PROJECT}/enrollments/{enrollmentId}/secrets/{purpose}`;
 const LOOKUP = "/commands/{commandId}";
 const VERSIONS = "urn:factory:bootstrap:VersionsResponse:1";
 const PROBLEM = "urn:factory:common:Problem:1";
@@ -39,6 +41,11 @@ export interface Operation {
   readonly outputSchemaId: string;
   readonly resultSchemaId?: string;
   readonly requiresRevision?: true;
+  readonly payloadRevision?: true;
+  readonly reservedTenant?: true;
+  readonly stepUp?: "optional" | "required";
+  readonly binaryUpload?: true;
+  readonly draft?: true;
   readonly pending?: true;
   readonly noStore?: true;
 }
@@ -76,7 +83,11 @@ function load(root: string): Operation[] | Finding {
       "Fix the file to match scripts/operations.schema.json",
     );
   }
-  return parsed.operations;
+  return parsed.operations.map((operation) =>
+    operation.scope === "bootstrap" || operation.problems.includes("login_unavailable")
+      ? operation
+      : { ...operation, problems: [...operation.problems, "login_unavailable"] },
+  );
 }
 
 export function catalogueOperations(root: string, schemas: ReadonlyMap<string, { readonly digest: string }>) {
@@ -104,6 +115,9 @@ function validPath(o: Operation): boolean {
   const base = o.scope === "project" ? PROJECT : INSTANCE;
   if (!o.path.startsWith(`${base}/`)) return false;
   const path = o.path.slice(base.length);
+  if (o.path === UPLOAD) return o.method === "POST" && o.binaryUpload === true;
+  if (path === "/enrollments/{enrollmentId}/control") return o.scope === "project" && o.method === "POST";
+  if (path === "/settings/challenges/{challengeId}") return o.method === "GET";
   if (path.startsWith("/commands/")) return path === LOOKUP && o.method === "GET";
   if (path.includes("/commands/"))
     return o.scope === "project" && o.method === "POST" && /^\/work\/\{id\}\/commands\/[a-z][a-z-]*$/.test(path);
@@ -138,13 +152,24 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
     if (!validPath(o)) fail("path", `has an invalid path ${path}`, "Use a scoped path with literal command names");
     if (routes.has(route)) fail("duplicate-route", `repeats ${method} ${path}`, "List each route once");
     routes.add(route);
+    if (o.payloadRevision && (o.requiresRevision || !input || method === "GET"))
+      fail("revision", "has conflicting revision placement", "Use one revision field on a command");
+    if (o.reservedTenant && (scope !== "instance" || !input || method === "GET"))
+      fail("tenant-input", "has no reserved-tenant command", "Use a command on the instance surface");
+    if (o.stepUp && (method === "GET" || !input)) fail("step-up", "has no command payload", "Use step-up on a command");
+    if (o.binaryUpload && (path !== UPLOAD || input || id !== "UploadEnrollmentSecret"))
+      fail(
+        "binary-upload",
+        "has an invalid upload declaration",
+        "Use the enrollment upload route and binary transport",
+      );
     if (method === "GET") {
       if (o.status !== 200 || o.idempotency !== "R" || resultSchemaId || o.requiresRevision)
         fail("read", "is not a read", "Use R and 200 with a single response schema");
       if (input && (queryOf(o) || (authored.has(input) && !readFields(o, authored.get(input)))))
         fail("read-input", "has an unsupported read input", "Use a closed object of scalar path and query parameters");
     } else {
-      if (!input || o.idempotency !== "C")
+      if ((!input && !o.binaryUpload) || o.idempotency !== "C")
         fail("command", "has no scoped command", "Use C and name the payload schema");
       if (o.status !== 202 || output !== receipt(scope))
         fail("receipt", "does not return its scoped receipt", `Use 202 and ${receipt(scope)}`);
@@ -226,7 +251,11 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
     for (const name of pathParameterNames(path)) {
       if (fields?.some((field) => field.name === name)) continue;
       const type = name === "commandId" ? "CommandId" : name === "projectId" ? "ProjectId" : "Id";
-      parameters.push({ name, in: "path", required: true, schema: ref(`urn:factory:common:${type}:1`) });
+      const schema =
+        o.binaryUpload && name === "purpose"
+          ? { type: "string", pattern: ENROLLMENT_UPLOAD.purposePattern }
+          : ref(`urn:factory:common:${type}:1`);
+      parameters.push({ name, in: "path", required: true, schema });
     }
     if (fields && o.inputSchemaId) {
       const input = ref(o.inputSchemaId);
@@ -272,7 +301,12 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
       };
     }
     const request = o.inputSchemaId && method !== "GET" ? ref(envelopeId(o)) : undefined;
-    const body = request && o.requiresRevision ? { ...request, required: ["expectedRevision"] } : request;
+    const body =
+      request && o.requiresRevision
+        ? { ...request, required: ["expectedRevision"] }
+        : request && o.payloadRevision
+          ? { ...request, properties: { expectedRevision: false } }
+          : request;
     const entry: Record<string, Json> = {
       operationId,
       parameters,
@@ -281,14 +315,46 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
       "x-factory-scope": scope,
       "x-factory-idempotency": o.idempotency,
       "x-factory-problems": problems,
+      ...(o.draft ? { "x-factory-lifecycle": "draft" } : {}),
       ...(o.resultSchemaId ? { "x-factory-result": ref(o.resultSchemaId) } : {}),
       ...(scope === "bootstrap" ? { security: [] } : {}),
       ...(body ? { requestBody: { required: true, content: { "application/json": { schema: body } } } } : {}),
     };
-    if (operationId === "SubmitApprovalDecision") {
+    if (o.stepUp) {
       securitySchemes.challengeId = { type: "apiKey", in: "header", name: "Factory-Challenge-Id" };
       securitySchemes.stepUp = { type: "apiKey", in: "header", name: "Factory-Step-Up" };
-      entry.security = [{ bearer: [] }, { bearer: [], challengeId: [], stepUp: [] }];
+      entry.security = [
+        ...(o.stepUp === "optional" ? [{ bearer: [] }] : []),
+        { bearer: [], challengeId: [], stepUp: [] },
+      ];
+    }
+    if (o.binaryUpload) {
+      securitySchemes.uploadNonce = { type: "apiKey", in: "header", name: ENROLLMENT_UPLOAD.nonceHeader };
+      entry.security = [{ bearer: [], uploadNonce: [] }];
+      parameters.push(
+        {
+          name: ENROLLMENT_UPLOAD.commandHeader,
+          in: "header",
+          required: true,
+          schema: ref("urn:factory:common:CommandId:1"),
+        },
+        {
+          name: ENROLLMENT_UPLOAD.revisionHeader,
+          in: "header",
+          required: true,
+          schema: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+        },
+      );
+      entry.requestBody = {
+        required: true,
+        description: "Send once over HTTPS. The body is 1 to 1048576 bytes and is never logged.",
+        content: {
+          [ENROLLMENT_UPLOAD.mediaType]: {
+            schema: { type: "string", format: "binary", minLength: 1, maxLength: ENROLLMENT_UPLOAD.maxBytes },
+          },
+        },
+      };
+      entry["x-factory-input-schema-id"] = ENROLLMENT_UPLOAD.schemaId;
     }
     paths[path] ??= {};
     paths[path][method.toLowerCase()] = entry;
@@ -307,6 +373,38 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
 
 function envelopeId(o: Operation) {
   return `urn:factory:commands:${envelope(o)}Of${parseId(o.inputSchemaId ?? "")?.name}:1`;
+}
+
+function inputMetadata(o: Operation, byId: ReadonlyMap<string, JsonObject>) {
+  const { inputSchemaId: schemaId } = o;
+  const schema = schemaId && byId.get(schemaId);
+  const properties = schema && isObject(schema.properties) ? schema.properties : {};
+  if (schemaId && o.method !== "GET") {
+    const command = byId.get(envelopeId(o));
+    if (!isObject(command?.properties) || !Array.isArray(command.required)) throw new Error("Missing command envelope");
+    const required = command.required;
+    const fields = Object.entries(command.properties).flatMap(([name, field]) =>
+      isObject(field) && typeof field.$ref === "string"
+        ? [{ name, schemaId: field.$ref, required: required.includes(name) }]
+        : [],
+    );
+    const targets = pathParameterNames(o.path).filter((name) => name === "resourceId" || name === "leaseId");
+    return { kind: "command", schemaId, fields, targets, matchCommandId: Object.hasOwn(properties, "commandId") };
+  }
+  if (schemaId) {
+    const fields = readFields(o, schema || undefined)?.map(({ name, in: location }) => {
+      const property = properties[name];
+      return { name, in: location, integer: isObject(property) && property.type === "integer" };
+    });
+    if (!fields) throw new Error("Missing read input");
+    return { kind: "fields", schemaId, fields };
+  }
+  const name = queryOf(o);
+  if (!name) return null;
+  const result = byId.get(o.outputSchemaId)?.properties;
+  const field = isObject(result) ? result[name] : undefined;
+  if (!isObject(field) || !Array.isArray(field.enum)) throw new Error("Missing query choices");
+  return { kind: "choice", name, choices: field.enum };
 }
 
 function build(root: string, report: (line: string) => void = () => {}) {
@@ -360,8 +458,16 @@ function build(root: string, report: (line: string) => void = () => {}) {
     } else documents.set(file, formatJson(doc, file));
   }
   documents.set(SDK, formatText(renderSdk(served, schemas), SDK));
+  const byId = new Map(published.map(({ schema }) => [String(schema.$id), schema]));
   const operations = served
-    .map(({ operationId, method, path, scope, status }) => ({ operationId, method, path, scope, status }))
+    .map((o) => ({
+      operationId: o.operationId,
+      method: o.method,
+      path: o.path,
+      scope: o.scope,
+      status: o.status,
+      input: inputMetadata(o, byId),
+    }))
     .sort((a, b) => (a.operationId < b.operationId ? -1 : 1));
   documents.set(
     OPERATIONS,

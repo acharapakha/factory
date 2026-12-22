@@ -1,0 +1,30 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:MigrationApplied:1
+title: MigrationApplied
+$comment: "lifecycle: draft."
+description: >-
+  The recorded migration and replacement manifest. Preserve the transferred counters and obligations.
+  A gate whose position has passed is absent. The workflow parks if any absent gate is mandatory for the remaining work.
+  Supply the last closed traversal as boundaryTraversalId. Omit it only before the first stage.
+type: object
+additionalProperties: false
+required: [projectId, itemId, nextStage, migrationId, itemManifestRef, absentGates]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  boundaryTraversalId: { $ref: "urn:factory:common:Id:1" }
+  nextStage: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  migrationId: { $ref: "urn:factory:common:Id:1" }
+  itemManifestRef: { $ref: "urn:factory:common:Id:1" }
+  absentGates:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items:
+      type: object
+      additionalProperties: false
+      required: [stageId, gateId, mandatory]
+      properties:
+        stageId: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+        gateId: { $ref: "urn:factory:common:Id:1" }
+        mandatory: { type: boolean }

@@ -1,0 +1,10 @@
+{
+  "value": {
+    "expectedRevision": 0,
+    "patch": {
+      "decide.hosted.enabled": true
+    },
+    "stepUpProof": "proof-1",
+    "privilegedGrantRef": "grant-1"
+  }
+}

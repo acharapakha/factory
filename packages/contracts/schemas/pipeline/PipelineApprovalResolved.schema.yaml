@@ -11,8 +11,9 @@ description: >-
   src/rules-ship.ts).
 type: object
 additionalProperties: false
-required: [approvalId, scopeDigest, state]
+required: [projectId, approvalId, scopeDigest, state]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
   approvalId: { $ref: "urn:factory:common:Id:1" }
   scopeDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
   state: { type: string, enum: [approved, denied, expired, voided] }

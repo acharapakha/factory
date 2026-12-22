@@ -25,6 +25,7 @@ import type { RunTransitionRequest } from "../types/session/RunTransitionRequest
 import type { SessionProbeRequest } from "../types/session/SessionProbeRequest.ts";
 import type { SessionProbeResult } from "../types/session/SessionProbeResult.ts";
 import type { SpawnResolvedSignal } from "../types/session/SpawnResolvedSignal.ts";
+import type { SuccessorStartedSignal } from "../types/session/SuccessorStartedSignal.ts";
 import type { TeardownRequest } from "../types/session/TeardownRequest.ts";
 import type { TeardownResult } from "../types/session/TeardownResult.ts";
 import type { TurnAbandonDisposition } from "../types/session/TurnAbandonDisposition.ts";
@@ -67,6 +68,7 @@ export declare const validateRunTransitionRequest: Validator<RunTransitionReques
 export declare const validateSessionProbeRequest: Validator<SessionProbeRequest>;
 export declare const validateSessionProbeResult: Validator<SessionProbeResult>;
 export declare const validateSpawnResolvedSignal: Validator<SpawnResolvedSignal>;
+export declare const validateSuccessorStartedSignal: Validator<SuccessorStartedSignal>;
 export declare const validateTeardownRequest: Validator<TeardownRequest>;
 export declare const validateTeardownResult: Validator<TeardownResult>;
 export declare const validateTurnAbandonDisposition: Validator<TurnAbandonDisposition>;

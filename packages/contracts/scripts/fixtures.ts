@@ -9,7 +9,7 @@ import { checkRules, RULES } from "../src/rules.ts";
 import type { Finding } from "./checks.ts";
 import { expand, lintedSchemas, validatorAjv } from "./generate.ts";
 import { isTemplate } from "./profile.ts";
-import { isJson, isObject, type Json } from "./schemas.ts";
+import { type Authored, isJson, isObject, type Json } from "./schemas.ts";
 
 /** What rejects an invalid fixture: its schema, or one named cross-field rule. */
 const REJECTORS: ReadonlySet<string> = new Set(["schema", ...RULES]);
@@ -64,6 +64,43 @@ function readFixture(path: string): Fixture | string {
     return `its rejectedBy is not one of ${[...REJECTORS].join(", ")}`;
   }
   return { value, projectId, rejectedBy };
+}
+
+/** One valid fixture entry, ready for baseline snapshots and directional compatibility runs. */
+export interface ValidFixture {
+  readonly name: string;
+  readonly value: Json;
+  readonly projectId?: string;
+}
+
+/** Loads every well-formed valid fixture under `fixtures/valid/<family>/<Name>/*.json`, keyed by schema ID. */
+export function loadValidFixtures(
+  root: string,
+  schemas: readonly Authored[],
+): ReadonlyMap<string, readonly ValidFixture[]> {
+  const byKey = new Map(schemas.map((s) => [`${s.family}/${s.name}`, String(s.schema.$id)]));
+  const out = new Map<string, ValidFixture[]>();
+  const base = join(root, "fixtures", "valid");
+  const ignored: Finding[] = [];
+  for (const family of folders(base, "fixtures/valid", ignored)) {
+    for (const name of folders(join(base, family), `fixtures/valid/${family}`, ignored)) {
+      const id = byKey.get(`${family}/${name}`);
+      if (id === undefined) continue;
+      const list: ValidFixture[] = [];
+      for (const file of entries(join(base, family, name))) {
+        if (!file.endsWith(".json")) continue;
+        const fixture = readFixture(join(base, family, name, file));
+        if (typeof fixture === "string" || fixture.rejectedBy !== undefined) continue;
+        list.push({
+          name: file.slice(0, -5),
+          value: fixture.value,
+          ...(fixture.projectId !== undefined ? { projectId: fixture.projectId } : {}),
+        });
+      }
+      if (list.length > 0) out.set(id, list);
+    }
+  }
+  return out;
 }
 
 export function fixtures(root: string): readonly Finding[] {

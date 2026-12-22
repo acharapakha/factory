@@ -1,7 +1,7 @@
 ---
 kind: connector
 name: github
-purpose: Authenticates a GitHub App installation, checks repository access and verifies webhook deliveries.
+purpose: Authenticates with a GitHub App or CLI login, checks repository access and verifies webhooks.
 owner: core
 implements_port: code-host
 imports: [contracts, ports/code-host]
@@ -17,18 +17,20 @@ external:
 
 # connector-github (module)
 
-Provides GitHub App authentication, branch pushes, pull requests, merges, remote checks and inbound webhook verification for the code-host port.
+Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests, merges, remote checks and inbound webhook verification for the code-host port.
 
 ## Boundary
 
-- **Owns** GitHub REST requests, installation token scope and lifetime, Git transport and verification and normalization of GitHub deliveries.
-- The application selects the binding and supplies credentials. The connector never reads personal credentials, logs secrets or decides what a delivery should trigger.
-- May import contracts, its own port and Node built-ins. Pushes and probes use the host's Git executable in a fresh bare repository.
+- **Owns** GitHub REST requests, credential scope and lifetime, Git transport and verification and normalization of GitHub deliveries.
+- The application chooses an App installation or an existing `gh` login. Only the login binding may ask GitHub CLI for the configured account's token. The connector never logs secrets or decides what a delivery should trigger.
+- With `gh`, the owner's account makes commits, opens and updates PRs, and merges. GitHub sees that account as the actor. A push preserves the author and committer fields of existing Git objects. An account ID alone cannot distinguish automation from a human edit.
+- The login binding snapshots an explicit repository allowlist at construction. It refuses other repositories before any request and rejects signed events for unlisted repositories. It checks the account at `/user` and the named repository's live permissions. Reads require `pull`, and pushes, PR writes and merges also require `push`.
+- May import contracts, its own port and Node built-ins. Pushes and probes use the host's Git executable in a fresh bare repository. Both bindings pass the token through an isolated Git environment with helpers and user configuration disabled.
 
 ## Interface
 
-- `githubCodeHost(options)` exposes `capabilities()`, `health(repo?)`, `pushBranch(input)`, `probeRef(input)`, `verifyWebhook(input)`, `checkAccess(repo, permissionSet)` and `dispose()`. The application provides the App and installation IDs and callbacks for the private key and optional webhook secret.
-- Health checks the live installation and its permissions. With a repository it also checks read access. The connector's `checkAccess(repo, permissionSet)` checks the token's repository scope and returns only its grants or a typed error.
+- `githubCodeHost(options)` exposes `capabilities()`, `health(repo?)`, `pushBranch(input)`, `probeRef(input)`, `verifyWebhook(input)`, `checkAccess(repo, permissionSet)` and `dispose()`. The application supplies App and installation IDs and a private key callback, or a `gh` hostname, account and allowed repositories. Either can supply a webhook secret callback. See the [package guide](README.md).
+- Health checks the live installation or login. The login uses the existing `service_account` capability and omits App identifiers. With a repository it also checks read access. The connector's `checkAccess(repo, permissionSet)` returns the installation grants or the verified repository roles for that login, or a typed refusal.
 - `pushBranch` atomically updates a SHA-1 or SHA-256 branch with a lease. It rejects linked or alternate object stores before requesting write access. For both `pushBranch` and `headIncludesBase`, the host owns the mirror, fills it by fetch and keeps it stable during a call.
 - `probeRef` compares the remote branch with an expected commit using read access. Callers can reconcile an uncertain push without retrying it.
 - `openPr` and `updatePr` write only a rendered text whose digest matches the approval. `openPr` adds a hidden marker with a hash of the operation ID, so a lost reply can be found again.
@@ -38,14 +40,16 @@ Provides GitHub App authentication, branch pushes, pull requests, merges, remote
 - `verifyPocBranchProtection` reports `enforced` only for a required check without bypass and the exact guard workflow on the default branch.
 - Tests can supply `gitExec` of type `GitExec`. The executor receives the scoped environment, arguments, working directory, timeout and abort signal. It must stop on cancellation and resolve only after Git exits.
 - REST uses HTTPS except for local tests. Tests can inject the HTTP transport and clock. Errors omit upstream text and credentials.
-- `liveFacts(target)` reads fresh repository state. A known fact requires evidence for the requested repository and commit. Absence requires access proof with the same installation token.
+- `liveFacts(target)` reads fresh repository state. A known fact requires evidence for the requested repository and commit. Absence requires access proof with the same token. Repository roles alone cannot establish hook or administration permissions.
 - `headIncludesBase` uses GitHub compare for pushed commits and checks the trusted mirror with the isolated Git runner when the commit is unpushed.
 - Webhooks require a valid signature over the original bytes. Unknown events are ignored only after verification.
 
 ## State
 
-One in-memory installation token per repository and permission set, private to the instance. Concurrent callers share a mint. Expiry or a rejected token invalidates that entry. Disposal cancels active Git commands, waits for exit and temporary directory cleanup, drops the cache and attempts revocation. Cleanup errors leave the Git outcome unchanged.
+The App caches one in-memory installation token per repository and permission set, private to the instance. Concurrent callers share a mint. Expiry or a rejected token invalidates that entry. The login binding shares one in-memory token for at most a minute. A rejected credential allows one refresh and a fresh check of the operation's preconditions. An uncertain write is never replayed.
+
+Disposal cancels active Git and CLI commands, waits for exit and temporary directory cleanup, drops the cache and attempts revocation only for App tokens. Cleanup errors leave the Git outcome unchanged.
 
 The host handles signals and calls `await host.dispose()` during shutdown. The connector installs no SIGTERM, SIGINT or SIGHUP handlers. While Git runs, the default runner registers a Node `exit` hook that synchronously kills all live Git process groups.
 
-SIGKILL bypasses the exit hook. If the host is killed this way, Git can keep running until its own deadline or the network connection ends. The host's timeout no longer applies. Any token the host did not revoke expires on its own.
+SIGKILL bypasses the exit hook. If the host is killed this way, Git can keep running until its own deadline or the network connection ends. The host's timeout no longer applies. Installation tokens have their own expiry. GitHub CLI controls the lifetime of the owner’s login.

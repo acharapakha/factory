@@ -1,0 +1,9 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "assignmentId": "asg-1",
+    "runId": "run-1",
+    "successorRunId": "run-1"
+  },
+  "rejectedBy": "successor-run-bound"
+}

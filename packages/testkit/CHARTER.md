@@ -2,7 +2,7 @@
 kind: testkit
 name: testkit
 purpose: "Test support: named fault points for crash fixtures and builders for lifecycle values."
-imports: [contracts, platform-fault-hook, ports]
+imports: [contracts, domain-releases, platform-fault-hook, ports]
 external: []
 entries: [".", "./isolation-manifest"]
 ---
@@ -15,7 +15,7 @@ Test support for the run lifecycle: arming one fault point of `platform-fault-ho
 
 - **Owns:** the `FACTORY_FAULTS` start check, its refusal outside `NODE_ENV=test`, the armed handler and its `SIGKILL` default (`src/faults.ts`), the builders (`src/builders/`), the resource provider fake, and the isolation proof manifest (`src/isolation-manifest.ts`).
 - **Does not own:** the point registry and the hook production code calls (`platform-fault-hook`), the wire shapes the builders fill (`contracts`), the crash fixtures and their expected outcomes (the suites that use this unit).
-- **May import:** `contracts`, `platform-fault-hook`, and `ports` for test doubles and conformance tests. Dev-only: never a runtime dependency of anything (C9), so no production artifact can arm a point or kill a process.
+- **May import:** `contracts`, `domain-releases`, `platform-fault-hook`, and `ports` for test doubles, contract round-trip fixtures and conformance tests. Dev-only: never a runtime dependency of anything (C9), so no production artifact can arm a point or kill a process.
 
 ## Interface
 
@@ -25,7 +25,7 @@ Test support for the run lifecycle: arming one fault point of `platform-fault-ho
   - `aHookSpec`, `aLeaseStatus`, and `aResourceStatus` build and validate default hook, held lease, and active resource values with optional overrides.
   - `aProjectPair()` builds turns with matching local IDs, distinct project IDs, and distinct canaries for isolation tests.
   - `FakeResourceProvider` keeps test targets and live handles in memory. A test registers project targets, probes a live handle with `use()`, and can lose the reply to revocation or reset on either side of the effect.
-- `./isolation-manifest` exports `required`, the registered top-level PostgreSQL proof names, and `unverified`, the isolation cases still awaiting proof.
+- `./isolation-manifest` exports `required`, the registered top-level PostgreSQL and NATS proof names, and `unverified`, the isolation cases still awaiting proof.
   - `FakeClientAuth(login, now)` binds a synthetic login to a request. Pass `undefined` for a missing login, `revoked: true` on a revoked record or `"unavailable"` for a store outage. The fake validates the stored client principal, uses millisecond expiry and reports a throwing or non-finite clock as `unavailable`.
 
 ## State

@@ -9,7 +9,10 @@ export {
   type IntakeRecord,
   type ItemManifestRef,
 } from "./admission.ts";
+export { type CheckInActionEvent, type CheckInActionState, checkInActionTransition } from "./check-in-action.ts";
+export { type CheckInTriggerEvent, type CheckInTriggerState, checkInTriggerTransition } from "./check-in-trigger.ts";
 export type {
+  CheckInScope,
   FollowUpProposal,
   HoldReason,
   IntakeRecordRef,

@@ -1,0 +1,12 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "workflowId": "wi/other",
+    "effectSeq": 7,
+    "checkEffectSeq": 6,
+    "boundaryTraversalId": "trav-1",
+    "nextStage": "validate"
+  },
+  "rejectedBy": "item-workflow-bound"
+}

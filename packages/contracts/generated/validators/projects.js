@@ -1,26 +1,898 @@
-import * as req0__ns from "../../src/formats.ts";
+import * as req0__ns from "ajv/dist/runtime/equal.js";
 
 const req0 = req0__ns.default ?? req0__ns;
+
+import * as req1__ns from "../../src/formats.ts";
+
+const req1 = req1__ns.default ?? req1__ns;
 ("use strict");
-export const validateCreateProjectRequest = validate20;
+export const validateCapabilities = validate20;
 const schema31 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:projects:Capabilities:1",
+  title: "Capabilities",
+  description:
+    "Authenticated discovery before project selection. This response describes the caller's current choices and confers no authority. Project access is checked again when a choice is used.",
+  type: "object",
+  additionalProperties: false,
+  required: ["versions", "authorizedChoices", "operations"],
+  properties: {
+    versions: { $ref: "urn:factory:bootstrap:VersionsResponse:1" },
+    authorizedChoices: {
+      description: "Only projects the caller can currently see and select. An empty list exposes no other projects.",
+      type: "array",
+      items: { $ref: "urn:factory:common:ProjectId:1" },
+      uniqueItems: true,
+      "x-factory-set": true,
+    },
+    operations: {
+      description:
+        "Published non-project HTTP operation IDs with a bound handler that are currently available to this caller.",
+      type: "array",
+      items: { $ref: "urn:factory:projects:NonProjectOperationId:1" },
+      uniqueItems: true,
+      "x-factory-set": true,
+    },
+  },
+};
+const schema32 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:bootstrap:VersionsResponse:1",
+  title: "VersionsResponse",
+  description:
+    "The answer of the public, unversioned GET /versions: the majors served per family. Frozen at major 1 like BootstrapProblem, so a client of any age can find a major it speaks.",
+  type: "object",
+  additionalProperties: false,
+  required: ["bootstrap", "families"],
+  properties: {
+    bootstrap: { const: 1 },
+    families: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["family", "majors", "current", "deprecated"],
+        properties: {
+          family: { type: "string", pattern: "^[a-z][a-z0-9-]{0,63}$" },
+          majors: {
+            description: "Every major served, current and deprecated ones included.",
+            type: "array",
+            items: { type: "integer", minimum: 1, maximum: 9007199254740991 },
+            minItems: 1,
+            uniqueItems: true,
+            "x-factory-set": true,
+          },
+          current: { type: "integer", minimum: 1, maximum: 9007199254740991 },
+          deprecated: {
+            type: "array",
+            items: { type: "integer", minimum: 1, maximum: 9007199254740991 },
+            uniqueItems: true,
+            "x-factory-set": true,
+          },
+        },
+      },
+    },
+  },
+};
+const schema33 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:common:ProjectId:1",
+  title: "ProjectId",
+  description:
+    "The project an object belongs to (kernel ProjectId). Every project record and every nested reference carries it.",
+  type: "string",
+  pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+  "x-factory-brand": "ProjectId",
+};
+const schema34 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:projects:NonProjectOperationId:1",
+  title: "NonProjectOperationId",
+  description: "A non-project HTTP operation ID. The known set follows the published catalogue and can grow.",
+  type: "string",
+  pattern: "^[A-Z][A-Za-z0-9]{0,63}$",
+  "x-factory-open": true,
+  "x-extensible-enum": [
+    "CreateProject",
+    "GetCapabilities",
+    "GetInstanceEffectiveSettings",
+    "GetInstanceSettingsChallenge",
+    "GetMachineCommand",
+    "GetVersions",
+    "IssueInstanceSettingsChallenge",
+    "UpdateMachineSettings",
+    "UpdateUserSettings",
+    "VerifyInstanceSettingsChallenge",
+  ],
+};
+const pattern4 = new RegExp("^[a-z][a-z0-9-]{0,63}$", "u");
+const pattern5 = new RegExp("^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$", "u");
+const pattern6 = new RegExp("^[A-Z][A-Za-z0-9]{0,63}$", "u");
+const func0 = req0.default;
+function validate20(
+  data,
+  { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
+) {
+  /*# sourceURL="urn:factory:projects:Capabilities:1" */
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate20.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
+  if (data && typeof data == "object" && !Array.isArray(data)) {
+    if (data.versions === undefined) {
+      const err0 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "versions" },
+        message: "must have required property '" + "versions" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err0];
+      } else {
+        vErrors.push(err0);
+      }
+      errors++;
+    }
+    if (data.authorizedChoices === undefined) {
+      const err1 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "authorizedChoices" },
+        message: "must have required property '" + "authorizedChoices" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err1];
+      } else {
+        vErrors.push(err1);
+      }
+      errors++;
+    }
+    if (data.operations === undefined) {
+      const err2 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "operations" },
+        message: "must have required property '" + "operations" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err2];
+      } else {
+        vErrors.push(err2);
+      }
+      errors++;
+    }
+    for (const key0 in data) {
+      if (!(key0 === "versions" || key0 === "authorizedChoices" || key0 === "operations")) {
+        const err3 = {
+          instancePath,
+          schemaPath: "#/additionalProperties",
+          keyword: "additionalProperties",
+          params: { additionalProperty: key0 },
+          message: "must NOT have additional properties",
+        };
+        if (vErrors === null) {
+          vErrors = [err3];
+        } else {
+          vErrors.push(err3);
+        }
+        errors++;
+      }
+    }
+    if (data.versions !== undefined) {
+      let data0 = data.versions;
+      if (data0 && typeof data0 == "object" && !Array.isArray(data0)) {
+        if (data0.bootstrap === undefined) {
+          const err4 = {
+            instancePath: instancePath + "/versions",
+            schemaPath: "urn:factory:bootstrap:VersionsResponse:1/required",
+            keyword: "required",
+            params: { missingProperty: "bootstrap" },
+            message: "must have required property '" + "bootstrap" + "'",
+          };
+          if (vErrors === null) {
+            vErrors = [err4];
+          } else {
+            vErrors.push(err4);
+          }
+          errors++;
+        }
+        if (data0.families === undefined) {
+          const err5 = {
+            instancePath: instancePath + "/versions",
+            schemaPath: "urn:factory:bootstrap:VersionsResponse:1/required",
+            keyword: "required",
+            params: { missingProperty: "families" },
+            message: "must have required property '" + "families" + "'",
+          };
+          if (vErrors === null) {
+            vErrors = [err5];
+          } else {
+            vErrors.push(err5);
+          }
+          errors++;
+        }
+        for (const key1 in data0) {
+          if (!(key1 === "bootstrap" || key1 === "families")) {
+            const err6 = {
+              instancePath: instancePath + "/versions",
+              schemaPath: "urn:factory:bootstrap:VersionsResponse:1/additionalProperties",
+              keyword: "additionalProperties",
+              params: { additionalProperty: key1 },
+              message: "must NOT have additional properties",
+            };
+            if (vErrors === null) {
+              vErrors = [err6];
+            } else {
+              vErrors.push(err6);
+            }
+            errors++;
+          }
+        }
+        if (data0.bootstrap !== undefined) {
+          if (1 !== data0.bootstrap) {
+            const err7 = {
+              instancePath: instancePath + "/versions/bootstrap",
+              schemaPath: "urn:factory:bootstrap:VersionsResponse:1/properties/bootstrap/const",
+              keyword: "const",
+              params: { allowedValue: 1 },
+              message: "must be equal to constant",
+            };
+            if (vErrors === null) {
+              vErrors = [err7];
+            } else {
+              vErrors.push(err7);
+            }
+            errors++;
+          }
+        }
+        if (data0.families !== undefined) {
+          let data2 = data0.families;
+          if (Array.isArray(data2)) {
+            const len0 = data2.length;
+            for (let i0 = 0; i0 < len0; i0++) {
+              let data3 = data2[i0];
+              if (data3 && typeof data3 == "object" && !Array.isArray(data3)) {
+                if (data3.family === undefined) {
+                  const err8 = {
+                    instancePath: instancePath + "/versions/families/" + i0,
+                    schemaPath: "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/required",
+                    keyword: "required",
+                    params: { missingProperty: "family" },
+                    message: "must have required property '" + "family" + "'",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err8];
+                  } else {
+                    vErrors.push(err8);
+                  }
+                  errors++;
+                }
+                if (data3.majors === undefined) {
+                  const err9 = {
+                    instancePath: instancePath + "/versions/families/" + i0,
+                    schemaPath: "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/required",
+                    keyword: "required",
+                    params: { missingProperty: "majors" },
+                    message: "must have required property '" + "majors" + "'",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err9];
+                  } else {
+                    vErrors.push(err9);
+                  }
+                  errors++;
+                }
+                if (data3.current === undefined) {
+                  const err10 = {
+                    instancePath: instancePath + "/versions/families/" + i0,
+                    schemaPath: "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/required",
+                    keyword: "required",
+                    params: { missingProperty: "current" },
+                    message: "must have required property '" + "current" + "'",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err10];
+                  } else {
+                    vErrors.push(err10);
+                  }
+                  errors++;
+                }
+                if (data3.deprecated === undefined) {
+                  const err11 = {
+                    instancePath: instancePath + "/versions/families/" + i0,
+                    schemaPath: "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/required",
+                    keyword: "required",
+                    params: { missingProperty: "deprecated" },
+                    message: "must have required property '" + "deprecated" + "'",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err11];
+                  } else {
+                    vErrors.push(err11);
+                  }
+                  errors++;
+                }
+                for (const key2 in data3) {
+                  if (!(key2 === "family" || key2 === "majors" || key2 === "current" || key2 === "deprecated")) {
+                    const err12 = {
+                      instancePath: instancePath + "/versions/families/" + i0,
+                      schemaPath:
+                        "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/additionalProperties",
+                      keyword: "additionalProperties",
+                      params: { additionalProperty: key2 },
+                      message: "must NOT have additional properties",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err12];
+                    } else {
+                      vErrors.push(err12);
+                    }
+                    errors++;
+                  }
+                }
+                if (data3.family !== undefined) {
+                  let data4 = data3.family;
+                  if (typeof data4 === "string") {
+                    if (!pattern4.test(data4)) {
+                      const err13 = {
+                        instancePath: instancePath + "/versions/families/" + i0 + "/family",
+                        schemaPath:
+                          "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/family/pattern",
+                        keyword: "pattern",
+                        params: { pattern: "^[a-z][a-z0-9-]{0,63}$" },
+                        message: 'must match pattern "' + "^[a-z][a-z0-9-]{0,63}$" + '"',
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err13];
+                      } else {
+                        vErrors.push(err13);
+                      }
+                      errors++;
+                    }
+                  } else {
+                    const err14 = {
+                      instancePath: instancePath + "/versions/families/" + i0 + "/family",
+                      schemaPath:
+                        "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/family/type",
+                      keyword: "type",
+                      params: { type: "string" },
+                      message: "must be string",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err14];
+                    } else {
+                      vErrors.push(err14);
+                    }
+                    errors++;
+                  }
+                }
+                if (data3.majors !== undefined) {
+                  let data5 = data3.majors;
+                  if (Array.isArray(data5)) {
+                    if (data5.length < 1) {
+                      const err15 = {
+                        instancePath: instancePath + "/versions/families/" + i0 + "/majors",
+                        schemaPath:
+                          "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/majors/minItems",
+                        keyword: "minItems",
+                        params: { limit: 1 },
+                        message: "must NOT have fewer than 1 items",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err15];
+                      } else {
+                        vErrors.push(err15);
+                      }
+                      errors++;
+                    }
+                    const len1 = data5.length;
+                    for (let i1 = 0; i1 < len1; i1++) {
+                      let data6 = data5[i1];
+                      if (!(typeof data6 == "number" && !(data6 % 1) && !isNaN(data6) && isFinite(data6))) {
+                        const err16 = {
+                          instancePath: instancePath + "/versions/families/" + i0 + "/majors/" + i1,
+                          schemaPath:
+                            "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/majors/items/type",
+                          keyword: "type",
+                          params: { type: "integer" },
+                          message: "must be integer",
+                        };
+                        if (vErrors === null) {
+                          vErrors = [err16];
+                        } else {
+                          vErrors.push(err16);
+                        }
+                        errors++;
+                      }
+                      if (typeof data6 == "number" && isFinite(data6)) {
+                        if (data6 > 9007199254740991 || isNaN(data6)) {
+                          const err17 = {
+                            instancePath: instancePath + "/versions/families/" + i0 + "/majors/" + i1,
+                            schemaPath:
+                              "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/majors/items/maximum",
+                            keyword: "maximum",
+                            params: { comparison: "<=", limit: 9007199254740991 },
+                            message: "must be <= 9007199254740991",
+                          };
+                          if (vErrors === null) {
+                            vErrors = [err17];
+                          } else {
+                            vErrors.push(err17);
+                          }
+                          errors++;
+                        }
+                        if (data6 < 1 || isNaN(data6)) {
+                          const err18 = {
+                            instancePath: instancePath + "/versions/families/" + i0 + "/majors/" + i1,
+                            schemaPath:
+                              "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/majors/items/minimum",
+                            keyword: "minimum",
+                            params: { comparison: ">=", limit: 1 },
+                            message: "must be >= 1",
+                          };
+                          if (vErrors === null) {
+                            vErrors = [err18];
+                          } else {
+                            vErrors.push(err18);
+                          }
+                          errors++;
+                        }
+                      }
+                    }
+                    let i2 = data5.length;
+                    let j0;
+                    if (i2 > 1) {
+                      const indices0 = {};
+                      for (; i2--; ) {
+                        let item0 = data5[i2];
+                        if (!(typeof item0 == "number" && !(item0 % 1) && !isNaN(item0) && isFinite(item0))) {
+                          continue;
+                        }
+                        if (typeof indices0[item0] == "number") {
+                          j0 = indices0[item0];
+                          const err19 = {
+                            instancePath: instancePath + "/versions/families/" + i0 + "/majors",
+                            schemaPath:
+                              "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/majors/uniqueItems",
+                            keyword: "uniqueItems",
+                            params: { i: i2, j: j0 },
+                            message: "must NOT have duplicate items (items ## " + j0 + " and " + i2 + " are identical)",
+                          };
+                          if (vErrors === null) {
+                            vErrors = [err19];
+                          } else {
+                            vErrors.push(err19);
+                          }
+                          errors++;
+                          break;
+                        }
+                        indices0[item0] = i2;
+                      }
+                    }
+                  } else {
+                    const err20 = {
+                      instancePath: instancePath + "/versions/families/" + i0 + "/majors",
+                      schemaPath:
+                        "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/majors/type",
+                      keyword: "type",
+                      params: { type: "array" },
+                      message: "must be array",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err20];
+                    } else {
+                      vErrors.push(err20);
+                    }
+                    errors++;
+                  }
+                }
+                if (data3.current !== undefined) {
+                  let data7 = data3.current;
+                  if (!(typeof data7 == "number" && !(data7 % 1) && !isNaN(data7) && isFinite(data7))) {
+                    const err21 = {
+                      instancePath: instancePath + "/versions/families/" + i0 + "/current",
+                      schemaPath:
+                        "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/current/type",
+                      keyword: "type",
+                      params: { type: "integer" },
+                      message: "must be integer",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err21];
+                    } else {
+                      vErrors.push(err21);
+                    }
+                    errors++;
+                  }
+                  if (typeof data7 == "number" && isFinite(data7)) {
+                    if (data7 > 9007199254740991 || isNaN(data7)) {
+                      const err22 = {
+                        instancePath: instancePath + "/versions/families/" + i0 + "/current",
+                        schemaPath:
+                          "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/current/maximum",
+                        keyword: "maximum",
+                        params: { comparison: "<=", limit: 9007199254740991 },
+                        message: "must be <= 9007199254740991",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err22];
+                      } else {
+                        vErrors.push(err22);
+                      }
+                      errors++;
+                    }
+                    if (data7 < 1 || isNaN(data7)) {
+                      const err23 = {
+                        instancePath: instancePath + "/versions/families/" + i0 + "/current",
+                        schemaPath:
+                          "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/current/minimum",
+                        keyword: "minimum",
+                        params: { comparison: ">=", limit: 1 },
+                        message: "must be >= 1",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err23];
+                      } else {
+                        vErrors.push(err23);
+                      }
+                      errors++;
+                    }
+                  }
+                }
+                if (data3.deprecated !== undefined) {
+                  let data8 = data3.deprecated;
+                  if (Array.isArray(data8)) {
+                    const len2 = data8.length;
+                    for (let i3 = 0; i3 < len2; i3++) {
+                      let data9 = data8[i3];
+                      if (!(typeof data9 == "number" && !(data9 % 1) && !isNaN(data9) && isFinite(data9))) {
+                        const err24 = {
+                          instancePath: instancePath + "/versions/families/" + i0 + "/deprecated/" + i3,
+                          schemaPath:
+                            "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/deprecated/items/type",
+                          keyword: "type",
+                          params: { type: "integer" },
+                          message: "must be integer",
+                        };
+                        if (vErrors === null) {
+                          vErrors = [err24];
+                        } else {
+                          vErrors.push(err24);
+                        }
+                        errors++;
+                      }
+                      if (typeof data9 == "number" && isFinite(data9)) {
+                        if (data9 > 9007199254740991 || isNaN(data9)) {
+                          const err25 = {
+                            instancePath: instancePath + "/versions/families/" + i0 + "/deprecated/" + i3,
+                            schemaPath:
+                              "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/deprecated/items/maximum",
+                            keyword: "maximum",
+                            params: { comparison: "<=", limit: 9007199254740991 },
+                            message: "must be <= 9007199254740991",
+                          };
+                          if (vErrors === null) {
+                            vErrors = [err25];
+                          } else {
+                            vErrors.push(err25);
+                          }
+                          errors++;
+                        }
+                        if (data9 < 1 || isNaN(data9)) {
+                          const err26 = {
+                            instancePath: instancePath + "/versions/families/" + i0 + "/deprecated/" + i3,
+                            schemaPath:
+                              "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/deprecated/items/minimum",
+                            keyword: "minimum",
+                            params: { comparison: ">=", limit: 1 },
+                            message: "must be >= 1",
+                          };
+                          if (vErrors === null) {
+                            vErrors = [err26];
+                          } else {
+                            vErrors.push(err26);
+                          }
+                          errors++;
+                        }
+                      }
+                    }
+                    let i4 = data8.length;
+                    let j1;
+                    if (i4 > 1) {
+                      const indices1 = {};
+                      for (; i4--; ) {
+                        let item1 = data8[i4];
+                        if (!(typeof item1 == "number" && !(item1 % 1) && !isNaN(item1) && isFinite(item1))) {
+                          continue;
+                        }
+                        if (typeof indices1[item1] == "number") {
+                          j1 = indices1[item1];
+                          const err27 = {
+                            instancePath: instancePath + "/versions/families/" + i0 + "/deprecated",
+                            schemaPath:
+                              "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/deprecated/uniqueItems",
+                            keyword: "uniqueItems",
+                            params: { i: i4, j: j1 },
+                            message: "must NOT have duplicate items (items ## " + j1 + " and " + i4 + " are identical)",
+                          };
+                          if (vErrors === null) {
+                            vErrors = [err27];
+                          } else {
+                            vErrors.push(err27);
+                          }
+                          errors++;
+                          break;
+                        }
+                        indices1[item1] = i4;
+                      }
+                    }
+                  } else {
+                    const err28 = {
+                      instancePath: instancePath + "/versions/families/" + i0 + "/deprecated",
+                      schemaPath:
+                        "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/deprecated/type",
+                      keyword: "type",
+                      params: { type: "array" },
+                      message: "must be array",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err28];
+                    } else {
+                      vErrors.push(err28);
+                    }
+                    errors++;
+                  }
+                }
+              } else {
+                const err29 = {
+                  instancePath: instancePath + "/versions/families/" + i0,
+                  schemaPath: "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/type",
+                  keyword: "type",
+                  params: { type: "object" },
+                  message: "must be object",
+                };
+                if (vErrors === null) {
+                  vErrors = [err29];
+                } else {
+                  vErrors.push(err29);
+                }
+                errors++;
+              }
+            }
+          } else {
+            const err30 = {
+              instancePath: instancePath + "/versions/families",
+              schemaPath: "urn:factory:bootstrap:VersionsResponse:1/properties/families/type",
+              keyword: "type",
+              params: { type: "array" },
+              message: "must be array",
+            };
+            if (vErrors === null) {
+              vErrors = [err30];
+            } else {
+              vErrors.push(err30);
+            }
+            errors++;
+          }
+        }
+      } else {
+        const err31 = {
+          instancePath: instancePath + "/versions",
+          schemaPath: "urn:factory:bootstrap:VersionsResponse:1/type",
+          keyword: "type",
+          params: { type: "object" },
+          message: "must be object",
+        };
+        if (vErrors === null) {
+          vErrors = [err31];
+        } else {
+          vErrors.push(err31);
+        }
+        errors++;
+      }
+    }
+    if (data.authorizedChoices !== undefined) {
+      let data10 = data.authorizedChoices;
+      if (Array.isArray(data10)) {
+        const len3 = data10.length;
+        for (let i5 = 0; i5 < len3; i5++) {
+          let data11 = data10[i5];
+          if (typeof data11 === "string") {
+            if (!pattern5.test(data11)) {
+              const err32 = {
+                instancePath: instancePath + "/authorizedChoices/" + i5,
+                schemaPath: "urn:factory:common:ProjectId:1/pattern",
+                keyword: "pattern",
+                params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+              };
+              if (vErrors === null) {
+                vErrors = [err32];
+              } else {
+                vErrors.push(err32);
+              }
+              errors++;
+            }
+          } else {
+            const err33 = {
+              instancePath: instancePath + "/authorizedChoices/" + i5,
+              schemaPath: "urn:factory:common:ProjectId:1/type",
+              keyword: "type",
+              params: { type: "string" },
+              message: "must be string",
+            };
+            if (vErrors === null) {
+              vErrors = [err33];
+            } else {
+              vErrors.push(err33);
+            }
+            errors++;
+          }
+        }
+        let i6 = data10.length;
+        let j2;
+        if (i6 > 1) {
+          outer0: for (; i6--; ) {
+            for (j2 = i6; j2--; ) {
+              if (func0(data10[i6], data10[j2])) {
+                const err34 = {
+                  instancePath: instancePath + "/authorizedChoices",
+                  schemaPath: "#/properties/authorizedChoices/uniqueItems",
+                  keyword: "uniqueItems",
+                  params: { i: i6, j: j2 },
+                  message: "must NOT have duplicate items (items ## " + j2 + " and " + i6 + " are identical)",
+                };
+                if (vErrors === null) {
+                  vErrors = [err34];
+                } else {
+                  vErrors.push(err34);
+                }
+                errors++;
+                break outer0;
+              }
+            }
+          }
+        }
+      } else {
+        const err35 = {
+          instancePath: instancePath + "/authorizedChoices",
+          schemaPath: "#/properties/authorizedChoices/type",
+          keyword: "type",
+          params: { type: "array" },
+          message: "must be array",
+        };
+        if (vErrors === null) {
+          vErrors = [err35];
+        } else {
+          vErrors.push(err35);
+        }
+        errors++;
+      }
+    }
+    if (data.operations !== undefined) {
+      let data12 = data.operations;
+      if (Array.isArray(data12)) {
+        const len4 = data12.length;
+        for (let i7 = 0; i7 < len4; i7++) {
+          let data13 = data12[i7];
+          if (typeof data13 === "string") {
+            if (!pattern6.test(data13)) {
+              const err36 = {
+                instancePath: instancePath + "/operations/" + i7,
+                schemaPath: "urn:factory:projects:NonProjectOperationId:1/pattern",
+                keyword: "pattern",
+                params: { pattern: "^[A-Z][A-Za-z0-9]{0,63}$" },
+                message: 'must match pattern "' + "^[A-Z][A-Za-z0-9]{0,63}$" + '"',
+              };
+              if (vErrors === null) {
+                vErrors = [err36];
+              } else {
+                vErrors.push(err36);
+              }
+              errors++;
+            }
+          } else {
+            const err37 = {
+              instancePath: instancePath + "/operations/" + i7,
+              schemaPath: "urn:factory:projects:NonProjectOperationId:1/type",
+              keyword: "type",
+              params: { type: "string" },
+              message: "must be string",
+            };
+            if (vErrors === null) {
+              vErrors = [err37];
+            } else {
+              vErrors.push(err37);
+            }
+            errors++;
+          }
+        }
+        let i8 = data12.length;
+        let j3;
+        if (i8 > 1) {
+          outer1: for (; i8--; ) {
+            for (j3 = i8; j3--; ) {
+              if (func0(data12[i8], data12[j3])) {
+                const err38 = {
+                  instancePath: instancePath + "/operations",
+                  schemaPath: "#/properties/operations/uniqueItems",
+                  keyword: "uniqueItems",
+                  params: { i: i8, j: j3 },
+                  message: "must NOT have duplicate items (items ## " + j3 + " and " + i8 + " are identical)",
+                };
+                if (vErrors === null) {
+                  vErrors = [err38];
+                } else {
+                  vErrors.push(err38);
+                }
+                errors++;
+                break outer1;
+              }
+            }
+          }
+        }
+      } else {
+        const err39 = {
+          instancePath: instancePath + "/operations",
+          schemaPath: "#/properties/operations/type",
+          keyword: "type",
+          params: { type: "array" },
+          message: "must be array",
+        };
+        if (vErrors === null) {
+          vErrors = [err39];
+        } else {
+          vErrors.push(err39);
+        }
+        errors++;
+      }
+    }
+  } else {
+    const err40 = {
+      instancePath,
+      schemaPath: "#/type",
+      keyword: "type",
+      params: { type: "object" },
+      message: "must be object",
+    };
+    if (vErrors === null) {
+      vErrors = [err40];
+    } else {
+      vErrors.push(err40);
+    }
+    errors++;
+  }
+  validate20.errors = vErrors;
+  return errors === 0;
+}
+validate20.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateCreateProjectRequest = validate21;
+const schema35 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:projects:CreateProjectRequest:1",
   title: "CreateProjectRequest",
   $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
   description:
-    "Input to projects.create.v1: create an isolated project with its kind and optional initial settings reference. requestId is the key that keeps a repeated request one request.",
+    "Input to projects.create.v1: create an isolated project with its kind and optional initial settings reference. requestId is the key that keeps a repeated request one request. In a command envelope it matches commandId (rule command-id-bound).",
   type: "object",
   additionalProperties: false,
   required: ["requestId", "name", "kind"],
   properties: {
     requestId: { $ref: "urn:factory:common:Id:1" },
-    name: { type: "string", pattern: "^[a-z][a-z0-9-]{0,63}$" },
+    name: { $ref: "urn:factory:projects:ProjectName:1" },
     kind: { type: "string", enum: ["ordinary", "evaluation"] },
     initialSettingsRef: { $ref: "urn:factory:common:Id:1" },
   },
 };
-const schema32 = {
+const schema36 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Id:1",
   title: "Id",
@@ -29,16 +901,22 @@ const schema32 = {
   type: "string",
   pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
 };
-const pattern4 = new RegExp("^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$", "u");
-const pattern5 = new RegExp("^[a-z][a-z0-9-]{0,63}$", "u");
-function validate20(
+const schema37 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:projects:ProjectName:1",
+  title: "ProjectName",
+  description: "The tenant-stored name of a project.",
+  type: "string",
+  pattern: "^[a-z][a-z0-9-]{0,63}$",
+};
+function validate21(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:projects:CreateProjectRequest:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate20.evaluated;
+  const evaluated0 = validate21.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -111,7 +989,7 @@ function validate20(
     if (data.requestId !== undefined) {
       let data0 = data.requestId;
       if (typeof data0 === "string") {
-        if (!pattern4.test(data0)) {
+        if (!pattern5.test(data0)) {
           const err4 = {
             instancePath: instancePath + "/requestId",
             schemaPath: "urn:factory:common:Id:1/pattern",
@@ -145,10 +1023,10 @@ function validate20(
     if (data.name !== undefined) {
       let data1 = data.name;
       if (typeof data1 === "string") {
-        if (!pattern5.test(data1)) {
+        if (!pattern4.test(data1)) {
           const err6 = {
             instancePath: instancePath + "/name",
-            schemaPath: "#/properties/name/pattern",
+            schemaPath: "urn:factory:projects:ProjectName:1/pattern",
             keyword: "pattern",
             params: { pattern: "^[a-z][a-z0-9-]{0,63}$" },
             message: 'must match pattern "' + "^[a-z][a-z0-9-]{0,63}$" + '"',
@@ -163,7 +1041,7 @@ function validate20(
       } else {
         const err7 = {
           instancePath: instancePath + "/name",
-          schemaPath: "#/properties/name/type",
+          schemaPath: "urn:factory:projects:ProjectName:1/type",
           keyword: "type",
           params: { type: "string" },
           message: "must be string",
@@ -198,7 +1076,7 @@ function validate20(
           instancePath: instancePath + "/kind",
           schemaPath: "#/properties/kind/enum",
           keyword: "enum",
-          params: { allowedValues: schema31.properties.kind.enum },
+          params: { allowedValues: schema35.properties.kind.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -212,7 +1090,7 @@ function validate20(
     if (data.initialSettingsRef !== undefined) {
       let data3 = data.initialSettingsRef;
       if (typeof data3 === "string") {
-        if (!pattern4.test(data3)) {
+        if (!pattern5.test(data3)) {
           const err10 = {
             instancePath: instancePath + "/initialSettingsRef",
             schemaPath: "urn:factory:common:Id:1/pattern",
@@ -258,12 +1136,1372 @@ function validate20(
     }
     errors++;
   }
-  validate20.errors = vErrors;
+  validate21.errors = vErrors;
   return errors === 0;
 }
-validate20.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-export const validateProjectCreated = validate21;
-const schema34 = {
+validate21.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateNonProjectOperationId = validate22;
+function validate22(
+  data,
+  { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
+) {
+  /*# sourceURL="urn:factory:projects:NonProjectOperationId:1" */
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate22.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
+  if (typeof data === "string") {
+    if (!pattern6.test(data)) {
+      const err0 = {
+        instancePath,
+        schemaPath: "#/pattern",
+        keyword: "pattern",
+        params: { pattern: "^[A-Z][A-Za-z0-9]{0,63}$" },
+        message: 'must match pattern "' + "^[A-Z][A-Za-z0-9]{0,63}$" + '"',
+      };
+      if (vErrors === null) {
+        vErrors = [err0];
+      } else {
+        vErrors.push(err0);
+      }
+      errors++;
+    }
+  } else {
+    const err1 = {
+      instancePath,
+      schemaPath: "#/type",
+      keyword: "type",
+      params: { type: "string" },
+      message: "must be string",
+    };
+    if (vErrors === null) {
+      vErrors = [err1];
+    } else {
+      vErrors.push(err1);
+    }
+    errors++;
+  }
+  validate22.errors = vErrors;
+  return errors === 0;
+}
+validate22.evaluated = { dynamicProps: false, dynamicItems: false };
+export const validateProjectCapabilities = validate23;
+const schema40 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:projects:ProjectCapabilities:1",
+  title: "ProjectCapabilities",
+  description:
+    "Current capabilities for the authenticated caller in this project. The response confers no authority. Each use still requires live authorization and eligibility checks.",
+  type: "object",
+  additionalProperties: false,
+  required: ["projectId", "name", "versions", "operations", "channels"],
+  properties: {
+    projectId: { $ref: "urn:factory:common:ProjectId:1" },
+    name: { $ref: "urn:factory:projects:ProjectName:1" },
+    versions: { $ref: "urn:factory:bootstrap:VersionsResponse:1" },
+    operations: {
+      description:
+        "Published project-scoped HTTP operation IDs with a bound handler that are currently available to this caller.",
+      type: "array",
+      items: { $ref: "urn:factory:projects:ProjectOperationId:1" },
+      uniqueItems: true,
+      "x-factory-set": true,
+    },
+    channels: {
+      description: "One declaration per channel binding visible to this caller in this project.",
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["bindingId", "connectorId", "buttons", "threads", "richContent", "push", "maxBytes", "delivery"],
+        properties: {
+          bindingId: { $ref: "urn:factory:common:Id:1" },
+          connectorId: { $ref: "urn:factory:common:Id:1" },
+          buttons: { type: "boolean" },
+          threads: { type: "boolean" },
+          richContent: { type: "boolean" },
+          push: { type: "boolean" },
+          maxBytes: {
+            description: "The channel's declared maximum payload size in bytes.",
+            type: "integer",
+            minimum: 1,
+            maximum: 9007199254740991,
+          },
+          delivery: {
+            description:
+              "Current availability of this binding. An unknown or failed availability check is unavailable.",
+            type: "string",
+            enum: ["available", "unavailable"],
+          },
+        },
+      },
+    },
+  },
+};
+const schema44 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:projects:ProjectOperationId:1",
+  title: "ProjectOperationId",
+  description: "A project-scoped HTTP operation ID. The known set follows the published catalogue and can grow.",
+  type: "string",
+  pattern: "^[A-Z][A-Za-z0-9]{0,63}$",
+  "x-factory-open": true,
+  "x-extensible-enum": [
+    "AcquireLease",
+    "AnswerAsk",
+    "AskDesk",
+    "CancelWork",
+    "CloseAttach",
+    "ComposeConfiguration",
+    "ControlEnrollment",
+    "ControlProjectLifecycle",
+    "DiscardDraft",
+    "ForceReleaseLease",
+    "GetApproval",
+    "GetApprovalChallenge",
+    "GetAttachInstructions",
+    "GetCommand",
+    "GetConversation",
+    "GetEffectiveSettings",
+    "GetEntryEvidence",
+    "GetHumanStep",
+    "GetInbox",
+    "GetInboxEntry",
+    "GetLeaseQueuePosition",
+    "GetProjectCapabilities",
+    "GetSettingsChallenge",
+    "GetSpend",
+    "GetWorkContext",
+    "GetWorkStatus",
+    "HumanReport",
+    "IssueApprovalChallenge",
+    "IssueSettingsChallenge",
+    "ListHumanSteps",
+    "ListLeases",
+    "PauseWork",
+    "PrepareEnrollment",
+    "RegisterResource",
+    "ReleaseLease",
+    "RenewLease",
+    "RequestInteractiveAttach",
+    "ResumeWork",
+    "RetireResource",
+    "StopWork",
+    "SubmitApprovalDecision",
+    "SubmitAttachInstruction",
+    "SubmitSteer",
+    "UpdateProjectSettings",
+    "UploadEnrollmentSecret",
+    "VerifySettingsChallenge",
+    "WithdrawApproval",
+  ],
+};
+function validate23(
+  data,
+  { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
+) {
+  /*# sourceURL="urn:factory:projects:ProjectCapabilities:1" */
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate23.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
+  if (data && typeof data == "object" && !Array.isArray(data)) {
+    if (data.projectId === undefined) {
+      const err0 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "projectId" },
+        message: "must have required property '" + "projectId" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err0];
+      } else {
+        vErrors.push(err0);
+      }
+      errors++;
+    }
+    if (data.name === undefined) {
+      const err1 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "name" },
+        message: "must have required property '" + "name" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err1];
+      } else {
+        vErrors.push(err1);
+      }
+      errors++;
+    }
+    if (data.versions === undefined) {
+      const err2 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "versions" },
+        message: "must have required property '" + "versions" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err2];
+      } else {
+        vErrors.push(err2);
+      }
+      errors++;
+    }
+    if (data.operations === undefined) {
+      const err3 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "operations" },
+        message: "must have required property '" + "operations" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err3];
+      } else {
+        vErrors.push(err3);
+      }
+      errors++;
+    }
+    if (data.channels === undefined) {
+      const err4 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "channels" },
+        message: "must have required property '" + "channels" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err4];
+      } else {
+        vErrors.push(err4);
+      }
+      errors++;
+    }
+    for (const key0 in data) {
+      if (
+        !(
+          key0 === "projectId" ||
+          key0 === "name" ||
+          key0 === "versions" ||
+          key0 === "operations" ||
+          key0 === "channels"
+        )
+      ) {
+        const err5 = {
+          instancePath,
+          schemaPath: "#/additionalProperties",
+          keyword: "additionalProperties",
+          params: { additionalProperty: key0 },
+          message: "must NOT have additional properties",
+        };
+        if (vErrors === null) {
+          vErrors = [err5];
+        } else {
+          vErrors.push(err5);
+        }
+        errors++;
+      }
+    }
+    if (data.projectId !== undefined) {
+      let data0 = data.projectId;
+      if (typeof data0 === "string") {
+        if (!pattern5.test(data0)) {
+          const err6 = {
+            instancePath: instancePath + "/projectId",
+            schemaPath: "urn:factory:common:ProjectId:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err6];
+          } else {
+            vErrors.push(err6);
+          }
+          errors++;
+        }
+      } else {
+        const err7 = {
+          instancePath: instancePath + "/projectId",
+          schemaPath: "urn:factory:common:ProjectId:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err7];
+        } else {
+          vErrors.push(err7);
+        }
+        errors++;
+      }
+    }
+    if (data.name !== undefined) {
+      let data1 = data.name;
+      if (typeof data1 === "string") {
+        if (!pattern4.test(data1)) {
+          const err8 = {
+            instancePath: instancePath + "/name",
+            schemaPath: "urn:factory:projects:ProjectName:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[a-z][a-z0-9-]{0,63}$" },
+            message: 'must match pattern "' + "^[a-z][a-z0-9-]{0,63}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err8];
+          } else {
+            vErrors.push(err8);
+          }
+          errors++;
+        }
+      } else {
+        const err9 = {
+          instancePath: instancePath + "/name",
+          schemaPath: "urn:factory:projects:ProjectName:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err9];
+        } else {
+          vErrors.push(err9);
+        }
+        errors++;
+      }
+    }
+    if (data.versions !== undefined) {
+      let data2 = data.versions;
+      if (data2 && typeof data2 == "object" && !Array.isArray(data2)) {
+        if (data2.bootstrap === undefined) {
+          const err10 = {
+            instancePath: instancePath + "/versions",
+            schemaPath: "urn:factory:bootstrap:VersionsResponse:1/required",
+            keyword: "required",
+            params: { missingProperty: "bootstrap" },
+            message: "must have required property '" + "bootstrap" + "'",
+          };
+          if (vErrors === null) {
+            vErrors = [err10];
+          } else {
+            vErrors.push(err10);
+          }
+          errors++;
+        }
+        if (data2.families === undefined) {
+          const err11 = {
+            instancePath: instancePath + "/versions",
+            schemaPath: "urn:factory:bootstrap:VersionsResponse:1/required",
+            keyword: "required",
+            params: { missingProperty: "families" },
+            message: "must have required property '" + "families" + "'",
+          };
+          if (vErrors === null) {
+            vErrors = [err11];
+          } else {
+            vErrors.push(err11);
+          }
+          errors++;
+        }
+        for (const key1 in data2) {
+          if (!(key1 === "bootstrap" || key1 === "families")) {
+            const err12 = {
+              instancePath: instancePath + "/versions",
+              schemaPath: "urn:factory:bootstrap:VersionsResponse:1/additionalProperties",
+              keyword: "additionalProperties",
+              params: { additionalProperty: key1 },
+              message: "must NOT have additional properties",
+            };
+            if (vErrors === null) {
+              vErrors = [err12];
+            } else {
+              vErrors.push(err12);
+            }
+            errors++;
+          }
+        }
+        if (data2.bootstrap !== undefined) {
+          if (1 !== data2.bootstrap) {
+            const err13 = {
+              instancePath: instancePath + "/versions/bootstrap",
+              schemaPath: "urn:factory:bootstrap:VersionsResponse:1/properties/bootstrap/const",
+              keyword: "const",
+              params: { allowedValue: 1 },
+              message: "must be equal to constant",
+            };
+            if (vErrors === null) {
+              vErrors = [err13];
+            } else {
+              vErrors.push(err13);
+            }
+            errors++;
+          }
+        }
+        if (data2.families !== undefined) {
+          let data4 = data2.families;
+          if (Array.isArray(data4)) {
+            const len0 = data4.length;
+            for (let i0 = 0; i0 < len0; i0++) {
+              let data5 = data4[i0];
+              if (data5 && typeof data5 == "object" && !Array.isArray(data5)) {
+                if (data5.family === undefined) {
+                  const err14 = {
+                    instancePath: instancePath + "/versions/families/" + i0,
+                    schemaPath: "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/required",
+                    keyword: "required",
+                    params: { missingProperty: "family" },
+                    message: "must have required property '" + "family" + "'",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err14];
+                  } else {
+                    vErrors.push(err14);
+                  }
+                  errors++;
+                }
+                if (data5.majors === undefined) {
+                  const err15 = {
+                    instancePath: instancePath + "/versions/families/" + i0,
+                    schemaPath: "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/required",
+                    keyword: "required",
+                    params: { missingProperty: "majors" },
+                    message: "must have required property '" + "majors" + "'",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err15];
+                  } else {
+                    vErrors.push(err15);
+                  }
+                  errors++;
+                }
+                if (data5.current === undefined) {
+                  const err16 = {
+                    instancePath: instancePath + "/versions/families/" + i0,
+                    schemaPath: "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/required",
+                    keyword: "required",
+                    params: { missingProperty: "current" },
+                    message: "must have required property '" + "current" + "'",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err16];
+                  } else {
+                    vErrors.push(err16);
+                  }
+                  errors++;
+                }
+                if (data5.deprecated === undefined) {
+                  const err17 = {
+                    instancePath: instancePath + "/versions/families/" + i0,
+                    schemaPath: "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/required",
+                    keyword: "required",
+                    params: { missingProperty: "deprecated" },
+                    message: "must have required property '" + "deprecated" + "'",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err17];
+                  } else {
+                    vErrors.push(err17);
+                  }
+                  errors++;
+                }
+                for (const key2 in data5) {
+                  if (!(key2 === "family" || key2 === "majors" || key2 === "current" || key2 === "deprecated")) {
+                    const err18 = {
+                      instancePath: instancePath + "/versions/families/" + i0,
+                      schemaPath:
+                        "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/additionalProperties",
+                      keyword: "additionalProperties",
+                      params: { additionalProperty: key2 },
+                      message: "must NOT have additional properties",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err18];
+                    } else {
+                      vErrors.push(err18);
+                    }
+                    errors++;
+                  }
+                }
+                if (data5.family !== undefined) {
+                  let data6 = data5.family;
+                  if (typeof data6 === "string") {
+                    if (!pattern4.test(data6)) {
+                      const err19 = {
+                        instancePath: instancePath + "/versions/families/" + i0 + "/family",
+                        schemaPath:
+                          "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/family/pattern",
+                        keyword: "pattern",
+                        params: { pattern: "^[a-z][a-z0-9-]{0,63}$" },
+                        message: 'must match pattern "' + "^[a-z][a-z0-9-]{0,63}$" + '"',
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err19];
+                      } else {
+                        vErrors.push(err19);
+                      }
+                      errors++;
+                    }
+                  } else {
+                    const err20 = {
+                      instancePath: instancePath + "/versions/families/" + i0 + "/family",
+                      schemaPath:
+                        "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/family/type",
+                      keyword: "type",
+                      params: { type: "string" },
+                      message: "must be string",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err20];
+                    } else {
+                      vErrors.push(err20);
+                    }
+                    errors++;
+                  }
+                }
+                if (data5.majors !== undefined) {
+                  let data7 = data5.majors;
+                  if (Array.isArray(data7)) {
+                    if (data7.length < 1) {
+                      const err21 = {
+                        instancePath: instancePath + "/versions/families/" + i0 + "/majors",
+                        schemaPath:
+                          "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/majors/minItems",
+                        keyword: "minItems",
+                        params: { limit: 1 },
+                        message: "must NOT have fewer than 1 items",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err21];
+                      } else {
+                        vErrors.push(err21);
+                      }
+                      errors++;
+                    }
+                    const len1 = data7.length;
+                    for (let i1 = 0; i1 < len1; i1++) {
+                      let data8 = data7[i1];
+                      if (!(typeof data8 == "number" && !(data8 % 1) && !isNaN(data8) && isFinite(data8))) {
+                        const err22 = {
+                          instancePath: instancePath + "/versions/families/" + i0 + "/majors/" + i1,
+                          schemaPath:
+                            "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/majors/items/type",
+                          keyword: "type",
+                          params: { type: "integer" },
+                          message: "must be integer",
+                        };
+                        if (vErrors === null) {
+                          vErrors = [err22];
+                        } else {
+                          vErrors.push(err22);
+                        }
+                        errors++;
+                      }
+                      if (typeof data8 == "number" && isFinite(data8)) {
+                        if (data8 > 9007199254740991 || isNaN(data8)) {
+                          const err23 = {
+                            instancePath: instancePath + "/versions/families/" + i0 + "/majors/" + i1,
+                            schemaPath:
+                              "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/majors/items/maximum",
+                            keyword: "maximum",
+                            params: { comparison: "<=", limit: 9007199254740991 },
+                            message: "must be <= 9007199254740991",
+                          };
+                          if (vErrors === null) {
+                            vErrors = [err23];
+                          } else {
+                            vErrors.push(err23);
+                          }
+                          errors++;
+                        }
+                        if (data8 < 1 || isNaN(data8)) {
+                          const err24 = {
+                            instancePath: instancePath + "/versions/families/" + i0 + "/majors/" + i1,
+                            schemaPath:
+                              "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/majors/items/minimum",
+                            keyword: "minimum",
+                            params: { comparison: ">=", limit: 1 },
+                            message: "must be >= 1",
+                          };
+                          if (vErrors === null) {
+                            vErrors = [err24];
+                          } else {
+                            vErrors.push(err24);
+                          }
+                          errors++;
+                        }
+                      }
+                    }
+                    let i2 = data7.length;
+                    let j0;
+                    if (i2 > 1) {
+                      const indices0 = {};
+                      for (; i2--; ) {
+                        let item0 = data7[i2];
+                        if (!(typeof item0 == "number" && !(item0 % 1) && !isNaN(item0) && isFinite(item0))) {
+                          continue;
+                        }
+                        if (typeof indices0[item0] == "number") {
+                          j0 = indices0[item0];
+                          const err25 = {
+                            instancePath: instancePath + "/versions/families/" + i0 + "/majors",
+                            schemaPath:
+                              "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/majors/uniqueItems",
+                            keyword: "uniqueItems",
+                            params: { i: i2, j: j0 },
+                            message: "must NOT have duplicate items (items ## " + j0 + " and " + i2 + " are identical)",
+                          };
+                          if (vErrors === null) {
+                            vErrors = [err25];
+                          } else {
+                            vErrors.push(err25);
+                          }
+                          errors++;
+                          break;
+                        }
+                        indices0[item0] = i2;
+                      }
+                    }
+                  } else {
+                    const err26 = {
+                      instancePath: instancePath + "/versions/families/" + i0 + "/majors",
+                      schemaPath:
+                        "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/majors/type",
+                      keyword: "type",
+                      params: { type: "array" },
+                      message: "must be array",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err26];
+                    } else {
+                      vErrors.push(err26);
+                    }
+                    errors++;
+                  }
+                }
+                if (data5.current !== undefined) {
+                  let data9 = data5.current;
+                  if (!(typeof data9 == "number" && !(data9 % 1) && !isNaN(data9) && isFinite(data9))) {
+                    const err27 = {
+                      instancePath: instancePath + "/versions/families/" + i0 + "/current",
+                      schemaPath:
+                        "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/current/type",
+                      keyword: "type",
+                      params: { type: "integer" },
+                      message: "must be integer",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err27];
+                    } else {
+                      vErrors.push(err27);
+                    }
+                    errors++;
+                  }
+                  if (typeof data9 == "number" && isFinite(data9)) {
+                    if (data9 > 9007199254740991 || isNaN(data9)) {
+                      const err28 = {
+                        instancePath: instancePath + "/versions/families/" + i0 + "/current",
+                        schemaPath:
+                          "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/current/maximum",
+                        keyword: "maximum",
+                        params: { comparison: "<=", limit: 9007199254740991 },
+                        message: "must be <= 9007199254740991",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err28];
+                      } else {
+                        vErrors.push(err28);
+                      }
+                      errors++;
+                    }
+                    if (data9 < 1 || isNaN(data9)) {
+                      const err29 = {
+                        instancePath: instancePath + "/versions/families/" + i0 + "/current",
+                        schemaPath:
+                          "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/current/minimum",
+                        keyword: "minimum",
+                        params: { comparison: ">=", limit: 1 },
+                        message: "must be >= 1",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err29];
+                      } else {
+                        vErrors.push(err29);
+                      }
+                      errors++;
+                    }
+                  }
+                }
+                if (data5.deprecated !== undefined) {
+                  let data10 = data5.deprecated;
+                  if (Array.isArray(data10)) {
+                    const len2 = data10.length;
+                    for (let i3 = 0; i3 < len2; i3++) {
+                      let data11 = data10[i3];
+                      if (!(typeof data11 == "number" && !(data11 % 1) && !isNaN(data11) && isFinite(data11))) {
+                        const err30 = {
+                          instancePath: instancePath + "/versions/families/" + i0 + "/deprecated/" + i3,
+                          schemaPath:
+                            "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/deprecated/items/type",
+                          keyword: "type",
+                          params: { type: "integer" },
+                          message: "must be integer",
+                        };
+                        if (vErrors === null) {
+                          vErrors = [err30];
+                        } else {
+                          vErrors.push(err30);
+                        }
+                        errors++;
+                      }
+                      if (typeof data11 == "number" && isFinite(data11)) {
+                        if (data11 > 9007199254740991 || isNaN(data11)) {
+                          const err31 = {
+                            instancePath: instancePath + "/versions/families/" + i0 + "/deprecated/" + i3,
+                            schemaPath:
+                              "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/deprecated/items/maximum",
+                            keyword: "maximum",
+                            params: { comparison: "<=", limit: 9007199254740991 },
+                            message: "must be <= 9007199254740991",
+                          };
+                          if (vErrors === null) {
+                            vErrors = [err31];
+                          } else {
+                            vErrors.push(err31);
+                          }
+                          errors++;
+                        }
+                        if (data11 < 1 || isNaN(data11)) {
+                          const err32 = {
+                            instancePath: instancePath + "/versions/families/" + i0 + "/deprecated/" + i3,
+                            schemaPath:
+                              "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/deprecated/items/minimum",
+                            keyword: "minimum",
+                            params: { comparison: ">=", limit: 1 },
+                            message: "must be >= 1",
+                          };
+                          if (vErrors === null) {
+                            vErrors = [err32];
+                          } else {
+                            vErrors.push(err32);
+                          }
+                          errors++;
+                        }
+                      }
+                    }
+                    let i4 = data10.length;
+                    let j1;
+                    if (i4 > 1) {
+                      const indices1 = {};
+                      for (; i4--; ) {
+                        let item1 = data10[i4];
+                        if (!(typeof item1 == "number" && !(item1 % 1) && !isNaN(item1) && isFinite(item1))) {
+                          continue;
+                        }
+                        if (typeof indices1[item1] == "number") {
+                          j1 = indices1[item1];
+                          const err33 = {
+                            instancePath: instancePath + "/versions/families/" + i0 + "/deprecated",
+                            schemaPath:
+                              "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/deprecated/uniqueItems",
+                            keyword: "uniqueItems",
+                            params: { i: i4, j: j1 },
+                            message: "must NOT have duplicate items (items ## " + j1 + " and " + i4 + " are identical)",
+                          };
+                          if (vErrors === null) {
+                            vErrors = [err33];
+                          } else {
+                            vErrors.push(err33);
+                          }
+                          errors++;
+                          break;
+                        }
+                        indices1[item1] = i4;
+                      }
+                    }
+                  } else {
+                    const err34 = {
+                      instancePath: instancePath + "/versions/families/" + i0 + "/deprecated",
+                      schemaPath:
+                        "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/properties/deprecated/type",
+                      keyword: "type",
+                      params: { type: "array" },
+                      message: "must be array",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err34];
+                    } else {
+                      vErrors.push(err34);
+                    }
+                    errors++;
+                  }
+                }
+              } else {
+                const err35 = {
+                  instancePath: instancePath + "/versions/families/" + i0,
+                  schemaPath: "urn:factory:bootstrap:VersionsResponse:1/properties/families/items/type",
+                  keyword: "type",
+                  params: { type: "object" },
+                  message: "must be object",
+                };
+                if (vErrors === null) {
+                  vErrors = [err35];
+                } else {
+                  vErrors.push(err35);
+                }
+                errors++;
+              }
+            }
+          } else {
+            const err36 = {
+              instancePath: instancePath + "/versions/families",
+              schemaPath: "urn:factory:bootstrap:VersionsResponse:1/properties/families/type",
+              keyword: "type",
+              params: { type: "array" },
+              message: "must be array",
+            };
+            if (vErrors === null) {
+              vErrors = [err36];
+            } else {
+              vErrors.push(err36);
+            }
+            errors++;
+          }
+        }
+      } else {
+        const err37 = {
+          instancePath: instancePath + "/versions",
+          schemaPath: "urn:factory:bootstrap:VersionsResponse:1/type",
+          keyword: "type",
+          params: { type: "object" },
+          message: "must be object",
+        };
+        if (vErrors === null) {
+          vErrors = [err37];
+        } else {
+          vErrors.push(err37);
+        }
+        errors++;
+      }
+    }
+    if (data.operations !== undefined) {
+      let data12 = data.operations;
+      if (Array.isArray(data12)) {
+        const len3 = data12.length;
+        for (let i5 = 0; i5 < len3; i5++) {
+          let data13 = data12[i5];
+          if (typeof data13 === "string") {
+            if (!pattern6.test(data13)) {
+              const err38 = {
+                instancePath: instancePath + "/operations/" + i5,
+                schemaPath: "urn:factory:projects:ProjectOperationId:1/pattern",
+                keyword: "pattern",
+                params: { pattern: "^[A-Z][A-Za-z0-9]{0,63}$" },
+                message: 'must match pattern "' + "^[A-Z][A-Za-z0-9]{0,63}$" + '"',
+              };
+              if (vErrors === null) {
+                vErrors = [err38];
+              } else {
+                vErrors.push(err38);
+              }
+              errors++;
+            }
+          } else {
+            const err39 = {
+              instancePath: instancePath + "/operations/" + i5,
+              schemaPath: "urn:factory:projects:ProjectOperationId:1/type",
+              keyword: "type",
+              params: { type: "string" },
+              message: "must be string",
+            };
+            if (vErrors === null) {
+              vErrors = [err39];
+            } else {
+              vErrors.push(err39);
+            }
+            errors++;
+          }
+        }
+        let i6 = data12.length;
+        let j2;
+        if (i6 > 1) {
+          outer0: for (; i6--; ) {
+            for (j2 = i6; j2--; ) {
+              if (func0(data12[i6], data12[j2])) {
+                const err40 = {
+                  instancePath: instancePath + "/operations",
+                  schemaPath: "#/properties/operations/uniqueItems",
+                  keyword: "uniqueItems",
+                  params: { i: i6, j: j2 },
+                  message: "must NOT have duplicate items (items ## " + j2 + " and " + i6 + " are identical)",
+                };
+                if (vErrors === null) {
+                  vErrors = [err40];
+                } else {
+                  vErrors.push(err40);
+                }
+                errors++;
+                break outer0;
+              }
+            }
+          }
+        }
+      } else {
+        const err41 = {
+          instancePath: instancePath + "/operations",
+          schemaPath: "#/properties/operations/type",
+          keyword: "type",
+          params: { type: "array" },
+          message: "must be array",
+        };
+        if (vErrors === null) {
+          vErrors = [err41];
+        } else {
+          vErrors.push(err41);
+        }
+        errors++;
+      }
+    }
+    if (data.channels !== undefined) {
+      let data14 = data.channels;
+      if (Array.isArray(data14)) {
+        const len4 = data14.length;
+        for (let i7 = 0; i7 < len4; i7++) {
+          let data15 = data14[i7];
+          if (data15 && typeof data15 == "object" && !Array.isArray(data15)) {
+            if (data15.bindingId === undefined) {
+              const err42 = {
+                instancePath: instancePath + "/channels/" + i7,
+                schemaPath: "#/properties/channels/items/required",
+                keyword: "required",
+                params: { missingProperty: "bindingId" },
+                message: "must have required property '" + "bindingId" + "'",
+              };
+              if (vErrors === null) {
+                vErrors = [err42];
+              } else {
+                vErrors.push(err42);
+              }
+              errors++;
+            }
+            if (data15.connectorId === undefined) {
+              const err43 = {
+                instancePath: instancePath + "/channels/" + i7,
+                schemaPath: "#/properties/channels/items/required",
+                keyword: "required",
+                params: { missingProperty: "connectorId" },
+                message: "must have required property '" + "connectorId" + "'",
+              };
+              if (vErrors === null) {
+                vErrors = [err43];
+              } else {
+                vErrors.push(err43);
+              }
+              errors++;
+            }
+            if (data15.buttons === undefined) {
+              const err44 = {
+                instancePath: instancePath + "/channels/" + i7,
+                schemaPath: "#/properties/channels/items/required",
+                keyword: "required",
+                params: { missingProperty: "buttons" },
+                message: "must have required property '" + "buttons" + "'",
+              };
+              if (vErrors === null) {
+                vErrors = [err44];
+              } else {
+                vErrors.push(err44);
+              }
+              errors++;
+            }
+            if (data15.threads === undefined) {
+              const err45 = {
+                instancePath: instancePath + "/channels/" + i7,
+                schemaPath: "#/properties/channels/items/required",
+                keyword: "required",
+                params: { missingProperty: "threads" },
+                message: "must have required property '" + "threads" + "'",
+              };
+              if (vErrors === null) {
+                vErrors = [err45];
+              } else {
+                vErrors.push(err45);
+              }
+              errors++;
+            }
+            if (data15.richContent === undefined) {
+              const err46 = {
+                instancePath: instancePath + "/channels/" + i7,
+                schemaPath: "#/properties/channels/items/required",
+                keyword: "required",
+                params: { missingProperty: "richContent" },
+                message: "must have required property '" + "richContent" + "'",
+              };
+              if (vErrors === null) {
+                vErrors = [err46];
+              } else {
+                vErrors.push(err46);
+              }
+              errors++;
+            }
+            if (data15.push === undefined) {
+              const err47 = {
+                instancePath: instancePath + "/channels/" + i7,
+                schemaPath: "#/properties/channels/items/required",
+                keyword: "required",
+                params: { missingProperty: "push" },
+                message: "must have required property '" + "push" + "'",
+              };
+              if (vErrors === null) {
+                vErrors = [err47];
+              } else {
+                vErrors.push(err47);
+              }
+              errors++;
+            }
+            if (data15.maxBytes === undefined) {
+              const err48 = {
+                instancePath: instancePath + "/channels/" + i7,
+                schemaPath: "#/properties/channels/items/required",
+                keyword: "required",
+                params: { missingProperty: "maxBytes" },
+                message: "must have required property '" + "maxBytes" + "'",
+              };
+              if (vErrors === null) {
+                vErrors = [err48];
+              } else {
+                vErrors.push(err48);
+              }
+              errors++;
+            }
+            if (data15.delivery === undefined) {
+              const err49 = {
+                instancePath: instancePath + "/channels/" + i7,
+                schemaPath: "#/properties/channels/items/required",
+                keyword: "required",
+                params: { missingProperty: "delivery" },
+                message: "must have required property '" + "delivery" + "'",
+              };
+              if (vErrors === null) {
+                vErrors = [err49];
+              } else {
+                vErrors.push(err49);
+              }
+              errors++;
+            }
+            for (const key3 in data15) {
+              if (
+                !(
+                  key3 === "bindingId" ||
+                  key3 === "connectorId" ||
+                  key3 === "buttons" ||
+                  key3 === "threads" ||
+                  key3 === "richContent" ||
+                  key3 === "push" ||
+                  key3 === "maxBytes" ||
+                  key3 === "delivery"
+                )
+              ) {
+                const err50 = {
+                  instancePath: instancePath + "/channels/" + i7,
+                  schemaPath: "#/properties/channels/items/additionalProperties",
+                  keyword: "additionalProperties",
+                  params: { additionalProperty: key3 },
+                  message: "must NOT have additional properties",
+                };
+                if (vErrors === null) {
+                  vErrors = [err50];
+                } else {
+                  vErrors.push(err50);
+                }
+                errors++;
+              }
+            }
+            if (data15.bindingId !== undefined) {
+              let data16 = data15.bindingId;
+              if (typeof data16 === "string") {
+                if (!pattern5.test(data16)) {
+                  const err51 = {
+                    instancePath: instancePath + "/channels/" + i7 + "/bindingId",
+                    schemaPath: "urn:factory:common:Id:1/pattern",
+                    keyword: "pattern",
+                    params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                    message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err51];
+                  } else {
+                    vErrors.push(err51);
+                  }
+                  errors++;
+                }
+              } else {
+                const err52 = {
+                  instancePath: instancePath + "/channels/" + i7 + "/bindingId",
+                  schemaPath: "urn:factory:common:Id:1/type",
+                  keyword: "type",
+                  params: { type: "string" },
+                  message: "must be string",
+                };
+                if (vErrors === null) {
+                  vErrors = [err52];
+                } else {
+                  vErrors.push(err52);
+                }
+                errors++;
+              }
+            }
+            if (data15.connectorId !== undefined) {
+              let data17 = data15.connectorId;
+              if (typeof data17 === "string") {
+                if (!pattern5.test(data17)) {
+                  const err53 = {
+                    instancePath: instancePath + "/channels/" + i7 + "/connectorId",
+                    schemaPath: "urn:factory:common:Id:1/pattern",
+                    keyword: "pattern",
+                    params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                    message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err53];
+                  } else {
+                    vErrors.push(err53);
+                  }
+                  errors++;
+                }
+              } else {
+                const err54 = {
+                  instancePath: instancePath + "/channels/" + i7 + "/connectorId",
+                  schemaPath: "urn:factory:common:Id:1/type",
+                  keyword: "type",
+                  params: { type: "string" },
+                  message: "must be string",
+                };
+                if (vErrors === null) {
+                  vErrors = [err54];
+                } else {
+                  vErrors.push(err54);
+                }
+                errors++;
+              }
+            }
+            if (data15.buttons !== undefined) {
+              if (typeof data15.buttons !== "boolean") {
+                const err55 = {
+                  instancePath: instancePath + "/channels/" + i7 + "/buttons",
+                  schemaPath: "#/properties/channels/items/properties/buttons/type",
+                  keyword: "type",
+                  params: { type: "boolean" },
+                  message: "must be boolean",
+                };
+                if (vErrors === null) {
+                  vErrors = [err55];
+                } else {
+                  vErrors.push(err55);
+                }
+                errors++;
+              }
+            }
+            if (data15.threads !== undefined) {
+              if (typeof data15.threads !== "boolean") {
+                const err56 = {
+                  instancePath: instancePath + "/channels/" + i7 + "/threads",
+                  schemaPath: "#/properties/channels/items/properties/threads/type",
+                  keyword: "type",
+                  params: { type: "boolean" },
+                  message: "must be boolean",
+                };
+                if (vErrors === null) {
+                  vErrors = [err56];
+                } else {
+                  vErrors.push(err56);
+                }
+                errors++;
+              }
+            }
+            if (data15.richContent !== undefined) {
+              if (typeof data15.richContent !== "boolean") {
+                const err57 = {
+                  instancePath: instancePath + "/channels/" + i7 + "/richContent",
+                  schemaPath: "#/properties/channels/items/properties/richContent/type",
+                  keyword: "type",
+                  params: { type: "boolean" },
+                  message: "must be boolean",
+                };
+                if (vErrors === null) {
+                  vErrors = [err57];
+                } else {
+                  vErrors.push(err57);
+                }
+                errors++;
+              }
+            }
+            if (data15.push !== undefined) {
+              if (typeof data15.push !== "boolean") {
+                const err58 = {
+                  instancePath: instancePath + "/channels/" + i7 + "/push",
+                  schemaPath: "#/properties/channels/items/properties/push/type",
+                  keyword: "type",
+                  params: { type: "boolean" },
+                  message: "must be boolean",
+                };
+                if (vErrors === null) {
+                  vErrors = [err58];
+                } else {
+                  vErrors.push(err58);
+                }
+                errors++;
+              }
+            }
+            if (data15.maxBytes !== undefined) {
+              let data22 = data15.maxBytes;
+              if (!(typeof data22 == "number" && !(data22 % 1) && !isNaN(data22) && isFinite(data22))) {
+                const err59 = {
+                  instancePath: instancePath + "/channels/" + i7 + "/maxBytes",
+                  schemaPath: "#/properties/channels/items/properties/maxBytes/type",
+                  keyword: "type",
+                  params: { type: "integer" },
+                  message: "must be integer",
+                };
+                if (vErrors === null) {
+                  vErrors = [err59];
+                } else {
+                  vErrors.push(err59);
+                }
+                errors++;
+              }
+              if (typeof data22 == "number" && isFinite(data22)) {
+                if (data22 > 9007199254740991 || isNaN(data22)) {
+                  const err60 = {
+                    instancePath: instancePath + "/channels/" + i7 + "/maxBytes",
+                    schemaPath: "#/properties/channels/items/properties/maxBytes/maximum",
+                    keyword: "maximum",
+                    params: { comparison: "<=", limit: 9007199254740991 },
+                    message: "must be <= 9007199254740991",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err60];
+                  } else {
+                    vErrors.push(err60);
+                  }
+                  errors++;
+                }
+                if (data22 < 1 || isNaN(data22)) {
+                  const err61 = {
+                    instancePath: instancePath + "/channels/" + i7 + "/maxBytes",
+                    schemaPath: "#/properties/channels/items/properties/maxBytes/minimum",
+                    keyword: "minimum",
+                    params: { comparison: ">=", limit: 1 },
+                    message: "must be >= 1",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err61];
+                  } else {
+                    vErrors.push(err61);
+                  }
+                  errors++;
+                }
+              }
+            }
+            if (data15.delivery !== undefined) {
+              let data23 = data15.delivery;
+              if (typeof data23 !== "string") {
+                const err62 = {
+                  instancePath: instancePath + "/channels/" + i7 + "/delivery",
+                  schemaPath: "#/properties/channels/items/properties/delivery/type",
+                  keyword: "type",
+                  params: { type: "string" },
+                  message: "must be string",
+                };
+                if (vErrors === null) {
+                  vErrors = [err62];
+                } else {
+                  vErrors.push(err62);
+                }
+                errors++;
+              }
+              if (!(data23 === "available" || data23 === "unavailable")) {
+                const err63 = {
+                  instancePath: instancePath + "/channels/" + i7 + "/delivery",
+                  schemaPath: "#/properties/channels/items/properties/delivery/enum",
+                  keyword: "enum",
+                  params: { allowedValues: schema40.properties.channels.items.properties.delivery.enum },
+                  message: "must be equal to one of the allowed values",
+                };
+                if (vErrors === null) {
+                  vErrors = [err63];
+                } else {
+                  vErrors.push(err63);
+                }
+                errors++;
+              }
+            }
+          } else {
+            const err64 = {
+              instancePath: instancePath + "/channels/" + i7,
+              schemaPath: "#/properties/channels/items/type",
+              keyword: "type",
+              params: { type: "object" },
+              message: "must be object",
+            };
+            if (vErrors === null) {
+              vErrors = [err64];
+            } else {
+              vErrors.push(err64);
+            }
+            errors++;
+          }
+        }
+      } else {
+        const err65 = {
+          instancePath: instancePath + "/channels",
+          schemaPath: "#/properties/channels/type",
+          keyword: "type",
+          params: { type: "array" },
+          message: "must be array",
+        };
+        if (vErrors === null) {
+          vErrors = [err65];
+        } else {
+          vErrors.push(err65);
+        }
+        errors++;
+      }
+    }
+  } else {
+    const err66 = {
+      instancePath,
+      schemaPath: "#/type",
+      keyword: "type",
+      params: { type: "object" },
+      message: "must be object",
+    };
+    if (vErrors === null) {
+      vErrors = [err66];
+    } else {
+      vErrors.push(err66);
+    }
+    errors++;
+  }
+  validate23.errors = vErrors;
+  return errors === 0;
+}
+validate23.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateProjectCreated = validate24;
+const schema47 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:projects:ProjectCreated:1",
   title: "ProjectCreated",
@@ -277,17 +2515,7 @@ const schema34 = {
     createdAt: { $ref: "urn:factory:common:Instant:1" },
   },
 };
-const schema35 = {
-  $schema: "https://json-schema.org/draft/2020-12/schema",
-  $id: "urn:factory:common:ProjectId:1",
-  title: "ProjectId",
-  description:
-    "The project an object belongs to (kernel ProjectId). Every project record and every nested reference carries it.",
-  type: "string",
-  pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
-  "x-factory-brand": "ProjectId",
-};
-const schema36 = {
+const schema49 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Instant:1",
   title: "Instant",
@@ -297,16 +2525,16 @@ const schema36 = {
   format: "date-time",
   pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
 };
-const pattern8 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
-const formats0 = req0["date-time"];
-function validate21(
+const pattern18 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
+const formats0 = req1["date-time"];
+function validate24(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:projects:ProjectCreated:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate21.evaluated;
+  const evaluated0 = validate24.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -364,7 +2592,7 @@ function validate21(
     if (data.projectId !== undefined) {
       let data0 = data.projectId;
       if (typeof data0 === "string") {
-        if (!pattern4.test(data0)) {
+        if (!pattern5.test(data0)) {
           const err3 = {
             instancePath: instancePath + "/projectId",
             schemaPath: "urn:factory:common:ProjectId:1/pattern",
@@ -398,7 +2626,7 @@ function validate21(
     if (data.createdAt !== undefined) {
       let data1 = data.createdAt;
       if (typeof data1 === "string") {
-        if (!pattern8.test(data1)) {
+        if (!pattern18.test(data1)) {
           const err5 = {
             instancePath: instancePath + "/createdAt",
             schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -459,7 +2687,582 @@ function validate21(
     }
     errors++;
   }
-  validate21.errors = vErrors;
+  validate24.errors = vErrors;
   return errors === 0;
 }
-validate21.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+validate24.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateProjectLifecycleCommand = validate25;
+const schema50 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:projects:ProjectLifecycleCommand:1",
+  title: "ProjectLifecycleCommand",
+  $comment: "lifecycle: draft.",
+  description: "Request one lifecycle transition for the project at the revision in the command envelope.",
+  type: "object",
+  discriminator: { propertyName: "variant" },
+  oneOf: [
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["variant", "provisioningOperationId"],
+      properties: { variant: { const: "retry" }, provisioningOperationId: { $ref: "urn:factory:common:Id:1" } },
+    },
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["variant"],
+      properties: { variant: { const: "suspend" } },
+    },
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["variant"],
+      properties: { variant: { const: "resume" } },
+    },
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["variant", "stepUpProof"],
+      properties: { variant: { const: "archive" }, stepUpProof: { $ref: "urn:factory:common:Id:1" } },
+    },
+  ],
+};
+function validate25(
+  data,
+  { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
+) {
+  /*# sourceURL="urn:factory:projects:ProjectLifecycleCommand:1" */
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate25.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
+  if (data && typeof data == "object" && !Array.isArray(data)) {
+    const tag0 = data.variant;
+    if (typeof tag0 == "string") {
+      if (tag0 === "retry") {
+        if (data && typeof data == "object" && !Array.isArray(data)) {
+          if (data.variant === undefined) {
+            const err0 = {
+              instancePath,
+              schemaPath: "#/oneOf/0/required",
+              keyword: "required",
+              params: { missingProperty: "variant" },
+              message: "must have required property '" + "variant" + "'",
+            };
+            if (vErrors === null) {
+              vErrors = [err0];
+            } else {
+              vErrors.push(err0);
+            }
+            errors++;
+          }
+          if (data.provisioningOperationId === undefined) {
+            const err1 = {
+              instancePath,
+              schemaPath: "#/oneOf/0/required",
+              keyword: "required",
+              params: { missingProperty: "provisioningOperationId" },
+              message: "must have required property '" + "provisioningOperationId" + "'",
+            };
+            if (vErrors === null) {
+              vErrors = [err1];
+            } else {
+              vErrors.push(err1);
+            }
+            errors++;
+          }
+          for (const key0 in data) {
+            if (!(key0 === "variant" || key0 === "provisioningOperationId")) {
+              const err2 = {
+                instancePath,
+                schemaPath: "#/oneOf/0/additionalProperties",
+                keyword: "additionalProperties",
+                params: { additionalProperty: key0 },
+                message: "must NOT have additional properties",
+              };
+              if (vErrors === null) {
+                vErrors = [err2];
+              } else {
+                vErrors.push(err2);
+              }
+              errors++;
+            }
+          }
+          if (data.variant !== undefined) {
+            if ("retry" !== data.variant) {
+              const err3 = {
+                instancePath: instancePath + "/variant",
+                schemaPath: "#/oneOf/0/properties/variant/const",
+                keyword: "const",
+                params: { allowedValue: "retry" },
+                message: "must be equal to constant",
+              };
+              if (vErrors === null) {
+                vErrors = [err3];
+              } else {
+                vErrors.push(err3);
+              }
+              errors++;
+            }
+          }
+          if (data.provisioningOperationId !== undefined) {
+            let data1 = data.provisioningOperationId;
+            if (typeof data1 === "string") {
+              if (!pattern5.test(data1)) {
+                const err4 = {
+                  instancePath: instancePath + "/provisioningOperationId",
+                  schemaPath: "urn:factory:common:Id:1/pattern",
+                  keyword: "pattern",
+                  params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                  message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+                };
+                if (vErrors === null) {
+                  vErrors = [err4];
+                } else {
+                  vErrors.push(err4);
+                }
+                errors++;
+              }
+            } else {
+              const err5 = {
+                instancePath: instancePath + "/provisioningOperationId",
+                schemaPath: "urn:factory:common:Id:1/type",
+                keyword: "type",
+                params: { type: "string" },
+                message: "must be string",
+              };
+              if (vErrors === null) {
+                vErrors = [err5];
+              } else {
+                vErrors.push(err5);
+              }
+              errors++;
+            }
+          }
+        } else {
+          const err6 = {
+            instancePath,
+            schemaPath: "#/oneOf/0/type",
+            keyword: "type",
+            params: { type: "object" },
+            message: "must be object",
+          };
+          if (vErrors === null) {
+            vErrors = [err6];
+          } else {
+            vErrors.push(err6);
+          }
+          errors++;
+        }
+        var props0 = true;
+      } else if (tag0 === "suspend") {
+        if (data && typeof data == "object" && !Array.isArray(data)) {
+          if (data.variant === undefined) {
+            const err7 = {
+              instancePath,
+              schemaPath: "#/oneOf/1/required",
+              keyword: "required",
+              params: { missingProperty: "variant" },
+              message: "must have required property '" + "variant" + "'",
+            };
+            if (vErrors === null) {
+              vErrors = [err7];
+            } else {
+              vErrors.push(err7);
+            }
+            errors++;
+          }
+          for (const key1 in data) {
+            if (!(key1 === "variant")) {
+              const err8 = {
+                instancePath,
+                schemaPath: "#/oneOf/1/additionalProperties",
+                keyword: "additionalProperties",
+                params: { additionalProperty: key1 },
+                message: "must NOT have additional properties",
+              };
+              if (vErrors === null) {
+                vErrors = [err8];
+              } else {
+                vErrors.push(err8);
+              }
+              errors++;
+            }
+          }
+          if (data.variant !== undefined) {
+            if ("suspend" !== data.variant) {
+              const err9 = {
+                instancePath: instancePath + "/variant",
+                schemaPath: "#/oneOf/1/properties/variant/const",
+                keyword: "const",
+                params: { allowedValue: "suspend" },
+                message: "must be equal to constant",
+              };
+              if (vErrors === null) {
+                vErrors = [err9];
+              } else {
+                vErrors.push(err9);
+              }
+              errors++;
+            }
+          }
+        } else {
+          const err10 = {
+            instancePath,
+            schemaPath: "#/oneOf/1/type",
+            keyword: "type",
+            params: { type: "object" },
+            message: "must be object",
+          };
+          if (vErrors === null) {
+            vErrors = [err10];
+          } else {
+            vErrors.push(err10);
+          }
+          errors++;
+        }
+        if (props0 !== true) {
+          props0 = true;
+        }
+      } else if (tag0 === "resume") {
+        if (data && typeof data == "object" && !Array.isArray(data)) {
+          if (data.variant === undefined) {
+            const err11 = {
+              instancePath,
+              schemaPath: "#/oneOf/2/required",
+              keyword: "required",
+              params: { missingProperty: "variant" },
+              message: "must have required property '" + "variant" + "'",
+            };
+            if (vErrors === null) {
+              vErrors = [err11];
+            } else {
+              vErrors.push(err11);
+            }
+            errors++;
+          }
+          for (const key2 in data) {
+            if (!(key2 === "variant")) {
+              const err12 = {
+                instancePath,
+                schemaPath: "#/oneOf/2/additionalProperties",
+                keyword: "additionalProperties",
+                params: { additionalProperty: key2 },
+                message: "must NOT have additional properties",
+              };
+              if (vErrors === null) {
+                vErrors = [err12];
+              } else {
+                vErrors.push(err12);
+              }
+              errors++;
+            }
+          }
+          if (data.variant !== undefined) {
+            if ("resume" !== data.variant) {
+              const err13 = {
+                instancePath: instancePath + "/variant",
+                schemaPath: "#/oneOf/2/properties/variant/const",
+                keyword: "const",
+                params: { allowedValue: "resume" },
+                message: "must be equal to constant",
+              };
+              if (vErrors === null) {
+                vErrors = [err13];
+              } else {
+                vErrors.push(err13);
+              }
+              errors++;
+            }
+          }
+        } else {
+          const err14 = {
+            instancePath,
+            schemaPath: "#/oneOf/2/type",
+            keyword: "type",
+            params: { type: "object" },
+            message: "must be object",
+          };
+          if (vErrors === null) {
+            vErrors = [err14];
+          } else {
+            vErrors.push(err14);
+          }
+          errors++;
+        }
+        if (props0 !== true) {
+          props0 = true;
+        }
+      } else if (tag0 === "archive") {
+        if (data && typeof data == "object" && !Array.isArray(data)) {
+          if (data.variant === undefined) {
+            const err15 = {
+              instancePath,
+              schemaPath: "#/oneOf/3/required",
+              keyword: "required",
+              params: { missingProperty: "variant" },
+              message: "must have required property '" + "variant" + "'",
+            };
+            if (vErrors === null) {
+              vErrors = [err15];
+            } else {
+              vErrors.push(err15);
+            }
+            errors++;
+          }
+          if (data.stepUpProof === undefined) {
+            const err16 = {
+              instancePath,
+              schemaPath: "#/oneOf/3/required",
+              keyword: "required",
+              params: { missingProperty: "stepUpProof" },
+              message: "must have required property '" + "stepUpProof" + "'",
+            };
+            if (vErrors === null) {
+              vErrors = [err16];
+            } else {
+              vErrors.push(err16);
+            }
+            errors++;
+          }
+          for (const key3 in data) {
+            if (!(key3 === "variant" || key3 === "stepUpProof")) {
+              const err17 = {
+                instancePath,
+                schemaPath: "#/oneOf/3/additionalProperties",
+                keyword: "additionalProperties",
+                params: { additionalProperty: key3 },
+                message: "must NOT have additional properties",
+              };
+              if (vErrors === null) {
+                vErrors = [err17];
+              } else {
+                vErrors.push(err17);
+              }
+              errors++;
+            }
+          }
+          if (data.variant !== undefined) {
+            if ("archive" !== data.variant) {
+              const err18 = {
+                instancePath: instancePath + "/variant",
+                schemaPath: "#/oneOf/3/properties/variant/const",
+                keyword: "const",
+                params: { allowedValue: "archive" },
+                message: "must be equal to constant",
+              };
+              if (vErrors === null) {
+                vErrors = [err18];
+              } else {
+                vErrors.push(err18);
+              }
+              errors++;
+            }
+          }
+          if (data.stepUpProof !== undefined) {
+            let data5 = data.stepUpProof;
+            if (typeof data5 === "string") {
+              if (!pattern5.test(data5)) {
+                const err19 = {
+                  instancePath: instancePath + "/stepUpProof",
+                  schemaPath: "urn:factory:common:Id:1/pattern",
+                  keyword: "pattern",
+                  params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                  message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+                };
+                if (vErrors === null) {
+                  vErrors = [err19];
+                } else {
+                  vErrors.push(err19);
+                }
+                errors++;
+              }
+            } else {
+              const err20 = {
+                instancePath: instancePath + "/stepUpProof",
+                schemaPath: "urn:factory:common:Id:1/type",
+                keyword: "type",
+                params: { type: "string" },
+                message: "must be string",
+              };
+              if (vErrors === null) {
+                vErrors = [err20];
+              } else {
+                vErrors.push(err20);
+              }
+              errors++;
+            }
+          }
+        } else {
+          const err21 = {
+            instancePath,
+            schemaPath: "#/oneOf/3/type",
+            keyword: "type",
+            params: { type: "object" },
+            message: "must be object",
+          };
+          if (vErrors === null) {
+            vErrors = [err21];
+          } else {
+            vErrors.push(err21);
+          }
+          errors++;
+        }
+        if (props0 !== true) {
+          props0 = true;
+        }
+      } else {
+        const err22 = {
+          instancePath,
+          schemaPath: "#/discriminator",
+          keyword: "discriminator",
+          params: { error: "mapping", tag: "variant", tagValue: tag0 },
+          message: 'value of tag "variant" must be in oneOf',
+        };
+        if (vErrors === null) {
+          vErrors = [err22];
+        } else {
+          vErrors.push(err22);
+        }
+        errors++;
+      }
+    } else {
+      const err23 = {
+        instancePath,
+        schemaPath: "#/discriminator",
+        keyword: "discriminator",
+        params: { error: "tag", tag: "variant", tagValue: tag0 },
+        message: 'tag "variant" must be string',
+      };
+      if (vErrors === null) {
+        vErrors = [err23];
+      } else {
+        vErrors.push(err23);
+      }
+      errors++;
+    }
+  } else {
+    const err24 = {
+      instancePath,
+      schemaPath: "#/type",
+      keyword: "type",
+      params: { type: "object" },
+      message: "must be object",
+    };
+    if (vErrors === null) {
+      vErrors = [err24];
+    } else {
+      vErrors.push(err24);
+    }
+    errors++;
+  }
+  validate25.errors = vErrors;
+  evaluated0.props = props0;
+  return errors === 0;
+}
+validate25.evaluated = { dynamicProps: true, dynamicItems: false };
+export const validateProjectName = validate26;
+function validate26(
+  data,
+  { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
+) {
+  /*# sourceURL="urn:factory:projects:ProjectName:1" */
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate26.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
+  if (typeof data === "string") {
+    if (!pattern4.test(data)) {
+      const err0 = {
+        instancePath,
+        schemaPath: "#/pattern",
+        keyword: "pattern",
+        params: { pattern: "^[a-z][a-z0-9-]{0,63}$" },
+        message: 'must match pattern "' + "^[a-z][a-z0-9-]{0,63}$" + '"',
+      };
+      if (vErrors === null) {
+        vErrors = [err0];
+      } else {
+        vErrors.push(err0);
+      }
+      errors++;
+    }
+  } else {
+    const err1 = {
+      instancePath,
+      schemaPath: "#/type",
+      keyword: "type",
+      params: { type: "string" },
+      message: "must be string",
+    };
+    if (vErrors === null) {
+      vErrors = [err1];
+    } else {
+      vErrors.push(err1);
+    }
+    errors++;
+  }
+  validate26.errors = vErrors;
+  return errors === 0;
+}
+validate26.evaluated = { dynamicProps: false, dynamicItems: false };
+export const validateProjectOperationId = validate27;
+function validate27(
+  data,
+  { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
+) {
+  /*# sourceURL="urn:factory:projects:ProjectOperationId:1" */
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate27.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
+  if (typeof data === "string") {
+    if (!pattern6.test(data)) {
+      const err0 = {
+        instancePath,
+        schemaPath: "#/pattern",
+        keyword: "pattern",
+        params: { pattern: "^[A-Z][A-Za-z0-9]{0,63}$" },
+        message: 'must match pattern "' + "^[A-Z][A-Za-z0-9]{0,63}$" + '"',
+      };
+      if (vErrors === null) {
+        vErrors = [err0];
+      } else {
+        vErrors.push(err0);
+      }
+      errors++;
+    }
+  } else {
+    const err1 = {
+      instancePath,
+      schemaPath: "#/type",
+      keyword: "type",
+      params: { type: "string" },
+      message: "must be string",
+    };
+    if (vErrors === null) {
+      vErrors = [err1];
+    } else {
+      vErrors.push(err1);
+    }
+    errors++;
+  }
+  validate27.errors = vErrors;
+  return errors === 0;
+}
+validate27.evaluated = { dynamicProps: false, dynamicItems: false };

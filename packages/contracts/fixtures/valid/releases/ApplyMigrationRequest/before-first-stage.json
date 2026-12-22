@@ -1,0 +1,10 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "workflowId": "wi/item-1",
+    "effectSeq": 7,
+    "checkEffectSeq": 6,
+    "nextStage": "intake"
+  }
+}

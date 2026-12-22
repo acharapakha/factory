@@ -1,8 +1,8 @@
 ---
 kind: platform
 name: db
-purpose: Database migrations, service readiness, command receipts and outbox delivery.
-imports: []
+purpose: Database migrations, service readiness, project-scoped transactions, command receipts and outbox delivery.
+imports: [kernel, contracts]
 entries: [".", "./migrate"]
 external:
   - { name: pg, verdict: direct, reason: PostgreSQL sessions and catalog queries }
@@ -11,18 +11,50 @@ external:
 
 # platform-db (platform)
 
-Defines the state machines for command acceptance and replay, dispatch delivery, and wake publication.
+Opens database transactions bound to one project and one authorized caller, and migrates and checks the schema they run on. Defines the state machines for transactions, command acceptance and replay, dispatch delivery, and wake publication.
 
 ## Boundary
 
-- **Owns** the command receipt, outbox dispatch, and outbox wake machines and their generated transition tables. It owns the table registry, migrations, role and catalog checks, and service admission on a checked connection.
-- **Does not own** business writes, authorization decisions, or workflow execution.
-- **May import** the PostgreSQL driver and YAML parser.
+- **Owns** the transaction, command receipt, outbox dispatch, and outbox wake machines and their generated transition tables. It owns the table registry, migrations, role and catalog checks, service admission on a checked connection, the scoped transaction, the directory check it starts with, and the operator audit.
+- **Does not own** business writes, policy decisions, authentication, changes to the directory, or workflow execution.
+- **May import** `kernel`, `contracts`, the PostgreSQL driver and the YAML parser.
 
 ## Interface
 
 - `readiness(role)` at `.` starts closed. `selfCheck(login)` closes the old connection before verifying the new one. Check `open` before admission and call `close()` on shutdown. Losing the connection closes admission.
 - `./migrate` is reserved for migration composition. `migrationPlan(expansions)` takes reviewed code only. It validates the registry and keys, generates forced project policies and checksums, and exposes history inspection, readiness and `run`. Only compatible expansions and resumable copies are supported. Old readers keep their tables. An unsupported rollback returns `RECOVERY_PLAN_REQUIRED`. Other failures stop migration without publishing driver errors.
+
+### Internal: transactions
+
+No entry exports these, and `tests/entries.test.ts` fails when one does. The live proofs in `tests/postgres.ts` import `admin.ts`, `bindings.ts` and `statements.ts` directly. The boundary check allows that for this one file.
+
+`src/statements.ts` holds every statement a transaction can send. A callback runs one with `tx.query(statement, ...values)`. The runner recognises the declared object itself, so a copy, other text or a statement built at run time is refused before anything is sent. Opening the first pool ends declaration.
+
+To add a repository's statements, add each to `src/statements.ts` itself as an exported top-level constant with its parameter types and a function that checks a row and returns it typed: `declare<[id: string], Turn>("callback", "select … where id=$1", toTurn)`. `declare` is private to that file. `declareForLiveProofOnly` is for `tests/postgres.ts`, and no other file may use it. Export the repository's functions, never the transaction. Review that each text is one command, does not control the transaction and does not write the directory, a grant or the audit. Statements that do are declared `private` there. Only the check at the start of a transaction and the operator audit run them, and a callback cannot.
+
+- `openStore({ host, port, database, password, max, ready })` opens a pool for `factory_app`. `ready` is the service's admission gate, checked after a connection is borrowed and again before the callback runs. `close()` ends the pool.
+  - `resolveScope(principal, ref)` takes the authenticated `ActorRef` and a project ID, or `_instance` for the reserved project. It returns a `ProjectContext` or `not_found`, the same answer for a missing project and a forbidden one. A delegated actor (`onBehalfOf` or `via`) gets `not_found`.
+  - `withProjectTx(context, fn)` checks the caller's access again and holds it until the end, so revocation and archive wait. Only the store that issued a context accepts it, and only while the grant or binding is unchanged. An archived project is read-only.
+  - `withMachineTx(fn)` runs with an empty scope, so every project table looks empty.
+  - After a failed or refused statement, an unfinished one or a transaction opened inside another, nothing else runs and the transaction rolls back, even if the callback hides the error.
+  - No service role may execute `set_config`, so a statement cannot change the project. Database setup revokes it as superuser, and readiness stays closed without that. The call that opens a transaction checks it again, and so does the last statement before the callback, after any wait for a lock. Either gives `unavailable` if the role can execute it. A right granted while a callback runs is out of scope and stops the next transaction.
+  - `DISCARD ALL` clears a connection before it is used again. A connection that cannot be cleared is closed. Prepare no statement by name, because this drops it.
+  - A `TransactionError` has the code `not_found`, `unavailable`, `conflict`, `rejected` or `uncertain`, and never the driver's message. Retry a `conflict` or an `uncertain` call whole, with the same identity. An error the callback throws itself passes through unchanged.
+- `openAdmin({ ..., permit })` takes the same options and the policy decision. `auditedAdmin(principal, reason, projects, fn)` accepts a human acting for themselves, a reason (`incident` or `history`) and a list of project IDs, with an operator grant on each. It commits one `admin_audit` row per project, then calls `fn` once per project in a read-only transaction. A lost grant stops the run and no result is returned. A second row per project records `completed` or `failed`. An intent with no second row did not finish.
+
+### Directory
+
+Global tables hold numbers, IDs, digests and times only. A principal's key is the SHA-256 digest of the canonical JSON of `{ instanceId, kind, actorId }`. A connector's row in `connector_bindings` uses the same key and gives it exactly one project. Its grants are not read.
+
+| Column                      | Values                                                                                                     |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `projects.kind`             | 1 standard, 2 evaluation, 3 instance (only the reserved project)                                           |
+| `projects.lifecycle`        | 1 provisioning, 2 active, 3 suspended, 4 archived, 5 provisioning_failed. 1 and 5 do not open.             |
+| `project_grants.grant_kind` | 1 owner, 2 member, 3 operator. The reserved project opens only for an owner, never through `auditedAdmin`. |
+| `state`                     | 1 live, 2 closed                                                                                           |
+| `admin_audit`               | `action`: 1 read. `reason`: 1 incident, 2 history. `outcome`: 1 intent, 2 completed, 3 failed              |
+
+Raise `revision` with every change to a grant or binding. `factory_app` may update only `version` and `revision`, which its row locks need.
 
 ### Table registry
 
@@ -31,7 +63,7 @@ Defines the state machines for command acceptance and replay, dispatch delivery,
 
 - `scope` is `tenant` for one project, `installation` for the reserved project, or `global` for machine data.
 - `owner` is the writing feature's charter name or `platform`. A feature declares every table it owns in `tables.owns`.
-- `columns` and `key` describe physical fields and ordered primary keys for migrated tables. A digest is exactly 32 bytes.
+- `columns` and `key` describe physical fields and ordered primary keys for migrated tables. A digest is exactly 32 bytes. An instant is a UTC time in milliseconds.
 - `readers` lists features that may request SELECT through `tables.reads`.
 - `appends` maps each named platform function to the features allowed to call it. A feature lists the table in `tables.appends` and receives only its named functions.
 - `grants` lists tenant operations delegated by a feature. Each grant names the `connector` by charter name, its implemented `port`, the `feature` and `operations`. The feature must hold each operation. For example, `{ connector: comms-cli, port: comms, feature: messaging, operations: [read] }` permits a read of an authorized message or delivery projection. The lease store may receive `fenced_write` on resource, lease and queue tables and `append:<function>` on the ledger and outbox.

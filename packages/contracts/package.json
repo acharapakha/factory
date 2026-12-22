@@ -17,6 +17,8 @@
     "test": "node --test 'tests/**/*.test.ts'",
     "check-pack": "node scripts/cli.ts check-pack",
     "check": "node scripts/cli.ts check",
+    "compat": "node scripts/cli.ts compat",
+    "baseline": "node scripts/cli.ts baseline",
     "generate": "node scripts/cli.ts generate"
   },
   "devDependencies": {

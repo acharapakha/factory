@@ -24,7 +24,7 @@ const DRAFT_07 = "application/schema+json;version=draft-07";
 const MAJOR = 1;
 
 // EventEntry mirrors scripts/events.schema.json: change them together.
-interface EventEntry {
+export interface EventEntry {
   readonly type: string;
   readonly version: string;
   readonly summary: string;
@@ -33,9 +33,10 @@ interface EventEntry {
   readonly producer: string;
   readonly consumers: readonly string[];
 }
-interface Catalogue {
+export interface EventCatalogue {
   readonly events: readonly EventEntry[];
 }
+type Catalogue = EventCatalogue;
 
 function finding(rule: string, what: string, fix: string, file: string = EVENTS_FILE): Finding {
   return { check: CHECK, rule, file, what, fix };
@@ -68,7 +69,7 @@ function asyncApi(): ValidateFunction {
 }
 
 /** The parsed catalogue, or the findings that stop it from loading. */
-function loadEvents(root: string): Catalogue | Finding[] {
+export function loadEvents(root: string): Catalogue | Finding[] {
   const doc = parseDocument(readFileSync(join(root, EVENTS_FILE), "utf8"), { uniqueKeys: true, prettyErrors: false });
   const error = doc.errors[0];
   if (error !== undefined) {
@@ -158,9 +159,11 @@ export function closure(published: readonly Authored[], ids: readonly string[]):
 
 const ref = (pointer: string): JsonObject => ({ $ref: pointer });
 
-/** The AsyncAPI 3.0.0 document for the catalogue. */
-function asyncApiDocument(catalogue: Catalogue, schemas: readonly Authored[]): JsonObject {
-  // Each event's payload is the FactEvent instance for its data, built the way an authored use would build it.
+/** Expands `schemas` together with the instantiated `FactEvent` envelope of every event in `catalogue`. */
+export function expandEventEnvelopes(
+  catalogue: Catalogue,
+  schemas: readonly Authored[],
+): { readonly expanded: readonly Authored[]; readonly envelopes: ReadonlyMap<string, string> } {
   const uses: Authored[] = catalogue.events.map((e, i) => ({
     file: EVENTS_FILE,
     family: "events",
@@ -171,7 +174,14 @@ function asyncApiDocument(catalogue: Catalogue, schemas: readonly Authored[]): J
   const payloadOf = new Map(
     published.filter((s) => s.file === EVENTS_FILE).map((s) => [s.name, String(s.schema.$ref)] as const),
   );
-  const payloads = catalogue.events.map((_, i) => payloadOf.get(`EventUse${i}`) ?? "");
+  const envelopes = new Map(catalogue.events.map((e, i) => [e.type, payloadOf.get(`EventUse${i}`) ?? ""] as const));
+  return { expanded: published.filter((s) => s.file !== EVENTS_FILE), envelopes };
+}
+
+/** The AsyncAPI 3.0.0 document for the catalogue. */
+function asyncApiDocument(catalogue: Catalogue, schemas: readonly Authored[]): JsonObject {
+  const { expanded: published, envelopes } = expandEventEnvelopes(catalogue, schemas);
+  const payloads = catalogue.events.map((e) => envelopes.get(e.type) ?? "");
   const components = bundle(closure(published, [...payloads, WAKE]));
   const component = (id: string): string => {
     const p = parseId(id);

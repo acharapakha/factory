@@ -3,12 +3,13 @@ $id: urn:factory:releases:MigrationRequest:1
 title: MigrationRequest
 $comment: "lifecycle: draft."
 description: >-
-  Check one migration trigger at a closed traversal boundary. The project, item, boundaryTraversalId
+  Check one migration trigger at a stage boundary. The project, item, boundary
   and checkKey identify the check. Retries reuse the original (projectId, workflowId, effectSeq)
   with the unprefixed wi/<itemId>. A command or trigger requests a check and grants no authority.
+  Supply the last closed traversal as boundaryTraversalId. Omit it only before the first stage.
 type: object
 additionalProperties: false
-required: [projectId, itemId, itemManifestRef, workflowId, effectSeq, boundaryTraversalId, checkKey, target]
+required: [projectId, itemId, itemManifestRef, workflowId, effectSeq, checkKey, target]
 properties:
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
   itemId: { $ref: "urn:factory:common:ItemId:1" }

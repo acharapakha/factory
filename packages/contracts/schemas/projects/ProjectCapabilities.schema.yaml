@@ -1,0 +1,42 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:projects:ProjectCapabilities:1
+title: ProjectCapabilities
+description: >-
+  Current capabilities for the authenticated caller in this project. The response confers no authority.
+  Each use still requires live authorization and eligibility checks.
+type: object
+additionalProperties: false
+required: [projectId, name, versions, operations, channels]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  name: { $ref: "urn:factory:projects:ProjectName:1" }
+  versions: { $ref: "urn:factory:bootstrap:VersionsResponse:1" }
+  operations:
+    description: Published project-scoped HTTP operation IDs with a bound handler that are currently available to this caller.
+    type: array
+    items: { $ref: "urn:factory:projects:ProjectOperationId:1" }
+    uniqueItems: true
+    x-factory-set: true
+  channels:
+    description: One declaration per channel binding visible to this caller in this project.
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [bindingId, connectorId, buttons, threads, richContent, push, maxBytes, delivery]
+      properties:
+        bindingId: { $ref: "urn:factory:common:Id:1" }
+        connectorId: { $ref: "urn:factory:common:Id:1" }
+        buttons: { type: boolean }
+        threads: { type: boolean }
+        richContent: { type: boolean }
+        push: { type: boolean }
+        maxBytes:
+          description: The channel's declared maximum payload size in bytes.
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        delivery:
+          description: Current availability of this binding. An unknown or failed availability check is unavailable.
+          type: string
+          enum: [available, unavailable]

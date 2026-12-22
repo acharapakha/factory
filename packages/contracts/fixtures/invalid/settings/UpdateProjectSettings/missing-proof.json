@@ -1,0 +1,9 @@
+{
+  "value": {
+    "expectedRevision": 0,
+    "patch": {
+      "project.configuration": null
+    }
+  },
+  "rejectedBy": "schema"
+}

@@ -10,6 +10,7 @@ import type {
   ReleaseRevoked,
   ResolutionScope,
   RunStart,
+  TransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { WORK_ITEM_CURSOR_QUERY, type WorkflowCursor, type WorkItemSnapshot } from "../src/workflows/index.ts";
@@ -79,7 +80,7 @@ describe("WorkItemWorkflow", () => {
 
     // Why: intake owns the depth decision; the workflow must report it and start nothing.
     test("a refusal for depth is assessed and starts nothing", async () => {
-      const refused = async () => ({ variant: "refused_depth", reasonRef: "depth" }) as const;
+      const refused = async () => ({ variant: "refused_depth", reasonRef: "depth", triggerId: "due-1" }) as const;
       await lab.item(
         { stagePlans: { build: stage(task("t1")) } },
         { "intake.prepareAdmission.v1": refused },
@@ -87,7 +88,11 @@ describe("WorkItemWorkflow", () => {
           const { intake, item: end } = await item.result();
           assert.equal(intake.tag, "refused_depth");
           assert.equal(end.tag, "received");
-          assert.equal(item.inputs("checkIn.assess.v1").length, 1);
+          // The check-in intake prepared, not a new one nothing is stored for.
+          assert.deepEqual(
+            (item.inputs("checkIn.assess.v1") as { triggerId: string }[]).map(({ triggerId }) => triggerId),
+            ["due-1"],
+          );
         },
       );
     });
@@ -570,9 +575,9 @@ describe("WorkItemWorkflow", () => {
     );
   });
 
-  // Why: a check belongs to a closed traversal, so a migration asked for before the first stage waits for its end.
-  test("a migration asked for before the first stage is checked after it", async () => {
-    const stagePlans = { build: stage(task("t1", "held")), check: stage(task("t2")) };
+  // Why: a migration must not wait for a stage to run on the old release, and no closed traversal exists to name yet.
+  test("a migration asked for before the first stage is checked before it", async () => {
+    const stagePlans = { build: stage(task("t1", "held")) };
     const allowed: MigrationDisposition = {
       variant: "authorized",
       toBuild: "build-2",
@@ -598,15 +603,53 @@ describe("WorkItemWorkflow", () => {
       });
       asked.resolve();
       await item.until("running", running(1));
-      assert.equal(item.inputs("releases.checkMigration.v1").length, 0);
-      await item.finishRun("t1");
-      const { item: ended } = await item.result();
-      assert.equal(ended.tag, "closed");
       const checked = item.inputs("releases.checkMigration.v1") as MigrationRequest[];
       assert.deepEqual(
-        checked.map(({ checkKey }) => checkKey),
-        [{ variant: "trigger", triggerRef: "rel-2" }],
+        checked.map(({ checkKey, boundaryTraversalId }) => [checkKey, boundaryTraversalId]),
+        [[{ variant: "trigger", triggerRef: "rel-2" }, undefined]],
       );
+      await item.finishRun("t1");
+      assert.equal((await item.result()).item.tag, "closed");
+    });
+  });
+
+  // Why: finished tasks are not proof. Only control's assessment passes a stage, and a delivery carries its evidence.
+  describe("stage assessment", () => {
+    type Assess = NonNullable<Fakes["pipeline.assessStage.v1"]>;
+    const passed = (input: Parameters<Assess>[0]): Awaited<ReturnType<Assess>> => {
+      const { requestId: _, ...stageOf } = input;
+      return { variant: "passed", evidence: { ...stageOf, assessmentRef: "sa-1", outputs: [], checkpoints: [] } };
+    };
+    const stagePlans = { build: stage(task("t1")) };
+
+    test("pending evidence is shown and asked for again, and the delivery names the pass", async () => {
+      const arrived = Promise.withResolvers<void>();
+      const assess: Assess = async (input) => {
+        if (asks++ === 0) return { variant: "pending", evidenceRef: "ev-ci" };
+        await arrived.promise;
+        return passed(input);
+      };
+      let asks = 0;
+      await lab.item({ stagePlans }, { "pipeline.assessStage.v1": assess }, async (item) => {
+        await item.until("waiting for the evidence", ({ awaitedEvidence }) => awaitedEvidence === "ev-ci");
+        const cursor = await item.query<{ awaitingEvidenceIds: string[] }>("pipeline.cursor.v1");
+        assert.deepEqual(cursor.awaitingEvidenceIds, ["ev-ci"]);
+        arrived.resolve();
+        assert.equal((await item.result()).item.tag, "closed");
+        const requests = item.inputs("pipeline.assessStage.v1") as { requestId: string }[];
+        assert.equal(new Set(requests.map(({ requestId }) => requestId)).size, 2);
+        const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        const delivered = records.find(({ toState }) => toState === "delivered");
+        assert.equal(delivered?.stageEvidence?.assessmentRef, "sa-1");
+      });
+    });
+
+    test("an escalated assessment stops the item", async () => {
+      const assess: Assess = async () => ({ variant: "escalated", findingId: "find-1" });
+      await lab.item({ stagePlans }, { "pipeline.assessStage.v1": assess }, async (item) => {
+        const { item: end, lastEscalation } = await item.result();
+        assert.deepEqual([end.tag, lastEscalation], ["failed", "stage_assessment_escalated"]);
+      });
     });
   });
 

@@ -1,0 +1,59 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:configuration:EnrollmentPrepare:1
+title: EnrollmentPrepare
+$comment: "lifecycle: draft."
+description: Prepare a candidate using one registered connector and a closed non-secret configuration.
+type: object
+additionalProperties: false
+required: [port, connector, slot, requiredCapabilities, config]
+properties:
+  port: { type: string, enum: [code-host, work-source, secret-store] }
+  connector: { type: string, enum: [connector-github, connector-linear, connector-secrets-file] }
+  slot: { $ref: "urn:factory:common:Id:1" }
+  requiredCapabilities:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }
+  config:
+    type: object
+    discriminator: { propertyName: variant }
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant, owner, repository, baseRef, appId, installationId, mergeMethod]
+        properties:
+          variant: { const: connector-github }
+          owner: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }
+          repository: { $ref: "urn:factory:common:Id:1" }
+          baseRef:
+            {
+              type: string,
+              pattern: '^(?!refs/)(?!.*\.\.)(?!.*\.lock(?:/|$))[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?:/[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)*$',
+            }
+          appId: { type: string, pattern: "^[1-9][0-9]{0,15}$" }
+          installationId: { type: string, pattern: "^[1-9][0-9]{0,15}$" }
+          apiOrigin: { const: https://api.github.com }
+          mergeMethod: { type: string, enum: [merge, squash, rebase] }
+          pocBranchPrefix: { type: string, pattern: "^poc/[a-z0-9_-]{1,63}$" }
+          pocGuardCheckName: { $ref: "urn:factory:common:Id:1" }
+      - type: object
+        additionalProperties: false
+        required: [variant, organizationId, clientId, allowedTeamIds]
+        properties:
+          variant: { const: connector-linear }
+          organizationId: { $ref: "urn:factory:common:Id:1" }
+          clientId: { $ref: "urn:factory:common:Id:1" }
+          allowedTeamIds:
+            type: array
+            minItems: 1
+            uniqueItems: true
+            x-factory-set: true
+            items: { $ref: "urn:factory:common:Id:1" }
+          pollingFallback: { type: boolean }
+      - type: object
+        additionalProperties: false
+        required: [variant, storeId]
+        properties:
+          variant: { const: connector-secrets-file }
+          storeId: { $ref: "urn:factory:common:Id:1" }

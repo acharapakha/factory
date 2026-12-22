@@ -1,0 +1,57 @@
+{
+  "description": "Collect and assess one queued check-in trigger",
+  "initial": "due",
+  "states": ["due", "collecting", "ready", "assessed", "cancelled"],
+  "final": ["assessed", "cancelled"],
+  "events": ["offered", "no_turn", "turn_closed", "cutoff", "decision_recorded", "cancel"],
+  "transitions": [
+    {
+      "from": "due",
+      "event": "offered",
+      "to": "collecting",
+      "guard": "eligible_offer"
+    },
+    {
+      "from": "due",
+      "event": "no_turn",
+      "to": "ready",
+      "guard": "current_trigger"
+    },
+    {
+      "from": "collecting",
+      "event": "turn_closed",
+      "to": "ready",
+      "guard": "designated_turn"
+    },
+    {
+      "from": "collecting",
+      "event": "cutoff",
+      "to": "ready",
+      "guard": "cutoff_reached"
+    },
+    {
+      "from": "ready",
+      "event": "decision_recorded",
+      "to": "assessed",
+      "guard": "recorded_outcome"
+    },
+    {
+      "from": "due",
+      "event": "cancel",
+      "to": "cancelled",
+      "guard": "current_trigger"
+    },
+    {
+      "from": "collecting",
+      "event": "cancel",
+      "to": "cancelled",
+      "guard": "current_trigger"
+    },
+    {
+      "from": "ready",
+      "event": "cancel",
+      "to": "cancelled",
+      "guard": "current_trigger"
+    }
+  ]
+}

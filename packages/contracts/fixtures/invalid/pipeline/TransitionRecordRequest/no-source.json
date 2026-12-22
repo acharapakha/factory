@@ -1,0 +1,11 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "workflowId": "wi/item-1",
+    "effectSeq": 7,
+    "fromState": "ready",
+    "toState": "running"
+  },
+  "rejectedBy": "item-transition-source"
+}

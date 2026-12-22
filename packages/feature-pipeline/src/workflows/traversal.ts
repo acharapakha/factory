@@ -46,6 +46,7 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
       }
       exit = await passThrough(run, plan, scope, trigger);
     } catch (error) {
+      state.awaitedEvidence = null;
       if (!(error instanceof RuntimeRevoked)) throw error;
       trigger = error.trigger;
     }
@@ -70,8 +71,44 @@ async function passThrough(
   if (tag === "planning") {
     await run.stage({ type: "plan_accepted", taskIds: plan.tasks.map(({ taskId }) => taskId) });
   }
-  const done = await runTasks(run, plan, runtime);
-  return done && plan.ship !== undefined ? ship(run, scope, plan.ship) : { result: "clean" };
+  if (!(await runTasks(run, plan, runtime))) return { result: "clean" };
+  const exit: GateExit = plan.ship === undefined ? { result: "clean" } : await ship(run, scope, plan.ship);
+  return exit.result === "clean" || exit.result === "shipped" ? assess(run, scope, exit) : exit;
+}
+
+/** Control's own check of a stage that would pass. Its evidence is what a delivery is recorded with. */
+async function assess(
+  run: ItemRun,
+  { projectId, itemId, traversalId }: Parameters<typeof selectRuntime>[1],
+  exit: Extract<GateExit, { result: "clean" | "shipped" }>,
+): Promise<GateExit> {
+  const { state } = run;
+  const accepted = exit.result === "shipped" ? { acceptedRevisionRef: exit.revisionRef } : {};
+  for (let misses = 0; ; misses += 1) {
+    await run.running();
+    const assessment = await run.during(
+      run.call.assessStage({
+        projectId,
+        itemId,
+        traversalId,
+        stageId: state.nextStageId,
+        requestId: uuid4(),
+        ...accepted,
+      }),
+    );
+    state.awaitedEvidence = assessment.variant === "pending" ? assessment.evidenceRef : null;
+    switch (assessment.variant) {
+      case "passed":
+        return { ...exit, evidence: assessment.evidence };
+      case "pending":
+        await run.waitUntil(() => false, reconcileBackoffMs(misses));
+        break;
+      case "finding":
+        return { result: "finding", findingId: assessment.findingId, kind: assessment.kind };
+      case "escalated":
+        return { result: "escalated", findingId: assessment.findingId, reason: "stage_assessment_escalated" };
+    }
+  }
 }
 
 /** Selects the runtime for the stage; parks the item while there is none it may use. */

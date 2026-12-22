@@ -1,0 +1,17 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:settings:SettingsChallenge:1
+title: SettingsChallenge
+$comment: "lifecycle: draft."
+description: Project challenge status and the references available while verified.
+type: object
+additionalProperties: false
+required: [projectId, subject, challengeId, method, expiresAt, state]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  subject: { $ref: "urn:factory:settings:IssueSettingsChallenge:1" }
+  challengeId: { $ref: "urn:factory:common:Id:1" }
+  method: { const: totp }
+  expiresAt: { $ref: "urn:factory:common:Instant:1" }
+  state: { type: string, enum: [issued, verified, locked, expired, cancelled, consumed] }
+  stepUpProof: { $ref: "urn:factory:common:Id:1" }
+  privilegedGrantRef: { $ref: "urn:factory:common:Id:1" }

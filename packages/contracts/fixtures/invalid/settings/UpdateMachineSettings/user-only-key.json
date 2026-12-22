@@ -1,0 +1,9 @@
+{
+  "value": {
+    "expectedRevision": 0,
+    "patch": {
+      "decide.hosted.enabled": true
+    }
+  },
+  "rejectedBy": "schema"
+}

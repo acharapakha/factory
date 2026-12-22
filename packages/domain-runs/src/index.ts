@@ -4,6 +4,14 @@ export type { InvalidTransition } from "@acharapakha/factory-kernel";
 export { type AssemblyError, type AssemblyInput, assembleSession } from "./assemble-session.ts";
 export { type AttachSessionEvent, type AttachSessionState, attachSessionTransition } from "./attach-session.ts";
 export {
+  type CheckInCounters,
+  type CheckInObservation,
+  type CheckInUpdate,
+  checkInDue,
+  createCheckInCounters,
+  type FailureObservation,
+} from "./check-in.ts";
+export {
   type CredentialProbeEvent,
   type CredentialProbeRejection,
   type CredentialProbeState,

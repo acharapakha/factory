@@ -1,0 +1,36 @@
+const MESSAGES = new Map<string, string>([
+  ["unauthenticated", "Sign in again to continue."],
+  ["invalid_request", "The request is invalid."],
+  ["IDEMPOTENCY_CONFLICT", "This command ID is already bound to different input."],
+  ["stale_revision", "The target revision has changed."],
+  ["attempt_superseded", "A later attempt superseded this one."],
+  ["access_denied", "The requested resource is unavailable to this login."],
+  ["project_required", "Choose a project with --project."],
+  ["unroutable", "The request has no eligible route."],
+  ["client_too_old", "Upgrade the client to continue."],
+  ["unsupported_version", "This client and server lack a common API version."],
+  ["cursor_expired", "The cursor has expired."],
+  ["transcript_expired", "The transcript has expired."],
+  ["MIGRATION_REQUIRED", "The target requires migration."],
+  ["runtime_revoked", "The runtime's access was revoked."],
+  ["AUTH_ISOLATION_UNSUPPORTED", "The required credential isolation is unavailable."],
+  ["quarantined", "The target is quarantined."],
+  ["redacted", "The requested material is redacted."],
+  ["POLICY_STORE_UNAVAILABLE", "The policy store is unavailable."],
+  ["FORBIDDEN_AGENT_CONFIG_WRITE", "This agent may not change configuration."],
+  ["INVARIANT_FLOOR_VIOLATION", "The change violates a required constraint."],
+  ["PRIVILEGED_KEY_UNCITED", "The privileged setting requires a citation."],
+  ["SETTINGS_VALIDATION_FAILED", "The settings are invalid."],
+  ["EMPTY_ACTIVE_BINDING", "The change would leave an active binding empty."],
+  ["UNVERIFIED_CLOSING_EVIDENCE", "The closing evidence needs verification."],
+  ["rate_limited", "The server is limiting requests."],
+  ["client_unconfigured", "Set FACTORY_API_URL to the API address."],
+  ["operation_unavailable", "This operation is unavailable in the selected project."],
+  ["receipt_store_unavailable", "The local receipt store is unavailable."],
+  ["receipt_mismatch", "The receipt does not match the stored command."],
+  ["request_failed", "The API request failed."],
+]);
+
+export function refusalMessage(code: string): string {
+  return MESSAGES.get(code) ?? "The request was refused.";
+}

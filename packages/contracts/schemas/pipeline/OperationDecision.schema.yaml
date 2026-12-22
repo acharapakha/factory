@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:OperationDecision:1
+title: OperationDecision
+$comment: "lifecycle: draft."
+description: >-
+  The verified owner decision. A step decision goes through broker reconciliation.
+  Omit stepId only for an operation-wide wait. A retry still requires the final check.
+type: object
+additionalProperties: false
+required: [operationId, decision, citationRef]
+properties:
+  operationId: { $ref: "urn:factory:common:Id:1" }
+  decision: { type: string, enum: [adopt, retry, abandon] }
+  citationRef: { $ref: "urn:factory:common:Id:1" }
+  stepId: { $ref: "urn:factory:common:Id:1" }

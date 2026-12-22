@@ -15,10 +15,11 @@ export interface BootstrapProblem {
    */
   status: number;
   /**
-   * rate_limited is reserved; nothing produces it in major 1.
+   * rate_limited is reserved; nothing produces it in major 1. For login_unavailable, the caller's login could not be checked, it may still be valid.
    */
   code:
     | "unauthenticated"
+    | "login_unavailable"
     | "client_too_old"
     | "unsupported_version"
     | "invalid_request"

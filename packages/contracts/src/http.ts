@@ -2,7 +2,8 @@
 import type { BootstrapProblem } from "../generated/types/bootstrap/BootstrapProblem.ts";
 import type { VersionsResponse } from "../generated/types/bootstrap/VersionsResponse.ts";
 import { validateVersionsResponse } from "../generated/validators/bootstrap.js";
-import { validateId } from "../generated/validators/common.js";
+import { validateCommandReceipt } from "../generated/validators/commands.js";
+import { validateCommandId, validateId } from "../generated/validators/common.js";
 import { decodeProblemCore } from "./problems.ts";
 import { checkRules } from "./rules.ts";
 
@@ -13,6 +14,8 @@ export interface ClientOptions {
   readonly projectId?: string;
   readonly signal?: AbortSignal;
   readonly onDeprecation?: (notice: string) => void;
+  /** Runs once per call after validation, before the request is sent. A rejection, the call's deadline or its signal stops dispatch. Discovery of versions skips it. */
+  readonly beforeSend?: () => Promise<void>;
 }
 
 export interface CallOptions {
@@ -21,10 +24,26 @@ export interface CallOptions {
   readonly timeoutMs?: number;
 }
 
+export interface StepUpOptions extends CallOptions {
+  readonly stepUp: { readonly challengeId: string; readonly proof: string };
+}
+
 export interface ApprovalDecisionOptions extends CallOptions {
   /** Supply both values only when approving a scope that requires step-up. */
-  readonly stepUp?: { readonly challengeId: string; readonly proof: string };
+  readonly stepUp?: StepUpOptions["stepUp"];
 }
+
+export const ENROLLMENT_UPLOAD = {
+  schemaId: "urn:factory:settings:EnrollmentSecretUpload:1",
+  mediaType: "application/octet-stream",
+  maxBytes: 1_048_576,
+  purposePattern: "^[a-z0-9][a-z0-9._-]{0,127}$",
+  commandHeader: "Factory-Command-Id",
+  revisionHeader: "Factory-Expected-Revision",
+  nonceHeader: "Factory-Upload-Nonce",
+} as const;
+
+const enrollmentPurpose = new RegExp(ENROLLMENT_UPLOAD.purposePattern, "u");
 
 function deadline(client: AbortSignal | undefined, call: CallOptions, defaultMs: number): AbortSignal {
   const ms = call.timeoutMs ?? defaultMs;
@@ -68,6 +87,7 @@ export function transport({
   projectId,
   signal: clientSignal,
   onDeprecation = console.warn,
+  beforeSend,
 }: ClientOptions) {
   const base = new URL(baseUrl);
   const localHttp = base.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname);
@@ -83,6 +103,20 @@ export function transport({
       onDeprecation(notice);
     }
   }
+  /** Runs the caller's hook; the call's deadline and signal hold during it. */
+  async function beforeDispatch(signal: AbortSignal): Promise<void> {
+    if (!beforeSend) return;
+    const aborted = Promise.withResolvers<never>();
+    const abort = () => aborted.reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      await Promise.race([beforeSend(), aborted.promise]);
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+    signal.throwIfAborted();
+  }
+
   async function request<T>(
     path: string,
     method: string,
@@ -95,7 +129,13 @@ export function transport({
       stepUp,
       attachment,
       noStore,
-    }: { stepUp?: ApprovalDecisionOptions["stepUp"]; attachment?: boolean; noStore?: boolean } = {},
+      schemaId,
+    }: {
+      stepUp?: ApprovalDecisionOptions["stepUp"];
+      attachment?: boolean;
+      noStore?: boolean;
+      schemaId?: string;
+    } = {},
   ): Promise<T> {
     const signal = deadline(clientSignal, call, 30_000);
     signal.throwIfAborted();
@@ -115,6 +155,8 @@ export function transport({
       headers.set("Factory-Challenge-Id", challengeId);
       headers.set("Factory-Step-Up", proof);
     }
+    const requestBody = body === undefined ? undefined : JSON.stringify(body);
+    if (!bootstrap) await beforeDispatch(signal);
     let response: Response;
     try {
       response = await fetch(base.href.replace(/\/$/, "") + path, {
@@ -124,12 +166,12 @@ export function transport({
         credentials: "omit",
         signal,
         ...(noStore ? { cache: "no-store" } : {}),
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(requestBody === undefined ? {} : { body: requestBody }),
       });
     } catch (error) {
       if (!stepUp) throw error;
       signal.throwIfAborted();
-      throw new Error("Approval request failed");
+      throw new Error("Step-up request failed");
     }
     const media = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
     const failed = response.status >= 400;
@@ -170,13 +212,92 @@ export function transport({
       }
       throw new ApiError(problem, versions);
     }
-    const context = projectId && path.startsWith("/v1/projects/") ? { projectId } : {};
+    const context = {
+      ...(projectId && path.startsWith("/v1/projects/") ? { projectId } : {}),
+      ...(schemaId === undefined ? {} : { schemaId }),
+    };
     if (!validate(value) || checkRules(value, context).length) throw new Error(invalid);
     if (matches && !matches(value)) throw new Error("Invalid response target");
     notify(response, secrets);
     return value;
   }
-  return request;
+  async function uploadEnrollmentSecret(
+    enrollmentId: string,
+    purpose: string,
+    bytes: Uint8Array,
+    commandId: string,
+    expectedRevision: number,
+    nonce: string,
+    call: CallOptions = {},
+  ) {
+    if (
+      base.protocol !== "https:" ||
+      base.pathname !== "/" ||
+      !token?.trim() ||
+      typeof purpose !== "string" ||
+      !enrollmentPurpose.test(purpose) ||
+      !(bytes instanceof Uint8Array) ||
+      bytes.byteLength < 1 ||
+      bytes.byteLength > ENROLLMENT_UPLOAD.maxBytes ||
+      !validateCommandId(commandId) ||
+      !Number.isSafeInteger(expectedRevision) ||
+      expectedRevision < 0 ||
+      typeof nonce !== "string" ||
+      !/^[!-~]+$/.test(nonce)
+    )
+      throw new TypeError("Invalid enrollment upload");
+    const path = `/v1/projects/${segment(projectId)}/enrollments/${segment(enrollmentId)}/secrets/${encodeURIComponent(purpose)}`;
+    const signal = deadline(clientSignal, call, 30_000);
+    const body = new Uint8Array(bytes);
+    try {
+      await beforeDispatch(signal);
+    } catch (error) {
+      body.fill(0);
+      throw error;
+    }
+    try {
+      signal.throwIfAborted();
+      const response = await fetch(new URL(path, base), {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+          "Content-Type": ENROLLMENT_UPLOAD.mediaType,
+          [ENROLLMENT_UPLOAD.commandHeader]: commandId,
+          [ENROLLMENT_UPLOAD.revisionHeader]: String(expectedRevision),
+          [ENROLLMENT_UPLOAD.nonceHeader]: nonce,
+        },
+        redirect: "error",
+        credentials: "omit",
+        signal,
+        body,
+      });
+      const media = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+      if (response.status !== 202 || media !== "application/json") {
+        void response.body?.cancel().catch(() => undefined);
+        throw new Error();
+      }
+      const result: unknown = await response.json();
+      signal.throwIfAborted();
+      if (
+        !validateCommandReceipt(result) ||
+        result.projectId !== projectId ||
+        result.commandId !== commandId ||
+        result.operationName !== "UploadEnrollmentSecret" ||
+        result.originalSchemaId !== ENROLLMENT_UPLOAD.schemaId ||
+        checkRules(result).length ||
+        JSON.stringify(result).includes(JSON.stringify(nonce).slice(1, -1))
+      )
+        throw new Error();
+      return result;
+    } catch {
+      // The upload is single use. Recover its state by command ID, including after an interrupted request.
+      throw new Error("Enrollment upload failed");
+    } finally {
+      body.fill(0);
+    }
+  }
+  return { request, uploadEnrollmentSecret };
 }
 
 /** A cancellable pause between receipt reads. */

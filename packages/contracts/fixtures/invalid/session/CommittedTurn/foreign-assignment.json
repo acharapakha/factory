@@ -6,6 +6,7 @@
       "logicalTurnSeq": 7
     },
     "checkpointId": "cp-1",
+    "turnOutcome": "waiting_for",
     "askIds": ["ask-1"],
     "failureObservations": [],
     "checkIns": [

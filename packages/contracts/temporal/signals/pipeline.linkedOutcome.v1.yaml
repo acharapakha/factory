@@ -5,7 +5,7 @@ callers:
   - pipeline.dispatcher
 receivers:
   - pipeline.WorkItemWorkflow
-input: urn:factory:work:LinkedOutcome:1
+input: urn:factory:pipeline:LinkedOutcomeSignal:1
 identity: none
 authority: authenticatedDispatcher
 evidence:

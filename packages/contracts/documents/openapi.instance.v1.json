@@ -2,6 +2,818 @@
   "openapi": "3.1.0",
   "info": { "title": "Factory instance", "version": "1.0.0" },
   "paths": {
+    "/v1/instance/projects": {
+      "post": {
+        "operationId": "CreateProject",
+        "parameters": [],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MachineCommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["instance_administrator"],
+        "x-factory-scope": "instance",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/MachineCommandOfCreateProjectRequest_v1" } }
+          }
+        }
+      }
+    },
+    "/v1/instance/settings/challenges": {
+      "post": {
+        "operationId": "IssueInstanceSettingsChallenge",
+        "parameters": [],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MachineCommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["human_owner"],
+        "x-factory-scope": "instance",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft",
+        "x-factory-result": { "$ref": "#/components/schemas/InstanceSettingsChallenge_v1" },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/MachineCommandOfIssueInstanceSettingsChallenge_v1" }
+            }
+          }
+        }
+      }
+    },
+    "/v1/instance/settings/challenges/verify": {
+      "post": {
+        "operationId": "VerifyInstanceSettingsChallenge",
+        "parameters": [],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MachineCommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["human_owner"],
+        "x-factory-scope": "instance",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft",
+        "x-factory-result": { "$ref": "#/components/schemas/InstanceSettingsChallenge_v1" },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/MachineCommandOfVerifySettingsChallenge_v1" }
+            }
+          }
+        },
+        "security": [{ "bearer": [], "challengeId": [], "stepUp": [] }]
+      }
+    },
+    "/v1/instance/settings/challenges/{challengeId}": {
+      "get": {
+        "operationId": "GetInstanceSettingsChallenge",
+        "parameters": [
+          { "name": "challengeId", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/InstanceSettingsChallenge_v1" } }
+            }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["human_owner"],
+        "x-factory-scope": "instance",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft"
+      }
+    },
+    "/v1/instance/settings/effective": {
+      "get": {
+        "operationId": "GetInstanceEffectiveSettings",
+        "parameters": [
+          {
+            "name": "machineId",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/InstanceSettingsExplainRequest_v1/properties/machineId" }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/InstanceSettingsExplainRequest_v1/properties/key" }
+          },
+          {
+            "name": "member",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/InstanceSettingsExplainRequest_v1/properties/member" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EffectiveSettings_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["human_owner"],
+        "x-factory-scope": "instance",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft"
+      }
+    },
+    "/v1/instance/settings/user": {
+      "post": {
+        "operationId": "UpdateUserSettings",
+        "parameters": [],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MachineCommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version, SETTINGS_VALIDATION_FAILED",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN_AGENT_CONFIG_WRITE, INVARIANT_FLOOR_VIOLATION, PRIVILEGED_KEY_UNCITED",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision, EMPTY_ACTIVE_BINDING",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "instance",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "POLICY_STORE_UNAVAILABLE",
+          "FORBIDDEN_AGENT_CONFIG_WRITE",
+          "INVARIANT_FLOOR_VIOLATION",
+          "PRIVILEGED_KEY_UNCITED",
+          "SETTINGS_VALIDATION_FAILED",
+          "EMPTY_ACTIVE_BINDING",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandOfUpdateUserSettings_v1",
+                "properties": { "expectedRevision": false }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/instance/machines/{machineId}/settings": {
+      "post": {
+        "operationId": "UpdateMachineSettings",
+        "parameters": [
+          { "name": "machineId", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MachineCommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version, SETTINGS_VALIDATION_FAILED",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN_AGENT_CONFIG_WRITE, INVARIANT_FLOOR_VIOLATION, PRIVILEGED_KEY_UNCITED",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision, EMPTY_ACTIVE_BINDING",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["machine_administrator"],
+        "x-factory-scope": "instance",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "POLICY_STORE_UNAVAILABLE",
+          "FORBIDDEN_AGENT_CONFIG_WRITE",
+          "INVARIANT_FLOOR_VIOLATION",
+          "PRIVILEGED_KEY_UNCITED",
+          "SETTINGS_VALIDATION_FAILED",
+          "EMPTY_ACTIVE_BINDING",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandOfUpdateMachineSettings_v1",
+                "properties": { "expectedRevision": false }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/instance/commands/{commandId}": {
       "get": {
         "operationId": "GetMachineCommand",
@@ -71,7 +883,7 @@
             }
           },
           "503": {
-            "description": "POLICY_STORE_UNAVAILABLE",
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -93,14 +905,19 @@
           "access_denied",
           "unsupported_version",
           "client_too_old",
-          "POLICY_STORE_UNAVAILABLE"
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
         ]
       }
     }
   },
   "security": [{ "bearer": [] }],
   "components": {
-    "securitySchemes": { "bearer": { "type": "http", "scheme": "bearer" } },
+    "securitySchemes": {
+      "bearer": { "type": "http", "scheme": "bearer" },
+      "challengeId": { "type": "apiKey", "in": "header", "name": "Factory-Challenge-Id" },
+      "stepUp": { "type": "apiKey", "in": "header", "name": "Factory-Step-Up" }
+    },
     "schemas": {
       "BootstrapProblem_v1": {
         "title": "BootstrapProblem",
@@ -128,12 +945,13 @@
             "maximum": 599
           },
           "code": {
-            "description": "rate_limited is reserved; nothing produces it in major 1.",
+            "description": "rate_limited is reserved; nothing produces it in major 1. For login_unavailable, the caller's login could not be checked, it may still be valid.",
             "type": "string",
             "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
             "x-factory-open": true,
             "x-extensible-enum": [
               "unauthenticated",
+              "login_unavailable",
               "client_too_old",
               "unsupported_version",
               "invalid_request",
@@ -303,6 +1121,12 @@
         "type": "string",
         "pattern": "^sha256:[0-9a-f]{64}$"
       },
+      "Duration_v1": {
+        "title": "Duration",
+        "description": "A duration in the compact settings form: a whole number and its unit (ms, s, m, h, d, mo). Wire fields that hold a duration otherwise use integer milliseconds in a field named ...Ms.",
+        "type": "string",
+        "pattern": "^[0-9]+(ms|s|m|h|d|mo)$"
+      },
       "Id_v1": {
         "title": "Id",
         "description": "An opaque identifier with no kernel brand. ASCII only, so a digest never depends on Unicode normalization.",
@@ -339,6 +1163,17 @@
             "uniqueItems": true,
             "x-factory-set": true
           }
+        }
+      },
+      "Money_v1": {
+        "title": "Money",
+        "description": "An exact decimal amount with its currency or unit; never a binary floating-point number.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["amount", "currency"],
+        "properties": {
+          "amount": { "type": "string", "pattern": "^-?\\d+(\\.\\d+)?$" },
+          "currency": { "type": "string", "minLength": 1 }
         }
       },
       "Problem_v1": {
@@ -425,10 +1260,3236 @@
         "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
         "x-factory-brand": "ProjectId"
       },
+      "ScheduleDuration_v1": {
+        "title": "ScheduleDuration",
+        "description": "A positive compact settings duration of at least 1 millisecond and within safe integer milliseconds, used by schedule settings whose resolved millisecond values must stay within [1, MAX_SAFE_INTEGER].",
+        "type": "string",
+        "pattern": "^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$"
+      },
       "Text_v1": {
         "title": "Text",
         "description": "Human-readable text. A field that carries it as content instantiates Content with it as the argument.",
         "type": "string"
+      },
+      "RemindSchedule_v1": {
+        "title": "RemindSchedule",
+        "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
+        "description": "Reminder schedule for a human step: non-empty list of positive durations, matching the bounds of OpenStepResult.remindAfterMs.",
+        "type": "array",
+        "minItems": 1,
+        "items": { "$ref": "#/components/schemas/ScheduleDuration_v1" }
+      },
+      "CreateProjectRequest_v1": {
+        "title": "CreateProjectRequest",
+        "$comment": "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
+        "description": "Input to projects.create.v1: create an isolated project with its kind and optional initial settings reference. requestId is the key that keeps a repeated request one request. In a command envelope it matches commandId (rule command-id-bound).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId", "name", "kind"],
+        "properties": {
+          "requestId": { "$ref": "#/components/schemas/Id_v1" },
+          "name": { "$ref": "#/components/schemas/ProjectName_v1" },
+          "kind": { "type": "string", "enum": ["ordinary", "evaluation"] },
+          "initialSettingsRef": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "ProjectName_v1": {
+        "title": "ProjectName",
+        "description": "The tenant-stored name of a project.",
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "InstanceSettingsChallenge_v1": {
+        "title": "InstanceSettingsChallenge",
+        "$comment": "lifecycle: draft.",
+        "description": "Instance challenge status and the references available while verified.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["subject", "challengeId", "method", "expiresAt", "state"],
+        "properties": {
+          "subject": { "$ref": "#/components/schemas/IssueInstanceSettingsChallenge_v1" },
+          "challengeId": { "$ref": "#/components/schemas/Id_v1" },
+          "method": { "const": "totp" },
+          "expiresAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "state": { "type": "string", "enum": ["issued", "verified", "locked", "expired", "cancelled", "consumed"] },
+          "stepUpProof": { "$ref": "#/components/schemas/Id_v1" },
+          "privilegedGrantRef": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "IssueInstanceSettingsChallenge_v1": {
+        "title": "IssueInstanceSettingsChallenge",
+        "$comment": "lifecycle: draft.",
+        "description": "Request one proof for a user or machine settings write, or for an atomic grant and write.",
+        "type": "object",
+        "discriminator": { "propertyName": "variant" },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "operation", "targetCommandId", "expectedDigest"],
+            "properties": {
+              "variant": { "const": "settings_write" },
+              "operation": { "type": "string", "enum": ["UpdateUserSettings", "UpdateMachineSettings"] },
+              "targetCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+              "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "operation", "targetCommandId", "expectedDigest", "citationRef"],
+            "properties": {
+              "variant": { "const": "privileged_grant" },
+              "operation": { "type": "string", "enum": ["UpdateUserSettings", "UpdateMachineSettings"] },
+              "targetCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+              "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          }
+        ]
+      },
+      "VerifySettingsChallenge_v1": {
+        "title": "VerifySettingsChallenge",
+        "$comment": "lifecycle: draft.",
+        "description": "Verify the subject digest using the protected challenge and step-up headers.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expectedDigest"],
+        "properties": {
+          "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
+        }
+      },
+      "SettingsLayer_v1": {
+        "title": "SettingsLayer",
+        "description": "A settings layer, lowest first; defaults is written only by release promotion.",
+        "type": "string",
+        "enum": ["defaults", "machine", "user", "project", "work_type", "role", "stage", "session"]
+      },
+      "SettingsApplyPoint_v1": {
+        "title": "SettingsApplyPoint",
+        "description": "When a changed settings value takes effect.",
+        "type": "string",
+        "enum": [
+          "immediate",
+          "next_tool_call",
+          "next_egress",
+          "next_dispatch",
+          "next_turn",
+          "next_session",
+          "next_stage",
+          "new_items"
+        ]
+      },
+      "SettingsKey_v1": {
+        "title": "SettingsKey",
+        "description": "A key of the settings catalogue; a template key names the whole map.",
+        "type": "string",
+        "enum": [
+          "project.skills.follow",
+          "project.skills.source",
+          "runtime.resolve_at",
+          "project.work_types.{id}.pack_version",
+          "pack.work_type.{id}.migrate_in_flight",
+          "promotion.strategy.{kind}",
+          "machine.release.channel",
+          "project.release.allow_canary",
+          "user.release.canary_scope",
+          "user.release.promote_after",
+          "user.release.rollback_on",
+          "user.release.auto_rollback",
+          "user.release.max_live_builds",
+          "user.evals.schedule",
+          "providers.cli_update_cadence",
+          "contracts.supported_majors",
+          "machine.parallelism.max_sessions",
+          "machine.parallelism.provider.claude",
+          "machine.parallelism.provider.codex",
+          "machine.parallelism.provider.agy",
+          "machine.concurrency.communicator_reserve",
+          "user.parallelism.global_max",
+          "project.parallelism.max_sessions",
+          "project.parallelism.per_item",
+          "leases.max_wait_hold",
+          "items.max_lineage_depth",
+          "work_type.{id}.loop_caps.{edge}",
+          "limits.max_transitions",
+          "poc.box_action",
+          "poc.time_box",
+          "bug.needs_info.auto_close_after",
+          "intake.self_improvement.enabled",
+          "project.intake.untrusted_comments",
+          "project.missing_credential.route",
+          "project.release.on_partial",
+          "project.incident.auto_rollback",
+          "run.turns_per_history",
+          "run.idle_sandbox_ttl",
+          "run.max_recoveries",
+          "run.on_backbone_unavailable",
+          "item.history_soft_limit",
+          "pack.runs.resume_policy",
+          "channel.delivery",
+          "redirect_on_dead_addressee",
+          "channel.ask_deadline",
+          "channel.spawn_on_ask",
+          "project.channel.steer_from_roles",
+          "project.steer.verify",
+          "project.steer.on_violation",
+          "user.attach.default_mode",
+          "project.attach.interactive_allowed",
+          "machine.attach.transport",
+          "user.communication.steer_confirm",
+          "communicator.live_checkin",
+          "spend.warn_thresholds",
+          "spend.hard_cap",
+          "session.skills",
+          "session.tools",
+          "check_in.triggers",
+          "human_step.remind_schedule",
+          "machine.providers.claude.cli_version",
+          "machine.providers.codex.cli_version",
+          "machine.providers.agy.cli_version",
+          "machine.providers.claude.self_test",
+          "machine.providers.codex.self_test",
+          "machine.providers.agy.self_test",
+          "machine.providers.claude",
+          "machine.providers.codex",
+          "machine.providers.agy",
+          "machine.capabilities",
+          "user.model_profiles.{id}",
+          "project.bindings.{role}",
+          "project.bindings.removal_mode",
+          "failover.wait_under",
+          "failover.on_exhausted",
+          "project.placement",
+          "policy.preset",
+          "policy.hard_deny",
+          "policy.protected_paths",
+          "policy.approval.action_ttl",
+          "policy.cache_max_age",
+          "policy.approval.t2_quorum_allowed",
+          "approvals.approver",
+          "approvals.structured_facts_model",
+          "project.ship_gate.policy",
+          "project.boundary",
+          "project.trust.sources",
+          "taint.pinned_dependencies",
+          "ci.tainted_mode",
+          "project.ci.runners",
+          "research.sensitive_web",
+          "research.release.max_bytes",
+          "research.trusted_origins",
+          "policy.research.mode",
+          "secrets.on_detect",
+          "project.knowledge.shared_scopes",
+          "temporal.namespace_mode",
+          "evidence.commit_timeout",
+          "evidence.journal.max_bytes",
+          "evidence.journal.ingest_interval",
+          "reconcile.interval",
+          "recovery.boot_deadline",
+          "outbox.relay_interval",
+          "outbox.stale_after",
+          "outbox.retention",
+          "retention.transcripts",
+          "retention.summaries",
+          "observability.capture_content",
+          "observability.trace_retention",
+          "usage.quota.stale_after",
+          "ledger.chain",
+          "artifacts.root",
+          "project.configuration",
+          "decide.local.endpoint",
+          "decide.local.model",
+          "decide.chains.{kind}",
+          "decide.thresholds.{kind}",
+          "decide.ship_gate.quorum_voters",
+          "auth.allow_token_in_sandbox.claude",
+          "auth.allow_token_in_sandbox.codex",
+          "auth.allow_token_in_sandbox.agy",
+          "decide.hosted.enabled",
+          "policy.widen.{ruleId}"
+        ]
+      },
+      "InstanceSettingsExplainRequest_v1": {
+        "title": "InstanceSettingsExplainRequest",
+        "description": "Select an instance setting for the owner, optionally for a specific machine.",
+        "$comment": "lifecycle: draft.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key"],
+        "properties": {
+          "machineId": { "$ref": "#/components/schemas/Id_v1" },
+          "key": {
+            "type": "string",
+            "enum": [
+              "project.skills.follow",
+              "project.skills.source",
+              "runtime.resolve_at",
+              "project.work_types.{id}.pack_version",
+              "pack.work_type.{id}.migrate_in_flight",
+              "promotion.strategy.{kind}",
+              "machine.release.channel",
+              "project.release.allow_canary",
+              "user.release.canary_scope",
+              "user.release.promote_after",
+              "user.release.rollback_on",
+              "user.release.auto_rollback",
+              "user.release.max_live_builds",
+              "user.evals.schedule",
+              "providers.cli_update_cadence",
+              "contracts.supported_majors",
+              "machine.parallelism.max_sessions",
+              "machine.parallelism.provider.claude",
+              "machine.parallelism.provider.codex",
+              "machine.parallelism.provider.agy",
+              "machine.concurrency.communicator_reserve",
+              "user.parallelism.global_max",
+              "project.parallelism.max_sessions",
+              "project.parallelism.per_item",
+              "leases.max_wait_hold",
+              "items.max_lineage_depth",
+              "work_type.{id}.loop_caps.{edge}",
+              "limits.max_transitions",
+              "poc.box_action",
+              "poc.time_box",
+              "bug.needs_info.auto_close_after",
+              "intake.self_improvement.enabled",
+              "project.intake.untrusted_comments",
+              "project.missing_credential.route",
+              "project.release.on_partial",
+              "project.incident.auto_rollback",
+              "run.turns_per_history",
+              "run.idle_sandbox_ttl",
+              "run.max_recoveries",
+              "run.on_backbone_unavailable",
+              "item.history_soft_limit",
+              "pack.runs.resume_policy",
+              "channel.delivery",
+              "redirect_on_dead_addressee",
+              "channel.ask_deadline",
+              "channel.spawn_on_ask",
+              "project.channel.steer_from_roles",
+              "project.steer.verify",
+              "project.steer.on_violation",
+              "user.attach.default_mode",
+              "project.attach.interactive_allowed",
+              "machine.attach.transport",
+              "user.communication.steer_confirm",
+              "communicator.live_checkin",
+              "spend.warn_thresholds",
+              "spend.hard_cap",
+              "session.skills",
+              "session.tools",
+              "check_in.triggers",
+              "human_step.remind_schedule",
+              "machine.providers.claude.cli_version",
+              "machine.providers.codex.cli_version",
+              "machine.providers.agy.cli_version",
+              "machine.providers.claude.self_test",
+              "machine.providers.codex.self_test",
+              "machine.providers.agy.self_test",
+              "machine.providers.claude",
+              "machine.providers.codex",
+              "machine.providers.agy",
+              "machine.capabilities",
+              "user.model_profiles.{id}",
+              "project.bindings.{role}",
+              "project.bindings.removal_mode",
+              "failover.wait_under",
+              "failover.on_exhausted",
+              "project.placement",
+              "policy.preset",
+              "policy.hard_deny",
+              "policy.protected_paths",
+              "policy.approval.action_ttl",
+              "policy.cache_max_age",
+              "policy.approval.t2_quorum_allowed",
+              "approvals.approver",
+              "approvals.structured_facts_model",
+              "project.ship_gate.policy",
+              "project.boundary",
+              "project.trust.sources",
+              "taint.pinned_dependencies",
+              "ci.tainted_mode",
+              "project.ci.runners",
+              "research.sensitive_web",
+              "research.release.max_bytes",
+              "research.trusted_origins",
+              "policy.research.mode",
+              "secrets.on_detect",
+              "project.knowledge.shared_scopes",
+              "temporal.namespace_mode",
+              "evidence.commit_timeout",
+              "evidence.journal.max_bytes",
+              "evidence.journal.ingest_interval",
+              "reconcile.interval",
+              "recovery.boot_deadline",
+              "outbox.relay_interval",
+              "outbox.stale_after",
+              "outbox.retention",
+              "retention.transcripts",
+              "retention.summaries",
+              "observability.capture_content",
+              "observability.trace_retention",
+              "usage.quota.stale_after",
+              "ledger.chain",
+              "artifacts.root",
+              "decide.local.endpoint",
+              "decide.local.model",
+              "decide.chains.{kind}",
+              "decide.thresholds.{kind}",
+              "decide.ship_gate.quorum_voters",
+              "auth.allow_token_in_sandbox.claude",
+              "auth.allow_token_in_sandbox.codex",
+              "auth.allow_token_in_sandbox.agy",
+              "decide.hosted.enabled"
+            ]
+          },
+          "member": { "type": "string" }
+        },
+        "anyOf": [
+          { "properties": { "member": false } },
+          {
+            "properties": {
+              "key": { "const": "project.work_types.{id}.pack_version" },
+              "member": {
+                "type": "string",
+                "pattern": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "pack.work_type.{id}.migrate_in_flight" },
+              "member": {
+                "type": "string",
+                "pattern": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "promotion.strategy.{kind}" },
+              "member": {
+                "type": "string",
+                "pattern": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "work_type.{id}.loop_caps.{edge}" },
+              "member": {
+                "type": "string",
+                "pattern": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "user.model_profiles.{id}" },
+              "member": {
+                "type": "string",
+                "pattern": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.bindings.{role}" },
+              "member": {
+                "type": "string",
+                "pattern": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "decide.chains.{kind}" },
+              "member": {
+                "type": "string",
+                "pattern": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "decide.thresholds.{kind}" },
+              "member": {
+                "type": "string",
+                "pattern": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+              }
+            }
+          }
+        ]
+      },
+      "SettingsPatch_v1": {
+        "title": "SettingsPatch",
+        "description": "A change to settings at any layer: each key optional, null unsets it at that layer. On the wire a patch is always one layer's: SettingsPatchFor<L>.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "project.skills.follow": { "type": ["string", "null"], "enum": ["promoted", "pinned", null] },
+          "project.skills.source": { "oneOf": [{ "$ref": "#/components/schemas/Id_v1" }, { "type": "null" }] },
+          "runtime.resolve_at": { "type": ["string", "null"], "enum": ["stage", "session", null] },
+          "project.work_types.{id}.pack_version": {
+            "type": "object",
+            "x-factory-map": {
+              "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+            },
+            "patternProperties": {
+              "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                "type": ["string", "null"],
+                "pattern": "^(latest-promoted|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?)$"
+              }
+            },
+            "additionalProperties": false
+          },
+          "pack.work_type.{id}.migrate_in_flight": {
+            "type": "object",
+            "x-factory-map": {
+              "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+            },
+            "patternProperties": {
+              "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                "type": ["string", "null"],
+                "enum": ["never", "eligible_boundary", null]
+              }
+            },
+            "additionalProperties": false
+          },
+          "promotion.strategy.{kind}": {
+            "type": "object",
+            "x-factory-map": {
+              "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+            },
+            "patternProperties": {
+              "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                "type": ["string", "null"],
+                "enum": ["all_at_once", "canary", null]
+              }
+            },
+            "additionalProperties": false
+          },
+          "machine.release.channel": { "type": ["string", "null"], "enum": ["stable", "candidate", null] },
+          "project.release.allow_canary": { "type": ["boolean", "null"] },
+          "user.release.canary_scope": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["work_types", "share", "soak_runs", "reversible_only"],
+            "properties": {
+              "work_types": { "type": "array", "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" } },
+              "share": { "type": "number", "minimum": 0, "maximum": 1 },
+              "soak_runs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "reversible_only": { "type": "boolean" }
+            }
+          },
+          "user.release.promote_after": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["exposed_items", "max_failures", "required_capabilities_exercised"],
+            "properties": {
+              "exposed_items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "max_failures": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "required_capabilities_exercised": { "type": "boolean" }
+            }
+          },
+          "user.release.rollback_on": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["same_signature_occurrences"],
+            "properties": {
+              "same_signature_occurrences": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          "user.release.auto_rollback": { "type": ["boolean", "null"] },
+          "user.release.max_live_builds": { "type": ["integer", "null"], "minimum": 1, "maximum": 2 },
+          "user.evals.schedule": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["nightly", "on_candidate_change"],
+            "properties": { "nightly": { "type": "boolean" }, "on_candidate_change": { "type": "boolean" } }
+          },
+          "providers.cli_update_cadence": {
+            "oneOf": [{ "$ref": "#/components/schemas/Duration_v1" }, { "type": "null" }]
+          },
+          "contracts.supported_majors": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+          "machine.parallelism.max_sessions": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "machine.parallelism.provider.claude": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "machine.parallelism.provider.codex": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "machine.parallelism.provider.agy": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "machine.concurrency.communicator_reserve": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "user.parallelism.global_max": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+          "project.parallelism.max_sessions": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "project.parallelism.per_item": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+          "leases.max_wait_hold": { "oneOf": [{ "$ref": "#/components/schemas/Duration_v1" }, { "type": "null" }] },
+          "items.max_lineage_depth": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+          "work_type.{id}.loop_caps.{edge}": {
+            "type": "object",
+            "x-factory-map": {
+              "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+            },
+            "patternProperties": {
+              "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                "type": ["integer", "null"],
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            },
+            "additionalProperties": false
+          },
+          "limits.max_transitions": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+          "poc.box_action": { "type": ["string", "null"], "enum": ["checkin", "stop", "warn", null] },
+          "poc.time_box": { "oneOf": [{ "$ref": "#/components/schemas/Duration_v1" }, { "type": "null" }] },
+          "bug.needs_info.auto_close_after": { "type": ["string", "null"], "pattern": "^(off|[0-9]+(ms|s|m|h|d|mo))$" },
+          "intake.self_improvement.enabled": { "type": ["boolean", "null"] },
+          "project.intake.untrusted_comments": {
+            "type": ["string", "null"],
+            "enum": ["quote_as_data", "ignore", null]
+          },
+          "project.missing_credential.route": {
+            "type": ["string", "null"],
+            "enum": ["human_step", "request_credential", null]
+          },
+          "project.release.on_partial": {
+            "type": ["string", "null"],
+            "enum": ["complete_forward", "compensate", null]
+          },
+          "project.incident.auto_rollback": { "type": ["boolean", "null"] },
+          "run.turns_per_history": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+          "run.idle_sandbox_ttl": { "oneOf": [{ "$ref": "#/components/schemas/Duration_v1" }, { "type": "null" }] },
+          "run.max_recoveries": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+          "run.on_backbone_unavailable": { "type": ["string", "null"], "enum": ["continue_turn", "pause_turn", null] },
+          "item.history_soft_limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+          "pack.runs.resume_policy": {
+            "type": ["string", "null"],
+            "enum": ["resume_same_session", "fresh_from_ledger", null]
+          },
+          "channel.delivery": { "type": ["string", "null"], "enum": ["turn_boundary", null] },
+          "redirect_on_dead_addressee": { "type": ["string", "null"], "enum": ["role", "hold", "bounce", null] },
+          "channel.ask_deadline": { "oneOf": [{ "$ref": "#/components/schemas/Duration_v1" }, { "type": "null" }] },
+          "channel.spawn_on_ask": {
+            "type": ["array", "null"],
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+          },
+          "project.channel.steer_from_roles": {
+            "type": ["array", "null"],
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+          },
+          "project.steer.verify": { "type": ["string", "null"], "enum": ["off", "on", null] },
+          "project.steer.on_violation": { "type": ["string", "null"], "enum": ["pause_and_ask", "urgent_stop", null] },
+          "user.attach.default_mode": { "type": ["string", "null"], "enum": ["read_only", "interactive", null] },
+          "project.attach.interactive_allowed": { "type": ["boolean", "null"] },
+          "machine.attach.transport": { "type": ["string", "null"], "enum": ["local", "ssh_tailscale", null] },
+          "user.communication.steer_confirm": { "type": ["string", "null"], "enum": ["always", "if_ambiguous", null] },
+          "communicator.live_checkin": { "type": ["string", "null"], "enum": ["on", "off", null] },
+          "spend.warn_thresholds": { "type": ["array", "null"], "items": { "type": "number", "minimum": 0 } },
+          "spend.hard_cap": {
+            "oneOf": [
+              {
+                "type": "object",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["variant"],
+                    "properties": { "variant": { "const": "off" } }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["variant", "limit"],
+                    "properties": {
+                      "variant": { "const": "money" },
+                      "limit": { "$ref": "#/components/schemas/Money_v1" }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["variant", "limit"],
+                    "properties": {
+                      "variant": { "const": "tokens" },
+                      "limit": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                    }
+                  }
+                ],
+                "discriminator": { "propertyName": "variant" }
+              },
+              { "type": "null" }
+            ]
+          },
+          "session.skills": {
+            "type": ["array", "null"],
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Id_v1" }
+          },
+          "session.tools": {
+            "type": ["array", "null"],
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+          },
+          "check_in.triggers": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["every_turns", "every_minutes", "same_failure_repeats", "spend_fraction"],
+            "properties": {
+              "every_turns": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "every_minutes": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "same_failure_repeats": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "spend_fraction": { "type": "number", "minimum": 0 }
+            }
+          },
+          "human_step.remind_schedule": {
+            "oneOf": [{ "$ref": "#/components/schemas/RemindSchedule_v1" }, { "type": "null" }]
+          },
+          "machine.providers.claude.cli_version": {
+            "type": ["string", "null"],
+            "pattern": "^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$"
+          },
+          "machine.providers.codex.cli_version": {
+            "type": ["string", "null"],
+            "pattern": "^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$"
+          },
+          "machine.providers.agy.cli_version": {
+            "type": ["string", "null"],
+            "pattern": "^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$"
+          },
+          "machine.providers.claude.self_test": {
+            "type": ["string", "null"],
+            "enum": ["on_start", "on_version_change", null]
+          },
+          "machine.providers.codex.self_test": {
+            "type": ["string", "null"],
+            "enum": ["on_start", "on_version_change", null]
+          },
+          "machine.providers.agy.self_test": {
+            "type": ["string", "null"],
+            "enum": ["on_start", "on_version_change", null]
+          },
+          "machine.providers.claude": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["adapter", "image"],
+            "properties": {
+              "adapter": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+              "image": { "type": "string", "minLength": 1 }
+            }
+          },
+          "machine.providers.codex": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["adapter", "image"],
+            "properties": {
+              "adapter": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+              "image": { "type": "string", "minLength": 1 }
+            }
+          },
+          "machine.providers.agy": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["adapter", "image"],
+            "properties": {
+              "adapter": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+              "image": { "type": "string", "minLength": 1 }
+            }
+          },
+          "machine.capabilities": {
+            "type": ["array", "null"],
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+          },
+          "user.model_profiles.{id}": {
+            "type": "object",
+            "x-factory-map": {
+              "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+            },
+            "patternProperties": {
+              "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "required": ["provider", "model", "effort", "modelClass"],
+                "properties": {
+                  "provider": { "type": "string", "enum": ["claude", "codex", "agy"] },
+                  "model": { "type": "string", "minLength": 1 },
+                  "effort": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+                  "modelClass": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "project.bindings.{role}": {
+            "type": "object",
+            "x-factory-map": {
+              "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+            },
+            "patternProperties": {
+              "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "required": ["chain"],
+                "properties": {
+                  "chain": { "type": "array", "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" } },
+                  "distinct_provider_from": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "project.bindings.removal_mode": { "type": ["string", "null"], "enum": ["drain", "stop_now", null] },
+          "failover.wait_under": { "oneOf": [{ "$ref": "#/components/schemas/Duration_v1" }, { "type": "null" }] },
+          "failover.on_exhausted": { "type": ["string", "null"], "enum": ["wait", "ask", null] },
+          "project.placement": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "properties": {
+              "prefer": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+              "require": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+              }
+            }
+          },
+          "policy.preset": {
+            "type": ["string", "null"],
+            "enum": ["observe", "restricted", "supervised", "standard", null]
+          },
+          "policy.hard_deny": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Id_v1" }
+          },
+          "policy.protected_paths": {
+            "type": "array",
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "policy.approval.action_ttl": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["t2", "t3"],
+            "properties": {
+              "t2": { "$ref": "#/components/schemas/Duration_v1" },
+              "t3": { "$ref": "#/components/schemas/Duration_v1" }
+            }
+          },
+          "policy.cache_max_age": { "oneOf": [{ "$ref": "#/components/schemas/Duration_v1" }, { "type": "null" }] },
+          "policy.approval.t2_quorum_allowed": { "type": ["boolean", "null"] },
+          "approvals.approver": { "type": ["string", "null"], "enum": ["owner", "delegated_role", null] },
+          "approvals.structured_facts_model": { "type": ["string", "null"], "enum": ["off", "local", null] },
+          "project.ship_gate.policy": { "type": ["string", "null"], "enum": ["always_ask", "two_way_auto", null] },
+          "project.boundary": {
+            "type": ["array", "null"],
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Id_v1" }
+          },
+          "project.trust.sources": {
+            "type": ["array", "null"],
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Id_v1" }
+          },
+          "taint.pinned_dependencies": { "type": ["string", "null"], "enum": ["untrusted", "trusted", null] },
+          "ci.tainted_mode": {
+            "type": ["string", "null"],
+            "enum": ["deny", "after_approval", "restricted_runner", null]
+          },
+          "project.ci.runners": {
+            "type": ["array", "null"],
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Id_v1" }
+          },
+          "research.sensitive_web": {
+            "type": ["string", "null"],
+            "enum": ["deny", "release", "trusted_origins", "deterministic_release", null]
+          },
+          "research.release.max_bytes": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+          "research.trusted_origins": {
+            "type": ["array", "null"],
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "type": "string", "pattern": "^https://[A-Za-z0-9*.-]+(:[0-9]{1,5})?$" }
+          },
+          "policy.research.mode": { "type": ["string", "null"], "enum": ["code_only", "code_first", "web_only", null] },
+          "secrets.on_detect": { "type": ["string", "null"], "enum": ["quarantine", null] },
+          "project.knowledge.shared_scopes": {
+            "type": ["array", "null"],
+            "uniqueItems": true,
+            "x-factory-set": true,
+            "items": { "$ref": "#/components/schemas/Id_v1" }
+          },
+          "temporal.namespace_mode": { "type": ["string", "null"], "enum": ["per_project", "shared", null] },
+          "evidence.commit_timeout": { "oneOf": [{ "$ref": "#/components/schemas/Duration_v1" }, { "type": "null" }] },
+          "evidence.journal.max_bytes": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+          "evidence.journal.ingest_interval": {
+            "oneOf": [{ "$ref": "#/components/schemas/Duration_v1" }, { "type": "null" }]
+          },
+          "reconcile.interval": {
+            "oneOf": [{ "$ref": "#/components/schemas/ScheduleDuration_v1" }, { "type": "null" }]
+          },
+          "recovery.boot_deadline": { "oneOf": [{ "$ref": "#/components/schemas/Duration_v1" }, { "type": "null" }] },
+          "outbox.relay_interval": { "oneOf": [{ "$ref": "#/components/schemas/Duration_v1" }, { "type": "null" }] },
+          "outbox.stale_after": { "oneOf": [{ "$ref": "#/components/schemas/Duration_v1" }, { "type": "null" }] },
+          "outbox.retention": { "oneOf": [{ "$ref": "#/components/schemas/Duration_v1" }, { "type": "null" }] },
+          "retention.transcripts": { "oneOf": [{ "$ref": "#/components/schemas/Duration_v1" }, { "type": "null" }] },
+          "retention.summaries": { "type": ["string", "null"], "pattern": "^(forever|[0-9]+(ms|s|m|h|d|mo))$" },
+          "observability.capture_content": { "type": ["boolean", "null"] },
+          "observability.trace_retention": {
+            "oneOf": [{ "$ref": "#/components/schemas/Duration_v1" }, { "type": "null" }]
+          },
+          "usage.quota.stale_after": { "oneOf": [{ "$ref": "#/components/schemas/Duration_v1" }, { "type": "null" }] },
+          "ledger.chain": { "type": ["string", "null"], "enum": ["off", "on", null] },
+          "artifacts.root": { "type": ["string", "null"], "minLength": 1 },
+          "project.configuration": { "oneOf": [{ "$ref": "#/components/schemas/Id_v1" }, { "type": "null" }] },
+          "decide.local.endpoint": { "type": ["string", "null"], "pattern": "^https?://[^\\s]+$" },
+          "decide.local.model": { "type": ["string", "null"], "minLength": 1 },
+          "decide.chains.{kind}": {
+            "type": "object",
+            "x-factory-map": {
+              "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+            },
+            "patternProperties": {
+              "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                "type": ["array", "null"],
+                "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+              }
+            },
+            "additionalProperties": false
+          },
+          "decide.thresholds.{kind}": {
+            "type": "object",
+            "x-factory-map": {
+              "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+            },
+            "patternProperties": {
+              "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                "type": ["number", "null"],
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "additionalProperties": false
+          },
+          "decide.ship_gate.quorum_voters": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+          "auth.allow_token_in_sandbox.claude": { "type": ["boolean", "null"] },
+          "auth.allow_token_in_sandbox.codex": { "type": ["boolean", "null"] },
+          "auth.allow_token_in_sandbox.agy": { "type": ["boolean", "null"] },
+          "decide.hosted.enabled": { "type": ["boolean", "null"] },
+          "policy.widen.{ruleId}": {
+            "type": "object",
+            "x-factory-map": {
+              "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+            },
+            "patternProperties": {
+              "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                "oneOf": [{ "$ref": "#/components/schemas/PolicyWidenDelta_v1" }, { "type": "null" }]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "SettingsPatchForMachine_v1": {
+        "title": "SettingsPatchForMachine",
+        "description": "A change to the machine layer: only keys whose max_layer is machine or above (and min_layer, if set, at or below), and no policy key; null unsets a key.",
+        "type": "object",
+        "$ref": "#/components/schemas/SettingsPatch_v1",
+        "additionalProperties": false,
+        "properties": {
+          "project.skills.follow": true,
+          "project.skills.source": true,
+          "runtime.resolve_at": true,
+          "project.work_types.{id}.pack_version": true,
+          "pack.work_type.{id}.migrate_in_flight": true,
+          "promotion.strategy.{kind}": true,
+          "machine.release.channel": true,
+          "project.release.allow_canary": true,
+          "user.release.canary_scope": true,
+          "user.release.promote_after": true,
+          "user.release.rollback_on": true,
+          "user.release.auto_rollback": true,
+          "user.release.max_live_builds": true,
+          "user.evals.schedule": true,
+          "providers.cli_update_cadence": true,
+          "contracts.supported_majors": true,
+          "machine.parallelism.max_sessions": true,
+          "machine.parallelism.provider.claude": true,
+          "machine.parallelism.provider.codex": true,
+          "machine.parallelism.provider.agy": true,
+          "machine.concurrency.communicator_reserve": true,
+          "user.parallelism.global_max": true,
+          "project.parallelism.max_sessions": true,
+          "project.parallelism.per_item": true,
+          "leases.max_wait_hold": true,
+          "items.max_lineage_depth": true,
+          "work_type.{id}.loop_caps.{edge}": true,
+          "limits.max_transitions": true,
+          "poc.box_action": true,
+          "poc.time_box": true,
+          "bug.needs_info.auto_close_after": true,
+          "intake.self_improvement.enabled": true,
+          "project.intake.untrusted_comments": true,
+          "project.missing_credential.route": true,
+          "project.release.on_partial": true,
+          "project.incident.auto_rollback": true,
+          "run.turns_per_history": true,
+          "run.idle_sandbox_ttl": true,
+          "run.max_recoveries": true,
+          "run.on_backbone_unavailable": true,
+          "item.history_soft_limit": true,
+          "pack.runs.resume_policy": true,
+          "channel.delivery": true,
+          "redirect_on_dead_addressee": true,
+          "channel.ask_deadline": true,
+          "channel.spawn_on_ask": true,
+          "project.channel.steer_from_roles": true,
+          "project.steer.verify": true,
+          "project.steer.on_violation": true,
+          "user.attach.default_mode": true,
+          "project.attach.interactive_allowed": true,
+          "machine.attach.transport": true,
+          "user.communication.steer_confirm": true,
+          "communicator.live_checkin": true,
+          "spend.warn_thresholds": true,
+          "spend.hard_cap": true,
+          "session.skills": true,
+          "check_in.triggers": true,
+          "human_step.remind_schedule": true,
+          "machine.providers.claude.cli_version": true,
+          "machine.providers.codex.cli_version": true,
+          "machine.providers.agy.cli_version": true,
+          "machine.providers.claude.self_test": true,
+          "machine.providers.codex.self_test": true,
+          "machine.providers.agy.self_test": true,
+          "machine.providers.claude": true,
+          "machine.providers.codex": true,
+          "machine.providers.agy": true,
+          "machine.capabilities": true,
+          "user.model_profiles.{id}": true,
+          "project.bindings.{role}": true,
+          "project.bindings.removal_mode": true,
+          "failover.wait_under": true,
+          "failover.on_exhausted": true,
+          "project.placement": true,
+          "temporal.namespace_mode": true,
+          "evidence.commit_timeout": true,
+          "evidence.journal.max_bytes": true,
+          "evidence.journal.ingest_interval": true,
+          "reconcile.interval": true,
+          "recovery.boot_deadline": true,
+          "outbox.relay_interval": true,
+          "outbox.stale_after": true,
+          "outbox.retention": true,
+          "retention.transcripts": true,
+          "retention.summaries": true,
+          "observability.capture_content": true,
+          "observability.trace_retention": true,
+          "usage.quota.stale_after": true,
+          "ledger.chain": true,
+          "artifacts.root": true,
+          "decide.local.endpoint": true,
+          "decide.local.model": true,
+          "decide.chains.{kind}": true,
+          "decide.thresholds.{kind}": true,
+          "decide.ship_gate.quorum_voters": true
+        }
+      },
+      "SettingsPatchForUser_v1": {
+        "title": "SettingsPatchForUser",
+        "description": "A change to the user layer: only keys whose max_layer is user or above (and min_layer, if set, at or below); null unsets a key.",
+        "type": "object",
+        "$ref": "#/components/schemas/SettingsPatch_v1",
+        "additionalProperties": false,
+        "properties": {
+          "project.skills.follow": true,
+          "project.skills.source": true,
+          "runtime.resolve_at": true,
+          "project.work_types.{id}.pack_version": true,
+          "pack.work_type.{id}.migrate_in_flight": true,
+          "promotion.strategy.{kind}": true,
+          "project.release.allow_canary": true,
+          "user.release.canary_scope": true,
+          "user.release.promote_after": true,
+          "user.release.rollback_on": true,
+          "user.release.auto_rollback": true,
+          "user.release.max_live_builds": true,
+          "user.evals.schedule": true,
+          "user.parallelism.global_max": true,
+          "project.parallelism.max_sessions": true,
+          "project.parallelism.per_item": true,
+          "leases.max_wait_hold": true,
+          "items.max_lineage_depth": true,
+          "work_type.{id}.loop_caps.{edge}": true,
+          "limits.max_transitions": true,
+          "poc.box_action": true,
+          "poc.time_box": true,
+          "bug.needs_info.auto_close_after": true,
+          "intake.self_improvement.enabled": true,
+          "project.intake.untrusted_comments": true,
+          "project.missing_credential.route": true,
+          "project.release.on_partial": true,
+          "project.incident.auto_rollback": true,
+          "run.turns_per_history": true,
+          "run.idle_sandbox_ttl": true,
+          "run.max_recoveries": true,
+          "run.on_backbone_unavailable": true,
+          "pack.runs.resume_policy": true,
+          "channel.delivery": true,
+          "redirect_on_dead_addressee": true,
+          "channel.ask_deadline": true,
+          "channel.spawn_on_ask": true,
+          "project.channel.steer_from_roles": true,
+          "project.steer.verify": true,
+          "project.steer.on_violation": true,
+          "user.attach.default_mode": true,
+          "project.attach.interactive_allowed": true,
+          "user.communication.steer_confirm": true,
+          "communicator.live_checkin": true,
+          "spend.warn_thresholds": true,
+          "spend.hard_cap": true,
+          "session.skills": true,
+          "session.tools": true,
+          "check_in.triggers": true,
+          "human_step.remind_schedule": true,
+          "user.model_profiles.{id}": true,
+          "project.bindings.{role}": true,
+          "project.bindings.removal_mode": true,
+          "failover.wait_under": true,
+          "failover.on_exhausted": true,
+          "project.placement": true,
+          "policy.preset": true,
+          "policy.hard_deny": true,
+          "policy.protected_paths": true,
+          "policy.approval.action_ttl": true,
+          "policy.cache_max_age": true,
+          "policy.approval.t2_quorum_allowed": true,
+          "approvals.approver": true,
+          "approvals.structured_facts_model": true,
+          "project.ship_gate.policy": true,
+          "project.boundary": true,
+          "project.trust.sources": true,
+          "taint.pinned_dependencies": true,
+          "ci.tainted_mode": true,
+          "project.ci.runners": true,
+          "research.sensitive_web": true,
+          "research.release.max_bytes": true,
+          "research.trusted_origins": true,
+          "policy.research.mode": true,
+          "secrets.on_detect": true,
+          "project.knowledge.shared_scopes": true,
+          "retention.transcripts": true,
+          "retention.summaries": true,
+          "decide.chains.{kind}": true,
+          "decide.thresholds.{kind}": true,
+          "decide.ship_gate.quorum_voters": true,
+          "auth.allow_token_in_sandbox.claude": true,
+          "auth.allow_token_in_sandbox.codex": true,
+          "auth.allow_token_in_sandbox.agy": true,
+          "decide.hosted.enabled": true
+        }
+      },
+      "SettingsKeyProvenance_v1": {
+        "title": "SettingsKeyProvenance",
+        "description": "Where one resolved settings value came from.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["layer", "revision", "mergeRule", "widenGate"],
+        "properties": {
+          "layer": { "$ref": "#/components/schemas/SettingsLayer_v1" },
+          "revision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "mergeRule": {
+            "type": "string",
+            "enum": ["override", "min", "restrict", "union_deny", "set_union_minus_deny"]
+          },
+          "widenGate": { "type": "string", "enum": ["none", "t3", "t3_citation"] },
+          "presetOrigin": { "$ref": "#/components/schemas/Id_v1" },
+          "grantRef": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "EffectiveSettings_v1": {
+        "title": "EffectiveSettings",
+        "description": "One effective setting, its contributing layers, and readiness to use it.",
+        "$comment": "lifecycle: draft.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "value", "provenance", "contributors", "revision", "policyVersion", "readiness"],
+        "properties": {
+          "key": { "$ref": "#/components/schemas/SettingsKey_v1" },
+          "member": { "type": "string" },
+          "value": true,
+          "provenance": { "$ref": "#/components/schemas/SettingsKeyProvenance_v1" },
+          "contributors": { "type": "array", "items": { "$ref": "#/components/schemas/SettingsKeyProvenance_v1" } },
+          "revision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "policyVersion": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "pendingApplyPoint": { "$ref": "#/components/schemas/SettingsApplyPoint_v1" },
+          "readiness": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["status", "codes"],
+            "properties": {
+              "status": { "type": "string", "enum": ["ready", "blocked", "degraded"] },
+              "codes": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "missing_binding",
+                    "unverified_binding",
+                    "invalid_override",
+                    "missing_profile",
+                    "auto_ship_unavailable",
+                    "expired_widen"
+                  ]
+                },
+                "uniqueItems": true,
+                "x-factory-set": true
+              }
+            }
+          }
+        },
+        "discriminator": { "propertyName": "key" },
+        "oneOf": [
+          {
+            "properties": {
+              "key": { "const": "project.skills.follow" },
+              "member": false,
+              "value": { "type": "string", "enum": ["promoted", "pinned"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.skills.source" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "runtime.resolve_at" },
+              "member": false,
+              "value": { "type": "string", "enum": ["stage", "session"] }
+            }
+          },
+          {
+            "properties": { "key": { "const": "project.work_types.{id}.pack_version" } },
+            "oneOf": [
+              {
+                "properties": {
+                  "member": false,
+                  "value": {
+                    "type": "object",
+                    "x-factory-map": {
+                      "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                    },
+                    "patternProperties": {
+                      "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                        "type": "string",
+                        "pattern": "^(latest-promoted|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?)$"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              {
+                "required": ["member"],
+                "properties": {
+                  "member": {
+                    "type": "string",
+                    "pattern": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                  },
+                  "value": {
+                    "type": "string",
+                    "pattern": "^(latest-promoted|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?)$"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "properties": { "key": { "const": "pack.work_type.{id}.migrate_in_flight" } },
+            "oneOf": [
+              {
+                "properties": {
+                  "member": false,
+                  "value": {
+                    "type": "object",
+                    "x-factory-map": {
+                      "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                    },
+                    "patternProperties": {
+                      "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                        "type": "string",
+                        "enum": ["never", "eligible_boundary"]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              {
+                "required": ["member"],
+                "properties": {
+                  "member": {
+                    "type": "string",
+                    "pattern": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                  },
+                  "value": { "type": "string", "enum": ["never", "eligible_boundary"] }
+                }
+              }
+            ]
+          },
+          {
+            "properties": { "key": { "const": "promotion.strategy.{kind}" } },
+            "oneOf": [
+              {
+                "properties": {
+                  "member": false,
+                  "value": {
+                    "type": "object",
+                    "x-factory-map": {
+                      "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                    },
+                    "patternProperties": {
+                      "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                        "type": "string",
+                        "enum": ["all_at_once", "canary"]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              {
+                "required": ["member"],
+                "properties": {
+                  "member": {
+                    "type": "string",
+                    "pattern": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                  },
+                  "value": { "type": "string", "enum": ["all_at_once", "canary"] }
+                }
+              }
+            ]
+          },
+          {
+            "properties": {
+              "key": { "const": "machine.release.channel" },
+              "member": false,
+              "value": { "type": "string", "enum": ["stable", "candidate"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.release.allow_canary" },
+              "member": false,
+              "value": { "type": "boolean" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "user.release.canary_scope" },
+              "member": false,
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["work_types", "share", "soak_runs", "reversible_only"],
+                "properties": {
+                  "work_types": {
+                    "type": "array",
+                    "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+                  },
+                  "share": { "type": "number", "minimum": 0, "maximum": 1 },
+                  "soak_runs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "reversible_only": { "type": "boolean" }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "user.release.promote_after" },
+              "member": false,
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["exposed_items", "max_failures", "required_capabilities_exercised"],
+                "properties": {
+                  "exposed_items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "max_failures": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                  "required_capabilities_exercised": { "type": "boolean" }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "user.release.rollback_on" },
+              "member": false,
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["same_signature_occurrences"],
+                "properties": {
+                  "same_signature_occurrences": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "user.release.auto_rollback" },
+              "member": false,
+              "value": { "type": "boolean" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "user.release.max_live_builds" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 1, "maximum": 2 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "user.evals.schedule" },
+              "member": false,
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["nightly", "on_candidate_change"],
+                "properties": { "nightly": { "type": "boolean" }, "on_candidate_change": { "type": "boolean" } }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "providers.cli_update_cadence" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Duration_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "contracts.supported_majors" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "machine.parallelism.max_sessions" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "machine.parallelism.provider.claude" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "machine.parallelism.provider.codex" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "machine.parallelism.provider.agy" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "machine.concurrency.communicator_reserve" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "user.parallelism.global_max" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.parallelism.max_sessions" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.parallelism.per_item" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "leases.max_wait_hold" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Duration_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "items.max_lineage_depth" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "properties": { "key": { "const": "work_type.{id}.loop_caps.{edge}" } },
+            "oneOf": [
+              {
+                "properties": {
+                  "member": false,
+                  "value": {
+                    "type": "object",
+                    "x-factory-map": {
+                      "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                    },
+                    "patternProperties": {
+                      "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              {
+                "required": ["member"],
+                "properties": {
+                  "member": {
+                    "type": "string",
+                    "pattern": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                  },
+                  "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                }
+              }
+            ]
+          },
+          {
+            "properties": {
+              "key": { "const": "limits.max_transitions" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "poc.box_action" },
+              "member": false,
+              "value": { "type": "string", "enum": ["checkin", "stop", "warn"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "poc.time_box" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Duration_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "bug.needs_info.auto_close_after" },
+              "member": false,
+              "value": { "type": "string", "pattern": "^(off|[0-9]+(ms|s|m|h|d|mo))$" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "intake.self_improvement.enabled" },
+              "member": false,
+              "value": { "type": "boolean" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.intake.untrusted_comments" },
+              "member": false,
+              "value": { "type": "string", "enum": ["quote_as_data", "ignore"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.missing_credential.route" },
+              "member": false,
+              "value": { "type": "string", "enum": ["human_step", "request_credential"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.release.on_partial" },
+              "member": false,
+              "value": { "type": "string", "enum": ["complete_forward", "compensate"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.incident.auto_rollback" },
+              "member": false,
+              "value": { "type": "boolean" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "run.turns_per_history" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "run.idle_sandbox_ttl" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Duration_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "run.max_recoveries" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "run.on_backbone_unavailable" },
+              "member": false,
+              "value": { "type": "string", "enum": ["continue_turn", "pause_turn"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "item.history_soft_limit" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "pack.runs.resume_policy" },
+              "member": false,
+              "value": { "type": "string", "enum": ["resume_same_session", "fresh_from_ledger"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "channel.delivery" },
+              "member": false,
+              "value": { "type": "string", "enum": ["turn_boundary"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "redirect_on_dead_addressee" },
+              "member": false,
+              "value": { "type": "string", "enum": ["role", "hold", "bounce"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "channel.ask_deadline" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Duration_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "channel.spawn_on_ask" },
+              "member": false,
+              "value": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.channel.steer_from_roles" },
+              "member": false,
+              "value": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.steer.verify" },
+              "member": false,
+              "value": { "type": "string", "enum": ["off", "on"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.steer.on_violation" },
+              "member": false,
+              "value": { "type": "string", "enum": ["pause_and_ask", "urgent_stop"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "user.attach.default_mode" },
+              "member": false,
+              "value": { "type": "string", "enum": ["read_only", "interactive"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.attach.interactive_allowed" },
+              "member": false,
+              "value": { "type": "boolean" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "machine.attach.transport" },
+              "member": false,
+              "value": { "type": "string", "enum": ["local", "ssh_tailscale"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "user.communication.steer_confirm" },
+              "member": false,
+              "value": { "type": "string", "enum": ["always", "if_ambiguous"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "communicator.live_checkin" },
+              "member": false,
+              "value": { "type": "string", "enum": ["on", "off"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "spend.warn_thresholds" },
+              "member": false,
+              "value": { "type": "array", "items": { "type": "number", "minimum": 0 } }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "spend.hard_cap" },
+              "member": false,
+              "value": {
+                "type": "object",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["variant"],
+                    "properties": { "variant": { "const": "off" } }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["variant", "limit"],
+                    "properties": {
+                      "variant": { "const": "money" },
+                      "limit": { "$ref": "#/components/schemas/Money_v1" }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["variant", "limit"],
+                    "properties": {
+                      "variant": { "const": "tokens" },
+                      "limit": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                    }
+                  }
+                ],
+                "discriminator": { "propertyName": "variant" }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "session.skills" },
+              "member": false,
+              "value": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "$ref": "#/components/schemas/Id_v1" }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "session.tools" },
+              "member": false,
+              "value": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "check_in.triggers" },
+              "member": false,
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["every_turns", "every_minutes", "same_failure_repeats", "spend_fraction"],
+                "properties": {
+                  "every_turns": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "every_minutes": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "same_failure_repeats": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "spend_fraction": { "type": "number", "minimum": 0 }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "human_step.remind_schedule" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/RemindSchedule_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "machine.providers.claude.cli_version" },
+              "member": false,
+              "value": { "type": "string", "pattern": "^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "machine.providers.codex.cli_version" },
+              "member": false,
+              "value": { "type": "string", "pattern": "^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "machine.providers.agy.cli_version" },
+              "member": false,
+              "value": { "type": "string", "pattern": "^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "machine.providers.claude.self_test" },
+              "member": false,
+              "value": { "type": "string", "enum": ["on_start", "on_version_change"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "machine.providers.codex.self_test" },
+              "member": false,
+              "value": { "type": "string", "enum": ["on_start", "on_version_change"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "machine.providers.agy.self_test" },
+              "member": false,
+              "value": { "type": "string", "enum": ["on_start", "on_version_change"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "machine.providers.claude" },
+              "member": false,
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["adapter", "image"],
+                "properties": {
+                  "adapter": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+                  "image": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "machine.providers.codex" },
+              "member": false,
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["adapter", "image"],
+                "properties": {
+                  "adapter": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+                  "image": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "machine.providers.agy" },
+              "member": false,
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["adapter", "image"],
+                "properties": {
+                  "adapter": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+                  "image": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "machine.capabilities" },
+              "member": false,
+              "value": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+              }
+            }
+          },
+          {
+            "properties": { "key": { "const": "user.model_profiles.{id}" } },
+            "oneOf": [
+              {
+                "properties": {
+                  "member": false,
+                  "value": {
+                    "type": "object",
+                    "x-factory-map": {
+                      "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                    },
+                    "patternProperties": {
+                      "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["provider", "model", "effort", "modelClass"],
+                        "properties": {
+                          "provider": { "type": "string", "enum": ["claude", "codex", "agy"] },
+                          "model": { "type": "string", "minLength": 1 },
+                          "effort": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+                          "modelClass": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              {
+                "required": ["member"],
+                "properties": {
+                  "member": {
+                    "type": "string",
+                    "pattern": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                  },
+                  "value": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["provider", "model", "effort", "modelClass"],
+                    "properties": {
+                      "provider": { "type": "string", "enum": ["claude", "codex", "agy"] },
+                      "model": { "type": "string", "minLength": 1 },
+                      "effort": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+                      "modelClass": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "properties": { "key": { "const": "project.bindings.{role}" } },
+            "oneOf": [
+              {
+                "properties": {
+                  "member": false,
+                  "value": {
+                    "type": "object",
+                    "x-factory-map": {
+                      "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                    },
+                    "patternProperties": {
+                      "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["chain"],
+                        "properties": {
+                          "chain": {
+                            "type": "array",
+                            "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+                          },
+                          "distinct_provider_from": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              {
+                "required": ["member"],
+                "properties": {
+                  "member": {
+                    "type": "string",
+                    "pattern": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                  },
+                  "value": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["chain"],
+                    "properties": {
+                      "chain": { "type": "array", "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" } },
+                      "distinct_provider_from": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "properties": {
+              "key": { "const": "project.bindings.removal_mode" },
+              "member": false,
+              "value": { "type": "string", "enum": ["drain", "stop_now"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "failover.wait_under" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Duration_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "failover.on_exhausted" },
+              "member": false,
+              "value": { "type": "string", "enum": ["wait", "ask"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.placement" },
+              "member": false,
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "prefer": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+                  "require": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "x-factory-set": true,
+                    "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "policy.preset" },
+              "member": false,
+              "value": { "type": "string", "enum": ["observe", "restricted", "supervised", "standard"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "policy.hard_deny" },
+              "member": false,
+              "value": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "$ref": "#/components/schemas/Id_v1" }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "policy.protected_paths" },
+              "member": false,
+              "value": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "type": "string", "minLength": 1 }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "policy.approval.action_ttl" },
+              "member": false,
+              "value": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["t2", "t3"],
+                "properties": {
+                  "t2": { "$ref": "#/components/schemas/Duration_v1" },
+                  "t3": { "$ref": "#/components/schemas/Duration_v1" }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "policy.cache_max_age" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Duration_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "policy.approval.t2_quorum_allowed" },
+              "member": false,
+              "value": { "type": "boolean" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "approvals.approver" },
+              "member": false,
+              "value": { "type": "string", "enum": ["owner", "delegated_role"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "approvals.structured_facts_model" },
+              "member": false,
+              "value": { "type": "string", "enum": ["off", "local"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.ship_gate.policy" },
+              "member": false,
+              "value": { "type": "string", "enum": ["always_ask", "two_way_auto"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.boundary" },
+              "member": false,
+              "value": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "$ref": "#/components/schemas/Id_v1" }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.trust.sources" },
+              "member": false,
+              "value": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "$ref": "#/components/schemas/Id_v1" }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "taint.pinned_dependencies" },
+              "member": false,
+              "value": { "type": "string", "enum": ["untrusted", "trusted"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "ci.tainted_mode" },
+              "member": false,
+              "value": { "type": "string", "enum": ["deny", "after_approval", "restricted_runner"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.ci.runners" },
+              "member": false,
+              "value": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "$ref": "#/components/schemas/Id_v1" }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "research.sensitive_web" },
+              "member": false,
+              "value": { "type": "string", "enum": ["deny", "release", "trusted_origins", "deterministic_release"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "research.release.max_bytes" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "research.trusted_origins" },
+              "member": false,
+              "value": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "type": "string", "pattern": "^https://[A-Za-z0-9*.-]+(:[0-9]{1,5})?$" }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "policy.research.mode" },
+              "member": false,
+              "value": { "type": "string", "enum": ["code_only", "code_first", "web_only"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "secrets.on_detect" },
+              "member": false,
+              "value": { "type": "string", "enum": ["quarantine"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.knowledge.shared_scopes" },
+              "member": false,
+              "value": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "$ref": "#/components/schemas/Id_v1" }
+              }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "temporal.namespace_mode" },
+              "member": false,
+              "value": { "type": "string", "enum": ["per_project", "shared"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "evidence.commit_timeout" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Duration_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "evidence.journal.max_bytes" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "evidence.journal.ingest_interval" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Duration_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "reconcile.interval" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/ScheduleDuration_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "recovery.boot_deadline" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Duration_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "outbox.relay_interval" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Duration_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "outbox.stale_after" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Duration_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "outbox.retention" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Duration_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "retention.transcripts" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Duration_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "retention.summaries" },
+              "member": false,
+              "value": { "type": "string", "pattern": "^(forever|[0-9]+(ms|s|m|h|d|mo))$" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "observability.capture_content" },
+              "member": false,
+              "value": { "type": "boolean" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "observability.trace_retention" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Duration_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "usage.quota.stale_after" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Duration_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "ledger.chain" },
+              "member": false,
+              "value": { "type": "string", "enum": ["off", "on"] }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "artifacts.root" },
+              "member": false,
+              "value": { "type": "string", "minLength": 1 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "project.configuration" },
+              "member": false,
+              "value": { "$ref": "#/components/schemas/Id_v1" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "decide.local.endpoint" },
+              "member": false,
+              "value": { "type": "string", "pattern": "^https?://[^\\s]+$" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "decide.local.model" },
+              "member": false,
+              "value": { "type": "string", "minLength": 1 }
+            }
+          },
+          {
+            "properties": { "key": { "const": "decide.chains.{kind}" } },
+            "oneOf": [
+              {
+                "properties": {
+                  "member": false,
+                  "value": {
+                    "type": "object",
+                    "x-factory-map": {
+                      "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                    },
+                    "patternProperties": {
+                      "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                        "type": "array",
+                        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              {
+                "required": ["member"],
+                "properties": {
+                  "member": {
+                    "type": "string",
+                    "pattern": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                  },
+                  "value": { "type": "array", "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" } }
+                }
+              }
+            ]
+          },
+          {
+            "properties": { "key": { "const": "decide.thresholds.{kind}" } },
+            "oneOf": [
+              {
+                "properties": {
+                  "member": false,
+                  "value": {
+                    "type": "object",
+                    "x-factory-map": {
+                      "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                    },
+                    "patternProperties": {
+                      "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              {
+                "required": ["member"],
+                "properties": {
+                  "member": {
+                    "type": "string",
+                    "pattern": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                  },
+                  "value": { "type": "number", "minimum": 0, "maximum": 1 }
+                }
+              }
+            ]
+          },
+          {
+            "properties": {
+              "key": { "const": "decide.ship_gate.quorum_voters" },
+              "member": false,
+              "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "auth.allow_token_in_sandbox.claude" },
+              "member": false,
+              "value": { "type": "boolean" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "auth.allow_token_in_sandbox.codex" },
+              "member": false,
+              "value": { "type": "boolean" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "auth.allow_token_in_sandbox.agy" },
+              "member": false,
+              "value": { "type": "boolean" }
+            }
+          },
+          {
+            "properties": {
+              "key": { "const": "decide.hosted.enabled" },
+              "member": false,
+              "value": { "type": "boolean" }
+            }
+          },
+          {
+            "properties": { "key": { "const": "policy.widen.{ruleId}" } },
+            "oneOf": [
+              {
+                "properties": {
+                  "member": false,
+                  "value": {
+                    "type": "object",
+                    "x-factory-map": {
+                      "key": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                    },
+                    "patternProperties": {
+                      "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$": {
+                        "$ref": "#/components/schemas/PolicyWidenDelta_v1"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              {
+                "required": ["member"],
+                "properties": {
+                  "member": {
+                    "type": "string",
+                    "pattern": "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
+                  },
+                  "value": { "$ref": "#/components/schemas/PolicyWidenDelta_v1" }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "PolicyWidenDelta_v1": {
+        "title": "PolicyWidenDelta",
+        "description": "An explicit project widening of one policy key relative to the pack preset baseline; never above a stricter user value.",
+        "type": "object",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+            "properties": {
+              "widen": { "const": true },
+              "targetKey": { "const": "policy.preset" },
+              "fromBaseline": { "type": "string", "enum": ["observe", "restricted", "supervised", "standard"] },
+              "toValue": { "type": "string", "enum": ["observe", "restricted", "supervised", "standard"] },
+              "reason": { "type": "string", "minLength": 1 },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" },
+              "expiresAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+            "properties": {
+              "widen": { "const": true },
+              "targetKey": { "const": "policy.approval.t2_quorum_allowed" },
+              "fromBaseline": { "type": "boolean" },
+              "toValue": { "type": "boolean" },
+              "reason": { "type": "string", "minLength": 1 },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" },
+              "expiresAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+            "properties": {
+              "widen": { "const": true },
+              "targetKey": { "const": "approvals.approver" },
+              "fromBaseline": { "type": "string", "enum": ["owner", "delegated_role"] },
+              "toValue": { "type": "string", "enum": ["owner", "delegated_role"] },
+              "reason": { "type": "string", "minLength": 1 },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" },
+              "expiresAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+            "properties": {
+              "widen": { "const": true },
+              "targetKey": { "const": "project.ship_gate.policy" },
+              "fromBaseline": { "type": "string", "enum": ["always_ask", "two_way_auto"] },
+              "toValue": { "type": "string", "enum": ["always_ask", "two_way_auto"] },
+              "reason": { "type": "string", "minLength": 1 },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" },
+              "expiresAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+            "properties": {
+              "widen": { "const": true },
+              "targetKey": { "const": "project.boundary" },
+              "fromBaseline": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "$ref": "#/components/schemas/Id_v1" }
+              },
+              "toValue": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "$ref": "#/components/schemas/Id_v1" }
+              },
+              "reason": { "type": "string", "minLength": 1 },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" },
+              "expiresAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+            "properties": {
+              "widen": { "const": true },
+              "targetKey": { "const": "project.trust.sources" },
+              "fromBaseline": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "$ref": "#/components/schemas/Id_v1" }
+              },
+              "toValue": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "$ref": "#/components/schemas/Id_v1" }
+              },
+              "reason": { "type": "string", "minLength": 1 },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" },
+              "expiresAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+            "properties": {
+              "widen": { "const": true },
+              "targetKey": { "const": "taint.pinned_dependencies" },
+              "fromBaseline": { "type": "string", "enum": ["untrusted", "trusted"] },
+              "toValue": { "type": "string", "enum": ["untrusted", "trusted"] },
+              "reason": { "type": "string", "minLength": 1 },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" },
+              "expiresAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+            "properties": {
+              "widen": { "const": true },
+              "targetKey": { "const": "ci.tainted_mode" },
+              "fromBaseline": { "type": "string", "enum": ["deny", "after_approval", "restricted_runner"] },
+              "toValue": { "type": "string", "enum": ["deny", "after_approval", "restricted_runner"] },
+              "reason": { "type": "string", "minLength": 1 },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" },
+              "expiresAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+            "properties": {
+              "widen": { "const": true },
+              "targetKey": { "const": "project.ci.runners" },
+              "fromBaseline": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "$ref": "#/components/schemas/Id_v1" }
+              },
+              "toValue": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "$ref": "#/components/schemas/Id_v1" }
+              },
+              "reason": { "type": "string", "minLength": 1 },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" },
+              "expiresAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+            "properties": {
+              "widen": { "const": true },
+              "targetKey": { "const": "research.sensitive_web" },
+              "fromBaseline": {
+                "type": "string",
+                "enum": ["deny", "release", "trusted_origins", "deterministic_release"]
+              },
+              "toValue": { "type": "string", "enum": ["deny", "release", "trusted_origins", "deterministic_release"] },
+              "reason": { "type": "string", "minLength": 1 },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" },
+              "expiresAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+            "properties": {
+              "widen": { "const": true },
+              "targetKey": { "const": "research.release.max_bytes" },
+              "fromBaseline": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "toValue": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "reason": { "type": "string", "minLength": 1 },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" },
+              "expiresAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+            "properties": {
+              "widen": { "const": true },
+              "targetKey": { "const": "research.trusted_origins" },
+              "fromBaseline": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "type": "string", "pattern": "^https://[A-Za-z0-9*.-]+(:[0-9]{1,5})?$" }
+              },
+              "toValue": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "type": "string", "pattern": "^https://[A-Za-z0-9*.-]+(:[0-9]{1,5})?$" }
+              },
+              "reason": { "type": "string", "minLength": 1 },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" },
+              "expiresAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+            "properties": {
+              "widen": { "const": true },
+              "targetKey": { "const": "policy.research.mode" },
+              "fromBaseline": { "type": "string", "enum": ["code_only", "code_first", "web_only"] },
+              "toValue": { "type": "string", "enum": ["code_only", "code_first", "web_only"] },
+              "reason": { "type": "string", "minLength": 1 },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" },
+              "expiresAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["widen", "targetKey", "fromBaseline", "toValue", "reason", "citationRef"],
+            "properties": {
+              "widen": { "const": true },
+              "targetKey": { "const": "project.knowledge.shared_scopes" },
+              "fromBaseline": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "$ref": "#/components/schemas/Id_v1" }
+              },
+              "toValue": {
+                "type": "array",
+                "uniqueItems": true,
+                "x-factory-set": true,
+                "items": { "$ref": "#/components/schemas/Id_v1" }
+              },
+              "reason": { "type": "string", "minLength": 1 },
+              "citationRef": { "$ref": "#/components/schemas/Id_v1" },
+              "expiresAt": { "$ref": "#/components/schemas/Instant_v1" }
+            }
+          }
+        ],
+        "discriminator": { "propertyName": "targetKey" }
+      },
+      "UpdateUserSettings_v1": {
+        "title": "UpdateUserSettings",
+        "description": "A revision-checked user settings update. Proof and grant requirements follow the touched keys.",
+        "$comment": "lifecycle: draft.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expectedRevision", "patch"],
+        "properties": {
+          "expectedRevision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "patch": { "$ref": "#/components/schemas/SettingsPatchForUser_v1" },
+          "privilegedGrantRef": { "$ref": "#/components/schemas/Id_v1" },
+          "stepUpProof": { "$ref": "#/components/schemas/Id_v1" }
+        },
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "not": {
+                  "type": "object",
+                  "required": ["patch"],
+                  "properties": {
+                    "patch": {
+                      "type": "object",
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": { "project.skills.source": true },
+                          "required": ["project.skills.source"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "pack.work_type.{id}.migrate_in_flight": true },
+                          "required": ["pack.work_type.{id}.migrate_in_flight"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "user.release.canary_scope": true },
+                          "required": ["user.release.canary_scope"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "user.release.promote_after": true },
+                          "required": ["user.release.promote_after"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "user.release.auto_rollback": true },
+                          "required": ["user.release.auto_rollback"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "intake.self_improvement.enabled": true },
+                          "required": ["intake.self_improvement.enabled"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.intake.untrusted_comments": true },
+                          "required": ["project.intake.untrusted_comments"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.release.on_partial": true },
+                          "required": ["project.release.on_partial"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.incident.auto_rollback": true },
+                          "required": ["project.incident.auto_rollback"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "channel.spawn_on_ask": true },
+                          "required": ["channel.spawn_on_ask"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.channel.steer_from_roles": true },
+                          "required": ["project.channel.steer_from_roles"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "user.attach.default_mode": true },
+                          "required": ["user.attach.default_mode"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.attach.interactive_allowed": true },
+                          "required": ["project.attach.interactive_allowed"]
+                        },
+                        { "type": "object", "properties": { "session.tools": true }, "required": ["session.tools"] },
+                        { "type": "object", "properties": { "policy.preset": true }, "required": ["policy.preset"] },
+                        {
+                          "type": "object",
+                          "properties": { "policy.hard_deny": true },
+                          "required": ["policy.hard_deny"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "policy.protected_paths": true },
+                          "required": ["policy.protected_paths"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "policy.approval.action_ttl": true },
+                          "required": ["policy.approval.action_ttl"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "policy.cache_max_age": true },
+                          "required": ["policy.cache_max_age"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "policy.approval.t2_quorum_allowed": true },
+                          "required": ["policy.approval.t2_quorum_allowed"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "approvals.approver": true },
+                          "required": ["approvals.approver"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "approvals.structured_facts_model": true },
+                          "required": ["approvals.structured_facts_model"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.ship_gate.policy": true },
+                          "required": ["project.ship_gate.policy"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.boundary": true },
+                          "required": ["project.boundary"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.trust.sources": true },
+                          "required": ["project.trust.sources"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "taint.pinned_dependencies": true },
+                          "required": ["taint.pinned_dependencies"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "ci.tainted_mode": true },
+                          "required": ["ci.tainted_mode"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.ci.runners": true },
+                          "required": ["project.ci.runners"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "research.sensitive_web": true },
+                          "required": ["research.sensitive_web"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "research.release.max_bytes": true },
+                          "required": ["research.release.max_bytes"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "research.trusted_origins": true },
+                          "required": ["research.trusted_origins"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "policy.research.mode": true },
+                          "required": ["policy.research.mode"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "secrets.on_detect": true },
+                          "required": ["secrets.on_detect"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.knowledge.shared_scopes": true },
+                          "required": ["project.knowledge.shared_scopes"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.thresholds.{kind}": true },
+                          "required": ["decide.thresholds.{kind}"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.ship_gate.quorum_voters": true },
+                          "required": ["decide.ship_gate.quorum_voters"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.claude": true },
+                          "required": ["auth.allow_token_in_sandbox.claude"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.codex": true },
+                          "required": ["auth.allow_token_in_sandbox.codex"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.agy": true },
+                          "required": ["auth.allow_token_in_sandbox.agy"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.hosted.enabled": true },
+                          "required": ["decide.hosted.enabled"]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              { "type": "object", "properties": { "stepUpProof": true }, "required": ["stepUpProof"] }
+            ]
+          },
+          {
+            "anyOf": [
+              {
+                "not": {
+                  "type": "object",
+                  "required": ["patch"],
+                  "properties": {
+                    "patch": {
+                      "type": "object",
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": { "policy.approval.t2_quorum_allowed": true },
+                          "required": ["policy.approval.t2_quorum_allowed"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "approvals.structured_facts_model": true },
+                          "required": ["approvals.structured_facts_model"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.ship_gate.policy": true },
+                          "required": ["project.ship_gate.policy"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "secrets.on_detect": true },
+                          "required": ["secrets.on_detect"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.ship_gate.quorum_voters": true },
+                          "required": ["decide.ship_gate.quorum_voters"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.claude": true },
+                          "required": ["auth.allow_token_in_sandbox.claude"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.codex": true },
+                          "required": ["auth.allow_token_in_sandbox.codex"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "auth.allow_token_in_sandbox.agy": true },
+                          "required": ["auth.allow_token_in_sandbox.agy"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.hosted.enabled": true },
+                          "required": ["decide.hosted.enabled"]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              { "type": "object", "properties": { "privilegedGrantRef": true }, "required": ["privilegedGrantRef"] }
+            ]
+          }
+        ]
+      },
+      "UpdateMachineSettings_v1": {
+        "title": "UpdateMachineSettings",
+        "description": "A revision-checked machine settings update. Proof and grant requirements follow the touched keys.",
+        "$comment": "lifecycle: draft.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expectedRevision", "patch"],
+        "properties": {
+          "expectedRevision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "patch": { "$ref": "#/components/schemas/SettingsPatchForMachine_v1" },
+          "privilegedGrantRef": { "$ref": "#/components/schemas/Id_v1" },
+          "stepUpProof": { "$ref": "#/components/schemas/Id_v1" }
+        },
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "not": {
+                  "type": "object",
+                  "required": ["patch"],
+                  "properties": {
+                    "patch": {
+                      "type": "object",
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": { "project.skills.source": true },
+                          "required": ["project.skills.source"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "pack.work_type.{id}.migrate_in_flight": true },
+                          "required": ["pack.work_type.{id}.migrate_in_flight"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "user.release.canary_scope": true },
+                          "required": ["user.release.canary_scope"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "user.release.promote_after": true },
+                          "required": ["user.release.promote_after"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "user.release.auto_rollback": true },
+                          "required": ["user.release.auto_rollback"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "intake.self_improvement.enabled": true },
+                          "required": ["intake.self_improvement.enabled"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.intake.untrusted_comments": true },
+                          "required": ["project.intake.untrusted_comments"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.release.on_partial": true },
+                          "required": ["project.release.on_partial"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.incident.auto_rollback": true },
+                          "required": ["project.incident.auto_rollback"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "channel.spawn_on_ask": true },
+                          "required": ["channel.spawn_on_ask"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.channel.steer_from_roles": true },
+                          "required": ["project.channel.steer_from_roles"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "user.attach.default_mode": true },
+                          "required": ["user.attach.default_mode"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "project.attach.interactive_allowed": true },
+                          "required": ["project.attach.interactive_allowed"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "temporal.namespace_mode": true },
+                          "required": ["temporal.namespace_mode"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "observability.capture_content": true },
+                          "required": ["observability.capture_content"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.thresholds.{kind}": true },
+                          "required": ["decide.thresholds.{kind}"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.ship_gate.quorum_voters": true },
+                          "required": ["decide.ship_gate.quorum_voters"]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              { "type": "object", "properties": { "stepUpProof": true }, "required": ["stepUpProof"] }
+            ]
+          },
+          {
+            "anyOf": [
+              {
+                "not": {
+                  "type": "object",
+                  "required": ["patch"],
+                  "properties": {
+                    "patch": {
+                      "type": "object",
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": { "observability.capture_content": true },
+                          "required": ["observability.capture_content"]
+                        },
+                        {
+                          "type": "object",
+                          "properties": { "decide.ship_gate.quorum_voters": true },
+                          "required": ["decide.ship_gate.quorum_voters"]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              { "type": "object", "properties": { "privilegedGrantRef": true }, "required": ["privilegedGrantRef"] }
+            ]
+          }
+        ]
       },
       "ContentOfText_v1": {
         "title": "ContentOfText",
@@ -482,6 +4543,91 @@
           "provenanceRef": { "$ref": "#/components/schemas/Id_v1" },
           "disclosureScopeRef": { "$ref": "#/components/schemas/Id_v1" },
           "released": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "MachineCommandOfCreateProjectRequest_v1": {
+        "title": "MachineCommandOfCreateProjectRequest",
+        "description": "A machine command (instance base /v{major}/instance): one logical intent in the global receipt namespace. A template: x-factory-generic { of: MachineCommand, arg: <payload schema> }. Content-free, payload included (lint content-free-machine): protected content is referenced from an authorized tenant. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:projects:CreateProjectRequest:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/CreateProjectRequest_v1" }
+        }
+      },
+      "MachineCommandOfIssueInstanceSettingsChallenge_v1": {
+        "title": "MachineCommandOfIssueInstanceSettingsChallenge",
+        "description": "A machine command (instance base /v{major}/instance): one logical intent in the global receipt namespace. A template: x-factory-generic { of: MachineCommand, arg: <payload schema> }. Content-free, payload included (lint content-free-machine): protected content is referenced from an authorized tenant. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:settings:IssueInstanceSettingsChallenge:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/IssueInstanceSettingsChallenge_v1" }
+        }
+      },
+      "MachineCommandOfVerifySettingsChallenge_v1": {
+        "title": "MachineCommandOfVerifySettingsChallenge",
+        "description": "A machine command (instance base /v{major}/instance): one logical intent in the global receipt namespace. A template: x-factory-generic { of: MachineCommand, arg: <payload schema> }. Content-free, payload included (lint content-free-machine): protected content is referenced from an authorized tenant. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:settings:VerifySettingsChallenge:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/VerifySettingsChallenge_v1" }
+        }
+      },
+      "CommandOfUpdateUserSettings_v1": {
+        "title": "CommandOfUpdateUserSettings",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:settings:UpdateUserSettings:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/UpdateUserSettings_v1" }
+        }
+      },
+      "CommandOfUpdateMachineSettings_v1": {
+        "title": "CommandOfUpdateMachineSettings",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:settings:UpdateMachineSettings:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/UpdateMachineSettings_v1" }
         }
       }
     }

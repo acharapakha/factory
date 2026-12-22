@@ -6,7 +6,7 @@ import * as workflow from "@temporalio/workflow";
 type Call = (...args: unknown[]) => Promise<unknown>;
 
 /** The activities the charter declares in workflow.calls.activities. */
-export type ActivityName = "approval.request.v1" | "checkIn.assess.v1" | "effect.dispatch.v1" | "effect.probe.v1" | "effect.propose.v1" | "effect.reconcile.v1" | "gate.assess.v1" | "gate.recordAccepted.v1" | "humanDesk.requestStep.v1" | "intake.prepareAdmission.v1" | "lease.release.v1" | "pipeline.recordTransition.v1" | "releases.checkMigration.v1" | "releases.resolveItemManifest.v1" | "releases.resolveRuntime.v1" | "settings.snapshot.v1";
+export type ActivityName = "approval.request.v1" | "checkIn.assess.v1" | "effect.dispatch.v1" | "effect.probe.v1" | "effect.propose.v1" | "effect.reconcile.v1" | "gate.assess.v1" | "gate.recordAccepted.v1" | "humanDesk.requestStep.v1" | "intake.prepareAdmission.v1" | "lease.release.v1" | "pipeline.assessStage.v1" | "pipeline.recordTransition.v1" | "releases.checkMigration.v1" | "releases.resolveItemManifest.v1" | "releases.resolveRuntime.v1" | "settings.snapshot.v1";
 
 /** Runs a declared activity. */
 export function callActivity(name: ActivityName, options: workflow.ActivityOptions, ...args: unknown[]): Promise<unknown> {

@@ -1,0 +1,6 @@
+{
+  "value": {
+    "machineId": "machine-1",
+    "key": "machine.parallelism.max_sessions"
+  }
+}

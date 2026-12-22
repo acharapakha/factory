@@ -5,6 +5,7 @@
       "projectId": "proj-1",
       "assignmentId": "asg-1",
       "logicalTurnSeq": 7
-    }
+    },
+    "checkpointId": "cp-1"
   }
 }

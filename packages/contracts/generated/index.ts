@@ -47,6 +47,10 @@ export type { ScheduleDuration } from "./types/common/ScheduleDuration.ts";
 export type { Scope } from "./types/common/Scope.ts";
 export type { Text } from "./types/common/Text.ts";
 export type { TurnSeq } from "./types/common/TurnSeq.ts";
+export type { ComposeConfiguration } from "./types/configuration/ComposeConfiguration.ts";
+export type { ConfigurationPreview } from "./types/configuration/ConfigurationPreview.ts";
+export type { EnrollmentPrepare } from "./types/configuration/EnrollmentPrepare.ts";
+export type { ProjectConfiguration } from "./types/configuration/ProjectConfiguration.ts";
 export type { RecordSummaryRequest } from "./types/context/RecordSummaryRequest.ts";
 export type { RecordSummaryResult } from "./types/context/RecordSummaryResult.ts";
 export type { EffectOperation } from "./types/effects/EffectOperation.ts";
@@ -189,15 +193,30 @@ export type { BoundIntakeSignal } from "./types/pipeline/BoundIntakeSignal.ts";
 export type { CheckInAdviceAcceptedSignal } from "./types/pipeline/CheckInAdviceAcceptedSignal.ts";
 export type { CheckInAnsweredSignal } from "./types/pipeline/CheckInAnsweredSignal.ts";
 export type { CheckInTurnClosedSignal } from "./types/pipeline/CheckInTurnClosedSignal.ts";
+export type { ItemState } from "./types/pipeline/ItemState.ts";
+export type { LinkedOutcomeSignal } from "./types/pipeline/LinkedOutcomeSignal.ts";
 export type { MigrationRequiredSignal } from "./types/pipeline/MigrationRequiredSignal.ts";
+export type { OperationDecision } from "./types/pipeline/OperationDecision.ts";
+export type { OperationDecisionRequest } from "./types/pipeline/OperationDecisionRequest.ts";
 export type { OwnerCommand } from "./types/pipeline/OwnerCommand.ts";
 export type { OwnerCommandDisposition } from "./types/pipeline/OwnerCommandDisposition.ts";
 export type { PipelineApprovalResolved } from "./types/pipeline/PipelineApprovalResolved.ts";
+export type { RunWaitSignal } from "./types/pipeline/RunWaitSignal.ts";
 export type { SpawnRequestedSignal } from "./types/pipeline/SpawnRequestedSignal.ts";
+export type { StageAssessment } from "./types/pipeline/StageAssessment.ts";
+export type { StageEvidence } from "./types/pipeline/StageEvidence.ts";
+export type { StageRequest } from "./types/pipeline/StageRequest.ts";
+export type { SuccessorRequestedSignal } from "./types/pipeline/SuccessorRequestedSignal.ts";
 export type { TransitionRecordReceipt } from "./types/pipeline/TransitionRecordReceipt.ts";
 export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordRequest.ts";
+export type { Capabilities } from "./types/projects/Capabilities.ts";
 export type { CreateProjectRequest } from "./types/projects/CreateProjectRequest.ts";
+export type { NonProjectOperationId } from "./types/projects/NonProjectOperationId.ts";
+export type { ProjectCapabilities } from "./types/projects/ProjectCapabilities.ts";
 export type { ProjectCreated } from "./types/projects/ProjectCreated.ts";
+export type { ProjectLifecycleCommand } from "./types/projects/ProjectLifecycleCommand.ts";
+export type { ProjectName } from "./types/projects/ProjectName.ts";
+export type { ProjectOperationId } from "./types/projects/ProjectOperationId.ts";
 export type { Publication } from "./types/publication/Publication.ts";
 export type { PublicationDisposition } from "./types/publication/PublicationDisposition.ts";
 export type { PublicationRef } from "./types/publication/PublicationRef.ts";
@@ -209,6 +228,7 @@ export type { IngestionDisposition } from "./types/recovery/IngestionDisposition
 export type { IngestRequest } from "./types/recovery/IngestRequest.ts";
 export type { ReconciliationScope } from "./types/recovery/ReconciliationScope.ts";
 export type { AdmissionScope } from "./types/releases/AdmissionScope.ts";
+export type { ApplyMigrationRequest } from "./types/releases/ApplyMigrationRequest.ts";
 export type { ApprovalResolved } from "./types/releases/ApprovalResolved.ts";
 export type { AssessImpactRequest } from "./types/releases/AssessImpactRequest.ts";
 export type { CheckRetirementRequest } from "./types/releases/CheckRetirementRequest.ts";
@@ -229,6 +249,7 @@ export type { HealthChanged } from "./types/releases/HealthChanged.ts";
 export type { ImpactAssessment } from "./types/releases/ImpactAssessment.ts";
 export type { IncidentRecord } from "./types/releases/IncidentRecord.ts";
 export type { ItemManifest } from "./types/releases/ItemManifest.ts";
+export type { MigrationApplied } from "./types/releases/MigrationApplied.ts";
 export type { MigrationDisposition } from "./types/releases/MigrationDisposition.ts";
 export type { MigrationRequest } from "./types/releases/MigrationRequest.ts";
 export type { OverrideValidationReport } from "./types/releases/OverrideValidationReport.ts";
@@ -334,6 +355,7 @@ export type { RunTransitionRequest } from "./types/session/RunTransitionRequest.
 export type { SessionProbeRequest } from "./types/session/SessionProbeRequest.ts";
 export type { SessionProbeResult } from "./types/session/SessionProbeResult.ts";
 export type { SpawnResolvedSignal } from "./types/session/SpawnResolvedSignal.ts";
+export type { SuccessorStartedSignal } from "./types/session/SuccessorStartedSignal.ts";
 export type { TeardownRequest } from "./types/session/TeardownRequest.ts";
 export type { TeardownResult } from "./types/session/TeardownResult.ts";
 export type { TurnAbandonDisposition } from "./types/session/TurnAbandonDisposition.ts";
@@ -343,10 +365,19 @@ export type { TurnExecution } from "./types/session/TurnExecution.ts";
 export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
 export type { TurnLoss } from "./types/session/TurnLoss.ts";
 export type { TurnReservationRequest } from "./types/session/TurnReservationRequest.ts";
+export type { EffectiveSettings } from "./types/settings/EffectiveSettings.ts";
+export type { EnrollmentCheck } from "./types/settings/EnrollmentCheck.ts";
+export type { EnrollmentControl } from "./types/settings/EnrollmentControl.ts";
+export type { InstanceSettingsChallenge } from "./types/settings/InstanceSettingsChallenge.ts";
+export type { InstanceSettingsExplainRequest } from "./types/settings/InstanceSettingsExplainRequest.ts";
+export type { IssueInstanceSettingsChallenge } from "./types/settings/IssueInstanceSettingsChallenge.ts";
+export type { IssueSettingsChallenge } from "./types/settings/IssueSettingsChallenge.ts";
 export type { ItemExtensionReceipt } from "./types/settings/ItemExtensionReceipt.ts";
 export type { ItemExtensionRequest } from "./types/settings/ItemExtensionRequest.ts";
 export type { PolicyWidenDelta } from "./types/settings/PolicyWidenDelta.ts";
 export type { SettingsApplyPoint } from "./types/settings/SettingsApplyPoint.ts";
+export type { SettingsChallenge } from "./types/settings/SettingsChallenge.ts";
+export type { SettingsExplainRequest } from "./types/settings/SettingsExplainRequest.ts";
 export type { SettingsKey } from "./types/settings/SettingsKey.ts";
 export type { SettingsKeyProvenance } from "./types/settings/SettingsKeyProvenance.ts";
 export type { SettingsLayer } from "./types/settings/SettingsLayer.ts";
@@ -365,6 +396,10 @@ export type { SettingsSnapshotRequest } from "./types/settings/SettingsSnapshotR
 export type { SettingsSnapshotResult } from "./types/settings/SettingsSnapshotResult.ts";
 export type { SettingsValues } from "./types/settings/SettingsValues.ts";
 export type { SettingsWriteCommand } from "./types/settings/SettingsWriteCommand.ts";
+export type { UpdateMachineSettings } from "./types/settings/UpdateMachineSettings.ts";
+export type { UpdateProjectSettings } from "./types/settings/UpdateProjectSettings.ts";
+export type { UpdateUserSettings } from "./types/settings/UpdateUserSettings.ts";
+export type { VerifySettingsChallenge } from "./types/settings/VerifySettingsChallenge.ts";
 export type { ChangeSummary } from "./types/ship/ChangeSummary.ts";
 export type { GateAssessment } from "./types/ship/GateAssessment.ts";
 export type { GateAssessmentInput } from "./types/ship/GateAssessmentInput.ts";
@@ -372,6 +407,7 @@ export type { GateOwnerReason } from "./types/ship/GateOwnerReason.ts";
 export type { GateReasonCode } from "./types/ship/GateReasonCode.ts";
 export type { GateVerdict } from "./types/ship/GateVerdict.ts";
 export type { RecordAcceptedInput } from "./types/ship/RecordAcceptedInput.ts";
+export type { ShipPlan } from "./types/ship/ShipPlan.ts";
 export type { AssessmentOutcome } from "./types/tools/AssessmentOutcome.ts";
 export type { CheckInInput } from "./types/tools/CheckInInput.ts";
 export type { CheckInReport } from "./types/tools/CheckInReport.ts";
@@ -429,14 +465,19 @@ export type { ArchitectureOutcomeRef } from "./types/work/ArchitectureOutcomeRef
 export type { CancelWork } from "./types/work/CancelWork.ts";
 export type { Dissent } from "./types/work/Dissent.ts";
 export type { ItemLink } from "./types/work/ItemLink.ts";
+export type { ItemStatus } from "./types/work/ItemStatus.ts";
 export type { LineageGrant } from "./types/work/LineageGrant.ts";
 export type { LinkedOutcome } from "./types/work/LinkedOutcome.ts";
 export type { OutcomeInputs } from "./types/work/OutcomeInputs.ts";
 export type { PauseWork } from "./types/work/PauseWork.ts";
 export type { ResumeWork } from "./types/work/ResumeWork.ts";
+export type { RunPhase } from "./types/work/RunPhase.ts";
+export type { StageStatus } from "./types/work/StageStatus.ts";
 export type { StopWork } from "./types/work/StopWork.ts";
 export type { SubmitSteer } from "./types/work/SubmitSteer.ts";
+export type { TaskStatus } from "./types/work/TaskStatus.ts";
 export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
+export type { WorkStatus } from "./types/work/WorkStatus.ts";
 export {
   validateAttachChangedEvent,
   validateAttachClosePayload,
@@ -493,6 +534,12 @@ export {
   validateText,
   validateTurnSeq,
 } from "./validators/common.js";
+export {
+  validateComposeConfiguration,
+  validateConfigurationPreview,
+  validateEnrollmentPrepare,
+  validateProjectConfiguration,
+} from "./validators/configuration.js";
 export { validateRecordSummaryRequest, validateRecordSummaryResult } from "./validators/context.js";
 export {
   validateEffectOperation,
@@ -651,15 +698,33 @@ export {
   validateCheckInAdviceAcceptedSignal,
   validateCheckInAnsweredSignal,
   validateCheckInTurnClosedSignal,
+  validateItemState,
+  validateLinkedOutcomeSignal,
   validateMigrationRequiredSignal,
+  validateOperationDecision,
+  validateOperationDecisionRequest,
   validateOwnerCommand,
   validateOwnerCommandDisposition,
   validatePipelineApprovalResolved,
+  validateRunWaitSignal,
   validateSpawnRequestedSignal,
+  validateStageAssessment,
+  validateStageEvidence,
+  validateStageRequest,
+  validateSuccessorRequestedSignal,
   validateTransitionRecordReceipt,
   validateTransitionRecordRequest,
 } from "./validators/pipeline.js";
-export { validateCreateProjectRequest, validateProjectCreated } from "./validators/projects.js";
+export {
+  validateCapabilities,
+  validateCreateProjectRequest,
+  validateNonProjectOperationId,
+  validateProjectCapabilities,
+  validateProjectCreated,
+  validateProjectLifecycleCommand,
+  validateProjectName,
+  validateProjectOperationId,
+} from "./validators/projects.js";
 export {
   validatePublication,
   validatePublicationDisposition,
@@ -676,6 +741,7 @@ export {
 } from "./validators/recovery.js";
 export {
   validateAdmissionScope,
+  validateApplyMigrationRequest,
   validateApprovalResolved,
   validateAssessImpactRequest,
   validateCheckRetirementRequest,
@@ -696,6 +762,7 @@ export {
   validateImpactAssessment,
   validateIncidentRecord,
   validateItemManifest,
+  validateMigrationApplied,
   validateMigrationDisposition,
   validateMigrationRequest,
   validateOverrideValidationReport,
@@ -811,6 +878,7 @@ export {
   validateSessionProbeRequest,
   validateSessionProbeResult,
   validateSpawnResolvedSignal,
+  validateSuccessorStartedSignal,
   validateTeardownRequest,
   validateTeardownResult,
   validateTurnAbandonDisposition,
@@ -822,10 +890,16 @@ export {
   validateTurnReservationRequest,
 } from "./validators/session.js";
 export {
+  validateEnrollmentCheck,
+  validateEnrollmentControl,
+  validateInstanceSettingsChallenge,
+  validateIssueInstanceSettingsChallenge,
+  validateIssueSettingsChallenge,
   validateItemExtensionReceipt,
   validateItemExtensionRequest,
   validatePolicyWidenDelta,
   validateSettingsApplyPoint,
+  validateSettingsChallenge,
   validateSettingsKey,
   validateSettingsKeyProvenance,
   validateSettingsLayer,
@@ -835,7 +909,13 @@ export {
   validateSettingsSnapshotRequest,
   validateSettingsSnapshotResult,
   validateSettingsValues,
+  validateVerifySettingsChallenge,
 } from "./validators/settings.js";
+export {
+  validateEffectiveSettings,
+  validateInstanceSettingsExplainRequest,
+  validateSettingsExplainRequest,
+} from "./validators/settings-explain.js";
 export {
   validateSettingsPatch,
   validateSettingsPatchForMachine,
@@ -848,6 +928,11 @@ export {
   validateSettingsWriteCommand,
 } from "./validators/settings-patch.js";
 export {
+  validateUpdateMachineSettings,
+  validateUpdateProjectSettings,
+  validateUpdateUserSettings,
+} from "./validators/settings-write.js";
+export {
   validateChangeSummary,
   validateGateAssessment,
   validateGateAssessmentInput,
@@ -855,6 +940,7 @@ export {
   validateGateReasonCode,
   validateGateVerdict,
   validateRecordAcceptedInput,
+  validateShipPlan,
 } from "./validators/ship.js";
 export {
   validateAssessmentOutcome,
@@ -918,12 +1004,17 @@ export {
   validateCancelWork,
   validateDissent,
   validateItemLink,
+  validateItemStatus,
   validateLineageGrant,
   validateLinkedOutcome,
   validateOutcomeInputs,
   validatePauseWork,
   validateResumeWork,
+  validateRunPhase,
+  validateStageStatus,
   validateStopWork,
   validateSubmitSteer,
+  validateTaskStatus,
   validateWorkDefinition,
+  validateWorkStatus,
 } from "./validators/work.js";

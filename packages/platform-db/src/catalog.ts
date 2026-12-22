@@ -7,6 +7,7 @@ const migrator = "factory_migrator";
 
 // Test effective database privileges as well as direct memberships. Even a NOINHERIT
 // membership can provide SET ROLE. Services must own nothing anywhere in the cluster.
+// Without set_config, also behind an update of pg_settings, no SELECT can move to another project.
 const floor = `
 with roles as (select * from pg_roles where rolname=any($1::text[]))
 select session_user=$2 and current_user=$2 and current_database()=$3
@@ -14,6 +15,7 @@ select session_user=$2 and current_user=$2 and current_database()=$3
   and nullif(current_setting('app.project_id',true),'') is null
   and (select count(*) from roles)=cardinality($1::text[])
   and not exists (select from roles where not rolcanlogin or rolsuper or rolbypassrls or rolcreaterole or rolcreatedb or rolreplication)
+  and not exists (select from roles where has_function_privilege(rolname,'pg_catalog.set_config(text,text,boolean)','EXECUTE'))
   and not exists (select from pg_auth_members join roles r on r.oid in (member,roleid))
   and not exists (select from pg_parameter_acl p cross join lateral aclexplode(p.paracl) x
     where x.grantee=0 or x.grantee in (select oid from roles))

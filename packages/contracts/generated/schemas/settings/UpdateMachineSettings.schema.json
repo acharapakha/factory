@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:factory:settings:UpdateMachineSettings:1",
+  "title": "UpdateMachineSettings",
+  "description": "A revision-checked machine settings update. Proof and grant requirements follow the touched keys.",
+  "$comment": "lifecycle: draft.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["expectedRevision", "patch"],
+  "properties": {
+    "expectedRevision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "patch": {
+      "$ref": "urn:factory:settings:SettingsPatchForMachine:1"
+    },
+    "privilegedGrantRef": {
+      "$ref": "urn:factory:common:Id:1"
+    },
+    "stepUpProof": {
+      "$ref": "urn:factory:common:Id:1"
+    }
+  },
+  "allOf": [
+    {
+      "anyOf": [
+        {
+          "not": {
+            "type": "object",
+            "required": ["patch"],
+            "properties": {
+              "patch": {
+                "type": "object",
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.skills.source": true
+                    },
+                    "required": ["project.skills.source"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "pack.work_type.{id}.migrate_in_flight": true
+                    },
+                    "required": ["pack.work_type.{id}.migrate_in_flight"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "user.release.canary_scope": true
+                    },
+                    "required": ["user.release.canary_scope"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "user.release.promote_after": true
+                    },
+                    "required": ["user.release.promote_after"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "user.release.auto_rollback": true
+                    },
+                    "required": ["user.release.auto_rollback"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "intake.self_improvement.enabled": true
+                    },
+                    "required": ["intake.self_improvement.enabled"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.intake.untrusted_comments": true
+                    },
+                    "required": ["project.intake.untrusted_comments"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.release.on_partial": true
+                    },
+                    "required": ["project.release.on_partial"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.incident.auto_rollback": true
+                    },
+                    "required": ["project.incident.auto_rollback"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "channel.spawn_on_ask": true
+                    },
+                    "required": ["channel.spawn_on_ask"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.channel.steer_from_roles": true
+                    },
+                    "required": ["project.channel.steer_from_roles"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "user.attach.default_mode": true
+                    },
+                    "required": ["user.attach.default_mode"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "project.attach.interactive_allowed": true
+                    },
+                    "required": ["project.attach.interactive_allowed"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "temporal.namespace_mode": true
+                    },
+                    "required": ["temporal.namespace_mode"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "observability.capture_content": true
+                    },
+                    "required": ["observability.capture_content"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "decide.thresholds.{kind}": true
+                    },
+                    "required": ["decide.thresholds.{kind}"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "decide.ship_gate.quorum_voters": true
+                    },
+                    "required": ["decide.ship_gate.quorum_voters"]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "stepUpProof": true
+          },
+          "required": ["stepUpProof"]
+        }
+      ]
+    },
+    {
+      "anyOf": [
+        {
+          "not": {
+            "type": "object",
+            "required": ["patch"],
+            "properties": {
+              "patch": {
+                "type": "object",
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "observability.capture_content": true
+                    },
+                    "required": ["observability.capture_content"]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "decide.ship_gate.quorum_voters": true
+                    },
+                    "required": ["decide.ship_gate.quorum_voters"]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "privilegedGrantRef": true
+          },
+          "required": ["privilegedGrantRef"]
+        }
+      ]
+    }
+  ]
+}

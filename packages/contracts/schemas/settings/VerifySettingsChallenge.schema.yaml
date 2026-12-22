@@ -1,0 +1,10 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:settings:VerifySettingsChallenge:1
+title: VerifySettingsChallenge
+$comment: "lifecycle: draft."
+description: Verify the subject digest using the protected challenge and step-up headers.
+type: object
+additionalProperties: false
+required: [expectedDigest]
+properties:
+  expectedDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }

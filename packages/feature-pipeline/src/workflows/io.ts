@@ -62,7 +62,7 @@ export function declaredCalls(workflowId: string, count: () => number) {
       callActivity("releases.checkMigration.v1", CONTROL, i)) as Activity<"releases.checkMigration.v1">),
     snapshotSettings: counted(((i) =>
       callActivity("settings.snapshot.v1", CONTROL, i)) as Activity<"settings.snapshot.v1">),
-    recordTransition: counted(((i) =>
+    recordTransition: sequenced(((i) =>
       callActivity("pipeline.recordTransition.v1", CONTROL, i)) as Activity<"pipeline.recordTransition.v1">),
     releaseLeases: counted(((i) => callActivity("lease.release.v1", CONTROL, i)) as Activity<"lease.release.v1">),
     requestHumanStep: counted(((i) =>
@@ -71,6 +71,8 @@ export function declaredCalls(workflowId: string, count: () => number) {
     dispatchStep: counted(((i) => callActivity("effect.dispatch.v1", DISPATCH, i)) as Activity<"effect.dispatch.v1">),
     probeStep: counted(((i) => callActivity("effect.probe.v1", CONTROL, i)) as Activity<"effect.probe.v1">),
     reconcileStep: counted(((i) => callActivity("effect.reconcile.v1", CONTROL, i)) as Activity<"effect.reconcile.v1">),
+    assessStage: counted(((i) =>
+      callActivity("pipeline.assessStage.v1", CONTROL, i)) as Activity<"pipeline.assessStage.v1">),
     assessGate: counted(((i) => callActivity("gate.assess.v1", CONTROL, i)) as Activity<"gate.assess.v1">),
     requestApproval: counted(((i) =>
       callActivity("approval.request.v1", CONTROL, i)) as Activity<"approval.request.v1">),

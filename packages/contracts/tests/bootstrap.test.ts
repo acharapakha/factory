@@ -83,11 +83,12 @@ test("the status map answers each code with its documented status", () => {
     [
       HTTP_STATUS.access_denied,
       HTTP_STATUS.unauthenticated,
+      HTTP_STATUS.login_unavailable,
       HTTP_STATUS.client_too_old,
       HTTP_STATUS.unsupported_version,
       HTTP_STATUS.POLICY_STORE_UNAVAILABLE,
     ],
-    [404, 401, 410, 400, 503],
+    [404, 401, 503, 410, 400, 503],
   );
   const stale: Problem = {
     type: problemType("stale_revision"),
@@ -166,7 +167,7 @@ const BASELINE = "published/bootstrap/v1";
 // Why: new codes and better documentation are the only changes an old client survives; they must pass.
 test("the frozen check accepts a new code and changed documentation", () => {
   withCopy((dir) => {
-    edit(dir, "BootstrapProblem", "rate_limited]", "rate_limited, quota_exhausted]");
+    edit(dir, "BootstrapProblem", "        rate_limited,\n", "        rate_limited,\n        quota_exhausted,\n");
     edit(dir, "VersionsResponse", "description: Every major served", "description: All majors served");
     assert.deepEqual(frozen(dir), { code: 0, findings: [] });
   });
@@ -196,10 +197,10 @@ test("the frozen check rejects any other change to the bootstrap family, at each
       [schema("VersionsResponse")],
     ],
     ["nested field", (d) => edit(d, "VersionsResponse", "minItems: 1", "minItems: 0"), [schema("VersionsResponse")]],
-    ["removed code", (d) => edit(d, "BootstrapProblem", ", rate_limited]", "]"), [schema("BootstrapProblem")]],
+    ["removed code", (d) => edit(d, "BootstrapProblem", "        rate_limited,\n", ""), [schema("BootstrapProblem")]],
     [
       "new code outside the code pattern",
-      (d) => edit(d, "BootstrapProblem", "rate_limited]", "rate_limited, bad-code]"),
+      (d) => edit(d, "BootstrapProblem", "        rate_limited,\n", "        rate_limited,\n        bad-code,\n"),
       [schema("BootstrapProblem")],
     ],
     [
