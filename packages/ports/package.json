@@ -1,0 +1,15 @@
+{
+  "name": "@acharapakha/factory-ports",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The contracts in front of every replaceable external product, one entry point per port, with conformance suites.",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "exports": {
+    "./secret-store": "./src/secret-store/index.ts",
+    "./secret-store/conformance": "./src/secret-store/conformance.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}
