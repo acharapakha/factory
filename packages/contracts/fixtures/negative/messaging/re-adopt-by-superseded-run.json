@@ -1,0 +1,50 @@
+{
+  "description": "Run 1 to run 2 to run 3, then run 2 again: the stored row is held by run 3 and a fence of the superseded run 2 adopts it",
+  "rejectedBy": "fence-advances",
+  "stored": {
+    "requestIdentity": {
+      "logicalTurn": {
+        "projectId": "proj-1",
+        "assignmentId": "asg-1",
+        "logicalTurnSeq": 7
+      },
+      "publicationSlot": 0
+    },
+    "inputDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "proposalRef": "prop-1",
+    "state": "staged",
+    "originatingFence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 0
+    },
+    "adoptedFence": {
+      "runId": "run-3",
+      "attemptId": "att-7",
+      "generation": 0
+    }
+  },
+  "adopted": {
+    "requestIdentity": {
+      "logicalTurn": {
+        "projectId": "proj-1",
+        "assignmentId": "asg-1",
+        "logicalTurnSeq": 7
+      },
+      "publicationSlot": 0
+    },
+    "inputDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "proposalRef": "prop-1",
+    "state": "staged",
+    "originatingFence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 0
+    },
+    "adoptedFence": {
+      "runId": "run-2",
+      "attemptId": "att-6",
+      "generation": 4
+    }
+  }
+}

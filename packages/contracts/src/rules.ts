@@ -529,8 +529,8 @@ const ADOPTION_FIELDS: ReadonlySet<string> = new Set(["state", "adoptedFence"]);
 /**
  * Compares a stored staged request with the form an adoption would store. Adoption takes a still-staged row and
  * changes nothing but adoptedFence. A row may be adopted again in a later recovery, but only by a strictly newer
- * fence: another attempt than every earlier one, a higher generation within a run, and never a run the row has
- * left (rules adoption-from-staged, adoption-keeps-request, fence-advances). Both rows have passed their schema check.
+ * fence: another attempt than every earlier one and a higher generation within a run. A row changes run at most
+ * once; after that only the run holding it adopts it again, so a run it has left never does (rules adoption-from-staged, adoption-keeps-request, fence-advances). Both rows have passed their schema check.
  */
 export function checkStagedAdoption(stored: StagedRequest, adopted: StagedRequest): RuleViolation[] {
   const out: RuleViolation[] = [];
@@ -550,12 +550,16 @@ export function checkStagedAdoption(stored: StagedRequest, adopted: StagedReques
   }
   const next = adopted.adoptedFence;
   const earlier = [stored.originatingFence, ...(stored.adoptedFence === undefined ? [] : [stored.adoptedFence])];
-  const left = stored.adoptedFence !== undefined && stored.adoptedFence.runId !== stored.originatingFence.runId;
+  // Generations count per run, so fences of different runs have no order. A row keeps only its originating and
+  // latest fence; it may therefore change run once, and after that only the run holding it adopts it again.
+  // Otherwise a run the row passed through and left (now terminal) could not be told from a new one.
+  const latest = stored.adoptedFence ?? stored.originatingFence;
+  const moved = latest.runId !== stored.originatingFence.runId;
   const what =
     next === undefined || earlier.some((fence) => sameJson(fence, next))
       ? "adoption records no new adoptedFence"
-      : left && next.runId === stored.originatingFence.runId
-        ? `run ${next.runId} adopts a row its successor run already adopted`
+      : moved && next.runId !== latest.runId
+        ? `run ${next.runId} adopts a row that already moved from run ${stored.originatingFence.runId} to run ${latest.runId}; only run ${latest.runId} adopts it again`
         : earlier.map((fence) => fenceAdvances(fence, next)).find((v) => v !== undefined);
   if (what !== undefined) out.push({ rule: "fence-advances", path: "/adoptedFence", what });
   return out;

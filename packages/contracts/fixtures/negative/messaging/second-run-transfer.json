@@ -1,0 +1,50 @@
+{
+  "description": "A row already moved to run 2 moves again to run 3, which would lose run 2 from its history",
+  "rejectedBy": "fence-advances",
+  "stored": {
+    "requestIdentity": {
+      "logicalTurn": {
+        "projectId": "proj-1",
+        "assignmentId": "asg-1",
+        "logicalTurnSeq": 7
+      },
+      "publicationSlot": 0
+    },
+    "inputDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "proposalRef": "prop-1",
+    "state": "staged",
+    "originatingFence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 0
+    },
+    "adoptedFence": {
+      "runId": "run-2",
+      "attemptId": "att-5",
+      "generation": 0
+    }
+  },
+  "adopted": {
+    "requestIdentity": {
+      "logicalTurn": {
+        "projectId": "proj-1",
+        "assignmentId": "asg-1",
+        "logicalTurnSeq": 7
+      },
+      "publicationSlot": 0
+    },
+    "inputDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "proposalRef": "prop-1",
+    "state": "staged",
+    "originatingFence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 0
+    },
+    "adoptedFence": {
+      "runId": "run-3",
+      "attemptId": "att-7",
+      "generation": 0
+    }
+  }
+}
