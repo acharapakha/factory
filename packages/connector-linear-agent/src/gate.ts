@@ -1,0 +1,44 @@
+// Decides about each tool call before it runs. Claude Code starts this file as a hook, with the tool's name, the
+// digest of its arguments and a file that does not exist yet. The first exact call creates the file and is allowed.
+// Nothing else allows a call, so without this file's word, or when anything goes wrong here, it is refused.
+
+import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { text } from "node:stream/consumers";
+
+/** The built-in tool that fetches a tool's description. It changes nothing, so it is not counted. */
+export const LOADER = "ToolSearch";
+const REFUSED = 2;
+
+/** JSON with sorted keys, so that the order in which the model writes them does not matter. */
+export function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (typeof value !== "object" || value === null) return JSON.stringify(value) ?? "null";
+  const entries = Object.entries(value)
+    .filter(([, item]) => item !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`);
+  return `{${entries.join(",")}}`;
+}
+export const digest = (args: unknown): string => createHash("sha256").update(canonical(args)).digest("hex");
+
+const ALLOW = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" } };
+
+/** Returns the permission for the first call of the one tool with the exact arguments, and throws for any other. */
+function admit(hookInput: string, tool: string, expected: string, onceFile: string): string {
+  const call: { tool_name?: unknown; tool_input?: unknown } = JSON.parse(hookInput);
+  if (call.tool_name === LOADER) return "";
+  if (call.tool_name !== tool || digest(call.tool_input) !== expected) throw new Error("this is not the given call");
+  writeFileSync(onceFile, "", { flag: "wx" });
+  return JSON.stringify(ALLOW);
+}
+
+if (import.meta.main) {
+  try {
+    const [tool = "", expected = "", onceFile = ""] = process.argv.slice(2);
+    process.stdout.write(admit(await text(process.stdin), tool, expected, onceFile));
+  } catch {
+    process.stderr.write("Refused: only the one given call may run, once. Stop now.");
+    process.exitCode = REFUSED;
+  }
+}
