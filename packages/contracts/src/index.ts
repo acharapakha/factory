@@ -38,6 +38,14 @@ export {
 } from "./rules.ts";
 export { settingsApplyPoint } from "./settings.ts";
 export { checkSignal, SignalContractError } from "./signal.ts";
+export {
+  type ContractValidationResult,
+  type RegisteredSchemaId,
+  type ServedToolName,
+  validateContract,
+  validateToolInput,
+  validateToolOutput,
+} from "./validate.ts";
 
 /** Convert a canonical wire instant to whole UTC milliseconds. */
 export function epochMilliseconds(value: string): number | undefined {

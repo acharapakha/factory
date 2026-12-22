@@ -1,7 +1,7 @@
 ---
 kind: kernel
 name: kernel
-purpose: Shared value types every unit may use, with no logic and no dependencies.
+purpose: Shared value types and pure transition helpers with no dependencies.
 owner: core
 imports: []
 external: []
@@ -9,17 +9,19 @@ external: []
 
 # kernel (module)
 
-The few value types that every unit needs and that carry no business rules: branded identifiers, `Result`, the generic `Transition` shape of a pure state machine, and the `Clock` and `Random` interfaces. It exists so pure code can be typed alike without depending on each other.
+Kernel provides branded identifiers, `Result`, the pure `Transition` type and its table-driven helper, and the `Clock` and `Random` interfaces. Domains supply their own tables, guards and builders.
 
 ## Boundary
 
-- **Owns:** branded ID types (`ProjectId`, `ItemId`, `AssignmentId`, `RunId`, `AttemptId`, `TurnSeq`, `CommandId`), `Result`, `Transition`, `Instant`, `Clock`, `Random`.
+- **Owns:** branded ID types (`ProjectId`, `ItemId`, `AssignmentId`, `RunId`, `AttemptId`, `TurnSeq`, `CommandId`), `Result`, `Transition`, the table-driven `machine` helper, `Instant`, `Clock`, `Random`.
 - **Does not own:** any validation of wire data (`contracts`), any business state (domains), any implementation of `Clock` or `Random` (apps bind them).
 - **May import:** nothing.
 
 ## Interface
 
-- Types only, plus `ok(value)` and `err(error)` constructors for `Result`.
+- Entry `.` exposes the types below and the `ok(value)` and `err(error)` constructors for `Result`.
+- `machine(step, guards, build, after?)` binds a generated transition table to its guards and builders. When no transition fires, it returns `InvalidTransition` with the original state and event. An optional `after` callback appends effects after the builder's effects.
+- `Builders` requires a builder per transition ID and narrows its state, event and target from that ID. `Step` represents the builder's state and effects. `Each` and `EachType` construct tagged state and event unions.
 - IDs are created only by `contracts` validators or by persistence; a branded ID is never built from an unchecked string.
 
 ```ts

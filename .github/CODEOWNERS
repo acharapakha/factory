@@ -13,4 +13,6 @@
 /packages/contracts/published/** @acharapakha
 /packages/contracts/scripts/frozen.ts @acharapakha
 /packages/contracts/settings/keys.yaml @acharapakha
+/packages/contracts/src/rules-pack.ts @acharapakha
+/packages/pack-core/** @acharapakha
 /scripts/public-text.ts @acharapakha

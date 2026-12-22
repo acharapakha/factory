@@ -9,12 +9,16 @@ import {
   type RunId,
   validateId,
 } from "@acharapakha/factory-contracts";
-import { err, ok, type Transition } from "@acharapakha/factory-kernel";
-import { type Builder, type InvalidTransition, machine, type Next } from "./machine.ts";
 import {
-  type EventOf,
-  type FromOf,
-  type ToOf,
+  type Builders,
+  err,
+  type InvalidTransition,
+  machine,
+  ok,
+  type Step,
+  type Transition,
+} from "@acharapakha/factory-kernel";
+import {
   type VerificationLeaseGuard,
   type VerificationLeaseTransitionId,
   verificationLeaseStep,
@@ -304,7 +308,7 @@ function release(
   releaseReason: UntimedRelease,
   name: LeaseFact = "lease_release_pending",
   fence = false,
-): Next<Pending, LeaseEffect> {
+): Step<Pending, LeaseEffect> {
   return {
     state: {
       ...pending(s),
@@ -315,7 +319,7 @@ function release(
   };
 }
 
-function resetting(s: Slot, e: Claim & { readonly now: number }): Next<Resetting, LeaseEffect> {
+function resetting(s: Slot, e: Claim & { readonly now: number }): Step<Resetting, LeaseEffect> {
   return {
     state: {
       ...at(s),
@@ -329,15 +333,7 @@ function resetting(s: Slot, e: Claim & { readonly now: number }): Next<Resetting
   };
 }
 
-type Build<K extends VerificationLeaseTransitionId> = Builder<
-  LeaseState,
-  LeaseEvent,
-  LeaseEffect,
-  FromOf<K>,
-  EventOf<K>,
-  ToOf<K>
->;
-const build: { [K in VerificationLeaseTransitionId]: Build<K> } = {
+const build: Builders<LeaseState, LeaseEvent, LeaseEffect, VerificationLeaseTransitionId> = {
   "held_by_run.lease_renewed.held_by_run": (s, e) => ({
     state: { ...s, expiresAt: e.newExpiresAt },
     effects: [{ kind: "update_expiry", expiresAt: e.newExpiresAt }, fact("lease_renewed")],
