@@ -6,7 +6,7 @@ import type {
   CheckInTrigger,
   ImplementedActivity,
 } from "@acharapakha/factory-contracts";
-import { implementActivity, registerActivities, validateContract } from "@acharapakha/factory-contracts";
+import { implementActivity, registerActivities } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { activities } from "@acharapakha/factory-contracts/temporal";
 import { ApplicationFailure } from "@temporalio/activity";
@@ -20,9 +20,6 @@ function invalidRequest(message: string): never {
 }
 
 export function prepareCheckIn(input: CheckInOccurrence): CheckInPreparation {
-  if (!validateContract("urn:factory:check-in:CheckInOccurrence:1", input).ok) {
-    invalidRequest("Invalid check-in occurrence");
-  }
   if (UNWAIVABLE_TRIGGERS.has(input.trigger)) {
     invalidRequest(`Check-in trigger "${input.trigger}" cannot be waived without stored check-in handling`);
   }
@@ -44,9 +41,6 @@ export function prepareCheckIn(input: CheckInOccurrence): CheckInPreparation {
 }
 
 export function assessCheckIn(input: AssessmentInput): AssessmentOutcome {
-  if (!validateContract("urn:factory:check-in:AssessmentInput:1", input).ok) {
-    invalidRequest("Invalid check-in assessment input");
-  }
   if (UNWAIVABLE_TRIGGERS.has(input.trigger)) {
     invalidRequest(`Check-in trigger "${input.trigger}" cannot be assessed as continue without stored evidence`);
   }

@@ -3,7 +3,7 @@ import type {
   LeaseReleaseActivityInput,
   LeaseReleaseDisposition,
 } from "@acharapakha/factory-contracts";
-import { implementActivity, registerActivities, validateContract } from "@acharapakha/factory-contracts";
+import { implementActivity, registerActivities } from "@acharapakha/factory-contracts";
 import { activities } from "@acharapakha/factory-contracts/temporal";
 import { ApplicationFailure } from "@temporalio/activity";
 
@@ -14,9 +14,6 @@ function invalidRequest(message: string): never {
 }
 
 export function releaseLeases(input: LeaseReleaseActivityInput): LeaseReleaseDisposition {
-  if (!validateContract("urn:factory:resources:LeaseReleaseActivityInput:1", input).ok) {
-    invalidRequest("Invalid lease release request");
-  }
   if (input.leaseId !== undefined || input.reason === "holder_released") {
     invalidRequest("Targeted lease release cannot be verified while no leases are stored");
   }

@@ -21,9 +21,6 @@ function invalidRequest(message: string): never {
 }
 
 export function quotaState(input: QuotaQuery, options?: AccountingOptions): QuotaState {
-  if (!validateContract("urn:factory:usage:QuotaQuery:1", input).ok) {
-    invalidRequest("Invalid quota query");
-  }
   const observedAt = options?.now ? options.now() : new Date().toISOString();
   if (!validateContract("urn:factory:common:Instant:1", observedAt).ok) {
     invalidRequest("Clock did not produce a canonical UTC instant");
@@ -44,9 +41,6 @@ export function quotaState(input: QuotaQuery, options?: AccountingOptions): Quot
 }
 
 export function observe(input: QuotaObservation): ObservationDisposition {
-  if (!validateContract("urn:factory:usage:QuotaObservation:1", input).ok) {
-    invalidRequest("Invalid quota observation");
-  }
   return {
     variant: "accepted",
     revision: 0,

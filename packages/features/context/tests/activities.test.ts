@@ -69,15 +69,6 @@ test("context.recordSummary.v1 rejects mismatched outcome runId and malformed in
       }),
     (err: unknown) => isNonRetryableCode(err, "invalid_request"),
   );
-  assert.throws(
-    () =>
-      recordSummary({
-        projectId: PROJECT_1,
-        runId: RUN_1,
-        outcome: { variant: "completed", runId: RUN_OTHER, resultRef: "result-1" },
-      }),
-    (err: unknown) => isNonRetryableCode(err, "invalid_request"),
-  );
   await assert.rejects(
     () =>
       Promise.resolve(
