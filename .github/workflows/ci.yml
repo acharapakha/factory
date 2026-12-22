@@ -7,7 +7,7 @@ name: ci
 #                 typecheck → test → build → smoke
 #   audit (lockfile only, runs at once)
 #   prepare ── local-stack (only when deploy/local, dependabot.yml or this file changed)
-#   prepare ── images (only when images/ or this file changed): build the sandbox images,
+#   prepare ── images (only when images/, its toolchain inputs or this file changed): build the sandbox images,
 #              start each with its container profile and check it from inside
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
 #   run built and smoke-tested, when its version is not on npm yet)
@@ -61,7 +61,8 @@ jobs:
           else
             echo "local-stack=false" >> "$GITHUB_OUTPUT"
           fi
-          if grep -qE '^(images/|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
+          # images: its files, plus what its typecheck and setup read.
+          if grep -qE '^(images/|tsconfig\.base\.json$|package\.json$|pnpm-lock\.yaml$|\.nvmrc$|\.github/actions/setup/|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
             echo "images=true" >> "$GITHUB_OUTPUT"
           else
             echo "images=false" >> "$GITHUB_OUTPUT"

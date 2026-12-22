@@ -18,10 +18,10 @@
     "cpus": 2
   },
   "network": {
-    "$comment": "One internal network per run; its only peer is the proxy, addressed by IP. No resolver: the proxy resolves names (SR-09).",
+    "$comment": "One internal network per run; its only peer is the proxy, addressed by IP. No upstream resolver: Docker's embedded resolver answers only names on this network, and the proxy resolves everything else (SR-09).",
     "mode": "per-run-internal",
     "name": "sandbox-run-{runId}",
-    "dns": "none"
+    "dns": "no-upstream"
   },
   "hostname": "sandbox",
   "entrypoint": "/usr/local/bin/sandbox-entry",

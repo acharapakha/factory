@@ -69,6 +69,7 @@ process.stdout.write(
     },
     pidsMax: read("/sys/fs/cgroup/pids.max"),
     memoryMax: read("/sys/fs/cgroup/memory.max"),
+    cpuMax: read("/sys/fs/cgroup/cpu.max"),
     setid: setid.stdout.split("\n").filter(Boolean),
   })}\n`,
 );

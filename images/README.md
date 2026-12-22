@@ -9,8 +9,8 @@ The containers agent CLIs run in (P04 §7). `images/` is not a pnpm workspace.
 | `sandbox-claude` | Claude Code                                                                                                                   | version and integrity in `package-lock.json` (`npm ci`)                  | `DISABLE_AUTOUPDATER=1`                                              |
 | `sandbox-codex`  | Codex                                                                                                                         | version and integrity in `package-lock.json` (`npm ci`)                  | `check_for_update_on_startup = false` in the rewritten `config.toml` |
 
-- `sandbox-base/profile.json` is the container profile every image runs with: read-only root, `/tmp` tmpfs, all capabilities dropped, `no-new-privileges`, default seccomp, limits, one internal network per run with no resolver for outside names, the environment allowlist, the mount rule and the rewrite hook.
-- No image contains a credential, a login or a home. Homes, the workspace and the CA bundle are mounted per run.
+- `sandbox-base/profile.json` is the container profile every image runs with: read-only root, `/tmp` tmpfs, all capabilities dropped, `no-new-privileges`, default seccomp, limits, one internal network per run with no resolver for outside names (Docker's embedded resolver still answers names on that network), the environment allowlist, the mount rule and the rewrite hook.
+- No image contains a credential, a login or a session. The home, the workspace and the CA bundle are mounted per run.
 - `harness/` in each CLI image holds the config files `sandbox-entry` restores in `$HOME` before every process start.
 
 ```sh

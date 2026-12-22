@@ -7,9 +7,12 @@
 # agent planted on the path is removed, never followed.
 set -eu
 templates=/etc/factory/harness
-find "$templates" -type f | while IFS= read -r rel; do
+# A command substitution, not a pipe: if find fails, set -e stops here and nothing starts.
+files=$(find "$templates" -type f)
+# Template paths are image-controlled and contain no spaces or glob characters.
+for rel in $files; do
   rel=${rel#"$templates"/}
-  dest=$HOME
+  dest=${HOME:?}
   # Walk the parent directories: a symlink or a file where a directory belongs is replaced.
   for part in $(dirname "$rel" | tr '/' ' '); do
     [ "$part" = . ] && continue
@@ -17,7 +20,7 @@ find "$templates" -type f | while IFS= read -r rel; do
     if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -d "$dest" ]; }; then rm -rf "$dest"; fi
     [ -d "$dest" ] || mkdir "$dest"
   done
-  rm -rf "$HOME/$rel"
+  rm -rf "${HOME:?}/${rel:?}"
   cp "$templates/$rel" "$HOME/$rel"
 done
 # sh exports PWD; the environment must stay exactly the allowlist (profile.json).

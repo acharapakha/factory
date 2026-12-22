@@ -4,7 +4,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -59,6 +68,7 @@ interface ProbeReport {
   readonly dns: Readonly<Record<"system" | "embedded" | "public", unknown>>;
   readonly pidsMax: string;
   readonly memoryMax: string;
+  readonly cpuMax: string;
   readonly setid: readonly string[];
 }
 
@@ -117,6 +127,13 @@ const runArgs = (image: ImageName, mode: Mode, values: Env): string[] => [
   "-",
 ];
 
+/** Docker's memory size ("4g") in bytes. */
+const bytes = (size: string): number => {
+  const match = /^(\d+)([kmg])$/.exec(size);
+  if (match === null) throw new Error(`unsupported memory size in profile: ${size}`);
+  return Number(match[1]) * 1024 ** ("kmg".indexOf(match[2] ?? "") + 1);
+};
+
 const runId = randomUUID().slice(0, 8);
 const root = mkdtempSync(join(tmpdir(), "sandbox-test-"));
 const probe = readFileSync(join(imagesDir, "test", "probe.mjs"), "utf8");
@@ -174,13 +191,26 @@ for (const image of IMAGES) {
       // a resolver for chosen names (SR-09), an inherited environment (SR-01) or an
       // extra mount (A8 §3.5) would each open a credential vector of §8.
       test(`${mode}: the profile holds from inside the container`, () => {
-        dir(join(root, "runs", runId, "workspace"));
+        const workspace = dir(join(root, "runs", runId, "workspace"));
         const home = dir(join(root, "homes", image, assignmentId));
         writeFileSync(values.caBundle ?? "", "test bundle, not a certificate\n");
         // An agent's earlier edit to each rewritten config file, which must not survive a start.
+        // native_isolated runs plant an edited file; proxy_injected runs plant the file's top
+        // directory as a symlink into the workspace, which the hook must remove, not follow.
+        const decoys: string[] = [];
         for (const file of profile.configRewrite.files[image]) {
-          dir(dirname(join(home, file)));
-          writeFileSync(join(home, file), "mutated by the agent\n", { mode: 0o666 });
+          if (mode === "native_isolated") {
+            dir(dirname(join(home, file)));
+            writeFileSync(join(home, file), "mutated by the agent\n", { mode: 0o666 });
+          } else {
+            const [top = "", ...rest] = file.split("/");
+            const decoy = `decoy-${image}-${top}`;
+            const decoyFile = join(workspace, decoy, ...rest);
+            dir(dirname(decoyFile));
+            writeFileSync(decoyFile, "planted by the agent\n", { mode: 0o666 });
+            symlinkSync(`/workspace/${decoy}`, join(home, top));
+            decoys.push(decoyFile);
+          }
         }
 
         const report: ProbeReport = JSON.parse(docker(runArgs(image, mode, values), probe));
@@ -195,7 +225,8 @@ for (const image of IMAGES) {
         assert.equal(report.seccomp, "2", "the default seccomp filter is on");
         assert.deepEqual(report.setid, []);
         assert.equal(report.pidsMax, String(profile.limits.pids));
-        assert.equal(report.memoryMax, String(4 * 1024 ** 3));
+        assert.equal(report.memoryMax, String(bytes(profile.limits.memory)));
+        assert.equal(report.cpuMax, `${profile.limits.cpus * 100_000} 100000`);
 
         for (const [resolver, answer] of Object.entries(report.dns)) {
           assert.match(String(answer), /^no answer: /, `the ${resolver} resolver answered example.com`);
@@ -209,8 +240,17 @@ for (const image of IMAGES) {
         }
 
         // Bind mounts and tmpfs outside the kernel's own /proc, /sys and /dev trees.
+        // Under /proc, /sys and /dev only the kernel's own filesystems may appear (a bind
+        // mount there, such as a socket or a host path, has its host's type and fails).
+        const kernelTree = (m: { readonly mountPoint: string }) => /^\/(proc|sys|dev)(\/|$)/.test(m.mountPoint);
+        const kernelTypes = new Set(["proc", "sysfs", "cgroup", "cgroup2", "devpts", "mqueue", "tmpfs"]);
+        assert.deepEqual(
+          report.mounts.filter((m) => kernelTree(m) && !kernelTypes.has(m.fsType)),
+          [],
+          "unexpected mount under /proc, /sys or /dev",
+        );
         const visible = report.mounts
-          .filter((m) => !/^\/(proc|sys|dev)(\/|$)/.test(m.mountPoint) && m.mountPoint !== "/")
+          .filter((m) => !kernelTree(m) && m.mountPoint !== "/")
           .map((m) => m.mountPoint)
           .sort();
         const rule = [
@@ -230,6 +270,13 @@ for (const image of IMAGES) {
             readFileSync(join(imagesDir, image, "harness", file), "utf8"),
             `${file} was not rewritten before the process started`,
           );
+          assert.ok(
+            lstatSync(join(home, file.split("/")[0] ?? "")).isDirectory(),
+            `${file}: a planted symlink survived`,
+          );
+        }
+        for (const decoy of decoys) {
+          assert.equal(readFileSync(decoy, "utf8"), "planted by the agent\n", `${decoy} was written through a symlink`);
         }
       });
     }
