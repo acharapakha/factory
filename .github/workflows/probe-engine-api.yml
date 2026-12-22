@@ -27,6 +27,7 @@ jobs:
         run: node poc/engine-api/probe.ts /var/run/docker.sock probe-engine-api-base:local
       # Older engines in containers, networks only: which release first knows the isolated gateway mode.
       - name: older engines
+        if: always()
         run: |
           try() {
             dir=$(mktemp -d)

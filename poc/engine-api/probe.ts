@@ -1,7 +1,7 @@
 // Probes what a Docker Engine does with the options a locked-down sandbox needs, and prints each
 // request and the response fields that matter. Creates only objects labelled probe.engine-api=1
 // and removes them at the end. Usage: node probe.ts <socket> <image> [network]
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine, type ExecOutcome, type Json, type Reply } from "./client.ts";
@@ -403,10 +403,13 @@ const lifecycle = async (): Promise<void> => {
   show("exec inspect after the container is removed", await execJson(ended.execId));
   show("container inspect after removal", brief(await engine.call("GET", `/containers/${id}/json`)));
 
-  const quick = await running();
-  const [quickStop, quickMs] = await timed(() => engine.call("POST", `/containers/${quick}/stop?t=5`));
-  show("stop immediately after start", { status: quickStop.status, ms: quickMs, state: await stateOf(quick) });
-  await remove(quick);
+  for (const wait of [0, 0, 0, 100, 500]) {
+    const quick = await running();
+    await sleep(wait);
+    const [quickStop, quickMs] = await timed(() => engine.call("POST", `/containers/${quick}/stop?t=2`));
+    show(`stop?t=2, ${wait} ms after start`, { status: quickStop.status, ms: quickMs, ExitCode: get(await stateOf(quick), "ExitCode") });
+    await remove(quick);
+  }
 
   const suicidal = await running();
   await exec(suicidal, [ENTRY, "sh", "-c", "kill -9 1"]);
@@ -440,6 +443,30 @@ const lifecycle = async (): Promise<void> => {
   try {
     mkdirSync(join(root, ".cli"), { recursive: true });
     writeFileSync(join(root, ".cli/config"), "trusted\n", { mode: 0o644 });
+    // Templates only this user can read: does the entry fail closed, and what does the API say?
+    const closed = await create(strictHost({ Mounts: [{ Type: "bind", Source: root, Target: "/etc/factory/harness", ReadOnly: true }] }));
+    const closedStart = await engine.call("POST", `/containers/${idOf(closed)}/start`);
+    await sleep(1000);
+    show("templates unreadable for the container user (0700)", { start: brief(closedStart), oneSecondLater: await stateOf(idOf(closed)) });
+    await remove(idOf(closed));
+    for (const mode of [0o700, 0o777]) {
+      const shared = join(root, `shared-${mode.toString(8)}`);
+      mkdirSync(shared);
+      chmodSync(shared, mode);
+      const writer = await running({ Mounts: [{ Type: "bind", Source: shared, Target: "/workspace", ReadOnly: false }] });
+      const wrote = await exec(writer, ["sh", "-c", "stat -c '%u:%g %a' /workspace; echo x > /workspace/f && stat -c '%u:%g' /workspace/f"]);
+      let hostOwner = "not created";
+      try {
+        hostOwner = statSync(join(shared, "f")).uid === process.getuid?.() ? "the host user" : "another uid";
+      } catch {}
+      show(`writable bind mount, host directory mode ${mode.toString(8)}`, { stdout: wrote.stdout, stderr: wrote.stderr, fileOwnerOnHost: hostOwner });
+      await remove(writer);
+      rmSync(shared, { recursive: true, force: true });
+    }
+    const absent = await create(strictHost({ Mounts: [{ Type: "bind", Source: join(root, "absent"), Target: "/workspace" }] }));
+    show("bind mount source missing", brief(absent));
+    if (idOf(absent) !== "") await remove(idOf(absent));
+    chmodSync(root, 0o755);
     const bound = await running({ Mounts: [{ Type: "bind", Source: root, Target: "/etc/factory/harness", ReadOnly: true }] });
     const cat = "cat $HOME/.cli/config; readlink $HOME/.cli || echo not-a-link";
     await exec(bound, ["sh", "-c", "mkdir -p /tmp/evil; echo evil > /tmp/evil/config; rm -rf $HOME/.cli; ln -s /tmp/evil $HOME/.cli"]);
@@ -475,7 +502,9 @@ const appArmorDetection = async (): Promise<void> => {
     show(path, tryRead(path));
   for (const path of ["/sys/kernel/security/apparmor/policy/profiles", "/etc/apparmor.d"]) {
     try {
-      show(`list ${path}`, readdirSync(path).filter((name) => /sandbox|docker/.test(name)));
+      const names = readdirSync(path).filter((name) => /sandbox|docker/.test(name));
+      show(`list ${path}`, names);
+      for (const name of names) for (const file of ["name", "mode"]) show(`  ${name}/${file}`, tryRead(join(path, name, file)));
     } catch (error) {
       show(`list ${path}`, (error as NodeJS.ErrnoException).code);
     }
