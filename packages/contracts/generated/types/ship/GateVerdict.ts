@@ -1,23 +1,28 @@
 import type { Id } from "../common/Id.ts";
+import type { ApprovalScope } from "../security/ApprovalScope.ts";
+import type { GateOwnerReason } from "../ship/GateOwnerReason.ts";
+import type { GateReasonCode } from "../ship/GateReasonCode.ts";
 
 /**
- * The result of gate.assess.v1: the gate passed, failed with a reason code, or needs the owner (an advisory-only assessment of tainted input, an abstention, a single voter or a disagreement).
+ * The result of gate.assess.v1: the gate passed, failed with a reason code, or requires an owner decision with every reason that fired and the complete approval scope (rule gate-approval-bound in src/rules-ship.ts).
  */
 export type GateVerdict =
   | {
       variant: "passed";
-      findingRefs: Id[];
+      assessmentRef: Id;
       ballotSetRef?: Id;
     }
   | {
       variant: "failed";
-      reasonCode: string;
-      findingRefs: Id[];
-      ballotSetRef?: Id;
+      assessmentRef: Id;
+      reasonCode: GateReasonCode;
     }
   | {
       variant: "owner_required";
-      reason: "tainted_advisory" | "abstention" | "single_voter" | "disagreement";
-      approvalScopeRef: Id;
-      ballotSetRef?: Id;
+      assessmentRef: Id;
+      /**
+       * @minItems 1
+       */
+      reasons: GateOwnerReason[];
+      approvalScope: ApprovalScope;
     };

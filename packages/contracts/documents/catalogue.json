@@ -307,6 +307,12 @@
       "major": 1,
       "digest": "sha256:44daa06f8ba120afa3605d8029ebd95c519b5002bbfae996032991eb5128c55a"
     },
+    "urn:factory:effects:StepScopeFacts:1": {
+      "family": "effects",
+      "name": "StepScopeFacts",
+      "major": 1,
+      "digest": "sha256:aa24fe2709d4a086bfba25dd2c77173b9a0c44aacdc7824bf957c78c301e3efa"
+    },
     "urn:factory:events:Aggregate:1": {
       "family": "events",
       "name": "Aggregate",
@@ -822,6 +828,12 @@
       "name": "OwnerCommandDisposition",
       "major": 1,
       "digest": "sha256:027068874aa2a7e30ffdf4e2984e637e597c9e29b62722909dd0761870ed1cfa"
+    },
+    "urn:factory:pipeline:PipelineApprovalResolved:1": {
+      "family": "pipeline",
+      "name": "PipelineApprovalResolved",
+      "major": 1,
+      "digest": "sha256:4b484e23a5d52517d33530fe8642a4fba76022c82e64ce7c0ceeb30ec58ea512"
     },
     "urn:factory:pipeline:TransitionRecordReceipt:1": {
       "family": "pipeline",
@@ -1427,7 +1439,7 @@
       "family": "security",
       "name": "AcceptedRevision",
       "major": 1,
-      "digest": "sha256:524b48218bc19c7ca606b9b406ae5295f11b8a0a52a7709da27c91f6d9a7f4ff"
+      "digest": "sha256:1b416011ce40c4806d80a7a918811424f8adf24c8df35c8e0dd0f5d100719cdb"
     },
     "urn:factory:security:ApprovalEvidenceBundle:1": {
       "family": "security",
@@ -1445,7 +1457,7 @@
       "family": "security",
       "name": "ApprovalScope",
       "major": 1,
-      "digest": "sha256:3d913a0cf1b65a22175bfb860d79b545b98224e1e0a4f5164c98581425d28690"
+      "digest": "sha256:d265ee7395c1ca33a940b2c44ce4ea167271d497b38e3b0e786cd1241f8d3cf8"
     },
     "urn:factory:security:ApprovalStepScope:1": {
       "family": "security",
@@ -1741,17 +1753,47 @@
       "major": 1,
       "digest": "sha256:4e4e2096a46d40ba8dc47c4927e72f67507231b8665c3fe00cea9997c7386264"
     },
+    "urn:factory:ship:ChangeSummary:1": {
+      "family": "ship",
+      "name": "ChangeSummary",
+      "major": 1,
+      "digest": "sha256:49f43ad6ff5f4fee1ab869095e44349dcee46f3812fbc4bb0c3521c922951941"
+    },
+    "urn:factory:ship:GateAssessment:1": {
+      "family": "ship",
+      "name": "GateAssessment",
+      "major": 1,
+      "digest": "sha256:58679503516f4104e3a8576da39b9a9bfa2041acf5f9cdda64fcc010b62f709a"
+    },
     "urn:factory:ship:GateAssessmentInput:1": {
       "family": "ship",
       "name": "GateAssessmentInput",
       "major": 1,
-      "digest": "sha256:bc3db4fe2df1fce29ba9bb47853a7bb83dd64938860a423bb73321e7ab73097f"
+      "digest": "sha256:e5b285acd1a09c55325b14127f91eec74f6c8c646eab466a6ea2e1102e39eee8"
+    },
+    "urn:factory:ship:GateOwnerReason:1": {
+      "family": "ship",
+      "name": "GateOwnerReason",
+      "major": 1,
+      "digest": "sha256:589377d7dac06a499586e19b21ae3e5ee9fc8fd49654d9c2e7f783e39f48f776"
+    },
+    "urn:factory:ship:GateReasonCode:1": {
+      "family": "ship",
+      "name": "GateReasonCode",
+      "major": 1,
+      "digest": "sha256:de54a9a44af4b0461af4c6160b7e203df1a55c13468e20da6eb10dff852a1b45"
     },
     "urn:factory:ship:GateVerdict:1": {
       "family": "ship",
       "name": "GateVerdict",
       "major": 1,
-      "digest": "sha256:96597e0e439da8e946e6ffd7ff44305c51f2ba6f60c6329a64df700a114359ef"
+      "digest": "sha256:5203ed4111f50c50d7a8aa4b17e6d2c212b643cec3adbd4943357a47c03b266a"
+    },
+    "urn:factory:ship:RecordAcceptedInput:1": {
+      "family": "ship",
+      "name": "RecordAcceptedInput",
+      "major": 1,
+      "digest": "sha256:1063589efb4575bd410ffc788e536ce878169698a049fa87ec061f1a735b78ae"
     },
     "urn:factory:tools:AssessmentOutcome:1": {
       "family": "tools",
@@ -2155,15 +2197,35 @@
       "callers": ["pipeline.WorkItemWorkflow", "promotion.PromotionWorkflow"],
       "receivers": [],
       "input": "urn:factory:ship:GateAssessmentInput:1",
-      "inputDigest": "sha256:bc3db4fe2df1fce29ba9bb47853a7bb83dd64938860a423bb73321e7ab73097f",
+      "inputDigest": "sha256:e5b285acd1a09c55325b14127f91eec74f6c8c646eab466a6ea2e1102e39eee8",
       "output": ["urn:factory:ship:GateVerdict:1"],
       "outputDigests": {
-        "urn:factory:ship:GateVerdict:1": "sha256:96597e0e439da8e946e6ffd7ff44305c51f2ba6f60c6329a64df700a114359ef"
+        "urn:factory:ship:GateVerdict:1": "sha256:5203ed4111f50c50d7a8aa4b17e6d2c212b643cec3adbd4943357a47c03b266a"
       },
       "identity": "operationKey",
       "authority": "policyDecision",
       "evidence": ["GateAssessed"],
       "failures": ["invalid_request", "POLICY_STORE_UNAVAILABLE"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "gate.recordAccepted.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "ship",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:ship:RecordAcceptedInput:1",
+      "inputDigest": "sha256:1063589efb4575bd410ffc788e536ce878169698a049fa87ec061f1a735b78ae",
+      "output": ["urn:factory:security:AcceptedRevision:1"],
+      "outputDigests": {
+        "urn:factory:security:AcceptedRevision:1": "sha256:1b416011ce40c4806d80a7a918811424f8adf24c8df35c8e0dd0f5d100719cdb"
+      },
+      "identity": "operationKey",
+      "authority": "policyDecision",
+      "evidence": ["RevisionAccepted"],
+      "failures": ["invalid_request", "IDEMPOTENCY_CONFLICT", "POLICY_STORE_UNAVAILABLE"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -2525,8 +2587,8 @@
       "owner": "pipeline",
       "callers": ["humanDesk.dispatcher"],
       "receivers": ["pipeline.WorkItemWorkflow"],
-      "input": "urn:factory:releases:ApprovalResolved:1",
-      "inputDigest": "sha256:a64104e5220af76773137b8762c4b9f1760821ab346103b7993c121aae424c75",
+      "input": "urn:factory:pipeline:PipelineApprovalResolved:1",
+      "inputDigest": "sha256:4b484e23a5d52517d33530fe8642a4fba76022c82e64ce7c0ceeb30ec58ea512",
       "output": [],
       "outputDigests": {},
       "identity": "operationKey",
@@ -4114,9 +4176,11 @@
     }
   ],
   "rules": [
+    "accepted-revision-labels",
     "adoption-from-staged",
     "adoption-keeps-request",
     "approval-kind",
+    "approval-void-cause",
     "ask-deadline",
     "assembly-closure",
     "assignment-consistent",
@@ -4136,6 +4200,10 @@
     "evidence-labels-retained",
     "fence-advances",
     "final-check-result",
+    "gate-approval-bound",
+    "gate-question-answer",
+    "gate-scope",
+    "gate-verdict-findings",
     "human-step-size",
     "human-step-verified",
     "human-step-view",
@@ -4154,6 +4222,7 @@
     "link-not-self",
     "linked-outcome",
     "live-consumer-state",
+    "merge-step-bound",
     "message-body-kind",
     "message-identity",
     "message-labels-retained",
@@ -4183,6 +4252,7 @@
     "spend-completeness",
     "spend-members",
     "staged-in-turn",
+    "step-checks-evidence",
     "step-invocation-key",
     "step-target-bound",
     "steps-distinct",

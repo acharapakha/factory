@@ -1,0 +1,48 @@
+{
+  "value": {
+    "assessmentId": "assess-3",
+    "gateKind": "ship",
+    "scope": {
+      "projectId": "proj-1",
+      "itemId": "item-1",
+      "traversalId": "trav-1"
+    },
+    "operationKey": "op-3",
+    "baseRevision": "0000000000000000000000000000000000000001",
+    "headRevision": "0000000000000000000000000000000000000002",
+    "policyVersion": "pol-3",
+    "inputDigest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+    "questions": [
+      {
+        "question": "reversibility",
+        "answer": "two_way",
+        "basis": "judged",
+        "findingIds": [],
+        "ballotSetRef": "ballots-1"
+      },
+      {
+        "question": "risk",
+        "answer": "low",
+        "basis": "judged",
+        "findingIds": [],
+        "ballotSetRef": "ballots-1"
+      },
+      {
+        "question": "toggle",
+        "answer": "toggled",
+        "basis": "judged",
+        "findingIds": [],
+        "ballotSetRef": "ballots-1"
+      }
+    ],
+    "findings": [],
+    "ci": "green",
+    "verdict": "passed",
+    "labels": {
+      "untrusted": false,
+      "sensitive": false,
+      "uSources": [],
+      "sSources": []
+    }
+  }
+}

@@ -24,6 +24,8 @@ export {
 } from "./human-desk.ts";
 export { decodeProblemCore, HTTP_STATUS, type KnownProblemCode, problemType } from "./problems.ts";
 export {
+  checkAcceptedRevisionLabels,
+  checkGateVerdict,
   checkRules,
   checkStagedAdoption,
   checkUsageCorrections,
@@ -35,6 +37,7 @@ export {
   type RuleViolation,
 } from "./rules.ts";
 export { settingsApplyPoint } from "./settings.ts";
+export { checkSignal, SignalContractError } from "./signal.ts";
 
 /** Convert a canonical wire instant to whole UTC milliseconds. */
 export function epochMilliseconds(value: string): number | undefined {
