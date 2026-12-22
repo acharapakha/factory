@@ -4,7 +4,8 @@ title: HumanStepRefusal
 $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
-  Typed refusal returned by humanDesk.requestStep.v1 when a human step cannot be opened or joined.
+  Typed refusal returned when a human step cannot be opened or joined, covering unsupported steps,
+  invalid parameters, detected secrets and prior owner cancellation.
 type: object
 additionalProperties: false
 required: [refused, reason, message]
@@ -13,4 +14,8 @@ properties:
   reason:
     type: string
     enum: [unsupported_step, invalid_parameters, secret_detected, declined_by_owner]
-  message: { type: string, minLength: 1, maxLength: 500 }
+  message:
+    type: string
+    minLength: 1
+    maxLength: 500
+    pattern: '^[^\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]+$'

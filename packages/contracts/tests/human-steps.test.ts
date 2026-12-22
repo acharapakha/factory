@@ -1,6 +1,8 @@
-// Human-step contract invariants: no recipe overlaps an agent effect class until a broker/gateway lock
-// exists, no served or run-audience tool stores credentials or administers connectors, and agent
-// preparation never carries commands, links, checks, targets or assignees.
+// Human-step contract invariants: no recipe overlaps an agent effect class or explicit capability
+// until a broker/gateway lock exists, agent preparation rejects commands/links/checks/targets/assignees,
+// closing a step requires a stored met observation for the same step, identities are bound,
+// instructions enforce printable ASCII commands, https links, safe text and UTF-8 byte caps,
+// binding states and diagnosis codes are closed, and views enforce human assignment and pagination.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -8,10 +10,21 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
 import {
+  checkRules,
   HUMAN_STEP_RECIPES,
+  type HumanStepCapability,
   type SetupGuide,
+  validateBindingFacts,
+  validateHumanStepList,
   validateHumanStepPreparation,
+  validateHumanStepView,
+  validateInstructions,
+  validateObservationDiagnosis,
+  validateRecipeText,
+  validateRecordStepRequest,
   validateRequestHumanStepInput,
+  validateRequestHumanStepResult,
+  validateVerifiedHumanOutcome,
 } from "../src/index.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
@@ -20,9 +33,70 @@ interface CatalogueTool {
   readonly name: string;
   readonly audience: string;
   readonly requiredScope: string;
+  readonly outputSchemaId?: string;
   readonly effects: readonly string[];
   readonly pending?: boolean;
 }
+
+type ToolCapability =
+  | HumanStepCapability
+  | "channel_messaging"
+  | "check_in"
+  | "context_read"
+  | "evidence_read"
+  | "evidence_write"
+  | "knowledge_read"
+  | "knowledge_propose"
+  | "usage_read"
+  | "lease_manage"
+  | "approval_request"
+  | "handover_request"
+  | "effect_propose";
+
+interface ToolCapabilitySpec {
+  readonly requiredScope: string;
+  readonly effects: readonly string[];
+  readonly capabilities: readonly ToolCapability[];
+}
+
+/**
+ * Exhaustive explicit capability inventory for every run-audience or served MCP tool. Adding a new
+ * tool or widening a tool's scope/effects fails closed until its explicit capabilities are declared
+ * and verified disjoint from every human-step recipe's capabilities.
+ */
+const EXPLICIT_AGENT_TOOL_CAPABILITIES: Readonly<Record<string, ToolCapabilitySpec>> = {
+  pipeline_send: { requiredScope: "channel.send", effects: [], capabilities: ["channel_messaging"] },
+  pipeline_ask: { requiredScope: "channel.ask", effects: [], capabilities: ["channel_messaging"] },
+  pipeline_read: { requiredScope: "channel.read", effects: [], capabilities: ["channel_messaging"] },
+  check_in: { requiredScope: "run.check_in", effects: [], capabilities: ["check_in"] },
+  get_work_context: { requiredScope: "work.context.read", effects: [], capabilities: ["context_read"] },
+  evidence_read: { requiredScope: "evidence.read", effects: [], capabilities: ["evidence_read"] },
+  record_evidence: { requiredScope: "evidence.report", effects: [], capabilities: ["evidence_write"] },
+  knowledge_search: { requiredScope: "knowledge.read", effects: [], capabilities: ["knowledge_read"] },
+  propose_edit: { requiredScope: "knowledge.propose_edit", effects: [], capabilities: ["knowledge_propose"] },
+  usage_get: { requiredScope: "usage.read", effects: [], capabilities: ["usage_read"] },
+  lease_acquire: { requiredScope: "lease.acquire", effects: [], capabilities: ["lease_manage"] },
+  lease_queue_position: { requiredScope: "lease.read", effects: [], capabilities: ["lease_manage"] },
+  lease_renew: { requiredScope: "lease.renew", effects: [], capabilities: ["lease_manage"] },
+  lease_release: { requiredScope: "lease.release", effects: [], capabilities: ["lease_manage"] },
+  lease_list: { requiredScope: "lease.read", effects: [], capabilities: ["lease_manage"] },
+  request_approval: { requiredScope: "approval.read", effects: [], capabilities: ["approval_request"] },
+  request_human_step: { requiredScope: "handover.request", effects: [], capabilities: ["handover_request"] },
+  propose_git_push: { requiredScope: "effect.propose.push", effects: ["git_push"], capabilities: ["effect_propose"] },
+  propose_open_pr: { requiredScope: "effect.propose.pr", effects: ["open_pr"], capabilities: ["effect_propose"] },
+  propose_plan_publication: {
+    requiredScope: "effect.propose.plan",
+    effects: ["plan_publication"],
+    capabilities: ["effect_propose"],
+  },
+  propose_artifact_publish: {
+    requiredScope: "effect.propose.artifact",
+    effects: ["artifact_publish"],
+    capabilities: ["effect_propose"],
+  },
+  propose_deploy: { requiredScope: "effect.propose.deploy", effects: ["deploy"], capabilities: ["effect_propose"] },
+  propose_release: { requiredScope: "releases.propose", effects: ["release"], capabilities: ["effect_propose"] },
+};
 
 function loadServedTools(): readonly CatalogueTool[] {
   const parsed = JSON.parse(readFileSync(join(PACKAGE, "documents", "mcp-catalogue.v1.json"), "utf8")) as {
@@ -45,11 +119,38 @@ function loadRecipeVariantsFromSchema(): readonly string[] {
   return schema.oneOf.map((branch) => branch.properties.variant.const).sort();
 }
 
-const FORBIDDEN_AGENT_CAPABILITY = /(secret|credential|connector|app_install|oauth|token_store)/i;
+function findCapabilityViolations(
+  tools: readonly CatalogueTool[],
+  toolSpecs: Readonly<Record<string, ToolCapabilitySpec>>,
+): readonly string[] {
+  const humanOnlyCapabilities = new Set<ToolCapability>(
+    Object.values(HUMAN_STEP_RECIPES).flatMap((meta) => meta.capabilities),
+  );
+  const violations: string[] = [];
+  for (const tool of tools) {
+    const spec = toolSpecs[tool.name];
+    if (spec === undefined) {
+      violations.push(`unclassified tool ${tool.name} (scope ${tool.requiredScope})`);
+      continue;
+    }
+    if (spec.requiredScope !== tool.requiredScope) {
+      violations.push(`tool ${tool.name} scope ${tool.requiredScope} differs from audited ${spec.requiredScope}`);
+    }
+    if (JSON.stringify([...spec.effects].sort()) !== JSON.stringify([...tool.effects].sort())) {
+      violations.push(`tool ${tool.name} effects ${JSON.stringify(tool.effects)} differ from audited effects`);
+    }
+    for (const cap of spec.capabilities) {
+      if (humanOnlyCapabilities.has(cap)) {
+        violations.push(`tool ${tool.name} declares human-only capability ${cap}`);
+      }
+    }
+  }
+  return violations;
+}
 
 // Why: while a human step is open, no agent may perform the same action; until a broker and gateway lock
-// exists, every recipe in the closed set must declare performs: "none".
-test("every human-step recipe declares performs and none overlaps an effect class", () => {
+// exists, every recipe in the closed set must declare performs: "none" and explicit capabilities.
+test("every human-step recipe declares performs and explicit capabilities with no effect overlap", () => {
   const schemaVariants = loadRecipeVariantsFromSchema();
   const metaVariants = Object.keys(HUMAN_STEP_RECIPES).sort();
   assert.deepEqual(metaVariants, schemaVariants);
@@ -58,12 +159,13 @@ test("every human-step recipe declares performs and none overlaps an effect clas
   for (const [name, meta] of Object.entries(HUMAN_STEP_RECIPES)) {
     assert.equal(meta.performs, "none", `recipe ${name} must not declare an effect class before the lock exists`);
     assert.equal(declaredEffects.has(meta.performs), false, `recipe ${name} overlaps a declared tool effect`);
+    assert.ok(meta.capabilities.length > 0, `recipe ${name} must declare explicit capabilities`);
   }
 });
 
-// Why: M1 human-step recipes manage connector credentials; if a served or run-audience tool could store a
-// secret or administer a connector, an agent could race the owner on the same step.
-test("no served or run-audience tool can store a secret or administer a connector", () => {
+// Why: regex-matching tool names lets a renamed secret-writing tool (e.g. vault_write with scope
+// vault.write and effect save_key) escape; capability overlap must fail closed on explicit capabilities.
+test("no served or run-audience tool overlaps explicit human-step capabilities", () => {
   const served = loadServedTools();
   assert.ok(
     served.some((tool) => tool.name === "request_human_step"),
@@ -71,25 +173,31 @@ test("no served or run-audience tool can store a secret or administer a connecto
   );
 
   const candidates = [...served, ...loadAllTools().filter((tool) => tool.audience === "run")];
-  for (const tool of candidates) {
-    assert.equal(
-      FORBIDDEN_AGENT_CAPABILITY.test(tool.name),
-      false,
-      `tool ${tool.name} appears to store secrets or administer a connector`,
-    );
-    assert.equal(
-      FORBIDDEN_AGENT_CAPABILITY.test(tool.requiredScope),
-      false,
-      `tool ${tool.name} scope ${tool.requiredScope} appears to store secrets or administer a connector`,
-    );
-    for (const effect of tool.effects) {
-      assert.equal(
-        FORBIDDEN_AGENT_CAPABILITY.test(effect),
-        false,
-        `tool ${tool.name} effect ${effect} appears to store secrets or administer a connector`,
-      );
-    }
+  assert.deepEqual(findCapabilityViolations(candidates, EXPLICIT_AGENT_TOOL_CAPABILITIES), []);
+
+  // Every audited entry corresponds to a real candidate tool (no stale entries).
+  const candidateNames = new Set(candidates.map((tool) => tool.name));
+  for (const auditedName of Object.keys(EXPLICIT_AGENT_TOOL_CAPABILITIES)) {
+    assert.ok(candidateNames.has(auditedName), `audited tool ${auditedName} is no longer in run/served tools`);
   }
+
+  // Negative proof: a renamed secret-writing tool fails both when unclassified and when classified.
+  const disguisedTool: CatalogueTool = {
+    name: "vault_write",
+    audience: "run",
+    requiredScope: "vault.write",
+    effects: ["save_key"],
+  };
+  assert.deepEqual(findCapabilityViolations([disguisedTool], EXPLICIT_AGENT_TOOL_CAPABILITIES), [
+    "unclassified tool vault_write (scope vault.write)",
+  ]);
+  assert.deepEqual(
+    findCapabilityViolations([disguisedTool], {
+      ...EXPLICIT_AGENT_TOOL_CAPABILITIES,
+      vault_write: { requiredScope: "vault.write", effects: ["save_key"], capabilities: ["store_secret"] },
+    }),
+    ["tool vault_write declares human-only capability store_secret"],
+  );
 });
 
 // Why: the owner runs commands on their own host outside every sandbox; agent-supplied preparation must
@@ -147,7 +255,355 @@ test("SetupGuide accepts generated human-step shapes", async () => {
   };
   const observed = await guide.observe(
     { variant: "connector_setup", bindingRef: "bind-1" },
-    { bindingRef: "bind-1", connector: "github", status: "present", previousValue: "unknown" },
+    { bindingRef: "bind-1", connector: "github", status: "usable", previousValue: "unknown" },
   );
   assert.equal(observed.variant, "met");
+});
+
+// Why: a person's report is input, never proof; closing a step as done requires a stored "met"
+// observation belonging to this step, with distinct reference shapes for observations and reports.
+test("VerifiedHumanOutcome rejects substituted reports and requires a stored met observation for the same step", () => {
+  const substitutedReport = {
+    variant: "done",
+    stepId: "hs-1",
+    verificationEvidenceRef: "rep-1",
+    observationRefs: ["rep-1"],
+    reportRefs: ["rep-1"],
+  };
+  assert.equal(validateVerifiedHumanOutcome(substitutedReport), false, "bare report ID must not close step as done");
+
+  const metObs = {
+    kind: "observation",
+    stepId: "hs-1",
+    evidenceRef: "obs-1",
+    result: "met",
+    observedAt: "2026-12-22T10:10:00.000Z",
+  };
+  const validDone = {
+    variant: "done",
+    stepId: "hs-1",
+    verificationEvidenceRef: metObs,
+    observationRefs: [metObs],
+    reportRefs: [{ kind: "report", stepId: "hs-1", reportId: "rep-1" }],
+  };
+  assert.equal(validateVerifiedHumanOutcome(validDone), true, "valid done outcome with met observation must pass");
+  assert.deepEqual(checkRules(validDone), []);
+
+  const unmetDone = {
+    ...validDone,
+    verificationEvidenceRef: { ...metObs, result: "unmet" },
+    observationRefs: [{ ...metObs, result: "unmet" }],
+  };
+  assert.ok(
+    checkRules(unmetDone).some((v) => v.rule === "human-step-verified"),
+    "unmet observation must fail human-step-verified",
+  );
+
+  const foreignStepObs = {
+    ...validDone,
+    verificationEvidenceRef: { ...metObs, stepId: "hs-other" },
+    observationRefs: [{ ...metObs, stepId: "hs-other" }],
+  };
+  assert.ok(
+    checkRules(foreignStepObs).some((v) => v.rule === "human-step-verified"),
+    "observation from another step must fail human-step-verified",
+  );
+
+  const reportIdReused = {
+    ...validDone,
+    verificationEvidenceRef: { ...metObs, evidenceRef: "rep-1" },
+    observationRefs: [{ ...metObs, evidenceRef: "rep-1" }],
+  };
+  assert.ok(
+    checkRules(reportIdReused).some((v) => v.rule === "human-step-verified"),
+    "reusing a report ID as observation evidenceRef must fail human-step-verified",
+  );
+});
+
+// Why: workflowId, stepId and outcome.stepId must identify the same step, and workflowId must
+// have room for the hs/ prefix plus a full 128-character Id (131 characters total).
+test("RecordStepRequest binds workflow, step and outcome identities and allows 128-character step IDs", () => {
+  const mismatchedOutcome = {
+    workflowId: "hs/A",
+    effectSeq: 1,
+    stepId: "A",
+    scope: { projectId: "proj-1" },
+    outcome: { variant: "cancelled", stepId: "B", reason: "owner_cancelled" },
+  };
+  assert.ok(
+    checkRules(mismatchedOutcome).some((v) => v.rule === "record-step-bound"),
+    "mismatched outcome.stepId must fail record-step-bound",
+  );
+
+  const mismatchedWorkflow = {
+    workflowId: "hs/B",
+    effectSeq: 1,
+    stepId: "A",
+    scope: { projectId: "proj-1" },
+    outcome: { variant: "cancelled", stepId: "A", reason: "owner_cancelled" },
+  };
+  assert.ok(
+    checkRules(mismatchedWorkflow).some((v) => v.rule === "record-step-bound"),
+    "mismatched workflowId must fail record-step-bound",
+  );
+
+  const longId = "a".repeat(128);
+  const longRecord = {
+    workflowId: `hs/${longId}`,
+    effectSeq: 1,
+    stepId: longId,
+    scope: { projectId: "proj-1" },
+    outcome: { variant: "cancelled", stepId: longId, reason: "owner_cancelled" },
+  };
+  assert.equal(validateRecordStepRequest(longRecord), true, "131-char hs/<128-char Id> workflowId must be accepted");
+  assert.deepEqual(checkRules(longRecord), []);
+});
+
+// Why: each human-step activity declares its sequence-scoped identity so a second reminder,
+// observation or closing effect is never deduplicated against an earlier one.
+test("human-step activities declare distinct sequence-scoped identities", () => {
+  const readIdentity = (file: string): string => {
+    const decl = parse(readFileSync(join(PACKAGE, "temporal", "activities", file), "utf8")) as {
+      readonly identity: string;
+    };
+    return decl.identity;
+  };
+  assert.equal(readIdentity("humanDesk.notifyStep.v1.yaml"), "stepNoticeSeq");
+  assert.equal(readIdentity("humanDesk.observeStep.v1.yaml"), "stepObservationSeq");
+  assert.equal(readIdentity("humanDesk.recordStep.v1.yaml"), "workflowEffectSeq");
+});
+
+// Why: commands run on the owner's host, links open in their browser, and agent prose is displayed
+// to them; multiline commands, non-https URLs, control/bidi characters and oversized UTF-8 payloads must fail.
+test("RecipeText, Instructions and HumanStepPreparation enforce command, https, control/bidi and UTF-8 size caps", () => {
+  const baseRecipe = {
+    goal: "Install the connector.",
+    whyHuman: "Owner login required.",
+    removal: "Stored once.",
+    environment: { kind: "both" },
+    actions: [
+      { variant: "visit", url: "https://github.com/settings/apps", what: "Install app." },
+      { variant: "command", text: "factory secrets set github.app_key --binding bind-gh-1" },
+    ],
+    success: ["Check passes."],
+    failureModes: [],
+    reportBack: "Report done.",
+  };
+
+  assert.equal(
+    validateRecipeText({
+      ...baseRecipe,
+      actions: [{ variant: "command", text: "echo ok\nrm -rf /" }],
+    }),
+    false,
+    "multiline command must be rejected",
+  );
+  assert.equal(
+    validateRecipeText({
+      ...baseRecipe,
+      actions: [{ variant: "command", text: "echo café" }],
+    }),
+    false,
+    "non-ASCII command must be rejected",
+  );
+  assert.equal(
+    validateRecipeText({
+      ...baseRecipe,
+      actions: [{ variant: "visit", url: "javascript:alert(1)", what: "Click." }],
+    }),
+    false,
+    "javascript: URL must be rejected",
+  );
+  assert.equal(
+    validateRecipeText({
+      ...baseRecipe,
+      actions: [{ variant: "visit", url: "http://github.com/settings/apps", what: "Click." }],
+    }),
+    false,
+    "non-https URL must be rejected",
+  );
+
+  const baseInstructions = {
+    ...baseRecipe,
+    missing: [],
+    agentReason: "Credential is missing.",
+  };
+  assert.equal(
+    validateInstructions({ ...baseInstructions, agentNotes: "Safe \u202Etxet" }),
+    false,
+    "bidi override in agentNotes must be rejected",
+  );
+  assert.equal(
+    validateInstructions({ ...baseInstructions, agentReason: "Bad \u001b[31mred" }),
+    false,
+    "control character in agentReason must be rejected",
+  );
+
+  const oversizedInstructions = {
+    ...baseInstructions,
+    actions: Array.from({ length: 32 }, (_, i) => ({
+      variant: "command",
+      text: `cmd-${i}-${"a".repeat(2030)}`,
+    })),
+  };
+  assert.equal(validateInstructions(oversizedInstructions), true);
+  assert.ok(
+    checkRules(oversizedInstructions).some((v) => v.rule === "human-step-size"),
+    "Instructions over 64 KiB UTF-8 must fail human-step-size",
+  );
+
+  const basePrep = {
+    recipe: { variant: "connector_setup", bindingRef: "bind-gh-1" },
+    reason: "Missing GitHub App credential.",
+    prepared: [],
+  };
+  assert.equal(
+    validateHumanStepPreparation({ ...basePrep, notes: "Hidden \u202Ebidi" }),
+    false,
+    "bidi character in preparation notes must be rejected",
+  );
+
+  // 4,096 4-byte emojis = 16,384 UTF-8 bytes plus JSON overhead (> 16 KiB).
+  const oversizedPrep = { ...basePrep, notes: "😀".repeat(4096) };
+  assert.equal(validateHumanStepPreparation(oversizedPrep), true);
+  assert.ok(
+    checkRules(oversizedPrep).some((v) => v.rule === "human-step-size"),
+    "preparation over 16 KiB UTF-8 must fail human-step-size",
+  );
+
+  // HumanStepPreparation must reuse common InputRef rather than inlining a copy.
+  const prepSchema = readFileSync(join(PACKAGE, "schemas", "human-desk", "HumanStepPreparation.schema.yaml"), "utf8");
+  assert.ok(
+    prepSchema.includes("urn:factory:common:InputRef:1"),
+    "HumanStepPreparation must reference urn:factory:common:InputRef:1",
+  );
+});
+
+// Why: connector binding views come from configuration with states missing|unverified|usable|failing;
+// observations carry only closed diagnosis codes and never free-text upstream messages.
+test("BindingFacts uses configuration binding states and ObservationDiagnosis forbids raw text", () => {
+  for (const status of ["missing", "unverified", "usable", "failing"]) {
+    assert.equal(
+      validateBindingFacts({
+        bindingRef: "bind-1",
+        connector: "github",
+        status,
+        previousValue: "unknown",
+      }),
+      true,
+      `BindingFacts must accept status ${status}`,
+    );
+  }
+  for (const oldStatus of ["present", "invalid"]) {
+    assert.equal(
+      validateBindingFacts({
+        bindingRef: "bind-1",
+        connector: "github",
+        status: oldStatus,
+        previousValue: "unknown",
+      }),
+      false,
+      `BindingFacts must reject legacy status ${oldStatus}`,
+    );
+  }
+
+  assert.equal(
+    validateObservationDiagnosis({ code: "missing_permission", target: "pull_requests:write" }),
+    true,
+    "closed diagnosis code without raw message must pass",
+  );
+  assert.equal(
+    validateObservationDiagnosis({ code: "arbitrary_upstream_error" }),
+    false,
+    "arbitrary diagnosis code must be rejected",
+  );
+  assert.equal(
+    validateObservationDiagnosis({ code: "missing_permission", message: "raw upstream leak" }),
+    false,
+    "raw message field in ObservationDiagnosis must be rejected",
+  );
+});
+
+// Why: agents calling request_human_step must receive all four typed refusals rather than an untyped error.
+test("request_human_step exposes all four typed refusals in its output schema", () => {
+  const tool = loadServedTools().find((t) => t.name === "request_human_step");
+  assert.ok(tool !== undefined, "request_human_step must be served");
+  assert.equal(tool.outputSchemaId, "urn:factory:tools:RequestHumanStepResult:1");
+
+  assert.equal(
+    validateRequestHumanStepResult({ variant: "opened", step: { stepId: "hs-1", state: "preparing" } }),
+    true,
+  );
+  for (const reason of ["unsupported_step", "invalid_parameters", "secret_detected", "declined_by_owner"]) {
+    assert.equal(
+      validateRequestHumanStepResult({
+        variant: "refused",
+        refusal: { refused: true, reason, message: `Refused: ${reason}.` },
+      }),
+      true,
+      `RequestHumanStepResult must accept typed refusal ${reason}`,
+    );
+  }
+  assert.equal(
+    validateRequestHumanStepResult({
+      variant: "refused",
+      refusal: { refused: true, reason: "other_reason", message: "Not allowed." },
+    }),
+    false,
+  );
+});
+
+// Why: only a human may be assigned a step, instructions must exist whenever the step waits for the
+// person, and lists must paginate past their per-page limits.
+test("HumanStepView enforces human assignee, state-dependent instructions and cursor pagination", () => {
+  const validInstructions = {
+    goal: "Install app.",
+    whyHuman: "Owner login required.",
+    removal: "Stored once.",
+    environment: { kind: "browser" },
+    actions: [{ variant: "visit", url: "https://github.com/settings/apps", what: "Install." }],
+    success: ["Check passes."],
+    failureModes: [],
+    reportBack: "Report done.",
+    missing: [],
+    agentReason: "Credential missing.",
+  };
+  const validView = {
+    stepId: "hs-1",
+    projectId: "proj-1",
+    state: "with_human",
+    recipe: { variant: "connector_setup", bindingRef: "bind-gh-1" },
+    assignee: { kind: "human", actorId: "owner-1", instanceId: "inst-1" },
+    instructions: validInstructions,
+    reports: { items: [], nextCursor: "rep_cursor_1" },
+    waiters: { items: [{ assignmentId: "asgn-1", itemId: "item-1" }], nextCursor: "waiter_cursor_1" },
+    createdAt: "2026-12-22T10:00:00.000Z",
+  };
+  assert.equal(validateHumanStepView(validView), true, "paginated HumanStepView must pass schema");
+  assert.deepEqual(checkRules(validView), []);
+
+  const runAssignee = {
+    ...validView,
+    assignee: { kind: "run", actorId: "run-1", instanceId: "inst-1" },
+  };
+  assert.ok(
+    checkRules(runAssignee).some((v) => v.rule === "human-step-view"),
+    "non-human assignee must fail human-step-view",
+  );
+
+  const { instructions: _omitted, ...missingInstructions } = validView;
+  assert.ok(
+    checkRules(missingInstructions).some((v) => v.rule === "human-step-view"),
+    "with_human without instructions must fail human-step-view",
+  );
+
+  const preparingWithoutInstructions = { ...missingInstructions, state: "preparing" };
+  assert.equal(validateHumanStepView(preparingWithoutInstructions), true);
+  assert.deepEqual(checkRules(preparingWithoutInstructions), []);
+
+  assert.equal(
+    validateHumanStepList({ items: [], nextCursor: "step_cursor_1" }),
+    true,
+    "HumanStepList must support nextCursor pagination",
+  );
 });

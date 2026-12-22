@@ -2,9 +2,12 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:human-desk:VerifiedHumanOutcome:1
 title: VerifiedHumanOutcome
 $comment: >-
-  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
-  The result of humanDesk.HumanStepWorkflow.v1: done, once verification against the external system has observed it, with the reports recorded beside it; or cancelled. A reported failure never ends a step.
+  The result of humanDesk.HumanStepWorkflow.v1: done, once verification against the external system
+  has stored a "met" observation belonging to this step (rule human-step-verified), with the reports
+  recorded beside it as separate StepReportRef entries; or cancelled. A reported failure never ends
+  a step.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
@@ -14,10 +17,20 @@ oneOf:
     properties:
       variant: { const: done }
       stepId: { $ref: "urn:factory:common:Id:1" }
-      verificationEvidenceRef: { $ref: "urn:factory:common:Id:1" }
+      verificationEvidenceRef: { $ref: "urn:factory:human-desk:StepObservationRef:1" }
       observationRefs:
-        { type: array, minItems: 1, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
-      reportRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+        type: array
+        minItems: 1
+        maxItems: 64
+        items: { $ref: "urn:factory:human-desk:StepObservationRef:1" }
+        uniqueItems: true
+        x-factory-set: true
+      reportRefs:
+        type: array
+        maxItems: 64
+        items: { $ref: "urn:factory:human-desk:StepReportRef:1" }
+        uniqueItems: true
+        x-factory-set: true
   - type: object
     additionalProperties: false
     required: [variant, stepId, reason]

@@ -16,6 +16,7 @@ export type { Digest } from "./types/common/Digest.ts";
 export type { Duration } from "./types/common/Duration.ts";
 export type { Fence } from "./types/common/Fence.ts";
 export type { Id } from "./types/common/Id.ts";
+export type { InputRef } from "./types/common/InputRef.ts";
 export type { Instant } from "./types/common/Instant.ts";
 export type { ItemId } from "./types/common/ItemId.ts";
 export type { Labels } from "./types/common/Labels.ts";
@@ -83,6 +84,8 @@ export type { RecordStepRequest } from "./types/human-desk/RecordStepRequest.ts"
 export type { StepNotificationReceipt } from "./types/human-desk/StepNotificationReceipt.ts";
 export type { StepNotificationRequest } from "./types/human-desk/StepNotificationRequest.ts";
 export type { StepObservation } from "./types/human-desk/StepObservation.ts";
+export type { StepObservationRef } from "./types/human-desk/StepObservationRef.ts";
+export type { StepReportRef } from "./types/human-desk/StepReportRef.ts";
 export type { VerifiedHumanOutcome } from "./types/human-desk/VerifiedHumanOutcome.ts";
 export type { AdmissionAssessment } from "./types/intake/AdmissionAssessment.ts";
 export type { AdmissionResult } from "./types/intake/AdmissionResult.ts";
@@ -260,6 +263,7 @@ export type { LeaseDisposition } from "./types/tools/LeaseDisposition.ts";
 export type { LeaseRequest } from "./types/tools/LeaseRequest.ts";
 export type { ProposalReceipt } from "./types/tools/ProposalReceipt.ts";
 export type { RequestHumanStepInput } from "./types/tools/RequestHumanStepInput.ts";
+export type { RequestHumanStepResult } from "./types/tools/RequestHumanStepResult.ts";
 export type { StagedReportReceipt } from "./types/tools/StagedReportReceipt.ts";
 export type { ToolCatalogueEntry } from "./types/tools/ToolCatalogueEntry.ts";
 export type { MeasurementQuality } from "./types/usage/MeasurementQuality.ts";
@@ -300,6 +304,7 @@ export {
   validateDuration,
   validateFence,
   validateId,
+  validateInputRef,
   validateInstant,
   validateItemId,
   validateLabels,
@@ -375,6 +380,8 @@ export {
   validateStepNotificationReceipt,
   validateStepNotificationRequest,
   validateStepObservation,
+  validateStepObservationRef,
+  validateStepReportRef,
   validateVerifiedHumanOutcome,
 } from "./validators/human-desk.js";
 export {
@@ -579,6 +586,7 @@ export {
   validateLeaseRequest,
   validateProposalReceipt,
   validateRequestHumanStepInput,
+  validateRequestHumanStepResult,
   validateStagedReportReceipt,
   validateToolCatalogueEntry,
 } from "./validators/tools.js";

@@ -6,7 +6,6 @@
     "diagnosis": [
       {
         "code": "missing_permission",
-        "message": "Set Pull requests to Read and write.",
         "target": "pull_requests"
       }
     ],

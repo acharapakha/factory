@@ -2,7 +2,7 @@
   "value": {
     "bindingRef": "bind-gh-1",
     "connector": "github",
-    "status": "present",
+    "status": "usable",
     "valueUpdatedAt": "2026-12-22T09:00:00.000Z",
     "previousValue": "refused",
     "owner": "acme",

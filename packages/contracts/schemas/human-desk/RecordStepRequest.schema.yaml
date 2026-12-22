@@ -5,12 +5,13 @@ $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
   Input to humanDesk.recordStep.v1: commit the final fact, update the step row and waiters, and enqueue
-  one closing signal per waiter in one transaction. Identity is (workflowId, effectSeq).
+  one closing signal per waiter in one transaction. Identity is (workflowId, effectSeq). workflowId,
+  stepId and outcome.stepId must identify the same step (rule record-step-bound).
 type: object
 additionalProperties: false
 required: [workflowId, effectSeq, stepId, scope, outcome]
 properties:
-  workflowId: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/~-]{0,127}$" }
+  workflowId: { type: string, pattern: "^hs/[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" }
   effectSeq:
     type: integer
     minimum: 1

@@ -6,6 +6,7 @@ import type { LeaseDisposition } from "../types/tools/LeaseDisposition.ts";
 import type { LeaseRequest } from "../types/tools/LeaseRequest.ts";
 import type { ProposalReceipt } from "../types/tools/ProposalReceipt.ts";
 import type { RequestHumanStepInput } from "../types/tools/RequestHumanStepInput.ts";
+import type { RequestHumanStepResult } from "../types/tools/RequestHumanStepResult.ts";
 import type { StagedReportReceipt } from "../types/tools/StagedReportReceipt.ts";
 import type { ToolCatalogueEntry } from "../types/tools/ToolCatalogueEntry.ts";
 
@@ -22,5 +23,6 @@ export declare const validateLeaseDisposition: Validator<LeaseDisposition>;
 export declare const validateLeaseRequest: Validator<LeaseRequest>;
 export declare const validateProposalReceipt: Validator<ProposalReceipt>;
 export declare const validateRequestHumanStepInput: Validator<RequestHumanStepInput>;
+export declare const validateRequestHumanStepResult: Validator<RequestHumanStepResult>;
 export declare const validateStagedReportReceipt: Validator<StagedReportReceipt>;
 export declare const validateToolCatalogueEntry: Validator<ToolCatalogueEntry>;

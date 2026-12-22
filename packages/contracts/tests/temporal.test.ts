@@ -184,14 +184,14 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["humanDesk.HumanStepWorkflow"],
-    identity: "stepKey",
+    identity: "stepNoticeSeq",
   },
   {
     id: "humanDesk.observeStep.v1",
     kind: "activity",
     execution: "control",
     callers: ["humanDesk.HumanStepWorkflow"],
-    identity: "stepKey",
+    identity: "stepObservationSeq",
   },
   {
     id: "humanDesk.openStep.v1",
@@ -205,7 +205,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["humanDesk.HumanStepWorkflow"],
-    identity: "stepKey",
+    identity: "workflowEffectSeq",
   },
   {
     id: "humanDesk.reportReceived.v1",
@@ -861,6 +861,27 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
     }
   }
   assert.deepEqual(missingRequestIdentity, []);
+
+  // Every sequence-scoped human-step identity must be backed by required fields on its input schema.
+  const SEQUENCE_IDENTITY_FIELDS: Readonly<Record<string, readonly [string, string]>> = {
+    stepNoticeSeq: ["stepId", "noticeSeq"],
+    stepObservationSeq: ["stepId", "observationSeq"],
+    workflowEffectSeq: ["workflowId", "effectSeq"],
+  };
+  const missingSequenceIdentity: string[] = [];
+  for (const decl of catalogue.declarations) {
+    const pair = SEQUENCE_IDENTITY_FIELDS[decl.identity];
+    if (pair === undefined) continue;
+    const inputSchema = expandedById.get(decl.input);
+    const required = isRecord(inputSchema) && Array.isArray(inputSchema.required) ? inputSchema.required : [];
+    const props = isRecord(inputSchema) && isRecord(inputSchema.properties) ? inputSchema.properties : undefined;
+    for (const field of pair) {
+      if (!required.includes(field) || props === undefined || !isRecord(props[field])) {
+        missingSequenceIdentity.push(`${decl.id} (${decl.input}): missing required ${field} for ${decl.identity}`);
+      }
+    }
+  }
+  assert.deepEqual(missingSequenceIdentity, []);
 });
 
 // Why: workflow bundles import `./temporal`; any runtime import or re-export (validators, node:*,

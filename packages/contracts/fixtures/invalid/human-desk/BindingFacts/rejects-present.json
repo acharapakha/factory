@@ -1,0 +1,9 @@
+{
+  "value": {
+    "bindingRef": "bind-gh-1",
+    "connector": "github",
+    "status": "present",
+    "previousValue": "refused"
+  },
+  "rejectedBy": "schema"
+}

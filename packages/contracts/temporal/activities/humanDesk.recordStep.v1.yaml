@@ -6,7 +6,7 @@ callers:
   - humanDesk.HumanStepWorkflow
 input: urn:factory:human-desk:RecordStepRequest:1
 output: urn:factory:human-desk:RecordStepReceipt:1
-identity: stepKey
+identity: workflowEffectSeq
 authority: workflowControl
 evidence:
   - HumanStepRecorded

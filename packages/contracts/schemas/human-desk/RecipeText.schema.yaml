@@ -5,22 +5,40 @@ $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
   Connector-authored instructions for a human step: goal, why a person is needed, how to remove the
-  manual step in future, environment, exact commands and links, success criteria, known failure modes
-  and what to report back.
+  manual step in future, environment, single-line printable ASCII commands, https links, success
+  criteria, known failure modes and what to report back. Prose fields forbid control and
+  bidirectional characters; connector-approved HTTPS host allowlists and secret scanning run at
+  runtime (see CHARTER.md).
 type: object
 additionalProperties: false
 required: [goal, whyHuman, removal, environment, actions, success, failureModes, reportBack]
 properties:
-  goal: { type: string, minLength: 1, maxLength: 500 }
-  whyHuman: { type: string, minLength: 1, maxLength: 500 }
-  removal: { type: string, minLength: 1, maxLength: 500 }
+  goal:
+    type: string
+    minLength: 1
+    maxLength: 500
+    pattern: '^[^\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]+$'
+  whyHuman:
+    type: string
+    minLength: 1
+    maxLength: 500
+    pattern: '^[^\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]+$'
+  removal:
+    type: string
+    minLength: 1
+    maxLength: 500
+    pattern: '^[^\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]+$'
   environment:
     type: object
     additionalProperties: false
     required: [kind]
     properties:
       kind: { type: string, enum: [host_terminal, browser, both] }
-      workingDirectory: { type: string, minLength: 1, maxLength: 512 }
+      workingDirectory:
+        type: string
+        minLength: 1
+        maxLength: 512
+        pattern: '^[^\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]+$'
   actions:
     type: array
     minItems: 1
@@ -34,19 +52,35 @@ properties:
           required: [variant, text]
           properties:
             variant: { const: command }
-            text: { type: string, minLength: 1, maxLength: 2048 }
+            text:
+              type: string
+              minLength: 1
+              maxLength: 2048
+              pattern: '^[\x21-\x7E](?:[\x20-\x7E]{0,2046}[\x21-\x7E])?$'
         - type: object
           additionalProperties: false
           required: [variant, url, what]
           properties:
             variant: { const: visit }
-            url: { type: string, format: uri, maxLength: 2048 }
-            what: { type: string, minLength: 1, maxLength: 500 }
+            url:
+              type: string
+              format: uri
+              maxLength: 2048
+              pattern: "^https://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?(?:[/?#].*)?$"
+            what:
+              type: string
+              minLength: 1
+              maxLength: 500
+              pattern: '^[^\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]+$'
   success:
     type: array
     minItems: 1
     maxItems: 16
-    items: { type: string, minLength: 1, maxLength: 500 }
+    items:
+      type: string
+      minLength: 1
+      maxLength: 500
+      pattern: '^[^\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]+$'
   failureModes:
     type: array
     maxItems: 16
@@ -55,7 +89,23 @@ properties:
       additionalProperties: false
       required: [symptom, meaning, next]
       properties:
-        symptom: { type: string, minLength: 1, maxLength: 500 }
-        meaning: { type: string, minLength: 1, maxLength: 500 }
-        next: { type: string, minLength: 1, maxLength: 500 }
-  reportBack: { type: string, minLength: 1, maxLength: 500 }
+        symptom:
+          type: string
+          minLength: 1
+          maxLength: 500
+          pattern: '^[^\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]+$'
+        meaning:
+          type: string
+          minLength: 1
+          maxLength: 500
+          pattern: '^[^\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]+$'
+        next:
+          type: string
+          minLength: 1
+          maxLength: 500
+          pattern: '^[^\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]+$'
+  reportBack:
+    type: string
+    minLength: 1
+    maxLength: 500
+    pattern: '^[^\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]+$'

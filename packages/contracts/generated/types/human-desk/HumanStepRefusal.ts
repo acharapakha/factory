@@ -1,5 +1,5 @@
 /**
- * Typed refusal returned by humanDesk.requestStep.v1 when a human step cannot be opened or joined.
+ * Typed refusal returned when a human step cannot be opened or joined, covering unsupported steps, invalid parameters, detected secrets and prior owner cancellation.
  */
 export interface HumanStepRefusal {
   refused: true;

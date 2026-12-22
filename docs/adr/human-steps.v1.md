@@ -49,5 +49,5 @@ Foundational.
 ## Enforcement and tests
 
 - `packages/contracts` schema validation and negative fixtures verify that `HumanStepPreparation` and `RequestHumanStepInput` reject commands, links, checks, targets, and assignees, and that `BindingFacts` rejects secret fields.
-- `packages/contracts/tests/human-steps.test.ts` joins `HUMAN_STEP_RECIPES` to `mcp/tools.yaml` and `documents/mcp-catalogue.v1.json` and fails if any recipe declares an effect class before the lock exists or if any served or run-audience tool stores credentials or administers a connector.
+- `packages/contracts/tests/human-steps.test.ts` joins `HUMAN_STEP_RECIPES` (each declaring `performs` and explicit human-only capabilities) to `mcp/tools.yaml` and `documents/mcp-catalogue.v1.json` through an exhaustive per-tool capability table, failing if any recipe declares an effect class before the lock exists, if any served or run-audience tool is unclassified, or if any tool's explicit capabilities or effects overlap a recipe's capabilities.
 - `contracts check` enforces Temporal declaration closure, MCP tool input authority, and generated document freshness.

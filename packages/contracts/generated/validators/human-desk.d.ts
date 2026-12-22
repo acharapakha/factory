@@ -29,6 +29,8 @@ import type { RecordStepRequest } from "../types/human-desk/RecordStepRequest.ts
 import type { StepNotificationReceipt } from "../types/human-desk/StepNotificationReceipt.ts";
 import type { StepNotificationRequest } from "../types/human-desk/StepNotificationRequest.ts";
 import type { StepObservation } from "../types/human-desk/StepObservation.ts";
+import type { StepObservationRef } from "../types/human-desk/StepObservationRef.ts";
+import type { StepReportRef } from "../types/human-desk/StepReportRef.ts";
 import type { VerifiedHumanOutcome } from "../types/human-desk/VerifiedHumanOutcome.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
@@ -67,4 +69,6 @@ export declare const validateRecordStepRequest: Validator<RecordStepRequest>;
 export declare const validateStepNotificationReceipt: Validator<StepNotificationReceipt>;
 export declare const validateStepNotificationRequest: Validator<StepNotificationRequest>;
 export declare const validateStepObservation: Validator<StepObservation>;
+export declare const validateStepObservationRef: Validator<StepObservationRef>;
+export declare const validateStepReportRef: Validator<StepReportRef>;
 export declare const validateVerifiedHumanOutcome: Validator<VerifiedHumanOutcome>;

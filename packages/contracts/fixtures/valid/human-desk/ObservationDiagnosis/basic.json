@@ -1,7 +1,6 @@
 {
   "value": {
     "code": "missing_permission",
-    "message": "Grant pull_requests read/write permission on the app.",
     "target": "pull_requests"
   }
 }

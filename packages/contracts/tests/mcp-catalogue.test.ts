@@ -108,6 +108,17 @@ test("serving a tool whose input holds an authority field fails the tools check"
   assert.deepEqual(r.found, ["input-authority mcp/tools.yaml"]);
 });
 
+// Why: callers reference stored project objects through InputRef so the host resolves projectId and labels
+// itself; serving a tool whose input is InputRef must pass input-authority and the rest of the tools check.
+test("serving a tool whose input is InputRef passes the tools check", () => {
+  const r = withTools(
+    "  - name: evidence_read\n    pending: true\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:EvidenceReadInput:1\n    outputSchemaId: urn:factory:tools:EvidenceView:1\n",
+    "  - name: evidence_read\n    version: 1.0.0\n    inputSchemaId: urn:factory:common:InputRef:1\n    outputSchemaId: urn:factory:evidence:EvidenceAcceptance:1\n",
+  );
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.found, []);
+});
+
 // Why: an input can admit an authority field without naming it: here through a map whose key pattern matches
 // projectId and labels (a condition whose parameters take any name).
 test("serving a tool whose input admits an authority field by pattern fails the tools check", () => {

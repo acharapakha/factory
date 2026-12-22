@@ -9,7 +9,7 @@ import type { HumanStepRecipe } from "../human-desk/HumanStepRecipe.ts";
 import type { Instructions } from "../human-desk/Instructions.ts";
 
 /**
- * Response of GET /v1/projects/{projectId}/human-steps/{id}: state, instructions, submitted reports, last verification observation, next check time and waiting tasks.
+ * Response of GET /v1/projects/{projectId}/human-steps/{id}: state, instructions, paged reports, last verification observation, next check time and paged waiting tasks. Requires a human assignee and instructions whenever the step waits for the person (rule human-step-view).
  */
 export interface HumanStepView {
   stepId: Id;
@@ -18,27 +18,33 @@ export interface HumanStepView {
   recipe: HumanStepRecipe;
   assignee: ActorRef;
   instructions?: Instructions;
-  /**
-   * @maxItems 100
-   */
   reports: {
-    reportId: Id;
-    outcome: "done" | "failed" | "unsure";
-    text: string;
-    outputCitationRef?: Id;
-    disposition: "accepted" | "late_report" | "report_while_checking";
-    receivedAt: Instant;
-  }[];
+    /**
+     * @maxItems 100
+     */
+    items: {
+      reportId: Id;
+      outcome: "done" | "failed" | "unsure";
+      text: string;
+      outputCitationRef?: Id;
+      disposition: "accepted" | "late_report" | "report_while_checking";
+      receivedAt: Instant;
+    }[];
+    nextCursor?: string;
+  };
   lastObservation?: ExternalObservation;
   nextCheckAt?: Instant;
-  /**
-   * @maxItems 200
-   */
   waiters: {
-    assignmentId: AssignmentId;
-    itemId: ItemId;
-    endedAs?: "done" | "cancelled";
-  }[];
+    /**
+     * @maxItems 200
+     */
+    items: {
+      assignmentId: AssignmentId;
+      itemId: ItemId;
+      endedAs?: "done" | "cancelled";
+    }[];
+    nextCursor?: string;
+  };
   createdAt: Instant;
   closedReason?: "item_cancelled" | "owner_cancelled";
 }

@@ -261,7 +261,7 @@ tools:
   - name: request_human_step
     version: 1.0.0
     inputSchemaId: urn:factory:tools:RequestHumanStepInput:1
-    outputSchemaId: urn:factory:tools:HumanStepRef:1
+    outputSchemaId: urn:factory:tools:RequestHumanStepResult:1
     owner: human-desk
     requiredScope: handover.request
     actors: [run]

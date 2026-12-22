@@ -15,6 +15,7 @@ export { default as formats } from "./formats.ts";
 export type { Command, Content, FactEvent, MachineCommand, MachineFactEvent } from "./generics.ts";
 export {
   HUMAN_STEP_RECIPES,
+  type HumanStepCapability,
   type HumanStepRecipeMeta,
   type HumanStepRecipeName,
   type SetupGuide,

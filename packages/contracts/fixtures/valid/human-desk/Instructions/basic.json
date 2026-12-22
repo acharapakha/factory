@@ -16,7 +16,7 @@
     "missing": [
       {
         "code": "missing_binding",
-        "message": "No credential is stored for bind-gh-1."
+        "target": "bind-gh-1"
       }
     ],
     "agentReason": "Opening a pull request failed because no GitHub credential is bound."
