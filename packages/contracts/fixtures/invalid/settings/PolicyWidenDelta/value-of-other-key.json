@@ -1,0 +1,12 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "widen": true,
+    "targetKey": "research.sensitive_web",
+    "fromBaseline": "release",
+    "toValue": 5000,
+    "reason": "Docs research needs one vetted origin",
+    "citationRef": "cite-1",
+    "expiresAt": "2027-01-01T00:00:00.000Z"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "value": {
+    "eventId": "evt-1",
+    "projectId": "p-1",
+    "prevSnapshotHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "nextSnapshotHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "policyHash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "policyVersion": 4,
+    "tightenedKeys": ["research.sensitive_web"],
+    "loosenedKeys": ["policy.cache_max_age"],
+    "immediateKeys": [],
+    "bindingRemovals": [
+      {
+        "role": "lead",
+        "removedProviders": ["codex"],
+        "mode": "drain"
+      }
+    ]
+  }
+}

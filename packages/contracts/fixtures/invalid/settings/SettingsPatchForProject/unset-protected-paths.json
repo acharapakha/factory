@@ -1,0 +1,6 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "policy.protected_paths": null
+  }
+}

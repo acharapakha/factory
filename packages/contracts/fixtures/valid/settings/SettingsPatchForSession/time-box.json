@@ -1,0 +1,6 @@
+{
+  "value": {
+    "poc.time_box": "4h",
+    "policy.hard_deny": ["no-force-push"]
+  }
+}

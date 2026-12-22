@@ -1,0 +1,13 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "commandId": "cmd-1",
+    "layer": "project",
+    "scopeId": "p-1",
+    "expectedRevision": 3,
+    "patch": {
+      "project.ship_gate.policy": "two_way_auto"
+    },
+    "stepUpProof": "stepup-1"
+  }
+}

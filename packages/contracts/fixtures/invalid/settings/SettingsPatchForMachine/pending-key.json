@@ -1,0 +1,6 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "contracts.retry_horizon": "7d"
+  }
+}

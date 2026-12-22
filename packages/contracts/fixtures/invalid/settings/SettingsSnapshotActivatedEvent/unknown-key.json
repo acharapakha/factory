@@ -1,0 +1,15 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "eventId": "evt-1",
+    "projectId": "p-1",
+    "prevSnapshotHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "nextSnapshotHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "policyHash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "policyVersion": 4,
+    "tightenedKeys": ["no.such.key"],
+    "loosenedKeys": [],
+    "immediateKeys": [],
+    "bindingRemovals": []
+  }
+}

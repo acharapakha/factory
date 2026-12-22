@@ -1,0 +1,5 @@
+{
+  "value": {
+    "leases.max_wait_hold": "1h"
+  }
+}

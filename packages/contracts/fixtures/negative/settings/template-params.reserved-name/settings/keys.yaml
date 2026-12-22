@@ -1,0 +1,11 @@
+params:
+  id: { pattern: "[a-z][a-z0-9_-]{0,63}" }
+keys:
+  - key: a.{id}
+    group: capacity
+    type: boolean
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch

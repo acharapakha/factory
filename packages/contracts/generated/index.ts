@@ -59,6 +59,26 @@ export type { EffectDeclaration } from "./types/security/EffectDeclaration.ts";
 export type { FinalCheck } from "./types/security/FinalCheck.ts";
 export type { ReleaseReceipt } from "./types/security/ReleaseReceipt.ts";
 export type { StepTarget } from "./types/security/StepTarget.ts";
+export type { PolicyWidenDelta } from "./types/settings/PolicyWidenDelta.ts";
+export type { SettingsApplyPoint } from "./types/settings/SettingsApplyPoint.ts";
+export type { SettingsKey } from "./types/settings/SettingsKey.ts";
+export type { SettingsKeyProvenance } from "./types/settings/SettingsKeyProvenance.ts";
+export type { SettingsLayer } from "./types/settings/SettingsLayer.ts";
+export type { SettingsPatch } from "./types/settings/SettingsPatch.ts";
+export type { SettingsPatchForMachine } from "./types/settings/SettingsPatchForMachine.ts";
+export type { SettingsPatchForProject } from "./types/settings/SettingsPatchForProject.ts";
+export type { SettingsPatchForRole } from "./types/settings/SettingsPatchForRole.ts";
+export type { SettingsPatchForSession } from "./types/settings/SettingsPatchForSession.ts";
+export type { SettingsPatchForStage } from "./types/settings/SettingsPatchForStage.ts";
+export type { SettingsPatchForUser } from "./types/settings/SettingsPatchForUser.ts";
+export type { SettingsPatchForWorkType } from "./types/settings/SettingsPatchForWorkType.ts";
+export type { SettingsProvenance } from "./types/settings/SettingsProvenance.ts";
+export type { SettingsSnapshot } from "./types/settings/SettingsSnapshot.ts";
+export type { SettingsSnapshotActivatedEvent } from "./types/settings/SettingsSnapshotActivatedEvent.ts";
+export type { SettingsSnapshotRequest } from "./types/settings/SettingsSnapshotRequest.ts";
+export type { SettingsSnapshotResult } from "./types/settings/SettingsSnapshotResult.ts";
+export type { SettingsValues } from "./types/settings/SettingsValues.ts";
+export type { SettingsWriteCommand } from "./types/settings/SettingsWriteCommand.ts";
 export { validateBootstrapProblem, validateVersionsResponse } from "./validators/bootstrap.js";
 export {
   validateActorRef,
@@ -127,3 +147,27 @@ export {
   validateReleaseReceipt,
   validateStepTarget,
 } from "./validators/security.js";
+export {
+  validatePolicyWidenDelta,
+  validateSettingsApplyPoint,
+  validateSettingsKey,
+  validateSettingsKeyProvenance,
+  validateSettingsLayer,
+  validateSettingsProvenance,
+  validateSettingsSnapshot,
+  validateSettingsSnapshotActivatedEvent,
+  validateSettingsSnapshotRequest,
+  validateSettingsSnapshotResult,
+  validateSettingsValues,
+} from "./validators/settings.js";
+export {
+  validateSettingsPatch,
+  validateSettingsPatchForMachine,
+  validateSettingsPatchForProject,
+  validateSettingsPatchForRole,
+  validateSettingsPatchForSession,
+  validateSettingsPatchForStage,
+  validateSettingsPatchForUser,
+  validateSettingsPatchForWorkType,
+  validateSettingsWriteCommand,
+} from "./validators/settings-patch.js";

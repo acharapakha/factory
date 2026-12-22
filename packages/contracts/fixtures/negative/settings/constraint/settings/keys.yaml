@@ -1,0 +1,13 @@
+params: {}
+constraints:
+  - { key: a.b, at_least: a.c }
+keys:
+  - key: a.b
+    group: capacity
+    type: boolean
+    default: false
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch

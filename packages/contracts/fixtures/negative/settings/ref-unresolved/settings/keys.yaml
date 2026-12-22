@@ -1,0 +1,11 @@
+params: {}
+keys:
+  - key: a.b
+    group: capacity
+    type: { ref: "urn:factory:common:Missing:1" }
+    default_source: host
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch

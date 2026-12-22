@@ -48,11 +48,12 @@ function fixtureFindings(root: string): { code: number | null; findings: Finding
   return { code: r.status, findings };
 }
 
-/** A copy of this package's schemas and family fixtures, to change without touching the real tree. */
+/** A copy of this package's schemas, settings catalogue and family fixtures, to change without touching the real tree. */
 function withCopy(body: (dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "contracts-fixtures-"));
   try {
     cpSync(join(PACKAGE, "schemas"), join(dir, "schemas"), { recursive: true });
+    cpSync(join(PACKAGE, "settings"), join(dir, "settings"), { recursive: true });
     for (const kind of ["valid", "invalid"]) {
       cpSync(join(FIXTURES, kind), join(dir, "fixtures", kind), { recursive: true });
     }

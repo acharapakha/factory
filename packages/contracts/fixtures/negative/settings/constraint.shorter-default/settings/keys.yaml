@@ -1,0 +1,22 @@
+params: {}
+constraints:
+  - { key: a.retention, at_least: a.horizon }
+keys:
+  - key: a.horizon
+    group: releases
+    type: duration
+    default: 7d
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: a.retention
+    group: operations
+    type: duration
+    default: 5d
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch

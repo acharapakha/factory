@@ -1,0 +1,11 @@
+params: {}
+keys:
+  - key: policy.deny
+    group: policy
+    type: { set: { string: { maxLength: 64 } } }
+    default: []
+    merge: union_deny
+    max_layer: session
+    machine_settable: false
+    widen_gate: none
+    apply: { tighten: next_tool_call, loosen: next_session }

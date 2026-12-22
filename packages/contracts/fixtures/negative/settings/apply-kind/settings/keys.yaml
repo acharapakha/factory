@@ -1,0 +1,11 @@
+params: {}
+keys:
+  - key: a.b
+    group: capacity
+    type: { integer: { minimum: 1 } }
+    default: 1
+    merge: min
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch

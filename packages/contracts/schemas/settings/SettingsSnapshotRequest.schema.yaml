@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:settings:SettingsSnapshotRequest:1
+title: SettingsSnapshotRequest
+description: >-
+  The input of settings.snapshot.v1: resolve the settings in force for a scope at an apply point. A machine
+  ID asks for machine-specific resolution; an expected snapshot reference lets the caller detect a change.
+type: object
+additionalProperties: false
+required: [scope, applyPoint]
+properties:
+  scope: { $ref: "urn:factory:common:Scope:1" }
+  machineId: { $ref: "urn:factory:common:Id:1" }
+  packRef: { $ref: "urn:factory:common:Ref:1" }
+  applyPoint: { $ref: "urn:factory:settings:SettingsApplyPoint:1" }
+  expectedSnapshotRef: { $ref: "urn:factory:common:Ref:1" }

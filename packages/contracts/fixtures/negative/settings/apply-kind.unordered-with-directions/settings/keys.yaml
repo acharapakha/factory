@@ -1,0 +1,11 @@
+params: {}
+keys:
+  - key: a.b
+    group: capacity
+    type: boolean
+    default: false
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_dispatch, loosen: next_session }

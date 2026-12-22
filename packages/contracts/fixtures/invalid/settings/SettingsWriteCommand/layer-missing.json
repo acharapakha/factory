@@ -1,0 +1,12 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "commandId": "cmd-1",
+    "scopeId": "p-1",
+    "expectedRevision": 3,
+    "patch": {
+      "research.sensitive_web": "deny"
+    },
+    "stepUpProof": "stepup-1"
+  }
+}

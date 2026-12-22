@@ -1,0 +1,10 @@
+params: {}
+keys:
+  - key: a.{nope}
+    group: capacity
+    type: boolean
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch

@@ -1,0 +1,10 @@
+{
+  "value": {
+    "machine.parallelism.max_sessions": 20,
+    "machine.parallelism.provider.codex": null,
+    "work_type.{id}.loop_caps.{edge}": {
+      "bug.fix": 4,
+      "bug.redesign": null
+    }
+  }
+}

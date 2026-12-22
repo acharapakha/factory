@@ -1,0 +1,16 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "policy.widen.{ruleId}": {
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+        "widen": true,
+        "targetKey": "research.sensitive_web",
+        "fromBaseline": "release",
+        "toValue": "trusted_origins",
+        "reason": "Docs research needs one vetted origin",
+        "citationRef": "cite-1",
+        "expiresAt": "2027-01-01T00:00:00.000Z"
+      }
+    }
+  }
+}

@@ -22,6 +22,8 @@ import { compile } from "json-schema-to-typescript";
 import type { Finding } from "./checks.ts";
 import { ANNOTATIONS, FORMATS, isTemplate, lintSchemas } from "./profile.ts";
 import { type Authored, isObject, type JsonObject, loadSchemas, mapSchema, parseId } from "./schemas.ts";
+import { loadSettings, settingsBlocked } from "./settings.ts";
+import { KEYS_FILE, settingsIds } from "./settings-ids.ts";
 
 // Ajv's standalone module is CommonJS: its module.exports is the function, and `.default` points at it too.
 const standalone = standaloneModule.default;
@@ -124,6 +126,11 @@ export function expand(schemas: readonly Authored[]): Authored[] {
   return [...published, ...[...instances.values()].map(publish)];
 }
 
+/** The validator module a schema's validator goes in: its family's, unless the schema names its own. */
+function moduleOf(s: Authored): string {
+  return s.module ?? s.family;
+}
+
 /** OpenAPI component name of a schema ID: `<Name>_v<major>` (§8.3 step 4). */
 function componentName(id: string): string {
   const p = parseId(id);
@@ -158,6 +165,10 @@ export function bundle(schemas: readonly Authored[]): Record<string, JsonObject>
 async function emitTypes(schemas: readonly Authored[]): Promise<Map<string, string>> {
   const files = new Map<string, string>();
   for (const s of schemas) {
+    if (s.ts !== undefined) {
+      files.set(`types/${s.family}/${s.name}.ts`, s.ts);
+      continue;
+    }
     const imports = new Map<string, Set<string>>();
     const need = (module: string, name: string): void => {
       const names = imports.get(module) ?? new Set<string>();
@@ -336,9 +347,9 @@ function emitValidators(schemas: readonly Authored[], exported: readonly Authore
     });
 
   const files = new Map<string, string>();
-  const families = [...new Set(exported.map((s) => s.family))].sort();
+  const families = [...new Set(exported.map(moduleOf))].sort();
   for (const family of families) {
-    const members = exported.filter((s) => s.family === family);
+    const members = exported.filter((s) => moduleOf(s) === family);
     const exportsMap = Object.fromEntries(members.map((s) => [`validate${s.name}`, idOf(s)]));
     let source: string;
     try {
@@ -349,7 +360,7 @@ function emitValidators(schemas: readonly Authored[], exported: readonly Authore
       );
     }
     files.set(`validators/${family}.js`, toEsm(source));
-    const types = members.map((s) => `import type { ${s.name} } from "../types/${family}/${s.name}.ts";\n`).join("");
+    const types = members.map((s) => `import type { ${s.name} } from "../types/${s.family}/${s.name}.ts";\n`).join("");
     const decls = members.map((s) => `export declare const validate${s.name}: Validator<${s.name}>;\n`).join("");
     files.set(
       `validators/${family}.d.ts`,
@@ -367,7 +378,7 @@ function emitIndex(schemas: readonly Authored[]): Map<string, string> {
   if (schemas.length === 0) return new Map();
   const lines = schemas.flatMap((s) => [
     `export type { ${s.name} } from "./types/${s.family}/${s.name}.ts";`,
-    `export { validate${s.name} } from "./validators/${s.family}.js";`,
+    `export { validate${s.name} } from "./validators/${moduleOf(s)}.js";`,
   ]);
   return new Map([["index.ts", `${lines.join("\n")}\n`]]);
 }
@@ -425,18 +436,44 @@ function format(files: ReadonlyMap<string, string>): Map<string, string> {
   }
 }
 
-/** Loads and lints once; `undefined` when the profile has findings. */
+/**
+ * Loads and lints once, then adds the schemas the settings catalogue derives; `undefined` when the
+ * profile or the settings check has findings. `files` are the catalogue's extra generated files.
+ */
 export function lintedSchemas(root: string): {
   readonly schemas: readonly Authored[] | undefined;
+  readonly files: ReadonlyMap<string, string>;
+  /** Profile findings. */
   readonly count: number;
+  /** Settings catalogue findings, checked only once the profile is clean. */
+  readonly settingsFindings: readonly Finding[];
+  readonly settingsCount: number;
 } {
   const loaded = loadSchemas(root);
-  const count = loaded.findings.length + lintSchemas(loaded.schemas).length;
-  return { schemas: count === 0 ? loaded.schemas : undefined, count };
+  const count = loaded.findings.length + lintSchemas(loaded.schemas, settingsIds(root)).length;
+  const settings = count === 0 ? loadSettings(root, expand(loaded.schemas)) : undefined;
+  const settingsCount = settings?.findings.length ?? 0;
+  return {
+    schemas: count + settingsCount === 0 ? [...loaded.schemas, ...(settings?.schemas ?? [])] : undefined,
+    files: settings?.files ?? new Map(),
+    count,
+    settingsFindings: settings?.findings ?? [],
+    settingsCount,
+  };
 }
 
-/** Every generated file, formatted, keyed by its path under generated/. */
-async function generateFrom(schemas: readonly Authored[]): Promise<Map<string, string>> {
+/** The `settings` check: the catalogue rules over settings/keys.yaml, run once the authored schemas lint clean. */
+export function settingsCheck(root: string): readonly Finding[] {
+  if (!existsSync(join(root, KEYS_FILE))) return [];
+  const r = lintedSchemas(root);
+  return r.count > 0 ? [settingsBlocked()] : r.settingsFindings;
+}
+
+/** Every generated file, formatted, keyed by its path under generated/; `extra` is added as given. */
+async function generateFrom(
+  schemas: readonly Authored[],
+  extra: ReadonlyMap<string, string>,
+): Promise<Map<string, string>> {
   const sorted = [...schemas].sort((a, b) => (idOf(a) < idOf(b) ? -1 : 1));
   const published = expand(sorted);
   // Types read the authored form: a map's `additionalProperties: <value>` is already the TS index signature.
@@ -446,6 +483,7 @@ async function generateFrom(schemas: readonly Authored[]): Promise<Map<string, s
     ...(await emitTypes(authored)),
     ...emitValidators(published, authored),
     ...emitIndex(authored),
+    ...extra,
   ]);
   return format(files);
 }
@@ -455,11 +493,15 @@ export async function writeGenerated(root: string): Promise<number> {
   if (!existsSync(join(root, "schemas"))) {
     throw new GenerationError(`${root} has no schemas/ folder; refusing to clear generated/`);
   }
-  const { schemas, count } = lintedSchemas(root);
+  const { schemas, files: extra, count, settingsCount } = lintedSchemas(root);
   if (schemas === undefined) {
-    throw new GenerationError(`the profile has ${count} finding(s); run "contracts check --only profile"`);
+    throw new GenerationError(
+      count > 0
+        ? `the profile has ${count} finding(s); run "contracts check --only profile"`
+        : `the settings catalogue has ${settingsCount} finding(s); run "contracts check --only settings"`,
+    );
   }
-  const files = await generateFrom(schemas);
+  const files = await generateFrom(schemas, extra);
   rmSync(join(root, "generated"), { recursive: true, force: true });
   writeTree(join(root, "generated"), files);
   return files.size;
@@ -470,19 +512,19 @@ const REGENERATE =
 
 /** The `freshness` check: the committed generated/ equals what the generator writes now. */
 export async function freshness(root: string): Promise<readonly Finding[]> {
-  const { schemas } = lintedSchemas(root);
+  const { schemas, files: extra } = lintedSchemas(root);
   if (schemas === undefined) {
     return [
       {
         check: "freshness",
         rule: "blocked",
         file: "schemas",
-        what: "the generator cannot run while the profile has findings",
-        fix: "Fix the profile findings first",
+        what: "the generator cannot run while the profile or the settings check has findings",
+        fix: "Fix the profile and settings findings first",
       },
     ];
   }
-  const want = await generateFrom(schemas);
+  const want = await generateFrom(schemas, extra);
   const out = join(root, "generated");
   const notAFile = (file: string): Finding => ({
     check: "freshness",

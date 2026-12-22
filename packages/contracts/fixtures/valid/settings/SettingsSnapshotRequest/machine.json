@@ -1,0 +1,10 @@
+{
+  "value": {
+    "scope": {
+      "projectId": "p-1",
+      "itemId": "item-1"
+    },
+    "machineId": "m-1",
+    "applyPoint": "next_dispatch"
+  }
+}

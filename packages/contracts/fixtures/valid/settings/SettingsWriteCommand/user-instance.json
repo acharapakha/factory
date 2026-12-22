@@ -1,0 +1,11 @@
+{
+  "value": {
+    "commandId": "cmd-1",
+    "layer": "user",
+    "scopeId": "_instance",
+    "expectedRevision": 3,
+    "patch": {
+      "user.parallelism.global_max": 10
+    }
+  }
+}

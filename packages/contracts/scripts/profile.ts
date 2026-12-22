@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import type { Finding } from "./checks.ts";
 import { type Authored, isObject, type JsonObject, loadSchemas, parseId, subschemas } from "./schemas.ts";
+import { settingsIds } from "./settings-ids.ts";
 
 export const DIALECT = "https://json-schema.org/draft/2020-12/schema";
 
@@ -382,8 +383,11 @@ function generics(node: JsonObject, path: string): [string, string][] {
   return [...own, ...subschemas(node, path).flatMap(([p, child]) => generics(child, p))];
 }
 
-/** Meta-schema, §6.1 rules and validity for loaded schemas. */
-export function lintSchemas(schemas: readonly Authored[]): Finding[] {
+/**
+ * Meta-schema, §6.1 rules and validity for loaded schemas. `external` holds the IDs of schemas the
+ * generator derives itself (the settings catalogue), which authored schemas may refer to.
+ */
+export function lintSchemas(schemas: readonly Authored[], external: ReadonlySet<string> = new Set()): Finding[] {
   const findings: Finding[] = [];
   const ids = new Map<string, string>();
   for (const s of schemas) {
@@ -436,7 +440,7 @@ export function lintSchemas(schemas: readonly Authored[]): Finding[] {
       });
     }
   }
-  const known = new Set(ids.keys());
+  const known = new Set([...ids.keys(), ...external]);
   const templates = new Map(schemas.filter((s) => isTemplate(s.schema)).map((s) => [String(s.schema.$id), s.name]));
   const templateNames = new Set(templates.values());
   for (const s of schemas) {
@@ -486,5 +490,5 @@ export function lintSchemas(schemas: readonly Authored[]): Finding[] {
 /** The `profile` check: load, meta-schema, lint and validity over `<root>/schemas`. */
 export function profile(root: string): readonly Finding[] {
   const loaded = loadSchemas(root);
-  return [...loaded.findings, ...lintSchemas(loaded.schemas)];
+  return [...loaded.findings, ...lintSchemas(loaded.schemas, settingsIds(root))];
 }

@@ -1,0 +1,16 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "policy.widen.{ruleId}": {
+      "drop-deny": {
+        "widen": true,
+        "targetKey": "policy.hard_deny",
+        "fromBaseline": ["no-force-push"],
+        "toValue": [],
+        "reason": "Docs research needs one vetted origin",
+        "citationRef": "cite-1",
+        "expiresAt": "2027-01-01T00:00:00.000Z"
+      }
+    }
+  }
+}

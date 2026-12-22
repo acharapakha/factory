@@ -1,0 +1,6 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "items.max_lineage_depth": 5
+  }
+}

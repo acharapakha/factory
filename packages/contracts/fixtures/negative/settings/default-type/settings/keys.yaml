@@ -1,0 +1,21 @@
+params: {}
+keys:
+  - key: a.b
+    group: capacity
+    type: { integer: { minimum: 1 } }
+    default: 0
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: p.q
+    group: policy
+    type: boolean
+    default: false
+    merge: restrict
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3
+    apply: { tighten: next_tool_call, loosen: next_session }
+    widenable: true

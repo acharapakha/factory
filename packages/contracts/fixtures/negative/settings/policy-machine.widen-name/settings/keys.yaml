@@ -1,0 +1,11 @@
+params: {}
+keys:
+  - key: policy.widen.x
+    group: privileged
+    type: boolean
+    default: false
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch

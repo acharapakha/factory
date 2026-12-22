@@ -162,15 +162,10 @@ export function fixtures(root: string): readonly Finding[] {
       }
     }
   }
-  for (const key of [...named.keys()].sort()) {
+  for (const [key, schema] of [...named].sort(([a], [b]) => (a < b ? -1 : 1))) {
     if (!covered.has(key)) {
       out.push(
-        finding(
-          "missing",
-          `schemas/${key}.schema.yaml`,
-          "the schema has no valid fixture",
-          `Add fixtures/valid/${key}/<case>.json`,
-        ),
+        finding("missing", schema.file, "the schema has no valid fixture", `Add fixtures/valid/${key}/<case>.json`),
       );
     }
   }

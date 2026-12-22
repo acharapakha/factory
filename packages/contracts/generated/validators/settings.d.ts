@@ -1,0 +1,30 @@
+import type { ErrorObject } from "ajv";
+import type { PolicyWidenDelta } from "../types/settings/PolicyWidenDelta.ts";
+import type { SettingsApplyPoint } from "../types/settings/SettingsApplyPoint.ts";
+import type { SettingsKey } from "../types/settings/SettingsKey.ts";
+import type { SettingsKeyProvenance } from "../types/settings/SettingsKeyProvenance.ts";
+import type { SettingsLayer } from "../types/settings/SettingsLayer.ts";
+import type { SettingsProvenance } from "../types/settings/SettingsProvenance.ts";
+import type { SettingsSnapshot } from "../types/settings/SettingsSnapshot.ts";
+import type { SettingsSnapshotActivatedEvent } from "../types/settings/SettingsSnapshotActivatedEvent.ts";
+import type { SettingsSnapshotRequest } from "../types/settings/SettingsSnapshotRequest.ts";
+import type { SettingsSnapshotResult } from "../types/settings/SettingsSnapshotResult.ts";
+import type { SettingsValues } from "../types/settings/SettingsValues.ts";
+
+/** A standalone Ajv validator: a type guard that leaves its errors on the function. */
+interface Validator<T> {
+  (data: unknown): data is T;
+  errors?: ErrorObject[] | null;
+}
+
+export declare const validatePolicyWidenDelta: Validator<PolicyWidenDelta>;
+export declare const validateSettingsApplyPoint: Validator<SettingsApplyPoint>;
+export declare const validateSettingsKey: Validator<SettingsKey>;
+export declare const validateSettingsKeyProvenance: Validator<SettingsKeyProvenance>;
+export declare const validateSettingsLayer: Validator<SettingsLayer>;
+export declare const validateSettingsProvenance: Validator<SettingsProvenance>;
+export declare const validateSettingsSnapshot: Validator<SettingsSnapshot>;
+export declare const validateSettingsSnapshotActivatedEvent: Validator<SettingsSnapshotActivatedEvent>;
+export declare const validateSettingsSnapshotRequest: Validator<SettingsSnapshotRequest>;
+export declare const validateSettingsSnapshotResult: Validator<SettingsSnapshotResult>;
+export declare const validateSettingsValues: Validator<SettingsValues>;
