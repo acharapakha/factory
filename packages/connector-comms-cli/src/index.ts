@@ -83,6 +83,88 @@ function fail(kind: CommsError["kind"], reason: string): Failure {
   return { ok: false, error: { kind, reason } };
 }
 
+// Each copy below takes the declared fields once and nothing else, so what is checked is what is compared,
+// referenced and answered, whatever the caller does with its own record meanwhile.
+
+function targetOf({ projectId, bindingId, bindingRevision, targetRef, recipient }: CommsTarget) {
+  return Object.freeze({ projectId, bindingId, bindingRevision, targetRef, recipient });
+}
+
+function operationOf(operation: CommsOperation) {
+  const { noticeKey, stepKey, entryId, entryRevision, inputDigest, renderDigest } = operation;
+  const target = targetOf(operation.target);
+  return Object.freeze({ target, noticeKey, stepKey, entryId, entryRevision, inputDigest, renderDigest });
+}
+
+type Pinned = ReturnType<typeof operationOf>;
+
+/** Undefined for a status the port does not declare. */
+function observationOf(seen: CommsObservation) {
+  switch (seen.status) {
+    case "present":
+      return Object.freeze({
+        status: seen.status,
+        operation: operationOf(seen.operation),
+        evidenceRef: seen.evidenceRef,
+      });
+    case "missing":
+      return Object.freeze({ status: seen.status, observedAt: seen.observedAt, evidenceRef: seen.evidenceRef });
+    case "unreadable": {
+      const { status, code, retryable, observationRef } = seen;
+      return Object.freeze({
+        status,
+        failure: { code, retryable, ...(observationRef === undefined ? {} : { observationRef }) },
+      });
+    }
+  }
+}
+
+const isFlag = (value: unknown) => typeof value === "boolean" || value === "unknown";
+
+/** Undefined unless every declared fact is present and well formed, and no other fact is. */
+function factsOf(facts: CommsLiveFacts): CommsLiveFacts | undefined {
+  const { destination, audience, triggers_executor: found, recipient_egress } = facts;
+  const paths = Array.isArray(found)
+    ? found.map((path) => ({
+        listedRunner: path?.listedRunner,
+        probeCurrent: path?.probeCurrent,
+        destinationsInside: path?.destinationsInside,
+      }))
+    : found;
+  const wellFormed =
+    Object.keys(facts).length === 4 &&
+    ["inside", "outside", "unknown"].includes(destination) &&
+    ["project", "wider", "unknown"].includes(audience) &&
+    isFlag(recipient_egress) &&
+    (paths === "unknown" || (Array.isArray(paths) && paths.every((path) => Object.values(path).every(isFlag))));
+  return wellFormed ? { destination, audience, triggers_executor: paths, recipient_egress } : undefined;
+}
+
+/** Every field of the envelope and of its inline value. A field added to the contract fails to compile here. */
+const ENVELOPE = {
+  schemaId: true,
+  value: true,
+  labels: true,
+  provenanceRef: true,
+  disclosureScopeRef: true,
+  released: true,
+} satisfies Record<keyof CliBody, true>;
+const INLINE = { variant: true, data: true } satisfies Record<
+  keyof Extract<CliBody["value"], { data: DeskBody }>,
+  true
+>;
+
+/** Whether the envelope around the labels and the desk body is the contract's. No generated validator covers it. */
+function closedEnvelope(body: CliBody): boolean {
+  return (
+    Object.keys(body).every((key) => Object.hasOwn(ENVELOPE, key)) &&
+    Object.keys(body.value).every((key) => Object.hasOwn(INLINE, key)) &&
+    body.schemaId === "urn:factory:human-desk:DeskBody:1" &&
+    validateId(body.disclosureScopeRef) &&
+    (body.released === undefined || validateId(body.released))
+  );
+}
+
 function union(...lists: readonly (readonly Id[])[]): Id[] {
   return [...new Set(lists.flat())].sort();
 }
@@ -110,7 +192,7 @@ function provenance(body: CliBody, data: DeskBody): Id[] {
 function sealOf(notice: Omit<RenderedNotice, "digest">): RenderedNotice["digest"] {
   const { target, labels, provenanceRefs, noticeKey, entryId, entryRevision, contentType, rendererRevision } = notice;
   return digest({
-    target: { ...target },
+    target: targetOf(target),
     labels: { ...labels },
     provenanceRefs,
     noticeKey,
@@ -129,13 +211,13 @@ function marker(
   { labels, provenanceRefs }: Pick<RenderedNotice, "labels" | "provenanceRefs">,
 ): RenderedNotice {
   const bytes = new Uint8Array(Buffer.from(canonicalJson({ entryId, revision: entryRevision })));
-  const notice = { target, noticeKey, entryId, entryRevision, ...MARKER, bytes, labels, provenanceRefs };
+  const notice = { target: { ...target }, noticeKey, entryId, entryRevision, ...MARKER, bytes, labels, provenanceRefs };
   return { ...notice, digest: sealOf(notice) };
 }
 
 /** The same operation always has the same reference, and any other operation another one. */
-function deliveryRef(operation: CommsOperation): Id {
-  return `cli:${digest({ ...operation, target: { ...operation.target } }).slice("sha256:".length)}`;
+function deliveryRef(operation: Pinned): Id {
+  return `cli:${digest(operation).slice("sha256:".length)}`;
 }
 
 function unsafeFact(facts: CommsLiveFacts): string | undefined {
@@ -147,7 +229,7 @@ function unsafeFact(facts: CommsLiveFacts): string | undefined {
 
 /** A channel for the one binding revision `target` names. Throws a RangeError for a malformed identifier. */
 export function cliComms({ target: configured, observe }: CliCommsOptions): Comms<CliBody> {
-  const target: CommsTarget = { ...configured };
+  const target = targetOf(configured);
   for (const field of ["projectId", "bindingId", "bindingRevision", "targetRef", "recipient"] as const) {
     const valid = field === "projectId" ? validateProjectId : validateId;
     if (!valid(target[field])) throw new RangeError(`connector-comms-cli: invalid ${field}`);
@@ -159,16 +241,18 @@ export function cliComms({ target: configured, observe }: CliCommsOptions): Comm
   }
 
   async function liveFacts(asked: CommsTarget): Promise<CommsResult<CommsLiveFacts>> {
-    const foreign = otherTarget(asked);
+    const foreign = otherTarget(targetOf(asked));
     if (foreign) return foreign;
-    let binding: CliBinding;
     try {
-      binding = await observe();
+      const binding = await observe();
+      if (binding.enabled !== true) return fail("unavailable", "connector_disabled");
+      const changed = otherTarget(targetOf(binding.target));
+      if (changed) return changed;
+      const facts = factsOf(binding.facts);
+      return facts ? { ok: true, value: facts } : fail("audience_changed", "facts_malformed");
     } catch {
       return fail("unavailable", "binding_unreadable");
     }
-    if (!binding.enabled) return fail("unavailable", "connector_disabled");
-    return otherTarget(binding.target) ?? { ok: true, value: binding.facts };
   }
 
   /** Why nothing may be delivered or confirmed for `asked` now, if anything. */
@@ -195,12 +279,11 @@ export function cliComms({ target: configured, observe }: CliCommsOptions): Comm
     if (plain === "" || !plain.isWellFormed()) return fail("unsupported", "invalid_plain_text");
     if (Buffer.byteLength(plain) > MAX_PLAIN_BYTES) return fail("too_large", "plain_text_too_large");
     if (!validateLabels(labels) || !validateLabels(body.labels)) return fail("unsupported", "invalid_labels");
-    if (body.value.variant !== "inline" || !validateDeskBody(body.value.data))
+    if (!closedEnvelope(body) || body.value.variant !== "inline" || !validateDeskBody(body.value.data))
       return fail("unsupported", "invalid_body");
     // One pass over validated values only: the rules bind labels to sources, the envelope to what it
     // holds, and every reference to this project.
-    const checked = { labels, body: { labels: body.labels, value: body.value } };
-    if (checkRules(checked, { projectId: target.projectId }).length > 0)
+    if (checkRules({ labels, body }, { projectId: target.projectId }).length > 0)
       return fail("unsupported", "content_rule_violation");
     const { data } = body.value;
     if (data.variant === "approval" && (data.view.entryId !== entryId || data.view.revision !== entryRevision))
@@ -211,26 +294,29 @@ export function cliComms({ target: configured, observe }: CliCommsOptions): Comm
   }
 
   async function send(
-    operation: CommsOperation,
+    given: CommsOperation,
     rendered: RenderedNotice,
   ): Promise<CommsResult<{ readonly deliveryRef: string }>> {
+    const operation = operationOf(given);
     if (!validateId(operation.stepKey) || !validateDigest(operation.inputDigest))
       return fail("unsupported", "invalid_operation");
     // Rebuilding the marker from the operation compares every field at once, the labels included.
     const expected = marker(target, operation, rendered);
-    const given = { ...rendered, bytes: new Uint8Array(rendered.bytes) };
-    if (!isDeepStrictEqual(given, expected) || operation.renderDigest !== expected.digest)
+    const received = { ...rendered, bytes: new Uint8Array(rendered.bytes) };
+    if (!isDeepStrictEqual(received, expected) || operation.renderDigest !== expected.digest)
       return fail("conflict", "not_the_pinned_render");
     // The entry is already where the person reads it, so there is nothing to dispatch and no reply to lose.
     return (await refusal(operation.target)) ?? { ok: true, value: { deliveryRef: deliveryRef(operation) } };
   }
 
-  async function probe(operation: CommsOperation, observation: CommsObservation): Promise<CommsProbeOutcome> {
+  async function probe(given: CommsOperation, seen: CommsObservation): Promise<CommsProbeOutcome> {
+    const operation = operationOf(given);
+    const observation = observationOf(seen);
     const refused = await refusal(operation.target);
     if (refused) return { code: refused.error.reason, retryable: refused.error.kind === "unavailable" };
-    const outcome = compare(operation, observation);
-    const valid = "variant" in outcome ? validateProbeResult(outcome) : validateProbeFailure(outcome);
-    return valid ? outcome : { code: "invalid_observation", retryable: false };
+    const outcome = observation && compare(operation, observation);
+    const valid = validateProbeResult(outcome) || validateProbeFailure(outcome);
+    return outcome && valid ? outcome : { code: "invalid_observation", retryable: false };
   }
 
   return {
@@ -246,11 +332,8 @@ export function cliComms({ target: configured, observe }: CliCommsOptions): Comm
   };
 }
 
-function compare(operation: CommsOperation, observation: CommsObservation): CommsProbeOutcome {
-  if (observation.status === "unreadable") {
-    const { status: _, ...failure } = observation;
-    return failure;
-  }
+function compare(operation: Pinned, observation: NonNullable<ReturnType<typeof observationOf>>): CommsProbeOutcome {
+  if (observation.status === "unreadable") return observation.failure;
   const { evidenceRef } = observation;
   // The connector reads nothing itself, so it can never vouch that a delivery is absent for good.
   if (observation.status === "missing")

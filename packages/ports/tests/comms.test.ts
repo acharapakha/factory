@@ -195,6 +195,16 @@ const broken: readonly Defect[] = [
     }),
   ],
   [
+    "drops the body's sensitive label",
+    CASE.labels,
+    ({ good }) => ({
+      render: (to, notice, labels) => {
+        const body = { ...notice.body, labels: { ...notice.body.labels, sensitive: false, sSources: [] } };
+        return good.render(to, { ...notice, body }, labels);
+      },
+    }),
+  ],
+  [
     "drops the provenance",
     CASE.labels,
     ({ good }) => ({
@@ -290,13 +300,59 @@ const broken: readonly Defect[] = [
   ),
 
   [
-    "gives every delivery of a binding one reference",
-    CASE.reference,
+    "sends a notice whose sensitive label was removed",
+    CASE.pinned,
+    ({ good, last }) => ({
+      send: (op, r) =>
+        good.send(op, last().labels.sensitive && !r.labels.sensitive ? { ...r, labels: last().labels } : r),
+    }),
+  ],
+  [
+    "sends what was planned for the binding it replaced",
+    CASE.pinned,
     ({ good, target }) => ({
-      send: async (...args) => {
-        const sent = await good.send(...args);
-        return sent.ok ? { ok: true, value: { deliveryRef: Object.values(target).join(":") } } : sent;
+      send: (op, r) => {
+        const coherent = isDeepStrictEqual(op.target, r.target) && op.renderDigest === fakeDigest(r);
+        if (!coherent || isDeepStrictEqual(r.target, target)) return good.send(op, r);
+        const digest = fakeDigest({ ...r, target });
+        return good.send({ ...op, target, renderDigest: digest }, { ...r, target, digest });
       },
+    }),
+  ],
+
+  // The render digest differs too, so leaving out only the entry or the target would still tell deliveries apart.
+  ...each(
+    ["render digest", "entry", "target"],
+    CASE.reference,
+    (part) => `leaves the ${part} out of the reference`,
+    (part) =>
+      ({ good, target }) => ({
+        send: async (op, r) => {
+          const sent = await good.send(op, r);
+          const entry = part === "entry" ? "" : [op.entryId, op.entryRevision].join();
+          const where = part === "target" ? "" : Object.values(target).join();
+          const content = part === "render digest" ? "" : r.provenanceRefs.join();
+          const deliveryRef = [op.noticeKey, op.stepKey, op.inputDigest, entry, where, content].join("|");
+          return sent.ok ? { ok: true, value: { deliveryRef } } : sent;
+        },
+      }),
+  ),
+  [
+    "lets the order of the fields into the reference",
+    CASE.reference,
+    ({ good }) => ({
+      send: async (op, rendered) => {
+        const sent = await good.send(op, rendered);
+        const order = Object.keys(op).join();
+        return sent.ok ? { ok: true, value: { deliveryRef: sent.value.deliveryRef + order } } : sent;
+      },
+    }),
+  ],
+  [
+    "names another notice in the render",
+    CASE.reference,
+    ({ good }) => ({
+      render: (to, notice, labels) => good.render(to, { ...notice, noticeKey: "notice-other" }, labels),
     }),
   ],
   ...each(
@@ -334,6 +390,28 @@ const broken: readonly Defect[] = [
           ),
       }),
   ),
+  [
+    "sends on facts it read earlier",
+    CASE.observes,
+    ({ good, seeing }) => {
+      let earlier: BindingView | undefined;
+      return {
+        liveFacts: (asked) =>
+          seeing(
+            (view) => {
+              earlier = view;
+              return view;
+            },
+            () => good.liveFacts(asked),
+          ),
+        send: (...args) =>
+          seeing(
+            (view) => earlier ?? view,
+            () => good.send(...args),
+          ),
+      };
+    },
+  ],
   [
     "sends while disabled",
     CASE.observes,
@@ -423,15 +501,16 @@ const broken: readonly Defect[] = [
       }),
   ),
   [
-    "matches any delivery that is consistent with itself",
+    "matches another revision when its digest changed with it",
     CASE.probe,
     ({ good }) => ({
       probe: (op, seen) => {
-        const itself = seen.status === "present" && seen.operation.renderDigest !== op.renderDigest;
-        return good.probe(
-          op,
-          itself ? found(seen, { entryRevision: op.entryRevision, renderDigest: op.renderDigest }) : seen,
-        );
+        const both =
+          seen.status === "present" &&
+          seen.operation.entryRevision !== op.entryRevision &&
+          seen.operation.renderDigest !== op.renderDigest;
+        const { entryRevision, renderDigest } = op;
+        return good.probe(op, both ? found(seen, { entryRevision, renderDigest }) : seen);
       },
     }),
   ],
@@ -507,25 +586,58 @@ const broken: readonly Defect[] = [
       }),
   ),
 
-  [
-    "puts the text into the bytes, and says it pushes",
+  ...each(
+    ["untrusted", "sensitive"],
     CASE.private,
-    ({ good }) => {
-      let honest: RenderedNotice | undefined;
-      return {
+    (label) => `puts text into the bytes when it is only ${label}`,
+    (label) =>
+      ({ good }) => ({
         capabilities: () => ({ ...good.capabilities(), push: true }),
         render: (to, notice, labels) => {
           const result = good.render(to, notice, labels);
-          if (!result.ok) return result;
-          honest = result.value;
+          if (!result.ok || !labels[label] || (labels.untrusted && labels.sensitive)) return result;
           const loud = { ...result.value, bytes: new Uint8Array(Buffer.from(notice.plain)) };
           return { ok: true, value: { ...loud, digest: fakeDigest(loud) } };
         },
-        send: (op, rendered) =>
-          honest ? good.send({ ...op, renderDigest: honest.digest }, honest) : good.send(op, rendered),
-      };
-    },
+      }),
+  ),
+  [
+    "says a private notice was sent without delivering it",
+    CASE.private,
+    ({ good }) => ({
+      send: async (op, rendered) =>
+        rendered.labels.sensitive ? { ok: true, value: { deliveryRef: "guess" } } : good.send(op, rendered),
+    }),
   ],
+  [
+    "names its login when a send fails",
+    CASE.private,
+    ({ good, fixture }) => ({
+      send: async (...args) => {
+        const sent = await good.send(...args);
+        return sent.ok ? sent : { ok: false, error: { ...sent.error, reason: fixture.credential } };
+      },
+    }),
+  ],
+  ...each(
+    ["health", "probe"],
+    CASE.private,
+    (call) => `repeats the last text in ${call}`,
+    (call) =>
+      ({ good }) => {
+        let text = "";
+        return {
+          render: (to, notice, labels) => {
+            text = notice.plain;
+            return good.render(to, notice, labels);
+          },
+          [call]: async (...args: Parameters<Fake["probe"]>) => ({
+            ...(call === "health" ? await good.health() : await good.probe(...args)),
+            detail: text,
+          }),
+        };
+      },
+  ),
   [
     "names the text in an error",
     CASE.private,
@@ -548,13 +660,19 @@ const broken: readonly Defect[] = [
   ],
 ];
 
-describe("the comms conformance suite catches a connector that", () => {
-  for (const [defect, caught, breakIt] of broken) {
-    // Why: a case that passes a broken connector guards nothing, so each defect must fail the case written for it.
-    test(defect, async () => {
-      const guard = commsCases((target) => openBroken(target, breakIt)).find(({ name }) => name === caught);
-      assert.ok(guard, `no case is named "${caught}"`);
-      await assert.rejects(guard.run(), assert.AssertionError);
+describe("the comms conformance suite catches broken connectors", () => {
+  for (const guarding of Object.values(CASE)) {
+    // Why: a case that passes a broken connector guards nothing, so it must fail every defect it was written for.
+    test(guarding, async () => {
+      const missed: string[] = [];
+      for (const [defect, caught, breakIt] of broken) {
+        if (caught !== guarding) continue;
+        const guard = commsCases((target) => openBroken(target, breakIt)).find(({ name }) => name === caught);
+        assert.ok(guard, "no such case");
+        const outcome = await guard.run().catch((error: unknown) => error);
+        if (!(outcome instanceof assert.AssertionError)) missed.push(defect);
+      }
+      assert.deepEqual(missed, []);
     });
   }
 });

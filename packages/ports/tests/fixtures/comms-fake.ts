@@ -9,6 +9,7 @@ import type {
   CommsError,
   CommsLabels,
   CommsLiveFacts,
+  CommsOperation,
   CommsResult,
   CommsTarget,
   RenderedNotice,
@@ -38,6 +39,15 @@ export function fakeDigest(r: Omit<RenderedNotice, "digest">): CommsDigest {
     [t.projectId, t.bindingId, t.bindingRevision, t.targetRef, t.recipient],
     [r.noticeKey, r.entryId, r.entryRevision, r.contentType, r.rendererRevision, [...r.bytes]],
     [r.labels.untrusted, r.labels.sensitive, r.labels.uSources, r.labels.sSources, r.provenanceRefs],
+  ]);
+}
+
+/** One reference per operation, over its fields in one fixed order. */
+function reference(o: CommsOperation): string {
+  const t = o.target;
+  return hash([
+    [t.projectId, t.bindingId, t.bindingRevision, t.targetRef, t.recipient],
+    [o.noticeKey, o.stepKey, o.entryId, o.entryRevision, o.inputDigest, o.renderDigest],
   ]);
 }
 
@@ -135,7 +145,7 @@ export function openFakeComms(target: CommsTarget): CommsFixture<FakeBody> {
         return fail("conflict", "not_the_pinned_operation");
       const facts = ready();
       if (!facts.ok) return facts;
-      const deliveryRef = hash(operation);
+      const deliveryRef = reference(operation);
       return post(deliveryRef, rendered.bytes) ? { ok: true, value: { deliveryRef } } : fail("uncertain", "reply_lost");
     },
     probe: async (operation, observation) => {
@@ -149,7 +159,7 @@ export function openFakeComms(target: CommsTarget): CommsFixture<FakeBody> {
       const { evidenceRef } = observation;
       if (observation.status === "missing")
         return { variant: "absent", authoritative: false, observedAt: observation.observedAt, evidenceRef };
-      const targetRef = hash(operation);
+      const targetRef = reference(operation);
       return isDeepStrictEqual(observation.operation, operation)
         ? { variant: "present_matching", targetRef, evidenceRef }
         : { variant: "present_conflicting", targetRef, differenceRef: evidenceRef };
@@ -157,6 +167,7 @@ export function openFakeComms(target: CommsTarget): CommsFixture<FakeBody> {
   };
 
   return {
+    credential: "login_canary_5519",
     comms,
     reopen: () => comms,
     view: (next) => {

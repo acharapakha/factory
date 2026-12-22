@@ -15,7 +15,13 @@ import {
   validateProjectId,
 } from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
-import type { CommsDestination, CommsNotice, CommsOperation, CommsTarget } from "@acharapakha/factory-ports/comms";
+import type {
+  CommsDestination,
+  CommsLiveFacts,
+  CommsNotice,
+  CommsOperation,
+  CommsTarget,
+} from "@acharapakha/factory-ports/comms";
 import {
   type BindingView,
   type CommsFixture,
@@ -32,6 +38,9 @@ const TARGET: CommsTarget = {
 };
 const CLEAN: Labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
 const PRIVATE: Labels = { untrusted: true, sensitive: true, uSources: ["u-diff"], sSources: ["s-repo"] };
+
+const CREDENTIAL = "login_canary_5519";
+const OBSERVED_AT = "2026-01-01T00:00:00.000Z";
 
 function envelope(data: DeskBody, labels: Labels = CLEAN, provenanceRef = "prov-body"): CliBody {
   return {
@@ -53,12 +62,13 @@ function open(target: CommsTarget): CommsFixture<CliBody> {
     cliComms({
       target,
       observe: async () => {
-        if (view === "unreadable") throw new Error("binding store is down");
+        if (view === "unreadable") throw new Error(`binding store refused ${CREDENTIAL}`);
         const { enabled = true, target: changed, facts } = view;
         return { enabled, target: { ...target, ...changed }, facts: { ...SAFE_FACTS, ...facts } };
       },
     });
   return {
+    credential: CREDENTIAL,
     comms: reopen(),
     reopen,
     view: (next) => {
@@ -70,7 +80,9 @@ function open(target: CommsTarget): CommsFixture<CliBody> {
 
 commsConformance("connector-comms-cli", open);
 
-function render(change: Partial<CommsNotice<CliBody>> = {}, labels: Labels = CLEAN) {
+const PATH = { listedRunner: true, probeCurrent: true, destinationsInside: true };
+
+function render(change: Partial<CommsNotice<CliBody>> = {}, labels: Labels = CLEAN, comms = open(TARGET).comms) {
   const destination: CommsDestination = {
     effectClass: "owner_notice",
     connectorInstanceId: TARGET.bindingId,
@@ -91,12 +103,21 @@ function render(change: Partial<CommsNotice<CliBody>> = {}, labels: Labels = CLE
     plain: "Build failed",
     ...change,
   };
-  return open(TARGET).comms.render(destination, notice, labels);
+  return comms.render(destination, notice, labels);
 }
 
 function rendered(...args: Parameters<typeof render>) {
   const result = render(...args);
   return result.ok ? result.value : assert.fail(`render refused: ${result.error.reason}`);
+}
+
+/** A rendered notice and the operation that sends it. */
+function pinned() {
+  const notice = rendered();
+  const { noticeKey, entryId, entryRevision, digest: renderDigest } = notice;
+  const identity = { target: TARGET, noticeKey, stepKey: "step-1", entryId, entryRevision };
+  const operation: CommsOperation = { ...identity, inputDigest: hex("a"), renderDigest };
+  return { notice, operation };
 }
 
 function reason(result: ReturnType<typeof render>): string {
@@ -240,10 +261,17 @@ describe("connector-comms-cli", () => {
       provenanceRef: "prov-ref",
     };
     const extra = Object.assign({ note: "extra" }, CLEAN);
+    const cyclic: CliBody = envelope(text("x"));
+    Object.assign(cyclic.value, { extra: cyclic.value });
     const cases: readonly (readonly [string, ReturnType<typeof render>])[] = [
       ["content_rule_violation", render({ body: envelope(question) })],
       ["invalid_body", render({ body: envelope(text("")) })],
       ["invalid_body", render({ body: { ...envelope(text("x")), value: { variant: "ref", ref } } })],
+      ["invalid_body", render({ body: Object.assign(envelope(text("x")), { schemaId: "urn:factory:common:Ref:1" }) })],
+      ["invalid_body", render({ body: { ...envelope(text("x")), disclosureScopeRef: "bad value" } })],
+      ["invalid_body", render({ body: { ...envelope(text("x")), released: "bad value" } })],
+      ["invalid_body", render({ body: Object.assign(envelope(text("x")), { extra: true }) })],
+      ["invalid_body", render({ body: cyclic })],
       ["invalid_labels", render({ body: envelope(text("x"), extra) })],
       ["invalid_labels", render({}, extra)],
       ["invalid_notice", render({ body: envelope(text("x"), CLEAN, "bad value") })],
@@ -257,28 +285,19 @@ describe("connector-comms-cli", () => {
   // Why: the broker stores these answers as contract values; one that does not fit would be lost, or worse, trusted.
   test("answers a probe with contract values, and never repeats a malformed observation", async () => {
     const { comms } = open(TARGET);
-    const { noticeKey, entryId, entryRevision, digest: renderDigest } = rendered();
-    const operation: CommsOperation = {
-      target: TARGET,
-      noticeKey,
-      stepKey: "step-1",
-      entryId,
-      entryRevision,
-      inputDigest: hex("a"),
-      renderDigest,
-    };
-    const observedAt = "2026-01-01T00:00:00.000Z";
+    const { operation } = pinned();
     const seen = { status: "present", operation, evidenceRef: "evidence-1" } as const;
     const results = [
       seen,
       { ...seen, operation: { ...operation, stepKey: "step-2" } },
-      { status: "missing", observedAt, evidenceRef: "evidence-1" },
+      { status: "missing", observedAt: OBSERVED_AT, evidenceRef: "evidence-1" },
     ] as const;
     for (const observation of results) assert.ok(validateProbeResult(await comms.probe(operation, observation)));
     const malformed = [
       { ...seen, evidenceRef: "bad value" },
       { status: "missing", observedAt: "yesterday", evidenceRef: "evidence-1" },
       { status: "unreadable", code: "bad value", retryable: true },
+      Object.assign({ ...seen }, { status: "guessed" }),
     ] as const;
     for (const observation of malformed) {
       const outcome = await comms.probe(operation, observation);
@@ -287,17 +306,110 @@ describe("connector-comms-cli", () => {
     }
   });
 
+  // Why: a failed read that also carries fields of a success must stay a failure, or it ends the delivery for good.
+  test("never turns an unreadable observation into a match", async () => {
+    const { operation } = pinned();
+    const failure = { code: "READ_DENIED", retryable: true };
+    const stale = { variant: "present_matching", targetRef: "stale", evidenceRef: "evidence-1" };
+    const observation = Object.assign({ status: "unreadable" as const, ...failure }, stale);
+    assert.deepEqual(await open(TARGET).comms.probe(operation, observation), failure);
+  });
+
   // Why: the caller stores the render before it sends, and a database returns bytes as a Buffer. The step key exists
   // only in the operation, so nothing rendered earlier has checked it.
   test("sends a render that was stored and read back, but not under a malformed step key", async () => {
-    const notice = rendered();
+    const { notice, operation } = pinned();
     const stored = { ...structuredClone(notice), bytes: Buffer.from(notice.bytes) };
-    const { noticeKey, entryId, entryRevision, digest: renderDigest } = notice;
-    const pinned = { target: TARGET, noticeKey, entryId, entryRevision, inputDigest: hex("a"), renderDigest };
     const { comms } = open(TARGET);
-    const sent = await comms.send({ ...pinned, stepKey: "step-1" }, stored);
-    assert.ok(sent.ok, sent.ok ? "" : sent.error.reason);
-    const refused = await comms.send({ ...pinned, stepKey: "bad value" }, stored);
+    assert.ok((await comms.send(operation, stored)).ok);
+    const refused = await comms.send({ ...operation, stepKey: "bad value" }, stored);
     assert.equal(refused.ok ? "ok" : refused.error.reason, "invalid_operation");
+  });
+
+  // Why: a record may keep a field behind a getter or carry one the port does not declare. Neither may hide a
+  // difference or make one.
+  test("compares and names an operation by its declared fields alone", async () => {
+    const { notice, operation } = pinned();
+    const { comms } = open(TARGET);
+    const hiding = (change: Partial<CommsOperation>): CommsOperation => {
+      const { stepKey, entryRevision, ...rest } = { ...operation, ...change };
+      class Stored {
+        get stepKey() {
+          return stepKey;
+        }
+        get entryRevision() {
+          return entryRevision;
+        }
+      }
+      return Object.assign(new Stored(), rest);
+    };
+    const reference = async (op: CommsOperation) => {
+      const sent = await comms.send(op, notice);
+      return sent.ok ? sent.value.deliveryRef : assert.fail(sent.error.reason);
+    };
+    const first = await reference(operation);
+    assert.equal(await reference(Object.assign({ attempt: 1 }, operation)), first);
+    assert.equal(await reference(hiding({})), first);
+    assert.notEqual(await reference(hiding({ stepKey: "step-2" })), first);
+    const other = {
+      status: "present",
+      operation: hiding({ entryRevision: "rev-2" }),
+      evidenceRef: "evidence-1",
+    } as const;
+    const outcome = await comms.probe(hiding({}), other);
+    assert.equal("variant" in outcome && outcome.variant, "present_conflicting");
+  });
+
+  // Why: the caller owns its records and may reuse them while the binding is being read; what was checked must be
+  // what is answered for.
+  test("answers for the operation as it was when the call began", async () => {
+    const { notice, operation } = pinned();
+    const { comms } = open(TARGET);
+    const reused = { ...operation, target: { ...TARGET } };
+    const sending = comms.send(reused, notice);
+    reused.stepKey = "step-2";
+    assert.deepEqual(await sending, await comms.send(operation, notice));
+    const found = { ...operation, stepKey: "step-2" };
+    const probing = comms.probe(operation, { status: "present", operation: found, evidenceRef: "evidence-1" });
+    found.stepKey = operation.stepKey;
+    const outcome = await probing;
+    assert.equal("variant" in outcome && outcome.variant, "present_conflicting");
+  });
+
+  // Why: the connector is bound to one project for life. A caller holding its target could move it to another,
+  // and a login stored beside a binding would leave with every notice.
+  test("hands out neither its own target nor anything stored beside it", async () => {
+    const login = { login: CREDENTIAL };
+    const facts = { ...SAFE_FACTS, triggers_executor: [{ ...PATH, ...login }] };
+    const comms = cliComms({
+      target: { ...TARGET, ...login },
+      observe: async () => ({ enabled: true, target: { ...TARGET, ...login }, facts }),
+    });
+    const { target } = rendered({}, CLEAN, comms);
+    assert.deepEqual(target, TARGET);
+    Object.assign(target, { projectId: "project-2" });
+    assert.deepEqual(rendered({}, CLEAN, comms).target, TARGET);
+    assert.deepEqual(await comms.liveFacts(TARGET), {
+      ok: true,
+      value: { ...SAFE_FACTS, triggers_executor: [PATH] },
+    });
+  });
+
+  // Why: only a complete, well-formed answer proves a binding safe; an unexpected fact may be the one that is not.
+  test("refuses facts that are missing, malformed or unexpected", async () => {
+    const { notice, operation } = pinned();
+    const changes = [
+      ...[{}, false, "", undefined, null, [null], { length: 0 }].map((paths) => ({ triggers_executor: paths })),
+      ...["destination", "audience", "recipient_egress"].map((fact) => ({ [fact]: undefined })),
+      { integrations: "unknown" },
+      { reach: "outside" },
+      { login: CREDENTIAL },
+    ];
+    for (const change of changes) {
+      const facts: CommsLiveFacts = Object.assign({ ...SAFE_FACTS }, change);
+      const comms = cliComms({ target: TARGET, observe: async () => ({ enabled: true, target: TARGET, facts }) });
+      for (const result of [await comms.liveFacts(TARGET), await comms.send(operation, notice)])
+        assert.equal(result.ok ? "ok" : result.error.reason, "facts_malformed", JSON.stringify(change));
+    }
   });
 });

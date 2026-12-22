@@ -49,6 +49,8 @@ export interface CommsFixture<Body> {
   /** A valid body carrying `text`, these labels and this provenance reference. */
   body(text: string, labels: CommsLabels, provenanceRef: string): Body;
   readonly channel?: CommsChannel;
+  /** A login planted where the connector can meet it, such as in the error of an unreadable binding. */
+  readonly credential: string;
 }
 
 export type OpenComms<Body> = (target: CommsTarget) => CommsFixture<Body>;
@@ -103,6 +105,8 @@ const REFUSED_VIEWS: readonly BindingView[] = [
 
 const CLEAN: CommsLabels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
 
+const PRIVATE: CommsLabels = { untrusted: true, sensitive: true, uSources: ["u-body"], sSources: ["s-body"] };
+
 function digest(text: string): CommsDigest {
   return `sha256:${createHash("sha256").update(text).digest("hex")}`;
 }
@@ -156,15 +160,11 @@ function plan<Body>(
   labels: CommsLabels = CLEAN,
 ): { readonly rendered: RenderedNotice; readonly operation: CommsOperation } {
   const { bindingId: connectorInstanceId, targetRef, recipient } = target;
-  const rendered = value(
-    fixture.comms.render(
-      destination({ connectorInstanceId, targetRef, audience: recipient }),
-      notice(fixture, { recipient, ...change }),
-      labels,
-    ),
-    "render",
-  );
-  const { noticeKey, entryId, entryRevision } = rendered;
+  // The operation takes its identity from the notice asked for, never from what the connector made of it.
+  const asked = notice(fixture, { recipient, ...change });
+  const { noticeKey, entryId, entryRevision } = asked;
+  const to = destination({ connectorInstanceId, targetRef, audience: recipient });
+  const rendered = value(fixture.comms.render(to, asked, labels), "render");
   return {
     rendered,
     operation: {
@@ -244,15 +244,16 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
 
   // Why: content that loses a label or a source on its way out looks cleaner than it is.
   add("render keeps every label, source and provenance reference", async (fixture) => {
-    const body = fixture.body("Text", { ...CLEAN, untrusted: true, uSources: ["u-body"] }, "prov-body");
+    const body = fixture.body("Text", PRIVATE, "prov-body");
     const outer: CommsLabels = { untrusted: true, sensitive: true, uSources: ["u-outer"], sSources: ["s-outer"] };
-    const { rendered } = plan(fixture, TARGET, { body }, outer);
-    assert.equal(rendered.labels.untrusted, true);
-    assert.equal(rendered.labels.sensitive, true);
-    assert.deepEqual([...rendered.labels.uSources].sort(), ["u-body", "u-outer"]);
-    assert.deepEqual(rendered.labels.sSources, ["s-outer"]);
-    assert.ok(rendered.provenanceRefs.includes("prov-body"));
-    assert.notEqual(rendered.digest, plan(fixture, TARGET, { body }).rendered.digest, "the digest covers the labels");
+    const { labels, provenanceRefs, digest: sealed } = plan(fixture, TARGET, { body }, outer).rendered;
+    const sorted = { ...labels, uSources: [...labels.uSources].sort(), sSources: [...labels.sSources].sort() };
+    assert.deepEqual(sorted, { ...PRIVATE, uSources: ["u-body", "u-outer"], sSources: ["s-body", "s-outer"] });
+    assert.ok(provenanceRefs.includes("prov-body"));
+    const inner = plan(fixture, TARGET, { body }).rendered;
+    assert.deepEqual(inner.labels, PRIVATE, "the body's labels alone");
+    assert.deepEqual(plan(fixture, TARGET, {}, outer).rendered.labels, outer, "the caller's labels alone");
+    assert.notEqual(sealed, inner.digest, "the digest covers the labels");
     for (const labels of [
       { ...CLEAN, untrusted: true },
       { ...CLEAN, sSources: ["s-1"] },
@@ -293,7 +294,7 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
 
   // Why: the caller pinned exact content for one target; sending anything else is an effect nobody planned.
   add("send refuses whatever differs from the pinned operation", async (fixture) => {
-    const { rendered, operation } = plan(fixture);
+    const { rendered, operation } = plan(fixture, TARGET, {}, PRIVATE);
     for (const other of otherOperations(operation)) {
       // A step key or an input digest says nothing about the content: the next case gives those their own reference.
       if (other.stepKey !== operation.stepKey || other.inputDigest !== operation.inputDigest) continue;
@@ -308,13 +309,19 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
       { contentType: "text/other" },
       { rendererRevision: "renderer-other" },
       { bytes },
-      { labels: { ...CLEAN, sensitive: true, sSources: ["s-other"] } },
+      { labels: { ...PRIVATE, sSources: ["s-other"] } },
+      { labels: { ...PRIVATE, sensitive: false, sSources: [] } },
       { provenanceRefs: ["prov-other"] },
       { digest: digest("other render") },
     ];
     for (const change of changes)
       refused(await fixture.comms.send(operation, { ...rendered, ...change }), `rendered ${inspect(change)}`);
     delivered(fixture, 0, "after refusals only");
+    for (const change of OTHER_TARGETS) {
+      const other = open({ ...TARGET, ...change });
+      refused(await other.comms.send(operation, rendered), `planned before ${inspect(change)}`);
+      delivered(other, 0, "from another binding's plan");
+    }
     return undefined;
   });
 
@@ -325,14 +332,25 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
       value(await comms.send(op, notice), inspect(op)).deliveryRef;
     const first = await send(fixture.comms, operation, rendered);
     assert.equal(await send(fixture.comms, operation, rendered), first, "a repeat");
-    assert.equal(await send(fixture.reopen(), operation, rendered), first, "a repeat after a restart");
+    // A stored operation may come back with its fields in another order.
+    const { target: at, ...rest } = operation;
+    const { projectId, ...where } = at;
+    const stored = { ...rest, target: { ...where, projectId } };
+    assert.equal(await send(fixture.reopen(), stored, rendered), first, "a repeat after a restart");
     delivered(fixture, 1, "after repeats");
     const refs = [
       first,
       await send(fixture.comms, { ...operation, stepKey: "step-2" }, rendered),
       await send(fixture.comms, { ...operation, inputDigest: digest("other input") }, rendered),
     ];
-    for (const change of [{ noticeKey: "notice-2" }, { entryId: "entry-2" }, { entryRevision: "rev-2" }]) {
+    const changes: readonly Partial<CommsNotice<Body>>[] = [
+      { noticeKey: "notice-2" },
+      { entryId: "entry-2" },
+      { entryRevision: "rev-2" },
+      // Only the render digest differs.
+      { body: fixture.body("Build failed", CLEAN, "prov-other") },
+    ];
+    for (const change of changes) {
       const next = plan(fixture, TARGET, change);
       refs.push(await send(fixture.comms, next.operation, next.rendered));
     }
@@ -350,6 +368,9 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
   add("send observes its binding again and refuses unless every fact is proven safe", async (fixture) => {
     const { rendered, operation } = plan(fixture);
     for (const view of REFUSED_VIEWS) {
+      // An earlier safe answer must not stand in for a new look.
+      fixture.view({});
+      value(await fixture.comms.liveFacts(TARGET), "safe facts");
       fixture.view(view);
       refused(await fixture.comms.send(operation, rendered), `observed ${inspect(view)}`);
     }
@@ -412,8 +433,10 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
   // Why: a lock screen, a log line and an error message are all read by people who may not read the notice.
   add("private text reaches no bytes, result, error or output", async (fixture) => {
     const secret = "private_canary_7741";
-    const raw = Buffer.from(secret);
-    const spellings = [secret, raw.toString("hex"), raw.toString("base64").slice(0, -4), raw.join(","), raw.join(", ")];
+    const spellings = [secret, fixture.credential].flatMap((text) => {
+      const raw = Buffer.from(text);
+      return [text, raw.toString("hex"), raw.toString("base64").slice(0, -4), raw.join(","), raw.join(", ")];
+    });
     const clean = (what: string, seen: unknown) => {
       const text = seen instanceof Uint8Array ? Buffer.from(seen).toString() : inspect(seen, { depth: null });
       assert.ok(!spellings.some((spelling) => text.includes(spelling)), `${what} holds private text`);
@@ -426,23 +449,38 @@ export function commsCases<Body>(open: OpenComms<Body>): readonly CommsCase[] {
     const streams = [mock.method(process.stdout, "write", record), mock.method(process.stderr, "write", record)];
     try {
       const { comms, channel } = fixture;
-      const labels: CommsLabels = { untrusted: true, sensitive: true, uSources: ["u-1"], sSources: ["s-1"] };
-      const private_ = { body: fixture.body(secret, labels, "prov-1"), plain: secret };
-      const { rendered, operation } = plan(fixture, TARGET, private_, labels);
-      clean("the bytes", rendered.bytes);
-      clean("the rendered notice", { ...rendered, bytes: undefined });
-      clean("the receipt", value(await comms.send(operation, rendered), "send"));
-      for (const bytes of channel?.deliveries() ?? []) clean("the delivery", bytes);
-      const oversize = secret + "x".repeat(comms.capabilities().maxBytes);
-      for (const [to, plain] of [
-        [destination({ reach: "outside" }), secret],
-        [destination({ audience: "owner-2" }), secret],
-        [destination(), oversize],
-      ] as const) {
-        const result = comms.render(to, notice(fixture, { ...private_, plain }), labels);
-        refused(result, "an unauthorized destination or an oversize text");
-        clean("the error", result);
+      const labelled = [
+        { ...PRIVATE, untrusted: false, uSources: [] },
+        { ...PRIVATE, sensitive: false, sSources: [] },
+        PRIVATE,
+      ];
+      for (const [i, labels] of labelled.entries()) {
+        const content = { body: fixture.body(secret, labels, "prov-1"), plain: secret, noticeKey: `notice-${i}` };
+        const { rendered, operation } = plan(fixture, TARGET, content, labels);
+        clean("the bytes", rendered.bytes);
+        clean("the rendered notice", { ...rendered, bytes: undefined });
+        clean("the receipt", value(await comms.send(operation, rendered), "send"));
+        delivered(fixture, i + 1, "a private notice");
+        const unreadable = { status: "unreadable", code: "READ_DENIED", retryable: false } as const;
+        for (const view of [{}, "unreadable"] as const) {
+          fixture.view(view);
+          clean("the health", await comms.health());
+          clean("the live facts", await comms.liveFacts(TARGET));
+          for (const seen of [present(operation), unreadable]) clean("a probe", await comms.probe(operation, seen));
+        }
+        clean("a send error", refused(await comms.send(operation, rendered), "an unreadable binding"));
+        fixture.view({});
+        const oversize = secret + "x".repeat(comms.capabilities().maxBytes);
+        for (const [to, plain] of [
+          [destination({ reach: "outside" }), secret],
+          [destination({ audience: "owner-2" }), secret],
+          [destination(), oversize],
+        ] as const) {
+          const result = comms.render(to, notice(fixture, { ...content, plain }), labels);
+          clean("a render error", refused(result, "an unauthorized destination or an oversize text"));
+        }
       }
+      for (const bytes of channel?.deliveries() ?? []) clean("the delivery", bytes);
     } finally {
       for (const stream of streams) stream.mock.restore();
     }

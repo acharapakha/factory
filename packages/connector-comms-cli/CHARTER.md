@@ -23,8 +23,8 @@ Implements the `comms` port for the command line. A notice is a fixed marker tha
 - `cliComms({ target, observe }): Comms<CliBody>` serves the one binding revision `target` names; a malformed identifier throws a `RangeError` that does not repeat it. `observe` is required and is called afresh for every health check, live-facts read, send and probe; a rejection counts as unreadable.
 - `CliBody` is the contract's `Content` envelope around a `DeskBody`. The plain text travels beside it in the notice.
 - `CliBinding` is what `observe` returns: whether the binding is enabled, its current target and its live facts.
-- `capabilities()`: no buttons, threads, rich content or push; 1 MiB of UTF-8 plain text; tier T1 with a `project_inert` floor. `live_facts` names the audience, the recipient's egress and the triggered executors, so policy treats any of them as unknown when it is missing. An absence is never authoritative.
-- `render` validates the destination, both label sets and the inline body with the contract validators, then runs the contract rules once with the bound project. An approval must name the notice's own entry and revision. Its view's and evidence's provenance is carried along.
+- `capabilities()`: no buttons, threads, rich content or push; 1 MiB of UTF-8 plain text; tier T1 with a `project_inert` floor. `live_facts` names the audience, the recipient's egress and the triggered executors, so policy treats any of them as unknown when it is missing. The connector itself refuses facts that are missing, malformed or not declared. An absence is never authoritative.
+- `render` validates the destination, both label sets, the closed envelope and the inline body, then runs the contract rules once with the bound project. An approval must name the notice's own entry and revision. Its view's and evidence's provenance is carried along.
 - `send` rebuilds the marker from the operation and compares it with the notice given, then observes the binding. It dispatches nothing: the entry is already where the person reads it. So it never answers `uncertain`.
 - `probe` answers with contract-valid `ProbeResult` or `ProbeFailure` values. It fails while the binding is disabled, changed or not proven safe.
 
@@ -34,4 +34,4 @@ A marker is shown unasked, on a terminal that runs escape sequences and may open
 
 ## State
 
-None. Every answer follows from the arguments and a fresh observation.
+None beyond its own frozen target, which it never hands out. `send` and `probe` copy the declared fields of their arguments before they read the binding, and every answer follows from those copies and a fresh observation.
