@@ -1,11 +1,14 @@
 import type { Digest } from "../common/Digest.ts";
+import type { Fence } from "../common/Fence.ts";
 import type { Id } from "../common/Id.ts";
 import type { LogicalTurn } from "../common/LogicalTurn.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 import type { RunId } from "../common/RunId.ts";
+import type { TurnExecutionResult } from "../session/TurnExecutionResult.ts";
+import type { TurnLoss } from "../session/TurnLoss.ts";
 
 /**
- * The result of session.readJournal.v1 and the input of recovery.ingestJournal.v1: a journal found, by reference and digest, or missing. kind says whether it is the runner's turn journal or the gateway's evidence journal, which the design names with one type.
+ * A found turn journal includes its original fence, batch and phase, a resume reference when confirmed and the checked projection for a sealed completion or limit. The envelope supplies the digest. Evidence journals carry no turn execution details.
  */
 export type JournalRef =
   | {
@@ -14,6 +17,12 @@ export type JournalRef =
       projectId: ProjectId;
       runId: RunId;
       logicalTurn?: LogicalTurn;
+      fence?: Fence;
+      batchId?: Id;
+      phase?: "started" | "completed" | "limit_hit" | "lost";
+      resumeRef?: Id;
+      loss?: TurnLoss;
+      result?: TurnExecutionResult;
       journalId: Id;
       digest: Digest;
     }

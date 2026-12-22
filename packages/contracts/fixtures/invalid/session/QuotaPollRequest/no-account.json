@@ -1,6 +1,12 @@
 {
   "value": {
-    "provider": "provider-a"
+    "provider": "provider-a",
+    "projectId": "proj-1",
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 3
+    }
   },
   "rejectedBy": "schema"
 }

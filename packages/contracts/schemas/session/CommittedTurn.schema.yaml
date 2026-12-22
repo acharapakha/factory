@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:CommittedTurn:1
+title: CommittedTurn
+$comment: "lifecycle: draft."
+description: >-
+  The committed question message IDs, ordered check-in occurrences and any accepted task result of this
+  checkpoint. Control resolves them from stored facts.
+type: object
+additionalProperties: false
+required: [logicalTurn, checkpointId, askIds, checkIns]
+properties:
+  logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+  checkpointId: { $ref: "urn:factory:common:Id:1" }
+  askIds: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  checkIns: { type: array, items: { $ref: "urn:factory:check-in:CheckInOccurrence:1" } }
+  resultRef: { $ref: "urn:factory:common:Id:1" }

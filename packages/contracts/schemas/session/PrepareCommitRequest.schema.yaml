@@ -1,0 +1,18 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:PrepareCommitRequest:1
+title: PrepareCommitRequest
+$comment: "lifecycle: draft."
+description: >-
+  After ingestion, verify the live reservation, sealed completion, original batch, workspace, consumed
+  deliveries, staged requests and accepted evidence. Prepare the checkpoint once per logical turn under the
+  current fence. Return its stable checkpoint ID and use journalRef as outcomeRef. Recheck the seal and
+  authorization at commit.
+type: object
+additionalProperties: false
+required: [logicalTurn, fence, batchId, journalRef, journalDigest]
+properties:
+  logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+  fence: { $ref: "urn:factory:common:Fence:1" }
+  batchId: { $ref: "urn:factory:common:Id:1" }
+  journalRef: { $ref: "urn:factory:common:Id:1" }
+  journalDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }

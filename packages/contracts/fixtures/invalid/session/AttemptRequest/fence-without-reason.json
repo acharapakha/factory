@@ -2,7 +2,8 @@
   "value": {
     "variant": "fence",
     "projectId": "proj-1",
-    "runId": "run-1"
+    "runId": "run-1",
+    "requestId": "bump-1"
   },
   "rejectedBy": "schema"
 }

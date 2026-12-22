@@ -243,13 +243,16 @@ session:
   implementer:
     - session.RunWorkflow.v1
     - session.abandonTurn.v1
+    - session.bindRunToken.v1
     - session.checkInGate.v1
     - session.commitTurn.v1
     - session.fenceAttempt.v1
     - session.mailboxReady.v1
     - session.pollQuota.v1
+    - session.prepareCommit.v1
     - session.provision.v1
     - session.readJournal.v1
+    - session.readTurn.v1
     - session.recordAssembly.v1
     - session.recordTransition.v1
     - session.reserveTurn.v1
@@ -277,11 +280,14 @@ session:
     - scheduling.chooseProfile.v1
     - scheduling.release.v1
     - session.abandonTurn.v1
+    - session.bindRunToken.v1
     - session.commitTurn.v1
     - session.fenceAttempt.v1
     - session.pollQuota.v1
+    - session.prepareCommit.v1
     - session.provision.v1
     - session.readJournal.v1
+    - session.readTurn.v1
     - session.recordAssembly.v1
     - session.recordTransition.v1
     - session.reserveTurn.v1

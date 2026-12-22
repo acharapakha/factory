@@ -1,0 +1,9 @@
+{
+  "value": {
+    "kind": "runtime_error",
+    "errorClass": "auth",
+    "submissionPhase": "before_input",
+    "reason": "login_expired",
+    "journalId": "jr-1"
+  }
+}

@@ -4,7 +4,7 @@ import type { Id } from "../common/Id.ts";
 import type { Problem } from "../common/Problem.ts";
 
 /**
- * The result of session.provision.v1: the session is ready under its fence, with the credential-isolation evidence and the versions it runs; or the provider cannot isolate credentials; or a provisioning check failed.
+ * A prepared session echoes the launch fence and returns only the digest of the host-generated token. Control binds it before launch. A lost secret requires a new attempt.
  */
 export type ProvisionDisposition =
   | {
@@ -16,6 +16,7 @@ export type ProvisionDisposition =
       adapterVersion: Id;
       cliVersion: Id;
       cliImageDigest: Digest;
+      tokenHash: Digest;
       nativeResume?: boolean;
     }
   | {

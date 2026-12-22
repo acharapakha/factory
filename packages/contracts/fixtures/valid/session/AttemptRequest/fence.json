@@ -3,6 +3,7 @@
     "variant": "fence",
     "projectId": "proj-1",
     "runId": "run-1",
-    "fenceReason": "contained"
+    "fenceReason": "contained",
+    "requestId": "bump-1"
   }
 }

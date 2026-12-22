@@ -1,14 +1,19 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:scheduling:ProfileChoiceRequest:1
 title: ProfileChoiceRequest
-$comment: >-
-  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+$comment: "lifecycle: draft."
 description: >-
-  Input to scheduling.chooseProfile.v1: choose a provider profile for a run role given current quota state.
+  Verify the live fence and selection revision. Scheduling reads the assignment role, binding chain,
+  eligible profiles, accounts, current quotas, capabilities, independence constraints, policy and clock
+  before choosing.
 type: object
 additionalProperties: false
-required: [scope, role, quotaState]
+required: [projectId, itemId, traversalId, assignmentId, fence, runtimeManifestRef, selectionRevision]
 properties:
-  scope: { $ref: "urn:factory:common:Scope:1" }
-  role: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
-  quotaState: { $ref: "urn:factory:usage:QuotaState:1" }
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  traversalId: { $ref: "urn:factory:common:Id:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  fence: { $ref: "urn:factory:common:Fence:1" }
+  runtimeManifestRef: { $ref: "urn:factory:common:Id:1" }
+  selectionRevision: { type: integer, minimum: 0, maximum: 9007199254740991 }

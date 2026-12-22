@@ -86,6 +86,9 @@
         "stepNoticeSeq",
         "stepObservationSeq",
         "workflowEffectSeq",
+        "attemptId",
+        "fence",
+        "deliveryId",
         "requestIdentity",
         "none"
       ]

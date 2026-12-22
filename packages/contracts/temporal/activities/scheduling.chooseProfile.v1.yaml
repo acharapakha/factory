@@ -11,6 +11,8 @@ authority: activeAttempt
 evidence: []
 failures:
   - invalid_request
-  - EMPTY_ACTIVE_BINDING
+  - attempt_superseded
+  - stale_revision
+  - POLICY_STORE_UNAVAILABLE
 lifecycle: draft
 version: 1.0.0

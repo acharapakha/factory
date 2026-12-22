@@ -13,5 +13,6 @@ evidence:
 failures:
   - invalid_request
   - attempt_superseded
+  - IDEMPOTENCY_CONFLICT
 lifecycle: draft
 version: 1.0.0

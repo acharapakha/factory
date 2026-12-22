@@ -8,7 +8,9 @@
     },
     "reservationIds": ["slot-1"],
     "generation": -1,
-    "reason": "ended"
+    "reason": "ended",
+    "projectId": "proj-1",
+    "requestId": "slot-request-1"
   },
   "rejectedBy": "schema"
 }

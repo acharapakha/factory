@@ -3,6 +3,7 @@
     "variant": "new_attempt",
     "projectId": "proj-1",
     "runId": "run-1",
-    "attemptId": "att-2"
+    "attemptId": "att-2",
+    "requestId": "bump-1"
   }
 }

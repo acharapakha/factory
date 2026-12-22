@@ -240,6 +240,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:session:TurnAbandonRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:session:TurnAbandonDisposition:1"], v),
   },
+  "session.bindRunToken.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:session:BindRunTokenRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:common:Fence:1"], v),
+  },
   "session.commitTurn.v1": {
     validateInput: (v) => contractErrors(["urn:factory:messaging:TurnCommit:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:messaging:TurnDisposition:1"], v),
@@ -252,6 +256,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:session:QuotaPollRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:usage:QuotaObservation:1"], v),
   },
+  "session.prepareCommit.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:session:PrepareCommitRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:messaging:TurnCommit:1"], v),
+  },
   "session.provision.v1": {
     validateInput: (v) => contractErrors(["urn:factory:session:AssemblyReceipt:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:session:ProvisionDisposition:1"], v),
@@ -260,9 +268,14 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:session:JournalRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:session:JournalRef:1"], v),
   },
+  "session.readTurn.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:session:ReadTurnRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:session:CommittedTurn:1"], v),
+  },
   "session.recordAssembly.v1": {
-    validateInput: (v) => contractErrors(["urn:factory:releases:SessionAssembly:1"], v),
-    validateOutput: (v) => contractErrors(["urn:factory:session:AssemblyReceipt:1"], v),
+    validateInput: (v) => contractErrors(["urn:factory:session:AssemblyRequest:1"], v),
+    validateOutput: (v) =>
+      contractErrors(["urn:factory:session:AssemblyReceipt:1", "urn:factory:session:AssemblyRefusal:1"], v),
   },
   "session.recordTransition.v1": {
     validateInput: (v) => contractErrors(["urn:factory:session:RunTransitionRequest:1"], v),

@@ -1,10 +1,11 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:session:TurnExecutionResult:1
 title: TurnExecutionResult
-$comment: >-
-  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+$comment: "lifecycle: draft."
 description: >-
-  The result of session.runTurn.v1 (host): a completed turn, with its journal digest, work-in-progress commit, consumed deliveries, staged requests and outcome; or a rate or quota limit hit. A lost turn is an activity failure, not a result.
+  The checked host result. Verify WIP or unchanged HEAD for a clone and forbid WIP without a workspace using
+  the authenticated mount plan. Preserve the latest quota reading on either path. A lost turn is an activity
+  failure.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
@@ -17,7 +18,6 @@ oneOf:
         fence,
         journalRef,
         journalDigest,
-        wipCommit,
         consumedDeliveryIds,
         stagedRequests,
         stopReason,
@@ -30,10 +30,12 @@ oneOf:
       fence: { $ref: "urn:factory:common:Fence:1" }
       journalRef: { $ref: "urn:factory:common:Id:1" }
       journalDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+      quotaObservation: { $ref: "urn:factory:usage:QuotaObservation:1" }
       wipCommit: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
       consumedDeliveryIds:
         { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
-      stagedRequests: { type: array, items: { $ref: "urn:factory:common:RequestIdentity:1" } }
+      stagedRequests:
+        { type: array, uniqueItems: true, x-factory-set: true, items: { $ref: "urn:factory:common:RequestIdentity:1" } }
       stopReason: { type: string, enum: [end, waiting, max_steps] }
       turnOutcome: { type: string, enum: [continue, waiting_for, approval_requested, result] }
       usageRef: { $ref: "urn:factory:common:Id:1" }
@@ -46,4 +48,5 @@ oneOf:
       fence: { $ref: "urn:factory:common:Fence:1" }
       kind: { type: string, enum: [rate, quota] }
       resetsAt: { $ref: "urn:factory:common:Instant:1" }
+      quotaObservation: { $ref: "urn:factory:usage:QuotaObservation:1" }
       wipCommit: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }

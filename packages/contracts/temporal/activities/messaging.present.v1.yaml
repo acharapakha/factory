@@ -16,5 +16,6 @@ failures:
   - access_denied
   - quarantined
   - redacted
+  - IDEMPOTENCY_CONFLICT
 lifecycle: draft
 version: 1.0.0

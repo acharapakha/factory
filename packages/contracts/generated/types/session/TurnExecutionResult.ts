@@ -4,9 +4,10 @@ import type { Id } from "../common/Id.ts";
 import type { Instant } from "../common/Instant.ts";
 import type { LogicalTurn } from "../common/LogicalTurn.ts";
 import type { RequestIdentity } from "../common/RequestIdentity.ts";
+import type { QuotaObservation } from "../usage/QuotaObservation.ts";
 
 /**
- * The result of session.runTurn.v1 (host): a completed turn, with its journal digest, work-in-progress commit, consumed deliveries, staged requests and outcome; or a rate or quota limit hit. A lost turn is an activity failure, not a result.
+ * The checked host result. Verify WIP or unchanged HEAD for a clone and forbid WIP without a workspace using the authenticated mount plan. Preserve the latest quota reading on either path. A lost turn is an activity failure.
  */
 export type TurnExecutionResult =
   | {
@@ -15,7 +16,8 @@ export type TurnExecutionResult =
       fence: Fence;
       journalRef: Id;
       journalDigest: Digest;
-      wipCommit: string;
+      quotaObservation?: QuotaObservation;
+      wipCommit?: string;
       consumedDeliveryIds: Id[];
       stagedRequests: RequestIdentity[];
       stopReason: "end" | "waiting" | "max_steps";
@@ -28,5 +30,6 @@ export type TurnExecutionResult =
       fence: Fence;
       kind: "rate" | "quota";
       resetsAt?: Instant;
+      quotaObservation?: QuotaObservation;
       wipCommit?: string;
     };

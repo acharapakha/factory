@@ -12,6 +12,7 @@
     "adapterVersion": "1.4.0",
     "cliVersion": "2.1.3",
     "cliImageDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-    "nativeResume": true
+    "nativeResume": true,
+    "tokenHash": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
   }
 }

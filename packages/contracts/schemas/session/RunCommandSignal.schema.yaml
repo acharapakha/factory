@@ -8,8 +8,9 @@ description: >-
   The optional reason references the recorded reason.
 type: object
 additionalProperties: false
-required: [kind]
+required: [projectId, kind]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
   kind: { type: string, enum: [stop, cancel, resume] }
   commandKey: { type: string, format: uuid }
   causeRef: { $ref: "urn:factory:common:Id:1" }

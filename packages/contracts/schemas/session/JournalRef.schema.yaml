@@ -1,10 +1,11 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:session:JournalRef:1
 title: JournalRef
-$comment: >-
-  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+$comment: "lifecycle: draft."
 description: >-
-  The result of session.readJournal.v1 and the input of recovery.ingestJournal.v1: a journal found, by reference and digest, or missing. kind says whether it is the runner's turn journal or the gateway's evidence journal, which the design names with one type.
+  A found turn journal includes its original fence, batch and phase, a resume reference when confirmed and
+  the checked projection for a sealed completion or limit. The envelope supplies the digest. Evidence
+  journals carry no turn execution details.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
@@ -17,6 +18,12 @@ oneOf:
       projectId: { $ref: "urn:factory:common:ProjectId:1" }
       runId: { $ref: "urn:factory:common:RunId:1" }
       logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+      fence: { $ref: "urn:factory:common:Fence:1" }
+      batchId: { $ref: "urn:factory:common:Id:1" }
+      phase: { type: string, enum: [started, completed, limit_hit, lost] }
+      resumeRef: { $ref: "urn:factory:common:Id:1" }
+      loss: { $ref: "urn:factory:session:TurnLoss:1" }
+      result: { $ref: "urn:factory:session:TurnExecutionResult:1" }
       journalId: { $ref: "urn:factory:common:Id:1" }
       digest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
   - type: object
