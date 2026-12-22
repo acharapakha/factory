@@ -1,8 +1,15 @@
 // The turn sub-machine inside the run's `in_turn`: bind a batch, present it, execute, checkpoint, hand off.
 import type { Id } from "@acharapakha/factory-contracts";
-import type { Transition } from "@acharapakha/factory-kernel";
+import {
+  type Builders,
+  type Each,
+  type EachType,
+  type InvalidTransition,
+  machine,
+  type Step,
+  type Transition,
+} from "@acharapakha/factory-kernel";
 import type { LogicalTurnEvent } from "./logical-turn.ts";
-import { type Builders, type Each, type EachType, type InvalidTransition, machine, type Step } from "./machine.ts";
 import {
   type TurnExecutionGuard,
   type TurnExecutionTag,

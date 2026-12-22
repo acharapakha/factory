@@ -1,0 +1,66 @@
+{
+  "id": "human-step-already-met",
+  "source": "lifecycle-design",
+  "title": "Initial observation during preparation finds the human step already met",
+  "instances": {
+    "hs": {
+      "m": "human_step"
+    },
+    "task": {
+      "m": "task",
+      "from": "running"
+    }
+  },
+  "steps": [
+    {
+      "i": "task",
+      "e": "human_step_opened",
+      "expect": "waiting_human_step"
+    },
+    {
+      "i": "hs",
+      "e": "external_observed",
+      "expect": "verifying",
+      "note": "initial observation during preparation finds the external target already meets the check"
+    },
+    {
+      "i": "hs",
+      "e": "handed_over",
+      "reject": true,
+      "note": "owner is never asked once preparation observed the external state"
+    },
+    {
+      "i": "hs",
+      "e": "report_received",
+      "reject": true,
+      "note": "a report arriving while checking is recorded as report_while_checking evidence without disturbing verification"
+    },
+    {
+      "i": "hs",
+      "e": "verify_ok",
+      "expect": "done"
+    },
+    {
+      "i": "task",
+      "e": "human_step_done",
+      "expect": "ready"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "When the target already meets the check during preparation, the step never asks the person",
+      "verdict": "holds",
+      "why": "`preparing` moves directly to `verifying` on `external_observed`, and `handed_over` is rejected"
+    },
+    {
+      "text": "A report arriving during verification leaves the running check undisturbed",
+      "verdict": "holds",
+      "why": "`report_received` is rejected in `verifying` and recorded as `report_while_checking` evidence"
+    },
+    {
+      "text": "Every waiting task receives a typed completion and returns to ready",
+      "verdict": "holds",
+      "why": "`waiting_human_step` moves to `ready` on `human_step_done`"
+    }
+  ]
+}
