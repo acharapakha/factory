@@ -131,7 +131,7 @@ async function open(): Promise<ConformanceRuntime> {
 containerRuntimeConformance("Docker Engine", open);
 
 async function started(t: TestContext, profileClass: SandboxProfileClass, provider: ProviderKind) {
-  const { runtime, dispose } = await docker({}, provider);
+  const { runtime, dispose } = await docker();
   t.after(dispose);
   const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" } as const;
   const net = await runtime.createNetwork({

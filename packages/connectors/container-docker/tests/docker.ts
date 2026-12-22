@@ -16,7 +16,6 @@ import {
 import type {
   ContainerRuntime,
   ContainerScope,
-  ProviderKind,
   SandboxCreateSpec,
   SandboxProfileClass,
 } from "@acharapakha/factory-ports/container-runtime";
@@ -97,16 +96,22 @@ export function provision(path: string) {
 
 export type SandboxScope = Extract<ContainerScope, { kind: "sandbox" }>;
 
-export async function docker(options: Partial<DockerRuntimeOptions> = {}, provider: ProviderKind = "agy") {
+export async function docker(options: Partial<DockerRuntimeOptions> = {}) {
   const dataRoot = realpathSync(mkdtempSync(join(tmpdir(), "factory-conformance-")));
   const instanceId = `conformance-${randomUUID()}`;
   const mounts = (scope: SandboxScope, workspace: SandboxCreateSpec["workspace"]): ExpectedMount[] => {
     const project = join(dataRoot, "projects", scope.projectId);
-    const home = join(project, "harness-home", provider, scope.assignmentId);
+    const home = join(project, "runs", scope.runId, "home", scope.assignmentId);
     return [
       ...(workspace === "none"
         ? []
-        : [{ source: join(project, "runs", scope.runId, "workspace"), target: "/workspace", readOnly: false }]),
+        : [
+            {
+              source: join(project, "runs", scope.runId, "workspace"),
+              target: "/workspace",
+              readOnly: workspace === "read_only_clone",
+            },
+          ]),
       { source: home, target: "/home/sandbox", readOnly: false },
     ];
   };

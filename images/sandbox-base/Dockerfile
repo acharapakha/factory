@@ -7,6 +7,8 @@ FROM node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d027
 # combined bundle starts from. Then: drop the base image's `node` user (uid 1000 is the
 # usual first user on a Linux host), add the sandbox user with a uid no host user has,
 # and strip every setuid and setgid bit (su, mount, passwd, chsh, unix_chkpwd, ...).
+# On Linux the mounted workspace belongs to the host's user, and Git refuses a repository of
+# another user. So that one folder is allowed, in a file that only root can change.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git \
  && rm -rf /var/lib/apt/lists/* \
@@ -16,7 +18,8 @@ RUN apt-get update \
  && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
  && test -z "$(find / -xdev -type f -perm /6000)" \
  && mkdir -p /workspace /etc/factory/ca /etc/factory/harness \
- && chown sandbox:sandbox /workspace
+ && chown sandbox:sandbox /workspace \
+ && git config --system --add safe.directory /workspace
 
 # The config rewrite hook: every process start goes through it (profile.json `entrypoint`).
 COPY --chmod=0755 sandbox-entry /usr/local/bin/sandbox-entry
