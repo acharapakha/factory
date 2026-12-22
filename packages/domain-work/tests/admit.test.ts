@@ -1,0 +1,49 @@
+// Admission through the package entry: a record and the manifest selected for it either make one
+// admitted item or are refused with a typed reason. Shape only; the full admission rules come later.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { admit, type IntakeRecord, type ItemManifestRef } from "../src/index.ts";
+import { itemId, projectId } from "./ids.ts";
+
+const record: IntakeRecord = {
+  ref: { projectId: projectId("p-1"), sourceConnectorId: "github-1", sourceObjectId: "issue-7" },
+};
+const manifest: ItemManifestRef = {
+  manifestId: "manifest-1",
+  projectId: projectId("p-1"),
+  itemId: itemId("item-1"),
+  pinnedRuntimeRef: "runtime-1",
+};
+
+// Why: the main path; the admitted item carries exactly what the intake machine's admission_selected
+// event needs, so the workflow passes it on without rebuilding it.
+test("a fresh record with a manifest of its own project is admitted", () => {
+  assert.deepEqual(admit(record, manifest), {
+    ok: true,
+    value: {
+      record: record.ref,
+      itemId: manifest.itemId,
+      itemManifestRef: "manifest-1",
+      pinnedRuntimeRef: "runtime-1",
+    },
+  });
+});
+
+// Why: a repeated source event must never admit a second item.
+test("a record that already admitted an item is refused with that item", () => {
+  const admitted: IntakeRecord = { ...record, admittedItemId: itemId("item-0") };
+  assert.deepEqual(admit(admitted, manifest), {
+    ok: false,
+    error: { rejected: "already_admitted", itemId: itemId("item-0") },
+  });
+});
+
+// Why: a manifest selected in another project would admit the item across a project boundary.
+test("a manifest of another project is refused", () => {
+  const other: ItemManifestRef = { ...manifest, projectId: projectId("p-2") };
+  assert.deepEqual(admit(record, other), {
+    ok: false,
+    error: { rejected: "project_mismatch", recordProjectId: projectId("p-1"), manifestProjectId: projectId("p-2") },
+  });
+});
