@@ -198,6 +198,12 @@ importers:
         specifier: ^7.1.2
         version: 7.1.2
 
+  packages/connector-linear:
+    dependencies:
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+
   packages/connector-secrets-file:
     dependencies:
       '@acharapakha/factory-ports':

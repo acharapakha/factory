@@ -2,6 +2,12 @@
   "generatedBy": "boundaries generate, from every CHARTER.md. Do not edit: run boundaries generate",
   "units": [
     {
+      "dir": "packages/connector-linear",
+      "kind": "connector",
+      "name": "linear",
+      "package": "@acharapakha/factory-connector-linear"
+    },
+    {
       "dir": "packages/connector-secrets-file",
       "kind": "connector",
       "name": "secrets-file",
