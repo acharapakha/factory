@@ -2,6 +2,7 @@
 
 import {
   type AdmissionScope,
+  type CompatibilityEvidence,
   type ComponentRef,
   type Cohort as ContractCohort,
   type MigrationDisposition as ContractMigrationDisposition,
@@ -12,17 +13,22 @@ import {
   implementActivity,
   type MigrationRequest,
   type ResolutionScope,
+  type RuntimeManifest,
   type RuntimeResolution,
   registerActivities,
+  type StageRuntime,
   validateAdmissionScope,
   validateCommandId,
   validateCommandReceiptKey,
+  validateCompatibilityEvidence,
   validateDigest,
   validateId,
   validateMigrationRequest,
   validateResolutionScope,
+  validateRuntimeManifest,
+  validateStageRuntime,
 } from "@acharapakha/factory-contracts";
-import { commandKey, digestBytes } from "@acharapakha/factory-contracts/digest";
+import { commandKey, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { activities } from "@acharapakha/factory-contracts/temporal";
 import {
   checkMigration,
@@ -33,13 +39,13 @@ import {
   type RuntimeCandidate,
   type RuntimeChoice,
   resolveRuntime,
+  type SelectionEvent,
 } from "@acharapakha/factory-domain-releases";
 import type { Overrides } from "../../src/index.ts";
 
-interface Validator<T> {
-  (data: unknown): data is T;
+type Validator<T> = ((data: unknown) => data is T) & {
   errors?: readonly { instancePath: string; message?: string }[] | null;
-}
+};
 
 function checked<T>(name: string, validate: Validator<T>, value: unknown, projectId?: string): T {
   if (!validate(value)) {
@@ -53,8 +59,7 @@ function checked<T>(name: string, validate: Validator<T>, value: unknown, projec
 
 export const asId = (v: string): Id => checked("Id", validateId, v);
 export const sha = (hex: string): Digest => checked("Digest", validateDigest, `sha256:${hex.repeat(64)}`);
-const payloadDigest = (v: object): Digest => digestBytes(Buffer.from(JSON.stringify(v), "utf8"));
-
+const payloadDigest = (v: unknown): Digest => digest(v as JsonValue);
 const component = (kind: ComponentRef["kind"], family: string, hex: string): ComponentRef => ({
   kind,
   family,
@@ -66,15 +71,78 @@ const component = (kind: ComponentRef["kind"], family: string, hex: string): Com
 });
 const WORKFLOW_BUILD = component("workflow_build", "factory-worker", "1");
 const TICKET_PACK = component("work_type_pack", "ticket", "2");
+const SANDBOX_IMAGE = component("sandbox_image", "sandbox", "0");
+
+export function aRuntimeManifest(
+  id: string,
+  digests: readonly [string, string],
+  evidenceRefs: readonly string[],
+  cohort: ContractCohort = { variant: "stable" },
+): RuntimeManifest {
+  const adapter = component("adapter", `adp-${id}`, digests[0]);
+  const cli = component("cli", `cli-${id}`, digests[1]);
+  const components = [SANDBOX_IMAGE, adapter, cli];
+  return checked("RuntimeManifest", validateRuntimeManifest, {
+    manifestId: id,
+    digest: payloadDigest(components),
+    cohort,
+    components,
+    skills: [],
+    tools: [],
+    sandboxImage: SANDBOX_IMAGE,
+    profiles: [
+      { profileId: "prof-1", provider: "prov-1", adapter, cli, capabilityRef: "cap-1", credentialProbeRef: "probe-1" },
+    ],
+    providerAlternatives: ["prof-1"],
+    compatibilityRef: "compat-1",
+    compatibilityEvidenceRefs: evidenceRefs,
+  });
+}
+
+export function aCompatibilityEvidence(
+  id: string,
+  subjects: readonly string[],
+  opts: {
+    outcome?: "pass" | "fail" | "incomplete";
+    mode?: "stage" | "session";
+    exchanges?: readonly (readonly [string, string])[];
+  } = {},
+): CompatibilityEvidence {
+  const outcome = opts.outcome ?? "pass";
+  return checked("CompatibilityEvidence", validateCompatibilityEvidence, {
+    evidenceId: id,
+    testedManifestIds: subjects,
+    subjectManifestRefs: subjects,
+    itemContractRef: "ic-1",
+    workDefinitionRefs: ["wd-ticket-1"],
+    mode: opts.mode ?? "stage",
+    suiteRef: "suite-1",
+    goldenTaskRefs: ["gt-1"],
+    goldenResults: outcome === "incomplete" ? [] : ["gr-1"],
+    mixedSetTaskRefs: [],
+    exchanges: (opts.exchanges ?? []).map(([producerAssemblyRef, consumerAssemblyRef], i) => ({
+      producerAssemblyRef,
+      consumerAssemblyRef,
+      artifactContractRef: "art-1",
+      direction: "forward",
+      fixtureRef: `fix-${i}`,
+      observedResultRef: `obs-${i}`,
+      schemaPass: true,
+      semanticPass: true,
+      gateMeaningPreserved: true,
+    })),
+    credentialProbeRefs: ["probe-1"],
+    servingBuilds: [WORKFLOW_BUILD],
+    outcome,
+  });
+}
 
 export const toDomainCohort = (cohort: ContractCohort): DomainCohort =>
   cohort.variant === "stable" ? { channel: "stable" } : { channel: "canary", experimentId: cohort.experimentId };
-
 export const toDomainFollowPolicy = (manifest: ItemManifest): FollowPolicy =>
   manifest.pinnedRuntimeRef === undefined
     ? { kind: "promoted" }
     : { kind: "pinned", runtimeManifestRef: manifest.pinnedRuntimeRef };
-
 export function toDomainRuntimeChoice(resolution: RuntimeResolution): RuntimeChoice {
   if (resolution.variant !== "resolved") throw new Error(`expected resolved, got ${resolution.variant}`);
   return {
@@ -82,11 +150,47 @@ export function toDomainRuntimeChoice(resolution: RuntimeResolution): RuntimeCho
     compatibilityEvidenceRef: resolution.compatibilityEvidenceRef,
   };
 }
-
 export function toDomainMigrationDisposition(d: ContractMigrationDisposition): DomainMigrationDisposition {
   if (d.variant === "not_needed") return { kind: "not_needed" };
   if (d.variant === "authorized") return { kind: "authorized", toBuild: d.toBuild };
   return { kind: "unavailable", reason: d.reason };
+}
+
+export function toSelectionEventFromResolution(request: ResolutionScope, result: RuntimeResolution): SelectionEvent {
+  const { trigger } = request;
+  if (trigger.variant === "stage_entered") {
+    return { type: "stage_entered", traversalId: request.traversalId, runtime: toDomainRuntimeChoice(result) };
+  }
+  if (trigger.variant === "runtime_revoked") {
+    const substitute =
+      result.variant === "resolved"
+        ? ({ ok: true, value: toDomainRuntimeChoice(result) } as const)
+        : result.variant === "parked" && result.reason === "runtime_revoked"
+          ? ({ ok: false, error: { reason: "runtime_revoked" } } as const)
+          : undefined;
+    if (substitute === undefined) throw new Error(`cannot derive runtime_revoked event from ${result.variant}`);
+    return { type: "runtime_revoked", revokedDigest: trigger.revokedDigest, substitute };
+  }
+  if (trigger.variant === "new_eligible_set_promoted") {
+    return { type: "new_eligible_set_promoted", runtime: toDomainRuntimeChoice(result) };
+  }
+  return { type: "provision_session" };
+}
+
+export function toSelectionEventFromMigration(
+  request: MigrationRequest,
+  result: ContractMigrationDisposition,
+): SelectionEvent {
+  if (request.checkKey.variant === "manifest_revoked") {
+    return {
+      type: "manifest_revoked",
+      revokedDigest: request.checkKey.revokedDigest,
+      migration: toDomainMigrationDisposition(result),
+    };
+  }
+  const disposition = toDomainMigrationDisposition(result);
+  if (disposition.kind !== "authorized") throw new Error(`expected authorized, got ${disposition.kind}`);
+  return { type: "migration_authorized", toBuild: disposition.toBuild };
 }
 
 export const anAdmission = (overrides: Overrides<AdmissionScope> = {}): AdmissionScope =>
@@ -144,22 +248,8 @@ export function aMigration(overrides: Overrides<MigrationRequest> = {}): Migrati
 export class IdempotencyConflictError extends Error {
   readonly code = "IDEMPOTENCY_CONFLICT" as const;
 }
-
 export const isIdempotencyConflict = (err: unknown): boolean =>
   err instanceof IdempotencyConflictError && err.code === "IDEMPOTENCY_CONFLICT";
-
-type RuntimeEntry = {
-  id: string;
-  cohort?: ContractCohort;
-  digests: readonly Digest[];
-  evidenceRefs: readonly string[];
-};
-type EvidenceEntry = {
-  subjects: readonly string[];
-  outcome: "pass" | "fail" | "incomplete";
-  mode?: "stage" | "session";
-  exchanges?: readonly (readonly [string, string])[];
-};
 type PlanEntry = { buildId: string; acceptsTransfer: readonly number[]; obligations: readonly string[] };
 type ReleaseEntry = { releaseId: string; cohort?: ContractCohort; pinnedRuntimeId?: string; admittedAt: string };
 type Pin = {
@@ -172,35 +262,47 @@ type Pin = {
 };
 
 export function createReleaseHarness() {
+  // Store-owned rules (shared effect index across operations, boundary/check-key index, park and
+  // traversal history, session reservation uniqueness, single authorized move per boundary, and
+  // races) are tested directly against the real store.
   const state = {
     releases: [{ releaseId: "rel-1", admittedAt: "2026-12-22T10:00:00.000Z" }] as ReleaseEntry[],
-    runtimes: [{ id: "rm-1", digests: [sha("3"), sha("4")], evidenceRefs: ["ce-rm-1"] }] as RuntimeEntry[],
-    evidence: new Map<string, EvidenceEntry>([["ce-rm-1", { subjects: ["rm-1"], outcome: "pass" }]]),
+    runtimes: [aRuntimeManifest("rm-1", ["3", "4"], ["ce-rm-1"])] as RuntimeManifest[],
+    evidence: new Map<string, CompatibilityEvidence>([["ce-rm-1", aCompatibilityEvidence("ce-rm-1", ["rm-1"])]]),
     revokedDigests: new Set<string>(),
     revokedItemManifests: new Set<string>(),
     migrationPolicy: "never" as MigrationPolicy,
     ownerDecisions: new Map<string, { decision: "approved" | "declined"; approvalRef: string }>(),
     migrationPlans: new Map<string, PlanEntry>(),
-    stageRuntimes: [] as string[],
-    versionAdvances: [] as { effectiveBoundary: "stage" | "session"; reason: "safe_substitution" | "promotion" }[],
+    stageRuntimes: [] as StageRuntime[],
+    recorded: {
+      admissions: [] as { request: AdmissionScope; result: ItemManifest }[],
+      resolutions: [] as { request: ResolutionScope; result: RuntimeResolution }[],
+      migrations: [] as { request: MigrationRequest; result: ContractMigrationDisposition }[],
+    },
   };
 
   const pins: Pin[] = [];
   const runtimeEffects = new Map<string, { digest: Digest; result: RuntimeResolution }>();
   const migrationEffects = new Map<string, { digest: Digest; result: ContractMigrationDisposition }>();
-  const authorizedSlots = new Set<string>();
   const traversals = new Map<string, string[]>();
-  const sessions = new Set<string>();
 
-  function replayOrConflict<T>(map: Map<string, { digest: Digest; result: T }>, key: string, d: Digest): T | undefined {
+  function withReplay<Req extends { projectId: string; workflowId: string; effectSeq: number }, Res>(
+    map: Map<string, { digest: Digest; result: Res }>,
+    log: { request: Req; result: Res }[],
+    input: Req,
+    compute: () => Res,
+  ): Res {
+    const key = `${input.projectId}:${input.workflowId}:${input.effectSeq}`;
+    const d = payloadDigest(input);
     const prior = map.get(key);
-    if (prior === undefined) return undefined;
-    if (prior.digest === d) return prior.result;
-    throw new IdempotencyConflictError(`idempotency conflict on ${key}`);
-  }
-
-  function saveEffect<T>(map: Map<string, { digest: Digest; result: T }>, key: string, d: Digest, result: T): T {
+    if (prior !== undefined) {
+      if (prior.digest === d) return prior.result;
+      throw new IdempotencyConflictError(`idempotency conflict on ${key}`);
+    }
+    const result = compute();
     map.set(key, { digest: d, result });
+    log.push({ request: input, result });
     return result;
   }
 
@@ -214,17 +316,28 @@ export function createReleaseHarness() {
 
   function buildCandidates(mode: "stage" | "session", peers: ReadonlySet<string> = new Set()): RuntimeCandidate[] {
     return state.runtimes.map((rm) => {
-      const evId = rm.evidenceRefs.find((ref) => {
+      const evId = rm.compatibilityEvidenceRefs.find((ref) => {
         const rec = state.evidence.get(ref);
-        if (rec?.outcome !== "pass" || !rec.subjects.includes(rm.id)) return false;
-        if (mode !== "session" || (peers.size === 1 && peers.has(rm.id))) return true;
-        const ok = (a: string, b: string) => (rec.exchanges ?? []).some(([p, c]) => p === a && c === b);
-        return rec.mode === "session" && [...peers].every((p) => p === rm.id || (ok(p, rm.id) && ok(rm.id, p)));
+        if (rec?.outcome !== "pass" || !rec.subjectManifestRefs.includes(rm.manifestId)) return false;
+        if (mode !== "session" || (peers.size === 1 && peers.has(rm.manifestId))) return true;
+        const ok = (a: string, b: string) =>
+          rec.exchanges.some(
+            (x) =>
+              x.producerAssemblyRef === a &&
+              x.consumerAssemblyRef === b &&
+              x.schemaPass &&
+              x.semanticPass &&
+              x.gateMeaningPreserved,
+          );
+        return (
+          rec.mode === "session" &&
+          [...peers].every((p) => p === rm.manifestId || (ok(p, rm.manifestId) && ok(rm.manifestId, p)))
+        );
       });
       return {
-        runtimeManifestRef: rm.id,
-        cohort: toDomainCohort(rm.cohort ?? { variant: "stable" }),
-        digests: rm.digests,
+        runtimeManifestRef: rm.manifestId,
+        cohort: toDomainCohort(rm.cohort),
+        digests: rm.components.map((c) => c.digest),
         ...(evId ? { compatibilityEvidenceRef: evId } : {}),
       };
     });
@@ -254,10 +367,11 @@ export function createReleaseHarness() {
         revokedDigests: [...state.revokedDigests],
       });
       if (!check.ok) continue;
+      const { projectId, itemId, admissionId } = input;
       const manifest: ItemManifest = {
-        manifestId: asId(`im-${input.itemId}`),
-        projectId: input.projectId,
-        itemId: input.itemId,
+        manifestId: asId(`im-${itemId}`),
+        projectId,
+        itemId,
         admittedReleaseRef: asId(rel.releaseId),
         workflowBuild: WORKFLOW_BUILD,
         pack: TICKET_PACK,
@@ -268,144 +382,120 @@ export function createReleaseHarness() {
         ...(rel.pinnedRuntimeId !== undefined ? { pinnedRuntimeRef: asId(check.value.runtimeManifestRef) } : {}),
         admittedAt: rel.admittedAt,
       };
-      const { projectId, itemId, admissionId } = input;
       pins.push({ projectId, itemId, admissionId, digest: d, follow, manifest });
+      state.recorded.admissions.push({ request: input, result: manifest });
       return manifest;
     }
     throw new Error("runtime_revoked");
   });
 
-  const resolveRuntimeActivity = implementActivity(activities["releases.resolveRuntime.v1"], async (input) => {
-    const { trigger } = input;
-    const effectKey = `${input.projectId}:${input.workflowId}:${input.effectSeq}`;
-    const d = payloadDigest(input);
-    const prior = replayOrConflict(runtimeEffects, effectKey, d);
-    if (prior !== undefined) return prior;
-
-    const pin = requirePin(input.projectId, input.itemId, input.itemManifestRef);
-    const save = (r: RuntimeResolution) => saveEffect(runtimeEffects, effectKey, d, r);
-
-    if (state.revokedItemManifests.has(input.itemManifestRef)) {
-      return save({
-        variant: "parked",
-        reason: "MIGRATION_REQUIRED",
-        evidenceRef: asId(`ev-migration-required-${input.itemManifestRef}`),
+  const resolveRuntimeActivity = implementActivity(activities["releases.resolveRuntime.v1"], async (input) =>
+    withReplay(runtimeEffects, state.recorded.resolutions, input, (): RuntimeResolution => {
+      const { trigger } = input;
+      const pin = requirePin(input.projectId, input.itemId, input.itemManifestRef);
+      if (state.revokedItemManifests.has(input.itemManifestRef)) {
+        return {
+          variant: "parked",
+          reason: "MIGRATION_REQUIRED",
+          evidenceRef: asId(`ev-migration-required-${input.itemManifestRef}`),
+        };
+      }
+      const travKey = `${input.projectId}:${input.itemId}:${input.traversalId}`;
+      const history = traversals.get(travKey) ?? [];
+      const rev = history.length;
+      const current = state.runtimes.find((rm) => rm.manifestId === history.at(-1));
+      if (
+        trigger.variant === "runtime_revoked" &&
+        current &&
+        !current.components.some((c) => c.digest === trigger.revokedDigest)
+      ) {
+        return { variant: "revocation_not_affecting", evidenceRef: asId(`ev-unaffected-${trigger.revocationId}`) };
+      }
+      const decision = resolveRuntime({
+        cohort: toDomainCohort(pin.manifest.cohort),
+        follow: pin.follow,
+        candidates: buildCandidates(trigger.variant === "provision_session" ? "session" : "stage", new Set(history)),
+        revokedDigests: [...state.revokedDigests],
       });
-    }
-
-    const travKey = `${input.projectId}:${input.itemId}:${input.traversalId}`;
-    const history = traversals.get(travKey) ?? [];
-    const rev = history.length;
-    if ((trigger.variant === "stage_entered") !== (rev === 0)) {
-      throw new IdempotencyConflictError(
-        "stage_entered must be revision 0; later triggers require an active traversal",
-      );
-    }
-    if (trigger.variant === "provision_session" && sessions.has(`${input.projectId}:${trigger.sessionId}`)) {
-      throw new IdempotencyConflictError("sessionId already reserved");
-    }
-    const currentId = history.at(-1);
-    const current = currentId ? state.runtimes.find((rm) => rm.id === currentId) : undefined;
-    if (trigger.variant === "runtime_revoked" && current && !current.digests.includes(trigger.revokedDigest)) {
-      return save({ variant: "revocation_not_affecting", evidenceRef: asId(`ev-unaffected-${trigger.revocationId}`) });
-    }
-    const decision = resolveRuntime({
-      cohort: toDomainCohort(pin.manifest.cohort),
-      follow: pin.follow,
-      candidates: buildCandidates(trigger.variant === "provision_session" ? "session" : "stage", new Set(history)),
-      revokedDigests: [...state.revokedDigests],
-    });
-    if (!decision.ok) {
-      const noElig = decision.error.reason === "no_eligible_runtime";
-      const ref = asId(`ev-${noElig ? "no-eligible" : "runtime-revoked"}-${input.traversalId}-${rev}`);
-      return save(
-        noElig
+      if (!decision.ok) {
+        const noElig = decision.error.reason === "no_eligible_runtime";
+        const ref = asId(`ev-${noElig ? "no-eligible" : "runtime-revoked"}-${input.traversalId}-${rev}`);
+        return noElig
           ? { variant: "unavailable", reason: "no_eligible_runtime", evidenceRef: ref }
-          : { variant: "parked", reason: "runtime_revoked", evidenceRef: ref },
-      );
-    }
-    const chosen = state.runtimes.find((rm) => rm.id === decision.value.runtimeManifestRef);
-    if (chosen === undefined) throw new Error(`unknown runtime ${decision.value.runtimeManifestRef}`);
-    traversals.set(travKey, [...history, chosen.id]);
-    state.stageRuntimes.push(chosen.id);
-    if (trigger.variant === "provision_session") sessions.add(`${input.projectId}:${trigger.sessionId}`);
-    if (
-      current &&
-      (current.digests.length !== chosen.digests.length || chosen.digests.some((x) => !current.digests.includes(x)))
-    ) {
-      state.versionAdvances.push({
-        effectiveBoundary: trigger.variant === "provision_session" ? "session" : "stage",
-        reason: trigger.variant === "runtime_revoked" ? "safe_substitution" : "promotion",
+          : { variant: "parked", reason: "runtime_revoked", evidenceRef: ref };
+      }
+      const stageRuntime = checked("StageRuntime", validateStageRuntime, {
+        projectId: input.projectId,
+        itemId: input.itemId,
+        traversalId: input.traversalId,
+        itemManifestRef: input.itemManifestRef,
+        runtimeManifestRef: decision.value.runtimeManifestRef,
+        selectionRevision: rev,
+        settingsSnapshotRef: "settings-1",
+        compatibilityEvidenceRef: decision.value.compatibilityEvidenceRef,
       });
-    }
-    return save({
-      variant: "resolved",
-      stageRuntimeRef: asId(`sr-${input.traversalId}-${rev}`),
-      runtimeManifestRef: asId(decision.value.runtimeManifestRef),
-      compatibilityEvidenceRef: asId(decision.value.compatibilityEvidenceRef),
-      selectionRevision: rev,
-    });
-  });
+      traversals.set(travKey, [...history, stageRuntime.runtimeManifestRef]);
+      state.stageRuntimes.push(stageRuntime);
+      return {
+        variant: "resolved",
+        stageRuntimeRef: asId(`sr-${input.traversalId}-${rev}`),
+        runtimeManifestRef: stageRuntime.runtimeManifestRef,
+        compatibilityEvidenceRef: stageRuntime.compatibilityEvidenceRef,
+        selectionRevision: rev,
+      };
+    }),
+  );
 
-  const checkMigrationActivity = implementActivity(activities["releases.checkMigration.v1"], async (input) => {
-    const effectKey = `${input.projectId}:${input.workflowId}:${input.effectSeq}`;
-    const d = payloadDigest(input);
-    const prior = replayOrConflict(migrationEffects, effectKey, d);
-    if (prior !== undefined) return prior;
+  const checkMigrationActivity = implementActivity(activities["releases.checkMigration.v1"], async (input) =>
+    withReplay(migrationEffects, state.recorded.migrations, input, (): ContractMigrationDisposition => {
+      const pin = requirePin(input.projectId, input.itemId, input.itemManifestRef);
+      const owner = state.ownerDecisions.get(`${input.projectId}:${input.itemManifestRef}`);
+      let current: { build: string; acceptsTransfer: readonly number[] } = { build: "build-b", acceptsTransfer: [1] };
+      let evidenceId: string | undefined;
+      let plan: PlanEntry | undefined;
 
-    const pin = requirePin(input.projectId, input.itemId, input.itemManifestRef);
-    const owner = state.ownerDecisions.get(`${input.projectId}:${input.itemManifestRef}`);
-    let current: { build: string; acceptsTransfer: readonly number[] } = { build: "build-b", acceptsTransfer: [1] };
-    let evidenceId: string | undefined;
-    let plan: PlanEntry | undefined;
+      if (input.target.variant === "planned") {
+        const targetRef = input.target.targetManifestRef;
+        plan = state.migrationPlans.get(`${targetRef}:${input.target.planRef}`);
+        if (plan === undefined) throw new IdempotencyConflictError("unknown migration plan");
+        current = { build: plan.buildId, acceptsTransfer: plan.acceptsTransfer };
+        evidenceId = [...state.evidence.entries()].find(
+          ([, r]) =>
+            r.outcome === "pass" &&
+            r.subjectManifestRefs.includes(input.itemManifestRef) &&
+            r.subjectManifestRefs.includes(targetRef),
+        )?.[0];
+      }
 
-    if (input.target.variant === "planned") {
-      const targetRef = input.target.targetManifestRef;
-      plan = state.migrationPlans.get(`${targetRef}:${input.target.planRef}`);
-      if (plan === undefined) throw new IdempotencyConflictError("unknown migration plan");
-      current = { build: plan.buildId, acceptsTransfer: plan.acceptsTransfer };
-      evidenceId = [...state.evidence.entries()].find(
-        ([, r]) => r.outcome === "pass" && r.subjects.includes(input.itemManifestRef) && r.subjects.includes(targetRef),
-      )?.[0];
-    }
-
-    const outcome = checkMigration({
-      pinnedBuild: pin.manifest.workflowBuild.version,
-      transferMajor: 1,
-      current,
-      policy: state.migrationPolicy,
-      tested: evidenceId !== undefined,
-      ...(owner ? { decision: owner.decision } : {}),
-    });
-
-    const save = (r: ContractMigrationDisposition) => saveEffect(migrationEffects, effectKey, d, r);
-
-    if (outcome.kind === "not_needed") return save({ variant: "not_needed" });
-    if (outcome.kind === "unavailable") {
-      return save({
-        variant: "unavailable",
-        reason: outcome.reason,
-        evidenceRef: asId(`ev-mig-${outcome.reason}-${input.boundaryTraversalId}`),
+      const outcome = checkMigration({
+        pinnedBuild: pin.manifest.workflowBuild.version,
+        transferMajor: 1,
+        current,
+        policy: state.migrationPolicy,
+        tested: evidenceId !== undefined,
+        ...(owner ? { decision: owner.decision } : {}),
       });
-    }
-    if (!evidenceId || !plan) throw new Error("authorized migration requires plan and passing evidence");
-
-    const slot = `${input.projectId}:${input.itemId}:${input.itemManifestRef}:${input.boundaryTraversalId}`;
-    if (authorizedSlots.has(slot))
-      throw new IdempotencyConflictError("only one authorized move per manifest and boundary");
-    authorizedSlots.add(slot);
-
-    return save({
-      variant: "authorized",
-      toBuild: asId(outcome.toBuild),
-      compatibilityEvidenceRef: asId(evidenceId),
-      authorization:
-        state.migrationPolicy === "ask" && owner?.decision === "approved"
-          ? { variant: "owner", ownerAuthorizationRef: asId(owner.approvalRef) }
-          : { variant: "rule", ruleRef: asId("rule-mig-boundary") },
-      evidenceObligationRefs: plan.obligations.map(asId),
-    });
-  });
+      if (outcome.kind === "not_needed") return { variant: "not_needed" };
+      if (outcome.kind === "unavailable") {
+        return {
+          variant: "unavailable",
+          reason: outcome.reason,
+          evidenceRef: asId(`ev-mig-${outcome.reason}-${input.boundaryTraversalId}`),
+        };
+      }
+      if (!evidenceId || !plan) throw new Error("authorized migration requires plan and passing evidence");
+      return {
+        variant: "authorized",
+        toBuild: asId(outcome.toBuild),
+        compatibilityEvidenceRef: asId(evidenceId),
+        authorization:
+          state.migrationPolicy === "ask" && owner?.decision === "approved"
+            ? { variant: "owner", ownerAuthorizationRef: asId(owner.approvalRef) }
+            : { variant: "rule", ruleRef: asId("rule-mig-boundary") },
+        evidenceObligationRefs: plan.obligations.map(asId),
+      };
+    }),
+  );
 
   return {
     state,
