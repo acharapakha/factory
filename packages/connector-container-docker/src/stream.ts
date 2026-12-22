@@ -5,7 +5,7 @@ import {
   SAFE_ID,
   SCAN_UNAVAILABLE_REASON,
 } from "@acharapakha/factory-ports/container-runtime";
-import { type Client, fail, invalidState, io, type Outcome, ok, record, redact } from "./transport.ts";
+import { type Client, fail, invalidState, io, type Outcome, ok, record } from "./transport.ts";
 
 export interface ExecStreamOptions {
   readonly id: string;
@@ -22,7 +22,10 @@ type Channel = LogChunk["stream"];
 const unavailable = (id: string) => fail({ kind: "scan_unavailable", id, reason: SCAN_UNAVAILABLE_REASON });
 const aborted = () => io("exec stream aborted");
 
-function output(options: ExecStreamOptions, values: readonly string[], overlap: number) {
+// A scanner names the encoding it found. Any other text could hold what it matched.
+const encodings = ["raw", "utf8", "base64", "base64url", "hex", "url"];
+
+function output(options: ExecStreamOptions, overlap: number) {
   const tails: Record<Channel, Uint8Array> = { stdout: new Uint8Array(), stderr: new Uint8Array() };
   const { containerId: id, scanner } = options;
   const scan = scanner?.scan.bind(scanner);
@@ -38,7 +41,7 @@ function output(options: ExecStreamOptions, values: readonly string[], overlap: 
     try {
       const result = scan(new Uint8Array(window));
       if (result.kind === "blocked") {
-        const encoding = redact(result.encoding, values);
+        const encoding = encodings.includes(result.encoding) ? result.encoding : "unknown";
         try {
           onMatch?.({ stream, containerId: id, encoding });
         } catch {
@@ -120,7 +123,7 @@ async function outcome(client: Client, id: string, signal?: AbortSignal): Promis
   return ok(ExitCode);
 }
 
-export function execStreams(values: readonly string[]) {
+export function execStreams() {
   const started = new Set<string>();
   return async (connect: () => Promise<Outcome<Client>>, options: ExecStreamOptions): Promise<Outcome<number>> => {
     const { id, containerId, scanner, signal, stdin } = options;
@@ -137,7 +140,7 @@ export function execStreams(values: readonly string[]) {
         (scanner.onMatch !== undefined && typeof scanner.onMatch !== "function"))
     )
       return unavailable(containerId);
-    const emit = output(options, values, overlap);
+    const emit = output(options, overlap);
     const connection = await connect();
     if (!connection.ok) return connection;
     if (signal?.aborted) return aborted();

@@ -19,7 +19,7 @@ export function dockerRuntime(input: DockerRuntimeOptions): Outcome<ContainerRun
   if (proxyContainerId !== undefined && !isEngineId(proxyContainerId)) return invalid("proxyContainerId");
   if (!Number.isSafeInteger(keeperReadyTimeoutMs) || keeperReadyTimeoutMs <= 0) return invalid("keeperReadyTimeoutMs");
   const { reapNetwork, ...network } = networks(options);
-  const container = containers(options, translator.value);
+  const { reapContainer, ...container } = containers(options, translator.value);
   return ok({
     capabilities: () => ({
       port: "container-runtime",
@@ -54,7 +54,7 @@ export function dockerRuntime(input: DockerRuntimeOptions): Outcome<ContainerRun
     ...network,
     ...container,
     ...inventory(options, {
-      container: (id, scope) => container.remove(id, scope, { force: true }),
+      container: reapContainer,
       network: reapNetwork,
     }),
   });

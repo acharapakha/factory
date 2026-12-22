@@ -21,8 +21,6 @@ export interface DockerProfileOptions extends DockerEngineOptions {
   readonly dataRoot: string;
   readonly instanceId: string;
   readonly imagePolicy: ImageClassPolicy;
-  /** Milliseconds since the Unix epoch, for creation labels. Defaults to the system clock. */
-  readonly now?: () => number;
 }
 
 const keeper = [

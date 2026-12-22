@@ -68,9 +68,16 @@ const sandbox: SandboxCreateSpec = {
   env: { FACTORY_GATEWAY_URL: "http://gateway" },
 };
 const agy: SandboxCreateSpec = { ...sandbox, profileClass: "sandbox-agy", image: "agy:local" };
-const labels = { "factory.managed": "true", "factory.instance": "local", "factory.project_id": "project" };
+const labels = {
+  "factory.managed": "true",
+  "factory.instance": "local",
+  "factory.project_id": "project",
+  "factory.operation_id": "net",
+  "factory.spec_digest": "9".repeat(64),
+};
 const network = {
   Id: networkId,
+  Name: "factory-sandbox-network-2fc42b48e5a6f8d5a659c73521b1f071072bd485",
   Driver: "bridge",
   Internal: true,
   Options: {
@@ -93,6 +100,7 @@ const resource: ResourceContainerSpec = {
 };
 const resourceNetwork = {
   Id: networkId,
+  Name: "factory-resource-network-42bb1c5bccd43a81c8d19516449a424c2db5450a",
   Driver: "bridge",
   Labels: { ...labels, "factory.kind": "resource-network" },
 };
@@ -113,7 +121,9 @@ function fixture(t: TestContext, policy: ImageClassPolicy = manifest) {
     "/version": { Version: "28.0.0", ApiVersion: "1.48" },
     "/info": { ID: "engine", SecurityOptions: ["name=seccomp"] },
     "/networks/create": { Id: probe },
-    [`/networks/${probe}`]: network,
+    "/networks/probe": network,
+    "/networks?filters": [],
+    "/containers/json?all=true&filters": [],
     [`/networks/${networkId}`]: network,
     [`/images/${encodeURIComponent(image)}/json`]: {
       Id: imageId,
@@ -141,7 +151,7 @@ function fixture(t: TestContext, policy: ImageClassPolicy = manifest) {
     },
     transport: async (request) => {
       calls.push(request);
-      const value = routes[request.path];
+      const value = routes[request.path.replace(/(filters)=.+$/, "$1").replace(/factory-probe-.+$/, "probe")];
       return {
         statusCode:
           request.method === "DELETE" ? 204 : value === undefined ? 404 : request.method === "POST" ? 201 : 200,
@@ -354,7 +364,7 @@ for (const kind of ["sandbox", "resource"] as const) {
     const leaf = kind === "resource" ? data : home;
     const transport = options.transport;
     options.transport = async (request) => {
-      if (request.method === "DELETE" && request.path === `/networks/${probe}`) {
+      if (request.method === "DELETE" && request.path.startsWith("/networks/factory-probe-")) {
         rmSync(leaf, { recursive: true });
         symlinkSync(join(project, "runs/run/journal"), leaf);
       }

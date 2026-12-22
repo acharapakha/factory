@@ -23,6 +23,8 @@ It imports its own port and Node built-ins. The host supplies trusted configurat
 - `dockerRuntime(options)` returns the port's `ContainerRuntime`, or an error if the sandbox profile or an option is invalid.
   - `proxyContainerId` names the only container outside this connector that may join a sandbox network.
   - `LogOptions.since` is in Unix seconds.
+  - `reconcileContainer` compares a container with the request this instance last sent. After a restart it answers `conflict` until the caller repeats its create.
+  - `logs` returns a resource's own output unscanned, since the port gives it no scanner.
 - `dockerProfile(options)` turns a checked specification into Docker request bodies. It creates nothing.
 - `dockerEngine(options).health()` checks the engine version and live bridge isolation. It reports enforced AppArmor profiles or, if the policy folder is unreadable, tests `sandbox-agy` with a trusted local `probeImageId` containing `/bin/true`.
 - `dockerEngine(options).execStream` starts an already authorized exec once, delivers stdout and stderr to `onOutput` and returns the inspected exit code. The caller supplies `terminate` to confirm termination on abort or stream failure.
@@ -33,11 +35,11 @@ It imports its own port and Node built-ins. The host supplies trusted configurat
 ## Threat model
 
 Only a local Unix socket is accepted. An explicit `socketPath` takes precedence over `env.DOCKER_HOST`, then local socket discovery. The connector does not consult the process environment or Docker configuration.
-The daemon is not trusted to keep what it was sent. Every container is compared with its request after create, before start and after start, and a sandbox network must read back without a gateway. A container that differs is removed or stopped.
-Every operation on an existing object takes its full ID and checks every ownership label first. Removing a network never detaches a container that belongs to someone else.
-An exec runs only in a container that this instance created and verified. After a restart, the new instance can inspect, stop and remove older containers but not run anything in them.
-Diagnostics redact `sensitiveValues`, environment values and HTTP credentials. Each output stream retains a separate overlap until scanned. The host must size that overlap to cover the longest encoded secret.
+The daemon is not trusted to keep what it was sent. Every container is compared with its request and its image's own environment after create, before start and after start, and a sandbox network must read back without a gateway. A container that differs is removed or stopped.
+Every operation on an existing object takes its full ID and first checks that it is exactly the object this connector made: the ID, the name derived from its owner and every creation label. An object that fails this check is left alone, even straight after a create. Removing a network never detaches a container that belongs to someone else.
+An exec runs only in a container that this instance created and verified. After a restart, the new instance can inspect, stop and remove older containers but not run anything in them. Repeating the create and reconciling verifies one that never started.
+Text from the daemon can quote a request, so none of it is passed on: errors carry a fixed reason and the status, and only this connector's own labels are returned. Each output stream retains a separate overlap until scanned. The host must size that overlap to cover the longest encoded secret.
 
 ## State
 
-An engine remembers the last verified daemon identity and version and the exec IDs it has started. A runtime also remembers the request behind each container it created. Probe networks and containers are temporary.
+An engine remembers the last verified daemon identity and version and the exec IDs it has started. A runtime also remembers the request behind each container it created. Probe networks and containers are temporary. They carry a `factory.probe` label with the instance, and the first health check of an instance removes its own probes that are older than five minutes.

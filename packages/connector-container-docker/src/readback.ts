@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ContainerExit, ContainerInfo } from "@acharapakha/factory-ports/container-runtime";
-import { carries, type Labels, type Raw, readLabels } from "./ownership.ts";
+import type { Identity, Raw } from "./ownership.ts";
 import type { dockerProfile } from "./translate.ts";
-import { io, type Outcome, ok, record, redact } from "./transport.ts";
+import { io, type Outcome, ok, record } from "./transport.ts";
 
 type Value<T> = Extract<T, { ok: true }> extends { value: infer V } ? V : never;
 export type Translator = Value<ReturnType<typeof dockerProfile>>;
@@ -24,18 +24,15 @@ export function attachedNetworks(raw: Raw): [name: string, network: Raw][] {
   return Object.entries(settings).filter((entry): entry is [string, Raw] => record(entry[1]));
 }
 
-export function observe(raw: Raw, secrets: readonly string[]): Outcome<Observed> {
-  const { Id, Name, Image, State, Config } = raw;
+export function observe({ id, name, labels, raw }: Identity & { readonly raw: Raw }): Outcome<Observed> {
+  const { Image, State } = raw;
   if (
-    typeof Id !== "string" ||
-    typeof Name !== "string" ||
     typeof Image !== "string" ||
     !record(State) ||
     typeof State.Running !== "boolean" ||
     typeof State.OOMKilled !== "boolean" ||
     typeof State.Error !== "string" ||
-    typeof State.ExitCode !== "number" ||
-    !record(Config)
+    typeof State.ExitCode !== "number"
   )
     return io("invalid container inspection");
   const running = State.Running || State.Restarting === true;
@@ -43,11 +40,12 @@ export function observe(raw: Raw, secrets: readonly string[]): Outcome<Observed>
   const exit: ContainerExit = {
     exitCode: state === "exited" || state === "dead" ? State.ExitCode : null,
     oomKillSeen: State.OOMKilled,
-    error: State.Error ? redact(State.Error, secrets) : null,
+    // The text can quote the request, so only its presence is reported.
+    error: State.Error ? "the daemon reported an error" : null,
   };
   return ok({
-    id: Id,
-    name: Name.replace(/^\//, ""),
+    id,
+    name,
     state,
     exit,
     running,
@@ -62,7 +60,7 @@ export function observe(raw: Raw, secrets: readonly string[]): Outcome<Observed>
     mounts: list(raw.Mounts).flatMap((m) =>
       record(m) ? [{ source: String(m.Source ?? ""), target: String(m.Destination), readOnly: m.RW !== true }] : [],
     ),
-    labels: readLabels(Config.Labels),
+    labels,
     raw,
   });
 }
@@ -88,6 +86,7 @@ const unset = [
   "Sysctls",
   "Init",
   "AutoRemove",
+  "PortBindings",
   "PublishAllPorts",
   "OomKillDisable",
 ];
@@ -112,14 +111,20 @@ function sameSetting(key: string, want: unknown, got: unknown): boolean {
  * Name the first setting the daemon did not keep, or nothing when all of them match.
  * The daemon ignores what it does not know and validates little, so only this proves the request.
  */
-export function difference(raw: Raw, body: CreateBody): string | undefined {
+export function difference(
+  raw: Raw,
+  body: CreateBody,
+  network: string,
+  imageEnv: unknown,
+  running: boolean,
+): string | undefined {
   const { Config, HostConfig } = raw;
   if (!record(Config) || !record(HostConfig)) return "HostConfig";
-  // A retry of the same request carries a new timestamp, and its digest still identifies it.
-  const { "factory.created_at_ms": _created, ...labels }: Labels = body.Labels;
-  if (!carries(Config.Labels, labels)) return "Labels";
-  const env = new Set(list(Config.Env));
-  if (!body.Env.every((entry) => env.has(entry))) return "Env";
+  // The image adds its own variables, and the request replaces those with the same name.
+  const named = (entries: readonly unknown[]) =>
+    entries.map((entry) => [String(entry).split("=", 1)[0], entry] as const);
+  const env = new Map([...named(list(imageEnv)), ...named(body.Env)]);
+  if (!isDeepStrictEqual(list(Config.Env).sort(), [...env.values()].sort())) return "Env";
   const { Hostname, User, Entrypoint, Cmd }: Partial<Raw> = { ...body };
   for (const [key, want] of Object.entries({ Hostname, User, Entrypoint, Cmd }))
     if (want !== undefined && !isDeepStrictEqual(Config[key], want)) return key;
@@ -127,8 +132,10 @@ export function difference(raw: Raw, body: CreateBody): string | undefined {
   if ((User === undefined ? Config.Image : raw.Image) !== body.Image) return "Image";
   for (const [key, want] of Object.entries(body.HostConfig))
     if (!sameSetting(key, want, HostConfig[key])) return `HostConfig.${key}`;
-  const extra = unset.find((key) => !isUnset(HostConfig[key]));
+  const extra = unset.find((key) => !(key in body.HostConfig) && !isUnset(HostConfig[key]));
   if (extra) return `HostConfig.${extra}`;
+  const { RestartPolicy } = HostConfig;
+  if (!record(RestartPolicy) || !["", "no"].includes(String(RestartPolicy.Name))) return "HostConfig.RestartPolicy";
   if (!["", "private", "shareable"].includes(String(HostConfig.IpcMode ?? ""))) return "HostConfig.IpcMode";
   // An image may declare its own anonymous volumes, but only a resource image is allowed to.
   const mounted = list(raw.Mounts).filter((m) => !(User === undefined && record(m) && m.Type === "volume"));
@@ -136,7 +143,17 @@ export function difference(raw: Raw, body: CreateBody): string | undefined {
   const actual = mounted.map((m) => (record(m) ? [m.Type, m.Source, m.Destination, m.RW] : m));
   const byTarget = (a: unknown, b: unknown) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1);
   if (!isDeepStrictEqual(actual.sort(byTarget), expected.sort(byTarget))) return "Mounts";
-  const { NetworkMode } = body.HostConfig;
-  if (!attachedNetworks(raw).every(([, net]) => !net.NetworkID || net.NetworkID === NetworkMode)) return "Networks";
+  // Exactly the requested network. Until the first start the daemon gives only its name.
+  const { NetworkMode, PortBindings = {} }: { NetworkMode: string; PortBindings?: Raw } = body.HostConfig;
+  const [net, ...others] = attachedNetworks(raw);
+  if (!net || others.length || (net[1].NetworkID ? net[1].NetworkID !== NetworkMode : running || net[0] !== network))
+    return "Networks";
+  const ports = record(raw.NetworkSettings) && record(raw.NetworkSettings.Ports) ? raw.NetworkSettings.Ports : {};
+  for (const [port, bindings] of Object.entries(ports)) {
+    const allowed = list(PortBindings[port]);
+    const published = list(bindings);
+    if (published.length > allowed.length || !published.every((one) => record(one) && one.HostIp === "127.0.0.1"))
+      return "Ports";
+  }
   return undefined;
 }

@@ -14,10 +14,12 @@ import { mounts } from "./checks.ts";
 import { defaultStopMs, startExec } from "./exec.ts";
 import { securityOptions } from "./health.ts";
 import {
-  carries,
+  identify,
   isEngineId,
   isSafeId,
+  type Labels,
   labelScope,
+  networkScope,
   objectName,
   ownedContainer,
   scopeLabels,
@@ -43,7 +45,6 @@ interface Created {
   readonly scanner: SandboxCreateSpec["outputScanner"];
   /** The persistent keeper signals readiness. A one-shot command and a resource do not. */
   readonly keeper: boolean;
-  readonly secrets: readonly string[];
   verified: boolean;
 }
 
@@ -79,40 +80,44 @@ const readbackMismatch = (id: string, field: string) => fail({ kind: "readback_m
 const startFailed = (id: string, exit: ContainerExit) => fail({ kind: "start_failed", id, exit });
 const wrongState = (id: string, expected: string, actual: string) =>
   fail({ kind: "invalid_state", id, expected, actual });
-// Short values are common words. Redacting them would only hide the diagnosis.
-const envSecrets = (env: readonly string[]) =>
-  env.map((entry) => entry.slice(entry.indexOf("=") + 1)).filter((value) => value.length >= 8);
 const isUncertain = (result: Outcome<unknown>) =>
   !result.ok && ["timeout", "io", "unavailable"].includes(result.error.kind);
 
-export function containers(options: ContainerOptions, translator: Translator): Operations {
-  const { instanceId, dataRoot, sensitiveValues = [], keeperReadyTimeoutMs = 5000 } = options;
+export function containers(options: ContainerOptions, translator: Translator) {
+  const { instanceId, dataRoot, keeperReadyTimeoutMs = 5000 } = options;
   const created = new Map<string, Created>();
-  // Creates whose reply was lost, by container name, until reconciliation finds or replaces them.
+  // Requests whose create did not answer with a container, until reconciliation finds what they made.
   const unsettled = new Map<string, Created>();
+  const requestKey = (name: string, operationId: unknown) => `${name} ${operationId}`;
 
-  const secretsOf = (id: string) => [...sensitiveValues, ...(created.get(id)?.secrets ?? [])];
-  const open = (secrets: readonly string[]) => connect({ ...options, sensitiveValues: secrets });
+  /** What proves that a container was made for this request. A retry carries a new timestamp. */
+  function requestLabels({ body }: Created): Labels {
+    const { "factory.created_at_ms": _created, ...labels }: Labels = body.Labels;
+    return labels;
+  }
 
-  async function look(client: Client, id: string): Promise<Outcome<Observed>> {
-    const result = await client.call("inspectContainer", id, "GET", `/containers/${id}/json`);
-    if (!result.ok) return result;
-    return record(result.value) ? observe(result.value, secretsOf(id)) : io("invalid container inspection");
+  async function look(client: Client, id: string, expected: Labels): Promise<Outcome<Observed>> {
+    const found = await ownedContainer(client, instanceId, id, expected);
+    return found.ok ? observe(found.value) : found;
   }
 
   /** Every operation on an existing container starts here. */
-  async function owned(id: string, scope: ContainerScope) {
-    const connection = await open(secretsOf(id));
+  async function owned(id: string, scope: ContainerScope, expected: Labels = {}) {
+    const labels = scopeLabels(instanceId, scope);
+    if (!labels.ok) return labels;
+    const connection = await connect(options);
     if (!connection.ok) return connection;
     const client = connection.value;
-    const raw = await ownedContainer(client, instanceId, id, scope);
-    if (!raw.ok) return raw;
-    const seen = observe(raw.value, secretsOf(id));
+    const seen = await look(client, id, { ...expected, ...labels.value });
     return seen.ok ? ok({ client, seen: seen.value }) : seen;
   }
 
   /** Stop, then kill. Only a read-back that shows no running process confirms either. */
-  async function terminate(client: Client, id: string, timeoutMs: number): Promise<Outcome<CancelResult>> {
+  async function terminate(
+    client: Client,
+    { id, labels }: Pick<Observed, "id" | "labels">,
+    timeoutMs: number,
+  ): Promise<Outcome<CancelResult>> {
     const seconds = Math.min(Math.ceil(timeoutMs / 1000), maxStopSeconds);
     const path = `/containers/${id}`;
     const attempts = [
@@ -124,23 +129,27 @@ export function containers(options: ContainerOptions, translator: Translator): O
     ] as const;
     for (const [method, attempt] of attempts) {
       await attempt();
-      const seen = await look(client, id);
+      const seen = await look(client, id, labels);
       if (seen.ok && !seen.value.running) return ok({ terminated: true, method });
     }
     return fail({ kind: "termination_unconfirmed", id, reason: "the container may still be running" });
   }
 
-  /** Compare the container, its host directories and, once running, its AppArmor profile with the request. */
-  async function verify(
+  /** Compare a container, its host directories and, once running, its AppArmor profile with the request. */
+  async function check(
     client: Client,
-    id: string,
+    seen: Observed,
     { body, context }: Created,
     running: boolean,
   ): Promise<Outcome<Observed>> {
-    const seen = await look(client, id);
-    if (!seen.ok) return seen;
-    if (running && !seen.value.running) return startFailed(id, seen.value.exit);
-    const field = difference(seen.value.raw, body);
+    const { id, imageId, raw } = seen;
+    if (running && !seen.running) return startFailed(id, seen.exit);
+    const image = await client.call("inspectImage", imageId, "GET", `/images/${encodeURIComponent(imageId)}/json`);
+    if (!image.ok) return image;
+    if (!record(image.value) || !record(image.value.Config)) return io("invalid image inspection");
+    const network = scopeLabels(instanceId, networkScope(context.scope));
+    if (!network.ok) return network;
+    const field = difference(raw, body, objectName(network.value), image.value.Config.Env, running);
     if (field) return readbackMismatch(id, field);
     const { scope } = context;
     const project = join(dataRoot, "projects", scope.projectId);
@@ -151,54 +160,62 @@ export function containers(options: ContainerOptions, translator: Translator): O
     }));
     const binds = await mounts(dataRoot, scope, paths, options.fs?.readAcl);
     if (!binds.ok) return binds;
-    if (!running) return seen;
+    if (!running) return ok(seen);
     const info = await client.call("info", "", "GET", "/info");
     if (!info.ok) return info;
     const has = record(info.value) ? securityOptions(info.value) : undefined;
     if (!has) return io("invalid Docker security options");
     const profile = body.HostConfig.SecurityOpt.includes("apparmor=sandbox-agy") ? "sandbox-agy" : "docker-default";
-    return has("apparmor") && seen.value.raw.AppArmorProfile !== profile
-      ? readbackMismatch(id, "AppArmorProfile")
-      : seen;
+    return has("apparmor") && raw.AppArmorProfile !== profile ? readbackMismatch(id, "AppArmorProfile") : ok(seen);
+  }
+  async function verify(client: Client, id: string, request: Created, running: boolean) {
+    const seen = await look(client, id, requestLabels(request));
+    return seen.ok ? check(client, seen.value, request, running) : seen;
   }
 
-  /** Accept a container only if it matches its request. Otherwise remove it. */
-  async function adopt(client: Client, id: string, name: string, request: Created) {
-    const seen = await verify(client, id, request, false);
-    if (seen.ok) {
-      unsettled.delete(name);
+  /** Accept a container only if it matches its request. Remove one that does not, unless it has already run. */
+  async function adopt(client: Client, id: string, request: Created) {
+    const labels = requestLabels(request);
+    const found = await look(client, id, labels);
+    // Without that proof the object may be someone else's, so it stays for reconciliation.
+    if (!found.ok) return found;
+    const { name, state, imageId } = found.value;
+    const key = requestKey(name, labels["factory.operation_id"]);
+    const checked = await check(client, found.value, request, false);
+    if (checked.ok) {
+      unsettled.delete(key);
       created.set(id, request);
-      return ok({ id, name, scope: request.context.scope, imageId: seen.value.imageId });
+      return ok({ id, name, scope: request.context.scope, imageId });
     }
-    // Losing the read-back proves nothing, so leave the container for reconciliation.
-    if (isUncertain(seen)) return seen;
+    if (isUncertain(checked) || state !== "created") return checked;
     const removed = await client.call("remove", id, "DELETE", `/containers/${id}?force=1&v=1`);
     if (!removed.ok && removed.error.kind !== "not_found") return removed;
-    unsettled.delete(name);
-    return seen;
+    unsettled.delete(key);
+    return checked;
   }
 
   async function create(body: CreateBody, details: Pick<Created, "context" | "scanner" | "keeper">) {
-    const values = envSecrets(body.Env);
-    const request: Created = { ...details, body, secrets: values, verified: false };
+    const request: Created = { ...details, body, verified: false };
     const labels = scopeLabels(instanceId, details.context.scope);
     if (!labels.ok) return labels;
     const name = objectName(labels.value);
-    const connection = await open([...sensitiveValues, ...values]);
+    const connection = await connect(options);
     if (!connection.ok) return connection;
     const client = connection.value;
     const reply = await client.call("createContainer", body.Image, "POST", `/containers/create?name=${name}`, body);
-    if (reply.ok && record(reply.value) && isEngineId(reply.value.Id)) {
-      unsettled.set(name, request);
-      return adopt(client, reply.value.Id, name, request);
-    }
-    if (reply.ok || isUncertain(reply)) unsettled.set(name, request);
-    if (reply.ok) return io("invalid container ID");
-    return reply.error.kind === "conflict" ? fail({ ...reply.error, name }) : reply;
+    const conflict = !reply.ok && reply.error.kind === "conflict";
+    if (reply.ok || conflict || isUncertain(reply))
+      unsettled.set(requestKey(name, body.Labels["factory.operation_id"]), request);
+    if (conflict) return fail({ kind: "conflict", resource: "container", name });
+    if (!reply.ok) return reply;
+    return record(reply.value) && isEngineId(reply.value.Id)
+      ? adopt(client, reply.value.Id, request)
+      : io("invalid container ID");
   }
 
   /** Wait until the keeper is ready, or until a process without a readiness signal has had time to fail. */
-  async function settle(client: Client, id: string, { body, keeper }: Created): Promise<Outcome<void>> {
+  async function settle(client: Client, target: Observed, { body, keeper }: Created): Promise<Outcome<void>> {
+    const { id } = target;
     if (!keeper) {
       const signal = AbortSignal.timeout(settleMs);
       const exit = await client.open("wait", id, { method: "POST", path: `/containers/${id}/wait`, signal });
@@ -208,7 +225,7 @@ export function containers(options: ContainerOptions, translator: Translator): O
     const signal = AbortSignal.timeout(keeperReadyTimeoutMs);
     const [entry] = "Entrypoint" in body ? body.Entrypoint : [];
     const targets = body.HostConfig.Mounts.map((m) => m.Target);
-    const run = execStreams(sensitiveValues);
+    const run = execStreams();
     while (!signal.aborted) {
       const exec = await client.call("createExec", id, "POST", `/containers/${id}/exec`, {
         Cmd: [entry, "sh", "-c", readiness, "sh", ...targets],
@@ -226,7 +243,7 @@ export function containers(options: ContainerOptions, translator: Translator): O
         containerId: id,
         signal,
         onOutput: () => {},
-        terminate: () => terminate(client, id, defaultStopMs),
+        terminate: () => terminate(client, target, defaultStopMs),
       });
       if (!code.ok) break;
       if (code.value === 0) return ok(undefined);
@@ -234,7 +251,7 @@ export function containers(options: ContainerOptions, translator: Translator): O
       if (code.value === mountFailed) return readbackMismatch(id, "Mounts");
       await sleep(50);
     }
-    const seen = await look(client, id);
+    const seen = await look(client, id, target.labels);
     if (!seen.ok) return seen;
     return startFailed(id, { ...seen.value.exit, error: seen.value.exit.error ?? "the sandbox did not become ready" });
   }
@@ -252,20 +269,32 @@ export function containers(options: ContainerOptions, translator: Translator): O
     if (!before.ok) return before;
     const started = await client.call("start", id, "POST", `/containers/${id}/start`);
     if (!started.ok) return started;
-    const settled = await settle(client, id, request);
+    const settled = await settle(client, seen, request);
     const checked = settled.ok ? await verify(client, id, request, true) : settled;
     if (checked.ok) {
       request.verified = true;
       return ok(undefined);
     }
-    const stopped = await terminate(client, id, defaultStopMs);
+    const stopped = await terminate(client, seen, defaultStopMs);
     return stopped.ok ? checked : stopped;
+  }
+
+  async function remove(id: string, scope: ContainerScope, force: boolean, expected?: Labels): Promise<Outcome<void>> {
+    const found = await owned(id, scope, expected);
+    if (!found.ok) return found;
+    const { client, seen } = found.value;
+    if (seen.running && !force) return wrongState(id, "created | exited", seen.state);
+    // Without force the daemon also refuses, in case it started since the inspection.
+    const removed = await client.call("remove", id, "DELETE", `/containers/${id}?v=1${force ? "&force=1" : ""}`);
+    if (!removed.ok) return removed;
+    created.delete(id);
+    return ok(undefined);
   }
 
   const unproved = () =>
     violation("unverified_container", "this connector instance has not verified the container, remove and recreate it");
 
-  return {
+  const operations: Operations = {
     async createSandbox(input) {
       // Read each field once. The translator then checks this copy, so later changes cannot apply.
       let request: SandboxCreateSpec;
@@ -305,22 +334,22 @@ export function containers(options: ContainerOptions, translator: Translator): O
       if (!isSafeId(operationId)) return invalid("operationId");
       if (scope?.kind !== "sandbox" && scope?.kind !== "resource") return invalid("scope");
       const name = objectName(labels.value);
-      const connection = await open(sensitiveValues);
+      const connection = await connect(options);
       if (!connection.ok) return connection;
       const client = connection.value;
       const result = await client.call("inspectContainer", name, "GET", `/containers/${name}/json`);
       if (!result.ok) return result.error.kind === "not_found" ? ok(null) : result;
-      const seen = record(result.value) ? observe(result.value, sensitiveValues) : io("invalid container inspection");
-      if (!seen.ok) return seen;
-      const { id, imageId, labels: actual } = seen.value;
-      const request = unsettled.get(name);
-      const digest = request?.body.Labels["factory.spec_digest"] ?? actual["factory.spec_digest"];
-      if (
-        !carries(actual, { ...labels.value, "factory.operation_id": operationId }) ||
-        actual["factory.spec_digest"] !== digest
-      )
-        return fail({ kind: "conflict", resource: "container", name });
-      return request && !created.has(id) ? adopt(client, id, name, request) : ok({ id, name, scope, imageId });
+      const id = record(result.value) && isEngineId(result.value.Id) ? result.value.Id : "";
+      const key = requestKey(name, operationId);
+      const request = unsettled.get(key) ?? created.get(id);
+      const expected = request && { ...requestLabels(request), "factory.operation_id": operationId };
+      // The container's own digest proves nothing. Without a request to compare, the caller repeats its create first.
+      const found = expected && identify(instanceId, result.value, expected);
+      if (!request || !found || !record(result.value)) return fail({ kind: "conflict", resource: "container", name });
+      if (!created.has(id)) return adopt(client, id, request);
+      unsettled.delete(key);
+      const seen = observe({ ...found, raw: result.value });
+      return seen.ok ? ok({ id, name, scope, imageId: seen.value.imageId }) : seen;
     },
 
     start,
@@ -344,10 +373,7 @@ export function containers(options: ContainerOptions, translator: Translator): O
       const body = translator.exec({ status: "running", operationId, context, handle }, request);
       if (!body.ok) return body;
       if (request.signal?.aborted) return io("exec aborted");
-      const secrets = [...secretsOf(id), ...envSecrets(body.value.Env)];
-      const connection = await open(secrets);
-      if (!connection.ok) return connection;
-      const reply = await connection.value.call("createExec", id, "POST", `/containers/${id}/exec`, body.value);
+      const reply = await client.call("createExec", id, "POST", `/containers/${id}/exec`, body.value);
       if (!reply.ok) return reply;
       if (!record(reply.value) || !isEngineId(reply.value.Id)) return io("invalid exec ID");
       const execId = reply.value.Id;
@@ -359,16 +385,16 @@ export function containers(options: ContainerOptions, translator: Translator): O
           scanner: request.outputScanner ?? known.scanner,
           oomBefore: seen.exit.oomKillSeen,
           sandbox: context.kind === "sandbox",
-          stream: (stream) => execStreams(secrets)(async () => connection, stream),
+          stream: (stream) => execStreams()(async () => ok(client), stream),
           oomKilled: async () => {
-            const now = await look(client, id);
+            const now = await look(client, id, seen.labels);
             return now.ok ? ok(now.value.exit.oomKillSeen) : now;
           },
           ended: async () => {
             const now = await client.call("inspectExec", execId, "GET", `/exec/${execId}/json`);
             return now.ok && record(now.value) && now.value.Running === false;
           },
-          stop: (timeoutMs) => terminate(client, id, timeoutMs),
+          stop: (timeoutMs) => terminate(client, seen, timeoutMs),
         }),
       );
     },
@@ -385,7 +411,7 @@ export function containers(options: ContainerOptions, translator: Translator): O
       if (!waiting.ok) return waiting;
       const exit = await readJson(waiting.value).catch(() => io("wait interrupted"));
       if (!exit.ok) return exit;
-      const now = await look(client, id);
+      const now = await look(client, id, seen.labels);
       if (!now.ok) return now;
       return now.value.running ? wrongState(id, "exited", now.value.state) : ok(now.value.exit);
     },
@@ -397,24 +423,13 @@ export function containers(options: ContainerOptions, translator: Translator): O
       if (!found.ok) return found;
       const { client, seen } = found.value;
       if (!seen.running) return ok(seen.exit);
-      const stopped = await terminate(client, id, timeoutMs);
+      const stopped = await terminate(client, seen, timeoutMs);
       if (!stopped.ok) return stopped;
-      const now = await look(client, id);
+      const now = await look(client, id, seen.labels);
       return now.ok ? ok(now.value.exit) : now;
     },
 
-    async remove(id, scope, opts) {
-      const found = await owned(id, scope);
-      if (!found.ok) return found;
-      const { client, seen } = found.value;
-      const force = opts?.force === true;
-      if (seen.running && !force) return wrongState(id, "created | exited", seen.state);
-      // Without force the daemon also refuses, in case it started since the inspection.
-      const removed = await client.call("remove", id, "DELETE", `/containers/${id}?v=1${force ? "&force=1" : ""}`);
-      if (!removed.ok) return removed;
-      created.delete(id);
-      return ok(undefined);
-    },
+    remove: (id, scope, opts) => remove(id, scope, opts?.force === true),
 
     async inspect(id, scope) {
       const found = await owned(id, scope);
@@ -444,4 +459,7 @@ export function containers(options: ContainerOptions, translator: Translator): O
       return reply.ok ? ok<AsyncIterable<LogChunk>>(frames(reply.value.body)) : reply;
     },
   };
+  /** Remove an orphan, if it is still the one whose labels were confirmed. */
+  const reapContainer = (id: string, scope: ContainerScope, expected: Labels) => remove(id, scope, true, expected);
+  return { ...operations, reapContainer };
 }

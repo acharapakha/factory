@@ -6,7 +6,7 @@ import { connect, type DockerEngineOptions, type Outcome } from "./transport.ts"
 /** Low-level engine operations for the container runtime connector. */
 export function dockerEngine(options: DockerEngineOptions = {}) {
   const check = healthCheck(options);
-  const stream = execStreams(options.sensitiveValues ?? []);
+  const stream = execStreams();
   async function health(): Promise<ContainerRuntimeHealth> {
     const connection = await connect(options);
     const result = connection.ok ? await check(connection.value) : connection;

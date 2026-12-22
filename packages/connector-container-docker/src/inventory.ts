@@ -7,15 +7,15 @@ import type {
   NetworkId,
   NetworkScope,
 } from "@acharapakha/factory-ports/container-runtime";
-import { carries, isSafeId, labelScope, readLabels } from "./ownership.ts";
+import { identify, isSafeId, type Labels, labelScope } from "./ownership.ts";
 import { invalid } from "./profile.ts";
-import { connect, type DockerEngineOptions, io, type Outcome, ok, record } from "./transport.ts";
+import { connect, type DockerEngineOptions, io, type Outcome, ok } from "./transport.ts";
 
 type Filter = Parameters<ContainerRuntime["listManaged"]>[0];
 type Operations = Pick<ContainerRuntime, "listManaged" | "reapOrphans">;
 interface Remove {
-  container(id: string, scope: ContainerScope): Promise<Outcome<void>>;
-  network(id: string, scope: NetworkScope): Promise<Outcome<void>>;
+  container(id: string, scope: ContainerScope, expected: Labels): Promise<Outcome<void>>;
+  network(id: string, scope: NetworkScope, expected: Labels): Promise<Outcome<void>>;
 }
 const kinds = {
   containers: ["sandbox", "resource"],
@@ -46,17 +46,13 @@ export function inventory(options: DockerEngineOptions & { readonly instanceId: 
     if (!Array.isArray(result.value)) return io("invalid Docker list");
     const items: ManagedItem[] = [];
     for (const entry of result.value) {
-      if (!record(entry) || typeof entry.Id !== "string") return io("invalid Docker list");
-      const labels = readLabels(entry.Labels);
-      const scope = labelScope(labels);
-      const operationId = labels["factory.operation_id"];
-      // This connector always writes a complete set of labels. Anything less is not its object.
-      if (!carries(labels, wanted) || !scope || !kinds[type].includes(scope.kind) || !isSafeId(operationId)) continue;
-      const name = Array.isArray(entry.Names) ? entry.Names[0] : entry.Name;
+      const item = identify(options.instanceId, entry, wanted);
+      if (!item || !kinds[type].includes(item.scope.kind)) continue;
+      const { id, name, scope, operationId, labels } = item;
       const created = labels["factory.created_at_ms"] ?? "";
       items.push({
-        id: entry.Id,
-        name: String(name).replace(/^\//, ""),
+        id,
+        name,
         kind: scope.kind,
         projectId: scope.projectId,
         operationId,
@@ -94,6 +90,9 @@ export function inventory(options: DockerEngineOptions & { readonly instanceId: 
           skippedNewer.push(id);
           continue;
         }
+        const expected = { ...labels };
+        const scope = labelScope(expected);
+        if (!scope) continue;
         let verdict: unknown;
         try {
           verdict = await confirmOrphan(item);
@@ -104,11 +103,11 @@ export function inventory(options: DockerEngineOptions & { readonly instanceId: 
           skippedUnconfirmed.push(id);
           continue;
         }
-        // Removal inspects the object again and refuses it unless the same owner's labels still match.
-        const scope = labelScope(labels);
-        if (!scope) continue;
+        // Removal inspects the object again and refuses it unless it is still the one that was confirmed.
         const isContainer = scope.kind === "sandbox" || scope.kind === "resource";
-        const removed = isContainer ? await remove.container(id, scope) : await remove.network(id, scope);
+        const removed = isContainer
+          ? await remove.container(id, scope, expected)
+          : await remove.network(id, scope, expected);
         if (!removed.ok) failed.push({ id, error: removed.error });
         else (isContainer ? removedContainers : removedNetworks).push(id);
       }

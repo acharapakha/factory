@@ -8,15 +8,15 @@ import {
 import { isolated, isolatedModes } from "./health.ts";
 import {
   carries,
+  type Identity,
+  identify,
   isEngineId,
   isSafeId,
   type Labels,
-  labelScope,
   objectName,
   ownedContainer,
   ownedNetwork,
   type Raw,
-  readLabels,
   scopeLabels,
 } from "./ownership.ts";
 import { digest, invalid } from "./profile.ts";
@@ -25,7 +25,6 @@ import { type Client, connect, type DockerEngineOptions, fail, io, type Outcome,
 
 export interface NetworkOptions extends DockerEngineOptions {
   readonly instanceId: string;
-  readonly now?: () => number;
   /** The one container outside this connector that may join sandbox networks. */
   readonly proxyContainerId?: string;
 }
@@ -40,13 +39,10 @@ interface Network {
   readonly id: string;
   readonly name: string;
   readonly scope: NetworkScope;
+  readonly labels: Labels;
   readonly raw: Raw;
 }
 
-const networkScope = (labels: Labels): NetworkScope | undefined => {
-  const scope = labelScope(labels);
-  return scope?.kind === "sandbox-network" || scope?.kind === "resource-network" ? scope : undefined;
-};
 /** The labels of every container this connector could have attached to a network of this scope. */
 const memberLabels = (instance: string, scope: NetworkScope): Labels => ({
   "factory.managed": "true",
@@ -63,18 +59,17 @@ const unsupported = () =>
 export function networks(options: NetworkOptions) {
   const { instanceId, proxyContainerId, now = Date.now } = options;
 
-  async function owned(id: string, input: NetworkScope): Promise<Outcome<Network>> {
+  async function owned(id: string, input: NetworkScope, expected: Labels = {}): Promise<Outcome<Network>> {
     const labels = scopeLabels(instanceId, input);
     if (!labels.ok) return labels;
-    const scope = networkScope(labels.value);
-    if (!scope) return invalid("scope");
     const connection = await connect(options);
     if (!connection.ok) return connection;
     const client = connection.value;
-    const net = await ownedNetwork(client, instanceId, id, scope);
+    const net = await ownedNetwork(client, instanceId, id, { ...expected, ...labels.value });
     if (!net.ok) return net;
-    const { Name } = net.value;
-    return typeof Name === "string" ? ok({ client, id, name: Name, scope, raw: net.value }) : io("invalid network");
+    const { scope } = net.value;
+    if (scope.kind !== "sandbox-network" && scope.kind !== "resource-network") return invalid("scope");
+    return ok({ ...net.value, client, scope });
   }
 
   /** Check the target against the network, then check that the daemon agrees about its owner. */
@@ -85,8 +80,7 @@ export function networks(options: NetworkOptions) {
     } catch {
       return invalid("target");
     }
-    const { id, name, scope } = net;
-    const labels = readLabels(net.raw.Labels);
+    const { id, name, scope, labels } = net;
     const allowed = transitionNetwork(
       {
         status: "active",
@@ -98,7 +92,9 @@ export function networks(options: NetworkOptions) {
     );
     if (!allowed.ok) return allowed;
     if (wanted.role === "proxy") return ok(wanted.containerId);
-    const container = await ownedContainer(net.client, instanceId, wanted.containerId, wanted.scope);
+    const owner = scopeLabels(instanceId, wanted.scope);
+    if (!owner.ok) return owner;
+    const container = await ownedContainer(net.client, instanceId, wanted.containerId, owner.value);
     return container.ok ? ok(wanted.containerId) : container;
   }
 
@@ -113,7 +109,7 @@ export function networks(options: NetworkOptions) {
         });
     const seen = await client.call("inspectContainer", containerId, "GET", `/containers/${containerId}/json`);
     if (!seen.ok) return seen;
-    if (record(seen.value) && joined(seen.value, net) === present) {
+    if (record(seen.value) && seen.value.Id === containerId && joined(seen.value, net) === present) {
       const settled = reply.ok || (reply.error.kind === "io" && reply.error.statusCode === (present ? 403 : 500));
       if (settled) return ok(undefined);
     }
@@ -124,9 +120,9 @@ export function networks(options: NetworkOptions) {
    * Everything attached, running or not. The network filter misses a container that was never started,
    * so the scope's own containers are listed as well.
    */
-  async function attached({ client, id, name, scope }: Network): Promise<Outcome<Map<string, Labels>>> {
+  async function attached({ client, id, name, scope }: Network): Promise<Outcome<Map<string, Identity | undefined>>> {
     const label = Object.entries(memberLabels(instanceId, scope)).map(([key, value]) => `${key}=${value}`);
-    const found = new Map<string, Labels>();
+    const found = new Map<string, Identity | undefined>();
     for (const filters of [{ network: [id] }, { label }]) {
       const query = encodeURIComponent(JSON.stringify(filters));
       const result = await client.call("listContainers", "", "GET", `/containers/json?all=true&filters=${query}`);
@@ -134,7 +130,7 @@ export function networks(options: NetworkOptions) {
       if (!Array.isArray(result.value)) return io("invalid container list");
       for (const item of result.value) {
         if (!record(item) || typeof item.Id !== "string") return io("invalid container list");
-        if ("network" in filters || joined(item, { id, name })) found.set(item.Id, readLabels(item.Labels));
+        if ("network" in filters || joined(item, { id, name })) found.set(item.Id, identify(instanceId, item, {}));
       }
     }
     return ok(found);
@@ -143,13 +139,13 @@ export function networks(options: NetworkOptions) {
   /** Remove a network once nothing but the containers that `mayDetach` accepts is attached to it. */
   async function removeWhenFree(
     net: Network,
-    mayDetach: (id: string, labels: Labels) => boolean,
+    mayDetach: (id: string, owner?: Identity) => boolean,
   ): Promise<Outcome<void>> {
     const { client, id } = net;
     const found = await attached(net);
     if (!found.ok) return found;
     const all = [...found.value];
-    if (!all.every(([container, labels]) => mayDetach(container, labels))) return fail({ kind: "network_in_use", id });
+    if (!all.every(([container, owner]) => mayDetach(container, owner))) return fail({ kind: "network_in_use", id });
     for (const [container] of all) {
       const detached = await attach(net, container, false, true);
       if (!detached.ok) return detached;
@@ -193,45 +189,41 @@ export function networks(options: NetworkOptions) {
       if (!reply.ok) return reply;
       if (!record(reply.value) || !isEngineId(reply.value.Id)) return io("invalid network ID");
       const id = reply.value.Id;
-      const net = await ownedNetwork(client, instanceId, id, scope);
-      if (net.ok && carries(net.value.Labels, labels) && (!sandbox || isolated(net.value)))
-        return ok({ id, name, scope });
+      const net = await ownedNetwork(client, instanceId, id, labels);
+      // Without that proof the object may be someone else's, so it stays for reconciliation.
+      if (!net.ok) return net;
+      if (!sandbox || isolated(net.value.raw)) return ok({ id, name, scope });
       const removed = await client.call("removeNetwork", id, "DELETE", `/networks/${id}`);
-      if (!removed.ok) return removed;
-      if (!net.ok && net.error.kind !== "policy_violation") return net;
-      return net.ok && carries(net.value.Labels, labels)
-        ? unsupported()
-        : fail({ kind: "readback_mismatch", id, field: "Labels" });
+      return removed.ok ? unsupported() : removed;
     },
 
     async reconcileNetwork(operationId, input) {
-      const labels = scopeLabels(instanceId, input);
+      const scope = structuredClone(input);
+      const labels = scopeLabels(instanceId, scope);
       if (!labels.ok) return labels;
-      const scope = networkScope(labels.value);
-      if (!scope) return invalid("scope");
       if (!isSafeId(operationId)) return invalid("operationId");
       const connection = await connect(options);
       if (!connection.ok) return connection;
       const name = objectName(labels.value);
       const result = await connection.value.call("inspectNetwork", name, "GET", `/networks/${name}`);
       if (!result.ok) return result.error.kind === "not_found" ? ok(null) : result;
-      const net = result.value;
-      if (!record(net) || !isEngineId(net.Id)) return io("invalid network");
       // The digest covers the whole request, which is only this scope and operation.
       const expected = {
         ...labels.value,
         "factory.operation_id": operationId,
         "factory.spec_digest": digest({ operationId, scope }),
       };
-      if (net.Name !== name || !carries(net.Labels, expected))
-        return fail({ kind: "conflict", resource: "network", name });
-      return scope.kind === "sandbox-network" && !isolated(net) ? unsupported() : ok({ id: net.Id, name, scope });
+      const net = identify(instanceId, result.value, expected);
+      if (!net) return fail({ kind: "conflict", resource: "network", name });
+      return scope.kind === "sandbox-network" && !isolated(result.value)
+        ? unsupported()
+        : ok({ id: net.id, name, scope });
     },
 
     async inspectNetwork(id, scope) {
       const net = await owned(id, scope);
       if (!net.ok) return net;
-      const { raw, name } = net.value;
+      const { raw, name, labels } = net.value;
       const endpoints = Object.entries(record(raw.Containers) ? raw.Containers : {}).map(([containerId, endpoint]) => {
         const address = record(endpoint) && typeof endpoint.IPv4Address === "string" ? endpoint.IPv4Address : "";
         return { containerId, ipv4: address.split("/")[0] || null };
@@ -242,7 +234,7 @@ export function networks(options: NetworkOptions) {
         internal: raw.Internal === true,
         isolatedGateway: isolated(raw),
         endpoints,
-        labels: readLabels(raw.Labels),
+        labels,
       });
     },
 
@@ -268,14 +260,15 @@ export function networks(options: NetworkOptions) {
       const mine = memberLabels(instanceId, net.value.scope);
       return removeWhenFree(
         net.value,
-        (container, labels) => opts?.force === true && (isProxy(net.value, container) || carries(labels, mine)),
+        (container, owner) =>
+          opts?.force === true && (isProxy(net.value, container) || (!!owner && carries(owner.labels, mine))),
       );
     },
   };
 
   /** Remove an orphan without cutting off any container that was kept. */
-  async function reapNetwork(id: string, scope: NetworkScope): Promise<Outcome<void>> {
-    const net = await owned(id, scope);
+  async function reapNetwork(id: string, scope: NetworkScope, expected: Labels): Promise<Outcome<void>> {
+    const net = await owned(id, scope, expected);
     return net.ok ? removeWhenFree(net.value, (container) => isProxy(net.value, container)) : net;
   }
   return { ...operations, reapNetwork };

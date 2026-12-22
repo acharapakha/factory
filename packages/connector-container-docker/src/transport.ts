@@ -48,7 +48,10 @@ export interface DockerEngineOptions {
   readonly timeoutMs?: number;
   readonly transport?: EngineTransport;
   readonly fs?: HostFiles;
-  readonly sensitiveValues?: readonly string[];
+  /** Marks this connector's probes, so a later start can remove those a crash left behind. */
+  readonly instanceId?: string;
+  /** Milliseconds since the Unix epoch, for creation labels. Defaults to the system clock. */
+  readonly now?: () => number;
 }
 
 export const hostFiles: HostFiles = {
@@ -163,52 +166,16 @@ const success = {
 } satisfies Record<string, number[]>;
 type Operation = keyof typeof success;
 
-const lowerEscapes = (text: string) => text.replace(/%../g, (part) => part.toLowerCase());
-
-export function redact(text: string, values: readonly string[]): string {
-  let result = text.replace(/(https?:\/\/)[^\s/]*@/gi, "$1[redacted]@");
-  const variants = new Map<string, string | RegExp>();
-  for (const value of values) {
-    if (!value) continue;
-    const bytes = Buffer.from(value);
-    const hex = bytes.toString("hex");
-    const encoded = encodeURIComponent(value.toWellFormed());
-    const form = new URLSearchParams({ v: value }).toString().slice(2);
-    for (const variant of [
-      value,
-      bytes.toString("base64"),
-      bytes.toString("base64").replace(/=+$/, ""),
-      bytes.toString("base64url"),
-      encoded,
-      lowerEscapes(encoded),
-      form,
-      lowerEscapes(form),
-    ]) {
-      if (!variants.has(variant)) variants.set(variant, variant);
-    }
-    variants.set(hex, new RegExp(hex, "gi"));
-  }
-  for (const [, variant] of [...variants].sort(([a], [b]) => b.length - a.length))
-    result = result.replaceAll(variant, "[redacted]");
-  return result;
-}
-
 /** Interpret the status in the context of the operation. Only exec start can upgrade. */
 export function daemonAnswer(
   operation: Operation,
   id: string,
   response: EngineResponse,
-  values: readonly string[] = [],
 ): Promise<Outcome<EngineResponse>> {
-  return bounded(operation, defaultTimeoutMs, undefined, () => interpret(operation, id, response, values));
+  return bounded(operation, defaultTimeoutMs, undefined, () => interpret(operation, id, response));
 }
 
-async function interpret(
-  operation: Operation,
-  id: string,
-  response: EngineResponse,
-  values: readonly string[] = [],
-): Promise<Outcome<EngineResponse>> {
+async function interpret(operation: Operation, id: string, response: EngineResponse): Promise<Outcome<EngineResponse>> {
   const status = response.statusCode;
   if (success[operation].includes(status)) return ok(response);
   if (status === 404) {
@@ -231,15 +198,12 @@ async function interpret(
   if (operation === "removeNetwork" && status === 403) return fail({ kind: "network_in_use", id });
   if (operation === "logs" && status === 501)
     return fail({ kind: "unsupported", capability: "logs", reason: "logging driver does not support reading" });
-  const data = await readJson(response);
-  const message =
-    data.ok && record(data.value) && typeof data.value.message === "string"
-      ? data.value.message
-      : "Docker request failed";
-  const safe = redact(message, values);
-  if ((operation === "start" && (status === 400 || status === 500)) || (operation === "startProbe" && status === 400))
-    return fail({ kind: "start_failed", id, exit: { exitCode: null, oomKillSeen: false, error: safe } });
-  return io(safe, status);
+  // The daemon's own text can quote a request, so only the status is passed on.
+  if ((operation === "start" && (status === 400 || status === 500)) || (operation === "startProbe" && status === 400)) {
+    const error = `the daemon refused the start with status ${status}`;
+    return fail({ kind: "start_failed", id, exit: { exitCode: null, oomKillSeen: false, error } });
+  }
+  return io("Docker request failed", status);
 }
 
 export function record(value: unknown): value is Record<string, unknown> {
@@ -315,7 +279,7 @@ export function client(options: DockerEngineOptions, socketPath: string) {
   ): Promise<Outcome<T>> {
     return bounded(operation, (options.timeoutMs ?? defaultTimeoutMs) + extraMs, request.signal, async (signal) => {
       const response = await transport({ ...request, socketPath, signal });
-      const reply = await interpret(operation, id, response, options.sensitiveValues);
+      const reply = await interpret(operation, id, response);
       return reply.ok ? read(reply.value) : reply;
     });
   }

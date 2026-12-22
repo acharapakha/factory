@@ -18,86 +18,115 @@ export function isolated(value: unknown): boolean {
   );
 }
 
-async function createdId(
-  result: Outcome<unknown>,
-  removeByName: () => Promise<Outcome<unknown>>,
-): Promise<Outcome<string>> {
-  if (result.ok) {
-    const { value } = result;
-    if (record(value) && typeof value.Id === "string" && /^[a-f0-9]{64}$/.test(value.Id)) return ok(value.Id);
-  } else if (result.error.kind !== "io" && result.error.kind !== "unavailable" && result.error.kind !== "timeout") {
-    return result;
-  }
+type Probed = "networks" | "containers";
+const probeName = /^\/?factory-probe-[a-f0-9-]{36}$/;
+// Far longer than all the deadlines of one probe together.
+const staleMs = 5 * 60_000;
+const probeLabels = ({ instanceId = "default", now = Date.now }: DockerEngineOptions) => ({
+  "factory.probe": instanceId,
+  "factory.created_at_ms": String(now()),
+});
 
-  // The daemon may have committed the create before we lost its reply.
-  const cleanup = await removeByName();
-  if (!cleanup.ok && cleanup.error.kind !== "not_found") return cleanup;
-  return result.ok ? io("invalid Docker probe ID") : result;
+/** Remove a probe by the random name it was given, which no other object can have. */
+const removeProbe = ({ call }: Client, type: Probed, name: string) =>
+  type === "networks"
+    ? call("removeNetwork", name, "DELETE", `/networks/${name}`)
+    : call("remove", name, "DELETE", `/containers/${name}?force=1&v=1`);
+
+/** Remove the probes that a crash of this instance left behind. */
+async function sweep(client: Client, options: DockerEngineOptions): Promise<Outcome<void>> {
+  const { "factory.probe": owner, "factory.created_at_ms": now } = probeLabels(options);
+  const query = `filters=${encodeURIComponent(JSON.stringify({ label: [`factory.probe=${owner}`] }))}`;
+  for (const type of ["networks", "containers"] as const) {
+    const found =
+      type === "networks"
+        ? await client.call("listNetworks", "", "GET", `/networks?${query}`)
+        : await client.call("listContainers", "", "GET", `/containers/json?all=true&${query}`);
+    if (!found.ok) return found;
+    if (!Array.isArray(found.value)) return io("invalid Docker list");
+    for (const item of found.value) {
+      if (!record(item) || !record(item.Labels) || item.Labels["factory.probe"] !== owner) continue;
+      const name = Array.isArray(item.Names) ? item.Names[0] : item.Name;
+      const age = Number(now) - Number(item.Labels["factory.created_at_ms"] ?? Number.NaN);
+      if (typeof name !== "string" || !probeName.test(name) || !(age > staleMs)) continue;
+      const removed = await removeProbe(client, type, name.replace("/", ""));
+      if (!removed.ok && removed.error.kind !== "not_found") return removed;
+    }
+  }
+  return ok(undefined);
 }
 
-async function gateway({ call }: Client): Promise<Outcome<void>> {
+/** Create a probe, look at it and remove it, also when the daemon's reply to any step was lost. */
+async function withProbe(
+  client: Client,
+  type: Probed,
+  create: (name: string) => Promise<Outcome<unknown>>,
+  look: (name: string) => Promise<Outcome<unknown>>,
+): Promise<Outcome<unknown>> {
   const name = `factory-probe-${randomUUID()}`;
-  const created = await createdId(
-    await call("createNetwork", name, "POST", "/networks/create", {
-      Name: name,
-      Driver: "bridge",
-      Internal: true,
-      Options: isolatedModes,
-    }),
-    () => call("removeNetwork", name, "DELETE", `/networks/${name}`),
+  const created = await create(name);
+  if (!created.ok && !["io", "unavailable", "timeout"].includes(created.error.kind)) return created;
+  const seen = created.ok ? await look(name) : created;
+  const removed = await removeProbe(client, type, name);
+  // A lost create may never have happened.
+  return removed.ok || (!created.ok && removed.error.kind === "not_found") ? seen : removed;
+}
+
+async function gateway(client: Client, options: DockerEngineOptions): Promise<Outcome<void>> {
+  const { call } = client;
+  const seen = await withProbe(
+    client,
+    "networks",
+    (name) =>
+      call("createNetwork", name, "POST", "/networks/create", {
+        Name: name,
+        Driver: "bridge",
+        Internal: true,
+        Options: isolatedModes,
+        Labels: probeLabels(options),
+      }),
+    (name) => call("inspectNetwork", name, "GET", `/networks/${name}`),
   );
-  if (!created.ok) return created;
-  const id = created.value;
-  const inspection = await call("inspectNetwork", id, "GET", `/networks/${id}`);
-  const cleanup = await call("removeNetwork", id, "DELETE", `/networks/${id}`);
-  if (!cleanup.ok) return cleanup;
-  if (!inspection.ok) return inspection;
-  if (!isolated(inspection.value))
-    return fail({
-      kind: "unsupported",
-      capability: "isolatedGateway",
-      reason: "bridge isolation could not be verified",
-    });
-  return ok(undefined);
+  if (!seen.ok) return seen;
+  return isolated(seen.value)
+    ? ok(undefined)
+    : fail({ kind: "unsupported", capability: "isolatedGateway", reason: "bridge isolation could not be verified" });
 }
 
 const profile = "sandbox-agy";
 const folder = "/sys/kernel/security/apparmor/policy/profiles";
 
-async function probe({ call }: Client, image: string | undefined): Promise<Outcome<string[]>> {
+async function probe(client: Client, options: DockerEngineOptions): Promise<Outcome<string[]>> {
+  const { call } = client;
+  const { probeImageId: image } = options;
   if (typeof image !== "string" || !/^sha256:[a-f0-9]{64}$/.test(image))
     return io("AppArmor probe requires a trusted local image ID");
-  const name = `factory-probe-${randomUUID()}`;
-  const created = await createdId(
-    await call("createContainer", image, "POST", `/containers/create?name=${name}`, {
-      Image: image,
-      Entrypoint: ["/bin/true"],
-      Cmd: [],
-      User: "10001:10001",
-      HostConfig: {
-        NetworkMode: "none",
-        ReadonlyRootfs: true,
-        CapDrop: ["ALL"],
-        SecurityOpt: [`apparmor=${profile}`],
-        LogConfig: { Type: "none" },
-      },
-    }),
-    () => call("remove", name, "DELETE", `/containers/${name}?force=1&v=1`),
+  const seen = await withProbe(
+    client,
+    "containers",
+    (name) =>
+      call("createContainer", image, "POST", `/containers/create?name=${name}`, {
+        Image: image,
+        Entrypoint: ["/bin/true"],
+        Cmd: [],
+        User: "10001:10001",
+        Labels: probeLabels(options),
+        HostConfig: {
+          NetworkMode: "none",
+          ReadonlyRootfs: true,
+          CapDrop: ["ALL"],
+          SecurityOpt: [`apparmor=${profile}`],
+          LogConfig: { Type: "none" },
+        },
+      }),
+    async (name) => {
+      const started = await call("startProbe", name, "POST", `/containers/${name}/start`);
+      return started.ok ? call("inspectContainer", name, "GET", `/containers/${name}/json`) : started;
+    },
   );
-  if (!created.ok) return created;
-  const id = created.value;
-  const path = `/containers/${id}`;
-  const started = await call("startProbe", id, "POST", `${path}/start`);
-  const inspected = started.ok ? await call("inspectContainer", id, "GET", `${path}/json`) : started;
-  const cleanup = await call("remove", id, "DELETE", `${path}?force=1&v=1`);
-  if (!cleanup.ok) return cleanup;
-  if (!inspected.ok) {
-    if (inspected.error.kind === "start_failed") return ok([]);
-    return inspected;
-  }
-  if (!record(inspected.value) || typeof inspected.value.AppArmorProfile !== "string")
-    return io("invalid AppArmor readback");
-  return ok(inspected.value.AppArmorProfile === profile ? [profile] : []);
+  if (!seen.ok) return seen.error.kind === "start_failed" ? ok([]) : seen;
+  if (!record(seen.value) || typeof seen.value.AppArmorProfile !== "string") return io("invalid AppArmor readback");
+  return ok(seen.value.AppArmorProfile === profile ? [profile] : []);
 }
 
 type Armor = Pick<
@@ -116,7 +145,7 @@ async function profiles(client: Client, options: DockerEngineOptions, enabled: b
     }
     return ok({ appArmorSource: "policy_folder", appArmorProfilesLoaded: names.sort() });
   } catch {
-    const test = await probe(client, options.probeImageId);
+    const test = await probe(client, options);
     if (!test.ok) return test;
     return ok({ appArmorSource: "probe_container", appArmorProfilesLoaded: test.value });
   }
@@ -158,7 +187,9 @@ export function healthCheck(options: DockerEngineOptions) {
     if (typeof ID !== "string" || !ID.trim() || !has) return io("invalid Docker identity or security options");
     const key = JSON.stringify([ID, Version, ApiVersion]);
     if (key !== verified) {
-      const result = await gateway(client);
+      const swept = await sweep(client, options);
+      if (!swept.ok) return swept;
+      const result = await gateway(client, options);
       if (!result.ok) return result;
       verified = key;
     }

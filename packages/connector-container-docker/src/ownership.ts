@@ -1,4 +1,9 @@
-import { type ContainerScope, type OwnershipScope, SAFE_ID } from "@acharapakha/factory-ports/container-runtime";
+import {
+  type ContainerScope,
+  type NetworkScope,
+  type OwnershipScope,
+  SAFE_ID,
+} from "@acharapakha/factory-ports/container-runtime";
 import { digest, invalid } from "./profile.ts";
 import { type Client, fail, type Outcome, ok, record } from "./transport.ts";
 
@@ -63,47 +68,70 @@ export function labelScope(labels: Labels): OwnershipScope | undefined {
 /** One name per owner, so a second create conflicts. Hashing keeps `a-b`/`c` and `a`/`b-c` apart. */
 export const objectName = (labels: Labels) => `factory-${labels["factory.kind"]}-${digest(labels).slice(0, 40)}`;
 
-export function readLabels(value: unknown): Labels {
+/** The network a container of this scope may join. */
+export const networkScope = (scope: ContainerScope): NetworkScope =>
+  scope.kind === "sandbox"
+    ? { kind: "sandbox-network", projectId: scope.projectId, runId: scope.runId }
+    : { kind: "resource-network", projectId: scope.projectId };
+
+const known = [
+  ...["managed", "instance", "kind", "operation_id", "spec_digest", "created_at_ms", "profile_class"].map(
+    (name) => `factory.${name}`,
+  ),
+  ...Object.values(names),
+];
+/** This connector's own labels. Any other label may hold anything, so none is passed on. */
+function readLabels(value: unknown): Labels {
   if (!record(value)) return {};
   return Object.fromEntries(
-    Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    known.flatMap((key) => (typeof value[key] === "string" ? [[key, value[key]] as const] : [])),
   );
 }
 
-export const carries = (value: unknown, expected: Labels) => {
-  const labels = readLabels(value);
-  return Object.entries(expected).every(([key, item]) => labels[key] === item);
-};
+export const carries = (labels: Labels, expected: Labels) =>
+  Object.entries(expected).every(([key, item]) => labels[key] === item);
 
-const mismatch = () => violation("ownership_mismatch", "expected an object this connector created for this scope");
-
-/** Inspect a container and refuse it unless every ownership label matches. */
-export async function ownedContainer(client: Client, instance: string, id: string, scope: ContainerScope) {
-  const labels = scopeLabels(instance, scope);
-  if (!labels.ok) return labels;
-  if (!isEngineId(id)) return invalid("id");
-  const result = await client.call("inspectContainer", id, "GET", `/containers/${id}/json`);
-  if (!result.ok) return result;
-  const raw = result.value;
-  return record(raw) && raw.Id === id && record(raw.Config) && carries(raw.Config.Labels, labels.value)
-    ? ok(raw)
-    : mismatch();
+export interface Identity {
+  readonly id: string;
+  readonly name: string;
+  readonly scope: OwnershipScope;
+  readonly operationId: string;
+  readonly labels: Labels;
 }
 
-/** Inspect a network and refuse it unless every ownership label matches. */
-export async function ownedNetwork(
-  client: Client,
-  instance: string,
-  id: string,
-  scope: Extract<OwnershipScope, { kind: `${string}-network` }>,
-) {
-  const labels = scopeLabels(instance, scope);
-  if (!labels.ok) return labels;
-  if (!isEngineId(id)) return invalid("networkId");
-  const result = await client.call("inspectNetwork", id, "GET", `/networks/${id}`);
+/**
+ * The one check for "this is exactly the object this connector made": an ID, every creation label and
+ * the name derived from its owner. `expected` narrows it to one owner, or to one request.
+ */
+export function identify(instance: string, raw: unknown, expected: Labels): Identity | undefined {
+  if (!record(raw)) return undefined;
+  const labels = readLabels(record(raw.Config) ? raw.Config.Labels : raw.Labels);
+  const scope = labelScope(labels);
+  const { "factory.operation_id": operationId, "factory.spec_digest": specDigest } = labels;
+  if (!scope || !isEngineId(raw.Id) || !isSafeId(operationId) || !isEngineId(specDigest)) return undefined;
+  const owner = scopeLabels(instance, scope);
+  if (!owner.ok || !carries(labels, owner.value) || !carries(labels, expected)) return undefined;
+  const name = objectName(owner.value);
+  // Containers are reported with a leading slash, and lists give an array of names.
+  const actual = Array.isArray(raw.Names) ? raw.Names[0] : raw.Name;
+  return actual === name || actual === `/${name}` ? { id: raw.Id, name, scope, operationId, labels } : undefined;
+}
+
+/** Inspect a container or network by ID and refuse it unless it is the expected one. */
+async function owned(client: Client, instance: string, type: "container" | "network", id: string, expected: Labels) {
+  if (!isEngineId(id)) return invalid(type === "container" ? "id" : "networkId");
+  const result =
+    type === "container"
+      ? await client.call("inspectContainer", id, "GET", `/containers/${id}/json`)
+      : await client.call("inspectNetwork", id, "GET", `/networks/${id}`);
   if (!result.ok) return result;
   const raw = result.value;
-  return record(raw) && raw.Id === id && raw.Driver === "bridge" && carries(raw.Labels, labels.value)
-    ? ok(raw)
-    : mismatch();
+  const identity = identify(instance, raw, expected);
+  return record(raw) && identity?.id === id
+    ? ok({ ...identity, raw })
+    : violation("ownership_mismatch", "expected an object this connector created for this scope");
 }
+export const ownedContainer = (client: Client, instance: string, id: string, expected: Labels) =>
+  owned(client, instance, "container", id, expected);
+export const ownedNetwork = (client: Client, instance: string, id: string, expected: Labels) =>
+  owned(client, instance, "network", id, expected);

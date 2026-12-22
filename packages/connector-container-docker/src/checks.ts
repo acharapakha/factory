@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ContainerScope, ImageClassPolicy, SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
 import { isolated } from "./health.ts";
-import { ownedNetwork, violation } from "./ownership.ts";
+import { networkScope, ownedNetwork, scopeLabels, violation } from "./ownership.ts";
 import { invalid } from "./profile.ts";
 import { type Client, fail, io, type Outcome, ok, record } from "./transport.ts";
 
@@ -96,17 +96,11 @@ export async function mounts(
 
 /** Both kinds of container may join only their own project's network, and a sandbox only its run's. */
 export async function verifyNetwork(client: Client, instance: string, id: string, scope: ContainerScope) {
-  const { projectId } = scope;
-  const net = await ownedNetwork(
-    client,
-    instance,
-    id,
-    scope.kind === "sandbox"
-      ? { kind: "sandbox-network", projectId, runId: scope.runId }
-      : { kind: "resource-network", projectId },
-  );
+  const labels = scopeLabels(instance, networkScope(scope));
+  if (!labels.ok) return labels;
+  const net = await ownedNetwork(client, instance, id, labels.value);
   if (!net.ok) return net;
-  if (scope.kind === "sandbox" && !isolated(net.value))
+  if (scope.kind === "sandbox" && !isolated(net.value.raw))
     return violation("isolatedGateway", "expected an internal network without a gateway");
   return ok(undefined);
 }
