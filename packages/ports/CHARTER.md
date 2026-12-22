@@ -6,6 +6,8 @@ owner: core
 imports: []
 external: []
 entries:
+  - ./attach-view
+  - ./attach-view/conformance
   - ./secret-store
   - ./secret-store/conformance
 ---
@@ -22,6 +24,8 @@ The typed contracts the factory uses for any product a user might swap: trackers
 
 ## Interface
 
+- `./attach-view` exposes `AttachView`. A host starts a private view, appends validated metadata and opens read-only terminals under a continuously verified grant. Handles are local. Close and stop are idempotent.
+- `./attach-view/conformance` registers `attachViewConformance(label, open)` with synthetic grants and real terminals. It checks isolation, bounded display, input rejection, renewal and teardown.
 - `./secret-store`: the `SecretStore` port.
   - `capabilities()` declares the port, the connector and `atomicPut: true`; `health()` reports `ok` or `unavailable` with a reason that names no value.
   - `get(name)` returns the whole value as a `Secret`.

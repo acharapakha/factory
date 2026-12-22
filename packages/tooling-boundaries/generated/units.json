@@ -2,6 +2,12 @@
   "generatedBy": "boundaries generate, from every CHARTER.md. Do not edit: run boundaries generate",
   "units": [
     {
+      "dir": "packages/connector-attach-tmux",
+      "kind": "connector",
+      "name": "attach-tmux",
+      "package": "@acharapakha/factory-connector-attach-tmux"
+    },
+    {
       "dir": "packages/connector-secrets-file",
       "kind": "connector",
       "name": "secrets-file",
