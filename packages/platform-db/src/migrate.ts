@@ -3,7 +3,7 @@ import { compile, type Expansion, type Service } from "./schema.ts";
 
 export type { Expansion } from "./schema.ts";
 
-export function migrationPlan(expansions: readonly Expansion[]) {
+export function migrationPlan(expansions: readonly Expansion[] = []) {
   const steps = compile(expansions);
   return {
     checksums: steps.map((s) => s.checksum),

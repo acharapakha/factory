@@ -41,3 +41,15 @@ If a command crashes, first confirm that no login command is running. Then remov
 ## State
 
 The client-auth connector manages the login file. The API caches no login decisions.
+
+### Approval code setup
+
+A person sets up their approval code in their own terminal. An agent must never run this command or see its output:
+
+```sh
+node apps/api/src/main.ts stepup enroll
+```
+
+`FACTORY_SECRETS_ROOT` names an absolute folder with mode 0700. The secret appears once, for an authenticator app. It is stored only after a correct code, which is typed without being shown. The recovery codes appear once and are stored as hashes. A second setup asks for a valid code of the first. Without a terminal for input and output, the command refuses.
+
+The setup can't know which recovery codes an approval has used, so a used one still allows a new setup.
