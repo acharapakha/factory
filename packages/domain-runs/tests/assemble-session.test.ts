@@ -417,3 +417,48 @@ test("refuses a proposal tool for a role without write access", () => {
     "role_ceiling_exceeded",
   );
 });
+
+// Why: dropping a tool from settings leaves its authority in the native session.
+test("native resume refuses a proposal tool beyond the new role's write access", () => {
+  const request = input([tool("propose_git_push", { idempotency: ["C"] })]);
+  refused(
+    {
+      ...releasedResearcher(request),
+      settings: { ...request.settings, "session.tools": [] },
+      resumeFrom: assembled(request),
+    },
+    "ceiling_mismatch",
+  );
+});
+
+// Why: even a pinned read needs a catalogue entry for the run audience.
+test("native resume refuses a pinned human tool", () => {
+  const request = input([tool("lookup")]);
+  refused(
+    {
+      ...request,
+      settings: { ...request.settings, "session.tools": [] },
+      toolEntries: [tool("lookup", { audience: "human", actors: ["human"] })],
+      resumeFrom: assembled(request),
+    },
+    "ceiling_mismatch",
+  );
+});
+
+// Why: the manifest can contain components outside its released skill set.
+test("native resume refuses a skill outside the manifest projection", () => {
+  const request = input();
+  const original = assembled({ ...request, settings: { ...request.settings, "session.skills": ["project"] } });
+  refused(
+    { ...request, runtimeManifest: { ...request.runtimeManifest, skills: [] }, resumeFrom: original },
+    "ceiling_mismatch",
+  );
+});
+
+// Why: filtering tools alone cannot guarantee an independent, read-only validator.
+test("validators require independent context and no write access", () => {
+  const request = input();
+  const role: AssemblyInput["role"] = { ...request.role, roleId: "validator" };
+  refused({ ...request, role: { ...role, writeAccess: "none" } }, "invalid_input");
+  refused({ ...request, role: { ...role, independentContext: true }, resumeFrom: assembled(request) }, "invalid_input");
+});

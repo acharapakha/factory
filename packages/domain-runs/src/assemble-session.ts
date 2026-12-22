@@ -108,6 +108,7 @@ const RESUME_IDENTITY = [
   "adapterDigest",
   "cliDigest",
   "sandboxImageDigest",
+  "credentialProbeRef",
   "authorityCeilingRef",
   "authException",
 ] as const;
@@ -115,7 +116,8 @@ const RESUME_IDENTITY = [
 function withinOriginal(
   candidate: SessionAssembly,
   original: SessionAssembly,
-  manifest: RuntimeManifest,
+  projection: readonly ComponentRef[],
+  exceedsCeilings: (entry: ToolCatalogueEntry) => boolean,
   entries: ReadonlyMap<string, ToolCatalogueEntry>,
   { purpose, role }: AssemblyInput,
 ): boolean {
@@ -126,7 +128,7 @@ function withinOriginal(
   if (original.toolDigests.length > TOOL_LIMIT) return false;
 
   return original.resolvedComponents.every((ref) => {
-    const pinned = manifest.components.some(
+    const pinned = projection.some(
       (component) =>
         component.kind === ref.kind &&
         component.family === ref.family &&
@@ -135,9 +137,14 @@ function withinOriginal(
     );
     if (!pinned || ref.kind !== "tool") return pinned;
     if (purpose === "released_question" && PRIVATE_CONTEXT_TOOLS.has(ref.family)) return false;
-    if (role.roleId !== "validator") return true;
     const entry = entries.get(ref.family);
-    return entry !== undefined && entry.version === ref.version && entry.audience === "run" && readOnly(entry);
+    return (
+      entry !== undefined &&
+      entry.version === ref.version &&
+      entry.audience === "run" &&
+      !exceedsCeilings(entry) &&
+      (role.roleId !== "validator" || readOnly(entry))
+    );
   });
 }
 
@@ -156,6 +163,7 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
   const released = purpose === "released_question";
   if (
     !validateRoleDefinition(role) ||
+    (role.roleId === "validator" && (role.independentContext !== true || role.writeAccess !== "none")) ||
     !validateStageBinding(stageBinding) ||
     !role.modes.includes(roleMode) ||
     (role.roleId !== stageBinding.primaryRole && !stageBinding.allowedDetourRoles.includes(role.roleId)) ||
@@ -237,6 +245,11 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
     else skills.push(match);
   }
 
+  function exceedsCeilings(entry: ToolCatalogueEntry): boolean {
+    if (role.writeAccess === "none" && (entry.name.startsWith("propose_") || entry.effects.length > 0)) return true;
+    return entry.effects.some((effect) => effectCeilings.some((ceiling) => !ceiling.includes(effect)));
+  }
+
   const tools: ComponentRef[] = [];
   const schemas = new Set<string>();
   for (const name of namesFrom(denied, "tool", toolLists)) {
@@ -259,15 +272,7 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
     if ((released && PRIVATE_CONTEXT_TOOLS.has(name)) || (role.roleId === "validator" && !readOnly(entry))) {
       continue;
     }
-    const exceeds =
-      (role.writeAccess === "none" && name.startsWith("propose_")) ||
-      entry.effects.some(
-        (effect) =>
-          role.writeAccess === "none" ||
-          denied.has(`effect:${effect}`) ||
-          effectCeilings.some((ceiling) => !ceiling.includes(effect)),
-      );
-    if (exceeds) {
+    if (exceedsCeilings(entry) || entry.effects.some((effect) => denied.has(`effect:${effect}`))) {
       errors.push({ rejected: "role_ceiling_exceeded", tool: name });
       continue;
     }
@@ -276,7 +281,8 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
     schemas.add(entry.outputSchemaId);
   }
   if (tools.length > TOOL_LIMIT) errors.push({ rejected: "tool_limit_exceeded" });
-  const components = [manifest.sandboxImage, profile.cli, profile.adapter, ...skills, ...tools];
+  const runtime = [manifest.sandboxImage, profile.cli, profile.adapter];
+  const components = [...runtime, ...skills, ...tools];
   for (const { digest } of components) {
     if (revoked.has(digest)) errors.push({ rejected: "revoked_component", digest });
   }
@@ -313,7 +319,8 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
     return err([{ rejected: "invalid_assembly" }]);
   }
   if (resumeFrom === undefined) return ok({ ...candidate, contractVersions: { ...candidate.contractVersions } });
-  return withinOriginal(candidate, resumeFrom, manifest, entries, input)
+  const projection = [...runtime, ...manifest.skills, ...manifest.tools];
+  return withinOriginal(candidate, resumeFrom, projection, exceedsCeilings, entries, input)
     ? ok(resumeFrom)
     : err([{ rejected: "ceiling_mismatch" }]);
 }
