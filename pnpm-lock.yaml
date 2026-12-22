@@ -214,6 +214,12 @@ importers:
         specifier: workspace:*
         version: link:../ports
 
+  packages/connector-stepup-local:
+    dependencies:
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+
   packages/contracts:
     dependencies:
       '@acharapakha/factory-kernel':
