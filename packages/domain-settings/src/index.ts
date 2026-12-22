@@ -25,6 +25,26 @@ export {
 } from "./pack-override.ts";
 export { type ProjectEffect, type ProjectEvent, type ProjectState, projectTransition } from "./project.ts";
 export {
+  applyLayerPatch,
+  type ChangeDirection,
+  diff,
+  type ExplainNote,
+  type Explanation,
+  explain,
+  type FixedSettingsKey,
+  type HostDefaultsInput,
+  type KeyChange,
+  type KeyPath,
+  type LayerContribution,
+  type LayerInput,
+  type PackDefaultsInput,
+  type ResolutionInputs,
+  type Resolved,
+  resolve,
+  type SessionOverridesInput,
+  type SettingsError,
+} from "./resolve.ts";
+export {
   type BindingRemovalContext,
   type BindingRemovalEffect,
   type BindingRemovalEvent,
