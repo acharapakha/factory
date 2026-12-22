@@ -56,6 +56,12 @@
       "package": "@acharapakha/factory-platform-fault-hook"
     },
     {
+      "dir": "packages/platform-scan",
+      "kind": "platform",
+      "name": "scan",
+      "package": "@acharapakha/factory-platform-scan"
+    },
+    {
       "dir": "packages/ports",
       "kind": "ports",
       "name": "ports",

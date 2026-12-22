@@ -86,6 +86,7 @@
     {
       "i": "aPush",
       "e": "dispatch_requested",
+      "g": { "fresh_dispatch": true },
       "expect": "rechecking"
     },
     {
@@ -205,6 +206,7 @@
     {
       "i": "aPush2",
       "e": "dispatch_requested",
+      "g": { "fresh_dispatch": true },
       "expect": "rechecking"
     },
     {
@@ -267,6 +269,7 @@
     {
       "i": "aReplay",
       "e": "dispatch_requested",
+      "g": { "fresh_dispatch": true },
       "expect": "rechecking"
     },
     {
@@ -326,6 +329,7 @@
     {
       "i": "aPR",
       "e": "dispatch_requested",
+      "g": { "fresh_dispatch": true },
       "expect": "rechecking"
     },
     {

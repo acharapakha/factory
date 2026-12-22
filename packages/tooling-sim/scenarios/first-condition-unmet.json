@@ -21,6 +21,7 @@
     {
       "i": "auth",
       "e": "dispatch_requested",
+      "g": { "fresh_dispatch": true },
       "expect": "rechecking"
     },
     {

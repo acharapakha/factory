@@ -42,6 +42,7 @@
     {
       "i": "aA",
       "e": "dispatch_requested",
+      "g": { "fresh_dispatch": true },
       "expect": "rechecking"
     },
     {
@@ -73,6 +74,7 @@
     {
       "i": "aB",
       "e": "dispatch_requested",
+      "g": { "fresh_dispatch": true },
       "expect": "rechecking"
     },
     {
@@ -146,6 +148,7 @@
     {
       "i": "aB",
       "e": "dispatch_requested",
+      "g": { "fresh_dispatch": true },
       "expect": "rechecking"
     },
     {
