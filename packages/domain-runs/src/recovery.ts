@@ -6,8 +6,7 @@ import type { Fence, LogicalTurn } from "./types.ts";
 
 /** The runner's journal of the unfinished turn: never written, written `started`, or renamed `completed`. */
 export type TurnJournal =
-  | { readonly status: "missing" }
-  | { readonly status: "started" | "completed"; readonly turn: LogicalTurn };
+  { readonly status: "missing" } | { readonly status: "started" | "completed"; readonly turn: LogicalTurn };
 
 /** The run that recovers and what it finds of the turn's native session. */
 export interface RecoverySession {

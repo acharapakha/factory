@@ -86,7 +86,10 @@ test("only an adapter that resumes across runs lets a successor take the turn ov
   for (const journal of [started, completed, missing]) {
     for (const session of [sameRun("resumable"), sameRun("gone"), successor("resumable"), successor("gone")]) {
       const plan = recoveryPlan(journal, session, reserved, noCrossRun);
-      assert.notEqual(plan.ok && "continuation" in plan.value ? plan.value.continuation : null, "transfer_to_successor_native");
+      assert.notEqual(
+        plan.ok && "continuation" in plan.value ? plan.value.continuation : null,
+        "transfer_to_successor_native",
+      );
     }
   }
   assert.deepEqual(recoveryPlan(started, successor("resumable"), reserved, crossRun), {
