@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:ProposeDeployInput:1
+title: ProposeDeployInput
+description: Propose deploying a stored release to a target.
+type: object
+additionalProperties: false
+required: [commandId, releaseRef, targetId]
+properties:
+  commandId: { $ref: "urn:factory:common:CommandId:1" }
+  releaseRef: { $ref: "urn:factory:common:InputRef:1" }
+  targetId: { $ref: "urn:factory:common:Id:1" }

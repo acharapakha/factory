@@ -1,0 +1,17 @@
+{
+  "value": {
+    "commandId": "cmd-1",
+    "revisionRef": {
+      "kind": "revision",
+      "id": "rev-1",
+      "labels": {
+        "untrusted": false,
+        "sensitive": false,
+        "uSources": [],
+        "sSources": []
+      }
+    },
+    "branch": "topic/example"
+  },
+  "rejectedBy": "schema"
+}

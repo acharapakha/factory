@@ -1,0 +1,25 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:CheckInInput:1
+title: CheckInInput
+description: >-
+  A run's response to a check-in trigger. Omitted answers are unknown. The server resolves evidence and
+  summary references before storing the report. At most 32 references can be supplied, including the
+  summary (rule check-in-reference-limit).
+type: object
+additionalProperties: false
+required: [schemaVersion, triggerId, evidenceRefs]
+properties:
+  schemaVersion: { const: 1 }
+  triggerId: { $ref: "urn:factory:common:Id:1" }
+  onTrack: { type: boolean }
+  blocked: { type: boolean }
+  looping: { type: boolean }
+  alternativesTried: { type: integer, minimum: 0, maximum: 1000 }
+  summaryRef: { $ref: "urn:factory:common:InputRef:1" }
+  evidenceRefs:
+    type: array
+    maxItems: 32
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:InputRef:1" }
+  requestHandle: { $ref: "urn:factory:common:Id:1" }
