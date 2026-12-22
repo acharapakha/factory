@@ -22,15 +22,15 @@ function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
 /** A copy of what the events check reads, to break without touching the real tree. */
 function copyOfPackage(): string {
   const dir = mkdtempSync(join(tmpdir(), "contracts-events-"));
-  for (const part of ["package.json", "schemas", "settings", "events", "documents"]) {
+  for (const part of ["package.json", "schemas", "settings", "generated", "events", "documents"]) {
     cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
   }
   return dir;
 }
 
-/** The rule and file of each finding of `check --only events` on `root`. */
-function findings(root: string): { readonly code: number | null; readonly found: readonly string[] } {
-  const r = spawnSync(process.execPath, [CLI, "check", "--only", "events", "--root", root, "--json"], {
+/** The rule and file of each finding of `check --only <check>` on `root`. */
+function findings(root: string, check = "events"): { readonly code: number | null; readonly found: readonly string[] } {
+  const r = spawnSync(process.execPath, [CLI, "check", "--only", check, "--root", root, "--json"], {
     encoding: "utf8",
   });
   const parsed: unknown = JSON.parse(r.stdout);
@@ -86,27 +86,31 @@ test("an event type whose major differs from its data schema's fails the events 
   assert.deepEqual(r.found, ["major-mismatch events/events.yaml"]);
 });
 
-// Why: the document is generated; a hand edit (or a forgotten regeneration) must fail the gate.
-test("a hand-edited AsyncAPI document fails the events check as stale", () => {
+// Why: documents/ is generated; a hand edit, a forgotten regeneration or a stray file must fail freshness.
+test("an edited or extra document fails the freshness check", () => {
   const dir = copyOfPackage();
   try {
     writeFileSync(join(dir, DOCUMENT), `${readFileSync(join(dir, DOCUMENT), "utf8")} `);
-    const r = findings(dir);
+    writeFileSync(join(dir, "documents", "asyncapi.v2.json"), "{}\n");
+    const r = findings(dir, "freshness");
     assert.equal(r.code, 1);
-    assert.deepEqual(r.found, ["stale documents/asyncapi.v1.json"]);
+    assert.deepEqual(r.found, ["stale documents/asyncapi.v1.json", "extra documents/asyncapi.v2.json"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-// Why: with its catalogue deleted, a committed document would be published without any check.
-test("an AsyncAPI document without events.yaml fails the events check", () => {
+// Why: the event contract must not disappear silently, whether the document is left behind or deleted too.
+test("deleting events.yaml fails the gate, with or without the document", () => {
   const dir = copyOfPackage();
   try {
     rmSync(join(dir, EVENTS));
+    assert.deepEqual(findings(dir).found, ["missing events/events.yaml"]);
+    assert.deepEqual(findings(dir, "freshness").found, ["extra documents/asyncapi.v1.json"]);
+    rmSync(join(dir, DOCUMENT));
     const r = findings(dir);
     assert.equal(r.code, 1);
-    assert.deepEqual(r.found, ["orphaned documents/asyncapi.v1.json"]);
+    assert.deepEqual(r.found, ["missing events/events.yaml"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

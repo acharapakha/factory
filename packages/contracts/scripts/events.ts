@@ -9,7 +9,7 @@ import { Ajv, type ValidateFunction } from "ajv";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { parseDocument } from "yaml";
 import type { Finding } from "./checks.ts";
-import { DOCUMENTS, formatJson, staleDocuments } from "./documents.ts";
+import { DOCUMENTS, type DocumentSource, formatJson } from "./documents.ts";
 import { bundle, expand, lintedSchemas } from "./generate.ts";
 import { isTemplate } from "./profile.ts";
 import { type Authored, isJson, isObject, type Json, type JsonObject, mapSchema, parseId } from "./schemas.ts";
@@ -272,21 +272,6 @@ export function buildEvents(root: string): {
   readonly documents: ReadonlyMap<string, string>;
 } {
   const none = { findings: [], documents: new Map<string, string>() };
-  if (!existsSync(join(root, EVENTS_FILE))) {
-    // No catalogue: a document left behind would be published unchecked.
-    if (!existsSync(join(root, ASYNCAPI_FILE))) return none;
-    return {
-      ...none,
-      findings: [
-        finding(
-          "orphaned",
-          `there is no ${EVENTS_FILE} to generate it from`,
-          `Restore ${EVENTS_FILE}, or delete the document`,
-          ASYNCAPI_FILE,
-        ),
-      ],
-    };
-  }
   const catalogue = loadEvents(root);
   if (Array.isArray(catalogue)) return { ...none, findings: catalogue };
   const { schemas } = lintedSchemas(root);
@@ -375,8 +360,23 @@ function unresolved(document: JsonObject): string[] {
   return out;
 }
 
-/** The `events` check: the catalogue rules, then the AsyncAPI document's freshness. */
+/** The catalogue the AsyncAPI document is built from. */
+export const EVENTS_DOCUMENTS: DocumentSource = { source: EVENTS_FILE, build: buildEvents };
+
+/**
+ * The `events` check: the catalogue rules. A package with schemas must have its event catalogue, so deleting
+ * it (with or without the document) fails; the document's freshness is the `freshness` check's.
+ */
 export function eventsCheck(root: string): readonly Finding[] {
-  const { findings, documents } = buildEvents(root);
-  return [...findings, ...staleDocuments(root, CHECK, documents)];
+  if (!existsSync(join(root, EVENTS_FILE))) {
+    if (!existsSync(join(root, "schemas"))) return [];
+    return [
+      finding(
+        "missing",
+        "the package has schemas but no event catalogue",
+        `Restore ${EVENTS_FILE}; the AsyncAPI document is built from it`,
+      ),
+    ];
+  }
+  return buildEvents(root).findings;
 }

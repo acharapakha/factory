@@ -4,15 +4,14 @@
 
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { CHECKS, type Finding, formatFinding, runChecks } from "./checks.ts";
+import { CHECKS, DOCUMENT_SOURCES, type Finding, formatFinding, runChecks } from "./checks.ts";
 import { writeDocuments } from "./documents.ts";
-import { buildEvents } from "./events.ts";
 import { writeGenerated } from "./generate.ts";
 
 const USAGE = `Usage: contracts <command> [options]
 
-  generate  Rewrite generated/ from schemas/ (types, validators), formatted with Biome, and the
-            documents/ (AsyncAPI) from their catalogues
+  generate  Rewrite generated/ from schemas/ (types, validators), formatted with Biome, and
+            documents/ from the catalogues
             [--root <dir>]     package to generate (default: this package)
   check     Run the gate; prints one line per finding: <check> <rule> <file>: <what>. <fix>
             [--only <check>]   one of: ${[...CHECKS.keys()].join(", ")}
@@ -55,12 +54,8 @@ async function main(argv: readonly string[]): Promise<void> {
     try {
       const count = await writeGenerated(values.root);
       process.stdout.write(`contracts: wrote ${count} file(s) to generated/\n`);
-      for (const build of [buildEvents]) {
-        const { findings, documents } = build(values.root);
-        if (findings.length > 0) fail(findings.map(formatFinding).join("\n"));
-        writeDocuments(values.root, documents);
-        if (documents.size > 0) process.stdout.write(`contracts: wrote ${[...documents.keys()].join(", ")}\n`);
-      }
+      const documents = writeDocuments(values.root, DOCUMENT_SOURCES);
+      process.stdout.write(`contracts: wrote ${documents.length} file(s) to documents/\n`);
     } catch (e) {
       fail(e instanceof Error ? e.message : String(e));
     }
