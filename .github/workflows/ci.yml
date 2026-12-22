@@ -121,7 +121,9 @@ jobs:
       # Machine files: validate, generated tables fresh, staging, public-safe text.
       - run: pnpm run sim:check
       # Cross-machine scenarios and transition coverage; the traces go to the job summary.
-      - run: pnpm --silent run sim:scenarios | tee -a "$GITHUB_STEP_SUMMARY"
+      # shell: bash adds pipefail, so a failing run is not hidden behind tee.
+      - shell: bash
+        run: pnpm --silent run sim:scenarios | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Protected paths summary (C10)
         if: ${{ !cancelled() }}
         shell: bash

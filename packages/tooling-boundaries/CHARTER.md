@@ -31,7 +31,7 @@ Reads every `CHARTER.md` and the contract declarations, generates the committed 
 
 ## Boundary
 
-- **Owns:** the charter schema (`src/charter.schema.json`), the generator, checks C1–C11, the negative fixtures, the fixture runner.
+- **Owns:** the charter schema (`src/charter.schema.json`), the generator, checks C1–C11, the negative fixtures, the fixture runner, and the `boundary_change` machine file with its generated table.
 - **Does not own:** the charters (each unit), contract content (`contracts`), the table registry (`platform-db`), Biome itself (the `lint` job applies the generated purity config to every file; C4 runs the same config so its fixtures prove it).
 - **May import:** `kernel`; its external tools. Dev-only: never a runtime dependency of anything (C9).
 
