@@ -1,0 +1,8 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "stepId": "step-1",
+    "assigneeRef": "usr-1"
+  },
+  "rejectedBy": "schema"
+}

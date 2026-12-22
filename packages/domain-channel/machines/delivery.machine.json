@@ -1,0 +1,109 @@
+{
+  "description": "Delivery record of one message to one addressee",
+  "initial": "posted",
+  "states": ["posted", "pending", "presented", "refused", "acknowledged", "redirected", "held", "bounced", "timed_out"],
+  "final": ["acknowledged", "redirected", "bounced", "refused", "timed_out"],
+  "events": [
+    "resolve_recipients",
+    "bind_batch",
+    "uncertain_recovery",
+    "turn_committed",
+    "processing_interrupted",
+    "addressee_dead",
+    "recipient_available",
+    "ask_deadline_expired",
+    "policy_refuses"
+  ],
+  "transitions": [
+    {
+      "from": "posted",
+      "event": "resolve_recipients",
+      "to": "pending"
+    },
+    {
+      "from": "pending",
+      "event": "bind_batch",
+      "to": "presented",
+      "guard": "recipient_authority_ok"
+    },
+    {
+      "from": "pending",
+      "event": "bind_batch",
+      "to": "refused"
+    },
+    {
+      "from": "presented",
+      "event": "uncertain_recovery",
+      "to": "presented"
+    },
+    {
+      "from": "presented",
+      "event": "turn_committed",
+      "to": "acknowledged"
+    },
+    {
+      "from": "presented",
+      "event": "processing_interrupted",
+      "to": "pending"
+    },
+    {
+      "from": "pending",
+      "event": "addressee_dead",
+      "to": "redirected",
+      "guard": "redirect_role"
+    },
+    {
+      "from": "presented",
+      "event": "addressee_dead",
+      "to": "redirected",
+      "guard": "redirect_role"
+    },
+    {
+      "from": "pending",
+      "event": "addressee_dead",
+      "to": "held",
+      "guard": "redirect_hold"
+    },
+    {
+      "from": "presented",
+      "event": "addressee_dead",
+      "to": "held",
+      "guard": "redirect_hold"
+    },
+    {
+      "from": "pending",
+      "event": "addressee_dead",
+      "to": "bounced"
+    },
+    {
+      "from": "presented",
+      "event": "addressee_dead",
+      "to": "bounced"
+    },
+    {
+      "from": "held",
+      "event": "recipient_available",
+      "to": "pending"
+    },
+    {
+      "from": "held",
+      "event": "ask_deadline_expired",
+      "to": "timed_out"
+    },
+    {
+      "from": "pending",
+      "event": "policy_refuses",
+      "to": "refused"
+    },
+    {
+      "from": "presented",
+      "event": "policy_refuses",
+      "to": "refused"
+    },
+    {
+      "from": "held",
+      "event": "policy_refuses",
+      "to": "refused"
+    }
+  ]
+}

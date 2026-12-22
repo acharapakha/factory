@@ -25,6 +25,7 @@ import {
 import { API } from "typescript/sync";
 import type { CharterFrontMatter } from "./charter.ts";
 import type { Finding } from "./checks.ts";
+import { compositionFile, privilegedImport } from "./import-graph.ts";
 import type { Unit } from "./workspace.ts";
 
 /**
@@ -184,6 +185,38 @@ function passesTypesOn(statement: Node): boolean {
   return !(isFunctionDeclaration(statement) || isClassDeclaration(statement) || isVariableStatement(statement));
 }
 
+/** A composition file may use a privileged import, but cannot forward it to another caller. */
+function reexportsDatabase(source: SourceFile, db: string): boolean {
+  const names = new Set<string>();
+  for (const statement of source.statements) {
+    if (!isImportDeclaration(statement) && !isExportDeclaration(statement)) continue;
+    const specifier = statement.moduleSpecifier;
+    if (!specifier || !isStringLiteral(specifier) || !privilegedImport(db, specifier.text)) continue;
+    if (isExportDeclaration(statement)) return true;
+    const clause = statement.importClause;
+    if (clause?.name) names.add(clause.name.text);
+    const bindings = clause?.namedBindings;
+    if (!bindings) continue;
+    if (isNamedImports(bindings)) {
+      for (const binding of bindings.elements) names.add(binding.name.text);
+    } else names.add(bindings.name.text);
+  }
+  return (
+    names.size > 0 &&
+    source.statements.some((statement) => {
+      if (isExportAssignment(statement))
+        return isIdentifier(statement.expression) && names.has(statement.expression.text);
+      if (!isExportDeclaration(statement) || statement.moduleSpecifier) return false;
+      const clause = statement.exportClause;
+      return (
+        clause !== undefined &&
+        isNamedExports(clause) &&
+        clause.elements.some((element) => names.has((element.propertyName ?? element.name).text))
+      );
+    })
+  );
+}
+
 /** What the source checks read. */
 interface SourceContext {
   readonly root: string;
@@ -209,6 +242,7 @@ export function checkSources({ root, units, charters, files, imported }: SourceC
       return retained.sourceFile;
     };
 
+    const db = units.find((unit) => unit.folder === "platform-db")?.manifest.name;
     for (const unit of units) {
       const kind = charters.get(unit.dir)?.kind;
       // A path mapping makes the type checker resolve a specifier to another file than Node does.
@@ -224,7 +258,7 @@ export function checkSources({ root, units, charters, files, imported }: SourceC
       }
       if (kind === "feature")
         for (const [key, targets] of Object.entries(unit.manifest.exportTargets ?? {})) {
-          const folder = ZONE_FOLDERS[key];
+          const folder = Object.hasOwn(ZONE_FOLDERS, key) ? ZONE_FOLDERS[key] : undefined;
           for (const target of targets.filter((t) => folder === undefined || !t.startsWith(folder) || t.includes("..")))
             add(
               "entry-points-only",
@@ -243,6 +277,8 @@ export function checkSources({ root, units, charters, files, imported }: SourceC
       const loads = !LOADING_KINDS.has(kind);
       for (const file of own) {
         const source = parse(file);
+        if (kind === "app" && db && compositionFile(file.slice(unit.dir.length + 1)) && reexportsDatabase(source, db))
+          add("import-matrix", file, "re-exports a privileged platform-db entry. Use it only to compose the app");
         for (const statement of source.statements)
           if (inlineTypesOnly(statement))
             add(
