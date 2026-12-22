@@ -3,6 +3,7 @@ export {
   aHookSpec,
   aLeaseStatus,
   aLogicalTurn,
+  aProjectPair,
   aResourceStatus,
   aTurnCommit,
   type Overrides,

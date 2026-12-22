@@ -51,6 +51,17 @@ export function segment(value: unknown): string {
   return encodeURIComponent(value);
 }
 
+function hasNoStore(response: Response): boolean {
+  const cacheControl = response.headers.get("Cache-Control");
+  // Commas inside quoted directive values do not separate directives.
+  return (
+    cacheControl
+      ?.replace(/"(?:[^"\\]|\\.)*(?:"|\\?$)/g, '""')
+      .split(",")
+      .some((directive) => directive.trim().toLowerCase() === "no-store") ?? false
+  );
+}
+
 export function transport({
   baseUrl,
   token,
@@ -80,7 +91,11 @@ export function transport({
     call: CallOptions = {},
     matches?: (result: T) => boolean,
     body?: unknown,
-    { stepUp, attachment }: { stepUp?: ApprovalDecisionOptions["stepUp"]; attachment?: boolean } = {},
+    {
+      stepUp,
+      attachment,
+      noStore,
+    }: { stepUp?: ApprovalDecisionOptions["stepUp"]; attachment?: boolean; noStore?: boolean } = {},
   ): Promise<T> {
     const signal = deadline(clientSignal, call, 30_000);
     signal.throwIfAborted();
@@ -108,6 +123,7 @@ export function transport({
         redirect: "error",
         credentials: "omit",
         signal,
+        ...(noStore ? { cache: "no-store" } : {}),
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     } catch (error) {
@@ -119,10 +135,11 @@ export function transport({
     const failed = response.status >= 400;
     const invalid = failed ? "Invalid problem response" : "Invalid API response";
     const missingAttachment = attachment && response.headers.get("Content-Disposition") !== "attachment";
+    const cacheable = noStore && !hasNoStore(response);
     if (
       failed
         ? media !== "application/problem+json"
-        : missingAttachment || response.status !== status || media !== "application/json"
+        : missingAttachment || cacheable || response.status !== status || media !== "application/json"
     ) {
       void response.body?.cancel().catch(() => undefined);
       throw new Error(invalid);

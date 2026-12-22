@@ -5,6 +5,7 @@ $comment: >-
   lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
 description: >-
   The Update pipeline.ownerCommand.v1: a closed union of the owner's controls over an item. commandKey is the scoped command identity (the UUIDv5 over the whole receipt key) and the Update ID, so a repeated delivery is one command, also after continue-as-new.
+  For stop, cancel and resume, runId targets a run of the item. Omit it for an item-wide command.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
@@ -23,6 +24,7 @@ oneOf:
       variant: { const: resume }
       commandKey: { type: string, format: uuid }
       itemId: { $ref: "urn:factory:common:ItemId:1" }
+      runId: { $ref: "urn:factory:common:RunId:1" }
       expectedRevision: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false
@@ -31,6 +33,7 @@ oneOf:
       variant: { const: cancel }
       commandKey: { type: string, format: uuid }
       itemId: { $ref: "urn:factory:common:ItemId:1" }
+      runId: { $ref: "urn:factory:common:RunId:1" }
       expectedRevision: { $ref: "urn:factory:common:Id:1" }
       reasonRef: { $ref: "urn:factory:common:Id:1" }
   - type: object
@@ -40,6 +43,7 @@ oneOf:
       variant: { const: stop }
       commandKey: { type: string, format: uuid }
       itemId: { $ref: "urn:factory:common:ItemId:1" }
+      runId: { $ref: "urn:factory:common:RunId:1" }
       expectedRevision: { $ref: "urn:factory:common:Id:1" }
       reasonRef: { $ref: "urn:factory:common:Id:1" }
   - type: object

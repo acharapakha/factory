@@ -1,0 +1,23 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:attach:AttachTarget:1
+title: AttachTarget
+description: A local broker or a broker reachable at a Tailscale destination.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: local }
+  - type: object
+    additionalProperties: false
+    required: [variant, sshUser, tailscaleHost]
+    properties:
+      variant: { const: ssh_tailscale }
+      sshUser: { type: string, pattern: "^[a-z_][a-z0-9_-]{0,31}$" }
+      tailscaleHost:
+        description: A Tailscale IPv4 or IPv6 address, or a MagicDNS name.
+        type: string
+        maxLength: 253
+        pattern: '^(?:100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){2}|[fF][dD]7[aA]:115[cC]:[aA]1[eE]0(?:(?::[0-9a-fA-F]{1,4}){5}|(?::[0-9a-fA-F]{1,4}){0}::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,3})?|(?::[0-9a-fA-F]{1,4}){1}::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,2})?|(?::[0-9a-fA-F]{1,4}){2}::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,1})?|(?::[0-9a-fA-F]{1,4}){3}::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,0})?|(?::[0-9a-fA-F]{1,4}){4}::|(?::[0-9a-fA-F]{1,4}){3}:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|(?::[0-9a-fA-F]{1,4}){0}::(?:[0-9a-fA-F]{1,4}:){0,2}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|(?::[0-9a-fA-F]{1,4}){1}::(?:[0-9a-fA-F]{1,4}:){0,1}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|(?::[0-9a-fA-F]{1,4}){2}::(?:[0-9a-fA-F]{1,4}:){0,0}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net)$'

@@ -76,7 +76,7 @@ export interface Reply {
 export function client(transport: HttpTransport, timeoutMs: number, now: () => number) {
   return async function request(
     url: string,
-    method: "POST" | "GET" | "DELETE",
+    method: "POST" | "GET" | "DELETE" | "PATCH" | "PUT",
     bearer: string,
     body?: unknown,
   ): Promise<CodeHostResult<Reply>> {
@@ -85,6 +85,7 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
         new Request(url, {
           method,
           redirect: "error",
+          cache: "no-store",
           signal: AbortSignal.timeout(timeoutMs),
           headers: {
             Accept: "application/vnd.github+json",
@@ -96,10 +97,22 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         }),
       );
+      if (response.status === 422 && method === "POST" && url.endsWith("/pulls")) {
+        const error: unknown = await response.json();
+        const duplicate = (value: unknown) =>
+          record(value) &&
+          ((value.resource === "PullRequest" && value.code === "already_exists") ||
+            (typeof value.message === "string" && /\bpull request already exists\b/i.test(value.message)));
+        if (duplicate(error) || (record(error) && Array.isArray(error.errors) && error.errors.some(duplicate)))
+          return fail({ kind: "ambiguous", operation: "open_pr", reason: "pr_already_exists_reconcile" });
+        return rejected(response, now());
+      }
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined);
         return rejected(response, now());
       }
+      const age = response.headers.get("age");
+      if (method === "GET" && age !== null && age !== "0") return unavailable("Cached GitHub response");
       // Minting must inspect even an unexpected success so it can revoke an issued token.
       const { status } = response;
       if (method !== "POST" && status !== (method === "DELETE" ? 204 : 200))

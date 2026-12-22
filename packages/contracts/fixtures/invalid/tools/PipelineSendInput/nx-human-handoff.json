@@ -1,0 +1,13 @@
+{
+  "value": {
+    "to": {
+      "variant": "human"
+    },
+    "kind": "handoff",
+    "body": {
+      "variant": "handoff",
+      "text": "Take over."
+    }
+  },
+  "rejectedBy": "message-body-kind"
+}

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
+import publicApi from "../documents/openapi.public.v1.json" with { type: "json" };
 import type { ToolCatalogueEntry } from "../generated/index.ts";
 import type { Operation } from "../scripts/http.ts";
 
@@ -78,9 +79,9 @@ test("a resolved input cannot give the caller authority", () => {
 test("the gate reports each missing schema and only ready operations are published", () => {
   const r = spawnSync(process.execPath, [CLI, "check", "--only", "http"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(rows.length, 54);
+  assert.equal(rows.length, 57);
   const pending = rows.filter((row) => row.includes("pending: true"));
-  assert.equal(pending.length, 21);
+  assert.equal(pending.length, 20);
   for (const row of pending) {
     const id = row.split("\n")[0];
     const schema = row.match(/(?:input|output)SchemaId: (urn:factory:[^\s]+)/)?.[1];
@@ -117,6 +118,10 @@ test("the gate reports each missing schema and only ready operations are publish
           "work/{id}/context",
           "work/{id}/spend",
           "commands/{commandId}",
+          "runs/{id}/attach",
+          "runs/{id}/attach/interactive",
+          "runs/{id}/attach/instructions",
+          "runs/{id}/attach/close",
           "resources",
           "resources/{resourceId}/retire",
           "leases",
@@ -219,10 +224,7 @@ test("a read cannot publish an unrelated result", () => {
   const pending = "urn:factory:work:WorkStatus:1\n    pending: true";
   for (const shape of ["common:Id", "work:ItemLink", "work:LinkedOutcome"])
     assert.deepEqual(check(pending, `urn:factory:${shape}:1`), ["target"], shape);
-  assert.deepEqual(
-    check("urn:factory:session:AttachInstructions:1\n    pending: true", "urn:factory:evidence:WorkContext:1"),
-    ["target"],
-  );
+  assert.deepEqual(check("urn:factory:attach:AttachViewResponse:1", "urn:factory:evidence:WorkContext:1"), ["target"]);
 });
 
 test("the pending SSE route cannot accidentally be served as JSON", () => {
@@ -389,4 +391,13 @@ test("resource commands bind duplicated IDs and applied receipts to the declared
     `,
   );
   assert.match(doc, /"x-factory-result": \{\s*"\$ref": "#\/components\/schemas\/ResourceStatus_v1"/);
+});
+
+// Why: an owner-only grant response carries a credential and must advertise no-store.
+test("attach grants advertise owner access, scope isolation and no-store", () => {
+  const route = publicApi.paths[`${project}/runs/{id}/attach`]?.get;
+  assert.ok(route);
+  assert.deepEqual(route["x-factory-actors"], ["owner"]);
+  assert.equal(route.responses["404"].description, "access_denied");
+  assert.equal(route.responses["200"].headers["Cache-Control"].schema.const, "no-store");
 });

@@ -1,0 +1,20 @@
+{
+  "value": {
+    "to": {
+      "variant": "run",
+      "runId": "run-2"
+    },
+    "kind": "status",
+    "body": {
+      "variant": "status",
+      "text": "The check passed."
+    },
+    "refs": [
+      {
+        "kind": "artifact",
+        "id": "art-1"
+      }
+    ],
+    "requestHandle": "req-1"
+  }
+}

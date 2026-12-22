@@ -1,0 +1,22 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:attach:AttachRunPhase:1
+title: AttachRunPhase
+description: The run state reported alongside an attach grant or state change.
+type: string
+enum:
+  - requested
+  - provisioning
+  - suspended
+  - idle
+  - failed
+  - in_turn
+  - awaiting_approval
+  - awaiting_input
+  - recovering
+  - stopping
+  - stopped
+  - cancelled
+  - superseded
+  - attached
+  - completed
+  - admitting

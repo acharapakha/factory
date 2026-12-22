@@ -23,8 +23,10 @@ import {
   unavailable,
   validRepo,
 } from "./http.ts";
+import { pullOperations } from "./pulls.ts";
 import { renderPr } from "./render.ts";
 import { verifyWebhook } from "./webhook.ts";
+import type { OpenWriter } from "./write.ts";
 
 export type { GitExec } from "./git-runner.ts";
 export type { HttpTransport } from "./http.ts";
@@ -75,11 +77,7 @@ interface Scope {
   readonly permissionSet: PermissionSet;
 }
 
-interface GitHubCodeHost
-  extends Pick<
-    CodeHost,
-    "capabilities" | "health" | "render" | "liveFacts" | "verifyWebhook" | "pushBranch" | "probeRef"
-  > {
+interface GitHubCodeHost extends CodeHost {
   checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
   dispose(): Promise<void>;
 }
@@ -145,6 +143,10 @@ function encode(value: unknown) {
   return Buffer.from(JSON.stringify(value)).toString("base64url");
 }
 
+/**
+ * Supports merge and squash. Both mergePr and probeMerge refuse rebase because
+ * the merged commit cannot prove which base the replay started from.
+ */
 export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
   const { appId, installationId, auth, now = Date.now, maxPages = 20 } = options;
   const base = configuration(options);
@@ -353,6 +355,21 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
     });
   }
 
+  const openWriter: OpenWriter = async (repo, permission) => {
+    if (!base.ok) return base;
+    const access = await verifiedToken(repo, permission);
+    if (!access.ok) return access;
+    const entry = access.value;
+    const url = `${base.value}/repos/${repo.owner}/${repo.name}/pulls`;
+    return ok(async (method, path, body) => {
+      if (disposed || entry.state !== "active" || entry.expiresAtMs <= now())
+        return authFailed("Installation token invalidated");
+      const result = await request(url + path, method, entry.token.reveal(), body);
+      if (!result.ok && result.error.kind === "auth_failed") await revoke(entry);
+      return result;
+    });
+  };
+
   async function dispose() {
     disposed = true;
     const pending: Promise<unknown>[] = [runner.dispose()];
@@ -373,6 +390,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
       supportsBranchProtectionCheck: true,
       supportsPerRevisionEditAuthorship: false,
     }),
+    ...pullOperations(openReadSession, openWriter, installationId, now),
     ...gitOperations(verifiedToken, runner, base, now),
     health,
     render: renderPr,

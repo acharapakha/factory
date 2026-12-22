@@ -1,0 +1,11 @@
+{
+  "value": {
+    "to": {
+      "variant": "role",
+      "role": "reviewer"
+    },
+    "question": "Which approach should we use?",
+    "options": ["Local", "Remote"],
+    "deadlineMs": 1000
+  }
+}

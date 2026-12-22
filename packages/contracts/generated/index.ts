@@ -1,3 +1,11 @@
+export type { AttachChangedEvent } from "./types/attach/AttachChangedEvent.ts";
+export type { AttachClosePayload } from "./types/attach/AttachClosePayload.ts";
+export type { AttachGrantToken } from "./types/attach/AttachGrantToken.ts";
+export type { AttachInstructionPayload } from "./types/attach/AttachInstructionPayload.ts";
+export type { AttachInteractivePayload } from "./types/attach/AttachInteractivePayload.ts";
+export type { AttachRunPhase } from "./types/attach/AttachRunPhase.ts";
+export type { AttachTarget } from "./types/attach/AttachTarget.ts";
+export type { AttachViewResponse } from "./types/attach/AttachViewResponse.ts";
 export type { BootstrapProblem } from "./types/bootstrap/BootstrapProblem.ts";
 export type { VersionsResponse } from "./types/bootstrap/VersionsResponse.ts";
 export type { AssessmentInput } from "./types/check-in/AssessmentInput.ts";
@@ -164,6 +172,7 @@ export type { StageBinding } from "./types/packs/StageBinding.ts";
 export type { WorkTypeBudget } from "./types/packs/WorkTypeBudget.ts";
 export type { WorkTypePackEntry } from "./types/packs/WorkTypePackEntry.ts";
 export type { BoundIntakeSignal } from "./types/pipeline/BoundIntakeSignal.ts";
+export type { MigrationRequiredSignal } from "./types/pipeline/MigrationRequiredSignal.ts";
 export type { OwnerCommand } from "./types/pipeline/OwnerCommand.ts";
 export type { OwnerCommandDisposition } from "./types/pipeline/OwnerCommandDisposition.ts";
 export type { PipelineApprovalResolved } from "./types/pipeline/PipelineApprovalResolved.ts";
@@ -288,11 +297,14 @@ export type { JournalRequest } from "./types/session/JournalRequest.ts";
 export type { MailboxWakeup } from "./types/session/MailboxWakeup.ts";
 export type { ProvisionDisposition } from "./types/session/ProvisionDisposition.ts";
 export type { QuotaPollRequest } from "./types/session/QuotaPollRequest.ts";
-export type { RunCancelSignal } from "./types/session/RunCancelSignal.ts";
+export type { RunCommandSignal } from "./types/session/RunCommandSignal.ts";
 export type { RunFence } from "./types/session/RunFence.ts";
 export type { RunOutcome } from "./types/session/RunOutcome.ts";
 export type { RunStart } from "./types/session/RunStart.ts";
-export type { RunStopSignal } from "./types/session/RunStopSignal.ts";
+export type { RunTransitionReceipt } from "./types/session/RunTransitionReceipt.ts";
+export type { RunTransitionRequest } from "./types/session/RunTransitionRequest.ts";
+export type { TeardownRequest } from "./types/session/TeardownRequest.ts";
+export type { TeardownResult } from "./types/session/TeardownResult.ts";
 export type { TurnAbandonDisposition } from "./types/session/TurnAbandonDisposition.ts";
 export type { TurnAbandonEvent } from "./types/session/TurnAbandonEvent.ts";
 export type { TurnAbandonRequest } from "./types/session/TurnAbandonRequest.ts";
@@ -329,10 +341,13 @@ export type { GateReasonCode } from "./types/ship/GateReasonCode.ts";
 export type { GateVerdict } from "./types/ship/GateVerdict.ts";
 export type { RecordAcceptedInput } from "./types/ship/RecordAcceptedInput.ts";
 export type { AssessmentOutcome } from "./types/tools/AssessmentOutcome.ts";
+export type { CheckInInput } from "./types/tools/CheckInInput.ts";
 export type { CheckInReport } from "./types/tools/CheckInReport.ts";
+export type { DeliveryPage } from "./types/tools/DeliveryPage.ts";
 export type { EvidenceReadInput } from "./types/tools/EvidenceReadInput.ts";
 export type { EvidenceView } from "./types/tools/EvidenceView.ts";
 export type { GetWorkContextInput } from "./types/tools/GetWorkContextInput.ts";
+export type { GitBranchName } from "./types/tools/GitBranchName.ts";
 export type { HumanStepRef } from "./types/tools/HumanStepRef.ts";
 export type { LeaseAcquireInput } from "./types/tools/LeaseAcquireInput.ts";
 export type { LeaseDisposition } from "./types/tools/LeaseDisposition.ts";
@@ -344,19 +359,29 @@ export type { LeaseReleaseInput } from "./types/tools/LeaseReleaseInput.ts";
 export type { LeaseRenewInput } from "./types/tools/LeaseRenewInput.ts";
 export type { LeaseRequest } from "./types/tools/LeaseRequest.ts";
 export type { LeaseStatus } from "./types/tools/LeaseStatus.ts";
+export type { PipelineAskInput } from "./types/tools/PipelineAskInput.ts";
+export type { PipelineReadInput } from "./types/tools/PipelineReadInput.ts";
+export type { PipelineSendInput } from "./types/tools/PipelineSendInput.ts";
 export type { ProposalReceipt } from "./types/tools/ProposalReceipt.ts";
+export type { ProposeDeployInput } from "./types/tools/ProposeDeployInput.ts";
+export type { ProposeGitPushInput } from "./types/tools/ProposeGitPushInput.ts";
+export type { ProposeOpenPrInput } from "./types/tools/ProposeOpenPrInput.ts";
 export type { QueuePosition } from "./types/tools/QueuePosition.ts";
 export type { RecordEvidenceBasis } from "./types/tools/RecordEvidenceBasis.ts";
 export type { RecordEvidenceInput } from "./types/tools/RecordEvidenceInput.ts";
 export type { RecordEvidenceItem } from "./types/tools/RecordEvidenceItem.ts";
+export type { RequestApprovalInput } from "./types/tools/RequestApprovalInput.ts";
 export type { RequestHumanStepInput } from "./types/tools/RequestHumanStepInput.ts";
 export type { RequestHumanStepResult } from "./types/tools/RequestHumanStepResult.ts";
 export type { ResourceRef } from "./types/tools/ResourceRef.ts";
 export type { ResourceRegisterInput } from "./types/tools/ResourceRegisterInput.ts";
 export type { ResourceRetireInput } from "./types/tools/ResourceRetireInput.ts";
 export type { ResourceStatus } from "./types/tools/ResourceStatus.ts";
+export type { StagedMessage } from "./types/tools/StagedMessage.ts";
+export type { StagedQuestion } from "./types/tools/StagedQuestion.ts";
 export type { StagedReportReceipt } from "./types/tools/StagedReportReceipt.ts";
 export type { ToolCatalogueEntry } from "./types/tools/ToolCatalogueEntry.ts";
+export type { UsageGetInput } from "./types/tools/UsageGetInput.ts";
 export type { MeasurementQuality } from "./types/usage/MeasurementQuality.ts";
 export type { ObservationDisposition } from "./types/usage/ObservationDisposition.ts";
 export type { QuotaObservation } from "./types/usage/QuotaObservation.ts";
@@ -380,6 +405,16 @@ export type { ResumeWork } from "./types/work/ResumeWork.ts";
 export type { StopWork } from "./types/work/StopWork.ts";
 export type { SubmitSteer } from "./types/work/SubmitSteer.ts";
 export type { WorkDefinition } from "./types/work/WorkDefinition.ts";
+export {
+  validateAttachChangedEvent,
+  validateAttachClosePayload,
+  validateAttachGrantToken,
+  validateAttachInstructionPayload,
+  validateAttachInteractivePayload,
+  validateAttachRunPhase,
+  validateAttachTarget,
+  validateAttachViewResponse,
+} from "./validators/attach.js";
 export { validateBootstrapProblem, validateVersionsResponse } from "./validators/bootstrap.js";
 export { validateAssessmentInput } from "./validators/check-in.js";
 export {
@@ -565,6 +600,7 @@ export {
 } from "./validators/packs.js";
 export {
   validateBoundIntakeSignal,
+  validateMigrationRequiredSignal,
   validateOwnerCommand,
   validateOwnerCommandDisposition,
   validatePipelineApprovalResolved,
@@ -704,11 +740,14 @@ export {
   validateMailboxWakeup,
   validateProvisionDisposition,
   validateQuotaPollRequest,
-  validateRunCancelSignal,
+  validateRunCommandSignal,
   validateRunFence,
   validateRunOutcome,
   validateRunStart,
-  validateRunStopSignal,
+  validateRunTransitionReceipt,
+  validateRunTransitionRequest,
+  validateTeardownRequest,
+  validateTeardownResult,
   validateTurnAbandonDisposition,
   validateTurnAbandonEvent,
   validateTurnAbandonRequest,
@@ -753,10 +792,13 @@ export {
 } from "./validators/ship.js";
 export {
   validateAssessmentOutcome,
+  validateCheckInInput,
   validateCheckInReport,
+  validateDeliveryPage,
   validateEvidenceReadInput,
   validateEvidenceView,
   validateGetWorkContextInput,
+  validateGitBranchName,
   validateHumanStepRef,
   validateLeaseAcquireInput,
   validateLeaseDisposition,
@@ -768,19 +810,29 @@ export {
   validateLeaseRenewInput,
   validateLeaseRequest,
   validateLeaseStatus,
+  validatePipelineAskInput,
+  validatePipelineReadInput,
+  validatePipelineSendInput,
   validateProposalReceipt,
+  validateProposeDeployInput,
+  validateProposeGitPushInput,
+  validateProposeOpenPrInput,
   validateQueuePosition,
   validateRecordEvidenceBasis,
   validateRecordEvidenceInput,
   validateRecordEvidenceItem,
+  validateRequestApprovalInput,
   validateRequestHumanStepInput,
   validateRequestHumanStepResult,
   validateResourceRef,
   validateResourceRegisterInput,
   validateResourceRetireInput,
   validateResourceStatus,
+  validateStagedMessage,
+  validateStagedQuestion,
   validateStagedReportReceipt,
   validateToolCatalogueEntry,
+  validateUsageGetInput,
 } from "./validators/tools.js";
 export {
   validateMeasurementQuality,

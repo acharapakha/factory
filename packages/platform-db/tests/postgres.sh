@@ -28,4 +28,4 @@ done
 "${compose[@]}" run --rm --no-deps -T postgres-bootstrap
 address="$("${compose[@]}" port postgres 5432)"
 export PGPORT="${address##*:}" POSTGRES_PORT="${address##*:}"
-node --test packages/platform-db/tests/postgres.ts
+node --test --test-reporter=./scripts/isolation-reporter.ts packages/platform-db/tests/postgres.ts

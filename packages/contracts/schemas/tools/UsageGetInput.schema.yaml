@@ -1,0 +1,10 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:UsageGetInput:1
+title: UsageGetInput
+description: Read spend for an item alone or for its chain of linked work.
+type: object
+additionalProperties: false
+required: [itemId, scope]
+properties:
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  scope: { type: string, enum: [own, chain] }

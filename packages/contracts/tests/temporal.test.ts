@@ -365,10 +365,16 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
+    id: "pipeline.migrationRequired.v1",
+    kind: "signal",
+    callers: ["promotion.dispatcher"],
+    identity: "commandKeyOrTriggerRef",
+  },
+  {
     id: "pipeline.ownerCommand.v1",
     kind: "update",
     callers: ["pipeline.dispatcher"],
-    identity: "commandId",
+    identity: "commandKey",
   },
   {
     id: "pipeline.recordTransition.v1",
@@ -678,6 +684,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
+    id: "session.recordTransition.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "workflowEffectSeq",
+  },
+  {
     id: "session.reserveTurn.v1",
     kind: "activity",
     execution: "control",
@@ -685,10 +698,10 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "logicalTurn",
   },
   {
-    id: "session.runCancelled.v1",
+    id: "session.runCommand.v1",
     kind: "signal",
     callers: ["pipeline.WorkItemWorkflow"],
-    identity: "none",
+    identity: "commandKeyOrCauseRef",
   },
   {
     id: "session.runFenced.v1",
@@ -710,9 +723,10 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
-    id: "session.stopAuthorized.v1",
-    kind: "signal",
-    callers: ["pipeline.WorkItemWorkflow"],
+    id: "session.teardown.v1",
+    kind: "activity",
+    execution: "host",
+    callers: ["session.RunWorkflow"],
     identity: "none",
   },
   {
@@ -819,16 +833,68 @@ function checkWorkflowSafeAst(sourceText: string, allowedReExports: ReadonlySet<
   return violations;
 }
 
+// Why: the pending list is the remaining work, so it must exclude obsolete declarations.
 test("the catalogue lists pending Temporal names separately from declarations", () => {
   const catalogue = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
   assert.deepEqual(catalogue.pending, [
     "lease.granted",
-    "pipeline.projectStatus",
     "recovery.rebuildProjection",
     "releases.selfTest",
     "session.probe",
     "usage.recordSpend",
   ]);
+});
+
+// Only cancel can originate without an owner command, for example when a task becomes stale.
+test("checkSignal accepts only the closed run command payload", () => {
+  const command = signals["session.runCommand.v1"];
+  const commandKey = "6f1c1d1e-2b3a-5c4d-8e9f-0a1b2c3d4e5f";
+  const stop = { kind: "stop", commandKey, reason: "reason-1" };
+  const cancel = { kind: "cancel", commandKey };
+  const resume = { kind: "resume", commandKey };
+  const causeRef = "task-1";
+  for (const payload of [stop, cancel, resume, { kind: "cancel", causeRef }]) {
+    assert.deepEqual(checkSignal(command, payload), payload);
+  }
+  for (const payload of [
+    { ...stop, kind: "pause" },
+    { kind: "stop" },
+    { kind: "stop", commandId: "cmd-1" },
+    { kind: "stop", causeRef },
+    { kind: "resume", causeRef },
+    { kind: "cancel" },
+    { ...cancel, causeRef },
+    { ...stop, commandKey: "cmd-1" },
+    { ...stop, reason: "inline reason text" },
+    { ...stop, runId: "run-1" },
+  ]) {
+    assert.throws(() => checkSignal(command, payload), SignalContractError);
+  }
+});
+
+// Retirement can park an item before a migration plan exists. Either source can prompt the check.
+test("migration requires one scoped command or trigger, independently of the plan", () => {
+  const signal = signals["pipeline.migrationRequired.v1"];
+  const item = { projectId: "proj-1", itemId: "item-1" };
+  const plan = { targetManifestRef: "manifest-2", planRef: "plan-1" };
+  const commandKey = "6f1c1d1e-2b3a-5c4d-8e9f-0a1b2c3d4e5f";
+  const triggerRef = "retirement-1";
+  for (const identity of [{ commandKey }, { triggerRef }]) {
+    for (const payload of [
+      { ...item, ...identity },
+      { ...item, ...identity, ...plan },
+    ]) {
+      assert.deepEqual(checkSignal(signal, payload), payload);
+    }
+  }
+  for (const payload of [
+    item,
+    { ...item, commandKey, triggerRef },
+    { ...item, ...plan, commandId: "cmd-1" },
+    { ...item, commandKey: "cmd-1" },
+  ]) {
+    assert.throws(() => checkSignal(signal, payload), SignalContractError);
+  }
 });
 
 test("declaring a pending Temporal name fails until it is removed from the list", (t) => {
@@ -934,7 +1000,7 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
   // Pipeline approval resolution uses its own schema name so it stays distinct from releases.ApprovalResolved.
   assert.equal(declById.get("pipeline.approvalResolved.v1")?.input, "urn:factory:pipeline:PipelineApprovalResolved:1");
   assert.equal(declById.get("releases.approvalResolved.v1")?.input, "urn:factory:releases:ApprovalResolved:1");
-  // Every sequence-scoped human-step identity must be backed by required fields on its input schema.
+  // Sequence numbers and workflow IDs are project-local, including in a shared Temporal namespace.
   const SEQUENCE_IDENTITY_FIELDS: Readonly<Record<string, readonly [string, string]>> = {
     stepNoticeSeq: ["stepId", "noticeSeq"],
     stepObservationSeq: ["stepId", "observationSeq"],
@@ -947,6 +1013,14 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
     const inputSchema = expandedById.get(decl.input);
     const required = isRecord(inputSchema) && Array.isArray(inputSchema.required) ? inputSchema.required : [];
     const props = isRecord(inputSchema) && isRecord(inputSchema.properties) ? inputSchema.properties : undefined;
+    const project = props?.projectId;
+    const scope = props?.scope;
+    if (
+      !(required.includes("projectId") && isRecord(project) && project.$ref === "urn:factory:common:ProjectId:1") &&
+      !(required.includes("scope") && isRecord(scope) && scope.$ref === "urn:factory:common:Scope:1")
+    ) {
+      missingSequenceIdentity.push(`${decl.id} (${decl.input}): missing required project scope for ${decl.identity}`);
+    }
     for (const field of pair) {
       if (!required.includes(field) || props === undefined || !isRecord(props[field])) {
         missingSequenceIdentity.push(`${decl.id} (${decl.input}): missing required ${field} for ${decl.identity}`);

@@ -107,3 +107,11 @@ export function aResourceStatus(overrides: Overrides<ResourceStatus> = {}): Reso
     overrides,
   );
 }
+
+/** Matching local turns in separate projects, with distinct canaries for isolation assertions. */
+export function aProjectPair() {
+  return [
+    { turn: aLogicalTurn({ projectId: "10000000-0000-4000-8000-000000000001" }), canary: 1 },
+    { turn: aLogicalTurn({ projectId: "20000000-0000-4000-8000-000000000002" }), canary: 2 },
+  ] as const;
+}

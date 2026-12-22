@@ -187,7 +187,7 @@ const cross: Defects = {
     entry.workTypeTools.push("unknown");
   },
   "pack-tool-pending": ({ defaults }) => {
-    defaults.commonTools.push("pipeline_read");
+    defaults.commonTools.push("knowledge_search");
   },
   "pack-tool-permissions": ({ stage }) => {
     stage.permittedEffectClasses.push("git_push");
@@ -266,12 +266,12 @@ for (const mergePolicy of ["ship_gate", "human_only"] as const) {
 // Why: comments and the mode carry no pack data. Pending tools must be visible to authors.
 test("authoring reports pending tools and a comment-invariant content digest", (t) => {
   const { pack, entry, save, run } = setup(t);
-  entry.workTypeTools.push("pipeline_read");
+  entry.workTypeTools.push("knowledge_search");
   save();
   const result = run("check-pack", pack);
   assert.equal(result.code, 0, result.err || result.out);
   assert.match(result.out, /packs ok \(authoring, 2 files, content-digest sha256:[0-9a-f]{64}, pending-tools: 1\)/);
-  assert.match(result.out, /pipeline_read/);
+  assert.match(result.out, /knowledge_search/);
   write(join(pack, "pack.yaml"), `# comment\n${readFileSync(join(pack, "pack.yaml"), "utf8")}`);
   assert.deepEqual(run("check-pack", pack, "--mode", "authoring"), result);
   assert.equal(run("check-pack", pack, "--mode", "active").code, 2);

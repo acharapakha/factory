@@ -1,5 +1,6 @@
 import type { ErrorObject } from "ajv";
 import type { BoundIntakeSignal } from "../types/pipeline/BoundIntakeSignal.ts";
+import type { MigrationRequiredSignal } from "../types/pipeline/MigrationRequiredSignal.ts";
 import type { OwnerCommand } from "../types/pipeline/OwnerCommand.ts";
 import type { OwnerCommandDisposition } from "../types/pipeline/OwnerCommandDisposition.ts";
 import type { PipelineApprovalResolved } from "../types/pipeline/PipelineApprovalResolved.ts";
@@ -13,6 +14,7 @@ interface Validator<T> {
 }
 
 export declare const validateBoundIntakeSignal: Validator<BoundIntakeSignal>;
+export declare const validateMigrationRequiredSignal: Validator<MigrationRequiredSignal>;
 export declare const validateOwnerCommand: Validator<OwnerCommand>;
 export declare const validateOwnerCommandDisposition: Validator<OwnerCommandDisposition>;
 export declare const validatePipelineApprovalResolved: Validator<PipelineApprovalResolved>;

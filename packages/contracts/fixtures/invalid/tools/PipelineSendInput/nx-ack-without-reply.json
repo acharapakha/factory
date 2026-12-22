@@ -1,0 +1,14 @@
+{
+  "value": {
+    "to": {
+      "variant": "run",
+      "runId": "run-2"
+    },
+    "kind": "ack",
+    "body": {
+      "variant": "ack",
+      "text": "Received."
+    }
+  },
+  "rejectedBy": "message-body-kind"
+}
