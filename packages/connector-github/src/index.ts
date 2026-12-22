@@ -6,6 +6,7 @@ import type {
   CodeHostRepo,
   CodeHostResult,
 } from "@acharapakha/factory-ports/code-host";
+import { type GitExec, gitOperations, runGit } from "./git.ts";
 import {
   apiBase,
   authFailed,
@@ -22,6 +23,7 @@ import {
 } from "./http.ts";
 import { verifyWebhook } from "./webhook.ts";
 
+export { type GitExec, runGit } from "./git.ts";
 export type { HttpTransport } from "./http.ts";
 
 export interface Credential {
@@ -39,6 +41,7 @@ export interface GitHubCodeHostOptions {
   readonly apiBaseUrl?: string;
   readonly timeoutMs?: number;
   readonly maxPages?: number;
+  readonly gitExec?: GitExec;
   readonly transport?: HttpTransport;
   readonly now?: () => number;
 }
@@ -69,7 +72,8 @@ interface Scope {
   readonly permissionSet: PermissionSet;
 }
 
-interface GitHubCodeHost extends Pick<CodeHost, "capabilities" | "health" | "verifyWebhook"> {
+interface GitHubCodeHost
+  extends Pick<CodeHost, "capabilities" | "health" | "verifyWebhook" | "pushBranch" | "probeRef"> {
   checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
   dispose(): Promise<void>;
 }
@@ -235,10 +239,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
     }
   }
 
-  async function checkAccess(
-    repo: CodeHostRepo,
-    permissionSet: PermissionSet,
-  ): Promise<CodeHostResult<CodeHostGrantedPermissions>> {
+  async function verifiedToken(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<Token>> {
     if (!base.ok) return base;
     if (!Object.hasOwn(permissions, permissionSet)) return invalid("permissionSet");
     if (!validRepo(repo.owner, repo.name)) return invalid("repo");
@@ -280,9 +281,14 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
         await revoke(entry);
         return fail({ kind: "permission_denied", reason: "Repository scope mismatch" });
       }
-      return ok(entry.grantedPermissions);
+      return ok(entry);
     }
     return authFailed("Installation token rejected after refresh");
+  }
+
+  async function checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet) {
+    const result = await verifiedToken(repo, permissionSet);
+    return result.ok ? ok(result.value.grantedPermissions) : result;
   }
 
   async function health(repo?: CodeHostRepo): Promise<CodeHostHealth> {
@@ -327,6 +333,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
       supportsBranchProtectionCheck: true,
       supportsPerRevisionEditAuthorship: false,
     }),
+    ...gitOperations(verifiedToken, options.gitExec ?? runGit, options.timeoutMs ?? 15000, now),
     health,
     checkAccess,
     dispose,
