@@ -1,11 +1,13 @@
 import { isDeepStrictEqual as same } from "node:util";
 import * as C from "@acharapakha/factory-contracts";
 import type { ProjectContext } from "../bindings.ts";
+import { StorageRefusal } from "../errors.ts";
 import { type ApprovalState, lock } from "../statements/approvals.ts";
 import * as sql from "../statements/effects.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
 import { saveApproval } from "./approvals.ts";
+import { type Reads, reads } from "./reads.ts";
 
 interface Operation {
   operationId: string;
@@ -24,15 +26,12 @@ interface Operation {
 interface Grant {
   state: ApprovalState;
   rows: sql.Invocation[];
-  notifications: {
-    kind: "notify_authorizations";
-    approvalId: string;
-    event: "approved" | "approval_denied" | "approval_expired" | "approval_voided";
-  }[];
   bindingDigest: C.Digest;
 }
 interface Draft<T> {
   operation: T | null;
+  /** Reads on this transaction. Any other repository function would abort it. */
+  readonly read: Reads;
   claim(proposal: C.EffectProposal): Promise<void>;
   lockApproval(id: string): Promise<Grant | null>;
 }
@@ -59,20 +58,10 @@ function check(op: Operation, project: string, id: string) {
     ) ||
     new Set(op.attempts.map((a) => a.request.dispatchAttemptId)).size !== op.attempts.length
   )
-    throw new Error("Invalid effect snapshot");
+    throw invalid("effect snapshot");
 }
 
-export function readEffect(ctx: ProjectContext, ref: string | { operationKey: string }) {
-  return repository(ctx).run(async (tx) => {
-    const [saved] = await tx.query(
-      sql.read,
-      typeof ref === "string" ? ref : null,
-      typeof ref === "string" ? null : ref.operationKey,
-    );
-    if (saved && saved.proposal.scope.projectId !== ctx.projectId) throw new Error("Invalid operation scope");
-    return saved ?? null;
-  });
-}
+const invalid = (detail: string) => new StorageRefusal("invalid_request", detail);
 
 async function flushGrant(tx: Tx, op: Operation, prior: Operation, before: Grant, after: Grant) {
   const { scope } = before.state;
@@ -83,12 +72,12 @@ async function flushGrant(tx: Tx, op: Operation, prior: Operation, before: Grant
     before.rows.some((old) => !after.rows.some((row) => row.stepScopeDigest === old.stepScopeDigest)) ||
     new Set(after.rows.map((row) => row.stepScopeDigest)).size !== after.rows.length
   )
-    throw new Error("Invalid approval update");
+    throw invalid("approval update");
   for (const row of after.rows) {
     const old = before.rows.find((r) => r.stepScopeDigest === row.stepScopeDigest);
     if (same(old, row)) continue;
     const entry = scope.steps.find((s) => s.stepScopeDigest === row.stepScopeDigest);
-    if (!entry || row.approvalId !== approvalId) throw new Error("scope_mismatch");
+    if (!entry || row.approvalId !== approvalId) throw new StorageRefusal("scope_mismatch");
     const { stepId, operationKey } = entry;
     const attempt = op.attempts.findLast(
       ({ request, check }) =>
@@ -104,7 +93,7 @@ async function flushGrant(tx: Tx, op: Operation, prior: Operation, before: Grant
       attempt.request.operationKey !== operationKey ||
       !same(attempt.request.scope, op.proposal.scope)
     )
-      throw new Error("Invalid dispatch attempt");
+      throw invalid("dispatch attempt");
     const ref = attempt.request.dispatchAttemptId;
     if (row.state === "reserved") {
       const c = attempt.check;
@@ -118,13 +107,13 @@ async function flushGrant(tx: Tx, op: Operation, prior: Operation, before: Grant
         op.bindingDigest !== before.bindingDigest ||
         prior.attempts.some((a) => a.request.dispatchAttemptId === ref)
       )
-        throw new Error("Invalid reservation");
+        throw invalid("reservation");
     }
     if (!(await tx.query(sql.invoke, approvalId, row.stepScopeDigest, op.operationId, stepId, row.state, ref))[0])
-      throw new Error("Invocation conflict");
+      throw new StorageRefusal("invocation_conflict");
   }
   if (!same(before.state, after.state)) {
-    if (after.state.tag !== "voided" && after.state.tag !== "consumed") throw new Error("Invalid broker decision");
+    if (after.state.tag !== "voided" && after.state.tag !== "consumed") throw invalid("broker decision");
     await saveApproval(tx, after.state);
   }
 }
@@ -137,7 +126,7 @@ export function effectTransaction<T extends Operation, R>(
   work: (draft: Draft<T>) => Promise<R>,
 ): Promise<R> {
   const project = ctx.projectId;
-  if (!C.validateId(id)) throw new Error("Invalid operation");
+  if (!C.validateId(id)) throw invalid("operation");
   return repository(ctx).run(async (tx) => {
     await tx.query(sql.serialize, project, id);
     const [stored] = await tx.query(sql.read, id, null);
@@ -153,20 +142,21 @@ export function effectTransaction<T extends Operation, R>(
           stored.steps,
         )
       )
-        throw new Error("Inconsistent operation");
+        throw invalid("inconsistent operation");
     }
     let claimed: C.EffectProposal | undefined;
     let locked: { before: Grant; after: Grant } | undefined;
     let requested: string | undefined;
     const draft: Draft<T> = {
       operation: structuredClone(prior),
+      read: reads(tx, project),
       async claim(proposal) {
-        if (claimed || proposal.scope.projectId !== project) throw new Error("Invalid command claim");
+        if (claimed || proposal.scope.projectId !== project) throw invalid("command claim");
         claimed = structuredClone(proposal);
       },
       async lockApproval(approvalId) {
         if (requested !== undefined) {
-          if (requested !== approvalId) throw new Error("Only one approval per transaction");
+          if (requested !== approvalId) throw new StorageRefusal("lock_order", "a second approval");
           return locked?.after ?? null;
         }
         requested = approvalId;
@@ -180,7 +170,7 @@ export function effectTransaction<T extends Operation, R>(
           return null;
         await tx.query(sql.lockSteps, id);
         const rows = await tx.query(sql.invocations, approvalId);
-        const before: Grant = { state: a.state, rows: [...rows], notifications: [], bindingDigest: a.bindingDigest };
+        const before: Grant = { state: a.state, rows: [...rows], bindingDigest: a.bindingDigest };
         locked = { before, after: structuredClone(before) };
         return locked.after;
       },
@@ -188,7 +178,7 @@ export function effectTransaction<T extends Operation, R>(
     const result = await work(draft);
     const op = structuredClone(draft.operation);
     if (!op) {
-      if (prior || claimed) throw new Error("Missing operation");
+      if (prior || claimed) throw invalid("missing operation");
       return result;
     }
     check(op, project, id);
@@ -199,15 +189,15 @@ export function effectTransaction<T extends Operation, R>(
       (claimed && !same(claimed, proposal)) ||
       (prior && !same({ ...prior.proposal, commandId: proposal.commandId }, proposal))
     )
-      throw new Error("idempotency_conflict");
+      throw new StorageRefusal("idempotency_conflict");
     if (
       prior &&
       prior.plan.tag !== "planned" &&
       (!same(prior.steps, steps) || prior.bindingDigest !== op.bindingDigest)
     )
-      throw new Error("Effect already started");
+      throw new StorageRefusal("operation_already_started");
     if (prior?.attempts.some((a, i) => !same(a.request, op.attempts[i]?.request)))
-      throw new Error("Lost attempt evidence");
+      throw invalid("lost attempt evidence");
     if (prior && !claimed && !locked && same(prior, op)) return result;
     if (!locked) await tx.query(sql.lockSteps, id);
     if (
@@ -225,16 +215,16 @@ export function effectTransaction<T extends Operation, R>(
         )
       )[0]
     )
-      throw new Error("idempotency_conflict");
+      throw new StorageRefusal("idempotency_conflict");
     if (
       claimed &&
       !(await tx.query(sql.claim, project, claimed.commandId, id))[0] &&
       !(await tx.query(sql.claimed, claimed.commandId, id))[0]
     )
-      throw new Error("idempotency_conflict");
+      throw new StorageRefusal("idempotency_conflict");
     for (const [i, { facts }] of steps.entries()) {
       const receipt = plan.steps.find((s) => s.stepKey === facts.stepId)?.receipt;
-      if (!receipt) throw new Error("Missing receipt");
+      if (!receipt) throw invalid("missing receipt");
       const previous = prior?.plan.steps.find((s) => s.stepKey === facts.stepId)?.receipt;
       if (receipt.tag === "dispatching" && previous?.tag !== "dispatching") {
         const entry = locked?.before.state.scope.steps.find(
@@ -247,7 +237,7 @@ export function effectTransaction<T extends Operation, R>(
           !locked.after.rows.some((r) => r.stepScopeDigest === entry.stepScopeDigest && r.state === "reserved") ||
           locked.before.rows.some((r) => r.stepScopeDigest === entry.stepScopeDigest && r.state !== "released")
         )
-          throw new Error("Missing fresh reservation");
+          throw invalid("missing fresh reservation");
       }
       await tx.query(sql.saveStep, project, id, facts.stepId, i, JSON.stringify(facts), JSON.stringify(receipt));
     }

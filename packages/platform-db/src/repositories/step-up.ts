@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ProjectContext } from "../bindings.ts";
 import { instanceProject } from "../directory.ts";
 import { clock, lockOwner, saveOwner } from "../statements/step-up.ts";
@@ -96,6 +97,7 @@ export function stepUpStore(ctx: ProjectContext) {
         const [at] = await tx.query(clock);
         if (!record(row) || !count(row.mark) || !at || at < row.mark) throw new Error("Step-up clock unavailable");
         const state = restore(row.snapshot);
+        const before = structuredClone(state);
         let value: T;
         sample = at;
         try {
@@ -104,6 +106,8 @@ export function stepUpStore(ctx: ProjectContext) {
           sample = undefined;
         }
         const result = await value;
+        // A call that changed nothing leaves no trace, so a check at a wrong time cannot lock the owner out.
+        if (isDeepStrictEqual(before, state)) return result;
         const snapshot = JSON.stringify({
           ...state,
           pending: Object.fromEntries(state.pending),

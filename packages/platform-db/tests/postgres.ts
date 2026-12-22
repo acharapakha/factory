@@ -2507,13 +2507,18 @@ import { after } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import * as C from "@acharapakha/factory-contracts";
 import { approvalScopeDigest, stepScopeDigest } from "@acharapakha/factory-contracts/digest";
+import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { approvalPolicy, effectMachines, localProof, postgresStepUpConformance } from "@acharapakha/factory-testkit";
 import {
   effectTransaction,
+  type Reads,
   readApproval,
   readEffect,
   readReleaseReceipt,
+  readTogether,
   recordApproval,
+  StorageError,
+  StorageRefusal,
   stepUpStore,
 } from "../src/index.ts";
 
@@ -2647,19 +2652,26 @@ test("approval waiters and successors stay with one item and project", async (t)
       await area.open({ scope, waiter: run, bindingDigest, bundle: { operationKey, items: [], labels: clear } });
       return { result: true };
     }),
-    /Invalid approval/,
+    /invalid_request: approval/,
   );
-  await assert.rejects(open(altered, run), /invalid ApprovalScope/);
-  await assert.rejects(open({ ...scope, scopeDigest: digest("substitution") }, run), /Invalid approval/);
-  await assert.rejects(open(scope, { ...run, assignmentId: "" }), /Invalid approval waiter/);
+  await assert.rejects(open(altered, run), /invalid_request: approval/);
+  await assert.rejects(open({ ...scope, scopeDigest: digest("substitution") }, run), /invalid_request: approval/);
+  await assert.rejects(open(scope, { ...run, assignmentId: "" }), /invalid_request: approval waiter/);
   await open(scope, run);
   assert.equal(await readApproval(await context(p2), "old"), null);
   assert.deepEqual((await readApproval(ctx, "old"))?.waiter, run);
-  await assert.rejects(open(gateScope("new"), itemWait, "old"), /Invalid predecessor/);
+  await assert.rejects(open(gateScope("new"), itemWait, "old"), /approval_conflict/);
+  const pendingOld = await readApproval(ctx, "old");
+  assert.equal(pendingOld?.voidedAt, null);
   await write(async ({ area }) => ({ result: await area.close("old", "digest_changed") }));
-  await assert.rejects(open(gateScope("new"), { ...itemWait, itemId: "other" }, "old"), /Invalid predecessor/);
+  // The owner can later see why and when the question went away.
+  const voided = await readApproval(ctx, "old");
+  assert.ok(voided?.state.tag === "voided" && voided.voidedAt !== null);
+  assert.equal(voided.state.cause, "digest_changed");
+  assert.ok(Math.abs(voided.voidedAt - Date.now()) < 60_000);
+  await assert.rejects(open(gateScope("new"), { ...itemWait, itemId: "other" }, "old"), /approval_conflict/);
   await open(gateScope("new"), itemWait, "old");
-  await assert.rejects(open(gateScope("fork"), itemWait, "old"), /Invalid predecessor/);
+  await assert.rejects(open(gateScope("fork"), itemWait, "old"), /approval_conflict/);
   assert.equal((await readApproval(ctx, "old"))?.successorApprovalId, "new");
   assert.equal((await readApproval(ctx, "new"))?.previousApprovalId, "old");
   const receipt = {
@@ -2675,7 +2687,7 @@ test("approval waiters and successors stay with one item and project", async (t)
       await area.release("copy", body);
       return { result: true };
     });
-  await assert.rejects(release({ ...receipt, audience: digest("other") }), /Invalid release receipt/);
+  await assert.rejects(release({ ...receipt, audience: digest("other") }), /invalid_request: release receipt/);
   await release(receipt);
   await assert.rejects(release({ ...receipt, sourceLabels: clear }), TransactionError);
   assert.deepEqual(await readReleaseReceipt(ctx, "copy"), receipt);
@@ -2697,7 +2709,7 @@ test("one owner session may spend a matching approval proof once before expiry",
   await open(scope);
   await assert.rejects(
     write(async ({ area }) => ({ result: await area.issue("bad", { ...subject, expectedDigest: digest("wrong") }) })),
-    /Invalid challenge subject/,
+    /invalid_request: challenge subject/,
   );
   await write(issue);
   const other = proofChannels("different-owner");
@@ -2725,7 +2737,7 @@ test("one owner session may spend a matching approval proof once before expiry",
   const race = await Promise.allSettled([write(approve), write(approve)]);
   assert.equal(race.filter((r) => r.status === "fulfilled").length, 1);
   assert.equal((await readApproval(ctx, "consent"))?.state.tag, "approved");
-  await assert.rejects(write(approve), /challenge_closed/);
+  await assert.rejects(write(approve), /invalid_transition/);
   const late = gateScope("late");
   await open(late);
   await write(proofFor(late).issue);
@@ -2737,77 +2749,8 @@ test("one owner session may spend a matching approval proof once before expiry",
   await owner.query("commit");
   await assert.rejects(write(proofFor(late).approve), /challenge_expired/);
   await write(async ({ area }) => ({ result: await area.close("late", "revoked") }));
-  await assert.rejects(write(proofFor(late).approve), /challenge_closed/);
+  await assert.rejects(write(proofFor(late).approve), /late_answer/);
   assert.equal((await readApproval(ctx, "late"))?.state.tag, "voided");
-});
-
-// Identical citation IDs in another tenant, third-party quotes and a changed setting cannot support this grant.
-test("privileged grants require the cited local owner text and bound command", async (t) => {
-  const { client, context } = await desk(t, "grant-owner");
-  const citations: C.Citation[] = [];
-  for (const projectId of [p1, p2, "_instance"]) {
-    const ctx = await context(projectId);
-    const write = deskWrite(ctx, client);
-    const cite = async (citationId: string, kind: C.Citation["kind"], labels: C.Labels) => {
-      const text = `${projectId}:${citationId}`;
-      const c: C.Citation = {
-        projectId,
-        citationId,
-        kind,
-        actor: client.actor,
-        channel: "cli",
-        text,
-        textDigest: digestBytes(Buffer.from(text)),
-        receivedAt: now,
-        labels,
-        provenanceRef: `cite-${citationId}`,
-      };
-      await recordCitation(ctx, identity(`record-${citationId}`), c, {
-        ...observation.provenance,
-        producer: client.actor,
-        sourceKind: "owner",
-        provenanceId: c.provenanceRef,
-        labels,
-      });
-      return c;
-    };
-    const local = await cite("grant-cite", "owner_verbatim", clear);
-    const quoted = await cite("grant-quote", "quoted_third_party", marked);
-    for (const c of [quoted, local]) {
-      const challengeId = `grant-${c.citationId}`;
-      const targetCommandId = command(`write-${c.citationId}`);
-      const subject = {
-        variant: "privileged_grant",
-        operation: projectId === "_instance" ? "UpdateUserSettings" : "UpdateProjectSettings",
-        targetCommandId,
-        expectedDigest: digest([projectId, c.citationId]),
-        citationRef: c.citationId,
-        keyId: "observability.capture_content",
-        valueDigest: digest(true),
-      } as const;
-      const proof = {
-        challengeId,
-        approvalId: targetCommandId,
-        aggregateDigest: subject.expectedDigest,
-        method: "recovery",
-      } as const;
-      await write(async ({ area }) => ({ result: await area.issue(challengeId, subject) }));
-      const grant = (citation: C.Citation, valueDigest = subject.valueDigest) =>
-        write(async ({ area }) => {
-          await area.grant("privilege", { ...subject, valueDigest }, citation, proof);
-          return { result: true };
-        });
-      if (c === quoted) {
-        await assert.rejects(grant(c), /Invalid grant citation/);
-        continue;
-      }
-      for (const foreign of citations) await assert.rejects(grant(foreign), /Invalid grant citation/);
-      await assert.rejects(grant(c, digest(false)), /challenge_closed/);
-      await grant(c);
-      await assert.rejects(grant(c), /challenge_closed/);
-      citations.push(c);
-    }
-  }
 });
 
 // Fresh pools and connector instances must share the same replay set, attempt budget and lock deadline.
@@ -2885,18 +2828,125 @@ test("step-up survives restart and refuses a regressing database clock", async (
     ok: false,
     error: { ...locked.error, notifyOwner: false },
   });
-  await owner.query("begin");
-  await owner.query(`set local app.project_id='${instance}'`);
-  await owner.query("update public.step_up_store set high_water=high_water+3600000 where owner_id=decode($1,'hex')", [
-    key(client.actor),
-  ]);
-  await owner.query("commit");
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await owner.query(`set app.project_id='${instance}'`);
+  const stored = async (who: ActorRef) =>
+    (
+      await owner.query("select xmin,high_water,snapshot from public.step_up_store where owner_id=decode($1,'hex')", [
+        key(who),
+      ])
+    ).rows[0];
+  // A health check on the database clock writes nothing, so a wrong reading during one cannot stay behind.
+  const settled = await stored(client.actor);
+  assert.equal((await four.port.health()).status, "ok");
+  assert.deepEqual(await stored(client.actor), settled);
+  const spare = proofChannels("restart-spare");
+  await enrol(owner, spare.actor, [[instance, "owner"]]);
+  const spareDb = openRepositories({ ...appConfig, max: 2, ready: { open: true } });
+  t.after(() => spareDb.close());
+  const spareScope = await spareDb.resolveScope(spare, "_instance");
+  assert.ok(spareScope.ok);
+  const sparePort = localProof(stepUpStore(spareScope.value));
+  assert.equal((await sparePort.health()).status, "ok");
+  assert.equal(await stored(spare.actor), undefined);
+  const spend = async () => {
+    const opened = await sparePort.challenge("spare", "review");
+    assert.ok(opened.ok);
+    return sparePort.verify(opened.value, "fixture-recovery-one", "review");
+  };
+  assert.ok((await spend()).ok);
+
+  // As if both owners had used step-up while the clock was an hour ahead.
+  const jump = `update public.step_up_store set high_water=high_water+3600000,snapshot=snapshot||jsonb_build_object(
+    'lastWall',(snapshot->>'lastWall')::bigint+3600000,'lastTick',(snapshot->>'lastTick')::bigint+3600000,
+    'unlockTick',case when snapshot->>'unlockTick'='0' then 0 else (snapshot->>'unlockTick')::bigint+3600000 end)
+    where owner_id=decode($1,'hex')`;
+  for (const who of [client.actor, spare.actor]) await owner.query(jump, [key(who)]);
   assert.equal((await four.port.health()).status, "unavailable");
   assert.deepEqual(await four.port.challenge("third", "review"), { ok: false, error: { kind: "unavailable" } });
   assert.deepEqual(await four.port.verify(other.value, "", "review"), { ok: false, error: { kind: "unavailable" } });
-  const app = await login("factory_app");
-  t.after(() => app.end());
+  // The way out is the database owner's alone. It keeps the lock and the used codes, and works only after a jump.
+  const rebase = "select public.rebase_step_up(decode($1,'hex')) as done";
+  await assert.rejects(app.query(rebase, [key(client.actor)]), { code: "42501" });
+  for (const who of [client.actor, spare.actor]) {
+    assert.equal((await owner.query(rebase, [key(who)])).rows[0]?.done, true);
+    assert.equal((await owner.query(rebase, [key(who)])).rows[0]?.done, false);
+  }
+  const still = await four.port.challenge("third", "review");
+  assert.ok(!still.ok && still.error.kind === "locked");
+  assert.deepEqual(await spend(), { ok: false, error: { kind: "invalid_code", attemptsLeft: 4 } });
   await assert.rejects(app.query("select snapshot from public.step_up_store"), { code: "42501" });
+});
+
+/** Queues the calls behind a held approval row in the given order, then lets them go. */
+async function raceOnApproval(owner: Client, approvalId: string, calls: readonly (() => Promise<unknown>)[]) {
+  await owner.query("begin");
+  await owner.query(`set local app.project_id='${p1}'`);
+  await owner.query("select from public.approvals where approval_id=$1 for update", [approvalId]);
+  const running = [];
+  try {
+    for (const call of calls) {
+      running.push(call().then(ok, err<unknown>));
+      const waiting = "select count(*)::int as n from pg_locks where not granted";
+      const deadline = Date.now() + 3500;
+      while ((await owner.query(waiting)).rows[0]?.n !== running.length)
+        assert.ok(Date.now() < deadline, "a racing call did not reach the approval");
+    }
+  } finally {
+    await owner.query("commit");
+  }
+  return Promise.all(running);
+}
+
+// A row locked after the labels, or a second approval, could deadlock. A withdrawal must beat a simultaneous answer.
+test("approval storage locks in one order and lets one of two racing decisions win", async (t) => {
+  const { client, owner, context } = await desk(t, "race-owner");
+  const ctx = await context(p1);
+  const write = deskWrite(ctx, client);
+  const open = (approvalId: string) =>
+    write(async ({ area }) => {
+      await area.open({ scope: gateScope(approvalId), waiter: itemWait, bindingDigest });
+      return { result: true };
+    });
+  for (const id of ["order-one", "order-two", "race-close", "race-answer"]) await open(id);
+  const order = (error: unknown) => error instanceof StorageRefusal && error.final && error.code === "lock_order";
+  await assert.rejects(
+    write(async ({ area, labelCursor }) => {
+      await labelCursor();
+      return { result: await area.close("order-one", "revoked") };
+    }),
+    order,
+  );
+  await assert.rejects(
+    write(async ({ area }) => {
+      await area.close("order-two", "revoked");
+      return { result: await area.close("order-one", "revoked") };
+    }),
+    order,
+  );
+  assert.equal((await readApproval(ctx, "order-two"))?.state.tag, "pending");
+  await write(async ({ area, labelCursor }) => {
+    await area.close("order-one", "revoked");
+    return { result: await labelCursor() };
+  });
+
+  for (const [id, withdrawFirst] of [
+    ["race-close", true],
+    ["race-answer", false],
+  ] as const) {
+    const { issue, approve } = proofFor(gateScope(id));
+    await write(issue);
+    const close = () => write(async ({ area }) => ({ result: await area.close(id, "revoked") }));
+    const answer = () => write(approve);
+    const [first, second] = await raceOnApproval(owner, id, withdrawFirst ? [close, answer] : [answer, close]);
+    assert.ok(first?.ok);
+    if (withdrawFirst) assert.ok(!second?.ok && second?.error instanceof StorageRefusal);
+    if (withdrawFirst && !second?.ok) assert.match(String(second?.error), /late_answer/);
+    const saved = await readApproval(ctx, id);
+    assert.ok(saved?.state.tag === "voided" && saved.state.cause === "revoked");
+    assert.equal(saved.approver === null, withdrawFirst);
+  }
 });
 
 // The suite supplies its own deterministic clocks while all credential state goes through PostgreSQL.
@@ -3086,9 +3136,9 @@ test("approval reservations serialize per step and settle only on definite resul
         grant.state = result.value.state;
       }
     });
-  await assert.rejects(reserve("first"), /Invocation conflict/);
+  await assert.rejects(reserve("first"), /invocation_conflict/);
   await write(approve);
-  await assert.rejects(reserve("first", true), /Missing fresh reservation/);
+  await assert.rejects(reserve("first", true), /missing fresh reservation/);
   const race = await Promise.allSettled([reserve("first"), reserve("first")]);
   assert.equal(race.filter((r) => r.status === "fulfilled").length, 1);
   assert.ok(race.some((r) => r.status === "rejected" && r.reason.message === "at_limit"));
@@ -3096,7 +3146,7 @@ test("approval reservations serialize per step and settle only on definite resul
     change((op) => {
       op.bindingDigest = digest("stale");
     }),
-    /already started/,
+    /operation_already_started/,
   );
   await settle("first", false);
   await Promise.all([reserve("first"), reserve("second")]);
@@ -3104,7 +3154,7 @@ test("approval reservations serialize per step and settle only on definite resul
     change((_, grant) => {
       grant.state = { tag: "consumed", scope };
     }),
-    /Incomplete approval/,
+    /approval_incomplete/,
   );
   await settle("first", true);
   assert.equal((await readApproval(ctx, approvalId))?.state.tag, "approved");
@@ -3113,14 +3163,14 @@ test("approval reservations serialize per step and settle only on definite resul
     change((_, grant) => {
       for (const r of grant.rows) if (r.state === "consumed") r.state = "released";
     }),
-    /Invocation conflict/,
+    /invocation_conflict/,
   );
   await change((op) => moveProof(op, "second", { type: "call_ambiguous" }));
   await assert.rejects(
     change((_, grant) => {
       for (const r of grant.rows) if (r.state === "reserved") r.state = "released";
     }),
-    /Invocation conflict/,
+    /invocation_conflict/,
   );
   await assert.rejects(reserve("second"), /at_limit/);
   await change((op, grant) => {
@@ -3162,6 +3212,59 @@ test("approval reservations serialize per step and settle only on definite resul
   const app = await login("factory_app");
   t.after(() => app.end());
   await assert.rejects(app.query("update public.step_invocations set state='released'"), { code: "42501" });
+});
+
+// A resolver may read only on the operation's own transaction. The gate must not mix two commits in one assessment.
+test("reads inside an effect transaction and in one snapshot see one state", async (t) => {
+  const { client, context } = await desk(t, "read-owner");
+  const ctx = await context(p1);
+  const write = deskWrite(ctx, client);
+  const refuse = () => assert.fail("no operation is stored");
+  const inside = <T>(work: (read: Reads) => Promise<T>) =>
+    effectTransaction(ctx, "read-only", refuse, (d) => work(d.read));
+  const [known] = await readLedger(ctx, 0, 1);
+  assert.deepEqual(
+    await inside(async (read) => [
+      await read.item("missing"),
+      await read.stageOutputs("missing"),
+      await read.settingsLayer({ layer: "project", subjectId: p1 }),
+      (await read.ledger(0, 1))[0],
+    ]),
+    [null, [], (await readSettingsLayer(ctx, { layer: "project", subjectId: p1 })) ?? null, known],
+  );
+  await assert.rejects(
+    inside(() => readLedger(ctx, 0, 1)),
+    code("rejected"),
+  );
+
+  const scope = gateScope("snapshot");
+  await write(async ({ area }) => {
+    await area.open({ scope, waiter: itemWait, bindingDigest });
+    return { result: true };
+  });
+  const close = outside.bind(null, () =>
+    write(async ({ area }) => ({ result: await area.close("snapshot", "revoked") })),
+  );
+  const seen = await readTogether(ctx, async (read) => {
+    const before = await read.approval("snapshot");
+    await close();
+    return [before?.state.tag, (await read.approval("snapshot"))?.state.tag];
+  });
+  assert.deepEqual(seen, ["pending", "pending"]);
+  assert.equal((await readApproval(ctx, "snapshot"))?.state.tag, "voided");
+
+  // Losing the connection is an outage. A caller that took it for a lasting refusal would give up the operation.
+  const root = await login("factory");
+  t.after(() => root.end());
+  const lost = inside(async (read) => {
+    await outside(() =>
+      root.query(
+        "select pg_terminate_backend(pid) from pg_stat_activity where usename='factory_app' and state='idle in transaction'",
+      ),
+    );
+    return read.item("missing");
+  });
+  await assert.rejects(lost, (e) => e instanceof StorageError && e.code === "unavailable" && !e.final);
 });
 
 // Session and channel storage

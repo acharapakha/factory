@@ -3,7 +3,7 @@ import * as C from "@acharapakha/factory-contracts";
 import { verifyApprovalScopeDigest } from "@acharapakha/factory-contracts/digest";
 import type { Instant, Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
-import { instanceProject } from "../directory.ts";
+import { type RefusalCode, StorageRefusal } from "../errors.ts";
 import * as sql from "../statements/approvals.ts";
 import { clock } from "../statements/step-up.ts";
 import { principalKey, type Tx } from "../transaction.ts";
@@ -12,16 +12,15 @@ import { recordActivityWith, repository } from "./activity.ts";
 type Binding = { challengeId: string; approvalId: string; aggregateDigest: string };
 type Proof = Binding & ({ method: "recovery" } | { method: "totp"; timeStep: number });
 type Challenge = Binding & { issuedAt: Instant; expiresAt: Instant };
-type Subject =
-  | { variant: "approval"; approvalId: string; expectedDigest: C.Digest }
-  | (Extract<C.IssueSettingsChallenge | C.IssueInstanceSettingsChallenge, { variant: "privileged_grant" }> & {
-      keyId: C.SettingsKey;
-      valueDigest: C.Digest;
-    });
+interface Subject {
+  variant: "approval";
+  approvalId: string;
+  expectedDigest: C.Digest;
+}
 type Event =
   | { type: "approve"; expectedDigest: C.Digest; approver: { eligible: boolean; stepUpVerified: boolean } }
   | { type: "deny" | "ttl_elapsed" | NonNullable<C.ApprovalView["voidCause"]> };
-type Transition<S> = Result<{ state: S }, { rejected: string }>;
+type Transition<S> = Result<{ state: S }, { rejected: RefusalCode }>;
 interface Policy {
   approval(state: sql.ApprovalState, event: Event): Transition<sql.ApprovalState>;
   issueChallenge(input: Omit<Challenge, "expiresAt">): { tag: string; challenge: Challenge };
@@ -36,6 +35,9 @@ interface Opening {
   waiter: sql.Waiter;
   previousApprovalId?: string;
   bundle?: C.ApprovalEvidenceBundle;
+}
+function refuse(code: RefusalCode, detail?: string): never {
+  throw new StorageRefusal(code, detail);
 }
 function instant(n: number): n is Instant {
   return Number.isSafeInteger(n) && n >= 0;
@@ -53,13 +55,20 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
       repo.principalScopeId !== client.principalScopeId ||
       !isDeepStrictEqual(repo.actor, client.actor)
     )
-      throw new Error("Invalid challenge owner");
+      refuse("invalid_request", "challenge owner");
     return [key, client.principalScopeId, client.sessionId] as const;
   }
   return (tx: Tx, project: string) => {
+    // Two approvals locked in either order could deadlock, so an activity locks one besides those it opened itself.
+    const opened = new Set<string>();
+    let held: string | undefined;
     async function lockApproval(id: string) {
+      if (!opened.has(id)) {
+        if (held !== undefined && held !== id) refuse("lock_order", "a second approval");
+        held = id;
+      }
       const [current] = await tx.query(sql.lock, id);
-      if (!current) throw new Error("Unknown approval");
+      if (!current) refuse("unknown_approval");
       return current.state;
     }
     async function use(subject: Subject, commandId: string, proof: Proof) {
@@ -70,18 +79,18 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         JSON.stringify(subject),
         subject.expectedDigest,
       );
-      if (!saved || !instant(saved.issuedAt) || !instant(saved.expiresAt)) throw new Error("challenge_closed");
+      if (!saved || !instant(saved.issuedAt) || !instant(saved.expiresAt)) refuse("challenge_closed");
       const [at] = await tx.query(clock);
       if (!at) throw new Error("Clock unavailable");
       const challenge = {
         challengeId: proof.challengeId,
-        approvalId: subject.variant === "approval" ? subject.approvalId : subject.targetCommandId,
+        approvalId: subject.approvalId,
         aggregateDigest: subject.expectedDigest,
         issuedAt: saved.issuedAt,
         expiresAt: saved.expiresAt,
       };
       const result = policy.stepUpTransition({ tag: "issued", challenge }, { type: "proof_received", proof, at });
-      if (!result.ok) throw new Error(result.error.rejected);
+      if (!result.ok) refuse(result.error.rejected);
       if (
         result.value.state.tag !== "verified" ||
         !(
@@ -94,8 +103,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
           )
         )[0]
       )
-        throw new Error("challenge_closed");
-      return at;
+        refuse("challenge_closed");
     }
     return {
       async open(input: Opening) {
@@ -104,10 +112,11 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         if (
           !isDeepStrictEqual(sql.waiter(w.itemId, run?.runId ?? null, run?.assignmentId ?? null), w) ||
           !C.validateDigest(bindingDigest) ||
+          !C.validateApprovalScope(scope) ||
           !verifyApprovalScopeDigest(scope) ||
           (bundle !== undefined && !sql.validBundle(bundle, scope, project))
         )
-          throw new Error("Invalid approval");
+          refuse("invalid_request", "approval");
         if (previousApprovalId !== undefined) await lockApproval(previousApprovalId);
         if (
           !(
@@ -125,96 +134,65 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
             )
           )[0]
         )
-          throw new Error("Invalid predecessor or duplicate approval");
+          refuse("approval_conflict", "invalid predecessor or duplicate approval");
+        opened.add(scope.approvalId);
       },
       async issue(challengeId: string, input: Subject) {
-        const subject = structuredClone(input);
-        const id = subject.variant === "approval" ? subject.approvalId : null;
-        if (!C.validateId(challengeId) || !C.validateDigest(subject.expectedDigest))
-          throw new Error("Invalid challenge");
-        if (subject.variant === "approval") {
-          const state = await lockApproval(subject.approvalId);
-          if (state.tag !== "pending" || state.scope.scopeDigest !== subject.expectedDigest)
-            throw new Error("Invalid challenge subject");
-        } else {
-          const { keyId, valueDigest, ...request } = subject;
-          if (
-            !C.validateSettingsKey(keyId) ||
-            !C.validateDigest(valueDigest) ||
-            !(project === instanceProject
-              ? C.validateIssueInstanceSettingsChallenge(request)
-              : C.validateIssueSettingsChallenge(request))
-          )
-            throw new Error("Invalid grant subject");
-        }
+        const { variant, approvalId, expectedDigest } = input;
+        if (!C.validateId(challengeId) || variant !== "approval") refuse("invalid_request", "challenge");
+        const subject: Subject = { variant, approvalId, expectedDigest };
+        const state = await lockApproval(approvalId);
+        if (state.tag !== "pending" || state.scope.scopeDigest !== expectedDigest)
+          refuse("invalid_request", "challenge subject");
         const [issuedAt] = await tx.query(clock);
         if (!issuedAt) throw new Error("Clock unavailable");
-        const result = policy.issueChallenge({
+        const { challenge } = policy.issueChallenge({
           challengeId,
-          approvalId: subject.variant === "approval" ? subject.approvalId : subject.targetCommandId,
-          aggregateDigest: subject.expectedDigest,
+          approvalId,
+          aggregateDigest: expectedDigest,
           issuedAt,
         });
         await tx.query(
           sql.issue,
           project,
           challengeId,
-          id,
+          approvalId,
           ...owner(),
           JSON.stringify(subject),
-          subject.expectedDigest,
+          expectedDigest,
           issuedAt,
-          result.challenge.expiresAt,
+          challenge.expiresAt,
         );
-        return result.challenge.expiresAt;
+        return challenge.expiresAt;
       },
       async decide(input: C.ApprovalResponse, eligible: boolean, evidence?: Proof) {
         const response = structuredClone(input);
         const proof = structuredClone(evidence);
         if (!C.validateApprovalResponse(response) || response.stepUpEvidenceRef !== proof?.challengeId)
-          throw new Error("Invalid decision");
+          refuse("invalid_request", "decision");
         const { approvalId, expectedDigest, commandId } = response;
         const state = await lockApproval(approvalId);
-        if (state.scope.scopeDigest !== expectedDigest) throw new Error("digest_mismatch");
-        if (proof && state.tag !== "pending") throw new Error("challenge_closed");
-        if (proof) await use({ variant: "approval", approvalId, expectedDigest }, commandId, proof);
+        // The machine speaks first, so its own refusal reaches the caller. The proof is checked before anything is saved.
         const result = policy.approval(
           state,
           response.decision === "approve"
             ? { type: "approve", expectedDigest, approver: { eligible, stepUpVerified: !!proof } }
             : { type: "deny" },
         );
-        if (!result.ok) throw new Error(result.error.rejected);
+        if (!result.ok) refuse(result.error.rejected);
+        if (proof) await use({ variant: "approval", approvalId, expectedDigest }, commandId, proof);
         await saveApproval(tx, result.value.state, repo.actor, response);
         return result.value.state.tag;
       },
       async close(approvalId: string, type: "ttl_elapsed" | NonNullable<C.ApprovalView["voidCause"]>) {
         const result = policy.approval(await lockApproval(approvalId), { type });
-        if (!result.ok) throw new Error(result.error.rejected);
+        if (!result.ok) refuse(result.error.rejected);
         await saveApproval(tx, result.value.state);
         return result.value.state.tag;
       },
-      async grant(
-        grantId: string,
-        input: Extract<Subject, { variant: "privileged_grant" }>,
-        citation: C.Citation,
-        evidence: Proof,
-      ) {
-        const [subject, c, proof] = structuredClone([input, citation, evidence] as const);
-        if (
-          !C.validateId(grantId) ||
-          !C.validateCitation(c) ||
-          c.citationId !== subject.citationRef ||
-          c.projectId !== (project === instanceProject ? "_instance" : project)
-        )
-          throw new Error("Invalid grant citation");
-        await use(subject, subject.targetCommandId, proof);
-        if (!(await tx.query(sql.grant, grantId, proof.challengeId, JSON.stringify(c)))[0])
-          throw new Error("Invalid grant citation");
-      },
       async release(receiptId: string, body: C.ReleaseReceipt) {
         if (!C.validateId(receiptId) || !C.validateReleaseReceipt(body) || C.checkRules(body).length)
-          throw new Error("Invalid release receipt");
+          refuse("invalid_request", "release receipt");
         await tx.query(sql.release, project, receiptId, JSON.stringify(body));
       },
     };
@@ -239,7 +217,7 @@ export async function saveApproval(
       )
     )[0]
   )
-    throw new Error("Incomplete approval");
+    refuse("approval_incomplete");
 }
 type RecordApproval = ReturnType<typeof recordActivityWith<ReturnType<ReturnType<typeof bind>>>>;
 export function recordApproval(
@@ -251,7 +229,7 @@ export function recordApproval(
 ) {
   const client = structuredClone(principal);
   const { actor } = repository(ctx);
-  return recordActivityWith(bind(ctx, policy, client))(
+  return recordActivityWith(bind(ctx, policy, client), "area_first")(
     ctx,
     {
       ...request,
@@ -264,9 +242,6 @@ export function recordApproval(
     },
     write,
   );
-}
-export function readApproval(ctx: ProjectContext, approvalId: string) {
-  return repository(ctx).run(async (tx) => (await tx.query(sql.read, approvalId))[0] ?? null);
 }
 export function readReleaseReceipt(ctx: ProjectContext, id: string) {
   return repository(ctx).run(async (tx) => (await tx.query(sql.receipt, id))[0] ?? null);

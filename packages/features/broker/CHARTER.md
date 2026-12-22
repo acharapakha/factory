@@ -7,7 +7,7 @@ imports: []
 external: []
 entries: ["./activities"]
 activities:
-  imports: [contracts, kernel, domain-effects, domain-policy, ports/code-host]
+  imports: [contracts, kernel, domain-effects, domain-policy, platform-db, ports/code-host]
   implements:
     - effect.dispatch.v1
     - effect.probe.v1

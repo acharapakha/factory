@@ -5,8 +5,10 @@ purpose: Plan a ship operation, bind evidence for owner review and record the pr
 owner: core
 imports: []
 entries: ["./activities"]
+tables:
+  owns: [ship_records]
 activities:
-  imports: [contracts, domain-decisions, domain-policy, ports/code-host]
+  imports: [contracts, domain-decisions, domain-policy, platform-db, ports/code-host]
   implements:
     - gate.assess.v1
     - gate.planShip.v1
