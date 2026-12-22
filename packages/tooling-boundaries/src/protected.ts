@@ -14,6 +14,7 @@ export const PROTECTED_GLOBS = [
   "packages/domain-policy/**",
   ".dependency-cruiser.cjs",
   "biome.json",
+  "pnpm-workspace.yaml",
   "packages/contracts/schemas/**",
   "packages/contracts/published/**",
   "packages/contracts/scripts/frozen.ts",
@@ -99,7 +100,9 @@ function fence(text: string): string {
 
 /**
  * The job summary for C10, as Markdown: every protected path changed between `base` and
- * HEAD, then the diff of the generated files (the effective rule change). `base` must be a revision, not an option.
+ * HEAD, then the diff of the generated files. The import rules are in no generated file (C3
+ * builds them from the charters), so the summary points at the charters for those. `base` must
+ * be a revision, not an option.
  */
 export function protectedSummary(root: string, base: string): string {
   if (base.startsWith("-")) throw new Error(`--base ${base} is not a revision`);
@@ -121,6 +124,8 @@ export function protectedSummary(root: string, base: string): string {
     fence(list),
     "",
     "### Generated diff",
+    "",
+    "Import rules are not in this diff: check C3 builds them from the charters, so review any charter listed above for them.",
     "",
   );
   let diff = git(root, ["diff", "--no-renames", "--end-of-options", base, "HEAD", "--", GENERATED_DIR]);

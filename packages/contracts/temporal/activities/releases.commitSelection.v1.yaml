@@ -1,0 +1,17 @@
+id: releases.commitSelection.v1
+kind: activity
+execution: control
+owner: promotion
+callers:
+  - promotion.PromotionWorkflow
+input: urn:factory:releases:CommitSelectionRequest:1
+output: urn:factory:releases:SelectionCommit:1
+identity: commandId
+authority: workflowControl
+evidence:
+  - SelectionCommitted
+failures:
+  - invalid_request
+  - stale_revision
+lifecycle: draft
+version: 1.0.0

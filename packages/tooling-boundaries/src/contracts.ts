@@ -163,6 +163,12 @@ function readSchemas(root: string, contracts: Unit): Map<string, unknown> {
     if (schemas.has(id)) throw new Unreadable(file, `repeats the schema id ${id}`);
     schemas.set(id, schema);
   }
+  if (lstatSync(join(root, `${contracts.dir}/settings/keys.yaml`), { throwIfNoEntry: false }) !== undefined) {
+    for (const name of ["SettingsKey", "SettingsLayer", "SettingsApplyPoint"]) {
+      const id = `urn:factory:settings:${name}:1`;
+      if (!schemas.has(id)) schemas.set(id, { $id: id, type: "string" });
+    }
+  }
   return schemas;
 }
 
@@ -458,7 +464,7 @@ export function checkContracts(root: string, units: readonly Unit[]): Finding[] 
         file,
         `${id} is implemented by ${claimed.join(" and ")}. Keep it in ${declaration.owner} only`,
       );
-    else if (!owners.has(declaration.owner))
+    else if (features.length > 0 && !owners.has(declaration.owner))
       add(
         "wrong-implementer",
         file,
