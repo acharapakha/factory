@@ -1,0 +1,17 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:ResolutionScope:1
+title: ResolutionScope
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of releases.resolveRuntime.v1: one runtime selection at a stage or session boundary, against the item's manifest. A session selection names its assignment.
+type: object
+additionalProperties: false
+required: [projectId, itemId, traversalId, itemManifestRef, boundary]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  traversalId: { $ref: "urn:factory:common:Id:1" }
+  itemManifestRef: { $ref: "urn:factory:common:Id:1" }
+  boundary: { type: string, enum: [stage, session] }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }

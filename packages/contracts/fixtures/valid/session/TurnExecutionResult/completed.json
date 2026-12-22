@@ -1,0 +1,23 @@
+{
+  "value": {
+    "variant": "completed",
+    "logicalTurn": {
+      "projectId": "proj-1",
+      "assignmentId": "asg-1",
+      "logicalTurnSeq": 7
+    },
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 3
+    },
+    "journalRef": "jr-1",
+    "journalDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "wipCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "consumedDeliveryIds": ["dl-1"],
+    "stagedRequests": [],
+    "stopReason": "end",
+    "turnOutcome": "continue",
+    "usageRef": "use-1"
+  }
+}

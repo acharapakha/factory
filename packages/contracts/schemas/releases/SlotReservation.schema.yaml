@@ -1,0 +1,32 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:SlotReservation:1
+title: SlotReservation
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The result of releases.reserveBuildSlots.v1: every slot reserved, or a typed wait while the live builds of a family are at their limit.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, reservationId, families]
+    properties:
+      variant: { const: reserved }
+      reservationId: { $ref: "urn:factory:common:Id:1" }
+      families:
+        {
+          type: array,
+          minItems: 1,
+          items: { type: string, pattern: "^[a-z][a-z0-9-]*$" },
+          uniqueItems: true,
+          x-factory-set: true,
+        }
+  - type: object
+    additionalProperties: false
+    required: [variant, reason, blockingReleaseRefs]
+    properties:
+      variant: { const: waiting }
+      reason: { type: string, enum: [slots_exhausted] }
+      blockingReleaseRefs:
+        { type: array, minItems: 1, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }

@@ -1,0 +1,10 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "admissionId": "adm-1",
+    "workType": "Feature",
+    "riskRef": "risk-1"
+  },
+  "rejectedBy": "schema"
+}

@@ -1,0 +1,15 @@
+{
+  "value": {
+    "variant": "provision_failed",
+    "failingCheck": "image_pull",
+    "problem": {
+      "type": "urn:factory:problem:POLICY_STORE_UNAVAILABLE",
+      "title": "Policy store unavailable",
+      "status": 503,
+      "code": "POLICY_STORE_UNAVAILABLE",
+      "retryable": true,
+      "correlationId": "corr-8",
+      "retryAfterMs": 5000
+    }
+  }
+}

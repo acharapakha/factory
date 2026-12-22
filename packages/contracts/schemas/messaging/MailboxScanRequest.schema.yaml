@@ -1,0 +1,24 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:MailboxScanRequest:1
+title: MailboxScanRequest
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of messaging.scanMailbox.v1: a scan at a turn start, under the current fence, or the periodic mailbox repair of a project.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, logicalTurn, fence]
+    properties:
+      variant: { const: turn_start }
+      logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+      fence: { $ref: "urn:factory:common:Fence:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, projectId, asOf]
+    properties:
+      variant: { const: repair }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
+      asOf: { $ref: "urn:factory:common:Instant:1" }

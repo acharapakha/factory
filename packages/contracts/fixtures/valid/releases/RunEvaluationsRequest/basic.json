@@ -1,0 +1,9 @@
+{
+  "value": {
+    "releaseId": "rel-1",
+    "candidateRef": "cand-1",
+    "suiteRef": "suite-1",
+    "manifestRef": "rm-2",
+    "fixtureRefs": ["fx-1"]
+  }
+}

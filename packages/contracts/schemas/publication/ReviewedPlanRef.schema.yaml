@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:publication:ReviewedPlanRef:1
+title: ReviewedPlanRef
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of publication.plan.v1: one reviewed plan revision, bound by its digest.
+type: object
+additionalProperties: false
+required: [planId, revision, digest]
+properties:
+  planId: { $ref: "urn:factory:common:Id:1" }
+  revision: { $ref: "urn:factory:common:Id:1" }
+  digest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }

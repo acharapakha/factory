@@ -354,10 +354,10 @@ function approvalKind(node: Readonly<Record<string, unknown>>, path: string): Ru
   return [];
 }
 
-/** An effect step (`receiptState` beside `destination`) acts on its destination's target. */
+/** An effect step, recorded or planned (a `targetRef` beside a `destination`), acts on its destination's target. */
 function stepTargetBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   const { destination, targetRef } = node;
-  if (node.receiptState === undefined || !isRecord(destination) || typeof targetRef !== "string") return [];
+  if (!isRecord(destination) || typeof targetRef !== "string") return [];
   if (destination.targetRef === targetRef) return [];
   return [
     {

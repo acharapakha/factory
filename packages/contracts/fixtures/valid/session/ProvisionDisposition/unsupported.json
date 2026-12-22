@@ -1,0 +1,6 @@
+{
+  "value": {
+    "variant": "auth_isolation_unsupported",
+    "credentialIsolationEvidenceRef": "ev-cred-2"
+  }
+}

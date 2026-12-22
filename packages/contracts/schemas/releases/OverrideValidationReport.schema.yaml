@@ -1,0 +1,24 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:OverrideValidationReport:1
+title: OverrideValidationReport
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The result of releases.validateProjectOverrides.v1: one validation per following project, by reference only (error paths stay in the project), and whether any of them blocks activation.
+type: object
+additionalProperties: false
+required: [blocksActivation, projects]
+properties:
+  blocksActivation: { type: boolean }
+  projects:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [projectId, candidateDigest, settingsRevision, result, validationRef]
+      properties:
+        projectId: { $ref: "urn:factory:common:ProjectId:1" }
+        candidateDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+        settingsRevision: { $ref: "urn:factory:common:Id:1" }
+        result: { type: string, enum: [valid, invalid] }
+        validationRef: { $ref: "urn:factory:common:Id:1" }

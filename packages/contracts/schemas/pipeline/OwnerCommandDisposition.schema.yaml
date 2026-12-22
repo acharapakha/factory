@@ -1,0 +1,22 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:OwnerCommandDisposition:1
+title: OwnerCommandDisposition
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The result of pipeline.ownerCommand.v1: the requested transition was applied, with its durable operation reference, or declined, with the decline and its recovery.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, operationRef]
+    properties:
+      variant: { const: applied }
+      operationRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, decline]
+    properties:
+      variant: { const: declined }
+      decline: { $ref: "urn:factory:commands:CommandDecline:1" }

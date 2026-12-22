@@ -1,0 +1,8 @@
+{
+  "value": {
+    "variant": "mismatch",
+    "publicationId": "pub-1",
+    "conflictNodeIds": ["node-2"],
+    "reconciliationEvidenceRef": "ev-3"
+  }
+}

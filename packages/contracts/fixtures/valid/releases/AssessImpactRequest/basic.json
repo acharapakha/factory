@@ -1,0 +1,11 @@
+{
+  "value": {
+    "releaseId": "rel-1",
+    "candidateRef": "cand-1",
+    "trigger": "revocation",
+    "triggerRef": "revk-1",
+    "affectedScope": {
+      "projectId": "proj-1"
+    }
+  }
+}

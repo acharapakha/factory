@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:ArchitectureOutcomeRef:1
+title: ArchitectureOutcomeRef
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The result of knowledge.recordAdr.v1: the recorded outcome's identity and revision, bound by its manifest digest.
+type: object
+additionalProperties: false
+required: [outcomeId, revision, manifestDigest]
+properties:
+  outcomeId: { $ref: "urn:factory:common:Id:1" }
+  revision: { $ref: "urn:factory:common:Id:1" }
+  manifestDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  adrRef: { $ref: "urn:factory:common:Id:1" }

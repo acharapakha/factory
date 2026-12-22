@@ -1,0 +1,25 @@
+{
+  "value": {
+    "stepId": "hs-1",
+    "scope": {
+      "projectId": "proj-1",
+      "itemId": "item-1"
+    },
+    "preparationRef": "prep-1",
+    "assignee": {
+      "instanceId": "inst-1",
+      "actorId": "actor-1",
+      "kind": "run",
+      "onBehalfOf": "actor-0",
+      "via": "actor-9"
+    },
+    "guardKeys": ["repo.settings"],
+    "target": {
+      "system": "vcs",
+      "object": "example-org/example-repo#42",
+      "revision": "rev-2"
+    },
+    "criteriaRef": "crit-1",
+    "verificationHold": true
+  }
+}

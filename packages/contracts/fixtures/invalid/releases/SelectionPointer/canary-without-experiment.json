@@ -1,0 +1,12 @@
+{
+  "value": {
+    "variant": "canary",
+    "scope": {
+      "projectId": "proj-1"
+    },
+    "revision": 5,
+    "releaseId": "rel-1",
+    "manifestRef": "rm-2"
+  },
+  "rejectedBy": "schema"
+}

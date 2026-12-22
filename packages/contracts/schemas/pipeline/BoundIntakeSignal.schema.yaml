@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:BoundIntakeSignal:1
+title: BoundIntakeSignal
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The signal pipeline.intakeReceived.v1 sends to an item's workflow once the binding transaction commits: the bound intake, its binding and the source event that deduplicates it. It carries references, never content.
+type: object
+additionalProperties: false
+required: [projectId, intakeId, bindingRef, sourceEvent]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  intakeId: { $ref: "urn:factory:common:Id:1" }
+  bindingRef: { $ref: "urn:factory:common:Id:1" }
+  sourceEvent: { $ref: "urn:factory:intake:SourceEvent:1" }

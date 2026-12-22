@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:ExposureChanged:1
+title: ExposureChanged
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The signal releases.exposureChanged.v1: a canary experiment has a new exposure report.
+type: object
+additionalProperties: false
+required: [experimentId, exposureReportRef, observedAt]
+properties:
+  experimentId: { $ref: "urn:factory:common:Id:1" }
+  exposureReportRef: { $ref: "urn:factory:common:Id:1" }
+  observedAt: { $ref: "urn:factory:common:Instant:1" }

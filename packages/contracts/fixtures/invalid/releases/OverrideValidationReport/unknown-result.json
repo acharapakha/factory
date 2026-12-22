@@ -1,0 +1,15 @@
+{
+  "value": {
+    "blocksActivation": false,
+    "projects": [
+      {
+        "projectId": "proj-1",
+        "candidateDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "settingsRevision": "srev-3",
+        "result": "unknown",
+        "validationRef": "val-1"
+      }
+    ]
+  },
+  "rejectedBy": "schema"
+}

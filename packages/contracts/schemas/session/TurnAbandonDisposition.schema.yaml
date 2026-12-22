@@ -1,0 +1,23 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:TurnAbandonDisposition:1
+title: TurnAbandonDisposition
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The result of session.abandonTurn.v1: the turn is abandoned (a replay returns the same answer), or it was already committed, which has no way back.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, logicalTurn, event]
+    properties:
+      variant: { const: abandoned }
+      logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+      event: { $ref: "urn:factory:session:TurnAbandonEvent:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, logicalTurn]
+    properties:
+      variant: { const: already_committed }
+      logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
