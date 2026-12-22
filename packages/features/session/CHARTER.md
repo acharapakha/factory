@@ -58,7 +58,17 @@ workflow:
       - session.spawnResolved.v1
       - session.successorStarted.v1
 host_activities:
-  imports: [contracts, domain-policy, kernel, platform-scan, ports/code-host, ports/secret-store, ports/worker-runtime]
+  imports:
+    [
+      contracts,
+      domain-policy,
+      kernel,
+      platform-scan,
+      ports/code-host,
+      ports/container-runtime,
+      ports/secret-store,
+      ports/worker-runtime,
+    ]
 ---
 
 # feature-session (feature)
@@ -69,8 +79,8 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 
 ## Boundary
 
-- **Owns** buffering, exact scans, withholding, private quarantine and pre-push checks in a fresh bare mirror.
-- **Uses** the worker runtime's validated events, the secret store's list and get operations, platform-scan, domain-policy path matching, the code-host ref grammar, the change summary contract and kernel results.
+- **Owns** the workspace tools, buffering, exact scans, withholding, private quarantine and pre-push checks in a fresh bare mirror.
+- **Uses** the worker runtime's validated events, the container runtime's exec and stop, the secret store's list and get operations, platform-scan, domain-policy path matching, the code-host ref grammar, the change summary contract and kernel results.
 - **Relies on** trusted host composition to bind the project and run, provide current and rotated credentials, keep content under its original access controls and open a secret incident. The host has no database access.
 
 ## Interface
@@ -90,6 +100,17 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 - Supply the pinned scanner, the compiled policy's protected paths, masked directory roots, contract test paths, exact paths amended for this item and head, and all prior PoC records for the repository. The host checks the combined diff and individual changes, including commit metadata and raw changed blobs. The exact scan limit applies to their aggregate. A scan failure or finding requests private quarantine and containment.
 - For a `poc/*` destination, use the fork point as base and retain the returned commit and stable patch IDs, including the combined patch ID. A null ID means an empty diff. Ordinary pushes refuse PoC sources, ancestry and matching patches. Partial squashes and rewrites can have different patch IDs.
 - Only after all four checks pass does `stage` receive the validated `ChangeSummary` and corresponding diff bytes. The result binds the verdict digests to the checked head. Errors carry fixed codes.
+
+`serveWorkspaceTools({ runtime, containerId, scope, token, scan })` serves one run's five tools, `read_file`, `write_file`, `edit_file`, `search` and `run`, and returns `{ url, close }`. The agent's CLI on the host has no other way to act.
+
+- **Address and token.** MCP over HTTP at `http://127.0.0.1:<port>/mcp`. Every request needs `Authorization: Bearer <token>` with this run's token. A request with an origin or another host name is refused. The worker process that created the container must serve it.
+- **Paths** are relative to `/workspace`. `read_file` and `search` also accept `/etc/factory/skills`. A program in the container opens the path first and then checks where the open file really is. The host never touches the files.
+- **One call at a time.** When a command ends, reaches its time limit or is cancelled, every process in the container but its first is killed. If that fails, or the command can't be followed to its end, the container is stopped, and each later call says so. A closed connection, a cancel notice and `close()` cancel. If the container could not be stopped, `close()` returns `container_not_stopped`, and the caller must remove it by force.
+- **Limits:** 40,000 bytes shown of each output, 1 MiB for a file, 64 MiB written by a command, 30 seconds for a file tool, 120 seconds for a command unless it asks for up to an hour. An answer says when it is cut.
+- **Output** passes `scan` whole, with a margin around each cut, before it leaves the host. Anything but a clean scan withholds it. It is framed as untrusted under a random number. The caller's `scan` also starts containment. The margin is 256 KiB, which covers every encoding the scan undoes, with one exception: a value in base64 lines with so much indentation that it is longer than the margin. Across a cut, a part of it can be shown.
+- Not offered: more than one call at a time, processes that outlive their command, images and other binary files.
+
+`emptyRunFolders(runtime, sandbox)` empties a run's home, and its workspace if the agent could write there, as the sandbox user in a new container. Call it after the run's own container is removed and before its network and folders are.
 
 ## State
 
