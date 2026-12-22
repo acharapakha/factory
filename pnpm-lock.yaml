@@ -375,6 +375,18 @@ importers:
         specifier: workspace:*
         version: link:../kernel
 
+  packages/feature-human-desk:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@acharapakha/factory-domain-ledger':
+        specifier: workspace:*
+        version: link:../domain-ledger
+      '@acharapakha/factory-kernel':
+        specifier: workspace:*
+        version: link:../kernel
+
   packages/feature-session:
     dependencies:
       '@acharapakha/factory-kernel':
