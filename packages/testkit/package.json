@@ -13,6 +13,7 @@
     "test": "node --test 'tests/**/*.test.ts'"
   },
   "dependencies": {
-    "@acharapakha/factory-contracts": "workspace:*"
+    "@acharapakha/factory-contracts": "workspace:*",
+    "@acharapakha/factory-platform-fault-hook": "workspace:*"
   }
 }

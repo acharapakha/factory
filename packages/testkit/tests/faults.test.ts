@@ -1,90 +1,143 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { dirname, resolve } from "node:path";
-import { afterEach, test } from "node:test";
+import { execFile } from "node:child_process";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { FAULT_POINTS, type FaultPointName, faultPoint, startFaults } from "@acharapakha/factory-testkit";
+import { promisify } from "node:util";
+import { FAULT_POINTS } from "@acharapakha/factory-platform-fault-hook";
 
-const saved = { NODE_ENV: process.env.NODE_ENV, FACTORY_FAULTS: process.env.FACTORY_FAULTS };
+const scenario = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "scenario.ts");
+const run = promisify(execFile);
 
-function setEnv(nodeEnv: string | undefined, faults: string | undefined): void {
-  if (nodeEnv === undefined) delete process.env.NODE_ENV;
-  else process.env.NODE_ENV = nodeEnv;
-  if (faults === undefined) delete process.env.FACTORY_FAULTS;
-  else process.env.FACTORY_FAULTS = faults;
+interface Outcome {
+  readonly lines: readonly string[];
+  readonly signal: NodeJS.Signals | null;
 }
 
-afterEach(() => {
-  setEnv(undefined, undefined);
-  startFaults();
-  setEnv(saved.NODE_ENV, saved.FACTORY_FAULTS);
-});
-
-const point: FaultPointName = "commit-turn.before-commit";
-
-// Why: a misspelt point would otherwise arm nothing, and a crash fixture would pass without ever crashing.
-test("start fails when FACTORY_FAULTS names no registered point", () => {
-  for (const value of ["commit-turn.before-comit", "", `${point},${point}`]) {
-    setEnv("test", value);
-    assert.throws(() => startFaults({ onTrigger: () => undefined }), /FACTORY_FAULTS/);
+/** Runs the scenario steps in a fresh process: start is once per process, so each case needs one. */
+async function inProcess(
+  env: { NODE_ENV?: string; FACTORY_FAULTS?: string },
+  steps: readonly string[],
+): Promise<Outcome> {
+  const childEnv: NodeJS.ProcessEnv = { ...process.env };
+  delete childEnv.NODE_ENV;
+  delete childEnv.FACTORY_FAULTS;
+  Object.assign(childEnv, env);
+  try {
+    const { stdout } = await run(process.execPath, [scenario, ...steps], { env: childEnv });
+    return { lines: stdout.trim().split("\n"), signal: null };
+  } catch (error) {
+    if (error instanceof Error && "signal" in error && "stdout" in error && typeof error.stdout === "string") {
+      const signal = error.signal === "SIGKILL" ? "SIGKILL" : null;
+      if (signal !== null) return { lines: error.stdout.trim().split("\n"), signal };
+    }
+    throw error;
   }
-});
+}
 
-// Why: fault injection must be impossible in production; any environment other than test refuses to arm.
-test("start refuses FACTORY_FAULTS outside NODE_ENV=test, and nothing triggers", () => {
-  for (const nodeEnv of ["production", "Production", undefined, "development"]) {
-    setEnv(nodeEnv, point);
-    const fired: string[] = [];
-    assert.throws(() => startFaults({ onTrigger: (name) => fired.push(name) }), /NODE_ENV/);
-    faultPoint(point);
-    assert.deepEqual(fired, [], `NODE_ENV=${String(nodeEnv)}`);
-  }
-});
+const refusedFor = (outcome: Outcome, pattern: RegExp): void => {
+  assert.match(outcome.lines[0] ?? "", /^refused: /);
+  assert.match(outcome.lines[0] ?? "", pattern);
+};
 
-// Why: a point armed under test must not fire once the process is switched to production.
-test("an armed point does not trigger once NODE_ENV becomes production", () => {
-  setEnv("test", point);
-  const fired: string[] = [];
-  startFaults({ onTrigger: (name) => fired.push(name) });
-  process.env.NODE_ENV = "production";
-  faultPoint(point);
-  assert.deepEqual(fired, []);
-});
-
-// Why: the crash suite kills the process at the named point exactly once; other points stay inert.
-test("a registered point triggers once, and only that point", () => {
-  setEnv("test", point);
-  const fired: string[] = [];
-  startFaults({ onTrigger: (name) => fired.push(name) });
-  for (const name of FAULT_POINTS) faultPoint(name);
-  faultPoint(point);
-  assert.deepEqual(fired, [point]);
-});
-
-// Why: without FACTORY_FAULTS, every point is a no-op, so production code may call them freely.
-test("with FACTORY_FAULTS unset, start succeeds and no point triggers", () => {
-  setEnv("production", undefined);
-  const fired: string[] = [];
-  startFaults({ onTrigger: (name) => fired.push(name) });
-  for (const name of FAULT_POINTS) faultPoint(name);
-  assert.deepEqual(fired, []);
-});
-
-// Why: the default action is what the crash suite relies on: the process dies by SIGKILL at the point.
-test("by default, the triggered point kills the process with SIGKILL", () => {
-  const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  const script = [
-    'import { faultPoint, startFaults } from "@acharapakha/factory-testkit";',
-    "startFaults();",
-    'console.log("armed");',
-    `faultPoint(${JSON.stringify(point)});`,
-    'console.log("survived");',
-  ].join("\n");
-  const run = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
-    cwd: packageDir,
-    encoding: "utf8",
-    env: { ...process.env, NODE_ENV: "test", FACTORY_FAULTS: point },
+// Why: the crash suite arms each point by name; each must trigger once, on first reach, and no other point may.
+test("each registered point, once armed, triggers once and alone", async () => {
+  const outcomes = await Promise.all(
+    FAULT_POINTS.map((point) =>
+      inProcess({ NODE_ENV: "test", FACTORY_FAULTS: point }, ["start", "hit-all", "hit-all"]),
+    ),
+  );
+  outcomes.forEach((outcome, i) => {
+    assert.deepEqual(outcome.lines, ["started", `fired ${FAULT_POINTS[i]}`, "exited"]);
   });
-  assert.equal(run.signal, "SIGKILL", run.stderr);
-  assert.equal(run.stdout, "armed\n");
+});
+
+// Why: a misspelt or decorated name would arm nothing and a crash fixture would pass without crashing.
+test("start fails when FACTORY_FAULTS is not exactly one registered name", async () => {
+  const values = [
+    "commit-turn.before-comit",
+    "",
+    " commit-turn.before-commit",
+    "commit-turn.before-commit\n",
+    "COMMIT-TURN.BEFORE-COMMIT",
+    "commit-turn.before-commit,commit-turn.after-commit",
+  ];
+  const outcomes = await Promise.all(
+    values.map((value) => inProcess({ NODE_ENV: "test", FACTORY_FAULTS: value }, ["start", "hit-all"])),
+  );
+  for (const outcome of outcomes) {
+    refusedFor(outcome, /names no registered fault point/);
+    assert.deepEqual(outcome.lines.slice(1), ["exited"]);
+  }
+});
+
+// Why: outside NODE_ENV=test, exactly, a set FACTORY_FAULTS refuses the start and arms nothing.
+test("start refuses FACTORY_FAULTS unless NODE_ENV is exactly test", async () => {
+  const nodeEnvs: readonly (string | undefined)[] = [
+    "production",
+    "Production",
+    "TEST",
+    " test",
+    "test ",
+    "development",
+    undefined,
+  ];
+  const outcomes = await Promise.all(
+    nodeEnvs.map((nodeEnv) =>
+      inProcess(
+        nodeEnv === undefined
+          ? { FACTORY_FAULTS: "commit-turn.before-commit" }
+          : { NODE_ENV: nodeEnv, FACTORY_FAULTS: "commit-turn.before-commit" },
+        ["start", "env:test", "hit-all"],
+      ),
+    ),
+  );
+  for (const outcome of outcomes) {
+    refusedFor(outcome, /NODE_ENV/);
+    assert.deepEqual(outcome.lines.slice(1), ["exited"]);
+  }
+});
+
+// Why: a point reached while NODE_ENV is not test disarms for good, so switching back cannot revive it.
+test("an armed point reached outside NODE_ENV=test never triggers, even after test returns", async () => {
+  for (const away of ["production", "-"]) {
+    const outcome = await inProcess({ NODE_ENV: "test", FACTORY_FAULTS: "commit-turn.before-commit" }, [
+      "start",
+      `env:${away}`,
+      "hit:commit-turn.before-commit",
+      "env:test",
+      "hit:commit-turn.before-commit",
+    ]);
+    assert.deepEqual(outcome.lines, ["started", "exited"], `away=${away}`);
+  }
+});
+
+// Why: start runs once per process; a second call must not re-arm a consumed point.
+test("a second start is refused and does not re-arm", async () => {
+  const outcome = await inProcess({ NODE_ENV: "test", FACTORY_FAULTS: "commit-turn.before-commit" }, [
+    "start",
+    "hit:commit-turn.before-commit",
+    "start",
+    "hit:commit-turn.before-commit",
+  ]);
+  assert.equal(outcome.lines[0], "started");
+  assert.equal(outcome.lines[1], "fired commit-turn.before-commit");
+  assert.match(outcome.lines[2] ?? "", /^refused: .*once/);
+  assert.equal(outcome.lines[3], "exited");
+});
+
+// Why: with FACTORY_FAULTS unset, start succeeds in any environment and every point stays inert.
+test("with FACTORY_FAULTS unset, start succeeds and nothing triggers", async () => {
+  const outcome = await inProcess({ NODE_ENV: "production" }, ["start", "hit-all"]);
+  assert.deepEqual(outcome.lines, ["started", "exited"]);
+});
+
+// Why: the crash suite relies on the default action: the process dies by SIGKILL at the point.
+test("by default, the triggered point kills the process with SIGKILL", async () => {
+  const outcome = await inProcess({ NODE_ENV: "test", FACTORY_FAULTS: "commit-turn.before-commit" }, [
+    "start-kill",
+    "hit:commit-turn.after-commit",
+    "hit:commit-turn.before-commit",
+  ]);
+  assert.deepEqual(outcome, { lines: ["started"], signal: "SIGKILL" });
 });

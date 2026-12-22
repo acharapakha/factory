@@ -1,49 +1,17 @@
-// Named fault points for crash fixtures. Production code calls `faultPoint(name)` at each point;
-// it does nothing unless the process armed that point at start with FACTORY_FAULTS, which only
-// a process running with NODE_ENV=test may do.
-
-/** Every point production code may name. A crash fixture arms one by setting FACTORY_FAULTS to it. */
-export const FAULT_POINTS = [
-  // The runner, before it writes the journal entry `completed`.
-  "run-turn.before-journal-completed",
-  // The runner, after the journal entry is `completed`, before `runTurn` returns.
-  "run-turn.before-result-returned",
-  // After `runTurn` returned, before `commitTurn` starts.
-  "commit-turn.before-start",
-  // Inside the checkpoint transaction, after the fence check, before COMMIT.
-  "commit-turn.before-commit",
-  // After the checkpoint COMMIT, before the activity completion is recorded.
-  "commit-turn.after-commit",
-  // Between `reserveTurn` and binding the batch.
-  "reserve-turn.before-bind-batch",
-  // Inside the fence bump's transaction, before COMMIT (where a race with a checkpoint is paused).
-  "fence-attempt.before-commit",
-  // After the fence bump commits, before the run's process starts.
-  "fence-attempt.before-process-start",
-  // Inside the successor-creation transaction, before COMMIT.
-  "successor.before-commit",
-  // In `effect.dispatch`, before the `dispatch.started` fact.
-  "effect-dispatch.before-started-fact",
-  // In `effect.dispatch`, after the `dispatch.started` fact, before the connector call.
-  "effect-dispatch.after-started-fact",
-] as const;
-
-export type FaultPointName = (typeof FAULT_POINTS)[number];
+// Arms one fault point for a crash fixture. Test composition calls `startFaults` once, at process
+// start; it reads FACTORY_FAULTS and NODE_ENV and installs a handler into the inert hook that
+// production code calls. This unit is dev-only, so production artifacts never contain it.
+import { FAULT_POINTS, type FaultPointName, installFaultHandler } from "@acharapakha/factory-platform-fault-hook";
 
 /** The only NODE_ENV under which a fault may be armed. Anything else, unset included, refuses. */
 const ARMABLE_ENV = "test";
 
 export interface StartFaultsOptions {
-  /** What a triggered point does. Default: kill this process with SIGKILL. */
+  /** What the armed point does when reached. Default: kill this process with SIGKILL. */
   readonly onTrigger?: (name: FaultPointName) => void;
 }
 
-interface Armed {
-  readonly name: FaultPointName;
-  readonly onTrigger: (name: FaultPointName) => void;
-}
-
-let armed: Armed | undefined;
+let started = false;
 
 const killNow = (): void => {
   process.kill(process.pid, "SIGKILL");
@@ -53,12 +21,13 @@ const REGISTERED: ReadonlySet<string> = new Set(FAULT_POINTS);
 const isFaultPoint = (value: string): value is FaultPointName => REGISTERED.has(value);
 
 /**
- * Reads FACTORY_FAULTS once, at process start, and arms the point it names. Unset, nothing is
- * armed. Set, it throws unless NODE_ENV is exactly `test` and the value is one registered point.
- * Each call replaces the previous one's state.
+ * Reads FACTORY_FAULTS once per process. Unset, nothing is armed. Set, it throws unless NODE_ENV
+ * is exactly `test` and the value is exactly one registered name; then it arms that point. A
+ * second call throws, whatever the first one did.
  */
 export function startFaults(options: StartFaultsOptions = {}): void {
-  armed = undefined;
+  if (started) throw new Error("startFaults runs once per process; it has already run");
+  started = true;
   const value = process.env.FACTORY_FAULTS;
   if (value === undefined) return;
   const nodeEnv = process.env.NODE_ENV;
@@ -72,17 +41,15 @@ export function startFaults(options: StartFaultsOptions = {}): void {
       `FACTORY_FAULTS=${JSON.stringify(value)} names no registered fault point. ` +
         `Set it to one of: ${FAULT_POINTS.join(", ")}.`,
     );
-  armed = { name: value, onTrigger: options.onTrigger ?? killNow };
-}
-
-/**
- * Marks a fault point. Triggers once, the first time it is reached, if start armed this point and
- * NODE_ENV is still `test`; otherwise does nothing.
- */
-export function faultPoint(name: FaultPointName): void {
-  if (armed === undefined || armed.name !== name) return;
-  if (process.env.NODE_ENV !== ARMABLE_ENV) return;
-  const { onTrigger } = armed;
-  armed = undefined;
-  onTrigger(name);
+  const onTrigger = options.onTrigger ?? killNow;
+  let armed = true;
+  installFaultHandler((name) => {
+    if (!armed) return;
+    // Reached outside test: disarm for good, so a later switch back to test cannot revive it.
+    if (process.env.NODE_ENV !== ARMABLE_ENV) armed = false;
+    else if (name === value) {
+      armed = false;
+      onTrigger(name);
+    }
+  });
 }
