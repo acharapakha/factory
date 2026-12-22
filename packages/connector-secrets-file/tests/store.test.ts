@@ -215,9 +215,10 @@ describe("connector-secrets-file", () => {
   });
 
   // Why: a put acknowledged before its data, its rename or a new folder reach the disk can be lost in a crash.
-  test("put syncs the data, then renames, then syncs each changed folder", async () => {
+  test("put syncs the data, then renames, then syncs every folder on the path", async () => {
     const dir = root();
     const events: string[] = [];
+    let failSync: string | null = null;
     const relative = (path: string): string =>
       path === dir ? "." : path.slice(dir.length + 1).replace(/\.tmp-[0-9a-f]+$/, ".tmp");
     const fs = seam({
@@ -239,6 +240,7 @@ describe("connector-secrets-file", () => {
           },
           sync: async () => {
             events.push(`sync ${relative(path)}`);
+            if (failSync === relative(path)) throw Object.assign(new Error("injected"), { code: "EIO" });
             await file.sync();
           },
         };
@@ -247,14 +249,26 @@ describe("connector-secrets-file", () => {
     succeeded(await fileSecretStore({ root: dir, fs }).put("a/b/c", "v"));
     assert.deepEqual(events, [
       "mkdir a",
-      "sync .",
       "mkdir a/b",
-      "sync a",
       "write a/b/.tmp",
       "sync a/b/.tmp",
       "rename a/b/.tmp a/b/c",
       "sync a/b",
+      "sync a",
+      "sync .",
     ]);
+
+    // Why: a folder whose sync failed must be synced again by the next put that relies on it, not trusted as durable.
+    events.length = 0;
+    failSync = ".";
+    assert.deepEqual(await fileSecretStore({ root: dir, fs }).put("x/y", "v"), {
+      ok: false,
+      error: { kind: "io", name: "x/y", message: "EIO" },
+    });
+    failSync = null;
+    events.length = 0;
+    succeeded(await fileSecretStore({ root: dir, fs }).put("x/z", "v"));
+    assert.deepEqual(events, ["write x/.tmp", "sync x/.tmp", "rename x/.tmp x/z", "sync x", "sync ."]);
   });
 
   // Why: a failed put must not leave a copy of the value behind, and must never remove a file it did not create.

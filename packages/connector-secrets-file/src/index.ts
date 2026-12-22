@@ -202,7 +202,7 @@ export function fileSecretStore(options: FileSecretStoreOptions): SecretStore {
   /**
    * Checks each folder of `segments` below the root and returns them, root first; `null` when
    * one is missing and not `create`. A created folder is made 0700 (mkdir applies the umask, so
-   * its mode is set again) and its parent synced.
+   * its mode is set again); `put` syncs it into its parent later.
    */
   async function checkFolders(
     segments: readonly string[],
@@ -223,7 +223,6 @@ export function fileSecretStore(options: FileSecretStoreOptions): SecretStore {
         try {
           await fs.mkdir(path, DIR_MODE);
           await fs.chmod(path, DIR_MODE);
-          await syncFolder(dirname(path));
         } catch (made) {
           // Another process made it first: it is checked below like any folder.
           if (codeOf(made) !== "EEXIST") return ioError(null, made);
@@ -391,9 +390,12 @@ export function fileSecretStore(options: FileSecretStoreOptions): SecretStore {
       return ioError(name, error);
     }
     try {
-      // The rename is durable once the folder is synced. A failure here is still `io`, though
+      // The rename is durable once its folder is synced, and each folder once its parent is.
+      // Every put syncs the whole path, so a folder whose sync failed in an earlier call is
+      // synced again before any later put is acknowledged. A failure here is still `io`, though
       // the new value is in place: the port promises old-or-new after any failure.
-      await syncFolder(folder);
+      for (let depth = segments.value.length; depth >= 0; depth -= 1)
+        await syncFolder(join(root, ...segments.value.slice(0, depth)));
     } catch (error) {
       return ioError(name, error);
     }
