@@ -135,3 +135,17 @@ test("a same-name link to another unit's folder does not open subpaths its expor
     assert.equal(run.status, 1);
   });
 });
+
+// Why: generated validators carry schema fields named `require`; as a property name it is
+// data, not the loader, and must not fail C3.
+test("a property named require is data, not a loader", () => {
+  withTree(undefined, (dir) => {
+    writeFileSync(
+      join(dir, "packages/domain-alpha/src/rules.ts"),
+      'export const schema = { require: ["a"] };\nexport const read = (data: { require?: string[] }): number => data.require?.length ?? 0;\n',
+    );
+    const run = boundaries("check", "--only", "C3", "--root", dir);
+    assert.equal(run.stdout, "boundaries passed: C3 passed (8 units)\n");
+    assert.equal(run.status, 0);
+  });
+});

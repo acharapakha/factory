@@ -83,7 +83,7 @@ Reads every `CHARTER.md` and the contract declarations, generates the committed 
       - a loader the import graph cannot trace, in one of these forms:
         - a computed `import()`;
         - `import.meta.resolve`;
-        - `require`, `createRequire` or `getBuiltinModule`, named, by dot or by literal key;
+        - `require`, `createRequire` or `getBuiltinModule`, named, by dot or by literal key. A property named `require` (`data.require`, a schema field) is data, but `module.require` is the loader;
         - a member of `process`, `module`, `require` or `globalThis` read by a computed key;
         - importing `node:module`.
 

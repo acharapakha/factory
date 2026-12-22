@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Node, SourceFile } from "typescript/ast";
+import type { Identifier, Node, SourceFile } from "typescript/ast";
 import { SyntaxKind } from "typescript/ast";
 import {
   isCallExpression,
@@ -14,6 +14,9 @@ import {
   isMetaProperty,
   isNoSubstitutionTemplateLiteral,
   isPropertyAccessExpression,
+  isPropertyAssignment,
+  isPropertyDeclaration,
+  isPropertySignatureDeclaration,
   isStringLiteral,
   isVariableStatement,
 } from "typescript/ast/is";
@@ -71,6 +74,22 @@ function walk(node: Node, visit: (node: Node) => void): void {
 const isLiteral = (node: Node | undefined): boolean =>
   node !== undefined && (isStringLiteral(node) || isNoSubstitutionTemplateLiteral(node));
 
+/**
+ * `require` as the name of a property (`{ require: [...] }`, `data.require`) is data, such
+ * as a schema field; `module.require` is still the loader. The other loader names are
+ * refused even as property names.
+ */
+function dataKey(node: Identifier): boolean {
+  if (node.text !== "require") return false;
+  const parent = node.parent;
+  if (isPropertyAccessExpression(parent))
+    return parent.name === node && !(isIdentifier(parent.expression) && parent.expression.text === "module");
+  return (
+    (isPropertyAssignment(parent) || isPropertySignatureDeclaration(parent) || isPropertyDeclaration(parent)) &&
+    parent.name === node
+  );
+}
+
 /** Why a node loads a module untraceably, or undefined. */
 function untraceable(node: Node): string | undefined {
   if (isCallExpression(node) && node.expression.kind === SyntaxKind.ImportKeyword) {
@@ -79,10 +98,15 @@ function untraceable(node: Node): string | undefined {
   if (isPropertyAccessExpression(node) && isMetaProperty(node.expression) && node.name.text === "resolve")
     return "uses import.meta.resolve";
   // By name, by dot, or by literal key: `require`, `x.createRequire`, `process["getBuiltinModule"]`.
-  if (isIdentifier(node) && LOADERS.has(node.text)) return `uses ${node.text}`;
+  if (isIdentifier(node) && LOADERS.has(node.text) && !dataKey(node)) return `uses ${node.text}`;
   if (isElementAccessExpression(node)) {
     const key = node.argumentExpression;
-    if ((isStringLiteral(key) || isNoSubstitutionTemplateLiteral(key)) && LOADERS.has(key.text))
+    const onModule = isIdentifier(node.expression) && node.expression.text === "module";
+    if (
+      (isStringLiteral(key) || isNoSubstitutionTemplateLiteral(key)) &&
+      LOADERS.has(key.text) &&
+      (key.text !== "require" || onModule)
+    )
       return `uses ${key.text}`;
     if (
       !isLiteral(key) &&
