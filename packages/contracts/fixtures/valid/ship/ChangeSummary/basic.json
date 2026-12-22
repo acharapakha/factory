@@ -1,0 +1,26 @@
+{
+  "value": {
+    "repository": "repo-1",
+    "baseRevision": "0000000000000000000000000000000000000001",
+    "headRevision": "0000000000000000000000000000000000000002",
+    "truncated": false,
+    "files": [
+      {
+        "path": "packages/x/src/index.ts",
+        "status": "modified",
+        "additions": 12,
+        "deletions": 3,
+        "binary": false
+      }
+    ],
+    "diffRef": "diff-1",
+    "diffDigest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+    "commitCount": 1,
+    "labels": {
+      "untrusted": false,
+      "sensitive": false,
+      "uSources": [],
+      "sSources": []
+    }
+  }
+}

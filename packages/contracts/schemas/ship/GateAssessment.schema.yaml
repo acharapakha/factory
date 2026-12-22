@@ -1,0 +1,72 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:GateAssessment:1
+title: GateAssessment
+$comment: >-
+  lifecycle: draft. Final fields set by the ship gate; moves to published when reviewed. Stricter wire bounds
+  kept intentionally: baseRevision, headRevision and subjects entries are non-empty strings; rule is 1 to 64
+  characters; code is lowercase snake_case up to 64 characters; subjectCount is a non-negative safe integer
+  per the wire profile; findingIds and evidenceRefs are unique sets.
+description: >-
+  The full record of one ship or deployment gate assessment, stored as the data of a gate_assessed fact.
+  Cross-field rules gate-scope, gate-question-answer and gate-verdict-findings apply (src/rules-ship.ts).
+type: object
+additionalProperties: false
+required: [assessmentId, gateKind, scope, operationKey, inputDigest, questions, findings, ci, verdict, labels]
+properties:
+  assessmentId: { $ref: "urn:factory:common:Id:1" }
+  gateKind: { type: string, enum: [ship, deploy] }
+  scope: { $ref: "urn:factory:common:Scope:1" }
+  operationKey: { $ref: "urn:factory:common:Id:1" }
+  baseRevision: { type: string, minLength: 1 }
+  headRevision: { type: string, minLength: 1 }
+  policyVersion: { $ref: "urn:factory:common:Id:1" }
+  inputDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  questions:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [question, answer, basis, findingIds]
+      properties:
+        question: { type: string, enum: [reversibility, risk, toggle] }
+        answer: { type: string, enum: [one_way, two_way, high, low, toggled, not_toggled, undetermined] }
+        basis: { type: string, enum: [fact, judged, not_judged] }
+        findingIds:
+          type: array
+          items: { $ref: "urn:factory:common:Id:1" }
+          uniqueItems: true
+          x-factory-set: true
+        ballotSetRef: { $ref: "urn:factory:common:Id:1" }
+  findings:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [findingId, rule, effect, code, subjects, subjectCount, evidenceRefs]
+      properties:
+        findingId: { $ref: "urn:factory:common:Id:1" }
+        rule: { type: string, minLength: 1, maxLength: 64 }
+        effect: { type: string, enum: [blocks, asks_owner] }
+        code: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+        subjects:
+          description: First 50 affected subjects (for example paths or steer references).
+          type: array
+          maxItems: 50
+          items: { type: string, minLength: 1 }
+        subjectCount: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        evidenceRefs:
+          type: array
+          items: { $ref: "urn:factory:common:Id:1" }
+          uniqueItems: true
+          x-factory-set: true
+  ci: { type: string, enum: [green, red, running, deferred, missing] }
+  verdict: { type: string, enum: [passed, failed, owner_required] }
+  triviallyRevertible:
+    description: >-
+      Whether the change meets the trivially-revertible exception (one squash commit with no one-way path);
+      required to be true when a passed assessment has toggle answer not_toggled.
+    type: boolean
+  previousApprovalId: { $ref: "urn:factory:common:Id:1" }
+  approvalId: { $ref: "urn:factory:common:Id:1" }
+  scopeDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  labels: { $ref: "urn:factory:common:Labels:1" }

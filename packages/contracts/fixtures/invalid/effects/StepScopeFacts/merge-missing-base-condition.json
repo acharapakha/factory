@@ -1,0 +1,31 @@
+{
+  "value": {
+    "operationKey": "op-1",
+    "stepId": "merge",
+    "action": "vcs.pull_request.merge",
+    "targetRef": {
+      "system": "vcs",
+      "object": "example-org/example-repo#42",
+      "revision": "0000000000000000000000000000000000000001"
+    },
+    "audience": "sha256:61ce62d8048af5878063323f3d0c278ee88908a7b25248eeedb31f1f9fd5913d",
+    "finalRepresentationDigest": "sha256:dedd592a2b5f571a8c6ce0b5e2c9e0309151f9b57439b52da7ae2cd86340b29e",
+    "artifactRevision": "0000000000000000000000000000000000000002",
+    "conditions": [
+      {
+        "variant": "ci_green",
+        "parameters": {
+          "head": "0000000000000000000000000000000000000002"
+        }
+      }
+    ],
+    "branchHead": "0000000000000000000000000000000000000002",
+    "headIncludesBase": true,
+    "checks": {
+      "status": "green",
+      "evidenceRef": "ev-ci-1"
+    },
+    "observedAt": "2026-12-22T12:00:00.000Z"
+  },
+  "rejectedBy": "merge-step-bound"
+}

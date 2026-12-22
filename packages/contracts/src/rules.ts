@@ -5,7 +5,10 @@
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
+import { checkAcceptedRevisionLabels, checkGateVerdict, SHIP_RULES, shipRules } from "./rules-ship.ts";
 import { WORK_RULES, workRules } from "./rules-work.ts";
+
+export { checkAcceptedRevisionLabels, checkGateVerdict };
 
 /** The rules, by the names findings and the catalogue use. */
 export const RULES = [
@@ -62,6 +65,12 @@ export const RULES = [
   "lease-status-state",
   "resource-status-state",
   "correction-chain",
+  ...SHIP_RULES,
+  "human-step-verified",
+  "record-step-bound",
+  "assignment-consistent",
+  "human-step-size",
+  "human-step-view",
   "quarantine-targets",
   "remediation-disposition",
   "summary-run-bound",
@@ -85,6 +94,11 @@ export interface RuleContext {
    * Without it, every project ID in the value must equal the first one (in document order).
    */
   readonly projectId?: string;
+  /**
+   * The schema $id the root value was validated against, when known. Rules whose target shape shares
+   * its fields with another schema use this to apply only to that schema.
+   */
+  readonly schemaId?: string;
   /**
    * Counts the steps the graph rules take (edge visits, onCap traversals, dominator hops), so a test can hold them
    * to a budget linear in the input. The rules only add to `steps`.
@@ -341,8 +355,8 @@ function stepsDistinct(node: Readonly<Record<string, unknown>>, path: string): R
 
 /**
  * An approval's kind decides its shape (`kind` beside `steps` and `scopeDigest`): an action approval covers
- * exactly one step and expires; a gate has no action kind and no time expiry. So a release, which is an
- * action, cannot pass as a gate.
+ * exactly one step and expires; a gate has no action kind, no time expiry and riskTier T3. So a release,
+ * which is an action, cannot pass as a gate, and a gate cannot be downgraded below step-up tier T3.
  */
 function approvalKind(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   const { kind, steps } = node;
@@ -351,6 +365,7 @@ function approvalKind(node: Readonly<Record<string, unknown>>, path: string): Ru
   if (kind === "gate") {
     if (node.actionKind !== undefined) return violation("a gate approval has an actionKind");
     if (node.expiresAt !== undefined) return violation("a gate approval has an expiresAt; gates never expire by time");
+    if (node.riskTier !== "T3") return violation(`a gate approval has riskTier ${String(node.riskTier)}, not T3`);
     return [];
   }
   if (steps.length !== 1) return violation(`an action approval covers ${steps.length} steps, not exactly one`);
@@ -1537,6 +1552,240 @@ export function checkUsageCorrections(entries: readonly UsageEntry[]): RuleViola
   return out;
 }
 
+const PREPARATION_MAX_UTF8_BYTES = 16_384;
+const INSTRUCTIONS_MAX_UTF8_BYTES = 65_536;
+
+/** Exact UTF-8 byte length of a JS string without depending on Node-only buffer APIs. */
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+/**
+ * Shape-local invariants for a done VerifiedHumanOutcome: verificationEvidenceRef must be a "met"
+ * observation reference belonging to the same step, and observationHistory / reportHistory sequence
+ * numbers and counts must be self-consistent. This rule cannot look up stored rows; recordStep owns
+ * resolving verificationEvidenceRef against stored observations of the same project and step.
+ */
+function humanStepVerified(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    node.variant !== "done" ||
+    typeof node.stepId !== "string" ||
+    !("verificationEvidenceRef" in node) ||
+    !isRecord(node.observationHistory) ||
+    !isRecord(node.reportHistory)
+  ) {
+    return [];
+  }
+  const out: RuleViolation[] = [];
+  const stepId = node.stepId;
+  const ver = node.verificationEvidenceRef;
+  const verPath = `${path}/verificationEvidenceRef`;
+
+  if (!isRecord(ver) || ver.kind !== "observation") {
+    out.push({
+      rule: "human-step-verified",
+      path: verPath,
+      what: "verificationEvidenceRef is not an observation reference",
+    });
+  } else {
+    if (ver.result !== "met") {
+      out.push({
+        rule: "human-step-verified",
+        path: verPath,
+        what: `verificationEvidenceRef has result ${String(ver.result)}, not met`,
+      });
+    }
+    if (ver.stepId !== stepId) {
+      out.push({
+        rule: "human-step-verified",
+        path: verPath,
+        what: `verificationEvidenceRef belongs to step ${String(ver.stepId)}, not ${stepId}`,
+      });
+    }
+  }
+
+  const obs = node.observationHistory;
+  if (typeof obs.count === "number" && typeof obs.lastSeq === "number") {
+    if (obs.count < 1) {
+      out.push({
+        rule: "human-step-verified",
+        path: `${path}/observationHistory/count`,
+        what: `observationHistory.count ${obs.count} must be at least 1`,
+      });
+    }
+    if (obs.lastSeq < obs.count) {
+      out.push({
+        rule: "human-step-verified",
+        path: `${path}/observationHistory/lastSeq`,
+        what: `observationHistory.lastSeq ${obs.lastSeq} is less than count ${obs.count}`,
+      });
+    }
+  }
+
+  const rep = node.reportHistory;
+  if (typeof rep.count === "number" && typeof rep.lastSeq === "number") {
+    if (rep.count === 0 && rep.lastSeq !== 0) {
+      out.push({
+        rule: "human-step-verified",
+        path: `${path}/reportHistory/lastSeq`,
+        what: `reportHistory.lastSeq ${rep.lastSeq} must be 0 when count is 0`,
+      });
+    } else if (rep.count > 0 && rep.lastSeq < rep.count) {
+      out.push({
+        rule: "human-step-verified",
+        path: `${path}/reportHistory/lastSeq`,
+        what: `reportHistory.lastSeq ${rep.lastSeq} is less than count ${rep.count}`,
+      });
+    }
+  }
+
+  return out;
+}
+
+/**
+ * When a value carries both assignmentId and scope.assignmentId, they must identify the same
+ * assignment.
+ */
+function assignmentConsistent(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (typeof node.assignmentId !== "string" || !isRecord(node.scope) || typeof node.scope.assignmentId !== "string") {
+    return [];
+  }
+  if (node.assignmentId !== node.scope.assignmentId) {
+    return [
+      {
+        rule: "assignment-consistent",
+        path: `${path}/assignmentId`,
+        what: `assignmentId ${node.assignmentId} does not match scope.assignmentId ${node.scope.assignmentId}`,
+      },
+    ];
+  }
+  return [];
+}
+
+/**
+ * RecordStepRequest binds workflowId, stepId and outcome.stepId to the same human step
+ * (workflowId = hs/<stepId>).
+ */
+function recordStepBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.workflowId !== "string" ||
+    typeof node.effectSeq !== "number" ||
+    typeof node.stepId !== "string" ||
+    !isRecord(node.outcome) ||
+    typeof node.outcome.stepId !== "string"
+  ) {
+    return [];
+  }
+  const out: RuleViolation[] = [];
+  const expectedWorkflow = `hs/${node.stepId}`;
+  if (node.workflowId !== expectedWorkflow) {
+    out.push({
+      rule: "record-step-bound",
+      path: `${path}/workflowId`,
+      what: `workflowId ${node.workflowId} does not match ${expectedWorkflow}`,
+    });
+  }
+  if (node.outcome.stepId !== node.stepId) {
+    out.push({
+      rule: "record-step-bound",
+      path: `${path}/outcome/stepId`,
+      what: `outcome.stepId ${node.outcome.stepId} does not match stepId ${node.stepId}`,
+    });
+  }
+  return out;
+}
+
+/**
+ * HumanStepPreparation is capped at 16 KiB serialized UTF-8 bytes and Instructions at 64 KiB
+ * serialized UTF-8 bytes, preventing multibyte Unicode payloads from exceeding wire limits.
+ */
+function humanStepSize(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const isPrep = isRecord(node.recipe) && typeof node.reason === "string" && Array.isArray(node.prepared);
+  if (isPrep) {
+    const bytes = utf8ByteLength(JSON.stringify(node));
+    if (bytes > PREPARATION_MAX_UTF8_BYTES) {
+      return [
+        {
+          rule: "human-step-size",
+          path,
+          what: `HumanStepPreparation is ${bytes} UTF-8 bytes, over the ${PREPARATION_MAX_UTF8_BYTES}-byte limit`,
+        },
+      ];
+    }
+    return [];
+  }
+  const isInstructions =
+    typeof node.goal === "string" &&
+    typeof node.agentReason === "string" &&
+    Array.isArray(node.actions) &&
+    Array.isArray(node.missing);
+  if (isInstructions) {
+    const bytes = utf8ByteLength(JSON.stringify(node));
+    if (bytes > INSTRUCTIONS_MAX_UTF8_BYTES) {
+      return [
+        {
+          rule: "human-step-size",
+          path,
+          what: `Instructions is ${bytes} UTF-8 bytes, over the ${INSTRUCTIONS_MAX_UTF8_BYTES}-byte limit`,
+        },
+      ];
+    }
+  }
+  return [];
+}
+
+/**
+ * HumanStepView requires a human assignee and rendered instructions whenever the step is waiting for
+ * or has received a report from the person.
+ */
+function humanStepView(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.stepId !== "string" ||
+    typeof node.state !== "string" ||
+    !isRecord(node.recipe) ||
+    !isRecord(node.assignee) ||
+    !isRecord(node.reports) ||
+    !isRecord(node.waiters)
+  ) {
+    return [];
+  }
+  const out: RuleViolation[] = [];
+  if (node.assignee.kind !== "human") {
+    out.push({
+      rule: "human-step-view",
+      path: `${path}/assignee`,
+      what: `assignee kind ${String(node.assignee.kind)} is not human`,
+    });
+  }
+  if ((node.state === "with_human" || node.state === "reported") && !isRecord(node.instructions)) {
+    out.push({
+      rule: "human-step-view",
+      path,
+      what: `state ${node.state} requires instructions`,
+    });
+  }
+  return out;
+}
+
 /** Every `projectId` string in a value, in document order, with its pointer. */
 function projectIds(value: unknown): [string, string][] {
   return fieldValues(value, "projectId");
@@ -1738,6 +1987,12 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...toolAudience(node, path),
       ...usageCorrection(node, path),
       ...toolPrivileged(node, path),
+      ...shipRules(node, path, context.schemaId),
+      ...humanStepVerified(node, path),
+      ...recordStepBound(node, path),
+      ...assignmentConsistent(node, path),
+      ...humanStepSize(node, path),
+      ...humanStepView(node, path),
       ...leaseWaitCycleDenial(node, path),
       ...leaseGenerationAdvances(node, path),
       ...leaseReleaseInput(node, path),

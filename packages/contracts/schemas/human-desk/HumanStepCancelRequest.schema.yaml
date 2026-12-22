@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:HumanStepCancelRequest:1
+title: HumanStepCancelRequest
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Request body for POST /v1/projects/{projectId}/human-steps/{id}/cancel: the owner's reason for
+  declining a human step and a scoped commandId.
+type: object
+additionalProperties: false
+required: [commandId, reason]
+properties:
+  commandId: { $ref: "urn:factory:common:CommandId:1" }
+  reason: { type: string, minLength: 1, maxLength: 500 }

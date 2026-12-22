@@ -1,0 +1,13 @@
+{
+  "value": {
+    "commandId": "cmd-hs-1",
+    "preparation": {
+      "recipe": {
+        "variant": "connector_setup",
+        "bindingRef": "bind-gh-1"
+      },
+      "reason": "GitHub App credential is missing.",
+      "prepared": []
+    }
+  }
+}
