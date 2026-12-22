@@ -20,11 +20,16 @@ export interface ProjectContext {
 }
 
 export function openStore(options: Options) {
-  const { close, machine, project } = connect(options);
+  const { close, transact } = connect(options);
   const issued = new WeakMap<ProjectContext, Authority & { readonly version: string }>();
   return {
     close,
-    withMachineTx: machine,
+    withMachineTx: <T>(fn: (tx: Tx) => Promise<T>): Promise<T> =>
+      transact(
+        "",
+        async () => ({ readOnly: false }),
+        (tx) => fn(tx),
+      ),
 
     /** A missing project and one the caller may not open give the same answer. */
     async resolveScope(principal: ActorRef, ref: string): Promise<Result<ProjectContext, "not_found">> {
@@ -37,7 +42,11 @@ export function openStore(options: Options) {
         project: projectId,
       };
       try {
-        const { version } = await machine((tx) => authorize(tx.query, authority));
+        const version = await transact(
+          "",
+          (run) => authorize(run, authority),
+          async (_tx, held) => held.version,
+        );
         const context = Object.freeze({ projectId });
         issued.set(context, { ...authority, version });
         return ok(context);
@@ -50,13 +59,16 @@ export function openStore(options: Options) {
     async withProjectTx<T>(context: ProjectContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
       const authority = issued.get(context);
       if (!authority) throw new TransactionError("not_found");
-      const bind = async (query: Tx["query"]) => {
-        const current = await authorize(query, authority);
-        // A grant that was revoked and issued again needs a new context.
-        if (current.version !== authority.version) throw new TransactionError("not_found");
-        return current;
-      };
-      return project(authority.project, bind, fn);
+      return transact(
+        authority.project,
+        async (run) => {
+          const current = await authorize(run, authority);
+          // A grant that was revoked and issued again needs a new context.
+          if (current.version !== authority.version) throw new TransactionError("not_found");
+          return current;
+        },
+        (tx) => fn(tx),
+      );
     },
   };
 }

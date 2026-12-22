@@ -1,13 +1,10 @@
 /// <reference path="./pg.d.ts" />
-// Internal: `Tx.query` accepts SQL as text, so no package entry may hand it out. Its statements can still
-// use every right of factory_app, including those on the directory and the audit. A closed query set has to
-// replace the text, and refuse those tables, before a feature gets a transaction.
+// Internal: a callback runs only statements declared in statements.ts. No package entry hands out a transaction.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type ActorRef, validateActorRef } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-kernel";
 import { DatabaseError, type PoolClient } from "pg";
-import { grantKind, lifecycle, live, projectKind } from "./directory.ts";
 import {
   TRANSACTION_INITIAL,
   type TransactionEventType,
@@ -15,14 +12,15 @@ import {
   transactionStep,
 } from "./machines/transaction.generated.ts";
 import { createPool, type Login } from "./runner.ts";
+import { authorities, isDeclared, isForCallbacks, type Statement, seal } from "./statements.ts";
 
 export interface Tx {
-  query(text: string, values?: readonly unknown[]): Promise<readonly Record<string, unknown>[]>;
+  query<P extends readonly unknown[], R>(statement: Statement<P, R>, ...values: P): Promise<readonly R[]>;
 }
 
 /**
  * - `not_found`: the target is missing or the caller may not open it.
- * - `unavailable`: no verified connection. Nothing ran.
+ * - `unavailable`: no verified connection, or a check before the callback failed. Nothing was committed.
  * - `conflict`: a lock timeout, deadlock or serialization failure. Retry the whole call.
  * - `rejected`: a statement or a transaction rule failed. Everything rolled back.
  * - `uncertain`: the reply to COMMIT was lost. Retry with the same identity.
@@ -45,7 +43,7 @@ function classify(error: unknown, otherwise: "unavailable" | "rejected") {
 
 export interface Authority {
   readonly principal: string;
-  readonly source: "binding" | "grant" | "operator";
+  readonly source: keyof typeof authorities;
   readonly project: string;
 }
 
@@ -60,27 +58,11 @@ export function principalKey(actor: ActorRef) {
   return digest({ instanceId, kind, actorId }).slice("sha256:".length);
 }
 
-const writable: readonly unknown[] = [lifecycle.active, lifecycle.suspended];
-const authority = (held: string, kind: string, extra = "") => `
-  select p.lifecycle, ${kind} as grant_kind, g.revision
-  from public.principals a join ${held}=a.id join public.projects p on p.id=g.target_project_id
-  where a.id=decode($1,'hex') and a.state=${live} and g.state=${live} and p.id=$2
-    and (p.kind<>${projectKind.instance} or ${kind}=${grantKind.owner}) ${extra}
-  order by grant_kind limit 1 for share`;
-const grants = "public.project_grants g on g.principal_id";
-const authorities = {
-  binding: authority("public.connector_bindings g on g.connector_instance_id", "0"),
-  grant: authority(grants, "g.grant_kind", `and g.grant_kind in (${grantKind.owner},${grantKind.member})`),
-  operator: authority(grants, "g.grant_kind", `and g.grant_kind=${grantKind.operator}`),
-};
-
 /** Reads the live authority and holds it, so revocation and archive wait for this transaction. */
-export async function authorize(query: Tx["query"], { source, principal, project }: Authority) {
-  const [row] = await query(authorities[source], [principal, project]);
-  const readOnly = row?.lifecycle === lifecycle.archived;
-  if (!row || !(readOnly || writable.includes(row.lifecycle)) || !Number.isSafeInteger(row.revision))
-    throw new TransactionError("not_found");
-  return { readOnly, version: `${row.grant_kind}:${row.revision}` };
+export async function authorize(run: Tx["query"], { source, principal, project }: Authority) {
+  const [held] = await run(authorities[source], principal, project);
+  if (!held) throw new TransactionError("not_found");
+  return held;
 }
 
 export type Options = Login & {
@@ -90,16 +72,11 @@ export type Options = Login & {
   readonly ready: { readonly open: boolean };
 };
 
-type Bind = (query: Tx["query"]) => Promise<{ readonly readOnly: boolean }>;
-
-// One plain data statement. Transaction control, settings, locks, COPY and code blocks never leave this module.
-// WITH can also lead to MERGE, which is refused with them.
-const dataStatement = /^\s*(?:(?:select|insert|update|delete)\b|with\b(?![\s\S]*\bmerge\b))/i;
-
 /** Set inside a callback. Calling it fails the transaction that callback belongs to. */
 const nested = new AsyncLocalStorage<() => TransactionError>();
 
 export function connect(options: Options) {
+  seal();
   const pool = createPool(options, "factory_app");
   // A dropped connection fails its own statement. Without a listener it would end the process.
   pool.on("error", () => {}).on("connect", (client) => client.on("error", () => {}));
@@ -108,35 +85,31 @@ export function connect(options: Options) {
     if (options.ready.open !== true) throw new TransactionError("unavailable");
   };
 
-  /** Whether a client is outside any transaction and carries no project. */
-  async function isClean(client: PoolClient) {
-    if (client.getTransactionStatus() !== "I") return false;
-    const { rows } = await client.query("select coalesce(current_setting('app.project_id',true),'')='' as clean");
-    return rows[0]?.clean === true;
-  }
-
-  const giveBack = async (client: PoolClient) => client.release(!(await isClean(client).catch(() => false)));
+  // DISCARD ALL drops locks, settings and everything else a session keeps. PostgreSQL refuses it inside a
+  // transaction, so a client that is still in one is closed. It also drops prepared statements: use none by name.
+  const giveBack = (client: PoolClient) =>
+    client.query("discard all").then(
+      () => client.release(false),
+      () => client.release(true),
+    );
 
   async function borrow(scope: string) {
-    // Every client in the pool may be dirty. One more attempt opens a new connection.
-    for (let left = options.max; left >= 0; left--) {
-      const client = await pool.connect();
-      try {
-        admit();
-        if (await isClean(client)) {
-          await client.query(
-            `begin isolation level read committed; set local lock_timeout='5s';
-             set local app.project_id=${client.escapeLiteral(scope)}`,
-          );
-          return client;
-        }
-      } catch (error) {
-        client.release(true);
-        throw error;
-      }
+    const client = await pool.connect();
+    try {
+      admit();
+      // Privileges can change after readiness passed. With set_config a statement could switch the project.
+      const [, , check] = await client.query(
+        `begin isolation level read committed; set local lock_timeout='5s';
+         select has_function_privilege('pg_catalog.set_config(text,text,boolean)','execute')
+           or coalesce(current_setting('app.project_id',true),'')<>'' as unsafe;
+         set local app.project_id=${client.escapeLiteral(scope)}`,
+      );
+      if (check?.rows[0]?.unsafe !== false) throw new TransactionError("unavailable");
+      return client;
+    } catch (error) {
       client.release(true);
+      throw error;
     }
-    throw new TransactionError("unavailable");
   }
 
   async function rollback(client: PoolClient) {
@@ -144,8 +117,15 @@ export function connect(options: Options) {
     await giveBack(client);
   }
 
-  /** Runs `fn` in one transaction bound to `scope`, a project or empty for machine work. */
-  async function transact<T>(scope: string, bind: Bind, fn: (tx: Tx) => Promise<T>): Promise<T> {
+  /**
+   * Runs `bind`, then `fn`, in one transaction bound to `scope`: a project, or empty for machine work.
+   * `bind` belongs to this package and may run private statements. `fn` may not.
+   */
+  async function transact<H extends { readonly readOnly: boolean }, T>(
+    scope: string,
+    bind: (run: Tx["query"]) => Promise<H>,
+    fn: (tx: Tx, held: H) => Promise<T>,
+  ): Promise<T> {
     const outer = nested.getStore();
     if (outer) throw outer();
     let state: TransactionTag = TRANSACTION_INITIAL;
@@ -161,10 +141,15 @@ export function connect(options: Options) {
       move("error");
       throw classify(error, "unavailable");
     });
-    const run: Tx["query"] = async (text, values = []) =>
-      (await client.query({ text, queryMode: "extended" }, values)).rows;
+    const run: Tx["query"] = async (statement, ...values) => {
+      if (!isDeclared(statement)) throw new TransactionError("rejected");
+      const { rows } = await client.query({ text: statement.text, queryMode: "extended" }, values);
+      return rows.map(statement.decode);
+    };
+    let held: H;
     try {
-      if ((await bind(run)).readOnly) await run("set transaction read only");
+      held = await bind(run);
+      if (held.readOnly) await client.query("set transaction read only");
       admit();
     } catch (error) {
       const refusal = classify(error, "unavailable");
@@ -186,13 +171,13 @@ export function connect(options: Options) {
     // transition from the current state, so it is refused before it is sent.
     let unfinished = 0;
     let last: Promise<unknown> = Promise.resolve();
-    const query: Tx["query"] = (text, values) => {
+    const query: Tx["query"] = (statement, ...values) => {
       unfinished++;
       const result = last
         .then(() => {
           move("query");
-          if (!dataStatement.test(text)) throw new TransactionError("rejected");
-          return run(text, values);
+          if (!isForCallbacks(statement)) throw new TransactionError("rejected");
+          return run(statement, ...values);
         })
         .catch((error: unknown) => {
           throw poison(error);
@@ -204,7 +189,7 @@ export function connect(options: Options) {
       return result;
     };
 
-    const outcome = await nested.run(poison, async () => fn({ query })).then(ok, err<unknown>);
+    const outcome = await nested.run(poison, async () => fn({ query }, held)).then(ok, err<unknown>);
     if (unfinished > 0) poison();
     await last;
     if (is("poisoned")) {
@@ -236,9 +221,5 @@ export function connect(options: Options) {
     throw refusal ? classify(refusal, "rejected") : new TransactionError("uncertain");
   }
 
-  return {
-    close: () => pool.end(),
-    machine: <T>(fn: (tx: Tx) => Promise<T>) => transact("", async () => ({ readOnly: false }), fn),
-    project: <T>(project: string, bind: Bind, fn: (tx: Tx) => Promise<T>) => transact(project, bind, fn),
-  };
+  return { close: () => pool.end(), transact };
 }

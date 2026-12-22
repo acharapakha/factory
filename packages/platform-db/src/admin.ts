@@ -1,5 +1,6 @@
 import type { ActorRef } from "@acharapakha/factory-contracts";
 import { auditOutcome, auditReason } from "./directory.ts";
+import { recordAudit } from "./statements.ts";
 import { authorize, connect, isProject, type Options, principalKey, TransactionError, type Tx } from "./transaction.ts";
 
 export type AuditReason = keyof typeof auditReason;
@@ -10,7 +11,7 @@ export function openAdmin(
     readonly permit: (principal: ActorRef, reason: AuditReason, projects: readonly string[]) => Promise<boolean>;
   },
 ) {
-  const { close, machine, project } = connect(options);
+  const { close, transact } = connect(options);
   return {
     close,
 
@@ -37,34 +38,45 @@ export function openAdmin(
 
       const authority = (target: string) => ({ principal: key, source: "operator", project: target }) as const;
       const correlation = crypto.randomUUID();
-      const record = (tx: Tx, outcome: number) =>
-        tx.query(
-          `insert into public.admin_audit
-             (id,correlation_id,principal_id,action,reason,target_project_id,outcome,observed_at)
-           select gen_random_uuid(),$1,decode($2,'hex'),1,$3,target,$4,clock_timestamp()
-           from unnest($5::uuid[]) as target`,
-          [correlation, key, auditReason[reason], outcome, targets],
+      const record = async (run: Tx["query"], outcome: number) => {
+        await run(recordAudit, correlation, key, auditReason[reason], outcome, targets);
+        return { readOnly: false };
+      };
+      await transact(
+        "",
+        async (run) => {
+          for (const target of targets) await authorize(run, authority(target));
+          return record(run, auditOutcome.intent);
+        },
+        async () => {},
+      );
+      const finish = (outcome: number) =>
+        transact(
+          "",
+          (run) => record(run, outcome),
+          async () => {},
         );
-      await machine(async (tx) => {
-        for (const target of targets) await authorize(tx.query, authority(target));
-        await record(tx, auditOutcome.intent);
-      });
 
       const results: T[] = [];
       try {
         for (const target of targets) {
-          const bind = async (query: Tx["query"]) => {
-            await authorize(query, authority(target));
-            return { readOnly: true };
-          };
-          results.push(await project(target, bind, (tx) => fn(tx, target)));
+          results.push(
+            await transact(
+              target,
+              async (run) => {
+                await authorize(run, authority(target));
+                return { readOnly: true };
+              },
+              (tx) => fn(tx, target),
+            ),
+          );
         }
       } catch (error) {
         // If this write fails too, the intent stays without an outcome and shows the read never completed.
-        await machine((tx) => record(tx, auditOutcome.failed)).catch(() => {});
+        await finish(auditOutcome.failed).catch(() => {});
         throw error;
       }
-      await machine((tx) => record(tx, auditOutcome.completed));
+      await finish(auditOutcome.completed);
       return results;
     },
   };

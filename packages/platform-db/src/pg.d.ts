@@ -1,4 +1,4 @@
-// The driver ships JavaScript. Keep the surface here to single statements and untrusted result fields.
+// The driver ships JavaScript. Keep the surface here to the calls in use and untrusted result fields.
 declare module "pg" {
   interface Options {
     host: string;
@@ -9,13 +9,17 @@ declare module "pg" {
     options?: string;
     connectionTimeoutMillis?: number;
   }
+  interface Result {
+    rows: Record<string, unknown>[];
+    rowCount: number | null;
+    command: string;
+  }
   export class Client {
     constructor(options: Options);
     connect(): Promise<void>;
-    query(
-      text: string | { text: string; queryMode: "extended" },
-      values?: readonly unknown[],
-    ): Promise<{ rows: Record<string, unknown>[]; rowCount: number | null; command: string }>;
+    /** A batch that opens a transaction gives one result per command. */
+    query(batch: `begin ${string};${string}`): Promise<Result[]>;
+    query(text: string | { text: string; queryMode: "extended" }, values?: readonly unknown[]): Promise<Result>;
     escapeLiteral(value: string): string;
     /** `I` outside a transaction, `T` inside one, `E` inside a failed one. */
     getTransactionStatus(): "I" | "T" | "E" | null;
