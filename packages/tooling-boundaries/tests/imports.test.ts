@@ -62,6 +62,7 @@ test("C3 is unavailable when there is no source to cruise", () => {
     ])
       for (const folder of ["src", "tests"])
         rmSync(join(dir, "packages", unit, folder), { recursive: true, force: true });
+    rmSync(join(dir, "apps/api/src"), { recursive: true, force: true });
     const run = boundaries("check", "--only", "C3", "--root", dir);
     assert.equal(run.status, 1);
     assert.match(run.stdout, /^C3 unavailable: dependency-cruiser cruised 0 modules$/m);
