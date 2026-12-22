@@ -59,14 +59,22 @@ function genericOf(node: JsonObject): { readonly of: string; readonly arg: strin
 }
 
 /**
- * An instance names the shape it carries: a template's own `schemaId` becomes `const: <arg>` (its
- * description kept), so a value encoded in one schema cannot pass as another.
+ * An instance names the shape it carries: every instance has a required `schemaId` that is `const: <arg>`,
+ * the template's own (description kept) or one added, so a value encoded in one schema cannot pass as
+ * another and a value without an ID is refused. A template that is not an object cannot carry it.
  */
-function pinSchemaId(body: JsonObject, arg: string): JsonObject {
-  const own = isObject(body.properties) ? body.properties.schemaId : undefined;
-  if (!isObject(body.properties) || !isObject(own)) return body;
-  const description = typeof own.description === "string" ? { description: own.description } : {};
-  return { ...body, properties: { ...body.properties, schemaId: { ...description, const: arg } } };
+function pinSchemaId(file: string, body: JsonObject, arg: string): JsonObject {
+  if (body.type !== "object" || !isObject(body.properties)) {
+    throw new GenerationError(`${file}: a template must be an object, so each instance can carry its schemaId`);
+  }
+  const own = body.properties.schemaId;
+  const description = isObject(own) && typeof own.description === "string" ? { description: own.description } : {};
+  const required = Array.isArray(body.required) ? body.required : [];
+  return {
+    ...body,
+    required: required.includes("schemaId") ? required : [...required, "schemaId"],
+    properties: { ...body.properties, schemaId: { ...description, const: arg } },
+  };
 }
 
 function argName(file: string, arg: string): string {
@@ -80,8 +88,8 @@ function argName(file: string, arg: string): string {
  * - a generic (`x-factory-generic: { of: <Template>, arg: <id> }`) becomes a `$ref` to the concrete closed
  *   schema `urn:factory:<template family>:<Template>Of<Arg>:<template major>`, which is the template with
  *   its `x-factory-param` node replaced by `$ref: <arg>`, and each common Ref in it inlined with
- *   `schemaId` pinned to `<arg>`, so a reference cannot stand in for another shape; the template's own
- *   `schemaId`, if it has one, is pinned to `<arg>` too. Templates themselves are not published;
+ *   `schemaId` pinned to `<arg>`, so a reference cannot stand in for another shape; the instance itself
+ *   has a required `schemaId` pinned to `<arg>` too (pinSchemaId). Templates themselves are not published;
  * - a declared map (`x-factory-map` with `additionalProperties: <value>`) becomes
  *   `patternProperties: { <key>: <value> }` with `additionalProperties: false`;
  * - an open enum (`x-factory-open`) keeps its known members as `x-extensible-enum`, the form oasdiff
@@ -115,7 +123,11 @@ export function expand(schemas: readonly Authored[]): Authored[] {
         if (node["x-factory-param"] === true) return { $ref: arg };
         return (typeof node.$ref === "string" ? refTo(node.$ref, arg) : undefined) ?? node;
       });
-      instances.set(id, { ...template, name, schema: { ...pinSchemaId(body, arg), $id: id, title: name } });
+      instances.set(id, {
+        ...template,
+        name,
+        schema: { ...pinSchemaId(template.file, body, arg), $id: id, title: name },
+      });
     }
     return id;
   };
@@ -208,7 +220,7 @@ async function emitTypes(schemas: readonly Authored[]): Promise<Map<string, stri
         need(GENERICS_MODULE, generic.of);
         const p = parseId(generic.arg);
         if (p !== undefined && (p.family !== s.family || p.name !== s.name)) need(`../${p.family}/${p.name}.ts`, arg);
-        return { tsType: `${generic.of}<${arg}>` };
+        return { tsType: `${generic.of}<${arg}, ${JSON.stringify(generic.arg)}>` };
       }
       if (typeof node.$ref === "string") {
         const p = parseId(node.$ref);

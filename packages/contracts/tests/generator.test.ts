@@ -20,6 +20,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import type { ProjectId, TurnSeq } from "@acharapakha/factory-kernel";
 import { type Envelope, type Probe, validateEnvelope, validateProbe } from "../fixtures/generator/generated/index.ts";
+import type { Content } from "../fixtures/generator/src/generics.ts";
 import { bundle, expand, toEsm } from "../scripts/generate.ts";
 import { isTemplate } from "../scripts/profile.ts";
 import { type Authored, isObject, loadSchemas } from "../scripts/schemas.ts";
@@ -106,7 +107,7 @@ test("the generated validators accept the valid fixtures and reject each invalid
     retryAfterMs: 0,
     labels: { "a-b": "€😀" },
     literal: { "x-factory-open": true, enum: ["a"], $ref: "urn:factory:common:Instant:1" },
-    body: { value: "2026-12-22T10:00:00.000Z", sensitive: false },
+    body: { value: "2026-12-22T10:00:00.000Z", sensitive: false, schemaId: "urn:factory:common:Instant:1" },
     bodyDigest: `sha256:${"0".repeat(64)}`,
     turn: 3 as TurnSeq,
   };
@@ -129,7 +130,7 @@ test("the generated validators accept the valid fixtures and reject each invalid
     ["duplicate set entry", { ...valid, probe: { ...present, tags: ["a", "a"] } }, "uniqueItems"],
     ["string too long", { ...valid, probe: { ...present, tags: ["x".repeat(17)] } }, "maxLength"],
     ["absent is not null", { ...valid, source: null }, "type"],
-    ["generic argument", { ...valid, body: { value: "yesterday", sensitive: false } }, "pattern"],
+    ["generic argument", { ...valid, body: { ...valid.body, value: "yesterday" } }, "pattern"],
     ["generic instance is closed", { ...valid, body: { ...valid.body, extra: 1 } }, "additionalProperties"],
     ["branded count", { ...valid, turn: -1 }, "minimum"],
     ["literal data is exact", { ...valid, literal: { "x-factory-open": true, enum: ["b"] } }, "const"],
@@ -143,29 +144,44 @@ test("the generated validators accept the valid fixtures and reject each invalid
   }
 });
 
-// Why: an instance names the shape it carries; if its schemaId could name another shape, a value
-// encoded in one schema would pass as another, so the instance must accept only its argument's ID.
-test("a generic instance's schemaId must be its argument's schema ID", () => {
-  const body = { value: "2026-12-22T10:00:00.000Z", sensitive: false };
-  const envelope = { requestId: "0b6f3c1e-8f0a-4c43-9a8e-2f7d5b1c9e10", probe: { variant: "none" }, labels: {} };
-  const own = { ...envelope, retryAfterMs: 0, body: { ...body, schemaId: "urn:factory:common:Instant:1" } };
-  assert.equal(validateEnvelope(own), true);
-  const other = { ...own, body: { ...body, schemaId: "urn:factory:common:Channel:1" } };
-  assert.equal(validateEnvelope(other), false);
-  assert.deepEqual(
-    validateEnvelope.errors?.map((e) => `${e.instancePath} ${e.keyword}`),
-    ["/body/schemaId const"],
-  );
+// Why: an instance names the shape it carries; if its schemaId could be left out or name another shape,
+// a value encoded in one schema would pass as another. Each case breaks one instance, alone or in an
+// array, and must fail with exactly that error, so the template that has no schemaId of its own gets one.
+test("a generic instance requires its argument's schemaId, alone and inside an array", () => {
+  const ID = "urn:factory:common:Instant:1";
+  const body: Content<string, typeof ID> = { value: "2026-12-22T10:00:00.000Z", sensitive: false, schemaId: ID };
+  const { schemaId: _id, ...noId } = body;
+  const other = { ...body, schemaId: "urn:factory:common:Channel:1" };
+  const base = { requestId: "0b6f3c1e-8f0a-4c43-9a8e-2f7d5b1c9e10", probe: { variant: "none" }, labels: {} };
+  const valid = { ...base, retryAfterMs: 0, body, bodies: [body, body] };
+  assert.equal(validateEnvelope(valid), true);
+  const cases: [unknown, string][] = [
+    [{ ...valid, body: noId }, "/body required"],
+    [{ ...valid, body: other }, "/body/schemaId const"],
+    [{ ...valid, bodies: [body, noId] }, "/bodies/1 required"],
+    [{ ...valid, bodies: [other, body] }, "/bodies/0/schemaId const"],
+  ];
+  for (const [data, error] of cases) {
+    assert.equal(validateEnvelope(data), false, error);
+    assert.deepEqual(
+      validateEnvelope.errors?.map((e) => `${e.instancePath} ${e.keyword}`),
+      [error],
+    );
+  }
 });
 
-// Why: the pinning must hold for this package's own templates, not only the test set's: a command or
-// event instance whose schemaId could name another schema would let a payload pass as the wrong shape.
-test("every template of this package that declares a schemaId publishes it pinned in its instances", () => {
+// Why: the pinning must hold for this package's own templates, not only the test set's: an instance
+// whose schemaId could be absent or name another schema would let a payload pass as the wrong shape.
+test("every template of this package publishes instances with a required schemaId pinned to the argument", () => {
   const own = loadSchemas(PACKAGE).schemas;
-  const withId = own.filter(
-    (s) => isTemplate(s.schema) && isObject(s.schema.properties) && "schemaId" in s.schema.properties,
-  );
-  assert.deepEqual(withId.map((s) => s.name).sort(), ["Command", "FactEvent", "MachineCommand", "MachineFactEvent"]);
+  const templates = own.filter((s) => isTemplate(s.schema));
+  assert.deepEqual(templates.map((s) => s.name).sort(), [
+    "Command",
+    "Content",
+    "FactEvent",
+    "MachineCommand",
+    "MachineFactEvent",
+  ]);
   const arg = "urn:factory:common:Text:1";
   const user: Authored = {
     file: "schemas/t/User.schema.yaml",
@@ -175,14 +191,16 @@ test("every template of this package that declares a schemaId publishes it pinne
       $id: "urn:factory:t:User:1",
       type: "object",
       additionalProperties: false,
-      properties: Object.fromEntries(withId.map((s) => [s.name, { "x-factory-generic": { of: s.name, arg } }])),
+      properties: Object.fromEntries(templates.map((s) => [s.name, { "x-factory-generic": { of: s.name, arg } }])),
     },
   };
-  for (const s of withId) {
-    const instance = expand([...own, user]).find((e) => e.name === `${s.name}OfText`);
-    const props = instance?.schema.properties;
-    assert.ok(isObject(props), s.name);
-    assert.equal(isObject(props.schemaId) ? props.schemaId.const : undefined, arg, s.name);
+  const expanded = expand([...own, user]);
+  for (const s of templates) {
+    const instance = expanded.find((e) => e.name === `${s.name}OfText`)?.schema;
+    assert.ok(isObject(instance) && isObject(instance.properties) && Array.isArray(instance.required), s.name);
+    const pinned = instance.properties.schemaId;
+    assert.equal(isObject(pinned) ? pinned.const : undefined, arg, s.name);
+    assert.ok(instance.required.includes("schemaId"), s.name);
   }
 });
 
