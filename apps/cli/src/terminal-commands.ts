@@ -168,7 +168,7 @@ function decisionVerb(commands: Commands, name: "approve" | "reject"): Verb {
 
 export function terminalVerbs(commands: Commands): readonly Verb[] {
   return [
-    startVerb,
+    startVerb(commands),
     {
       name: "status",
       summary: "Show progress on <item>.",

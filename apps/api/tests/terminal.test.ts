@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { type IncomingMessage, request } from "node:http";
 import { type TestContext, test } from "node:test";
+import { operations } from "@acharapakha/factory-contracts/operations";
 import { createClient } from "@acharapakha/factory-contracts/sdk";
 
 async function open(t: TestContext, routes: string) {
@@ -119,4 +121,53 @@ test("only a single full proof on a step-up operation reaches its handler", asyn
   }
   assert.equal(await send([...challenge, ...proof], false), 400);
   assert.deepEqual(await proofs(), [null, { challengeId: "challenge-1", proof: "proof-canary" }]);
+});
+
+test("step-up header policy matches the generated catalogue for every command", async (t) => {
+  const catalogue = JSON.parse(
+    readFileSync(new URL("../../../packages/contracts/documents/catalogue.json", import.meta.url), "utf8"),
+  ) as { operations: { operationId: string; stepUp?: "optional" | "required" }[] };
+  const commandRoutes = operations.filter(({ input }) => input?.kind === "command");
+  const { baseUrl } = await open(
+    t,
+    commandRoutes.map(({ operationId }) => `[${JSON.stringify(operationId)}, capture]`).join(", "),
+  );
+  const observed = new Map<string, "optional" | "required">();
+  for (const { operationId, path, method } of commandRoutes) {
+    const url = baseUrl + path.replaceAll(/\{[^}]+\}/g, "target-1");
+    // The binding checks headers before it invites the client to send a body.
+    async function acceptsHeaders(headers: Record<string, string>) {
+      const call = request(url, {
+        method,
+        headers: {
+          authorization: "Bearer synthetic-alice",
+          expect: "100-continue",
+          "content-type": "application/json",
+          "content-length": "2",
+          ...headers,
+        },
+      });
+      let continued = false;
+      call.once("continue", () => {
+        continued = true;
+        call.end("{}");
+      });
+      call.flushHeaders();
+      const [response] = (await once(call, "response")) as [IncomingMessage];
+      response.resume();
+      assert.equal(response.statusCode, 400, operationId);
+      return continued;
+    }
+    const plain = await acceptsHeaders({});
+    const withProof = await acceptsHeaders({
+      "Factory-Challenge-Id": "challenge-1",
+      "Factory-Step-Up": "proof-canary",
+    });
+    assert.ok(plain || withProof, operationId);
+    if (withProof) observed.set(operationId, plain ? "optional" : "required");
+  }
+  assert.deepEqual(
+    observed,
+    new Map(catalogue.operations.flatMap(({ operationId, stepUp }) => (stepUp ? [[operationId, stepUp]] : []))),
+  );
 });

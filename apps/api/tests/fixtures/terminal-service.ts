@@ -41,6 +41,8 @@ export function terminalFixture(scenario: string) {
         const stored = receipts.get(commandId);
         if (stored) return stored;
         const code = decide(stepUp);
+        const intake = operationName === "SubmitIntake";
+        const accepted = intake && scenario === "intake-pending";
         const receipt = {
           projectId: "proj-1",
           commandId,
@@ -52,16 +54,16 @@ export function terminalFixture(scenario: string) {
           normalizedInputDigest: `sha256:${"a".repeat(64)}`,
           servingBuild: "build-1",
           causation: { variant: "request", requestId: "req-1", correlationId: "corr-1" },
-          disposition: code ? "declined" : "applied",
+          disposition: accepted ? "accepted" : code ? "declined" : "applied",
           acceptedAt: "2026-01-02T03:04:05.000Z",
           ...(code
             ? { decline: { code, recovery: { variant: "none" } } }
-            : {
+            : !accepted && {
                 resultingRef: {
                   projectId: "proj-1",
-                  kind: "approval",
-                  id: "appr-1",
-                  schemaId,
+                  kind: intake ? "item" : "approval",
+                  id: intake ? "item-1" : "appr-1",
+                  schemaId: intake ? "urn:factory:work:WorkItem:1" : schemaId,
                   labels: approval.labels,
                   provenanceRef: "prov-1",
                 },
@@ -121,6 +123,7 @@ export function terminalFixture(scenario: string) {
       },
     ],
     ["GetCommand", (_principal, _input, params) => receipts.get(params.commandId ?? "")],
+    write("SubmitIntake"),
     [
       "GetApprovalChallenge",
       () => ({

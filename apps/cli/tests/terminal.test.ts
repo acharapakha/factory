@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { readdir } from "node:fs/promises";
 import { snapshot, type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { factoryEnvironment, terminalServer } from "./terminal-fixture.ts";
@@ -9,6 +10,7 @@ async function setup(t: TestContext, scenario?: string) {
   const env = await factoryEnvironment(t, server.baseUrl);
   return {
     ...server,
+    stateDir: env.FACTORY_STATE_DIR,
     run: (...args: string[]) =>
       new Promise<{ status: number | string | null; stdout: string; stderr: string }>((resolve) => {
         execFile(
@@ -38,16 +40,44 @@ test("status writes unknown when facts are unavailable", async (t) => {
   for (const field of ["Stage", "Tasks", "Spend"]) assert.match(result.stdout, new RegExp(`${field}: Unknown`));
 });
 
-// Discovery and the missing contract each fail before dispatch or recording an intent.
-test("unbound operations and the missing intake contract fail clearly", async (t) => {
-  const { run, observed } = await setup(t, "unbound");
+test("start submits the ticket reference and recovers the item receipt", async (t) => {
+  const { run, observed } = await setup(t);
+  const started = await run("start", "DEMO-1", "--work-type", "bug", "--command-id", "intake-1");
+  assert.equal(started.status, 0, started.stderr);
+  assert.equal(started.stdout, "Applied: intake-1 (proj-1). Result: item item-1.\n");
+  const recovered = await run("command", "intake-1", "--json");
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.deepEqual(JSON.parse(recovered.stdout), {
+    status: "applied",
+    commandId: "intake-1",
+    project: "proj-1",
+    result: { kind: "item", id: "item-1" },
+  });
+  assert.deepEqual((await observed()).writes, [
+    { operationName: "SubmitIntake", payload: { ticketRef: "DEMO-1", workType: "bug" } },
+  ]);
+});
+
+test("start returns the command ID while intake is pending", async (t) => {
+  const { run, observed } = await setup(t, "intake-pending");
+  const result = await run("start", "DEMO-1", "--json");
+  assert.equal(result.status, 3, result.stderr);
+  const { status, commandId } = JSON.parse(result.stdout);
+  assert.equal(status, "pending");
+  assert.match(commandId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual((await observed()).writes, [{ operationName: "SubmitIntake", payload: { ticketRef: "DEMO-1" } }]);
+});
+
+test("unbound operations fail before dispatch or recording an intent", async (t) => {
+  const { run, observed, stateDir } = await setup(t, "unbound");
   const status = await run("status", "item-1");
   assert.equal(status.status, 1, status.stderr);
   assert.match(status.stderr, /operation_unavailable/);
   const start = await run("start", "DEMO-1");
   assert.equal(start.status, 1, start.stderr);
-  assert.match(start.stderr, /SubmitIntake.*contract/);
+  assert.match(start.stderr, /operation_unavailable/);
   assert.deepEqual((await observed()).writes, []);
+  assert.deepEqual(await readdir(stateDir), []);
 });
 
 // Denial needs a note, carries the reviewed digest and can replay the same ID without code or challenge.

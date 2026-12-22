@@ -28,7 +28,6 @@ const MESSAGES = new Map<string, string>([
   ["operation_unavailable", "This operation is unavailable in the selected project."],
   ["receipt_store_unavailable", "The local receipt store is unavailable."],
   ["receipt_mismatch", "The receipt does not match the stored command."],
-  ["intake_contract_unavailable", "The SubmitIntake input contract is unavailable. Starting a ticket is disabled."],
   ["approval_closed", "This approval request is closed."],
   ["approval_unavailable", "The decision is unavailable. Review the current request and its evidence."],
   ["approval_cancelled", "Approval cancelled."],

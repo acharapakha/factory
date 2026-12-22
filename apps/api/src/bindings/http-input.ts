@@ -13,7 +13,7 @@ export interface StepUp {
 const CHALLENGE = "factory-challenge-id";
 const PROOF = "factory-step-up";
 
-// The generated HTTP catalogue omits the step-up annotation.
+// The exported route metadata omits the step-up annotation.
 const STEP_UP = new Map<string, "optional" | "required">([
   ["SubmitApprovalDecision", "optional"],
   ["VerifySettingsChallenge", "required"],
