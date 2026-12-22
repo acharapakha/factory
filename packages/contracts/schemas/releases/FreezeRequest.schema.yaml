@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:FreezeRequest:1
+title: FreezeRequest
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The input of releases.freeze.v1: freeze a proposed release at its expected revision.
+type: object
+additionalProperties: false
+required: [releaseId, expectedRevision]
+properties:
+  releaseId: { $ref: "urn:factory:common:Id:1" }
+  expectedRevision: { type: integer, minimum: 0, maximum: 9007199254740991 }

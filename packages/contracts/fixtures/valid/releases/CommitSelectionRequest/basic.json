@@ -1,0 +1,15 @@
+{
+  "value": {
+    "releaseId": "rel-1",
+    "candidateRef": "cand-1",
+    "targetScope": {
+      "projectId": "proj-1"
+    },
+    "channel": "stable",
+    "manifestRef": "rm-2",
+    "expectedPointerRevision": 5,
+    "verificationRef": "dv-1",
+    "settingsRevisionRefs": ["srev-3"],
+    "predecessorRef": "rm-1"
+  }
+}

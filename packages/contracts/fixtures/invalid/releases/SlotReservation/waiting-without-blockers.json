@@ -1,0 +1,8 @@
+{
+  "value": {
+    "variant": "waiting",
+    "reason": "slots_exhausted",
+    "blockingReleaseRefs": []
+  },
+  "rejectedBy": "schema"
+}

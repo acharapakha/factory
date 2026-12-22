@@ -1,0 +1,18 @@
+{
+  "value": {
+    "candidateRef": "cand-1",
+    "releaseId": "rel-1",
+    "manifestRef": "rm-2",
+    "predecessorRef": "rm-1",
+    "targetScope": {
+      "projectId": "proj-1"
+    },
+    "sourceRevision": "src-9",
+    "suiteRef": "suite-1",
+    "checkPlanRef": "plan-1",
+    "settingsSnapshotRefs": ["snap-1"],
+    "strategy": "canary",
+    "changedFamilies": ["session"],
+    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

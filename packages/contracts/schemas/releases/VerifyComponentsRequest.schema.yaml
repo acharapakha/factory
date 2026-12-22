@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:VerifyComponentsRequest:1
+title: VerifyComponentsRequest
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The input of releases.verifyComponents.v1: check the identity, provenance and kind-specific invariants of a frozen candidate.
+type: object
+additionalProperties: false
+required: [releaseId, candidateRef]
+properties:
+  releaseId: { $ref: "urn:factory:common:Id:1" }
+  candidateRef: { $ref: "urn:factory:common:Id:1" }

@@ -1,0 +1,7 @@
+{
+  "value": {
+    "variant": "failed",
+    "failedInvariantRef": "inv-1"
+  },
+  "rejectedBy": "schema"
+}

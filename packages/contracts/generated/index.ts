@@ -107,17 +107,48 @@ export type { DivergenceReport } from "./types/recovery/DivergenceReport.ts";
 export type { IngestionDisposition } from "./types/recovery/IngestionDisposition.ts";
 export type { ReconciliationScope } from "./types/recovery/ReconciliationScope.ts";
 export type { AdmissionScope } from "./types/releases/AdmissionScope.ts";
+export type { ApprovalResolved } from "./types/releases/ApprovalResolved.ts";
+export type { AssessImpactRequest } from "./types/releases/AssessImpactRequest.ts";
+export type { CheckRetirementRequest } from "./types/releases/CheckRetirementRequest.ts";
 export type { Cohort } from "./types/releases/Cohort.ts";
+export type { CommitSelectionRequest } from "./types/releases/CommitSelectionRequest.ts";
 export type { CompatibilityEvidence } from "./types/releases/CompatibilityEvidence.ts";
 export type { ComponentRef } from "./types/releases/ComponentRef.ts";
+export type { ComponentVerification } from "./types/releases/ComponentVerification.ts";
+export type { DeploymentVerification } from "./types/releases/DeploymentVerification.ts";
+export type { EvaluationReport } from "./types/releases/EvaluationReport.ts";
+export type { ExposureChanged } from "./types/releases/ExposureChanged.ts";
+export type { ExposureReport } from "./types/releases/ExposureReport.ts";
+export type { FreezeRequest } from "./types/releases/FreezeRequest.ts";
+export type { FrozenCandidate } from "./types/releases/FrozenCandidate.ts";
+export type { HaltRecord } from "./types/releases/HaltRecord.ts";
+export type { HaltSelectionRequest } from "./types/releases/HaltSelectionRequest.ts";
+export type { HealthChanged } from "./types/releases/HealthChanged.ts";
+export type { ImpactAssessment } from "./types/releases/ImpactAssessment.ts";
+export type { IncidentRecord } from "./types/releases/IncidentRecord.ts";
 export type { ItemManifest } from "./types/releases/ItemManifest.ts";
 export type { MigrationDisposition } from "./types/releases/MigrationDisposition.ts";
 export type { MigrationRequest } from "./types/releases/MigrationRequest.ts";
+export type { OverrideValidationReport } from "./types/releases/OverrideValidationReport.ts";
+export type { ReadExposureReportRequest } from "./types/releases/ReadExposureReportRequest.ts";
+export type { RecordIncidentRequest } from "./types/releases/RecordIncidentRequest.ts";
+export type { ReleaseRevoked } from "./types/releases/ReleaseRevoked.ts";
+export type { ReserveBuildSlotsRequest } from "./types/releases/ReserveBuildSlotsRequest.ts";
 export type { ResolutionScope } from "./types/releases/ResolutionScope.ts";
+export type { RetirementCheck } from "./types/releases/RetirementCheck.ts";
+export type { RollbackRequested } from "./types/releases/RollbackRequested.ts";
+export type { RunEvaluationsRequest } from "./types/releases/RunEvaluationsRequest.ts";
 export type { RuntimeManifest } from "./types/releases/RuntimeManifest.ts";
 export type { RuntimeResolution } from "./types/releases/RuntimeResolution.ts";
+export type { SelectionCommit } from "./types/releases/SelectionCommit.ts";
+export type { SelectionPointer } from "./types/releases/SelectionPointer.ts";
 export type { SessionAssembly } from "./types/releases/SessionAssembly.ts";
+export type { SetCanarySelectionRequest } from "./types/releases/SetCanarySelectionRequest.ts";
+export type { SlotReservation } from "./types/releases/SlotReservation.ts";
 export type { StageRuntime } from "./types/releases/StageRuntime.ts";
+export type { ValidateOverridesRequest } from "./types/releases/ValidateOverridesRequest.ts";
+export type { VerifyComponentsRequest } from "./types/releases/VerifyComponentsRequest.ts";
+export type { VerifyDeploymentRequest } from "./types/releases/VerifyDeploymentRequest.ts";
 export type { VersionSetAdvanced } from "./types/releases/VersionSetAdvanced.ts";
 export type { AdmissionRequest } from "./types/scheduling/AdmissionRequest.ts";
 export type { ReleaseDisposition } from "./types/scheduling/ReleaseDisposition.ts";
@@ -332,17 +363,48 @@ export {
 } from "./validators/recovery.js";
 export {
   validateAdmissionScope,
+  validateApprovalResolved,
+  validateAssessImpactRequest,
+  validateCheckRetirementRequest,
   validateCohort,
+  validateCommitSelectionRequest,
   validateCompatibilityEvidence,
   validateComponentRef,
+  validateComponentVerification,
+  validateDeploymentVerification,
+  validateEvaluationReport,
+  validateExposureChanged,
+  validateExposureReport,
+  validateFreezeRequest,
+  validateFrozenCandidate,
+  validateHaltRecord,
+  validateHaltSelectionRequest,
+  validateHealthChanged,
+  validateImpactAssessment,
+  validateIncidentRecord,
   validateItemManifest,
   validateMigrationDisposition,
   validateMigrationRequest,
+  validateOverrideValidationReport,
+  validateReadExposureReportRequest,
+  validateRecordIncidentRequest,
+  validateReleaseRevoked,
+  validateReserveBuildSlotsRequest,
   validateResolutionScope,
+  validateRetirementCheck,
+  validateRollbackRequested,
+  validateRunEvaluationsRequest,
   validateRuntimeManifest,
   validateRuntimeResolution,
+  validateSelectionCommit,
+  validateSelectionPointer,
   validateSessionAssembly,
+  validateSetCanarySelectionRequest,
+  validateSlotReservation,
   validateStageRuntime,
+  validateValidateOverridesRequest,
+  validateVerifyComponentsRequest,
+  validateVerifyDeploymentRequest,
   validateVersionSetAdvanced,
 } from "./validators/releases.js";
 export {

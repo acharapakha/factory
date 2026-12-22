@@ -1,0 +1,17 @@
+{
+  "value": {
+    "suiteRef": "suite-1",
+    "manifestRef": "rm-2",
+    "isolatedProjectId": "proj-eval-1",
+    "results": [
+      {
+        "taskId": "task-1",
+        "result": "skipped",
+        "observedTransitionsRef": "tr-1",
+        "usageRef": "use-1",
+        "failureSignature": "sig-1"
+      }
+    ]
+  },
+  "rejectedBy": "schema"
+}

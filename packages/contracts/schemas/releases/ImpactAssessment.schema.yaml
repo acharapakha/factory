@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:ImpactAssessment:1
+title: ImpactAssessment
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The result of releases.assessImpact.v1: the global summary and the per-project impact records it refers to, without project content; partial while the fan-out resumes.
+type: object
+additionalProperties: false
+required: [impactReportRef, projectImpactRefs, completion]
+properties:
+  impactReportRef: { $ref: "urn:factory:common:Id:1" }
+  projectImpactRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  completion: { type: string, enum: [complete, partial] }

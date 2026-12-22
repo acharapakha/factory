@@ -1,0 +1,11 @@
+{
+  "value": {
+    "releaseId": "rel-1",
+    "candidateRef": "cand-1",
+    "shipDecisionRef": "ship-1",
+    "failureSignature": "sig-1",
+    "affectedWorkRefs": ["item-1"],
+    "haltRecordRef": "halt-1",
+    "rollbackRef": "rb-1"
+  }
+}

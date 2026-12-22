@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:ReadExposureReportRequest:1
+title: ReadExposureReportRequest
+$comment: >-
+  lifecycle: draft. The design names the declaration but not this shape; the promotion feature sets the final fields before it moves to published.
+description: >-
+  The input of releases.readExposureReport.v1: read what a canary experiment has exposed so far.
+type: object
+additionalProperties: false
+required: [releaseId, candidateRef, experimentId, manifestRef]
+properties:
+  releaseId: { $ref: "urn:factory:common:Id:1" }
+  candidateRef: { $ref: "urn:factory:common:Id:1" }
+  experimentId: { $ref: "urn:factory:common:Id:1" }
+  manifestRef: { $ref: "urn:factory:common:Id:1" }
