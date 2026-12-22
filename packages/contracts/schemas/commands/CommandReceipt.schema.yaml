@@ -7,6 +7,8 @@ description: >-
   derived from that whole key (./digest commandKey) is the command's delivery identity, never the bare
   commandId. normalizedInputDigest is over { operationName, target, preconditions, payload } after
   defaults, without transport details, credentials, trace headers or retry counters.
+  A declined receipt records why and the permitted recovery in decline, and only a declined one does; it has
+  no resultingRef (rule receipt-disposition).
 type: object
 additionalProperties: false
 required:
@@ -33,6 +35,7 @@ properties:
   actor: { $ref: "urn:factory:common:ActorRef:1" }
   acceptedAt: { $ref: "urn:factory:common:Instant:1" }
   disposition: { $ref: "urn:factory:commands:CommandDisposition:1" }
+  decline: { $ref: "urn:factory:commands:CommandDecline:1" }
   resultingRef: { $ref: "urn:factory:common:Ref:1" }
   causation: { $ref: "urn:factory:common:Causation:1" }
   servingBuild: { $ref: "urn:factory:common:Id:1" }

@@ -3,7 +3,7 @@ import type { Instant } from "../common/Instant.ts";
 import type { ContractLifecycleState } from "../inventory/ContractLifecycleState.ts";
 
 /**
- * One live consumer of a contract family and major in the release preflight's inventory, identified by (consumerKind, consumerRef, projectScopeRef). lifecycleState is the state of the consumed major. Content-free: identifiers, instants and closed enums only.
+ * One live consumer of a contract family and major in the release preflight's inventory, identified by (consumerKind, consumerRef, projectScopeRef). lifecycleState is the state of the consumed major. Identifiers, instants and closed enums only.
  */
 export interface ContractConsumer {
   family: string;

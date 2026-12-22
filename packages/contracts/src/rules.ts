@@ -31,6 +31,7 @@ export const RULES = [
   "adoption-from-staged",
   "instance-consistent",
   "command-supersedes-other",
+  "receipt-disposition",
   "event-correlation",
   "event-version-consistent",
   "event-labels-retained",
@@ -595,6 +596,21 @@ function supersedesOther(node: Readonly<Record<string, unknown>>, path: string):
   return [{ rule: "command-supersedes-other", path, what: `command ${node.commandId} supersedes itself` }];
 }
 
+/**
+ * A command receipt (`disposition` beside `normalizedInputDigest`) records a decline exactly when it is
+ * declined, and a declined command has no resulting operation.
+ */
+function receiptDisposition(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { disposition } = node;
+  if (typeof disposition !== "string" || node.normalizedInputDigest === undefined) return [];
+  const violation = (what: string): RuleViolation[] => [{ rule: "receipt-disposition", path, what }];
+  const declined = disposition === "declined";
+  if (declined && node.decline === undefined) return violation("a declined receipt does not record its decline");
+  if (!declined && node.decline !== undefined) return violation(`a ${disposition} receipt records a decline`);
+  if (declined && node.resultingRef !== undefined) return violation("a declined receipt names a resultingRef");
+  return [];
+}
+
 /** The causation of an event: `causation` on a project event, `causationRef` on a machine event. */
 function causationOf(node: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> | undefined {
   const c = node.causation ?? node.causationRef;
@@ -665,7 +681,7 @@ function eventLabels(node: Readonly<Record<string, unknown>>, path: string): Rul
 /**
  * A retirement report (`decision` beside `liveConsumers`) decides retire only when all three retirement checks
  * pass (out of the public window, no live consumer, every retained representation readable) and nothing is
- * unresolved; a missing or stale inventory source is an unresolved dependency.
+ * unresolved. The report's producer lists a missing or stale inventory source as an unresolved dependency.
  */
 function retirementDecision(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   const { decision, liveConsumers, historicalRepresentations, unresolvedDependencies } = node;
@@ -781,6 +797,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...askDeadline(node, path),
       ...deliveryState(node, path),
       ...supersedesOther(node, path),
+      ...receiptDisposition(node, path),
       ...eventCorrelation(node, path),
       ...eventVersion(node, path),
       ...eventLabels(node, path),

@@ -1,5 +1,6 @@
 export type { BootstrapProblem } from "./types/bootstrap/BootstrapProblem.ts";
 export type { VersionsResponse } from "./types/bootstrap/VersionsResponse.ts";
+export type { CommandDecline } from "./types/commands/CommandDecline.ts";
 export type { CommandDisposition } from "./types/commands/CommandDisposition.ts";
 export type { CommandReceipt } from "./types/commands/CommandReceipt.ts";
 export type { CommandReceiptKey } from "./types/commands/CommandReceiptKey.ts";
@@ -92,6 +93,7 @@ export type { SettingsValues } from "./types/settings/SettingsValues.ts";
 export type { SettingsWriteCommand } from "./types/settings/SettingsWriteCommand.ts";
 export { validateBootstrapProblem, validateVersionsResponse } from "./validators/bootstrap.js";
 export {
+  validateCommandDecline,
   validateCommandDisposition,
   validateCommandReceipt,
   validateCommandReceiptKey,

@@ -12,7 +12,7 @@ const schema31 = {
   $id: "urn:factory:inventory:ContractConsumer:1",
   title: "ContractConsumer",
   description:
-    "One live consumer of a contract family and major in the release preflight's inventory, identified by (consumerKind, consumerRef, projectScopeRef). lifecycleState is the state of the consumed major. Content-free: identifiers, instants and closed enums only.",
+    "One live consumer of a contract family and major in the release preflight's inventory, identified by (consumerKind, consumerRef, projectScopeRef). lifecycleState is the state of the consumed major. Identifiers, instants and closed enums only.",
   type: "object",
   additionalProperties: false,
   required: ["family", "major", "consumerKind", "consumerRef", "lifecycleState", "lastVerifiedAt"],

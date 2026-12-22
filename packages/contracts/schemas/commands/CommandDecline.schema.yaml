@@ -1,0 +1,12 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:commands:CommandDecline:1
+title: CommandDecline
+description: >-
+  Why the consumer of an accepted command declined it (a stale precondition, an invalid transition or a
+  closed target), and the recovery it permits, by reference. Content-free, so a machine receipt carries it too.
+type: object
+additionalProperties: false
+required: [code]
+properties:
+  code: { $ref: "urn:factory:common:ProblemCode:1" }
+  recoveryRef: { $ref: "urn:factory:common:Id:1" }
