@@ -4,7 +4,6 @@ import { isDeepStrictEqual } from "node:util";
 import { parseDocument } from "yaml";
 import { directory, instanceProject } from "./directory.ts";
 import { migrations } from "./migrations/index.ts";
-import { platform } from "./migrations/platform.ts";
 
 export const services = [
   "factory_app",
@@ -107,25 +106,54 @@ function permitted([fact, kind, schema, name, detail, role, privilege, ...rest]:
   return (kind === "table" || kind === "view") && detail === "" && (privilege === "SELECT" || privilege === "INSERT");
 }
 
-function validateFacts(step: Expansion) {
+function validateFacts(step: Expansion, known: Map<string, Table>, routines: Map<string, string>) {
   const facts = step.facts ?? [];
+  const identity = (name: string, args: string) => JSON.stringify([name, args]);
+  for (const [kind, schema, name, args, result] of facts) {
+    if (kind !== "routine") continue;
+    requireValid(schema === "public" && name && identifier(name) && args !== undefined && result);
+    routines.set(identity(name, args), result);
+  }
   for (const fact of facts) {
     const [kind, subject, schema, name, args, role, op] = fact;
-    if (kind === "grant" && (subject === "table" || subject === "column" || subject === "view"))
+    if (kind === "grant" && (subject === "table" || subject === "view"))
       requireValid(!migrations.some((m) => name && Object.hasOwn(m.tables, name)));
-    if (step === platform) {
-      if (kind === "routine" || kind === "trigger") continue;
-      if (
-        kind === "grant" &&
-        subject === "function" &&
-        schema === "public" &&
-        role === "factory_app" &&
-        op === "EXECUTE" &&
-        fact.length === 7 &&
-        facts.some((f) => f[0] === "routine" && f[2] === name && f[3] === args && f[4] !== "trigger")
-      )
-        continue;
+    if (kind === "index") {
+      const index = /^CREATE INDEX [a-z][a-z0-9_]* ON public\.([a-z][a-z0-9_]*) USING btree \(project_id[,)]/.exec(
+        schema ?? "",
+      );
+      requireValid(fact.length === 3 && subject && known.has(subject) && index?.[1] === subject);
+      continue;
     }
+    if (kind === "routine") {
+      requireValid(fact.length === 6);
+      continue;
+    }
+    if (kind === "trigger") {
+      requireValid(
+        fact.length === 4 &&
+          subject &&
+          known.has(subject) &&
+          schema &&
+          identifier(schema) &&
+          name &&
+          routines.get(identity(name, "")) === "trigger",
+      );
+      continue;
+    }
+    if (
+      kind === "grant" &&
+      subject === "function" &&
+      schema === "public" &&
+      role === "factory_app" &&
+      op === "EXECUTE" &&
+      fact.length === 7 &&
+      name &&
+      args !== undefined &&
+      routines.has(identity(name, args)) &&
+      routines.get(identity(name, args)) !== "trigger"
+    )
+      continue;
     requireValid(permitted(fact));
   }
   for (const [kind, schema, name, args] of facts) {
@@ -357,9 +385,9 @@ function createTable(name: string, table: Table, known: Map<string, Table>) {
 
 export function compile(additions: readonly Expansion[] = []) {
   const known = new Map<string, Table>();
+  const routines = new Map<string, string>();
   return [initial(), directory, ...migrations, ...additions].map((step) => {
     closed(step, ["tables", "batches", "sql", "facts"]);
-    validateFacts(step);
     const batches = structuredClone(step.batches ?? []);
     for (const batch of batches) {
       closed(batch, ["project", "revision", "sql"]);
@@ -372,6 +400,7 @@ export function compile(additions: readonly Expansion[] = []) {
     const tables = Object.entries(step.tables);
     if (batches.length && !known.has("migration_progress")) tables.push(["migration_progress", progress]);
     const created = tables.map(([name, table]) => createTable(name, table, known));
+    validateFacts(step, known, routines);
     const sql = [...created.flatMap((c) => c.sql), ...(step.sql ?? [])];
     const facts = [...created.flatMap((c) => c.facts), ...structuredClone(step.facts ?? [])];
     const checksum = createHash("sha256")

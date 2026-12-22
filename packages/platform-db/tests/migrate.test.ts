@@ -177,16 +177,14 @@ test("rejects unscoped indexes, invalid rights and unbounded fields", () => {
 });
 
 // A second grant must not undo the protections on the content graph.
-test("registered tables reject hand-written service grants and reader writes", () => {
-  for (const kind of ["column", "table", "view"]) {
+test("registered tables reject blanket service grants and reader writes", () => {
+  for (const kind of ["table", "view"]) {
     assert.throws(
       () =>
         migrationPlan([
           {
             tables: {},
-            facts: [
-              ["grant", kind, "public", "ledger_entries", kind === "column" ? "body" : "", "factory_app", "SELECT"],
-            ],
+            facts: [["grant", kind, "public", "ledger_entries", "", "factory_app", "SELECT"]],
           },
         ]),
       /Invalid migration/,
@@ -209,4 +207,23 @@ test("registered tables reject hand-written service grants and reader writes", (
   );
   assert.throws(() => plan([{ feature: "session", update: ["id"] }]), /Invalid migration/);
   assert.throws(() => plan([{ feature: "other", select: ["id"] }]), /Invalid migration/);
+});
+
+// An extension has its own checksum. It cannot retroactively change the installed prefix.
+test("later steps can extend earlier tables and replace a routine by identity", () => {
+  const base = migrationPlan().checksums;
+  const extend = (...facts: string[][]) => migrationPlan([{ tables: {}, facts }]);
+  const plan = extend(
+    ["index", "outbox", "CREATE INDEX due ON public.outbox USING btree (project_id, next_try)"],
+    ["grant", "column", "public", "ledger_entries", "body", "factory_app", "SELECT"],
+    ["trigger", "content_nodes", "also_check", "labels_monotonic"],
+    ["routine", "public", "append_content", "jsonb", "text", "begin return 'changed'; end;"],
+  );
+  assert.deepEqual(plan.checksums.slice(0, -1), base);
+  for (const fact of [
+    ["index", "outbox", "CREATE INDEX due ON public.outbox USING btree (next_try)"],
+    ["trigger", "content_nodes", "also_check", "append_content"],
+    ["grant", "function", "public", "labels_monotonic", "", "factory_app", "EXECUTE"],
+  ])
+    assert.throws(() => extend(fact), /Invalid migration/);
 });

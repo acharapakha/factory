@@ -16,14 +16,32 @@ export const receipt = declare<[string, string], CommandReceipt>(
     return receipt;
   },
 );
-export const enqueue = declare<
-  [string, number, string, string | null, string | null, string | null, string | null, string | null, string | null],
-  void
->(
+type Delivery = [
+  string,
+  number,
+  string,
+  string | null,
+  string | null,
+  string | null,
+  string | null,
+  string | null,
+  string | null,
+  string | null,
+];
+export const enqueue = declare<Delivery, boolean>(
   "callback",
-  `insert into public.outbox(project_id,id,kind,dedupe_key,event_id,topic,target_ref,contract,payload,receipt_key,state,created_at,next_try,attempt_count)
- values ($1,gen_random_uuid(),$2,$3,$4,$5,$6,$7,$8,$9,1,statement_timestamp(),statement_timestamp(),0)`,
-  () => {},
+  `insert into public.outbox(project_id,id,kind,dedupe_key,event_id,topic,target_ref,contract,payload,receipt_key,preconditions,state,created_at,next_try,attempt_count)
+ values ($1,gen_random_uuid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,1,statement_timestamp(),statement_timestamp(),0)
+ on conflict (project_id,kind,target_ref,topic,dedupe_key) do nothing returning true`,
+  () => true,
+);
+// A relay may have advanced the delivery state. Compare just the immutable request.
+export const sameDelivery = declare<Delivery, boolean>(
+  "callback",
+  `select true from public.outbox where project_id=$1 and kind=$2 and dedupe_key=$3
+   and (event_id,topic,target_ref,contract,payload,receipt_key,preconditions)
+    is not distinct from ($4,$5,$6,$7,$8,$9,$10)`,
+  () => true,
 );
 export const consume = declare<[string, string, string], boolean>(
   "callback",

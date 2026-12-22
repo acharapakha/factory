@@ -21,6 +21,7 @@ import type { Tx } from "../transaction.ts";
 
 type Subject = Omit<Aggregate, "revision">;
 interface Content {
+  contexts: readonly [Subject, ...Subject[]];
   aggregate: Subject;
   labelCursor: number;
   labels: Labels;
@@ -57,7 +58,7 @@ function checkInputs(content: Content, body?: RecordEvidenceInput | EvidenceBody
   for (const ref of supplied) {
     if (
       !validateInputRef(ref) ||
-      !["artifact", "ledger"].includes(ref.kind) ||
+      !["artifact", "ledger", "citation"].includes(ref.kind) ||
       (ref.revision !== undefined && ref.revision !== "1")
     )
       throw new Error("Unsupported input reference");
@@ -71,13 +72,12 @@ function checkInputs(content: Content, body?: RecordEvidenceInput | EvidenceBody
     )
       throw new Error("MISSING_INPUT");
   }
-  for (const id of content.provenance.parentRefs)
-    if (!supplied.some((ref) => ref.id === id)) throw new Error("MISSING_INPUT");
+  // Only the database knows the provenance IDs of the resolved inputs.
   if (!body) return;
   if ("follows" in body && body.follows) requireInput({ kind: "ledger", id: body.follows.entryId });
-  if (body.variant === "interpretation") throw new Error("Citation inputs unavailable");
+  if (body.variant === "interpretation") requireInput({ kind: "citation", id: body.citationId });
   for (const item of body.evidence) {
-    if (item.variant === "citation") throw new Error("Citation inputs unavailable");
+    if (item.variant === "citation") requireInput({ kind: "citation", id: item.citationId });
     if (item.variant === "object") requireInput(item.ref);
     if (item.variant === "command" && item.output) requireInput(item.output);
     if (item.variant === "test" && item.report) requireInput(item.report);
@@ -104,6 +104,9 @@ export async function appendEntries(
     if (content.labelCursor !== cursor) throw new Error("STALE_LABEL_CURSOR");
     const { aggregate, labels, provenance } = content;
     if (
+      !Array.isArray(content.contexts) ||
+      !content.contexts.length ||
+      !content.contexts.every((context) => validateAggregate({ ...context, revision: 1 })) ||
       !validateAggregate({ ...aggregate, revision: 1 }) ||
       !validateContract("urn:factory:common:Labels:1", labels).ok ||
       !validateContract("urn:factory:common:Provenance:1", provenance, { projectId }).ok

@@ -13,11 +13,13 @@ import { Client, DatabaseError } from "pg";
 import { openAdmin } from "../src/admin.ts";
 import { openStore, TransactionError, type Tx } from "../src/bindings.ts";
 import {
+  type Artifact,
   acceptCommand,
   type LedgerEntry,
   listPositions,
   openRepositories,
   readiness,
+  readLedger,
   recordActivity,
 } from "../src/index.ts";
 import { type Expansion, migrationPlan } from "../src/migrate.ts";
@@ -37,6 +39,9 @@ const appConfig = { ...connection, password: config.password("factory_app") };
 const tombstone = (args: string) =>
   `create function public.tombstone(${args}) returns boolean language sql security definer set search_path=pg_catalog,pg_temp as 'SELECT false'`;
 const namedArgs = "entry_id uuid, project_id uuid";
+const laterIndex = "CREATE INDEX outbox_history ON public.outbox USING btree (project_id, published_at)";
+const hook = (body: string) =>
+  `create or replace function public.note_added() returns trigger language plpgsql security definer set search_path=pg_catalog,pg_temp as $$${body}$$`;
 const fixture: Expansion = {
   tables: {
     attempts: {
@@ -54,6 +59,10 @@ const fixture: Expansion = {
     protected_rows: { scope: "tenant", columns: { project_id: "uuid", id: "integer" }, key: ["project_id", "id"] },
   },
   sql: [
+    laterIndex,
+    "grant select(consumer) on public.inbox to factory_app",
+    hook("begin return new; end;"),
+    "create constraint trigger recorded after insert on public.inbox deferrable initially deferred for each row execute function public.note_added()",
     "grant select,insert on public.turns to factory_app",
     "grant select,insert on public.notes to factory_app",
     "grant update(project_id) on public.turns to factory_app",
@@ -69,6 +78,10 @@ const fixture: Expansion = {
     "grant execute on function public.tombstone() to factory_remediation_svc",
   ],
   facts: [
+    ["index", "outbox", laterIndex],
+    ["grant", "column", "public", "inbox", "consumer", "factory_app", "SELECT"],
+    ["routine", "public", "note_added", "", "trigger", "begin return new; end;"],
+    ["trigger", "inbox", "recorded", "note_added"],
     ["grant", "table", "public", "turns", "", "factory_app", "SELECT"],
     ["grant", "table", "public", "turns", "", "factory_app", "INSERT"],
     ["grant", "table", "public", "notes", "", "factory_app", "SELECT"],
@@ -93,16 +106,7 @@ const plan = migrationPlan([fixture]);
 // The statements callbacks run in these proofs. Several misuse a session in ways no repository may.
 const declare = <P extends readonly unknown[]>(text: string) =>
   declareForLiveProofOnly<P, Readonly<Record<string, unknown>>>(text, (row) => row);
-// Fail during declaration, while both positive and negative probes can still register.
-const feedRead = { feature: "platform", table: "fact_feed", select: ["position"] };
-const readPositions = declareForLiveProofOnly<[], unknown>(feedRead, (row) => row.position);
-for (const denied of [
-  { ...feedRead, feature: "pipeline" },
-  { ...feedRead, select: ["header"] },
-  { ...feedRead, table: "ledger_entries" },
-]) {
-  assert.throws(() => declareForLiveProofOnly(denied, (row) => row), /Table access denied/);
-}
+const readPositions = declare<[]>("select position from public.fact_feed");
 const sql = {
   one: declare<[]>("select 1"),
   scope: declare<[]>("select current_setting('app.project_id',true) as scope"),
@@ -841,6 +845,7 @@ const marked = { ...clear, untrusted: true, uSources: ["source"] };
 const worker = actor("writer", "service");
 const observation = {
   aggregate: { kind: "item", id: "same" },
+  contexts: [{ kind: "item", id: "same" }],
   labelCursor: 1,
   labels: marked,
   inputs: [],
@@ -922,7 +927,7 @@ test("command receipts and dispatch are atomic and scoped to the principal", asy
         commandId: "Same",
         operationName: "send",
         target: "wf",
-        preconditions: {},
+        preconditions: { expectedRevision: "7" },
         payload: clear,
         originalSchemaId: "urn:factory:common:Labels:1",
         causation: observation.causation,
@@ -936,15 +941,22 @@ test("command receipts and dispatch are atomic and scoped to the principal", asy
       assert.equal(a.projectId, project);
       await assert.rejects(acceptCommand(scope.value, { ...request, target: "elsewhere" }), /IDEMPOTENCY_CONFLICT/);
       await owner.query(`set app.project_id='${project}'`);
-      assert.equal(
+      assert.deepEqual(
         (
           await owner.query(
-            "select * from public.command_receipts join public.outbox on command_key=receipt_key where principal_scope_id=$1",
+            "select preconditions,payload from public.command_receipts join public.outbox on command_key=receipt_key where principal_scope_id=$1",
             [name],
           )
-        ).rowCount,
-        1,
+        ).rows,
+        [{ preconditions: request.preconditions, payload: request.payload }],
       );
+      await owner.query("update public.projects set lifecycle=4 where id=$1", [project]);
+      try {
+        assert.deepEqual(await accept(), a);
+        await assert.rejects(acceptCommand(scope.value, { ...request, commandId: "Archived" }), code("rejected"));
+      } finally {
+        await owner.query("update public.projects set lifecycle=2 where id=$1", [project]);
+      }
     }
   }
 });
@@ -1021,7 +1033,12 @@ test("interrupted activity writes leave neither partial rows nor feed gaps", asy
   wire.commit = "lose";
   await assert.rejects(lost(), code("uncertain"));
   wire.commit = "deliver";
-  assert.equal(await lost(), 1);
+  await owner.query("update public.projects set lifecycle=4 where id=$1", [p1]);
+  try {
+    assert.equal(await lost(), 1);
+  } finally {
+    await owner.query("update public.projects set lifecycle=2 where id=$1", [p1]);
+  }
   assert.equal(executions, 1);
 });
 
@@ -1077,7 +1094,15 @@ test("project feed, label checks and protected reads follow repository rights", 
     await assert.rejects(write({ ...entry, input: { ...entry.input, statement: "changed" } }), /IDEMPOTENCY_CONFLICT/);
     const next = { ...entry, input: { ...entry.input, clientCallId: "three" } };
     await assert.rejects(write({ ...next, labelCursor: 0 }), /STALE_LABEL_CURSOR/);
-    await assert.rejects(write({ ...next, labels: clear }), code("rejected"));
+    const parent = {
+      ...observation.provenance,
+      sourceKind: "service",
+      provenanceId: "parent-check",
+      parentRefs: [attachment.id],
+      labels: clear,
+    };
+    await assert.rejects(write({ ...next, provenance: parent }), code("rejected"));
+    await assert.rejects(write({ ...next, input: { ...next.input, statement: "bad\0output" } }), /INVALID_NUL/);
     await assert.rejects(
       write({
         ...next,
@@ -1086,6 +1111,19 @@ test("project feed, label checks and protected reads follow repository rights", 
       /MISSING_INPUT/,
     );
     assert.deepEqual(await listPositions(ctx), [1, 2, 3]);
+    const [page] = await readLedger(ctx, 0, 1);
+    assert.deepEqual(page?.body, entry.input);
+    assert.deepEqual(
+      (await readLedger(ctx, 1, 2)).map((row) => [row.position, row.body.variant]),
+      [
+        [2, "decision"],
+        [3, "fact"],
+      ],
+    );
+    assert.deepEqual(await readLedger(ctx, 3, 100), []);
+    await assert.rejects(readLedger(ctx, 0, 101), /Invalid ledger page/);
+    await assert.rejects(readLedger(ctx, -1, 1), /Invalid ledger page/);
+    await assert.rejects(app.query("select public.read_ledger(0,101)"), /invalid ledger page/);
     const authorized = await raw.resolveScope(worker, project);
     assert.ok(authorized.ok);
     assert.equal((await raw.withProjectTx(authorized.value, (tx) => tx.query(readPositions))).length, 3);
@@ -1108,6 +1146,79 @@ test("project feed, label checks and protected reads follow repository rights", 
       { revision: 3 },
     ]);
   }
+});
+
+// A second activity can repeat immutable content and delivery without duplicating either one.
+test("artifact metadata, provenance parents and immutable delivery survive retries", async (t) => {
+  const { db, owner } = await repositories(t);
+  const scope = await db.resolveScope(worker, p1);
+  assert.ok(scope.ok);
+  const ctx = scope.value;
+  const wake = { kind: "wake", topic: "work", eventId: "event" } as const;
+  const dispatch = {
+    kind: "dispatch",
+    target: "wf",
+    dedupeKey: "repeat",
+    contract: "urn:factory:common:Labels:1",
+    payload: clear,
+  } as const;
+  const retry = (effectSeq: number, change: Partial<Artifact> = {}, payload: typeof clear | typeof marked = clear) =>
+    recordActivity(ctx, { ...activity, effectSeq }, async () => ({
+      result: 1,
+      artifacts: [{ ...artifact, ...change }],
+      entries: [claim],
+      intents: [wake, { ...dispatch, payload }],
+    }));
+  await retry(10);
+  await retry(11);
+  await assert.rejects(retry(12, {}, marked), /IDEMPOTENCY_CONFLICT/);
+  for (const change of [
+    { size: 6 },
+    { storageRef: "elsewhere" },
+    { mediaKind: "binary" },
+    { retainedUntil: "2030-01-01T00:00:00Z" },
+    { labels: { ...marked, uSources: ["source", "higher"] } },
+    { labels: { ...marked, sensitive: true, sSources: ["private"] } },
+    { provenance: { ...artifact.provenance, provenanceId: "other" } },
+  ])
+    await assert.rejects(retry(12, change), /IDEMPOTENCY_CONFLICT/);
+  await owner.query(`set app.project_id='${p1}'`);
+  assert.equal((await owner.query("select from public.outbox where dedupe_key in ('event','repeat')")).rowCount, 2);
+  assert.deepEqual(await listPositions(ctx), [1, 2, 3]);
+  const provenance = {
+    ...observation.provenance,
+    provenanceId: "derived",
+    sourceKind: "service",
+    parentRefs: ["source"],
+    labels: clear,
+  };
+  const derived = { ...claim, provenance, input: { ...claim.input, clientCallId: "derived" } };
+  await recordActivity(ctx, { ...activity, effectSeq: 12 }, async () => ({ result: 1, entries: [derived] }));
+  assert.deepEqual(await readLedger(ctx, 3, 1).then((rows) => rows[0]?.body), derived.input);
+  const foreign = await db.resolveScope(worker, p2);
+  assert.ok(foreign.ok);
+  assert.deepEqual(await readLedger(foreign.value, 3, 1), []);
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await app.query(`set app.project_id='${p1}'`);
+  const node = { ...artifact, kind: "citation", id: "quote", digest: artifact.digest.slice(7) };
+  assert.deepEqual((await app.query("select public.append_content($1) as status", [JSON.stringify(node)])).rows, [
+    { status: "inserted" },
+  ]);
+  const interpretation = {
+    ...claim,
+    inputs: [{ kind: "citation", id: "quote" }],
+    input: {
+      ...claim.input,
+      variant: "interpretation" as const,
+      clientCallId: "cite",
+      citationId: "quote",
+      quote: "verbatim",
+      evidence: [{ variant: "citation" as const, citationId: "quote" }],
+    },
+  };
+  await recordActivity(ctx, { ...activity, effectSeq: 13 }, async () => ({ result: 1, entries: [interpretation] }));
+  assert.deepEqual((await readLedger(ctx, 4, 1))[0]?.body, interpretation.input);
 });
 
 // Check positive controls around each change so an unavailable database cannot pass as a denial.
@@ -1258,6 +1369,8 @@ test("resumes a scoped copy and retains the expansion without clearance", async 
       tables: {
         copied: { scope: "tenant", columns: { project_id: "uuid", id: "integer" }, key: ["project_id", "id"] },
       },
+      sql: [hook("begin return null; end;")],
+      facts: [["routine", "public", "note_added", "", "trigger", "begin return null; end;"]],
       batches: [p1, p2].map((project) => ({
         project,
         revision: 1,
@@ -1292,4 +1405,221 @@ test("resumes a scoped copy and retains the expansion without clearance", async 
   await owner.query("update public.schema_migrations set status=2 where sequence=$1", [copy.checksums.length]);
   assert.equal(await gate.selfCheck(appConfig), false);
   assert.equal(await copy.run(config), "stopped");
+});
+
+// Each probe runs first on an app login, then with just its guard removed. Both data and DDL roll back.
+test("each content guard independently rejects its counterexample", async (t) => {
+  const app = await login("factory_app");
+  const admin = await login("factory");
+  t.after(() => app.end());
+  t.after(() => admin.end());
+  const run = { kind: "run", id: "producer" };
+  const clean = {
+    ...observation,
+    aggregate: { kind: "item", id: "output" },
+    contexts: [run],
+    kind: "ledger",
+    id: "output",
+    digest: digest("output").slice(7),
+    labels: clear,
+    provenance: { ...observation.provenance, provenanceId: "known", sourceKind: "service", labels: clear },
+    header: {},
+    body: { variant: "fact", statement: "ok", factType: "saved", subjectId: "output", evidence: [] },
+  };
+  const citation = { variant: "citation", citationId: "quote" };
+  const secret = { ...clear, sensitive: true, sSources: ["private"] };
+  const guards: {
+    name: string;
+    error: string;
+    remove: RegExp;
+    patch?: object;
+    raise?: "before" | "after";
+    append?: boolean;
+  }[] = [
+    {
+      name: "append cursor",
+      append: true,
+      error: "stale",
+      remove: /if \(doc->>'labelCursor'.*?end if;/,
+      patch: { labelCursor: 0 },
+    },
+    {
+      name: "commit cursor",
+      raise: "after",
+      error: "invalid label snapshot",
+      remove: /or new.label_cursor is distinct.*\n/,
+    },
+    {
+      name: "nonempty contexts",
+      append: true,
+      error: "invalid contexts",
+      remove: /or jsonb_array_length\(doc->'contexts'\)=0/,
+      patch: { contexts: [] },
+    },
+    {
+      name: "raised context listed",
+      append: true,
+      raise: "before",
+      error: "missing raised context",
+      remove: /if exists \(select from public.context_label_events[^;]+; end if;/,
+      patch: { contexts: [clean.aggregate], labels: marked },
+    },
+    {
+      name: "producing context labels",
+      raise: "before",
+      error: "label regression",
+      remove: /union all select labels from public.context_label_events[^;]+?(?=union all select input_labels)/,
+      patch: { contexts: [clean.aggregate, run] },
+    },
+    {
+      name: "resolved input labels",
+      error: "label regression",
+      remove: /union all select input_labels[^;]+?(?=loop)/,
+      patch: { inputs: [attachment] },
+    },
+    {
+      name: "provenance labels",
+      error: "label regression",
+      remove: /select prov->'labels'\s+union all/,
+      patch: { provenance: { ...clean.provenance, labels: marked } },
+    },
+    {
+      name: "untrusted source inclusion",
+      error: "label regression",
+      remove: /\(new.labels->'uSources'\) @> \(required->'uSources'\) and /,
+      patch: { labels: { ...marked, uSources: ["other"] }, provenance: { ...clean.provenance, labels: marked } },
+    },
+    {
+      name: "sensitive source inclusion",
+      error: "label regression",
+      remove: / and \(new.labels->'sSources'\) @> \(required->'sSources'\)/,
+      patch: { labels: { ...secret, sSources: ["other"] }, provenance: { ...clean.provenance, labels: secret } },
+    },
+    {
+      name: "untrusted flag",
+      error: "invalid label snapshot",
+      remove: /or \(new.labels->>'untrusted'.*\n/,
+      patch: { labels: { ...clear, untrusted: true } },
+    },
+    {
+      name: "sensitive flag",
+      error: "invalid label snapshot",
+      remove: /or \(new.labels->>'sensitive'.*\n/,
+      patch: { labels: { ...clear, sensitive: true } },
+    },
+    {
+      name: "unknown origin",
+      error: "invalid label snapshot",
+      remove: /or \(prov->>'sourceKind'.*\n/,
+      patch: { provenance: { ...clean.provenance, sourceKind: "unknown" } },
+    },
+    {
+      name: "provenance parent",
+      error: "missing parent",
+      remove: /if exists \(\s+select from jsonb_array_elements_text[^;]+; end if;/,
+      patch: { inputs: [attachment], labels: marked, provenance: { ...clean.provenance, parentRefs: [attachment.id] } },
+    },
+    {
+      name: "evidence object",
+      error: "missing evidence input",
+      remove: /if new.kind='ledger' and exists[^;]+; end if;/,
+      patch: { labels: marked, body: claim.input },
+    },
+    {
+      name: "command output",
+      error: "missing evidence input",
+      remove: /,\(item->'output'\)/,
+      patch: {
+        labels: marked,
+        body: {
+          ...claim.input,
+          evidence: [{ variant: "command", command: "run", exitCode: 0, excerpt: "ok", output: attachment }],
+        },
+      },
+    },
+    {
+      name: "test report",
+      error: "missing evidence input",
+      remove: /,\(item->'report'\)/,
+      patch: {
+        labels: marked,
+        body: { ...claim.input, evidence: [{ variant: "test", name: "probe", outcome: "passed", report: attachment }] },
+      },
+    },
+    {
+      name: "citation item",
+      error: "missing evidence input",
+      remove: /,\s+\(case when item->>'variant'='citation'.*?end\)/,
+      patch: { labels: marked, body: { ...claim.input, evidence: [citation] } },
+    },
+    {
+      name: "interpretation citation",
+      error: "missing evidence input",
+      remove: /union all select .*where l.body->>'variant'='interpretation'/,
+      patch: {
+        labels: marked,
+        body: {
+          ...claim.input,
+          variant: "interpretation",
+          citationId: "quote",
+          quote: "text",
+          basis: { variant: "unverified", verifyBy: "read" },
+          evidence: [],
+        },
+      },
+    },
+    {
+      name: "followed entry",
+      error: "missing evidence input",
+      remove: /union all select .*where l.body \? 'follows'/,
+      patch: {
+        labels: marked,
+        body: {
+          ...claim.input,
+          follows: { relation: "replaces", entryId: "local" },
+          basis: { variant: "unverified", verifyBy: "read" },
+          evidence: [],
+        },
+      },
+    },
+  ];
+  for (const guard of guards)
+    await t.test(guard.name, async () => {
+      const probe = async (client: Client) => {
+        await client.query("begin");
+        try {
+          if (client === admin) {
+            const routine = guard.append ? "append_content(jsonb)" : "labels_monotonic()";
+            const definition = (
+              await client.query("select pg_get_functiondef($1::regprocedure) as ddl", [`public.${routine}`])
+            ).rows[0]?.ddl;
+            assert.equal(typeof definition, "string");
+            const changed = String(definition).replace(guard.remove, "");
+            assert.notEqual(changed, definition);
+            await client.query(changed);
+            await client.query("set local role factory_app");
+          }
+          await client.query(`set local app.project_id='${p1}'`);
+          const raise = () =>
+            client.query("select public.raise_labels($1)", [
+              JSON.stringify({ ...run, labels: marked, source: "source" }),
+            ]);
+          if (guard.raise === "before") await raise();
+          const labelCursor = Number((await client.query("select public.lock_labels() as n")).rows[0]?.n);
+          const result = await client.query("select public.append_content($1) as outcome", [
+            JSON.stringify({ ...clean, labelCursor, ...guard.patch }),
+          ]);
+          const outcome = result.rows[0]?.outcome;
+          if (guard.raise === "after") await raise();
+          // An early stale result and a deferred denial are separate guarantees.
+          if (guard.error !== "stale") await client.query("set constraints all immediate");
+          return outcome;
+        } finally {
+          await client.query("rollback");
+        }
+      };
+      if (guard.error === "stale") assert.equal(await probe(app), "stale");
+      else await assert.rejects(probe(app), { code: "P0001", message: guard.error });
+      assert.equal(await probe(admin), "inserted");
+    });
 });

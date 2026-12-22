@@ -33,6 +33,7 @@ const tables: Record<string, Table> = {
       target_ref: id,
       contract: "varchar(256)",
       payload: "jsonb",
+      preconditions: "jsonb",
       receipt_key: "uuid",
       state: "smallint",
       created_at: "instant",
@@ -55,6 +56,7 @@ const tables: Record<string, Table> = {
         "target_ref",
         "contract",
         "payload",
+        "preconditions",
         "receipt_key",
         "claim_id",
         "claim_until",
@@ -69,7 +71,8 @@ const tables: Record<string, Table> = {
       indexes: [{ columns: key("next_try", "id"), where: { column: "state", equals: 1 } }],
       foreignKeys: [{ table: "command_receipts", columns: key("receipt_key"), target: key("command_key") }],
       checks: [
-        "(((kind = 1) AND (target_ref IS NOT NULL) AND (contract IS NOT NULL) AND (payload IS NOT NULL) AND (topic IS NULL) AND (event_id IS NULL)) OR ((kind = 2) AND (topic IS NOT NULL) AND (event_id IS NOT NULL) AND (target_ref IS NULL) AND (contract IS NULL) AND (payload IS NULL) AND (receipt_key IS NULL)))",
+        "(((kind = 1) AND (target_ref IS NOT NULL) AND (contract IS NOT NULL) AND (payload IS NOT NULL) AND (topic IS NULL) AND (event_id IS NULL)) OR ((kind = 2) AND (topic IS NOT NULL) AND (event_id IS NOT NULL) AND (target_ref IS NULL) AND (contract IS NULL) AND (payload IS NULL) AND (preconditions IS NULL) AND (receipt_key IS NULL)))",
+        "((receipt_key IS NULL) OR (preconditions IS NOT NULL))",
       ],
     },
   ),
@@ -100,13 +103,21 @@ const tables: Record<string, Table> = {
   feed_heads: tenant({ position: "bigint" }, [], { rights: counters("position") }),
   label_heads: tenant({ last_id: "bigint" }, []),
   context_label_events: tenant(
-    { id: "bigint", ...aggregate, labels: "jsonb", source_ref: id, observed_at: "instant" },
+    { id: "bigint", ...aggregate, labels: "jsonb", source_ref: id, observed_at: "instant", transaction_id: id },
     ["id"],
-    { indexes: [{ columns: key(...Object.keys(aggregate), "id") }] },
+    { indexes: [{ columns: key(...Object.keys(aggregate), "id") }, { columns: key("transaction_id") }] },
   ),
   provenance_records: tenant({ provenance_id: id, record: "jsonb" }, ["provenance_id"]),
   content_nodes: tenant(
-    { ...content, digest: "digest", labels: "jsonb", provenance_id: id, label_cursor: "bigint", ...aggregate },
+    {
+      ...content,
+      digest: "digest",
+      labels: "jsonb",
+      provenance_id: id,
+      label_cursor: "bigint",
+      ...aggregate,
+      contexts: "jsonb",
+    },
     ["kind", "id", "version"],
     {
       references: { provenance_records: key("provenance_id") },
@@ -232,7 +243,7 @@ declare cursor_id bigint;
 begin
  perform public.lock_labels();
  update public.label_heads set last_id=last_id+1 where project_id=${project} returning last_id into cursor_id;
- insert into public.context_label_events values (${project},cursor_id,$1->>'kind',$1->>'id',$1->'labels',$1->>'source',clock_timestamp());
+ insert into public.context_label_events values (${project},cursor_id,$1->>'kind',$1->>'id',$1->'labels',$1->>'source',clock_timestamp(),pg_current_xact_id()::text);
  return cursor_id;
 end;`;
 
@@ -245,20 +256,44 @@ declare
  local_id text := doc->>'id';
  prov jsonb := doc->'provenance';
  hash bytea := decode(doc->>'digest','hex');
- prior bytea;
+ prior public.content_nodes%rowtype;
  item jsonb;
 begin
- select digest into prior from public.content_nodes where project_id=p and kind=k and id=local_id and version=1;
- if found then
-   if prior=hash then return 'replay'; end if;
-   return 'conflict';
- end if;
  if (doc->>'labelCursor')::bigint is distinct from public.lock_labels() then return 'stale'; end if;
+ if jsonb_typeof(doc->'contexts') is distinct from 'array' or jsonb_array_length(doc->'contexts')=0
+   or exists (select from jsonb_array_elements(doc->'contexts') c
+     where jsonb_typeof(c->'kind') is distinct from 'string' or jsonb_typeof(c->'id') is distinct from 'string'
+       or c->>'kind'='' or c->>'id'='')
+ then raise exception 'invalid contexts'; end if;
+ if exists (select from public.context_label_events e where project_id=p and transaction_id=pg_current_xact_id()::text
+   and not (doc->'contexts' @> jsonb_build_array(jsonb_build_object('kind',e.aggregate_kind,'id',e.aggregate_id))))
+ then raise exception 'missing raised context'; end if;
+ select * into prior from public.content_nodes where project_id=p and kind=k and id=local_id and version=1;
+ if found then
+   if prior.digest is distinct from hash then return 'conflict'; end if;
+   if k in ('artifact','citation') and (
+     (prior.labels->'uSources' @> (doc->'labels'->'uSources') and prior.labels->'sSources' @> (doc->'labels'->'sSources')) is not true
+     or prior.contexts is distinct from doc->'contexts'
+     or (select count(*) from public.entry_inputs where project_id=p and output_kind=k and output_id=local_id)
+        is distinct from jsonb_array_length(doc->'inputs')
+     or exists (select from public.entry_inputs e where e.project_id=p and e.output_kind=k and e.output_id=local_id
+       and not (doc->'inputs' @> jsonb_build_array(jsonb_build_object('kind',e.input_kind,'id',e.input_id))))
+     or prior.aggregate_kind is distinct from doc->'aggregate'->>'kind'
+     or prior.aggregate_id is distinct from doc->'aggregate'->>'id'
+     or not exists (select from public.provenance_records where project_id=p and provenance_id=prior.provenance_id and record=prov)
+   ) then return 'conflict'; end if;
+   if k='artifact' and not exists (
+     select from public.artifacts where project_id=p and id=local_id and size_bytes=(doc->>'size')::bigint
+       and media_kind=doc->>'mediaKind' and storage_ref=doc->>'storageRef'
+       and retained_until is not distinct from (doc->>'retainedUntil')::timestamptz
+   ) then return 'conflict'; end if;
+   return 'replay';
+ end if;
  insert into public.provenance_records values(p,prov->>'provenanceId',prov) on conflict do nothing;
  if not exists (select from public.provenance_records where project_id=p and provenance_id=prov->>'provenanceId' and record=prov)
  then return 'conflict'; end if;
  insert into public.content_nodes values(p,k,local_id,1,hash,doc->'labels',prov->>'provenanceId',
-   (doc->>'labelCursor')::bigint,doc->'aggregate'->>'kind',doc->'aggregate'->>'id');
+   (doc->>'labelCursor')::bigint,doc->'aggregate'->>'kind',doc->'aggregate'->>'id',doc->'contexts');
  for item in select value from jsonb_array_elements(doc->'inputs') loop
    insert into public.entry_inputs
     select p,k,local_id,1,kind,id,version,labels,provenance_id from public.content_nodes
@@ -272,7 +307,8 @@ begin
  elsif k='ledger' then
    insert into public.ledger_entries values(p,k,local_id,1,(doc->>'evidenceId')::uuid,doc->'body'->>'variant',
      doc->'body',doc->'header',(prov->>'observedAt')::timestamptz,clock_timestamp());
- else raise exception 'unsupported content'; end if;
+ -- The citation repository owns the verbatim record. Its content node participates in the same graph.
+ elsif k<>'citation' then raise exception 'unsupported content'; end if;
  return 'inserted';
 end;`;
 
@@ -294,20 +330,27 @@ begin
  if exists (
    select from jsonb_array_elements_text(prov->'parentRefs') parent(id)
    where not exists (select from public.entry_inputs e where e.project_id=new.project_id and e.output_kind=new.kind
-     and e.output_id=new.id and e.output_version=new.version and e.input_id=parent.id)
+     and e.output_id=new.id and e.output_version=new.version and e.source_ref=parent.id)
  ) then raise exception 'missing parent'; end if;
  if new.kind='ledger' and exists (
    select from public.ledger_entries l
-   cross join lateral jsonb_array_elements(l.body->'evidence') item
-   cross join lateral (values(item->'ref'),(item->'report'),(item->'output')) refs(ref)
+   cross join lateral (
+     select ref from jsonb_array_elements(l.body->'evidence') item
+     cross join lateral (values(item->'ref'),(item->'report'),(item->'output'),
+       (case when item->>'variant'='citation' then jsonb_build_object('kind','citation','id',item->>'citationId') end)) refs(ref)
+     union all select jsonb_build_object('kind','citation','id',l.body->>'citationId') where l.body->>'variant'='interpretation'
+     union all select jsonb_build_object('kind','ledger','id',l.body->'follows'->>'entryId') where l.body ? 'follows'
+   ) inputs
    where l.project_id=new.project_id and l.id=new.id and ref is not null
      and not exists (select from public.entry_inputs e where e.project_id=new.project_id and e.output_kind=new.kind
        and e.output_id=new.id and e.output_version=new.version and e.input_id=ref->>'id' and e.input_kind=ref->>'kind')
  ) then raise exception 'missing evidence input'; end if;
  for required in
    select prov->'labels'
-   union all select labels from public.context_label_events where project_id=new.project_id
-    and aggregate_kind=new.aggregate_kind and aggregate_id=new.aggregate_id and id<=new.label_cursor
+   union all select labels from public.context_label_events e
+    join jsonb_array_elements(new.contexts || jsonb_build_object('kind',new.aggregate_kind,'id',new.aggregate_id)) c
+      on e.aggregate_kind=c->>'kind' and e.aggregate_id=c->>'id'
+    where project_id=new.project_id and id<=new.label_cursor
    union all select input_labels from public.entry_inputs where project_id=new.project_id and output_kind=new.kind
     and output_id=new.id and output_version=new.version
  loop
@@ -317,9 +360,22 @@ begin
  return null;
 end;`;
 
+// Keep the base tables private and bound the page even for a direct service call.
+const readLedger = `
+begin
+ if $1 is null or $1<0 or $2 is null or $2 not between 1 and 100 then raise exception 'invalid ledger page'; end if;
+ return (select coalesce(jsonb_agg(row_to_json(page) order by page.position),'[]'::jsonb) from (
+   select f.position, f.event_id as "eventId", jsonb_build_object('kind',f.aggregate_kind,'id',f.aggregate_id,'revision',f.revision) as aggregate,
+     f.schema_id as schema, l.body
+   from public.fact_feed f join public.ledger_entries l on (l.project_id,l.id)=(f.project_id,f.ledger_id)
+   where f.project_id=${project} and f.position>$1 order by f.position limit $2
+ ) page);
+end;`;
+
 const sql: string[] = [];
 const facts: string[][] = [];
 for (const [name, args, result, body] of [
+  ["read_ledger", "bigint, integer", "jsonb", readLedger],
   ["lock_labels", "", "bigint", lockLabels],
   ["raise_labels", "jsonb", "bigint", raiseLabels],
   ["append_content", "jsonb", "text", appendContent],
@@ -337,7 +393,7 @@ for (const [name, args, result, body] of [
 sql.push(
   "CREATE CONSTRAINT TRIGGER labels_monotonic AFTER INSERT ON public.content_nodes DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.labels_monotonic()",
 );
-facts.push(["trigger", "content_nodes", "labels_monotonic"]);
+facts.push(["trigger", "content_nodes", "labels_monotonic", "labels_monotonic"]);
 // Only identities and kinds are visible. Bodies and storage locations stay private.
 for (const [view, table, columns] of [
   ["visible_ledger", "ledger_entries", "project_id, id, entry_kind"],

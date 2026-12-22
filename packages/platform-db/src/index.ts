@@ -6,7 +6,7 @@ export function readiness(role: Service) {
 }
 
 export type { ProjectContext } from "./bindings.ts";
-export { listPositions, openRepositories, recordActivity } from "./repositories/activity.ts";
+export { listPositions, openRepositories, readLedger, recordActivity } from "./repositories/activity.ts";
 export type { Artifact, LedgerEntry } from "./repositories/evidence.ts";
 export type { Intent } from "./repositories/outbox.ts";
 export { acceptCommand } from "./repositories/receipts.ts";

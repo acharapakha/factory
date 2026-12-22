@@ -14,6 +14,8 @@ export const required = [
   "resumes a scoped copy and retains the expansion without clearance",
   "command receipts and dispatch are atomic and scoped to the principal",
   "interrupted activity writes leave neither partial rows nor feed gaps",
+  "artifact metadata, provenance parents and immutable delivery survive retries",
+  "each content guard independently rejects its counterexample",
   "project feed, label checks and protected reads follow repository rights",
   "each project receives only its own wake on a shared subject",
   "project identities cannot reach system, JetStream, reply, wildcard or undeclared subjects",

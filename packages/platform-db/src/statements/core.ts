@@ -1,6 +1,6 @@
 import { canonicalJson, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { grantKind, lifecycle, live, projectKind } from "../directory.ts";
-import { declare, declareArea } from "./declare.ts";
+import { declare } from "./declare.ts";
 
 export { declareForLiveProofOnly, isDeclared, isForCallbacks, type Statement, seal } from "./declare.ts";
 
@@ -88,7 +88,8 @@ export const publish = declare<[string, number, string, string, string, number, 
  values ($1,$2,$3,$3,$4,$5,$6,$7,$8,'1.0.0',$9,clock_timestamp())`,
   () => {},
 );
-export const positions = declareArea<[], number>(
-  { feature: "platform", table: "fact_feed", select: ["position"], orderBy: ["position"] },
+export const positions = declare<[], number>(
+  "callback",
+  "select position from public.fact_feed order by position",
   (row) => counter(row.position),
 );

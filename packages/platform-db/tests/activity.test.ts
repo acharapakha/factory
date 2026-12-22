@@ -58,6 +58,7 @@ test("aggregate locks are sorted and feed positions preserve emission order", as
   const locks: unknown[][] = [];
   const feed: unknown[][] = [];
   const ctx = await session(t, (sql, params) => {
+    if (sql.includes("from public.activity_results")) return [];
     if (sql.includes("public.activity_results")) return [{}];
     if (sql.includes("public.lock_labels")) return [{ cursor_id: "0" }];
     if (sql.includes("public.append_content")) return [{ outcome: "inserted" }];
@@ -79,6 +80,7 @@ test("aggregate locks are sorted and feed positions preserve emission order", as
   const entries = ["a0", "a", "a0"].map((kind, i) => ({
     eventId: `event${i}`,
     aggregate: { kind, id: "key" },
+    contexts: [{ kind, id: "key" }] as const,
     labelCursor: 0,
     labels,
     inputs: [],
@@ -94,7 +96,15 @@ test("aggregate locks are sorted and feed positions preserve emission order", as
     servingBuild: "test",
     body: { variant: "fact" as const, statement: "saved", factType: "saved", subjectId: "key", evidence: [] },
   }));
-  await recordActivity(ctx, { workflowId: "wf", effectSeq: 2, operation: "save", input: {} }, async () => ({
+  const request = { workflowId: "wf", effectSeq: 2, operation: "save", input: {} };
+  await assert.rejects(
+    recordActivity(ctx, request, async () => ({
+      result: 1,
+      entries: entries.map((entry) => ({ ...entry, body: { ...entry.body, statement: "bad\0output" } })),
+    })),
+    /INVALID_NUL/,
+  );
+  await recordActivity(ctx, request, async () => ({
     result: 1,
     entries,
   }));
@@ -108,4 +118,25 @@ test("aggregate locks are sorted and feed positions preserve emission order", as
     [11, "event1", "a", "key", 7],
     [12, "event2", "a0", "key", 7],
   ]);
+});
+
+// Inputs are known before claiming. Callback data first exists after the claim and must never reach jsonb.
+test("NUL in a request, result or key is named before sending the value", async (t) => {
+  const sent: string[] = [];
+  const ctx = await session(t, (sql) => {
+    sent.push(sql);
+    return sql.startsWith("insert") ? [{}] : [];
+  });
+  const request = { workflowId: "wf", effectSeq: 1, operation: "store", input: {} };
+  await assert.rejects(
+    recordActivity(ctx, { ...request, input: "a\0b" }, async () => ({ result: 1 })),
+    /INVALID_NUL/,
+  );
+  assert.equal(sent.length, 0);
+  for (const result of ["a\0b", { "\0": 1 }])
+    await assert.rejects(
+      recordActivity(ctx, request, async () => ({ result })),
+      /INVALID_NUL/,
+    );
+  assert.ok(sent.every((q) => q.includes("activity_results") && !q.startsWith("update")));
 });

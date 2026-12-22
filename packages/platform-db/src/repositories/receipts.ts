@@ -3,7 +3,7 @@ import { commandKey, digest, type JsonValue } from "@acharapakha/factory-contrac
 import type { ProjectContext } from "../bindings.ts";
 import { COMMAND_RECEIPT_INITIAL, commandReceiptStep } from "../machines/command_receipt.generated.ts";
 import { accept, receipt } from "../statements/delivery.ts";
-import { repository } from "./activity.ts";
+import { rejectNul, repository } from "./activity.ts";
 import { enqueueIntent } from "./outbox.ts";
 
 type Request = Pick<CommandReceipt, "operationName" | "originalSchemaId" | "causation" | "servingBuild"> & {
@@ -18,6 +18,7 @@ export async function acceptCommand(ctx: ProjectContext, request: Request): Prom
   const { commandId, operationName, target, preconditions, payload, originalSchemaId, causation, servingBuild } =
     structuredClone(request);
   if (!principalScopeId || !validateCommandId(commandId)) throw new Error("Authenticated project command required");
+  rejectNul({ operationName, target, preconditions, payload, originalSchemaId, causation, servingBuild });
   const { instanceId } = actor;
   const key = commandKey({ variant: "project", projectId, principalScopeId, instanceId, commandId });
   const normalizedInputDigest = digest({ operationName, target, preconditions, payload });
@@ -42,20 +43,26 @@ export async function acceptCommand(ctx: ProjectContext, request: Request): Prom
   );
   if (checked?.to !== "checking") throw new Error("Invalid project command");
   return run(async (tx) => {
-    const [created] = await tx.query(
-      accept,
-      projectId,
-      principalScopeId,
-      commandId,
-      key,
-      normalizedInputDigest.slice(7),
-      JSON.stringify(proposed),
-    );
-    const previous = created ? undefined : (await tx.query(receipt, principalScopeId, commandId))[0];
+    const lookup = async () => (await tx.query(receipt, principalScopeId, commandId))[0];
+    let previous = await lookup();
+    if (!previous) {
+      const [created] = await tx.query(
+        accept,
+        projectId,
+        principalScopeId,
+        commandId,
+        key,
+        normalizedInputDigest.slice(7),
+        JSON.stringify(proposed),
+      );
+      if (!created) {
+        previous = await lookup();
+        if (!previous) throw new Error("Receipt unavailable");
+      }
+    }
     if (
-      !created &&
-      (!previous ||
-        previous.projectId !== projectId ||
+      previous &&
+      (previous.projectId !== projectId ||
         previous.instanceId !== instanceId ||
         previous.principalScopeId !== principalScopeId ||
         previous.commandId !== commandId)
@@ -75,7 +82,7 @@ export async function acceptCommand(ctx: ProjectContext, request: Request): Prom
     await enqueueIntent(
       tx,
       projectId,
-      { kind: "dispatch", dedupeKey: key, target, contract: originalSchemaId, payload },
+      { kind: "dispatch", dedupeKey: key, target, contract: originalSchemaId, payload, preconditions },
       key,
     );
     return structuredClone(proposed);

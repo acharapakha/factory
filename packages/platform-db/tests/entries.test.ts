@@ -12,6 +12,7 @@ test("no package entry opens a transaction", () => {
     "acceptCommand",
     "listPositions",
     "openRepositories",
+    "readLedger",
     "readiness",
     "recordActivity",
   ]);
@@ -28,11 +29,8 @@ test("only statement modules declare SQL and only the live suite uses the proof 
     if (!path.endsWith(".ts") || path === "tests/entries.test.ts") continue;
     const source = readFileSync(new URL(path, base), "utf8");
     if (/["'][^"']*\/declare\.ts["']/.test(source)) {
-      assert.match(path, /^src\/statements\//);
+      assert.match(path, /^src\/statements\/(core|delivery|evidence|settings|items|citations|ledger)\.ts$/);
       declarations.push(path);
-      if (!["src/statements/core.ts", "src/statements/evidence.ts", "src/statements/delivery.ts"].includes(path)) {
-        assert.doesNotMatch(source.replaceAll("./declare.ts", ""), /\bdeclare\b|import\s*\*|import\s*\(/, path);
-      }
     }
     if (source.replace(/export \{[^}]*\} from "\.\/declare\.ts";/g, "").includes("declareForLiveProofOnly"))
       assert.ok(["src/statements/declare.ts", "tests/postgres.ts"].includes(path), path);

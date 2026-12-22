@@ -17,6 +17,7 @@ import {
   saveActivity,
 } from "../statements/core.ts";
 import { consume } from "../statements/delivery.ts";
+import { ledgerPage } from "../statements/evidence.ts";
 import { type Options, TransactionError, type Tx } from "../transaction.ts";
 import { type Artifact, appendEntries, type LedgerEntry, labelCursor, raise } from "./evidence.ts";
 import { enqueueIntent, type Intent } from "./outbox.ts";
@@ -60,6 +61,27 @@ export async function listPositions(ctx: ProjectContext) {
   return repository(ctx).run((tx) => tx.query(positions));
 }
 
+async function page(tx: Tx, after: number, limit: number) {
+  if (!Number.isSafeInteger(after) || after < 0 || !Number.isInteger(limit) || limit < 1 || limit > 100)
+    throw new Error("Invalid ledger page");
+  return tx.query(ledgerPage, after, limit);
+}
+
+export function readLedger(ctx: ProjectContext, after: number, limit: number) {
+  return repository(ctx).run((tx) => page(tx, after, limit));
+}
+
+// PostgreSQL text and jsonb cannot represent NUL, including in an object key.
+export function rejectNul(value: unknown) {
+  if (typeof value === "string" && value.includes("\0")) throw new Error("INVALID_NUL");
+  if (value && typeof value === "object") {
+    for (const [key, item] of Object.entries(value)) {
+      rejectNul(key);
+      rejectNul(item);
+    }
+  }
+}
+
 interface Request {
   workflowId: string;
   effectSeq: number;
@@ -74,14 +96,15 @@ interface Batch {
 }
 
 function operations(tx: Tx, project: string) {
-  return Object.freeze({
+  return {
     async consume(consumer: string, eventId: string) {
       if (!validateId(consumer) || !validateId(eventId)) throw new Error("Invalid inbox identity");
       return (await tx.query(consume, project, consumer, eventId)).length === 1;
     },
+    readLedger: (after: number, limit: number) => page(tx, after, limit),
     labelCursor: () => labelCursor(tx),
     raiseContextLabels: raise.bind(undefined, tx),
-  });
+  };
 }
 
 type Emitted = Awaited<ReturnType<typeof appendEntries>>;
@@ -123,47 +146,56 @@ async function assignPositions(tx: Tx, project: string, events: Emitted) {
   }
 }
 
-export async function recordActivity(
-  ctx: ProjectContext,
-  request: Request,
-  write: (ops: ReturnType<typeof operations>) => Promise<Batch>,
-): Promise<JsonValue> {
-  const { actor, run } = repository(ctx);
-  const { workflowId, effectSeq, operation, input } = request;
-  if (
-    typeof workflowId !== "string" ||
-    !/^[a-zA-Z0-9._:/~-]{1,512}$/.test(workflowId) ||
-    !validateId(operation) ||
-    !Number.isSafeInteger(effectSeq) ||
-    effectSeq < 0
-  )
-    throw new Error("Invalid activity identity");
-  const hash = digest(input).slice(7);
-  const project = ctx.projectId;
-  return run(async (tx) => {
-    // A concurrent insert waits. READ COMMITTED gives this next query a fresh snapshot.
-    const [created] = await tx.query(claimActivity, project, workflowId, effectSeq, operation, hash);
-    if (!created) {
-      const [stored] = await tx.query(priorActivity, workflowId, effectSeq);
-      if (!stored) throw new Error("Activity result missing");
-      if (stored.operation !== operation || stored.digest !== hash) throw new Error("IDEMPOTENCY_CONFLICT");
-      return stored.result;
-    }
-    const batch = structuredClone(await write(operations(tx, project)));
-    if (Object.keys(batch).some((field) => !["result", "entries", "artifacts", "intents"].includes(field)))
-      throw new Error("Unsupported activity output");
-    const result = canonicalJson(batch.result);
-    const events = await appendEntries(tx, project, actor, batch.entries ?? [], batch.artifacts ?? []);
-    for (const intent of batch.intents ?? []) await enqueueIntent(tx, project, intent);
-    const [saved] = await tx.query(
-      saveActivity,
-      workflowId,
-      effectSeq,
-      result,
-      JSON.stringify(events.map((e) => e.id)),
-    );
-    if (!saved) throw new Error("Activity result not saved");
-    await assignPositions(tx, project, events);
-    return JSON.parse(result) as JsonValue;
-  });
+// Only repository modules bind operations. The package entry exports the resulting functions.
+export function recordActivityWith<Area extends object>(bind: (tx: Tx, projectId: string) => Area) {
+  return async function recordActivity(
+    ctx: ProjectContext,
+    request: Request,
+    write: (ops: Readonly<ReturnType<typeof operations>> & { readonly area: Readonly<Area> }) => Promise<Batch>,
+  ): Promise<JsonValue> {
+    const { actor, run } = repository(ctx);
+    const { workflowId, effectSeq, operation, input } = request;
+    if (
+      typeof workflowId !== "string" ||
+      !/^[a-zA-Z0-9._:/~-]{1,512}$/.test(workflowId) ||
+      !validateId(operation) ||
+      !Number.isSafeInteger(effectSeq) ||
+      effectSeq < 0
+    )
+      throw new Error("Invalid activity identity");
+    rejectNul(input);
+    const hash = digest(input).slice(7);
+    const project = ctx.projectId;
+    return run(async (tx) => {
+      const lookup = async () => (await tx.query(priorActivity, workflowId, effectSeq))[0];
+      const prior = await lookup();
+      if (prior || !(await tx.query(claimActivity, project, workflowId, effectSeq, operation, hash))[0]) {
+        // A concurrent insert waits. READ COMMITTED gives the second lookup a fresh snapshot.
+        const stored = prior ?? (await lookup());
+        if (!stored) throw new Error("Activity result missing");
+        if (stored.operation !== operation || stored.digest !== hash) throw new Error("IDEMPOTENCY_CONFLICT");
+        return stored.result;
+      }
+      const area = Object.freeze(bind(tx, project));
+      const batch = structuredClone(await write(Object.freeze({ ...operations(tx, project), area })));
+      rejectNul(batch);
+      if (Object.keys(batch).some((field) => !["result", "entries", "artifacts", "intents"].includes(field)))
+        throw new Error("Unsupported activity output");
+      const result = canonicalJson(batch.result);
+      const events = await appendEntries(tx, project, actor, batch.entries ?? [], batch.artifacts ?? []);
+      for (const intent of batch.intents ?? []) await enqueueIntent(tx, project, intent);
+      const [saved] = await tx.query(
+        saveActivity,
+        workflowId,
+        effectSeq,
+        result,
+        JSON.stringify(events.map((e) => e.id)),
+      );
+      if (!saved) throw new Error("Activity result not saved");
+      await assignPositions(tx, project, events);
+      return JSON.parse(result) as JsonValue;
+    });
+  };
 }
+
+export const recordActivity = recordActivityWith(() => ({}));

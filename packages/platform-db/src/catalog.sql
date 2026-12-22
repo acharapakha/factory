@@ -71,9 +71,9 @@ select null from pg_largeobject_metadata
 union all
 select case when not t.tgisinternal and t.tgenabled='O' and t.tgdeferrable and t.tginitdeferred
   and t.tgtype=5 and t.tgnargs=0 and t.tgqual is null and t.tgconstraint<>0
-  and t.tgfoid=to_regprocedure('public.labels_monotonic()')
-  then array['trigger',c.relname::text,t.tgname::text] end
-  from pg_trigger t join relations c on t.tgrelid=c.oid where not t.tgisinternal or t.tgenabled<>'O'
+  and f.nspname='public'
+  then array['trigger',c.relname::text,t.tgname::text,f.proname::text] end
+  from pg_trigger t join relations c on t.tgrelid=c.oid left join routines f on f.oid=t.tgfoid where not t.tgisinternal or t.tgenabled<>'O'
 union all
 select null from pg_rewrite w join relations c on w.ev_class=c.oid where c.relkind<>'v' or w.rulename<>'_RETURN'
 union all
