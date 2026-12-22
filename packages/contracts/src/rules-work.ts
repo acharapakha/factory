@@ -903,12 +903,20 @@ function packPresetWidening(node: Node, path: string): Violation[] {
   ];
 }
 
-/** A release check issued by an item workflow must name that same item. */
+/** Release effects use the same item's workflow, except session provisioning uses a run workflow. */
 function releaseWorkflowBound(node: Node, path: string): Violation[] {
-  const { itemManifestRef, itemId, workflowId } = node;
+  const { itemManifestRef, itemId, workflowId, trigger, checkKey } = node;
   if (typeof itemManifestRef !== "string" || typeof itemId !== "string" || typeof workflowId !== "string") return [];
-  if (!workflowId.startsWith("wi/") || workflowId === `wi/${itemId}`) return [];
-  return [{ rule: "release-workflow-bound", path: `${path}/workflowId`, what: "workflowId must name this item" }];
+  if (!isRecord(trigger) && !isRecord(checkKey)) return [];
+  const forSession = isRecord(trigger) && trigger.variant === "provision_session";
+  if (forSession ? workflowId.startsWith("run/") : workflowId === `wi/${itemId}`) return [];
+  return [
+    {
+      rule: "release-workflow-bound",
+      path: `${path}/workflowId`,
+      what: forSession ? "workflowId must name a run for session provisioning" : "workflowId must name this item",
+    },
+  ];
 }
 
 /** Every rule of this file, on one object; `meter` counts the graph rules' steps. */

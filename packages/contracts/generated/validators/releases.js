@@ -14065,7 +14065,7 @@ const schema195 = {
   title: "ResolutionScope",
   $comment: "lifecycle: draft.",
   description:
-    "Resolve a runtime against the item's manifest. Retries reuse (projectId, workflowId, effectSeq) from the original workflow effect. The workflow ID is local to the project, without a namespace prefix. Stage entry, revocation and promotion after a park select for the traversal. Only a fresh session selects for one assignment and session. Native resume keeps its assembly.",
+    "Resolve a runtime against the item's manifest. Retries reuse (projectId, workflowId, effectSeq) from the original workflow effect. Stage entry, revocation and promotion after a park use wi/<itemId> for this item and select for the traversal. Fresh session provisioning uses run/<runId> and selects for one assignment and session. Native resume keeps its assembly.",
   type: "object",
   additionalProperties: false,
   required: ["projectId", "itemId", "itemManifestRef", "workflowId", "effectSeq", "traversalId", "trigger"],
@@ -19086,7 +19086,7 @@ const schema242 = {
   title: "RuntimeResolution",
   $comment: "lifecycle: draft.",
   description:
-    "Only resolved supplies a runtime. No eligible set leaves the traversal waiting. A revoked runtime parks the item for substitution, while MIGRATION_REQUIRED parks it for a change to its pinned manifest. An unaffected revocation records a fact without a new selection.",
+    "Only resolved supplies a runtime. No eligible set leaves the traversal waiting. A revoked runtime parks the item for substitution, while MIGRATION_REQUIRED parks it for a change to its pinned manifest. Only runtime_revoked can return revocation_not_affecting, which records a fact without a new selection.",
   type: "object",
   discriminator: { propertyName: "variant" },
   oneOf: [

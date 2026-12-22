@@ -1,9 +1,0 @@
-{
-  "value": {
-    "variant": "unavailable",
-    "reason": "declined",
-    "evidenceRef": "ev-1",
-    "toBuild": "build-b"
-  },
-  "rejectedBy": "schema"
-}

@@ -1,7 +1,7 @@
 import type { Id } from "../common/Id.ts";
 
 /**
- * Only resolved supplies a runtime. No eligible set leaves the traversal waiting. A revoked runtime parks the item for substitution, while MIGRATION_REQUIRED parks it for a change to its pinned manifest. An unaffected revocation records a fact without a new selection.
+ * Only resolved supplies a runtime. No eligible set leaves the traversal waiting. A revoked runtime parks the item for substitution, while MIGRATION_REQUIRED parks it for a change to its pinned manifest. Only runtime_revoked can return revocation_not_affecting, which records a fact without a new selection.
  */
 export type RuntimeResolution =
   | {

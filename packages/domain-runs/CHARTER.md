@@ -22,6 +22,7 @@ Decides how a run of an assignment proceeds: provisioning, turns, waiting, attac
 
 Entry `.` only.
 
+- `assembleSession(input)`: resolves common, role, work-type, stage and project skills and tools against effective policy denials, audience, effect and count ceilings, and the released runtime manifest. The caller supplies versioned tool entries and the evaluated credential mode. The result pins the component closure and records any readable-login exception. Native resume retains the original assembly and authority ceiling and refuses revoked pins or widened access. Validator tools require effect-free repeatable reads. Check-in validator admission will be added when its independence contract exists. Live authorization belongs to policy.
 - `runTransition`, `turnExecutionTransition`, `logicalTurnTransition`, `runFenceTransition`, `attachSessionTransition`: kernel `Transition<State, Event, RunsEffect, "invalid_transition">`, one per machine file, each driven by its generated table (`src/machines/*.generated.ts`, `sim gen`) and typed builders. An event a state does not accept, or whose guards are all false, returns `rejected: "invalid_transition"` with the state and event.
 - Guards are computed from the state and the event's data (`providerEligible`, `outcome`, `ownerInput`, the run fence read under its lock); a caller never passes a guard value.
 - `RunsEffect` is data: release the turn slot or withdraw a pending slot request, forward an interrupt to the turn (from `in_turn` and `recovering`), release the attach view, close open waits, request a successor, run, commit or abandon a turn, record a refused delivery, a refused commit or a fence bump. The interpreter executes them and feeds results back as events.
@@ -36,7 +37,7 @@ Entry `.` only.
 - Invariants: stop, cancel and `run_fenced` are accepted in every non-final run state and every non-final turn substate; an interrupted turn emits `abandon_turn` (`stop_or_cancel`); `logical_turn` has no edge out of `committed`; in `stopping` the pending disposition follows the precedence fence > cancel > stop (a stronger interrupt replaces it, a weaker or equal one never does); a new attempt that adopts a completed journal goes straight to the checkpoint and never runs the model again; a commit needs the run fence, the attempt and the reservation generation to match; a failover is a new run linked to its predecessor, never a reused run.
 - Provisioned runs keep a reserved turn during quota suspension and carry it into admission after reset. Stop, cancel and fencing abandon a retained reservation, and failover abandons it before the successor takes over.
 - Attach starts read-only after an authorized and audited open. Interactive control requires the resolved tier authorization. The run carries control through admission, execution and recovery and emits one `release_attach` on leaving that set. The caller serializes the run and attach events and executes the release.
-- Still to come, each with its own change: `checkInDue`, session assemblies and runtime capabilities.
+- Still to come, each with its own change: `checkInDue` and runtime capabilities.
 
 ## State
 

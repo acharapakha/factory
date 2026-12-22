@@ -4,12 +4,13 @@
     "itemId": "item-1",
     "itemManifestRef": "im-1",
     "workflowId": "wi/item-1",
-    "effectSeq": 2,
+    "effectSeq": 1,
     "traversalId": "trav-1",
     "trigger": {
-      "variant": "runtime_revoked",
-      "revokedDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      "variant": "provision_session",
+      "assignmentId": "asg-1",
+      "sessionId": "session-1"
     }
   },
-  "rejectedBy": "schema"
+  "rejectedBy": "release-workflow-bound"
 }

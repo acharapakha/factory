@@ -8,7 +8,7 @@
     "boundaryTraversalId": "trav-1",
     "checkKey": {
       "variant": "command",
-      "commandId": "command-1"
+      "commandKey": "command-1"
     },
     "target": {
       "variant": "planned",
