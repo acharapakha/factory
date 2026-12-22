@@ -1,11 +1,24 @@
 // Emit only the operations served by the two OpenAPI documents. All types and guards come from the schema generator.
 import type { Operation } from "./http.ts";
-import { type Authored, isObject } from "./schemas.ts";
+import { type Authored, isObject, type JsonObject } from "./schemas.ts";
 
 export function queryOf(o: Operation) {
   if (o.path === "/v1/projects/{projectId}/work/{id}/context") return "depth";
   if (o.path === "/v1/projects/{projectId}/work/{id}/spend") return "scope";
   return undefined;
+}
+
+// Only bind an {id} read when the result identifies one unambiguous target of the route's kind.
+export function targetField(path: string, schema: JsonObject): string | undefined {
+  const kind = path.includes("/work/{id}") ? "ItemId" : path.includes("/runs/{id}") ? "RunId" : undefined;
+  const { properties, required } = schema;
+  if (!kind || !isObject(properties) || !Array.isArray(required)) return undefined;
+  const candidates = kind === "RunId" ? ["runId"] : path.endsWith("/spend") ? ["rootItemId"] : ["itemId", "itemRef"];
+  const fields = candidates.filter((key) => {
+    const field = properties[key];
+    return required.includes(key) && isObject(field) && field.$ref === `urn:factory:common:${kind}:1`;
+  });
+  return fields.length === 1 ? fields[0] : undefined;
 }
 
 export function envelope(o: Operation) {
@@ -37,7 +50,12 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
     const output = guard(o.outputSchemaId);
     let path = o.path.replace(/\{(\w+)\}/g, (_, name: string) => {
       if (name !== "projectId") params.push(`${name}:string`);
-      if (name === "commandId") bindings.push("result.commandId !== commandId");
+      if (name === "commandId") bindings.push("result.commandId === commandId");
+      if (name === "id" && o.method === "GET") {
+        const field = targetField(o.path, byId.get(o.outputSchemaId)?.schema ?? {});
+        if (!field) throw new Error(`Missing response target for ${o.operationId}`);
+        bindings.push(`result.${field} === id`);
+      }
       return `\${segment(${name})}`;
     });
     const query = queryOf(o);
@@ -52,11 +70,11 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
         if (typeof field.minimum !== "number" || typeof field.maximum !== "number")
           throw new Error("Missing depth bounds");
         checks.push(`!Number.isInteger(depth) || depth < ${field.minimum} || depth > ${field.maximum}`);
-        bindings.push("result.itemRef !== id", "result.depth !== depth");
+        bindings.push("result.depth === depth");
       } else {
         if (!Array.isArray(field.enum)) throw new Error("Missing spend scopes");
         checks.push(`!${JSON.stringify(field.enum)}.includes(scope)`);
-        bindings.push("result.rootItemId !== id", "result.scope !== scope");
+        bindings.push("result.scope === scope");
       }
     }
     if (o.inputSchemaId) {
@@ -83,18 +101,21 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
         checks.push(schema.required.includes(key) ? bad : `(body.${key}!==undefined && ${bad})`);
       }
       checks.push("checkRules(body).length");
-      bindings.push("result.commandId !== body.commandId", "result.originalSchemaId !== body.schemaId");
+      bindings.push(
+        "result.commandId === body.commandId",
+        "result.originalSchemaId === body.schemaId",
+        `result.operationName === ${JSON.stringify(o.operationId)}`,
+      );
     }
     const name = methodName(o);
     const url = path.includes("$") ? `\`${path}\`` : JSON.stringify(path);
-    return `async function ${name}(${params.join(",")}) {
+    params.push("call?:CallOptions");
+    const matches = bindings.length ? `,result=>${bindings.join("&&")}` : "";
+    return `async ${name}(${params.join(",")}) {
       ${checks.length ? `if(${checks.join("||")}) throw new TypeError("Invalid request");` : ""}
-      const result=await request(${url},"${o.method}",${o.status},validate${output}${o.inputSchemaId ? ",body" : ""});
-      ${bindings.length ? `if(${bindings.join("||")}) throw new Error("Invalid response target");` : ""}
-      return result;
+      return request(${url},"${o.method}",${o.status},validate${output},call${matches}${o.inputSchemaId ? ",body" : ""});
     }`;
   });
-  const names = rows.map(methodName);
   return `// Generated from http/operations.yaml. Do not edit.
   ${[...imports.keys()]
     .sort()
@@ -105,15 +126,17 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
         : `import {${members.join(",")}} from "${m}";`;
     })
     .join("\n")}
-  import {type ClientOptions,poll,segment,transport} from "../src/http.ts";
+  import {type CallOptions,type ClientOptions,poll,segment,transport} from "../src/http.ts";
 
   export function createClient(options:ClientOptions){
-    const {projectId,signal}=options;
+    const {projectId,signal:clientSignal}=options;
     const request=transport(options);
-    ${methods.join("\n")}
-    function awaitDisposition(commandId:string){
-      return projectId===undefined ? poll(()=>getMachineCommand(commandId),signal) : poll(()=>getCommand(commandId),signal);
+    const operations={${methods.join(",\n")}};
+    function awaitDisposition(commandId:string, call?:CallOptions){
+      return projectId===undefined
+        ? poll(signal=>operations.getMachineCommand(commandId,{signal}),clientSignal,call)
+        : poll(signal=>operations.getCommand(commandId,{signal}),clientSignal,call);
     }
-    return {${names.join(",")},awaitDisposition};
+    return {...operations,awaitDisposition};
   }`;
 }

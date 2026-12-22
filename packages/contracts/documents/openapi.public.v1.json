@@ -112,6 +112,19 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["reader", "communicator"],
@@ -123,6 +136,7 @@
           "access_denied",
           "unsupported_version",
           "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
           "quarantined",
           "redacted",
           "transcript_expired"
@@ -203,6 +217,19 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["usage_reader"],
@@ -213,7 +240,8 @@
           "invalid_request",
           "access_denied",
           "unsupported_version",
-          "client_too_old"
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE"
         ]
       }
     },
@@ -290,6 +318,19 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["originator", "auditor"],
@@ -300,7 +341,8 @@
           "invalid_request",
           "access_denied",
           "unsupported_version",
-          "client_too_old"
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE"
         ]
       }
     }

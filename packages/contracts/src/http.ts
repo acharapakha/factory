@@ -15,6 +15,21 @@ export interface ClientOptions {
   readonly onDeprecation?: (notice: string) => void;
 }
 
+export interface CallOptions {
+  readonly signal?: AbortSignal;
+  /** Milliseconds for this call. Defaults to 30 seconds per request or two minutes for the entire poll. */
+  readonly timeoutMs?: number;
+}
+
+function deadline(client: AbortSignal | undefined, call: CallOptions, defaultMs: number): AbortSignal {
+  const ms = call.timeoutMs ?? defaultMs;
+  if (!Number.isInteger(ms) || ms < 1 || ms > 2_147_483_647) throw new RangeError("Invalid timeout");
+  const signals = [AbortSignal.timeout(ms)];
+  if (client) signals.push(client);
+  if (call.signal) signals.push(call.signal);
+  return AbortSignal.any(signals);
+}
+
 export class ApiError extends Error {
   readonly problem: BootstrapProblem;
   readonly versions: VersionsResponse | undefined;
@@ -31,18 +46,36 @@ export function segment(value: unknown): string {
   return encodeURIComponent(value);
 }
 
-export function transport({ baseUrl, token, projectId, signal, onDeprecation = console.warn }: ClientOptions) {
+export function transport({
+  baseUrl,
+  token,
+  projectId,
+  signal: clientSignal,
+  onDeprecation = console.warn,
+}: ClientOptions) {
   const base = new URL(baseUrl);
-  if (!["https:", "http:"].includes(base.protocol) || base.username || base.password || base.search || base.hash)
+  const localHttp = base.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname);
+  if ((base.protocol !== "https:" && !localHttp) || base.username || base.password || base.search || base.hash)
     throw new TypeError("Invalid API base URL");
   let notified = false;
+  function notify(response: Response) {
+    const date = response.headers.get("Deprecation");
+    if (date && !notified) {
+      notified = true;
+      onDeprecation(`Deprecation: ${date}. Sunset: ${response.headers.get("Sunset") ?? "unknown"}`);
+    }
+  }
   async function request<T>(
     path: string,
     method: string,
     status: number,
     validate: (value: unknown) => value is T,
+    call: CallOptions = {},
+    matches?: (result: T) => boolean,
     body?: unknown,
   ): Promise<T> {
+    const signal = deadline(clientSignal, call, 30_000);
+    signal.throwIfAborted();
     const bootstrap = path === "/versions";
     const headers = new Headers({ Accept: "application/json, application/problem+json" });
     if (!bootstrap) {
@@ -55,40 +88,40 @@ export function transport({ baseUrl, token, projectId, signal, onDeprecation = c
       headers,
       redirect: "error",
       credentials: "omit",
-      signal: signal ?? null,
+      signal,
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-    const date = response.headers.get("Deprecation");
-    if (date && !notified) {
-      notified = true;
-      onDeprecation(`Deprecation: ${date}. Sunset: ${response.headers.get("Sunset") ?? "unknown"}`);
-    }
     const media = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
-    const value: unknown = await response.json();
-    if (response.status >= 400) {
+    const failed = response.status >= 400;
+    const invalid = failed ? "Invalid problem response" : "Invalid API response";
+    if (failed ? media !== "application/problem+json" : response.status !== status || media !== "application/json") {
+      void response.body?.cancel().catch(() => undefined);
+      throw new Error(invalid);
+    }
+    let value: unknown;
+    try {
+      value = await response.json();
+    } catch {
+      signal.throwIfAborted();
+      throw new Error(invalid);
+    }
+    signal.throwIfAborted();
+    if (failed) {
       const problem = decodeProblemCore(value);
-      if (
-        media !== "application/problem+json" ||
-        !problem ||
-        problem.status !== response.status ||
-        checkRules(problem).length
-      )
-        throw new Error("Invalid problem response");
+      if (!problem || problem.status !== response.status || checkRules(problem).length) throw new Error(invalid);
+      notify(response);
       const negotiate = !bootstrap && (problem.code === "client_too_old" || problem.code === "unsupported_version");
       // Discovery is supplementary. Keep the original upgrade hint if it fails.
       const versions = negotiate
-        ? await request("/versions", "GET", 200, validateVersionsResponse).catch(() => undefined)
+        ? await request("/versions", "GET", 200, validateVersionsResponse, { signal }).catch(() => undefined)
         : undefined;
+      signal.throwIfAborted();
       throw new ApiError(problem, versions);
     }
     const context = projectId && path.startsWith("/v1/projects/") ? { projectId } : {};
-    if (
-      response.status !== status ||
-      media !== "application/json" ||
-      !validate(value) ||
-      checkRules(value, context).length
-    )
-      throw new Error("Invalid API response");
+    if (!validate(value) || checkRules(value, context).length) throw new Error(invalid);
+    if (matches && !matches(value)) throw new Error("Invalid response target");
+    notify(response);
     return value;
   }
   return request;
@@ -96,24 +129,26 @@ export function transport({ baseUrl, token, projectId, signal, onDeprecation = c
 
 /** A cancellable pause between receipt reads. */
 export async function poll<T extends { disposition: string }>(
-  read: () => Promise<T>,
-  signal?: AbortSignal,
+  read: (signal: AbortSignal) => Promise<T>,
+  clientSignal: AbortSignal | undefined,
+  call: CallOptions = {},
 ): Promise<T> {
+  const signal = deadline(clientSignal, call, 120_000);
   for (;;) {
-    signal?.throwIfAborted();
-    const receipt = await read();
+    signal.throwIfAborted();
+    const receipt = await read(signal);
+    signal.throwIfAborted();
     if (receipt.disposition !== "accepted") return receipt;
     await new Promise<void>((resolve, reject) => {
       function abort() {
         clearTimeout(timer);
-        reject(signal?.reason);
+        reject(signal.reason);
       }
       const timer = setTimeout(() => {
-        signal?.removeEventListener("abort", abort);
+        signal.removeEventListener("abort", abort);
         resolve();
       }, 500);
-      signal?.addEventListener("abort", abort, { once: true });
-      if (signal?.aborted) abort();
+      signal.addEventListener("abort", abort, { once: true });
     });
   }
 }

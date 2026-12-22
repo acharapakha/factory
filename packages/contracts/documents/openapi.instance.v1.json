@@ -69,6 +69,19 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-factory-actors": ["originator", "instance_auditor"],
@@ -79,7 +92,8 @@
           "invalid_request",
           "access_denied",
           "unsupported_version",
-          "client_too_old"
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE"
         ]
       }
     }

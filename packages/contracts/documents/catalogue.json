@@ -3121,7 +3121,14 @@
       "actors": ["originator", "auditor"],
       "scope": "project",
       "idempotency": "R",
-      "problems": ["unauthenticated", "invalid_request", "access_denied", "unsupported_version", "client_too_old"],
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE"
+      ],
       "status": 200,
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
@@ -3133,7 +3140,14 @@
       "actors": ["originator", "instance_auditor"],
       "scope": "instance",
       "idempotency": "R",
-      "problems": ["unauthenticated", "invalid_request", "access_denied", "unsupported_version", "client_too_old"],
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE"
+      ],
       "status": 200,
       "outputSchemaId": "urn:factory:commands:MachineCommandReceipt:1",
       "outputDigest": "sha256:5781709ffdecbd5ad7ac16ed9d91b7649ec6498f3909cec0ac9b65d3be628fa2"
@@ -3145,7 +3159,14 @@
       "actors": ["usage_reader"],
       "scope": "project",
       "idempotency": "R",
-      "problems": ["unauthenticated", "invalid_request", "access_denied", "unsupported_version", "client_too_old"],
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE"
+      ],
       "status": 200,
       "outputSchemaId": "urn:factory:usage:SpendRollup:1",
       "outputDigest": "sha256:f21980eed9d63367fa78fc991b13ae1054a5975a1f9c5ddb714a0a95585e6944"
@@ -3175,6 +3196,7 @@
         "access_denied",
         "unsupported_version",
         "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
         "quarantined",
         "redacted",
         "transcript_expired"

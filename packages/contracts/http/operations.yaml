@@ -17,7 +17,8 @@ operations:
     actors: [scoped_client]
     scope: discovery
     idempotency: R
-    problems: [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old]
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
     status: 200
     outputSchemaId: urn:factory:projects:Capabilities:1
     pending: true
@@ -28,7 +29,8 @@ operations:
     actors: [scoped_client]
     scope: project
     idempotency: R
-    problems: [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old]
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
     status: 200
     outputSchemaId: urn:factory:projects:ProjectCapabilities:1
     pending: true
@@ -63,7 +65,8 @@ operations:
     actors: [reader]
     scope: project
     idempotency: R
-    problems: [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old]
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
     status: 200
     outputSchemaId: urn:factory:work:WorkStatus:1
     pending: true
@@ -81,6 +84,7 @@ operations:
         access_denied,
         unsupported_version,
         client_too_old,
+        POLICY_STORE_UNAVAILABLE,
         quarantined,
         redacted,
         transcript_expired,
@@ -94,7 +98,8 @@ operations:
     actors: [reader]
     scope: project
     idempotency: R
-    problems: [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old]
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
     status: 200
     outputSchemaId: urn:factory:work:WorkLinks:1
     pending: true
@@ -105,7 +110,8 @@ operations:
     actors: [usage_reader]
     scope: project
     idempotency: R
-    problems: [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old]
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
     status: 200
     outputSchemaId: urn:factory:usage:SpendRollup:1
 
@@ -300,6 +306,7 @@ operations:
         IDEMPOTENCY_CONFLICT,
         stale_revision,
         POLICY_STORE_UNAVAILABLE,
+        attempt_superseded,
         unroutable,
       ]
     status: 202
@@ -364,6 +371,7 @@ operations:
         access_denied,
         unsupported_version,
         client_too_old,
+        POLICY_STORE_UNAVAILABLE,
         quarantined,
         redacted,
         transcript_expired,
@@ -410,6 +418,7 @@ operations:
         IDEMPOTENCY_CONFLICT,
         stale_revision,
         POLICY_STORE_UNAVAILABLE,
+        attempt_superseded,
       ]
     status: 202
     inputSchemaId: urn:factory:resources:AcquireLease:1
@@ -422,7 +431,8 @@ operations:
     actors: [settings_reader]
     scope: project
     idempotency: R
-    problems: [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old]
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
     status: 200
     outputSchemaId: urn:factory:settings:EffectiveSettings:1
     pending: true
@@ -467,6 +477,7 @@ operations:
         access_denied,
         unsupported_version,
         client_too_old,
+        POLICY_STORE_UNAVAILABLE,
         cursor_expired,
         quarantined,
         redacted,
@@ -481,7 +492,16 @@ operations:
     actors: [subscriber]
     scope: project
     idempotency: R
-    problems: [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, cursor_expired]
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        cursor_expired,
+      ]
     status: 200
     outputSchemaId: urn:factory:events:EventStream:1
     pending: true
@@ -492,7 +512,8 @@ operations:
     actors: [originator, auditor]
     scope: project
     idempotency: R
-    problems: [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old]
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
     status: 200
     outputSchemaId: urn:factory:commands:CommandReceipt:1
 
@@ -647,6 +668,7 @@ operations:
     actors: [originator, instance_auditor]
     scope: instance
     idempotency: R
-    problems: [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old]
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
     status: 200
     outputSchemaId: urn:factory:commands:MachineCommandReceipt:1

@@ -11,6 +11,8 @@ const CLI = join(PACKAGE, "scripts", "cli.ts");
 const FILE = "http/operations.yaml";
 const stop = "urn:factory:work:StopWork:1";
 const project = "/v1/projects/{projectId}";
+const operations = readFileSync(join(PACKAGE, FILE), "utf8");
+const rows = operations.split("  - operationId: ").slice(1);
 
 function check(from: string, to: string) {
   const dir = mkdtempSync(join(tmpdir(), "contracts-http-"));
@@ -72,7 +74,6 @@ test("a resolved input cannot give the caller authority", () => {
 test("the gate reports each missing schema and only ready operations are published", () => {
   const r = spawnSync(process.execPath, [CLI, "check", "--only", "http"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  const rows = readFileSync(join(PACKAGE, FILE), "utf8").split("  - operationId: ").slice(1);
   assert.equal(rows.length, 33);
   const pending = rows.filter((row) => row.includes("pending: true"));
   assert.equal(pending.length, 28);
@@ -101,6 +102,7 @@ test("the gate reports each missing schema and only ready operations are publish
   }
   assert.match(pub, /"security": \[\]/);
   assert.match(pub, /"404":/);
+  for (const doc of [pub, instance]) assert.match(doc, /"503": *\{\s*"description": "POLICY_STORE_UNAVAILABLE"/);
   const ids = (text: string) => [...text.matchAll(/"operationId": "(\w+)"/g)].map((m) => m[1]).sort();
   assert.deepEqual(ids(read("catalogue.json")), ids(pub + instance));
 });
@@ -115,24 +117,58 @@ test("pending cannot name an existing template as a missing payload", () => {
   assert.deepEqual(check(stop, "urn:factory:commands:Command:1"), ["template"]);
 });
 
-// Why: the real writes are pending. Exercise a ready row with a known payload so a command can
-// never bypass the closed envelope or turn acceptance into a synchronous result.
-test("a resolved write publishes the command and validates it before sending", () => {
-  const dir = mkdtempSync(join(tmpdir(), "contracts-write-"));
+// Why: the checks also cover operations awaiting schemas, absent from both documents.
+test("authenticated reads declare their failure codes", () => {
+  assert.deepEqual(
+    rows
+      .filter(
+        (row) =>
+          row.includes("method: GET") && !row.includes("scope: bootstrap") && !row.includes("POLICY_STORE_UNAVAILABLE"),
+      )
+      .map((row) => row.split("\n")[0]),
+    [],
+  );
+});
+
+test("leases and messaging report stale attempts", () => {
+  for (const name of ["AcquireLease", "SubmitMessage"])
+    assert.ok(rows.find((row) => row.startsWith(name))?.includes("attempt_superseded"), name);
+});
+
+test("a read cannot publish an unrelated result", () => {
+  const pending = "urn:factory:work:WorkStatus:1\n    pending: true";
+  for (const shape of ["common:Id", "work:ItemLink", "work:LinkedOutcome"])
+    assert.deepEqual(check(pending, `urn:factory:${shape}:1`), ["target"], shape);
+  assert.deepEqual(
+    check("urn:factory:session:AttachInstructions:1\n    pending: true", "urn:factory:evidence:WorkContext:1"),
+    ["target"],
+  );
+});
+
+test("the pending SSE route cannot accidentally be served as JSON", () => {
+  assert.deepEqual(
+    check("urn:factory:events:EventStream:1\n    pending: true", "urn:factory:events:StreamSnapshot:1"),
+    ["event-stream"],
+  );
+});
+
+test("the client cannot become a thenable or replace its polling method", () => {
+  assert.deepEqual(check("operationId: StopWork", "operationId: Bad-Name"), ["malformed"]);
+  assert.deepEqual(check("operationId: StopWork", "operationId: Then"), ["reserved-id"]);
+  assert.deepEqual(check("operationId: StopWork", "operationId: AwaitDisposition"), ["duplicate-id"]);
+});
+
+function generated(text: string, exercise: string) {
+  const dir = mkdtempSync(join(tmpdir(), "contracts-sdk-"));
   try {
     for (const part of ["schemas", "settings", "http", "src"])
       cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
     symlinkSync(join(PACKAGE, "node_modules"), join(dir, "node_modules"), "dir");
-    const payload = "urn:factory:common:Id:1";
-    const text = readFileSync(join(dir, FILE), "utf8").replace(`${stop}\n    pending: true`, payload);
     writeFileSync(join(dir, FILE), text);
     const r = spawnSync(process.execPath, [CLI, "generate", "--root", dir], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    const doc = readFileSync(join(dir, "documents/openapi.public.v1.json"), "utf8");
-    assert.match(doc, /"202":/);
-    assert.match(doc, /"\$ref": "#\/components\/schemas\/CommandOfId_v1"/);
     cpSync(join(PACKAGE, "fixtures/valid/commands/CommandReceipt/accepted-pending.json"), join(dir, "receipt.json"));
-    // Run the temporary package in its own process with a static import of its SDK.
+    cpSync(join(PACKAGE, "fixtures/valid/evidence/WorkContext/briefing.json"), join(dir, "context.json"));
     const run = spawnSync(
       process.execPath,
       [
@@ -142,7 +178,60 @@ test("a resolved write publishes the command and validates it before sending", (
       import assert from "node:assert/strict";
       import { createClient } from "./src/sdk.ts";
       import fixture from "./receipt.json" with {type:"json"};
+      import context from "./context.json" with {type:"json"};
       const client=createClient({baseUrl:"https://factory.example",token:"example",projectId:"proj-1"});
+      ${exercise}
+    `,
+      ],
+      { cwd: dir, encoding: "utf8" },
+    );
+    assert.equal(run.status, 0, run.stderr);
+    return readFileSync(join(dir, "documents/openapi.public.v1.json"), "utf8");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("helper names cannot shadow path encoding", () => {
+  generated(
+    operations.replace("GetSpend", "Segment"),
+    `
+    globalThis.fetch=async url=>{
+      assert.equal(url,"https://factory.example/v1/projects/proj-1/commands/cmd-1");
+      return Response.json(fixture.value);
+    };
+    assert.deepEqual(await client.getCommand("cmd-1"),fixture.value);
+  `,
+  );
+});
+
+test("locals and keywords can be emitted as client methods", () => {
+  generated(
+    operations.replace("GetWorkContext", "Request").replace("GetSpend", "Delete"),
+    `
+    for(const key of ["request","delete"]) assert.equal(typeof client[key],"function");
+  `,
+  );
+});
+
+test("a newly served item read must match its path even without a query", () => {
+  generated(
+    operations.replace("urn:factory:work:WorkStatus:1\n    pending: true", "urn:factory:evidence:WorkContext:1"),
+    `
+    globalThis.fetch=async ()=>Response.json(context.value);
+    assert.deepEqual(await client.getWorkStatus("item-1"),context.value);
+    await assert.rejects(client.getWorkStatus("other"),/Invalid response target/);
+  `,
+  );
+});
+
+// Why: the real writes are pending. Exercise a ready row with a known payload so a command can
+// never bypass the closed envelope or turn acceptance into a synchronous result.
+test("a resolved write publishes the command and validates it before sending", () => {
+  const payload = "urn:factory:common:Id:1";
+  const doc = generated(
+    operations.replace(`${stop}\n    pending: true`, payload),
+    `
       const body={commandId:"cmd-1",schemaId:"${payload}",payload:"item-1"};
       const receipt={...fixture.value,originalSchemaId:body.schemaId};
       let calls=0;
@@ -155,12 +244,10 @@ test("a resolved write publishes the command and validates it before sending", (
       await assert.rejects(client.stopWork("item-1",{...body,actor:"foreign"}),/invalid/i);
       assert.equal(calls,0);
       assert.deepEqual(await client.stopWork("item-1",body),receipt);
+      receipt.operationName="CancelWork";
+      await assert.rejects(client.stopWork("item-1",body),/Invalid response target/);
     `,
-      ],
-      { cwd: dir, encoding: "utf8" },
-    );
-    assert.equal(run.status, 0, run.stderr);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  );
+  assert.match(doc, /"202":/);
+  assert.match(doc, /"\$ref": "#\/components\/schemas\/CommandOfId_v1"/);
 });

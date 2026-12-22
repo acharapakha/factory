@@ -1,3 +1,3 @@
 // Entry "./sdk": only the generated HTTP client and its public options and errors.
 export { createClient } from "../documents/sdk.ts";
-export { ApiError, type ClientOptions } from "./http.ts";
+export { ApiError, type CallOptions, type ClientOptions } from "./http.ts";

@@ -1,5 +1,6 @@
 // Exercise the client only through its public entry and fetch.
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -135,4 +136,127 @@ test("a failed versions lookup preserves the original problem", async (t) => {
     assert.deepEqual(e.problem, core);
     return true;
   });
+});
+
+// Why: the bearer must never reach an untrusted cleartext destination, including through a redirect.
+test("HTTP requires an exact loopback hostname and fetch refuses redirects", async (t) => {
+  const requests = replies(
+    t,
+    ...Array.from({ length: 3 }, () => Response.json(fixture("commands/CommandReceipt/applied"))),
+  );
+  for (const host of [
+    "factory.example",
+    "localhost.example",
+    "127.0.0.1.example",
+    "localhost@factory.example",
+    "127.0.0.2",
+  ]) {
+    await assert.rejects(
+      async () => sdk.createClient({ ...options, baseUrl: `http://${host}` }).getCommand("cmd-1"),
+      /Invalid API base URL/,
+    );
+    assert.equal(requests.length, 0);
+  }
+  for (const host of ["localhost", "127.0.0.1", "[::1]"]) {
+    await sdk.createClient({ ...options, baseUrl: `http://${host}:8080` }).getCommand("cmd-1");
+    assert.equal(requests.at(-1)?.redirect, "error");
+  }
+});
+
+// Why: mismatched responses can be unbounded streams. Reject without reading a byte.
+test("status and media mismatches cancel the body before parsing", async (t) => {
+  const client = sdk.createClient(options);
+  for (const [status, media, kind] of [
+    [502, "text/html", "problem"],
+    [202, "application/json", "API"],
+    [200, "text/plain", "API"],
+  ] as const) {
+    let cancelled = false;
+    const body = new ReadableStream({
+      cancel() {
+        cancelled = true;
+      },
+      start(c) {
+        c.enqueue(new TextEncoder().encode("{}"));
+        c.close();
+      },
+    });
+    const response = new Response(body, { status, headers: { "content-type": media } });
+    const json = t.mock.method(response, "json");
+    replies(t, response);
+    await assert.rejects(client.getCommand("cmd-1"), { message: `Invalid ${kind} response` });
+    assert.equal(json.mock.callCount(), 0);
+    assert.ok(cancelled);
+  }
+});
+
+test("empty or unreadable bodies use the SDK response errors", async (t) => {
+  const client = sdk.createClient(options);
+  replies(
+    t,
+    new Response("", { status: 503, headers: { "content-type": "application/problem+json" } }),
+    new Response("{", { headers: { "content-type": "application/json" } }),
+    new Response(null, { status: 204 }),
+  );
+  for (const kind of ["problem", "API", "API"])
+    await assert.rejects(client.getCommand("cmd-1"), { message: `Invalid ${kind} response` });
+});
+
+test("only a validated response for the requested target consumes the notice", async (t) => {
+  const notices: string[] = [];
+  const client = sdk.createClient({ ...options, onDeprecation: (notice) => notices.push(notice) });
+  const receipt = fixture("commands/CommandReceipt/applied");
+  replies(t, ...[{}, receipt, receipt].map((value, i) => Response.json(value, { headers: { Deprecation: `@${i}` } })));
+  await assert.rejects(client.getCommand("cmd-1"), /Invalid API response/);
+  await assert.rejects(client.getCommand("other"), /Invalid response target/);
+  await client.getCommand("cmd-1");
+  assert.deepEqual(notices, ["Deprecation: @2. Sunset: unknown"]);
+});
+
+// Why: the poll deadline must reach a stalled read and also interrupt the pause between reads.
+test("requests and polling have finite defaults and accept shorter deadlines", async (t) => {
+  const client = sdk.createClient(options);
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const deadlines = t.mock.method(AbortSignal, "timeout", (ms: number) => timeout(Math.min(ms, 50)));
+  const stalled = t.mock.method(
+    globalThis,
+    "fetch",
+    (_url: unknown, init: RequestInit) =>
+      new Promise<Response>((_, reject) => {
+        const timer = setTimeout(() => reject(new Error("no deadline")), 500);
+        init.signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            reject(init.signal?.reason);
+          },
+          { once: true },
+        );
+      }),
+  );
+  await assert.rejects(client.getCommand("cmd-1"), { name: "TimeoutError" });
+  await assert.rejects(client.awaitDisposition("cmd-1", { timeoutMs: 10 }), { name: "TimeoutError" });
+  stalled.mock.restore();
+  const requests = replies(t, Response.json(fixture("commands/CommandReceipt/accepted-pending")));
+  await assert.rejects(client.awaitDisposition("cmd-1"), { name: "TimeoutError" });
+  assert.equal(requests.length, 1);
+  assert.ok(deadlines.mock.calls.some((c) => c.arguments[0] === 10));
+});
+
+test("per-call cancellation leaves other calls usable", async (t) => {
+  const client = sdk.createClient(options);
+  const requests = replies(t, Response.json(fixture("commands/CommandReceipt/applied")));
+  await assert.rejects(client.getCommand("cmd-1", { signal: AbortSignal.abort() }), { name: "AbortError" });
+  await assert.rejects(client.awaitDisposition("cmd-1", { signal: AbortSignal.abort() }), { name: "AbortError" });
+  assert.equal(requests.length, 0);
+  assert.equal((await client.getCommand("cmd-1")).disposition, "applied");
+});
+
+test("aborting as an accepted receipt arrives leaves no listener", async (t) => {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const client = sdk.createClient({ ...options, signal, onDeprecation: () => controller.abort() });
+  replies(t, Response.json(fixture("commands/CommandReceipt/accepted-pending"), { headers: { Deprecation: "@1" } }));
+  await assert.rejects(client.awaitDisposition("cmd-1"), { name: "AbortError" });
+  assert.equal(getEventListeners(signal, "abort").length, 0);
 });

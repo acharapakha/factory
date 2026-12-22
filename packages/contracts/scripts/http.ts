@@ -13,7 +13,7 @@ import { bundle, expand, lintedSchemas } from "./generate.ts";
 import { contentFreeMachine } from "./machine.ts";
 import { isTemplate } from "./profile.ts";
 import { type Authored, isJson, isObject, type JsonObject, parseId } from "./schemas.ts";
-import { envelope, queryOf, renderSdk } from "./sdk.ts";
+import { envelope, queryOf, renderSdk, targetField } from "./sdk.ts";
 
 const FILE = "http/operations.yaml";
 const PROJECT = "/v1/projects/{projectId}";
@@ -117,6 +117,7 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
     const fail = (rule: string, what: string, fix: string) => out.push(finding(rule, `${id} ${what}`, fix));
     if (ids.has(id) || id === "AwaitDisposition")
       fail("duplicate-id", "repeats a client method name", "Give each operation its own ID");
+    if (id === "Then") fail("reserved-id", "would make the client a thenable", "Choose another operation ID");
     ids.add(id);
     if (!validPath(o)) fail("path", `has an invalid path ${path}`, "Use a scoped path with literal command names");
     if (routes.has(route)) fail("duplicate-route", `repeats ${method} ${path}`, "List each route once");
@@ -139,9 +140,14 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
       continue;
     }
     const query = queryOf(o);
+    const result = authored.get(output);
     const props = published.get(output)?.properties;
-    if (query && authored.has(output) && (!isObject(props) || !isObject(props[query])))
+    if (query && result && (!isObject(props) || !isObject(props[query])))
       fail("query", `has no result field for ${query}`, "Use the result schema that defines the query parameter");
+    else if (method === "GET" && path.includes("{id}") && result && !targetField(path, result))
+      fail("target", "has no unambiguous response target", "Require one matching item or run ID in the result");
+    if (method === "GET" && path === `${PROJECT}/events` && !o.pending)
+      fail("event-stream", "requires text/event-stream", "Keep the route pending until the client supports SSE");
     const missing = refs.filter((s) => !authored.has(s));
     if (o.pending) {
       if (!missing.length) fail("pending-resolved", "is pending but its schemas exist", 'Remove "pending: true"');
