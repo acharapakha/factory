@@ -37,7 +37,8 @@
         "properties": {
           "name": { "$ref": "#/definitions/text" },
           "verdict": { "enum": ["direct", "contract"] },
-          "reason": { "$ref": "#/definitions/text" }
+          "reason": { "$ref": "#/definitions/text" },
+          "dev": { "type": "boolean", "description": "true for a dev-only tool, listed in devDependencies" }
         }
       }
     },
