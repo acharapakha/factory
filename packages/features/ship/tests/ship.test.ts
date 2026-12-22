@@ -11,7 +11,7 @@ import {
 import { base, completed, fixture, head, merged, Store, stage } from "./fixture.ts";
 
 // Why: replay must not publish twice and rework must not inherit an old approval.
-test("plans pin the original request, key the operation by head and update an existing PR", async () => {
+test("plans pin the original request, key the operation by head and base, and update an existing PR", async () => {
   const { store, proposal, mergeStepId } = await fixture();
   const plan = store.run["gate.planShip.v1"];
   assert.deepEqual(
@@ -27,7 +27,11 @@ test("plans pin the original request, key the operation by head and update an ex
   assert.equal(same.proposal.operationKey, proposal.operationKey);
   assert.equal(same.proposal.inputDigest, proposal.inputDigest);
   assert.ok(store.source);
-  store.source = { ...store.source, headRevision: merged, openPr: 17, expectedOldRevision: head };
+  const { source } = store;
+  store.source = { ...source, baseRevision: merged };
+  const moved = await plan({ ...stage, requestId: "moved-base" });
+  assert.notEqual(moved.proposal.operationKey, proposal.operationKey);
+  store.source = { ...source, headRevision: merged, openPr: 17, expectedOldRevision: head };
   assert.deepEqual(await plan(stage), { proposal, mergeStepId });
   const next = await plan({ ...stage, requestId: "rework" });
   assert.notEqual(next.proposal.operationKey, proposal.operationKey);
