@@ -201,6 +201,8 @@ importers:
         specifier: ^7.1.2
         version: 7.1.2
 
+  apps/cli: {}
+
   apps/migrate:
     dependencies:
       '@acharapakha/factory-connector-secrets-file':
