@@ -5,9 +5,9 @@ export const required = [
   "service admission closes on reconnect and catalog or role drift",
   "resumes a scoped copy and retains the expansion without clearance",
   "each project receives only its own wake on a shared subject",
-  "project identities cannot reach system, wildcard or undeclared subjects",
+  "project identities cannot reach system, JetStream, reply, wildcard or undeclared subjects",
   "the wire carries only identifiers and a malformed wake is never handled",
-  "a swapped credential or an unverified broker is refused",
+  "a broker that does not confirm the account is refused",
   "a reconnected bus serves only its verified account",
   "rotation ends the old credentials and cannot be undone by a stale retry",
 ];

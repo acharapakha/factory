@@ -2,10 +2,10 @@ import { type Id, type ProjectId, validateWakeMessage } from "@acharapakha/facto
 import { extractTraceContext, injectTraceContext, withSpan } from "@acharapakha/factory-platform-otel";
 import { parseCreds } from "@nats-io/jwt";
 import { connect, credsAuthenticator, headers, type Msg } from "@nats-io/transport-node";
+import type { Secret } from "./secret.ts";
 
-export interface Secret {
-  revealText(): string;
-}
+export type { Secret } from "./secret.ts";
+
 /** Provisioned metadata, stored apart from the credentials. Each issued credential has its own user. */
 export interface BusIdentity {
   readonly projectId: ProjectId;
@@ -29,39 +29,47 @@ export async function connectBus({ servers, credentials, identity }: BusConfig) 
   if (uc.sub !== user || aid !== account) throw new Error("Unexpected bus identity");
 
   const nc = await connect({ servers, authenticator: credsAuthenticator(creds), maxReconnectAttempts: -1 });
-  // The broker names the account it bound before it handles a subscription. The client clears
-  // this on disconnect, so checking it on each message also covers its automatic resubscription.
-  const verified = () => {
+  const status = nc.status();
+  // The broker names the account it bound ahead of its answer to a flush.
+  const confirmed = async () => {
+    await nc.flush();
     const info = nc.info;
     return info !== undefined && "remote_account" in info && info.remote_account === account;
   };
-  if (!(await nc.flush().then(verified, () => false))) {
+  // The client resubscribes on its own and keeps the old broker's details while offline, so only
+  // this flag opens the bus.
+  let verified = await confirmed().catch(() => false);
+  if (!verified) {
     await nc.close();
     throw new Error("Bus account not verified");
   }
+  const online = () => verified && !nc.isClosed();
   void (async () => {
-    for await (const { type } of nc.status()) {
+    for await (const { type } of status) {
+      if (type === "disconnect" || type === "close") verified = false;
       if (type !== "reconnect") continue;
-      // A failed flush means another disconnect, which gets its own check.
-      const answered = await nc.flush().then(
-        () => true,
-        () => false,
-      );
-      if (answered && !verified()) await nc.close();
+      try {
+        verified = await confirmed();
+        if (!verified) await nc.close();
+      } catch {
+        // Another disconnect, which gets its own check.
+      }
     }
   })();
 
   function permit(allowed: readonly string[] | undefined, topic: string) {
     const subject = `wake.${topic}`;
     if (!allowed?.includes(subject)) throw new Error("Wake topic not permitted");
-    if (!verified()) throw new Error("Bus unavailable");
+    if (!online()) throw new Error("Bus unavailable");
     return subject;
   }
   function valid(msg: Msg, topic: string) {
     if (msg.reply) return false;
     if (msg.headers) {
-      const traceparent = msg.headers.get("traceparent");
-      if (msg.headers.keys().length !== 1 || !extractTraceContext({ traceparent })) return false;
+      const { code, description } = msg.headers;
+      const [traceparent, ...others] = msg.headers.values("traceparent");
+      if (code !== 0 || description || msg.headers.keys().length !== 1 || others.length > 0) return false;
+      if (!extractTraceContext(traceparent === undefined ? {} : { traceparent })) return false;
     }
     try {
       const wake: unknown = msg.json();
@@ -69,6 +77,13 @@ export async function connectBus({ servers, credentials, identity }: BusConfig) 
     } catch {
       return false;
     }
+  }
+
+  let drained: Promise<void> | undefined;
+  async function stop() {
+    // Draining needs the broker. A bus that is or goes offline only closes.
+    if (online()) await nc.drain().catch(() => {});
+    await nc.close();
   }
 
   return {
@@ -92,7 +107,7 @@ export async function connectBus({ servers, credentials, identity }: BusConfig) 
       const subscription = nc.subscribe(permit(uc.nats.sub?.allow, topic), {
         callback(error, msg) {
           if (error) void nc.close();
-          else if (verified()) {
+          else if (online()) {
             // The span records a failure. The next authorized read recovers the work.
             withSpan("bus.wake.handle", { projectId }, async (span) => {
               if (valid(msg, topic)) await onWake();
@@ -110,13 +125,9 @@ export async function connectBus({ servers, credentials, identity }: BusConfig) 
       return () => subscription.drain();
     },
     /** Stops new wakes, delivers those already received and closes the connection. */
-    async drain() {
-      // Draining needs the broker. An offline bus only closes.
-      try {
-        if (verified()) await nc.drain();
-      } finally {
-        await nc.close();
-      }
+    drain() {
+      drained ??= stop();
+      return drained;
     },
   };
 }

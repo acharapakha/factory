@@ -23,12 +23,14 @@ Tells a project's services that something committed, so they read it sooner. A l
 
 - `.`: `connectBus({ servers, credentials, identity })` opens the bus of one project. It refuses a credential whose signed account or user differs from the provisioned `identity`, and a broker that does not confirm the account.
   - `publishWake(topic, eventId?)` resolves once the broker has processed the wake. It rejects while offline or for a topic outside the signed credential.
-  - `subscribeWake(topic, onWake)` calls `onWake` without content and returns an unsubscribe function. Malformed wakes, foreign projects, reply subjects and headers other than a valid `traceparent` are dropped and marked on the telemetry span.
+  - `subscribeWake(topic, onWake)` calls `onWake` without content and returns an unsubscribe function. Malformed wakes, foreign projects, reply subjects, status headers and any headers other than one valid `traceparent` are dropped and marked on the telemetry span.
   - A reconnect serves wakes only after the broker confirms the same account, and closes the bus otherwise. `closed` resolves when the bus stops for good. Call `drain()` on shutdown, suspension or rotation.
 - `./provision` is for trusted provisioning only. It takes the operator signing key and system credentials, which no publisher or subscriber may hold.
-  - `createAccount(projectId)` returns the private account record. Store it before `pushAccount(admin, account)`, which is safe to retry and refuses to replace a newer revision.
-  - `issueCredentials(account, service, topics)` signs a user for `api` (receives) or `worker` (receives and publishes). Store the returned `identity` apart from the `credentials`.
-  - `rotateAccount(account)` returns the next revision with a new signing key. Pushing it disconnects every earlier credential of the project.
+  - `createAccount(projectId)` returns the public `account` and its `signingSeed`. Store both before pushing.
+  - `pushAccount(admin, account)` writes nothing when the broker already holds the same revision, key and limits. It refuses an older revision and stored claims without exactly one revision and one signing key. The broker has no compare-and-set, so **the caller must run account changes one at a time per project**. The project provisioning flow that stores these accounts will provide that serialization.
+  - Seeds and credentials are returned only as secrets that print a placeholder. Read them with `revealText()`.
+  - `issueCredentials({ account, signingSeed }, service, topics)` signs a user for `api` (receives) or `worker` (receives and publishes). Store the returned `identity` apart from the `credentials`.
+  - `rotateAccount(account)` returns the next revision with a new signing seed. Pushing it disconnects every earlier credential of the project.
 
 ## State
 

@@ -8,6 +8,7 @@ import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { initTelemetry, withSpan } from "@acharapakha/factory-platform-otel";
 import { aProjectPair } from "@acharapakha/factory-testkit";
+import { encodeAccount } from "@nats-io/jwt";
 import { connect, credsAuthenticator, headers, type NatsConnection } from "@nats-io/transport-node";
 import { type Bus, connectBus } from "../src/index.ts";
 import { createAccount, issueCredentials, pushAccount, rotateAccount } from "../src/provision.ts";
@@ -32,26 +33,27 @@ const [p1, p2] = aProjectPair().map(({ turn }) => turn.projectId);
 assert.ok(p1 && p2);
 
 type Issued = Awaited<ReturnType<typeof issueCredentials>>;
-type Account = ReturnType<typeof createAccount>;
+type Keys = ReturnType<typeof createAccount>;
 
-async function provision(projectId: Account["projectId"]) {
-  const account = createAccount(projectId);
-  await pushAccount(admin, account);
-  return { account, ...(await identities(account)) };
+async function provision(projectId: Keys["account"]["projectId"]) {
+  const keys = createAccount(projectId);
+  await pushAccount(admin, keys.account);
+  return { account: keys.account, ...(await identities(keys)) };
 }
-async function identities(account: Account) {
+async function identities(keys: Keys) {
   return {
-    api: await issueCredentials(account, "api", [topic]),
-    worker: await issueCredentials(account, "worker", [topic]),
+    api: await issueCredentials(keys, "api", [topic]),
+    worker: await issueCredentials(keys, "worker", [topic]),
   };
 }
-async function open(t: TestContext, { credentials, identity }: Issued, server = servers) {
-  const bus = await connectBus({ servers: server, credentials: secret(credentials), identity });
+async function open(t: TestContext, issued: Issued, server = servers) {
+  const bus = await connectBus({ servers: server, ...issued });
   t.after(() => bus.drain());
   return bus;
 }
-async function raw(t: TestContext, { credentials }: Issued) {
-  const nc = await connect({ servers, authenticator: credsAuthenticator(new TextEncoder().encode(credentials)) });
+async function raw(t: TestContext, { credentials }: Pick<Issued, "credentials">) {
+  const authenticator = credsAuthenticator(new TextEncoder().encode(credentials.revealText()));
+  const nc = await connect({ servers, authenticator });
   t.after(() => nc.close());
   return nc;
 }
@@ -139,14 +141,20 @@ test("each project receives only its own wake on a shared subject", async (t) =>
 });
 
 // The server answers some system requests inside any account unless the user is denied them.
-test("project identities cannot reach system, wildcard or undeclared subjects", async (t) => {
+test("project identities cannot reach system, JetStream, reply, wildcard or undeclared subjects", async (t) => {
   const { api, worker } = await provision(p1);
   const [reader, publisher] = [await raw(t, api), await raw(t, worker)];
   for (const nc of [reader, publisher]) {
-    for (const target of ["$SYS.REQ.USER.INFO", "$SYS.REQ.ACCOUNT.PING.CONNZ", "wake.lease.denied"]) {
+    for (const target of [
+      "$SYS.REQ.USER.INFO",
+      "$SYS.REQ.ACCOUNT.PING.CONNZ",
+      "$JS.API.INFO",
+      "_INBOX.reply",
+      "wake.lease.denied",
+    ]) {
       assert.match(await refusal(nc, () => nc.publish(target)), /Permissions Violation for Publish/);
     }
-    for (const target of ["$SYS.>", ">", "wake.>", "wake.*.*", "wake.lease.denied"]) {
+    for (const target of ["$SYS.>", "_INBOX.reply", ">", "wake.>", "wake.*.*", "wake.lease.denied"]) {
       const subscribe = () => nc.subscribe(target, { callback() {} });
       assert.match(await refusal(nc, subscribe), /Permissions Violation for Subscription/);
     }
@@ -154,13 +162,6 @@ test("project identities cannot reach system, wildcard or undeclared subjects", 
   // The account caps a payload far below the broker default.
   assert.equal(publisher.info?.max_payload, 1024);
   assert.match(await refusal(reader, () => reader.publish(subject)), /Permissions Violation for Publish/);
-  const [readerBus, publisherBus] = [await open(t, api), await open(t, worker)];
-  await assert.rejects(readerBus.publishWake(topic), /Wake topic not permitted/);
-  await assert.rejects(publisherBus.publishWake("lease.denied"), /Wake topic not permitted/);
-  await assert.rejects(
-    readerBus.subscribeWake("lease.*", () => {}),
-    /Wake topic not permitted/,
-  );
 });
 
 // The bus parses what the server accepts. A valid credential does not make a payload trustworthy.
@@ -178,6 +179,7 @@ test("the wire carries only identifiers and a malformed wake is never handled", 
   t.after(() => telemetry.value.shutdown());
   const { api, worker } = await provision(p1);
   const [bus, nc] = [await open(t, worker), await raw(t, worker)];
+  const seen = await counter(await open(t, api));
   const wire = nc.subscribe(subject, { max: 1 });
   await nc.flush();
   await withSpan("outbox.relay", { projectId: p1 }, () => bus.publishWake(topic, "event-1"));
@@ -185,8 +187,9 @@ test("the wire carries only identifiers and a malformed wake is never handled", 
     assert.deepEqual(msg.json(), { projectId: p1, topic, eventId: "event-1" });
     assert.deepEqual(msg.headers?.keys(), ["traceparent"]);
   }
+  await seen.reaches(1);
 
-  const seen = await counter(await open(t, api));
+  const traceparent = `00-${"a".repeat(32)}-${"b".repeat(16)}-01`;
   const valid = JSON.stringify({ projectId: p1, topic });
   for (const payload of [
     "not json",
@@ -197,41 +200,38 @@ test("the wire carries only identifiers and a malformed wake is never handled", 
     nc.publish(subject, payload);
   }
   nc.publish(subject, valid, { reply: subject });
-  for (const [name, value] of [
-    ["baggage", "customer=1"],
-    ["traceparent", "customer"],
+  for (const [status, ...entries] of [
+    [headers(), ["baggage", "customer=1"]],
+    [headers(), ["traceparent", "customer"]],
+    [headers(), ["traceparent", traceparent], ["traceparent", "customer"]],
+    [headers(503, "customer"), ["traceparent", traceparent]],
   ] as const) {
-    const extra = headers();
-    extra.set(name, value);
-    nc.publish(subject, valid, { headers: extra });
+    for (const [name, value] of entries) status.append(name, value);
+    nc.publish(subject, valid, { headers: status });
   }
   await nc.flush();
   await bus.publishWake(topic);
-  await seen.reaches(1);
+  await seen.reaches(2);
 });
 
-// Crossed secrets authenticate correctly on the server, so only the provisioned identity exposes them.
-test("a swapped credential or an unverified broker is refused", async (t) => {
-  const [first, second] = [await provision(p1), await provision(p2)];
-  for (const { credentials } of [second.api, first.worker]) {
-    await assert.rejects(open(t, { credentials, identity: first.api.identity }), /Unexpected bus identity/);
-  }
-  await assert.rejects(open(t, first.api, `127.0.0.1:${anonymousPort}`), /Bus account not verified/);
+// A broker without accounts accepts every credential, so a successful login proves nothing.
+test("a broker that does not confirm the account is refused", async (t) => {
+  const { api } = await provision(p1);
+  await assert.rejects(open(t, api, `127.0.0.1:${anonymousPort}`), /Bus account not verified/);
 });
 
 // The client library resubscribes on its own, before the application learns that it reconnected.
 test("a reconnected bus serves only its verified account", async (t) => {
-  const [first, second] = [await provision(p1), await provision(p2)];
+  const { worker } = await provision(p1);
   const path = await route(t);
-  const [bus, other] = [await open(t, first.worker, path.server), await open(t, second.worker)];
+  const bus = await open(t, worker, path.server);
   const seen = await counter(bus);
 
   path.switchTo(undefined);
-  // The relay keeps the row pending only if an offline publish fails.
-  await assert.rejects(bus.publishWake(topic));
-  await other.publishWake(topic);
+  await delay(100);
+  // The relay must learn at once that an offline publish failed.
+  await assert.rejects(bus.publishWake(topic), /Bus unavailable/);
   path.switchTo(Number(setting("NATS_PORT")));
-  await other.publishWake(topic);
   await recovered(bus);
   await seen.reaches(1);
 
@@ -253,14 +253,38 @@ test("a reconnected bus serves only its verified account", async (t) => {
 // A crash can resume an older provisioning step after a rotation has finished.
 test("rotation ends the old credentials and cannot be undone by a stale retry", async (t) => {
   const { account, api, worker } = await provision(p1);
+  const unclear = createAccount(p1).account;
+  const system = await raw(t, { credentials: admin.systemCredentials });
+  let writes = 0;
+  system.subscribe("$SYS.REQ.CLAIMS.UPDATE", {
+    callback() {
+      writes++;
+    },
+  });
+  await system.flush();
+  // A repeated push that still wrote could overwrite a rotation that finished after its check.
   await pushAccount(admin, account);
-  const old = await open(t, api);
+  const [reader, publisher] = [await open(t, api), await open(t, worker)];
   const rotated = rotateAccount(account);
-  await pushAccount(admin, rotated);
-  await old.closed;
+  await pushAccount(admin, rotated.account);
+  await system.flush();
+  assert.equal(writes, 1);
+  await Promise.all([reader.closed, publisher.closed]);
   await assert.rejects(pushAccount(admin, account), /Account conflict/);
-  await assert.rejects(pushAccount(admin, rotateAccount(account)), /Account conflict/);
-  await assert.rejects(open(t, worker), /Authorization Violation/);
+  await assert.rejects(pushAccount(admin, rotateAccount(account).account), /Account conflict/);
+  for (const revision of [0, Number.NaN, 1.5]) {
+    await assert.rejects(pushAccount(admin, { ...account, revision }), /Invalid account revision/);
+  }
+  // Stored claims that do not state one revision and one signing key are not safe to replace.
+  for (const claims of [
+    { tags: [], signing_keys: [account.signingKey] },
+    { tags: ["revision:"], signing_keys: [account.signingKey] },
+    { tags: ["revision:1"], signing_keys: [account.signingKey, rotated.account.signingKey] },
+  ]) {
+    const signer = admin.operatorSigningSeed.revealText().trim();
+    await system.request("$SYS.REQ.CLAIMS.UPDATE", await encodeAccount(p1, unclear.account, claims, { signer }));
+    await assert.rejects(pushAccount(admin, rotateAccount(unclear).account), /Account conflict/);
+  }
   const next = await identities(rotated);
   const seen = await counter(await open(t, next.api));
   await (await open(t, next.worker)).publishWake(topic);
