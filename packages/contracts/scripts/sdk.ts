@@ -204,8 +204,10 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
       ? ",{stepUp:call?.stepUp}"
       : o.operationId === "GetEntryEvidence"
         ? ",undefined,{attachment:true}"
-        : "";
-    const matches = bindings.length ? `,result=>${bindings.join("&&")}` : "";
+        : o.outputSchemaId === "urn:factory:work:WorkStatus:1"
+          ? `${hasBody ? "" : ",undefined"},{schemaId:${JSON.stringify(o.outputSchemaId)}}`
+          : "";
+    const matches = bindings.length ? `,result=>${bindings.join("&&")}` : transportOptions ? ",undefined" : "";
     return `async ${name}(${params.join(",")}) {
       ${checks.length ? `if(${checks.join("||")}) throw new TypeError("Invalid request");` : ""}
       ${setup}

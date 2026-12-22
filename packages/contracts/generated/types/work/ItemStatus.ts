@@ -14,4 +14,5 @@ export type ItemStatus =
   | "failed"
   | "closed"
   | "cancelled"
-  | "unknown";
+  | "unknown"
+  | (string & {});

@@ -250,7 +250,6 @@ function generated(text: string, exercise: string) {
     const r = spawnSync(process.execPath, [CLI, "generate", "--root", dir], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     cpSync(join(PACKAGE, "fixtures/valid/commands/CommandReceipt/accepted-pending.json"), join(dir, "receipt.json"));
-    cpSync(join(PACKAGE, "fixtures/valid/work/WorkStatus/waiting.json"), join(dir, "status.json"));
     const run = spawnSync(
       process.execPath,
       [
@@ -260,7 +259,6 @@ function generated(text: string, exercise: string) {
       import assert from "node:assert/strict";
       import { createClient } from "./src/sdk.ts";
       import fixture from "./receipt.json" with {type:"json"};
-      import status from "./status.json" with {type:"json"};
       const client=createClient({baseUrl:"https://factory.example",token:"example",projectId:"proj-1"});
       ${exercise}
     `,
@@ -292,20 +290,6 @@ test("locals and keywords can be emitted as client methods", () => {
     operations.replace("GetWorkContext", "Request").replace("GetSpend", "Delete"),
     `
     for(const key of ["request","delete"]) assert.equal(typeof client[key],"function");
-  `,
-  );
-});
-
-// Why: a cached response for a different item or project must never populate the current summary.
-test("the work status client binds the result to the requested project and item", () => {
-  generated(
-    operations,
-    `
-    globalThis.fetch=async ()=>Response.json(status.value);
-    assert.deepEqual(await client.getWorkStatus("item-1"),status.value);
-    await assert.rejects(client.getWorkStatus("other"),/Invalid response target/);
-    globalThis.fetch=async ()=>Response.json({...status.value, projectId:"other"});
-    await assert.rejects(client.getWorkStatus("item-1"),/invalid/i);
   `,
   );
 });

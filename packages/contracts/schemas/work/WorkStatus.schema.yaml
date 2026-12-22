@@ -3,19 +3,27 @@ $id: urn:factory:work:WorkStatus:1
 title: WorkStatus
 description: >-
   The reader's view of one item. Include only authorized records and identifiers. Filter before
-  limiting each list. omitted is the exact number of additional visible rows, excluding hidden
-  rows. Use the unknown variant when coverage cannot be established. Only a known empty list
-  with zero omitted establishes absence in this view. Missing optional facts are unknown or
-  inapplicable. Neither absence nor a wait establishes completion.
+  limiting each list. omitted counts only additional rows the reader may see and is zero unless
+  the list contains the full 200 rows. Use the unknown variant when coverage cannot be established.
+  A known empty list establishes absence in this view. Missing optional facts are unknown or
+  inapplicable. Neither absence nor a wait establishes completion. Use revision as
+  Command.expectedRevision. lastTransitionAt gives the time of the last item transition when known.
 type: object
 additionalProperties: false
-required: [projectId, itemId, status, tasks, openSteers]
+required: [projectId, itemId, revision, status, tasks, openSteers, spend]
 properties:
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
   itemId: { $ref: "urn:factory:common:ItemId:1" }
+  revision: { $ref: "urn:factory:common:Id:1" }
   status: { $ref: "urn:factory:work:ItemStatus:1" }
+  pauseReason:
+    description: Why the item is paused, when known.
+    type: string
+    pattern: "^[a-z][a-z0-9_]{0,63}$"
+    enum: [human, checkin_stop]
+    x-factory-open: true
   workTypeId: { $ref: "urn:factory:common:Id:1" }
-  lastTransition: { $ref: "urn:factory:pipeline:TransitionRecordReceipt:1" }
+  lastTransitionAt: { $ref: "urn:factory:common:Instant:1" }
   stage:
     description: Current traversal when known. A return to a stage has its own sequence.
     type: object
@@ -25,6 +33,18 @@ properties:
       stageId: { $ref: "urn:factory:common:Id:1" }
       traversalSeq: { type: integer, minimum: 0, maximum: 9007199254740991 }
       state: { $ref: "urn:factory:work:StageStatus:1" }
+      outcome:
+        description: Result of the traversal, when known.
+        type: string
+        pattern: "^[a-z][a-z0-9_]{0,63}$"
+        enum: [passed, failed]
+        x-factory-open: true
+      failureReason:
+        description: Why the traversal failed, when known.
+        type: string
+        pattern: "^[a-z][a-z0-9_]{0,63}$"
+        enum: [task_failed_after_retries, over_max_tasks, cyclic]
+        x-factory-open: true
   tasks:
     description: >-
       One row per visible assignment in the traversal. Task state names the wait, including
@@ -53,6 +73,12 @@ properties:
               properties:
                 assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
                 state: { $ref: "urn:factory:work:TaskStatus:1" }
+                failureReason:
+                  description: Why the assignment failed, when known.
+                  type: string
+                  pattern: "^[a-z][a-z0-9_]{0,63}$"
+                  enum: [failed_after_retries, linked_unresolved]
+                  x-factory-open: true
                 run:
                   type: object
                   additionalProperties: false
@@ -60,6 +86,18 @@ properties:
                   properties:
                     runId: { $ref: "urn:factory:common:RunId:1" }
                     phase: { $ref: "urn:factory:work:RunPhase:1" }
+                    failureReason:
+                      description: Why the run failed, when known.
+                      type: string
+                      pattern: "^[a-z][a-z0-9_]{0,63}$"
+                      enum: [auth_isolation_unsupported, provision_failed, recovery_exhausted]
+                      x-factory-open: true
+                    interruptKind:
+                      description: Pending disposition of a stopping run, when known.
+                      type: string
+                      pattern: "^[a-z][a-z0-9_]{0,63}$"
+                      enum: [stop, cancel, fence]
+                      x-factory-open: true
           omitted: { type: integer, minimum: 0, maximum: 9007199254740991 }
   openSteers:
     description: Visible open steer messages, identified once each without their bodies or recipients.
@@ -73,32 +111,46 @@ properties:
           variant: { const: unknown }
       - type: object
         additionalProperties: false
-        required: [variant, items, omitted]
+        required: [variant, items, omitted, reviewedThrough]
         properties:
           variant: { const: known }
+          reviewedThrough:
+            description: Pipeline message sequence through which this view was reviewed.
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
           items:
             type: array
             maxItems: 200
             items:
               type: object
               additionalProperties: false
-              required: [messageId, createdAt]
+              required: [messageId, createdAt, sequence]
               properties:
                 messageId: { $ref: "urn:factory:common:Id:1" }
                 createdAt: { $ref: "urn:factory:common:Instant:1" }
+                sequence: { type: integer, minimum: 0, maximum: 9007199254740991 }
           omitted: { type: integer, minimum: 0, maximum: 9007199254740991 }
   spend:
     description: >-
-      Measured totals by currency from this item's own complete SpendRollup. Omit unless
-      usage access and direct measurement of the full cost are established. Absence never
-      means zero. The spend read carries the detailed breakdown and any gaps.
+      Measured totals by currency from this item's own complete SpendRollup. Use known when
+      usage access and direct measurement of the full cost are established, with an empty list
+      for measured zero. Otherwise use unknown. The spend read carries the detailed breakdown
+      and any gaps.
     type: object
-    additionalProperties: false
-    required: [totalsByCurrency, omitted]
-    properties:
-      totalsByCurrency:
-        type: array
-        minItems: 1
-        maxItems: 200
-        items: { $ref: "urn:factory:usage:SpendTotal:1" }
-      omitted: { type: integer, minimum: 0, maximum: 9007199254740991 }
+    discriminator: { propertyName: variant }
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant]
+        properties:
+          variant: { const: unknown }
+      - type: object
+        additionalProperties: false
+        required: [variant, totalsByCurrency]
+        properties:
+          variant: { const: known }
+          totalsByCurrency:
+            type: array
+            maxItems: 200
+            items: { $ref: "urn:factory:usage:SpendTotal:1" }

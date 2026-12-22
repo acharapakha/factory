@@ -21,6 +21,7 @@ test("work status round trips a running item waiting on another item", () => {
   const value = {
     projectId: "proj-1",
     itemId: item.itemId,
+    revision: "rev-1",
     status: item.tag,
     tasks: {
       variant: "known",
@@ -28,6 +29,7 @@ test("work status round trips a running item waiting on another item", () => {
       omitted: 0,
     },
     openSteers: { variant: "unknown" },
+    spend: { variant: "unknown" },
   };
   const decoded: unknown = JSON.parse(JSON.stringify(value));
   assert.ok(validateWorkStatus(decoded));

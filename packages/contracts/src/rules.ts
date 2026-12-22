@@ -2767,7 +2767,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...quarantineTargets(node, path),
       ...remediationDisposition(node, path),
       ...summaryRunBound(node, path),
-      ...workRules(node, path, context.meter),
+      ...workRules(node, path, context.meter, context.schemaId),
     ]) {
       out.push(violation);
     }

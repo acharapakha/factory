@@ -4,6 +4,7 @@ import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import waiting from "../fixtures/valid/work/WorkStatus/waiting.json" with { type: "json" };
 import * as sdk from "../src/sdk.ts";
 
 function fixture(name: string) {
@@ -25,6 +26,30 @@ function replies(t: TestContext, ...responses: Response[]) {
   });
   return requests;
 }
+
+// Why: a cached response for a different item or project must never populate the current summary.
+test("the work status client binds the result to the requested project and item", async (t) => {
+  const status = waiting.value;
+  const requests = replies(
+    t,
+    Response.json(status),
+    Response.json(status),
+    Response.json({ ...status, projectId: "other" }),
+  );
+  const client = sdk.createClient(options);
+  assert.deepEqual(await client.getWorkStatus("item-1"), status);
+  assert.equal(requests[0]?.url, `${baseUrl}/v1/projects/proj-1/work/item-1`);
+  await assert.rejects(client.getWorkStatus("other"), /Invalid response target/);
+  await assert.rejects(client.getWorkStatus("item-1"), /invalid/i);
+});
+
+test("the work status client accepts new states and enforces omission rules", async (t) => {
+  const status = { ...waiting.value, status: "waiting_review" };
+  replies(t, Response.json(status), Response.json({ ...status, tasks: { ...status.tasks, omitted: 1 } }));
+  const client = sdk.createClient(options);
+  assert.deepEqual(await client.getWorkStatus("item-1"), status);
+  await assert.rejects(client.getWorkStatus("item-1"), /Invalid API response/);
+});
 
 // Why: the unversioned route is public, and discovery must never carry credentials.
 test("only ready routes are callable, with scoped paths, queries and one deprecation notice", async (t) => {

@@ -96,6 +96,8 @@ export function createClient(options: ClientOptions) {
         validateWorkStatus,
         call,
         (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:work:WorkStatus:1" },
       );
     },
     async getWorkContext(id: string, depth: WorkContext["depth"], call?: CallOptions) {

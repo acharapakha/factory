@@ -904,29 +904,37 @@ function packPresetWidening(node: Node, path: string): Violation[] {
 }
 
 /** A status describes a single item, with one row per assignment and steer and only measured spend. */
-function workStatus(node: Node, path: string): Violation[] {
-  const { itemId, tasks, openSteers, lastTransition, spend } = node;
-  if (typeof itemId !== "string" || !isRecord(tasks) || !isRecord(openSteers)) return [];
+function workStatus({ tasks, openSteers, spend }: Node): Violation[] {
   const out: Violation[] = [];
-  if (isRecord(lastTransition) && lastTransition.itemId !== itemId) {
-    out.push({ rule: "work-status", path: `${path}/lastTransition`, what: "the transition belongs to another item" });
-  }
   for (const [section, list, key] of [
     ["tasks", tasks, "assignmentId"],
     ["openSteers", openSteers, "messageId"],
   ] as const) {
-    if (repeats(records(list.items).map((row) => String(row[key]))).length) {
-      out.push({ rule: "work-status", path: `${path}/${section}/items`, what: `duplicate ${key}` });
+    if (!isRecord(list) || list.variant !== "known" || !Array.isArray(list.items)) continue;
+    if (list.items.length !== 200 && list.omitted !== 0) {
+      out.push({ rule: "work-status", path: `/${section}/omitted`, what: "only a full list can omit visible rows" });
+    }
+    if (repeats(records(list.items).flatMap((row) => str(row[key]) ?? [])).length) {
+      out.push({ rule: "work-status", path: `/${section}/items`, what: `duplicate ${key}` });
     }
   }
-  if (isRecord(spend) && records(spend.totalsByCurrency).some((row) => row.measurementQuality !== "measured")) {
-    out.push({ rule: "work-status", path: `${path}/spend`, what: "every cost must be measured" });
+  if (
+    isRecord(spend) &&
+    spend.variant === "known" &&
+    records(spend.totalsByCurrency).some((row) => row.measurementQuality !== "measured")
+  ) {
+    out.push({ rule: "work-status", path: "/spend", what: "every cost must be measured" });
   }
   return out;
 }
 
 /** Every rule of this file, on one object; `meter` counts the graph rules' steps. */
-export function workRules(node: Node, path: string, meter: RuleMeter = { steps: 0 }): RuleViolation[] {
+export function workRules(
+  node: Node,
+  path: string,
+  meter: RuleMeter = { steps: 0 },
+  schemaId?: string,
+): RuleViolation[] {
   return [
     ...idsDistinct(node, path),
     ...componentsDistinct(node, path),
@@ -937,7 +945,7 @@ export function workRules(node: Node, path: string, meter: RuleMeter = { steps: 
     ...compatibilityEvidence(node, path),
     ...intakeSourceBound(node, path),
     ...intakeDisposition(node, path),
-    ...workStatus(node, path),
+    ...(path === "" && schemaId === "urn:factory:work:WorkStatus:1" ? workStatus(node) : []),
     ...workDefinition(node, path, meter),
     ...linkNotSelf(node, path),
     ...linkedOutcome(node, path),

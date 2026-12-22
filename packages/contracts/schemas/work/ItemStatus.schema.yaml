@@ -4,6 +4,7 @@ $id: urn:factory:work:ItemStatus:1
 title: ItemStatus
 description: State of the item machine, or unknown when the reader has no reliable state.
 type: string
+pattern: ^[a-z][a-z0-9_]{0,63}$
 enum:
   - received
   - triaging
@@ -18,3 +19,4 @@ enum:
   - closed
   - cancelled
   - unknown
+x-factory-open: true

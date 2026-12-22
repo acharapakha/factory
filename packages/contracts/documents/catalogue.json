@@ -2249,7 +2249,7 @@
       "family": "work",
       "name": "ItemStatus",
       "major": 1,
-      "digest": "sha256:f83a57388257ab6ac7468f032d448349894679e6b9a3911a3eb7aff6428132fd"
+      "digest": "sha256:d4bc52162d9774354fe66293661ac316d0ca79b6c726c54ad393d10c6b185073"
     },
     "urn:factory:work:LineageGrant:1": {
       "family": "work",
@@ -2285,13 +2285,13 @@
       "family": "work",
       "name": "RunPhase",
       "major": 1,
-      "digest": "sha256:6883728569977e58fd0a03b9578d89b326ca8e81035fb8d046c639753a02b71e"
+      "digest": "sha256:d65274926f35673d0f116d241be960ced73c97a0943a99645dd4d14ba271de27"
     },
     "urn:factory:work:StageStatus:1": {
       "family": "work",
       "name": "StageStatus",
       "major": 1,
-      "digest": "sha256:cdc1717b1df20e182393673a16dabc1b8c8791be7395532fe707ec5a67364047"
+      "digest": "sha256:b7a1d734b56332b44a91760c89e8d63529c7faaa75423480d93c880de9a61f5e"
     },
     "urn:factory:work:StopWork:1": {
       "family": "work",
@@ -2309,7 +2309,7 @@
       "family": "work",
       "name": "TaskStatus",
       "major": 1,
-      "digest": "sha256:ef056481c41c1a9e0144e719931b3019269289a81e089c7315b69db2ef1f1cac"
+      "digest": "sha256:1c5dd9d4fac96dc49e1b041d9550ae85dd0fa6d36366a57fb9e652d48f39a2ef"
     },
     "urn:factory:work:WorkDefinition:1": {
       "family": "work",
@@ -2321,7 +2321,7 @@
       "family": "work",
       "name": "WorkStatus",
       "major": 1,
-      "digest": "sha256:e187ca3fe7638add89de129b7e72d7db261c1d2476de1fbac0cffb65c180b1bd"
+      "digest": "sha256:db10c7bf13536c19cce3403e1af390b4e95c764c679b45729c8eabdcea883a9f"
     }
   },
   "declarations": [
@@ -4836,7 +4836,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkStatus:1",
-      "outputDigest": "sha256:e187ca3fe7638add89de129b7e72d7db261c1d2476de1fbac0cffb65c180b1bd"
+      "outputDigest": "sha256:db10c7bf13536c19cce3403e1af390b4e95c764c679b45729c8eabdcea883a9f"
     },
     {
       "operationId": "HumanReport",

@@ -81,7 +81,11 @@ export const CHECKS: ReadonlyMap<string, Check> = new Map<string, Check>([
   ["settings", settingsCheck],
   [
     "freshness",
-    async (root) => [...workStates(root), ...(await freshness(root)), ...documentsFreshness(root, DOCUMENT_SOURCES)],
+    async (root) => {
+      // Stale inputs must be regenerated before comparing the artifacts built from them.
+      const stale = workStates(root);
+      return stale.length ? stale : [...(await freshness(root)), ...documentsFreshness(root, DOCUMENT_SOURCES)];
+    },
   ],
   ["fixtures", fixtures],
   ["frozen", frozen],
