@@ -72,3 +72,7 @@ properties:
   authorityCeilingRef: { $ref: "urn:factory:common:Id:1" }
   credentialProbeRef: { $ref: "urn:factory:common:Id:1" }
   credentialIsolationEvidenceRef: { $ref: "urn:factory:common:Id:1" }
+  authException:
+    description: Recorded policy exception authorizing native execution when the provider token is readable inside the sandbox.
+    type: string
+    enum: [provider_login_readable]

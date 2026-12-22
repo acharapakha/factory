@@ -28,17 +28,20 @@
     {
       "from": "reserved",
       "event": "adopt_native_resume",
-      "to": "reserved"
+      "to": "reserved",
+      "guard": "new_attempt_of_run"
     },
     {
       "from": "reserved",
       "event": "adopt_completed_journal",
-      "to": "reserved"
+      "to": "reserved",
+      "guard": "new_attempt_of_run"
     },
     {
       "from": "reserved",
       "event": "transfer_to_successor_native",
-      "to": "reserved"
+      "to": "reserved",
+      "guard": "different_run"
     },
     {
       "from": "reserved",
