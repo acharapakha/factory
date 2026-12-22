@@ -1,0 +1,34 @@
+{
+  "description": "Scoped database transaction",
+  "initial": "idle",
+  "states": ["idle", "binding", "scoped", "poisoned", "committing", "aborted", "committed", "uncertain"],
+  "final": ["aborted", "committed", "uncertain"],
+  "events": [
+    "begin",
+    "denied",
+    "error",
+    "validated",
+    "query",
+    "poison",
+    "abort",
+    "finish",
+    "acknowledged",
+    "rollback",
+    "ack_lost"
+  ],
+  "transitions": [
+    { "from": "idle", "event": "begin", "to": "binding" },
+    { "from": "binding", "event": "denied", "to": "aborted" },
+    { "from": "binding", "event": "error", "to": "aborted" },
+    { "from": "binding", "event": "validated", "to": "scoped" },
+    { "from": "scoped", "event": "query", "to": "scoped" },
+    { "from": "scoped", "event": "poison", "to": "poisoned" },
+    { "from": "scoped", "event": "abort", "to": "aborted" },
+    { "from": "scoped", "event": "finish", "to": "committing" },
+    { "from": "poisoned", "event": "finish", "to": "aborted" },
+    { "from": "poisoned", "event": "abort", "to": "aborted" },
+    { "from": "committing", "event": "acknowledged", "to": "committed" },
+    { "from": "committing", "event": "rollback", "to": "aborted" },
+    { "from": "committing", "event": "ack_lost", "to": "uncertain" }
+  ]
+}

@@ -28,35 +28,42 @@ test("refuses unrestricted global columns before connecting", () => {
 // Row security cannot repair a foreign key or uniqueness check that crosses projects.
 test("refuses a local key or reference without a leading project", () => {
   const columns = { project_id: "uuid", id: "uuid" };
-  const projects = { scope: "global", columns: { id: "uuid" }, key: ["id"] } as const;
   const items = { scope: "tenant", columns, key: ["project_id", "id"] } as const;
-  assert.doesNotThrow(() => migrationPlan([{ tables: { projects, items } }]));
+  assert.doesNotThrow(() => migrationPlan([{ tables: { items } }]));
   for (const bad of [
     { key: ["id"] },
     { columns: { ...columns, project_id: "integer" } },
     { references: { items: ["id"] } },
   ]) {
-    assert.throws(() => migrationPlan([{ tables: { projects, items: { ...items, ...bad } } }]), /Invalid migration/);
+    assert.throws(() => migrationPlan([{ tables: { items: { ...items, ...bad } } }]), /Invalid migration/);
   }
 });
 
 // An interrupted batch must never turn into permission to serve a partially copied schema.
 test("classifies only a complete ordered history as ready", () => {
   const plan = migrationPlan([]);
-  const record = { sequence: 1, checksum: plan.checksums[0], phase: 1, status: 1, reader_min: 1, reader_max: 1 };
+  const complete = plan.checksums.map((checksum, index) => ({
+    sequence: index + 1,
+    checksum,
+    phase: 1,
+    status: 1,
+    reader_min: 1,
+    reader_max: 1,
+  }));
   assert.equal(plan.inspect([]), "expand");
-  assert.equal(plan.inspect([record]), "ready");
+  assert.equal(plan.inspect(complete.slice(0, 1)), "expand");
+  assert.equal(plan.inspect(complete), "ready");
   for (const bad of [
     { checksum: "0".repeat(64) },
-    { sequence: 2 },
+    { sequence: 9 },
     { phase: 0 },
     { status: 0 },
     { reader_max: 2 },
     { reader_min: null },
   ]) {
-    assert.equal(plan.inspect([{ ...record, ...bad }]), "stopped");
+    assert.equal(plan.inspect([{ ...complete[0], ...bad }, ...complete.slice(1)]), "stopped");
   }
-  assert.equal(plan.inspect([record, record]), "RECOVERY_PLAN_REQUIRED");
+  assert.equal(plan.inspect([...complete, ...complete.slice(0, 1)]), "RECOVERY_PLAN_REQUIRED");
 });
 
 // A mistaken manifest must not approve a wider role just because its grants match the live catalog.

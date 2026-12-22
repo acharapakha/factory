@@ -94,4 +94,5 @@ denied "permission denied for database" factory_app "$FACTORY_APP_PASSWORD" post
 denied "permission denied for database" factory_app "$FACTORY_APP_PASSWORD" template1 'select 1'
 denied "permission denied to create temporary tables" factory_app "$FACTORY_APP_PASSWORD" "$db" 'create temp table denied (id int)'
 denied "permission denied for schema public" factory_app "$FACTORY_APP_PASSWORD" "$db" 'create table public.denied (id int)'
+denied "permission denied for function set_config" factory_app "$FACTORY_APP_PASSWORD" "$db" "select set_config('app.project_id', '', true)"
 denied "permission denied to set role" factory_app "$FACTORY_APP_PASSWORD" "$db" 'set role factory_remediation_svc'
