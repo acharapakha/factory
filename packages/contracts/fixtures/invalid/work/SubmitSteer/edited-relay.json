@@ -1,0 +1,10 @@
+{
+  "value": {
+    "variant": "relay",
+    "draftId": "draft-1",
+    "draftRevision": "rev-1",
+    "reviewedThrough": 2,
+    "text": "Changed"
+  },
+  "rejectedBy": "schema"
+}

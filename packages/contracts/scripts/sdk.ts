@@ -15,7 +15,9 @@ export function pathParameterNames(path: string): string[] {
 // Reads take either a complete path input or a flat collection filter.
 export function readFields(o: Operation, schema: JsonObject | undefined) {
   if (schema?.type !== "object" || schema.additionalProperties !== false || !isObject(schema.properties)) return;
-  const path = pathParameterNames(o.path).filter((name) => name !== "projectId");
+  const path = pathParameterNames(o.path).filter(
+    (name) => name !== "projectId" && !(name === "id" && o.path.endsWith("/work/{id}/conversation")),
+  );
   const props = Object.entries(schema.properties);
   const required = Array.isArray(schema.required) ? schema.required : [];
   if (path.length && path.length !== props.length) return;
@@ -26,7 +28,10 @@ export function readFields(o: Operation, schema: JsonObject | undefined) {
         !isObject(field) ||
         (path.length
           ? !path.includes(name) || !required.includes(name) || field.$ref !== "urn:factory:common:Id:1"
-          : field.type !== "string" && field.type !== "integer" && field.$ref !== "urn:factory:common:Id:1"),
+          : field.type !== "string" &&
+            field.type !== "integer" &&
+            field.$ref !== "urn:factory:common:Id:1" &&
+            field.$ref !== "urn:factory:common:RunId:1"),
     )
   )
     return;
@@ -35,23 +40,30 @@ export function readFields(o: Operation, schema: JsonObject | undefined) {
 
 // Only bind a targeted read when the result identifies one unambiguous ID of the route's kind.
 export function targetField(path: string, schema: JsonObject): string | undefined {
-  const kind = path.includes("/work/{id}")
-    ? "ItemId"
-    : path.includes("/runs/{id}")
-      ? "RunId"
-      : path.endsWith("/queue/{requestId}")
-        ? "Id"
-        : undefined;
   const { properties, required } = schema;
-  if (!kind || !isObject(properties) || !Array.isArray(required)) return undefined;
-  const candidates =
-    kind === "Id"
-      ? ["requestId"]
-      : kind === "RunId"
-        ? ["runId"]
-        : path.endsWith("/spend")
-          ? ["rootItemId"]
-          : ["itemId", "itemRef"];
+  if (!isObject(properties) || !Array.isArray(required)) return undefined;
+  const hasId = (key: string) => {
+    const field = properties[key];
+    return required.includes(key) && isObject(field) && field.$ref === "urn:factory:common:Id:1";
+  };
+  if (path.endsWith("/approvals/{id}")) {
+    const scope = properties.scope;
+    return required.includes("scope") && isObject(scope) && scope.$ref === "urn:factory:security:ApprovalScope:1"
+      ? "scope.approvalId"
+      : undefined;
+  }
+  if (path.endsWith("/inbox/{entryId}/evidence/{id}"))
+    return hasId("entryId") && hasId("memberId") ? "memberId" : undefined;
+  for (const [suffix, field] of [
+    ["/inbox/{entryId}", "entryId"],
+    ["/approvals/{id}/challenge", "approvalId"],
+    ["/human-steps/{id}", "stepId"],
+    ["/queue/{requestId}", "requestId"],
+  ] as const)
+    if (path.endsWith(suffix)) return hasId(field) ? field : undefined;
+  const kind = path.includes("/work/{id}") ? "ItemId" : path.includes("/runs/{id}") ? "RunId" : undefined;
+  if (!kind) return undefined;
+  const candidates = kind === "RunId" ? ["runId"] : path.endsWith("/spend") ? ["rootItemId"] : ["itemId", "itemRef"];
   const fields = candidates.filter((key) => {
     const field = properties[key];
     return required.includes(key) && isObject(field) && field.$ref === `urn:factory:common:${kind}:1`;
@@ -91,6 +103,10 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
     let path = o.path.replace(/\{(\w+)\}/g, (_, name: string) => {
       if (name !== "projectId") params.push(`${name}:string`);
       if (name === "commandId") bindings.push("result.commandId === commandId");
+      if (name === "entryId" && o.method === "GET") {
+        bindings.push("result.entryId === entryId");
+        if (o.path.endsWith("/inbox/{entryId}")) bindings.push('result.body.value.variant === "inline"');
+      }
       if ((name === "id" || name === "requestId") && o.method === "GET") {
         const field = targetField(o.path, byId.get(o.outputSchemaId)?.schema ?? {});
         if (!field) throw new Error(`Missing response target for ${o.operationId}`);
@@ -126,6 +142,7 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
         use("../generated/index.ts", `type ${input}`);
         params.push(`filters: ${input}${fields.some((field) => field.required) ? "" : " = {}"}`);
         checks.push(`!validate${input}(filters)`);
+        if (o.path.endsWith("/work/{id}/conversation")) bindings.push("result.runId === filters.runId");
         setup = `const query = new URLSearchParams();
           for (const [name, value] of Object.entries(filters)) {
             if (value !== undefined) query.set(name, String(value));
@@ -140,7 +157,9 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
       use("../src/generics.ts", `type ${template}`);
       use("../generated/index.ts", `type ${input}`);
       use("../src/rules.ts", "checkRules");
-      params.push(`body:${template}<${input},"${o.inputSchemaId}">`);
+      params.push(
+        `body:${template}<${input},"${o.inputSchemaId}">${o.requiresRevision ? " & { expectedRevision: string }" : ""}`,
+      );
       // Derive the closed envelope from the same template used for the request body.
       const schema = byId.get(`urn:factory:commands:${template}:1`)?.schema;
       if (!schema || !isObject(schema.properties) || !Array.isArray(schema.required))
@@ -155,7 +174,11 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
         if (key === "schemaId" || key === "payload") continue;
         if (!isObject(field) || typeof field.$ref !== "string") throw new Error(`Unsupported field ${template}.${key}`);
         const bad = `!validate${guard(field.$ref)}(body.${key})`;
-        checks.push(schema.required.includes(key) ? bad : `(body.${key}!==undefined && ${bad})`);
+        checks.push(
+          schema.required.includes(key) || (o.requiresRevision && key === "expectedRevision")
+            ? bad
+            : `(body.${key}!==undefined && ${bad})`,
+        );
       }
       const targets = pathParameterNames(o.path).filter((name) => name === "resourceId" || name === "leaseId");
       for (const name of targets) checks.push(`body.payload.${name} !== ${name}`);

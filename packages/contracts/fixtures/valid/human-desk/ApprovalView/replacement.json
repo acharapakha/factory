@@ -1,0 +1,136 @@
+{
+  "value": {
+    "entryId": "entry-2",
+    "revision": "rev-2",
+    "scope": {
+      "approvalId": "appr-1",
+      "kind": "gate",
+      "actorRef": {
+        "instanceId": "inst-1",
+        "actorId": "owner-1",
+        "kind": "run"
+      },
+      "approverEligibilityRef": "elig-1",
+      "policyRevision": "pol-3",
+      "riskTier": "T3",
+      "evidenceRefs": ["ev-1"],
+      "evidenceDigest": "sha256:58e168f28255b3a0a43bd5f04a37c58e0e0d557967e7606ccd2033f5f20c754b",
+      "steps": [
+        {
+          "operationKey": "op-0001",
+          "stepId": "push",
+          "action": "vcs.push",
+          "targetRef": {
+            "system": "vcs",
+            "object": "example-org/example-repo#42"
+          },
+          "audience": "sha256:61ce62d8048af5878063323f3d0c278ee88908a7b25248eeedb31f1f9fd5913d",
+          "finalRepresentationDigest": "sha256:dedd592a2b5f571a8c6ce0b5e2c9e0309151f9b57439b52da7ae2cd86340b29e",
+          "evidenceDigest": "sha256:ed8b930cb9a2b84cd723eb6a9bd131daf3a15c5d5fdc05f46e37d3900b251eb0",
+          "conditions": [],
+          "maximumInvocations": 1,
+          "artifactRevision": "0123456789abcdef0123456789abcdef01234567",
+          "stepScopeDigest": "sha256:a376c45e5bbcacd74a11298c343fb998320d8753b390e3af8650063f4574e7df"
+        },
+        {
+          "operationKey": "op-0001",
+          "stepId": "merge",
+          "action": "vcs.pull_request.merge",
+          "targetRef": {
+            "system": "vcs",
+            "object": "example-org/example-repo#42",
+            "revision": "0000000000000000000000000000000000000001"
+          },
+          "audience": "sha256:61ce62d8048af5878063323f3d0c278ee88908a7b25248eeedb31f1f9fd5913d",
+          "finalRepresentationDigest": "sha256:dedd592a2b5f571a8c6ce0b5e2c9e0309151f9b57439b52da7ae2cd86340b29e",
+          "evidenceDigest": "sha256:ed8b930cb9a2b84cd723eb6a9bd131daf3a15c5d5fdc05f46e37d3900b251eb0",
+          "conditions": [
+            {
+              "variant": "base_precondition",
+              "parameters": {
+                "base": "0000000000000000000000000000000000000001"
+              }
+            },
+            {
+              "variant": "ci_green",
+              "parameters": {
+                "head": "0123456789abcdef0123456789abcdef01234567"
+              }
+            },
+            {
+              "variant": "approver_is_not_author"
+            }
+          ],
+          "maximumInvocations": 1,
+          "artifactRevision": "0123456789abcdef0123456789abcdef01234567",
+          "stepScopeDigest": "sha256:636060479959797c996f86f5d286bd38b76546cdfe8cfc3fec64902b52678e06"
+        }
+      ],
+      "scopeDigest": "sha256:4395335f6c95d8c2cc246b0cc069e365b24cae8eeb8821dfda1d5532b41c805f"
+    },
+    "state": "voided",
+    "bundle": {
+      "operationKey": "op-0001",
+      "items": [
+        {
+          "variant": "diff",
+          "ref": {
+            "projectId": "proj-1",
+            "kind": "diff",
+            "id": "diff-1",
+            "schemaId": "urn:factory:common:Ref:1",
+            "labels": {
+              "untrusted": true,
+              "sensitive": false,
+              "uSources": ["prov-1"],
+              "sSources": []
+            },
+            "provenanceRef": "prov-1"
+          },
+          "digest": "sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"
+        },
+        {
+          "variant": "check_result",
+          "ref": {
+            "projectId": "proj-1",
+            "kind": "diff",
+            "id": "ci-1",
+            "schemaId": "urn:factory:common:Ref:1",
+            "labels": {
+              "untrusted": false,
+              "sensitive": false,
+              "uSources": [],
+              "sSources": []
+            },
+            "provenanceRef": "prov-1"
+          },
+          "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+        }
+      ],
+      "labels": {
+        "untrusted": true,
+        "sensitive": false,
+        "uSources": ["prov-1"],
+        "sSources": []
+      }
+    },
+    "title": "Review changes",
+    "consequences": {
+      "approve": "Apply changes",
+      "deny": "Reject changes"
+    },
+    "stepUpRequired": true,
+    "actions": [],
+    "voidCause": "target_changed",
+    "previousApprovalId": "appr-0",
+    "successorApprovalId": "appr-2",
+    "labels": {
+      "untrusted": true,
+      "sensitive": false,
+      "uSources": ["prov-1"],
+      "sSources": []
+    },
+    "provenanceRef": "prov-1",
+    "disclosureScopeRef": "ds-1"
+  }
+}

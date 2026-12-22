@@ -37,6 +37,7 @@ export interface Operation {
   readonly inputSchemaId?: string;
   readonly outputSchemaId: string;
   readonly resultSchemaId?: string;
+  readonly requiresRevision?: true;
   readonly pending?: true;
 }
 
@@ -105,6 +106,8 @@ function validPath(o: Operation): boolean {
   if (path.includes("/commands/"))
     return o.scope === "project" && o.method === "POST" && /^\/work\/\{id\}\/commands\/[a-z][a-z-]*$/.test(path);
   if (o.scope === "project") {
+    if (path === "/inbox/{entryId}" || path === "/inbox/{entryId}/evidence/{id}") return o.method === "GET";
+    if (path === "/work/{id}/drafts/{draftId}/discard") return o.method === "POST";
     if (path === "/leases/queue/{requestId}") return o.method === "GET";
     if (
       /^\/(?:leases\/\{leaseId\}\/(?:renew|release|force-release|extend-hold)|resources\/\{resourceId\}\/retire)$/.test(
@@ -134,7 +137,7 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
     if (routes.has(route)) fail("duplicate-route", `repeats ${method} ${path}`, "List each route once");
     routes.add(route);
     if (method === "GET") {
-      if (o.status !== 200 || o.idempotency !== "R" || resultSchemaId)
+      if (o.status !== 200 || o.idempotency !== "R" || resultSchemaId || o.requiresRevision)
         fail("read", "is not a read", "Use R and 200 with a single response schema");
       if (input && (queryOf(o) || (authored.has(input) && !readFields(o, authored.get(input)))))
         fail("read-input", "has an unsupported read input", "Use a closed object of scalar path and query parameters");
@@ -157,7 +160,7 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
     const props = published.get(output)?.properties;
     if (query && result && (!isObject(props) || !isObject(props[query])))
       fail("query", `has no result field for ${query}`, "Use the result schema that defines the query parameter");
-    else if (method === "GET" && /\{(?:id|requestId)\}/.test(path) && result && !targetField(path, result))
+    else if (method === "GET" && /\{(?:id|entryId|requestId)\}/.test(path) && result && !targetField(path, result))
       fail("target", "has no unambiguous response target", "Require one matching ID in the result");
     if (method === "GET" && path === `${PROJECT}/events` && !o.pending)
       fail("event-stream", "requires text/event-stream", "Keep the route pending until the client supports SSE");
@@ -228,6 +231,9 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
         parameters.push({ name, ...field, schema: { $ref: `${input.$ref}/properties/${name}` } });
     }
     const result = ref(o.outputSchemaId);
+    // Pages may defer a body by reference. The detail read must return the content.
+    const inline = { properties: { value: { properties: { variant: { const: "inline" } } } } };
+    const responseSchema = path === `${PROJECT}/inbox/{entryId}` ? { ...result, properties: { body: inline } } : result;
     const query = queryOf(o);
     if (query)
       parameters.push({
@@ -239,7 +245,12 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
     const responses: Record<string, JsonObject> = {
       [status]: {
         description: status === 202 ? "Accepted" : "OK",
-        content: { "application/json": { schema: result } },
+        content: { "application/json": { schema: responseSchema } },
+        ...(path === `${PROJECT}/inbox/{entryId}/evidence/{id}`
+          ? {
+              headers: { "Content-Disposition": { required: true, schema: { const: "attachment" } } },
+            }
+          : {}),
       },
     };
     for (const code of problems) {
@@ -254,6 +265,8 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
         },
       };
     }
+    const request = o.inputSchemaId && method !== "GET" ? ref(envelopeId(o)) : undefined;
+    const body = request && o.requiresRevision ? { ...request, required: ["expectedRevision"] } : request;
     const entry: JsonObject = {
       operationId,
       parameters,
@@ -264,9 +277,7 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
       "x-factory-problems": problems,
       ...(o.resultSchemaId ? { "x-factory-result": ref(o.resultSchemaId) } : {}),
       ...(scope === "bootstrap" ? { security: [] } : {}),
-      ...(o.inputSchemaId && method !== "GET"
-        ? { requestBody: { required: true, content: { "application/json": { schema: ref(envelopeId(o)) } } } }
-        : {}),
+      ...(body ? { requestBody: { required: true, content: { "application/json": { schema: body } } } } : {}),
     };
     paths[path] ??= {};
     paths[path][method.toLowerCase()] = entry;

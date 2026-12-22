@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:ApprovalChallenge:1
+title: ApprovalChallenge
+$comment: "lifecycle: draft."
+description: >-
+  Challenge metadata for this approval and session. No code or proof is returned.
+type: object
+additionalProperties: false
+required: [approvalId, challengeId, method, expiresAt, state]
+properties:
+  approvalId: { $ref: "urn:factory:common:Id:1" }
+  challengeId: { $ref: "urn:factory:common:Id:1" }
+  method: { const: totp }
+  expiresAt: { $ref: "urn:factory:common:Instant:1" }
+  state: { type: string, enum: [issued, verified, locked, expired, cancelled] }

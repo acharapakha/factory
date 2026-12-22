@@ -6,6 +6,7 @@ import { type RegisteredSchemaId, SCHEMA_VALIDATORS } from "../documents/schema-
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
+import { DESK_RULES, deskRules } from "./rules-desk.ts";
 import { checkAcceptedRevisionLabels, checkGateVerdict, SHIP_RULES, shipRules } from "./rules-ship.ts";
 import { WORK_RULES, workRules } from "./rules-work.ts";
 
@@ -78,6 +79,7 @@ export const RULES = [
   "assignment-consistent",
   "human-step-size",
   "human-step-view",
+  ...DESK_RULES,
   "quarantine-targets",
   "remediation-disposition",
   "summary-run-bound",
@@ -239,7 +241,7 @@ function bundleLabels(node: Readonly<Record<string, unknown>>, path: string): Ru
       }
     });
   }
-  if (isLedgerEntryView(node)) {
+  if (isLedgerEntryView(node) || (typeof node.entryId === "string" && isRecord(node.bundle))) {
     const { labels: _own, ...carried } = node;
     const lost = droppedFrom(labels, carried);
     if (lost.length > 0) {
@@ -2754,6 +2756,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...assignmentConsistent(node, path),
       ...humanStepSize(node, path),
       ...humanStepView(node, path),
+      ...deskRules(node, path),
       ...leaseWaitCycleDenial(node, path),
       ...leaseGenerationAdvances(node, path),
       ...leaseReleaseInput(node, path),

@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:AskDesk:1
+title: AskDesk
+$comment: "lifecycle: draft."
+description: >-
+  Open a prompt in the selected conversation. Drafting does not confirm an instruction.
+type: object
+additionalProperties: false
+required: [text, intent]
+properties:
+  text: { type: string, minLength: 1, maxLength: 65536 }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  replyTo: { $ref: "urn:factory:common:Id:1" }
+  intent: { type: string, enum: [question, status, draft_steer] }

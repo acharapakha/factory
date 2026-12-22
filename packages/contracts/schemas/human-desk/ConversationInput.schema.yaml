@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:ConversationInput:1
+title: ConversationInput
+$comment: "lifecycle: draft."
+description: >-
+  Omit runId to include all runs for the item. Page size defaults to 25.
+type: object
+additionalProperties: false
+properties:
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  limit: { type: integer, minimum: 1, maximum: 100 }
+  cursor: { type: string, pattern: "^[A-Za-z0-9_-]{1,512}$" }
+  snapshotId: { $ref: "urn:factory:common:Id:1" }
