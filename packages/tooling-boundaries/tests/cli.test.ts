@@ -206,6 +206,38 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
     "fx-app-fork-exec-argv",
     "fx-app-worker-options",
     "fx-app-node-test",
+    "fx-undeclared-call-string",
+    "fx-dynamic-call-name",
+    "fx-call-proxy-activities",
+    "fx-call-schedule-activity",
+    "fx-call-define-signal",
+    "fx-call-sdk-namespace",
+    "fx-call-sdk-subpath",
+    "fx-call-sdk-alias",
+    "fx-call-kernel-helper",
+    "fx-call-require-sdk",
+    "fx-call-alias-generated",
+    "fx-call-reexport-generated",
+    "fx-call-namespace-computed",
+    "fx-call-activity-as-child",
+    "fx-call-edited-calls",
+    "fx-call-unparsable",
+    "fx-call-unknown-type",
+    "fx-calls-stale",
+    "fx-calls-stray-file",
+    "fx-call-dynamic-import",
+    "fx-call-sdk-relative",
+    "fx-call-import-equals",
+    "fx-call-computed-sdk",
+    "fx-call-computed-prefix",
+    "fx-call-kernel-generated",
+    "fx-call-renamed-signal",
+    "fx-call-require-generated",
+    "fx-call-sethandler-barrel",
+    "fx-call-mutated-definition",
+    "fx-call-sethandler-alias",
+    "fx-call-conditional-sdk",
+    "fx-call-zone-computed-import",
   ]) {
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));
@@ -220,6 +252,8 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
   assert.match(run.stdout, /^ok {3}ok-client-app \[isolated\] C8 alone: passed$/m);
   // A server app may start a binding by a literal path, and has the three allowed scripts.
   assert.match(run.stdout, /^ok {3}ok-app-allowed-forms \[isolated\] C8 alone: passed$/m);
+  // Every generated function, called with declared names, passes C5.
+  assert.match(run.stdout, /^ok {3}ok-calls-every-kind \[isolated\] C5 alone: passed$/m);
 });
 
 // Why: the runner is what keeps the gate honest; it must fail when a fixture stops
@@ -251,7 +285,7 @@ test("check prints one line per finding and the same finding as JSON, and exits 
     );
     assert.match(
       text.stdout,
-      /^boundaries failed: C1 passed \(10 units\), C2 failed, C3 passed \(10 units\), C4 passed \(10 units\), C6 passed \(10 units\), C8 passed \(10 units\), C9 failed, C10 passed \(10 units\)$/m,
+      /^boundaries failed: C1 passed \(10 units\), C2 failed, C3 passed \(10 units\), C4 passed \(10 units\), C5 passed \(10 units\), C6 passed \(10 units\), C8 passed \(10 units\), C9 failed, C10 passed \(10 units\)$/m,
     );
 
     const json = boundaries("check", "--only", "C9", "--json", "--root", dir);
@@ -285,7 +319,7 @@ test("a check with no workspace to read is unavailable and fails", () => {
     assert.match(run.stdout, /^C1 unavailable: no pnpm-workspace\.yaml in /m);
     assert.match(
       run.stdout,
-      /^boundaries failed: C1 unavailable, C2 unavailable, C3 unavailable, C4 unavailable, C6 unavailable, C8 unavailable, C9 unavailable, C10 unavailable$/m,
+      /^boundaries failed: C1 unavailable, C2 unavailable, C3 unavailable, C4 unavailable, C5 unavailable, C6 unavailable, C8 unavailable, C9 unavailable, C10 unavailable$/m,
     );
   } finally {
     rmSync(empty, { recursive: true, force: true });

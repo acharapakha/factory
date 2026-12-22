@@ -4,7 +4,7 @@ import { emptySections, parseCharter } from "./charter.ts";
 import { DEPENDENCY_FIELDS, DEV_ONLY_KINDS, type Unit } from "./workspace.ts";
 
 /** The checks implemented so far. */
-export const CHECKS = ["C1", "C2", "C3", "C4", "C6", "C7", "C8", "C9", "C10"] as const;
+export const CHECKS = ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10"] as const;
 export type CheckId = (typeof CHECKS)[number];
 /** What `boundaries check` runs. C7 bundles real code, so it has its own command (`bundle`) and CI step. */
 export const CHECK_RUN: readonly CheckId[] = CHECKS.filter((check) => check !== "C7");
@@ -65,6 +65,7 @@ export const RULES = {
     "receiver-mismatch",
     "open-input",
   ],
+  C5: ["sdk-outside-calls", "undeclared-call-string", "dynamic-call-name", "calls-unanalysable"],
   C7: [
     "module-not-allowed",
     "ignore-modules",

@@ -11,6 +11,7 @@ import {
 import { dirname, join, relative, sep } from "node:path";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
 import { renderAllowlists } from "./bundle.ts";
+import { callsDirs, renderCalls } from "./calls.ts";
 import { validCharters } from "./charter.ts";
 import { depcruiseConfig } from "./imports.ts";
 import { renderPurity } from "./purity.ts";
@@ -48,6 +49,7 @@ export function render(root: string, units: readonly Unit[]): ReadonlyMap<string
     [`${GENERATED_DIR}/depcruise.json`, `${JSON.stringify(depcruise, null, 2)}\n`],
     ...renderPurity(),
     ...renderAllowlists(units, charters),
+    ...renderCalls(units, charters),
   ]);
 }
 
@@ -74,19 +76,27 @@ export function insideWorkspace(root: string, path: string): void {
     throw new Error(`${relative(root, path).split(sep).join("/")} leaves the workspace`);
 }
 
-/** Files under the generated folder, by path from the workspace root. Symlinks are refused. */
-function present(root: string): string[] {
-  const dir = join(root, GENERATED_DIR);
-  if (!existsSync(dir)) return [];
-  insideWorkspace(root, dir);
+/** The folders the generator owns, from the workspace root: its own, and each feature's `src/workflows/generated`. */
+const generatedDirs = (units: readonly Unit[]): string[] => [GENERATED_DIR, ...callsDirs(units)];
+
+/** Files under the generated folders, by path from the workspace root. Symlinks are refused. */
+function present(root: string, units: readonly Unit[]): string[] {
   const files: string[] = [];
-  const walk = (path: string): void => {
-    const stat = lstatSync(path);
-    if (stat.isSymbolicLink()) throw new Error(`generated files may not be symlinks: ${relative(root, path)}`);
-    if (stat.isDirectory()) for (const entry of readdirSync(path)) walk(join(path, entry));
-    else files.push(relative(root, path).split(sep).join("/"));
-  };
-  walk(dir);
+  for (const generated of generatedDirs(units)) {
+    // A symlinked folder on the way would make the walk read, and a write land, outside the unit.
+    const real = refuseSymlinks(root, generated);
+    if (!real.ok) throw new Error(real.error);
+    const dir = join(root, generated);
+    if (!existsSync(dir)) continue;
+    insideWorkspace(root, dir);
+    const walk = (path: string): void => {
+      const stat = lstatSync(path);
+      if (stat.isSymbolicLink()) throw new Error(`generated files may not be symlinks: ${relative(root, path)}`);
+      if (stat.isDirectory()) for (const entry of readdirSync(path)) walk(join(path, entry));
+      else files.push(relative(root, path).split(sep).join("/"));
+    };
+    walk(dir);
+  }
   return files.sort();
 }
 
@@ -94,7 +104,7 @@ function present(root: string): string[] {
 export function staleFiles(root: string, units: readonly Unit[]): { path: string; why: string }[] {
   const expected = render(root, units);
   // Refuse symlinks before reading anything in the generated folder.
-  const files = present(root);
+  const files = present(root, units);
   const stale: { path: string; why: string }[] = [];
   for (const [path, content] of expected) {
     const file = join(root, path);
@@ -108,13 +118,9 @@ export function staleFiles(root: string, units: readonly Unit[]): { path: string
 /** Writes the generated files and removes any other file in the generated folder. Returns what changed. */
 export function writeGenerated(root: string, units: readonly Unit[]): string[] {
   const expected = render(root, units);
-  // A symlinked ancestor would move the removals below into another folder.
-  const real = refuseSymlinks(root, GENERATED_DIR);
-  if (!real.ok) throw new Error(real.error);
-  insideWorkspace(root, join(root, GENERATED_DIR));
-  mkdirSync(join(root, GENERATED_DIR), { recursive: true });
+  // A symlinked ancestor would move the removals below into another folder (present refuses one).
   const changed: string[] = [];
-  for (const path of present(root)) {
+  for (const path of present(root, units)) {
     if (expected.has(path)) continue;
     rmSync(join(root, path));
     changed.push(`removed ${path}`);
@@ -122,6 +128,9 @@ export function writeGenerated(root: string, units: readonly Unit[]): string[] {
   for (const [path, content] of expected) {
     const file = join(root, path);
     if (existsSync(file) && readFileSync(file, "utf8") === content) continue;
+    const real = refuseSymlinks(root, dirname(path));
+    if (!real.ok) throw new Error(real.error);
+    insideWorkspace(root, file);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, content);
     changed.push(`wrote ${path}`);
