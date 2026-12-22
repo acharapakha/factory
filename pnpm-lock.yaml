@@ -372,6 +372,18 @@ importers:
         specifier: workspace:*
         version: link:../kernel
 
+  packages/feature-session:
+    dependencies:
+      '@acharapakha/factory-kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@acharapakha/factory-platform-scan':
+        specifier: workspace:*
+        version: link:../platform-scan
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+
   packages/kernel: {}
 
   packages/pack-core: {}
