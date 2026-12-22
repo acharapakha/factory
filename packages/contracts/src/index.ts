@@ -26,3 +26,11 @@ export {
   type RuleViolation,
 } from "./rules.ts";
 export { settingsApplyPoint } from "./settings.ts";
+export {
+  type ContractValidationResult,
+  type RegisteredSchemaId,
+  type ServedToolName,
+  validateContract,
+  validateToolInput,
+  validateToolOutput,
+} from "./validate.ts";

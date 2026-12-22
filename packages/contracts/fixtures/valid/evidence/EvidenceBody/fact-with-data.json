@@ -8,8 +8,8 @@
     "data": {
       "schemaId": "urn:factory:ship:GateVerdict:1",
       "value": {
-        "verdict": "pass",
-        "checkedCount": 4
+        "variant": "passed",
+        "findingRefs": []
       }
     },
     "evidence": []

@@ -2,6 +2,7 @@
 // already passed its schema check; the contracts gate runs them on every fixture, and features run
 // them wherever they accept such a value.
 
+import { type RegisteredSchemaId, SCHEMA_VALIDATORS } from "../documents/schema-validators.ts";
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
@@ -48,6 +49,9 @@ export const RULES = [
   "entry-standing",
   "transcript-expiry",
   "evidence-read-mode",
+  "fact-data",
+  "interpretation-citation",
+  "evidence-basis",
   "keys-distinct",
   "quota-window",
   "spend-members",
@@ -193,26 +197,49 @@ function droppedLabels(outer: Readonly<Record<string, unknown>>, inner: Readonly
 }
 
 /**
- * An evidence bundle (`labels` beside `items` of `{ ref }`) keeps the labels of every artifact it
- * references, so the approver is never shown evidence as cleaner than it is.
+ * Evidence label retention: an evidence bundle keeps the labels of every artifact it references, a read
+ * ledger entry (`LedgerEntryView`) keeps the labels of everything it contains or refers to (via `droppedFrom`),
+ * and a `quoted_third_party` citation is always labelled `untrusted`.
  */
 function bundleLabels(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   const { labels, items } = node;
-  if (!isRecord(labels) || !Array.isArray(items)) return [];
+  if (!isRecord(labels)) return [];
   const out: RuleViolation[] = [];
-  items.forEach((item: unknown, i) => {
-    const ref = isRecord(item) ? item.ref : undefined;
-    const inner = isRecord(ref) ? ref.labels : undefined;
-    if (!isRecord(inner)) return;
-    const lost = droppedLabels(labels, inner);
+  if (Array.isArray(items)) {
+    items.forEach((item: unknown, i) => {
+      const ref = isRecord(item) ? item.ref : undefined;
+      const inner = isRecord(ref) ? ref.labels : undefined;
+      if (!isRecord(inner)) return;
+      const lost = droppedLabels(labels, inner);
+      if (lost.length > 0) {
+        out.push({
+          rule: "evidence-labels-retained",
+          path,
+          what: `the bundle's labels drop item ${i}'s ${lost.join(", ")}`,
+        });
+      }
+    });
+  }
+  if (isLedgerEntryView(node)) {
+    const { labels: _own, ...carried } = node;
+    const lost = droppedFrom(labels, carried);
     if (lost.length > 0) {
       out.push({
         rule: "evidence-labels-retained",
         path,
-        what: `the bundle's labels drop item ${i}'s ${lost.join(", ")}`,
+        what: `the entry's labels drop ${lost.join(", ")}`,
       });
     }
-  });
+  }
+  if (typeof node.citationId === "string" && typeof node.text === "string" && node.kind === "quoted_third_party") {
+    if (labels.untrusted !== true) {
+      out.push({
+        rule: "evidence-labels-retained",
+        path,
+        what: "a quoted_third_party citation must be labelled untrusted",
+      });
+    }
+  }
   return out;
 }
 
@@ -398,21 +425,111 @@ function problemRules(node: Readonly<Record<string, unknown>>, path: string): Ru
 /** The factory's trusted machine actors: the only kinds that observe; any other kind's word is a claim. */
 const OBSERVERS: ReadonlySet<unknown> = new Set(["service", "instance", "connector"]);
 
+/** Entry variants a run may report (everything except machine facts). */
+const RUN_REPORTABLE_VARIANTS: ReadonlySet<unknown> = new Set([
+  "claim",
+  "decision",
+  "suggestion",
+  "interpretation",
+  "correction",
+]);
+
+/** Entry bases a run may report. */
+const RUN_REPORTABLE_BASES: ReadonlySet<unknown> = new Set(["unverified", "reported"]);
+
+/** Entry variants that may carry a trusted or owner basis. */
+const TRUSTED_OR_OWNER_VARIANTS: ReadonlySet<unknown> = new Set(["claim", "decision", "correction"]);
+
+/** Entry variants a trusted machine actor may observe directly. */
+const OBSERVABLE_VARIANTS: ReadonlySet<unknown> = new Set(["fact", "claim", "decision", "correction"]);
+
+/** A direct trusted machine actor (service, instance, connector) acting for itself. */
+function isTrustedMachine(producer: Readonly<Record<string, unknown>>): boolean {
+  return OBSERVERS.has(producer.kind) && producer.onBehalfOf === undefined && producer.via === undefined;
+}
+
+/** Checks producer, optional classification, and EvidenceBody compatibility. */
+function bodyOriginViolations(
+  producer: Readonly<Record<string, unknown>>,
+  body: Readonly<Record<string, unknown>>,
+  path: string,
+  classification: "observed" | "reported" | undefined,
+): RuleViolation[] {
+  const variant = body.variant;
+  if (typeof variant !== "string") return [];
+  const basisVariant = isRecord(body.basis) ? body.basis.variant : undefined;
+  const violation = (what: string): RuleViolation[] => [{ rule: "observation-origin", path, what }];
+
+  if (classification === "reported") {
+    if (!RUN_REPORTABLE_VARIANTS.has(variant)) {
+      return violation(`a reported observation cannot carry a ${variant} body`);
+    }
+    if (basisVariant !== undefined && !RUN_REPORTABLE_BASES.has(basisVariant)) {
+      return violation(`a reported observation cannot carry basis ${String(basisVariant)}`);
+    }
+  } else if (classification === "observed") {
+    if (!OBSERVABLE_VARIANTS.has(variant)) {
+      return violation(`an observed observation cannot carry a ${variant} body`);
+    }
+    if (basisVariant === "owner") {
+      return violation("an observed observation cannot carry an owner basis");
+    }
+  }
+
+  if (variant === "fact" && !isTrustedMachine(producer)) {
+    return violation(`only a direct trusted machine actor may produce a fact, not ${String(producer.kind)}`);
+  }
+  if (basisVariant === "verified") {
+    if (!isTrustedMachine(producer)) {
+      return violation(
+        `only a direct trusted machine actor may produce a verified basis, not ${String(producer.kind)}`,
+      );
+    }
+    if (!TRUSTED_OR_OWNER_VARIANTS.has(variant)) {
+      return violation(`a ${variant} cannot carry a verified basis`);
+    }
+  }
+  if (basisVariant === "owner") {
+    if (!isHumanOwner(producer)) {
+      return violation(`only a human owner may produce an owner basis, not ${String(producer.kind)}`);
+    }
+    if (!TRUSTED_OR_OWNER_VARIANTS.has(variant)) {
+      return violation(`a ${variant} cannot carry an owner basis`);
+    }
+  }
+  return [];
+}
+
 /**
- * An observation (`evidenceId` beside `classification` and `producer`) is `observed` only when a trusted
- * machine actor (service, instance, connector) observed it itself: anything from another kind, or relayed for
- * another actor (`onBehalfOf` or `via`), is a claim and stays `reported`, so a sandbox claim can never pass as
- * a measurement.
+ * Producer, classification and body compatibility on Observation envelopes and read LedgerEntryView entries:
+ * only a direct trusted machine actor (service, instance, connector) may record `observed` or a `fact` or
+ * `verified` basis; a `reported` observation carries only what a run may report; and an `owner` basis requires
+ * a human producer on claim, decision, or correction.
  */
 function observationOrigin(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   const { producer, classification } = node;
-  if (node.evidenceId === undefined || classification !== "observed" || !isRecord(producer)) return [];
-  const relayed = producer.onBehalfOf !== undefined || producer.via !== undefined;
-  if (OBSERVERS.has(producer.kind) && !relayed) return [];
-  const who = relayed ? `a ${String(producer.kind)} relaying another actor` : `a ${String(producer.kind)} producer`;
-  return [
-    { rule: "observation-origin", path, what: `${who} classifies its observation observed; a claim is reported` },
-  ];
+  if (
+    node.evidenceId !== undefined &&
+    (classification === "observed" || classification === "reported") &&
+    isRecord(producer)
+  ) {
+    if (classification === "observed" && !isTrustedMachine(producer)) {
+      const relayed = producer.onBehalfOf !== undefined || producer.via !== undefined;
+      const who = relayed ? `a ${String(producer.kind)} relaying another actor` : `a ${String(producer.kind)} producer`;
+      return [
+        { rule: "observation-origin", path, what: `${who} classifies its observation observed; a claim is reported` },
+      ];
+    }
+    const body = inlineData(node.content);
+    if (body !== undefined) {
+      return bodyOriginViolations(producer, body, path, classification);
+    }
+    return [];
+  }
+  if (isLedgerEntryView(node) && isRecord(node.body) && isRecord(node.producer)) {
+    return bodyOriginViolations(node.producer, node.body, path, undefined);
+  }
+  return [];
 }
 
 /** A work context: `labels` beside `itemRef` and `asOfRevision`. */
@@ -445,26 +562,95 @@ function contextItem(node: Readonly<Record<string, unknown>>, path: string): Rul
   ];
 }
 
-/**
- * Standing consistency on read ledger entries and briefing entries: machine facts have no standing while
- * every other entry kind carries one, and a user_confirmed or accepted briefing entry names its confirming
- * entry in confirmedBy.
- */
-function entryStanding(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
-  const out: RuleViolation[] = [];
-  if (
+/** A read ledger entry (`LedgerEntryView`). */
+function isLedgerEntryView(node: Readonly<Record<string, unknown>>): boolean {
+  return (
     isRef(node.ref) &&
     isRecord(node.body) &&
+    isRecord(node.producer) &&
     typeof node.committedAt === "string" &&
     typeof node.disputed === "boolean" &&
     Array.isArray(node.followUps) &&
     isRecord(node.labels)
-  ) {
-    if (node.body.variant === "fact" && node.standing !== undefined) {
+  );
+}
+
+/** A human owner acting for themselves (never a run, service, connector, client, or delegated actor). */
+function isHumanOwner(actor: unknown): boolean {
+  return isRecord(actor) && actor.kind === "human" && actor.onBehalfOf === undefined;
+}
+
+/** Whether a follow-up list contains an effective confirmation by a human owner with a citation. */
+function hasEffectiveOwnerConfirmation(followUps: readonly unknown[]): boolean {
+  return followUps.some(
+    (f) =>
+      isRecord(f) &&
+      f.relation === "confirms" &&
+      f.authority === "owner" &&
+      f.effective === true &&
+      typeof f.citationId === "string" &&
+      isHumanOwner(f.producer),
+  );
+}
+
+/**
+ * Standing consistency on read ledger entries (standalone or on EvidenceView pages) and briefing entries:
+ * machine facts have no standing while every other entry kind carries one; `accepted` is only for suggestions;
+ * `user_confirmed` requires an owner birth basis by a human or an effective cited confirmation by a human; and
+ * `confirmedBy` on briefings must name a human confirmer.
+ */
+function entryStanding(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const out: RuleViolation[] = [];
+  if (isLedgerEntryView(node) && isRecord(node.body) && Array.isArray(node.followUps)) {
+    const { body, standing, followUps } = node;
+    const variant = body.variant;
+    if (variant === "fact" && standing !== undefined) {
       out.push({ rule: "entry-standing", path, what: "a fact entry has no standing" });
-    } else if (node.body.variant !== "fact" && node.standing === undefined) {
-      out.push({ rule: "entry-standing", path, what: `a ${String(node.body.variant)} entry has no standing` });
+    } else if (variant !== "fact" && standing === undefined) {
+      out.push({ rule: "entry-standing", path, what: `a ${String(variant)} entry has no standing` });
     }
+    if (standing === "accepted") {
+      if (variant !== "suggestion") {
+        out.push({
+          rule: "entry-standing",
+          path,
+          what: `standing accepted is only for suggestions, not ${String(variant)}`,
+        });
+      } else if (!hasEffectiveOwnerConfirmation(followUps)) {
+        out.push({
+          rule: "entry-standing",
+          path,
+          what: "an accepted suggestion requires an effective owner confirmation with a citation by a human",
+        });
+      }
+    } else if (standing === "user_confirmed") {
+      if (variant === "suggestion") {
+        out.push({ rule: "entry-standing", path, what: "a suggestion cannot have standing user_confirmed" });
+      } else {
+        const ownerBirth =
+          isRecord(body.basis) &&
+          body.basis.variant === "owner" &&
+          typeof body.basis.citationId === "string" &&
+          isHumanOwner(node.producer);
+        if (!ownerBirth && !hasEffectiveOwnerConfirmation(followUps)) {
+          out.push({
+            rule: "entry-standing",
+            path,
+            what: "user_confirmed requires an owner basis by a human or an effective owner confirmation with a citation by a human",
+          });
+        }
+      }
+    }
+    followUps.forEach((f: unknown, i) => {
+      if (!isRecord(f) || f.authority !== "owner") return;
+      if (!isHumanOwner(f.producer) || typeof f.citationId !== "string") {
+        out.push({
+          rule: "entry-standing",
+          path: `${path}/followUps/${i}`,
+          what: "an owner follow-up requires a human producer and a citationId",
+        });
+      }
+    });
   }
   if (isWorkContext(node) && Array.isArray(node.entries)) {
     node.entries.forEach((entry: unknown, i) => {
@@ -475,11 +661,35 @@ function entryStanding(node: Readonly<Record<string, unknown>>, path: string): R
       } else if (entry.kind !== "fact" && entry.standing === undefined) {
         out.push({ rule: "entry-standing", path: where, what: `a ${entry.kind} brief entry has no standing` });
       }
-      if ((entry.standing === "user_confirmed" || entry.standing === "accepted") && !isRecord(entry.confirmedBy)) {
+      if (entry.standing === "accepted" && entry.kind !== "suggestion") {
         out.push({
           rule: "entry-standing",
           path: where,
-          what: `a ${String(entry.standing)} brief entry has no confirmedBy`,
+          what: `standing accepted is only for suggestions, not ${entry.kind}`,
+        });
+      }
+      if (entry.standing === "user_confirmed" && entry.kind === "suggestion") {
+        out.push({ rule: "entry-standing", path: where, what: "a suggestion brief entry cannot be user_confirmed" });
+      }
+      if (entry.standing === "user_confirmed" || entry.standing === "accepted") {
+        if (!isRecord(entry.confirmedBy)) {
+          out.push({
+            rule: "entry-standing",
+            path: where,
+            what: `a ${String(entry.standing)} brief entry has no confirmedBy`,
+          });
+        } else if (!isHumanOwner(entry.confirmedBy.actor)) {
+          out.push({
+            rule: "entry-standing",
+            path: `${where}/confirmedBy`,
+            what: "confirmedBy.actor must be a human",
+          });
+        }
+      } else if (isRecord(entry.confirmedBy) && !isHumanOwner(entry.confirmedBy.actor)) {
+        out.push({
+          rule: "entry-standing",
+          path: `${where}/confirmedBy`,
+          what: "confirmedBy.actor must be a human",
         });
       }
     });
@@ -546,6 +756,95 @@ function evidenceReadMode(
       what: "evidence_read requires either ref or at least one of text, itemId, kinds, standing",
     },
   ];
+}
+
+const FACT_DATA_MAX_BYTES = 65_536;
+const UTF8 = new TextEncoder();
+
+/**
+ * A machine fact's typed data payload must fit within 64 KiB of UTF-8 JSON bytes and validate against the
+ * registered schema named by data.schemaId; unknown schema names are refused.
+ */
+function factData(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (node.variant !== "fact" || typeof node.factType !== "string" || !isRecord(node.data)) return [];
+  const { schemaId, value } = node.data;
+  if (typeof schemaId !== "string") return [];
+  const out: RuleViolation[] = [];
+  const encoded = JSON.stringify(value) ?? "";
+  const byteLength = UTF8.encode(encoded).byteLength;
+  if (byteLength > FACT_DATA_MAX_BYTES) {
+    out.push({
+      rule: "fact-data",
+      path: `${path}/data/value`,
+      what: `fact data is ${byteLength} UTF-8 bytes, over the ${FACT_DATA_MAX_BYTES}-byte limit`,
+    });
+  }
+  if (!Object.hasOwn(SCHEMA_VALIDATORS, schemaId)) {
+    out.push({ rule: "fact-data", path: `${path}/data/schemaId`, what: `unknown registered schema ${schemaId}` });
+    return out;
+  }
+  const validate = SCHEMA_VALIDATORS[schemaId as RegisteredSchemaId];
+  if (!validate(value)) {
+    const first = validate.errors?.[0];
+    const detail =
+      first === undefined
+        ? "schema validation failed"
+        : `${first.instancePath || "/"} ${first.message ?? "is invalid"}`;
+    out.push({
+      rule: "fact-data",
+      path: `${path}/data/value`,
+      what: `data value does not match ${schemaId}: ${detail}`,
+    });
+  }
+  return out;
+}
+
+/**
+ * Every interpretation on an EvidenceView page (`entries` beside `citations`) must carry its matching
+ * citation in `citations`, and its `quote` must appear verbatim inside that citation's `text`.
+ */
+function interpretationCitation(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!Array.isArray(node.entries) || !Array.isArray(node.citations)) return [];
+  const citations = new Map<string, string>();
+  for (const c of node.citations) {
+    if (isRecord(c) && typeof c.citationId === "string" && typeof c.text === "string") {
+      citations.set(c.citationId, c.text);
+    }
+  }
+  const out: RuleViolation[] = [];
+  node.entries.forEach((entry: unknown, i) => {
+    if (!isRecord(entry) || !isRecord(entry.body) || entry.body.variant !== "interpretation") return;
+    const { citationId, quote } = entry.body;
+    if (typeof citationId !== "string" || typeof quote !== "string") return;
+    const where = `${path}/entries/${i}`;
+    const text = citations.get(citationId);
+    if (text === undefined) {
+      out.push({
+        rule: "interpretation-citation",
+        path: where,
+        what: `interpretation names citation ${citationId}, which is missing from citations`,
+      });
+    } else if (!text.includes(quote)) {
+      out.push({
+        rule: "interpretation-citation",
+        path: where,
+        what: `interpretation quote does not occur verbatim in citation ${citationId}`,
+      });
+    }
+  });
+  return out;
+}
+
+/**
+ * A reported entry (`basis.variant === "reported"` beside `evidence[]`) must carry at least one
+ * supporting evidence item, on both stored EvidenceBody and input RecordEvidenceInput shapes.
+ */
+function evidenceBasis(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!isRecord(node.basis) || !Array.isArray(node.evidence)) return [];
+  if (node.basis.variant === "reported" && node.evidence.length === 0) {
+    return [{ rule: "evidence-basis", path, what: "a reported entry requires at least one evidence item" }];
+  }
+  return [];
 }
 
 /** A stored-object reference: `projectId`, `kind`, `id`, `schemaId` and `labels`. */
@@ -1372,6 +1671,9 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...entryStanding(node, path),
       ...transcriptExpiry(node, path),
       ...evidenceReadMode(node, path, context.schemaId),
+      ...factData(node, path),
+      ...interpretationCitation(node, path),
+      ...evidenceBasis(node, path),
       ...keysDistinct(node, path),
       ...quotaWindows(node, path),
       ...spendMembers(node, path),

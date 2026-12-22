@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import * as contracts from "@acharapakha/factory-contracts";
+import { evidenceKey, InvalidEvidenceKey } from "@acharapakha/factory-contracts/digest";
 
 const CATALOGUE_PATH = resolve(import.meta.dirname, "..", "documents", "mcp-catalogue.v1.json");
 
@@ -66,7 +67,7 @@ test("validateEvidenceBody accepts all six variants and rejects over-limit field
     outcome: "passed",
     data: {
       schemaId: "urn:factory:ship:GateVerdict:1",
-      value: { verdict: "pass", score: 1 },
+      value: { variant: "passed", findingRefs: [] },
     },
   };
   const decision = {
@@ -86,7 +87,7 @@ test("validateEvidenceBody accepts all six variants and rejects over-limit field
   const interpretation = {
     variant: "interpretation",
     statement: "Every accepted prompt must be stored verbatim before interpretation.",
-    evidence: [],
+    evidence: [{ variant: "citation", citationId: "cite-1", quote: "stored verbatim" }],
     basis: { variant: "reported" },
     citationId: "cite-1",
     quote: "stored verbatim",
@@ -246,7 +247,7 @@ test("new evidence and tool read schemas validate well-formed values and WorkCon
     body: {
       variant: "interpretation",
       statement: "Decisions trace back to verbatim citations.",
-      evidence: [],
+      evidence: [{ variant: "citation", citationId: "cite-1", quote: "tied to exact words" }],
       basis: { variant: "reported" },
       citationId: "cite-1",
       quote: "tied to exact words",
@@ -548,5 +549,686 @@ test("transcript-expiry requires expiredAt when and only when transcript status 
   assert.deepEqual(
     contracts.checkRules(availableWithExpiry).map((v) => v.rule),
     ["transcript-expiry"],
+  );
+});
+
+// Why: machine facts carry typed records; data.value must conform to the registered schema named by data.schemaId,
+// unknown schema IDs must be refused, and the 64 KiB cap must count UTF-8 bytes rather than UTF-16 code units.
+test("fact-data validates machine fact payloads against registered schemas, refuses unknown names, and enforces 64 KiB UTF-8", () => {
+  const validFact: contracts.EvidenceBody = {
+    variant: "fact",
+    statement: "Ship gate assessed item-1.",
+    factType: "gate_assessed",
+    subjectId: "item-1",
+    outcome: "passed",
+    data: {
+      schemaId: "urn:factory:ship:GateVerdict:1",
+      value: { variant: "passed", findingRefs: [] },
+    },
+    evidence: [],
+  };
+  assert.deepEqual(contracts.checkRules(validFact), []);
+
+  const emptyWorkSummary: contracts.EvidenceBody = {
+    ...validFact,
+    data: { schemaId: "urn:factory:evidence:WorkSummary:1", value: {} },
+  };
+  assert.deepEqual(
+    contracts.checkRules(emptyWorkSummary).map((v) => v.rule),
+    ["fact-data"],
+  );
+
+  const unknownSchema: contracts.EvidenceBody = {
+    ...validFact,
+    data: { schemaId: "urn:factory:evidence:UnknownRecord:1", value: { ok: true } },
+  };
+  assert.deepEqual(
+    contracts.checkRules(unknownSchema).map((v) => v.rule),
+    ["fact-data"],
+  );
+
+  // 22,000 3-byte UTF-8 characters = 66,000 bytes (> 65,536) while JS string length is 22,000 (< 65,536).
+  const multibyteOverLimit: contracts.EvidenceBody = {
+    ...validFact,
+    data: {
+      schemaId: "urn:factory:ship:GateVerdict:1",
+      value: {
+        variant: "passed",
+        findingRefs: [],
+        pad: "\u20AC".repeat(22_000),
+      },
+    },
+  };
+  assert.ok(
+    contracts.checkRules(multibyteOverLimit).some((v) => v.rule === "fact-data" && v.what.includes("65536")),
+    "multibyte UTF-8 payload over 65536 bytes must fail fact-data byte limit",
+  );
+});
+
+// Why: callers must not be able to run a schema validator without the cross-field rules bound to its schemaId;
+// one exported entry point runs both, and tool input/output checks delegate to it.
+test("validateContract and tool validators run schema and rules together so empty searches cannot bypass evidence-read-mode", () => {
+  const emptyBySchema = contracts.validateContract("urn:factory:tools:EvidenceReadInput:1", {});
+  assert.equal(emptyBySchema.ok, false);
+  assert.deepEqual(
+    emptyBySchema.violations.map((v) => v.rule),
+    ["evidence-read-mode"],
+  );
+
+  const emptyByTool = contracts.validateToolInput("evidence_read", {});
+  assert.equal(emptyByTool.ok, false);
+  assert.deepEqual(
+    emptyByTool.violations.map((v) => v.rule),
+    ["evidence-read-mode"],
+  );
+
+  const validByTool = contracts.validateToolInput("evidence_read", { itemId: "item-1", limit: 10 });
+  assert.equal(validByTool.ok, true);
+
+  const unknownSchema = contracts.validateContract("urn:factory:tools:NoSuchSchema:1", {});
+  assert.equal(unknownSchema.ok, false);
+  assert.ok(unknownSchema.schemaErrors.length > 0);
+
+  const unknownTool = contracts.validateToolInput("no_such_tool", {});
+  assert.equal(unknownTool.ok, false);
+  assert.ok(unknownTool.schemaErrors.length > 0);
+});
+
+// Why: user_confirmed must never be fabricated without an owner birth basis by a human or an effective cited
+// confirmation by a human, and accepted is restricted to suggestions across ledger entries, briefings, and pages.
+test("entry-standing rejects fabricated owner confirmation, non-human confirmers, and accepted on non-suggestions", () => {
+  const baseEntry: contracts.LedgerEntryView = {
+    ref: makeRef("ledger_entry", "ev-10"),
+    body: {
+      variant: "claim",
+      statement: "Cache is warm.",
+      evidence: [],
+      basis: { variant: "unverified", verifyBy: "Check cache metrics." },
+    },
+    producer: ACTOR_RUN,
+    observedAt: "2026-12-22T10:00:00.000Z",
+    committedAt: "2026-12-22T10:00:01.000Z",
+    standing: "user_confirmed",
+    disputed: false,
+    followUps: [],
+    labels: CLEAN_LABELS,
+  };
+
+  // Run's unverified claim with user_confirmed and no followUps
+  assert.deepEqual(
+    contracts.checkRules(baseEntry).map((v) => v.rule),
+    ["entry-standing"],
+  );
+
+  // Inside an EvidenceView page
+  const badPage: contracts.EvidenceView = { entries: [baseEntry], citations: [] };
+  assert.deepEqual(
+    contracts.checkRules(badPage).map((v) => v.rule),
+    ["entry-standing"],
+  );
+
+  // Ineffective owner confirmation
+  assert.deepEqual(
+    contracts
+      .checkRules({
+        ...baseEntry,
+        followUps: [
+          {
+            entryId: "ev-11",
+            relation: "confirms",
+            authority: "owner",
+            effective: false,
+            producer: ACTOR_OWNER,
+            observedAt: "2026-12-22T10:02:00.000Z",
+            citationId: "cite-1",
+          },
+        ],
+      })
+      .map((v) => v.rule),
+    ["entry-standing"],
+  );
+
+  // Owner confirmation missing citationId
+  assert.ok(
+    contracts
+      .checkRules({
+        ...baseEntry,
+        followUps: [
+          {
+            entryId: "ev-11",
+            relation: "confirms",
+            authority: "owner",
+            effective: true,
+            producer: ACTOR_OWNER,
+            observedAt: "2026-12-22T10:02:00.000Z",
+          },
+        ],
+      })
+      .some((v) => v.rule === "entry-standing"),
+  );
+
+  // Non-human confirmer on LedgerEntryView
+  assert.ok(
+    contracts
+      .checkRules({
+        ...baseEntry,
+        followUps: [
+          {
+            entryId: "ev-11",
+            relation: "confirms",
+            authority: "owner",
+            effective: true,
+            producer: ACTOR_RUN,
+            observedAt: "2026-12-22T10:02:00.000Z",
+            citationId: "cite-1",
+          },
+        ],
+      })
+      .some((v) => v.rule === "entry-standing"),
+  );
+
+  // Owner birth basis by a human passes with empty followUps
+  const ownerBirthEntry: contracts.LedgerEntryView = {
+    ...baseEntry,
+    body: {
+      variant: "decision",
+      statement: "Keep append-only entries.",
+      basis: { variant: "owner", citationId: "cite-1" },
+      rationale: "Owner directive.",
+      evidence: [],
+    },
+    producer: ACTOR_OWNER,
+    standing: "user_confirmed",
+    followUps: [],
+  };
+  assert.deepEqual(contracts.checkRules(ownerBirthEntry), []);
+
+  // accepted on a non-suggestion is rejected
+  const acceptedClaim: contracts.LedgerEntryView = {
+    ...baseEntry,
+    standing: "accepted",
+    followUps: [
+      {
+        entryId: "ev-11",
+        relation: "confirms",
+        authority: "owner",
+        effective: true,
+        producer: ACTOR_OWNER,
+        observedAt: "2026-12-22T10:02:00.000Z",
+        citationId: "cite-1",
+      },
+    ],
+  };
+  assert.deepEqual(
+    contracts.checkRules(acceptedClaim).map((v) => v.rule),
+    ["entry-standing"],
+  );
+
+  // accepted on a suggestion with effective cited human confirmation passes
+  const acceptedSuggestion: contracts.LedgerEntryView = {
+    ...baseEntry,
+    body: {
+      variant: "suggestion",
+      statement: "Add a cache metric.",
+      reason: "Makes cold starts visible.",
+      evidence: [],
+    },
+    standing: "accepted",
+    followUps: [
+      {
+        entryId: "ev-11",
+        relation: "confirms",
+        authority: "owner",
+        effective: true,
+        producer: ACTOR_OWNER,
+        observedAt: "2026-12-22T10:02:00.000Z",
+        citationId: "cite-1",
+      },
+    ],
+  };
+  assert.deepEqual(contracts.checkRules(acceptedSuggestion), []);
+
+  // Briefing: confirmedBy.actor must be human, and accepted is only for suggestions
+  const baseContext: contracts.WorkContext = {
+    projectId: PROJ_1,
+    itemRef: ITEM_1,
+    asOfRevision: "rev-1",
+    depth: "decisions",
+    status: "in_progress",
+    entries: [],
+    approvals: [],
+    omitted: [],
+    summaryRefs: [],
+    timelineRefs: [],
+    decisions: [],
+    artifactRefs: [],
+    sessionRefs: [],
+    pullRequestRefs: [],
+    checkIns: [],
+    adrRefs: [],
+    knowledgeRefs: [],
+    openThreads: [],
+    openSteers: [],
+    humanSteps: [],
+    linkedItems: [],
+    transcriptAvailability: [],
+    labels: CLEAN_LABELS,
+  };
+
+  const runConfirmedBrief: contracts.WorkContext = {
+    ...baseContext,
+    entries: [
+      {
+        ref: makeRef("ledger_entry", "ev-12"),
+        kind: "decision",
+        statement: "Ship it.",
+        standing: "user_confirmed",
+        disputed: false,
+        observedAt: "2026-12-22T10:00:00.000Z",
+        producer: ACTOR_RUN,
+        confirmedBy: {
+          entryId: "ev-13",
+          actor: ACTOR_RUN,
+          at: "2026-12-22T10:01:00.000Z",
+          citationId: "cite-1",
+        },
+      },
+    ],
+  };
+  assert.deepEqual(
+    contracts.checkRules(runConfirmedBrief).map((v) => v.rule),
+    ["entry-standing"],
+  );
+
+  const acceptedDecisionBrief: contracts.WorkContext = {
+    ...baseContext,
+    entries: [
+      {
+        ref: makeRef("ledger_entry", "ev-14"),
+        kind: "decision",
+        statement: "Ship it.",
+        standing: "accepted",
+        disputed: false,
+        observedAt: "2026-12-22T10:00:00.000Z",
+        producer: ACTOR_RUN,
+        confirmedBy: {
+          entryId: "ev-15",
+          actor: ACTOR_OWNER,
+          at: "2026-12-22T10:01:00.000Z",
+          citationId: "cite-1",
+        },
+      },
+    ],
+  };
+  assert.deepEqual(
+    contracts.checkRules(acceptedDecisionBrief).map((v) => v.rule),
+    ["entry-standing"],
+  );
+});
+
+// Why: reported observations must carry only what a run may report (no facts, no verified or owner basis),
+// and producer, classification and body must remain compatible on both Observation input and LedgerEntryView read.
+test("observation-origin enforces producer, classification, and body compatibility on observations and ledger reads", () => {
+  const baseObservation: contracts.Observation = {
+    projectId: PROJ_1,
+    evidenceId: "ev-20",
+    producer: ACTOR_RUN,
+    causation: { variant: "request", requestId: "req-1", correlationId: "corr-1" },
+    observedAt: "2026-12-22T10:00:00.000Z",
+    schemaId: "urn:factory:evidence:EvidenceBody:1",
+    digest: `sha256:${"a".repeat(64)}`,
+    classification: "reported",
+    content: {
+      schemaId: "urn:factory:evidence:EvidenceBody:1",
+      value: {
+        variant: "inline",
+        data: {
+          variant: "claim",
+          statement: "Tests passed.",
+          basis: { variant: "reported" },
+          evidence: [{ variant: "citation", citationId: "cite-1" }],
+        },
+      },
+      labels: CLEAN_LABELS,
+      provenanceRef: "prov-1",
+      disclosureScopeRef: "ds-1",
+    },
+  };
+  assert.deepEqual(contracts.checkRules(baseObservation), []);
+
+  const reportedFact: contracts.Observation = {
+    ...baseObservation,
+    content: {
+      ...baseObservation.content,
+      value: {
+        variant: "inline",
+        data: {
+          variant: "fact",
+          statement: "Gate passed.",
+          factType: "gate_assessed",
+          subjectId: "item-1",
+          outcome: "passed",
+          evidence: [],
+        },
+      },
+    },
+  };
+  assert.deepEqual(
+    contracts.checkRules(reportedFact).map((v) => v.rule),
+    ["observation-origin"],
+  );
+
+  const reportedOwnerBasis: contracts.Observation = {
+    ...baseObservation,
+    content: {
+      ...baseObservation.content,
+      value: {
+        variant: "inline",
+        data: {
+          variant: "claim",
+          statement: "Owner approved.",
+          basis: { variant: "owner", citationId: "cite-1" },
+          evidence: [],
+        },
+      },
+    },
+  };
+  assert.deepEqual(
+    contracts.checkRules(reportedOwnerBasis).map((v) => v.rule),
+    ["observation-origin"],
+  );
+
+  const reportedVerifiedBasis: contracts.Observation = {
+    ...baseObservation,
+    content: {
+      ...baseObservation.content,
+      value: {
+        variant: "inline",
+        data: {
+          variant: "claim",
+          statement: "Verified check.",
+          basis: { variant: "verified", checkId: "chk-1" },
+          evidence: [],
+        },
+      },
+    },
+  };
+  assert.deepEqual(
+    contracts.checkRules(reportedVerifiedBasis).map((v) => v.rule),
+    ["observation-origin"],
+  );
+
+  const observedOwnerBasis: contracts.Observation = {
+    ...baseObservation,
+    producer: { instanceId: "inst-1", actorId: "gate", kind: "service" },
+    classification: "observed",
+    content: reportedOwnerBasis.content,
+  };
+  assert.deepEqual(
+    contracts.checkRules(observedOwnerBasis).map((v) => v.rule),
+    ["observation-origin"],
+  );
+
+  const runFactOnRead: contracts.LedgerEntryView = {
+    ref: makeRef("ledger_entry", "ev-21"),
+    body: {
+      variant: "fact",
+      statement: "Fabricated gate pass.",
+      factType: "gate_assessed",
+      subjectId: "item-1",
+      outcome: "passed",
+      evidence: [],
+    },
+    producer: ACTOR_RUN,
+    observedAt: "2026-12-22T10:00:00.000Z",
+    committedAt: "2026-12-22T10:00:01.000Z",
+    disputed: false,
+    followUps: [],
+    labels: CLEAN_LABELS,
+  };
+  assert.deepEqual(
+    contracts.checkRules(runFactOnRead).map((v) => v.rule),
+    ["observation-origin"],
+  );
+
+  const runVerifiedOnRead: contracts.LedgerEntryView = {
+    ...runFactOnRead,
+    body: {
+      variant: "claim",
+      statement: "Fabricated verified claim.",
+      basis: { variant: "verified", checkId: "chk-1" },
+      evidence: [],
+    },
+    standing: "verified",
+  };
+  assert.deepEqual(
+    contracts.checkRules(runVerifiedOnRead).map((v) => v.rule),
+    ["observation-origin"],
+  );
+
+  const runOwnerBasisOnRead: contracts.LedgerEntryView = {
+    ...runFactOnRead,
+    body: {
+      variant: "decision",
+      statement: "Fabricated owner decision.",
+      basis: { variant: "owner", citationId: "cite-1" },
+      rationale: "Claimed owner.",
+      evidence: [],
+    },
+    standing: "reported",
+  };
+  assert.deepEqual(
+    contracts.checkRules(runOwnerBasisOnRead).map((v) => v.rule),
+    ["observation-origin"],
+  );
+});
+
+// Why: a read ledger entry's labels must never be weaker than any ref or nested value it contains, and a
+// quoted_third_party citation must always be labelled untrusted.
+test("evidence-labels-retained rejects label loss on LedgerEntryView and clean labels on quoted_third_party citations", () => {
+  const sensitiveLabels: contracts.Labels = {
+    untrusted: false,
+    sensitive: true,
+    uSources: [],
+    sSources: ["src-secret"],
+  };
+  const untrustedLabels: contracts.Labels = {
+    untrusted: true,
+    sensitive: false,
+    uSources: ["prov-2"],
+    sSources: [],
+  };
+
+  const entryDroppingEvidenceLabel: contracts.LedgerEntryView = {
+    ref: makeRef("ledger_entry", "ev-30"),
+    body: {
+      variant: "claim",
+      statement: "Checked artifact output.",
+      basis: { variant: "reported" },
+      evidence: [
+        {
+          variant: "object",
+          ref: {
+            ...makeRef("artifact", "art-secret", "urn:factory:common:Text:1"),
+            labels: sensitiveLabels,
+          },
+        },
+      ],
+    },
+    producer: ACTOR_RUN,
+    observedAt: "2026-12-22T10:00:00.000Z",
+    committedAt: "2026-12-22T10:00:01.000Z",
+    standing: "reported",
+    disputed: false,
+    followUps: [],
+    labels: CLEAN_LABELS,
+  };
+  assert.deepEqual(
+    contracts.checkRules(entryDroppingEvidenceLabel).map((v) => v.rule),
+    ["evidence-labels-retained"],
+  );
+
+  const entryDroppingRefLabel: contracts.LedgerEntryView = {
+    ...entryDroppingEvidenceLabel,
+    ref: { ...makeRef("ledger_entry", "ev-31"), labels: untrustedLabels },
+    body: {
+      variant: "claim",
+      statement: "Unverified claim.",
+      basis: { variant: "unverified", verifyBy: "Run check." },
+      evidence: [],
+    },
+    standing: "unverified",
+    labels: CLEAN_LABELS,
+  };
+  assert.deepEqual(
+    contracts.checkRules(entryDroppingRefLabel).map((v) => v.rule),
+    ["evidence-labels-retained"],
+  );
+
+  const entryRetainingLabel: contracts.LedgerEntryView = {
+    ...entryDroppingEvidenceLabel,
+    labels: sensitiveLabels,
+  };
+  assert.deepEqual(contracts.checkRules(entryRetainingLabel), []);
+
+  const cleanThirdPartyCitation: contracts.Citation = {
+    citationId: "cite-30",
+    projectId: PROJ_1,
+    kind: "quoted_third_party",
+    channel: "tracker",
+    text: "Pasted issue text.",
+    textDigest: `sha256:${"b".repeat(64)}`,
+    receivedAt: "2026-12-22T10:00:00.000Z",
+    actor: { instanceId: "inst-1", actorId: "linear-1", kind: "connector" },
+    labels: CLEAN_LABELS,
+    provenanceRef: "prov-2",
+  };
+  assert.deepEqual(
+    contracts.checkRules(cleanThirdPartyCitation).map((v) => v.rule),
+    ["evidence-labels-retained"],
+  );
+
+  const untrustedThirdPartyCitation: contracts.Citation = {
+    ...cleanThirdPartyCitation,
+    labels: untrustedLabels,
+  };
+  assert.deepEqual(contracts.checkRules(untrustedThirdPartyCitation), []);
+});
+
+// Why: an EvidenceView page returning an interpretation must carry its matching citation, and the
+// interpretation's quote must appear verbatim inside that citation's text.
+test("interpretation-citation requires every interpretation on an EvidenceView page to carry its citation with an exact quote", () => {
+  const citation: contracts.Citation = {
+    citationId: "cite-40",
+    projectId: PROJ_1,
+    kind: "owner_verbatim",
+    channel: "cli",
+    text: "Keep every derived decision tied to exact words.",
+    textDigest: `sha256:${"c".repeat(64)}`,
+    receivedAt: "2026-12-22T10:00:00.000Z",
+    actor: ACTOR_OWNER,
+    labels: CLEAN_LABELS,
+    provenanceRef: "prov-1",
+  };
+  const entry: contracts.LedgerEntryView = {
+    ref: makeRef("ledger_entry", "ev-40"),
+    body: {
+      variant: "interpretation",
+      statement: "Decisions trace back to exact words.",
+      basis: { variant: "reported" },
+      citationId: "cite-40",
+      quote: "exact words",
+      evidence: [{ variant: "citation", citationId: "cite-40", quote: "exact words" }],
+    },
+    producer: ACTOR_RUN,
+    observedAt: "2026-12-22T10:01:00.000Z",
+    committedAt: "2026-12-22T10:01:01.000Z",
+    standing: "reported",
+    disputed: false,
+    followUps: [],
+    labels: CLEAN_LABELS,
+  };
+
+  assert.equal(contracts.validateToolOutput("evidence_read", { entries: [entry], citations: [citation] }).ok, true);
+
+  const missingCitation = contracts.validateToolOutput("evidence_read", { entries: [entry], citations: [] });
+  assert.equal(missingCitation.ok, false);
+  assert.deepEqual(
+    missingCitation.violations.map((v) => v.rule),
+    ["interpretation-citation"],
+  );
+
+  const alteredQuote = contracts.validateToolOutput("evidence_read", {
+    entries: [{ ...entry, body: { ...entry.body, quote: "Exact Words" } }],
+    citations: [citation],
+  });
+  assert.equal(alteredQuote.ok, false);
+  assert.deepEqual(
+    alteredQuote.violations.map((v) => v.rule),
+    ["interpretation-citation"],
+  );
+});
+
+// Why: a reported entry must carry at least one evidence item and an unverified entry must carry a non-blank
+// verifyBy on both stored EvidenceBody and input RecordEvidenceInput shapes (including through evidenceKey).
+test("evidence-basis and schemas require evidence on reported entries and non-blank verifyBy on unverified entries", () => {
+  const reportedNoEvidenceStored: contracts.EvidenceBody = {
+    variant: "claim",
+    statement: "Tests passed.",
+    basis: { variant: "reported" },
+    evidence: [],
+  };
+  assert.deepEqual(
+    contracts.checkRules(reportedNoEvidenceStored).map((v) => v.rule),
+    ["evidence-basis"],
+  );
+
+  const reportedNoEvidenceInput: contracts.RecordEvidenceInput = {
+    variant: "claim",
+    statement: "Tests passed.",
+    basis: { variant: "reported" },
+    evidence: [],
+  };
+  const checkedInput = contracts.validateToolInput("record_evidence", reportedNoEvidenceInput);
+  assert.equal(checkedInput.ok, false);
+  assert.deepEqual(
+    checkedInput.violations.map((v) => v.rule),
+    ["evidence-basis"],
+  );
+  assert.throws(
+    () =>
+      evidenceKey({
+        projectId: PROJ_1,
+        assignmentId: "asgn-1" as contracts.AssignmentId,
+        logicalTurnSeq: 1 as contracts.TurnSeq,
+        input: reportedNoEvidenceInput,
+      }),
+    InvalidEvidenceKey,
+  );
+
+  const blankVerifyByStored: contracts.EvidenceBody = {
+    variant: "claim",
+    statement: "May need retry.",
+    basis: { variant: "unverified", verifyBy: "   \t\n  " },
+    evidence: [],
+  };
+  assert.equal(contracts.validateEvidenceBody(blankVerifyByStored), false);
+
+  const blankVerifyByInput: contracts.RecordEvidenceInput = {
+    variant: "claim",
+    statement: "May need retry.",
+    basis: { variant: "unverified", verifyBy: "   " },
+    evidence: [],
+  };
+  assert.equal(contracts.validateToolInput("record_evidence", blankVerifyByInput).ok, false);
+  assert.throws(
+    () =>
+      evidenceKey({
+        projectId: PROJ_1,
+        assignmentId: "asgn-1" as contracts.AssignmentId,
+        logicalTurnSeq: 1 as contracts.TurnSeq,
+        input: blankVerifyByInput,
+      }),
+    InvalidEvidenceKey,
   );
 });

@@ -15,17 +15,10 @@ import type { ApprovalStepScope } from "../generated/types/security/ApprovalStep
 import type { StepTarget } from "../generated/types/security/StepTarget.ts";
 import type { RecordEvidenceInput } from "../generated/types/tools/RecordEvidenceInput.ts";
 import { validateCommandReceiptKey } from "../generated/validators/commands.js";
-import {
-  validateAttemptId,
-  validateId,
-  validateInstant,
-  validateLabels,
-  validateLogicalTurn,
-} from "../generated/validators/common.js";
+import { validateAttemptId, validateId, validateInstant, validateLogicalTurn } from "../generated/validators/common.js";
 import { validateApprovalStepScope } from "../generated/validators/security.js";
-import { validateRecordEvidenceInput } from "../generated/validators/tools.js";
 import { canonicalJson, type JsonValue, plainJson } from "./canonical.ts";
-import { checkRules } from "./rules.ts";
+import { validateContract } from "./validate.ts";
 
 export type { CommandReceiptKey } from "../generated/types/commands/CommandReceiptKey.ts";
 /** `sha256:` and 64 lowercase hex digits (the common Digest schema). */
@@ -269,9 +262,11 @@ export function evidenceKey(call: EvidenceKeyInput): EvidenceKey {
   const body = snapshot.input;
   if (body === undefined) {
     issues.push("/ must have required property 'input'");
-  } else if (!validateRecordEvidenceInput(body)) {
-    for (const e of validateRecordEvidenceInput.errors ?? []) {
-      issues.push(`/input${e.instancePath} ${e.message ?? "is invalid"}`);
+  } else {
+    const checkedInput = validateContract(RECORD_EVIDENCE_SCHEMA, body);
+    if (!checkedInput.ok) {
+      for (const e of checkedInput.schemaErrors) issues.push(`/input${e.startsWith("/") ? e : ` ${e}`}`);
+      for (const v of checkedInput.violations) issues.push(`/input${v.path} ${v.what}`);
     }
   }
 
@@ -288,10 +283,10 @@ export function evidenceKey(call: EvidenceKeyInput): EvidenceKey {
     issues.push("/generation must be a non-negative safe integer");
   }
   if (snapshot.labels !== undefined) {
-    if (!validateLabels(snapshot.labels)) {
-      issues.push("/labels must be a valid Labels object");
-    } else {
-      for (const v of checkRules(snapshot.labels)) issues.push(`/labels${v.path} ${v.what}`);
+    const checkedLabels = validateContract("urn:factory:common:Labels:1", snapshot.labels);
+    if (!checkedLabels.ok) {
+      for (const e of checkedLabels.schemaErrors) issues.push(`/labels${e.startsWith("/") ? e : ` ${e}`}`);
+      for (const v of checkedLabels.violations) issues.push(`/labels${v.path} ${v.what}`);
     }
   }
   if (snapshot.provenanceRef !== undefined && !validateId(snapshot.provenanceRef)) {

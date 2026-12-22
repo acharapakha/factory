@@ -23,7 +23,13 @@
           },
           "citationId": "cite-1",
           "quote": "exact words",
-          "evidence": []
+          "evidence": [
+            {
+              "variant": "citation",
+              "citationId": "cite-1",
+              "quote": "exact words"
+            }
+          ]
         },
         "producer": {
           "instanceId": "inst-1",

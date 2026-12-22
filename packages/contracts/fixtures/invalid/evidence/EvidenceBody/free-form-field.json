@@ -5,7 +5,12 @@
     "basis": {
       "variant": "reported"
     },
-    "evidence": [],
+    "evidence": [
+      {
+        "variant": "citation",
+        "citationId": "cite-1"
+      }
+    ],
     "verdict": "pass"
   },
   "rejectedBy": "schema"

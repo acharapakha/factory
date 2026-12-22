@@ -57,7 +57,7 @@ properties:
         observedAt: { $ref: "urn:factory:common:Instant:1" }
         producer: { $ref: "urn:factory:common:ActorRef:1" }
         rationale: { type: string, minLength: 1, maxLength: 4000 }
-        verifyBy: { type: string, maxLength: 4000 }
+        verifyBy: { type: string, minLength: 1, maxLength: 4000, pattern: "\\S" }
         quote: { type: string, minLength: 1, maxLength: 2000 }
         citationId: { $ref: "urn:factory:common:Id:1" }
         confirmedBy:

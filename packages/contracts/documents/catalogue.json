@@ -335,7 +335,7 @@
       "family": "evidence",
       "name": "EvidenceBasis",
       "major": 1,
-      "digest": "sha256:803e77ef043801732045c34729e4ebd33ab8fd6316b5672698f4f3082f6d32f3"
+      "digest": "sha256:693d926f466874cebb11238015bb241671d26b0844f4ee751773428fabb717db"
     },
     "urn:factory:evidence:EvidenceBody:1": {
       "family": "evidence",
@@ -371,7 +371,7 @@
       "family": "evidence",
       "name": "WorkContext",
       "major": 1,
-      "digest": "sha256:a8cfbce47c9b15ae58ea113cdeed1595afc04756f0b126450bc84db78325b678"
+      "digest": "sha256:4d7810f3264f402105314d14938f28108312e2117c1e79f38f49fe21b4d8e62b"
     },
     "urn:factory:evidence:WorkSummary:1": {
       "family": "evidence",
@@ -1499,7 +1499,7 @@
       "family": "tools",
       "name": "RecordEvidenceBasis",
       "major": 1,
-      "digest": "sha256:cfb7e9c5a06ec77025f43f26b1da74eee05091f8a5bac6658b292c7aa1ab8f62"
+      "digest": "sha256:8deac934f3eb15b37559ebee0aa8f2feba0d1484f46587d34072cd8884348900"
     },
     "urn:factory:tools:RecordEvidenceInput:1": {
       "family": "tools",
@@ -3214,7 +3214,7 @@
       "inputSchemaId": "urn:factory:tools:GetWorkContextInput:1",
       "inputDigest": "sha256:b2024865ed074fbdf35c747e5a1e3c5df10d5428077a05a2493271790ef2a35f",
       "outputSchemaId": "urn:factory:evidence:WorkContext:1",
-      "outputDigest": "sha256:a8cfbce47c9b15ae58ea113cdeed1595afc04756f0b126450bc84db78325b678",
+      "outputDigest": "sha256:4d7810f3264f402105314d14938f28108312e2117c1e79f38f49fe21b4d8e62b",
       "outageSafe": false
     },
     {
@@ -3249,14 +3249,17 @@
     "event-correlation",
     "event-labels-retained",
     "event-version-consistent",
+    "evidence-basis",
     "evidence-labels-retained",
     "evidence-read-mode",
+    "fact-data",
     "fence-advances",
     "final-check-result",
     "ids-distinct",
     "instance-consistent",
     "intake-disposition",
     "intake-source-bound",
+    "interpretation-citation",
     "keys-distinct",
     "lineage-grant-bound",
     "link-not-self",

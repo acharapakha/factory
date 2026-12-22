@@ -13,7 +13,7 @@ oneOf:
     required: [variant, verifyBy]
     properties:
       variant: { const: unverified }
-      verifyBy: { type: string, maxLength: 4000 }
+      verifyBy: { type: string, minLength: 1, maxLength: 4000, pattern: "\\S" }
   - type: object
     additionalProperties: false
     required: [variant]
