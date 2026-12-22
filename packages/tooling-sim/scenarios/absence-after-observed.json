@@ -66,6 +66,7 @@
     {
       "i": "auth",
       "e": "dispatch_requested",
+      "g": { "fresh_dispatch": true },
       "expect": "rechecking"
     },
     {
@@ -178,6 +179,7 @@
     {
       "i": "auth2",
       "e": "dispatch_requested",
+      "g": { "fresh_dispatch": true },
       "expect": "rechecking"
     },
     {
