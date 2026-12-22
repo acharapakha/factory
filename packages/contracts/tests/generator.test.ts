@@ -141,6 +141,21 @@ test("the generated validators accept the valid fixtures and reject each invalid
   }
 });
 
+// Why: an instance names the shape it carries; if its schemaId could name another shape, a value
+// encoded in one schema would pass as another, so the instance must accept only its argument's ID.
+test("a generic instance's schemaId must be its argument's schema ID", () => {
+  const body = { value: "2026-12-22T10:00:00.000Z", sensitive: false };
+  const envelope = { requestId: "0b6f3c1e-8f0a-4c43-9a8e-2f7d5b1c9e10", probe: { variant: "none" }, labels: {} };
+  const own = { ...envelope, retryAfterMs: 0, body: { ...body, schemaId: "urn:factory:common:Instant:1" } };
+  assert.equal(validateEnvelope(own), true);
+  const other = { ...own, body: { ...body, schemaId: "urn:factory:common:Channel:1" } };
+  assert.equal(validateEnvelope(other), false);
+  assert.deepEqual(
+    validateEnvelope.errors?.map((e) => `${e.instancePath} ${e.keyword}`),
+    ["/body/schemaId const"],
+  );
+});
+
 // Why: freshness is the A5 §10 gate that stops hand edits and forgotten regenerations.
 test("a hand-edited, a missing and a stray generated file each fail freshness; generate repairs them", () => {
   withCopyOfSet((dir) => {

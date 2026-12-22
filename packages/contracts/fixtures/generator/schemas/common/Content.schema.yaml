@@ -7,3 +7,7 @@ required: [value, sensitive]
 properties:
   value: { x-factory-param: true, description: The parameter. }
   sensitive: { type: boolean }
+  schemaId:
+    description: The schema of the value; an instance pins it to its argument.
+    type: string
+    pattern: "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$"

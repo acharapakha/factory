@@ -657,7 +657,14 @@ const schema36 = {
   type: "object",
   additionalProperties: false,
   required: ["value", "sensitive"],
-  properties: { value: { $ref: "urn:factory:common:Instant:1" }, sensitive: { type: "boolean" } },
+  properties: {
+    value: { $ref: "urn:factory:common:Instant:1" },
+    sensitive: { type: "boolean" },
+    schemaId: {
+      description: "The schema of the value; an instance pins it to its argument.",
+      const: "urn:factory:common:Instant:1",
+    },
+  },
   title: "ContentOfInstant",
 };
 function validate23(
@@ -706,7 +713,7 @@ function validate23(
       errors++;
     }
     for (const key0 in data) {
-      if (!(key0 === "value" || key0 === "sensitive")) {
+      if (!(key0 === "value" || key0 === "sensitive" || key0 === "schemaId")) {
         const err2 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -788,8 +795,25 @@ function validate23(
         errors++;
       }
     }
+    if (data.schemaId !== undefined) {
+      if ("urn:factory:common:Instant:1" !== data.schemaId) {
+        const err7 = {
+          instancePath: instancePath + "/schemaId",
+          schemaPath: "#/properties/schemaId/const",
+          keyword: "const",
+          params: { allowedValue: "urn:factory:common:Instant:1" },
+          message: "must be equal to constant",
+        };
+        if (vErrors === null) {
+          vErrors = [err7];
+        } else {
+          vErrors.push(err7);
+        }
+        errors++;
+      }
+    }
   } else {
-    const err7 = {
+    const err8 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -797,9 +821,9 @@ function validate23(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err7];
+      vErrors = [err8];
     } else {
-      vErrors.push(err7);
+      vErrors.push(err8);
     }
     errors++;
   }

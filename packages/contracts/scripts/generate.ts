@@ -58,6 +58,17 @@ function genericOf(node: JsonObject): { readonly of: string; readonly arg: strin
   return isObject(g) && typeof g.of === "string" && typeof g.arg === "string" ? { of: g.of, arg: g.arg } : undefined;
 }
 
+/**
+ * An instance names the shape it carries: a template's own `schemaId` becomes `const: <arg>` (its
+ * description kept), so a value encoded in one schema cannot pass as another.
+ */
+function pinSchemaId(body: JsonObject, arg: string): JsonObject {
+  const own = isObject(body.properties) ? body.properties.schemaId : undefined;
+  if (!isObject(body.properties) || !isObject(own)) return body;
+  const description = typeof own.description === "string" ? { description: own.description } : {};
+  return { ...body, properties: { ...body.properties, schemaId: { ...description, const: arg } } };
+}
+
 function argName(file: string, arg: string): string {
   const p = parseId(arg);
   if (p === undefined) throw new GenerationError(`${file}: ${arg} is not a schema URN`);
@@ -69,8 +80,8 @@ function argName(file: string, arg: string): string {
  * - a generic (`x-factory-generic: { of: <Template>, arg: <id> }`) becomes a `$ref` to the concrete closed
  *   schema `urn:factory:<template family>:<Template>Of<Arg>:<template major>`, which is the template with
  *   its `x-factory-param` node replaced by `$ref: <arg>`, and each common Ref in it inlined with
- *   `schemaId` pinned to `<arg>`, so a reference cannot stand in for another shape. Templates themselves
- *   are not published;
+ *   `schemaId` pinned to `<arg>`, so a reference cannot stand in for another shape; the template's own
+ *   `schemaId`, if it has one, is pinned to `<arg>` too. Templates themselves are not published;
  * - a declared map (`x-factory-map` with `additionalProperties: <value>`) becomes
  *   `patternProperties: { <key>: <value> }` with `additionalProperties: false`;
  * - an open enum (`x-factory-open`) keeps its known members as `x-extensible-enum`, the form oasdiff
@@ -104,7 +115,7 @@ export function expand(schemas: readonly Authored[]): Authored[] {
         if (node["x-factory-param"] === true) return { $ref: arg };
         return (typeof node.$ref === "string" ? refTo(node.$ref, arg) : undefined) ?? node;
       });
-      instances.set(id, { ...template, name, schema: { ...body, $id: id, title: name } });
+      instances.set(id, { ...template, name, schema: { ...pinSchemaId(body, arg), $id: id, title: name } });
     }
     return id;
   };

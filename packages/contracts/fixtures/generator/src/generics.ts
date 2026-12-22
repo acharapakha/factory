@@ -3,4 +3,5 @@
 export interface Content<T> {
   value: T;
   sensitive: boolean;
+  schemaId?: string;
 }
