@@ -4180,21 +4180,15 @@ const schema71 = {
   title: "HumanStepRefusal",
   $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
   description:
-    "Typed refusal returned when a human step cannot be opened or joined, covering unsupported steps, invalid parameters, detected secrets and prior owner cancellation.",
+    "Typed refusal returned when a human step cannot be opened or joined, covering unsupported steps, invalid parameters, detected secrets and prior owner cancellation. Carries closed codes only, with no free text; the message is rendered where it is shown.",
   type: "object",
   additionalProperties: false,
-  required: ["refused", "reason", "message"],
+  required: ["refused", "reason"],
   properties: {
     refused: { const: true },
     reason: {
       type: "string",
       enum: ["unsupported_step", "invalid_parameters", "secret_detected", "declined_by_owner"],
-    },
-    message: {
-      type: "string",
-      minLength: 1,
-      maxLength: 500,
-      pattern: "^[^\\u0000-\\u001F\\u007F-\\u009F\\u061C\\u200E\\u200F\\u2028-\\u202E\\u2066-\\u2069]+$",
     },
   },
 };
@@ -4410,29 +4404,31 @@ function validate38(
                 }
                 errors++;
               }
-              if (data3.message === undefined) {
-                const err11 = {
-                  instancePath: instancePath + "/refusal",
-                  schemaPath: "urn:factory:human-desk:HumanStepRefusal:1/required",
-                  keyword: "required",
-                  params: { missingProperty: "message" },
-                  message: "must have required property '" + "message" + "'",
-                };
-                if (vErrors === null) {
-                  vErrors = [err11];
-                } else {
-                  vErrors.push(err11);
-                }
-                errors++;
-              }
               for (const key2 in data3) {
-                if (!(key2 === "refused" || key2 === "reason" || key2 === "message")) {
-                  const err12 = {
+                if (!(key2 === "refused" || key2 === "reason")) {
+                  const err11 = {
                     instancePath: instancePath + "/refusal",
                     schemaPath: "urn:factory:human-desk:HumanStepRefusal:1/additionalProperties",
                     keyword: "additionalProperties",
                     params: { additionalProperty: key2 },
                     message: "must NOT have additional properties",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err11];
+                  } else {
+                    vErrors.push(err11);
+                  }
+                  errors++;
+                }
+              }
+              if (data3.refused !== undefined) {
+                if (true !== data3.refused) {
+                  const err12 = {
+                    instancePath: instancePath + "/refusal/refused",
+                    schemaPath: "urn:factory:human-desk:HumanStepRefusal:1/properties/refused/const",
+                    keyword: "const",
+                    params: { allowedValue: true },
+                    message: "must be equal to constant",
                   };
                   if (vErrors === null) {
                     vErrors = [err12];
@@ -4442,27 +4438,10 @@ function validate38(
                   errors++;
                 }
               }
-              if (data3.refused !== undefined) {
-                if (true !== data3.refused) {
-                  const err13 = {
-                    instancePath: instancePath + "/refusal/refused",
-                    schemaPath: "urn:factory:human-desk:HumanStepRefusal:1/properties/refused/const",
-                    keyword: "const",
-                    params: { allowedValue: true },
-                    message: "must be equal to constant",
-                  };
-                  if (vErrors === null) {
-                    vErrors = [err13];
-                  } else {
-                    vErrors.push(err13);
-                  }
-                  errors++;
-                }
-              }
               if (data3.reason !== undefined) {
                 let data5 = data3.reason;
                 if (typeof data5 !== "string") {
-                  const err14 = {
+                  const err13 = {
                     instancePath: instancePath + "/refusal/reason",
                     schemaPath: "urn:factory:human-desk:HumanStepRefusal:1/properties/reason/type",
                     keyword: "type",
@@ -4470,9 +4449,9 @@ function validate38(
                     message: "must be string",
                   };
                   if (vErrors === null) {
-                    vErrors = [err14];
+                    vErrors = [err13];
                   } else {
-                    vErrors.push(err14);
+                    vErrors.push(err13);
                   }
                   errors++;
                 }
@@ -4484,7 +4463,7 @@ function validate38(
                     data5 === "declined_by_owner"
                   )
                 ) {
-                  const err15 = {
+                  const err14 = {
                     instancePath: instancePath + "/refusal/reason",
                     schemaPath: "urn:factory:human-desk:HumanStepRefusal:1/properties/reason/enum",
                     keyword: "enum",
@@ -4492,85 +4471,15 @@ function validate38(
                     message: "must be equal to one of the allowed values",
                   };
                   if (vErrors === null) {
-                    vErrors = [err15];
+                    vErrors = [err14];
                   } else {
-                    vErrors.push(err15);
-                  }
-                  errors++;
-                }
-              }
-              if (data3.message !== undefined) {
-                let data6 = data3.message;
-                if (typeof data6 === "string") {
-                  if (func6(data6) > 500) {
-                    const err16 = {
-                      instancePath: instancePath + "/refusal/message",
-                      schemaPath: "urn:factory:human-desk:HumanStepRefusal:1/properties/message/maxLength",
-                      keyword: "maxLength",
-                      params: { limit: 500 },
-                      message: "must NOT have more than 500 characters",
-                    };
-                    if (vErrors === null) {
-                      vErrors = [err16];
-                    } else {
-                      vErrors.push(err16);
-                    }
-                    errors++;
-                  }
-                  if (func6(data6) < 1) {
-                    const err17 = {
-                      instancePath: instancePath + "/refusal/message",
-                      schemaPath: "urn:factory:human-desk:HumanStepRefusal:1/properties/message/minLength",
-                      keyword: "minLength",
-                      params: { limit: 1 },
-                      message: "must NOT have fewer than 1 characters",
-                    };
-                    if (vErrors === null) {
-                      vErrors = [err17];
-                    } else {
-                      vErrors.push(err17);
-                    }
-                    errors++;
-                  }
-                  if (!pattern32.test(data6)) {
-                    const err18 = {
-                      instancePath: instancePath + "/refusal/message",
-                      schemaPath: "urn:factory:human-desk:HumanStepRefusal:1/properties/message/pattern",
-                      keyword: "pattern",
-                      params: {
-                        pattern:
-                          "^[^\\u0000-\\u001F\\u007F-\\u009F\\u061C\\u200E\\u200F\\u2028-\\u202E\\u2066-\\u2069]+$",
-                      },
-                      message:
-                        'must match pattern "' +
-                        "^[^\\u0000-\\u001F\\u007F-\\u009F\\u061C\\u200E\\u200F\\u2028-\\u202E\\u2066-\\u2069]+$" +
-                        '"',
-                    };
-                    if (vErrors === null) {
-                      vErrors = [err18];
-                    } else {
-                      vErrors.push(err18);
-                    }
-                    errors++;
-                  }
-                } else {
-                  const err19 = {
-                    instancePath: instancePath + "/refusal/message",
-                    schemaPath: "urn:factory:human-desk:HumanStepRefusal:1/properties/message/type",
-                    keyword: "type",
-                    params: { type: "string" },
-                    message: "must be string",
-                  };
-                  if (vErrors === null) {
-                    vErrors = [err19];
-                  } else {
-                    vErrors.push(err19);
+                    vErrors.push(err14);
                   }
                   errors++;
                 }
               }
             } else {
-              const err20 = {
+              const err15 = {
                 instancePath: instancePath + "/refusal",
                 schemaPath: "urn:factory:human-desk:HumanStepRefusal:1/type",
                 keyword: "type",
@@ -4578,15 +4487,15 @@ function validate38(
                 message: "must be object",
               };
               if (vErrors === null) {
-                vErrors = [err20];
+                vErrors = [err15];
               } else {
-                vErrors.push(err20);
+                vErrors.push(err15);
               }
               errors++;
             }
           }
         } else {
-          const err21 = {
+          const err16 = {
             instancePath,
             schemaPath: "#/oneOf/1/type",
             keyword: "type",
@@ -4594,9 +4503,9 @@ function validate38(
             message: "must be object",
           };
           if (vErrors === null) {
-            vErrors = [err21];
+            vErrors = [err16];
           } else {
-            vErrors.push(err21);
+            vErrors.push(err16);
           }
           errors++;
         }
@@ -4604,7 +4513,7 @@ function validate38(
           props0 = true;
         }
       } else {
-        const err22 = {
+        const err17 = {
           instancePath,
           schemaPath: "#/discriminator",
           keyword: "discriminator",
@@ -4612,14 +4521,14 @@ function validate38(
           message: 'value of tag "variant" must be in oneOf',
         };
         if (vErrors === null) {
-          vErrors = [err22];
+          vErrors = [err17];
         } else {
-          vErrors.push(err22);
+          vErrors.push(err17);
         }
         errors++;
       }
     } else {
-      const err23 = {
+      const err18 = {
         instancePath,
         schemaPath: "#/discriminator",
         keyword: "discriminator",
@@ -4627,14 +4536,14 @@ function validate38(
         message: 'tag "variant" must be string',
       };
       if (vErrors === null) {
-        vErrors = [err23];
+        vErrors = [err18];
       } else {
-        vErrors.push(err23);
+        vErrors.push(err18);
       }
       errors++;
     }
   } else {
-    const err24 = {
+    const err19 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -4642,9 +4551,9 @@ function validate38(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err24];
+      vErrors = [err19];
     } else {
-      vErrors.push(err24);
+      vErrors.push(err19);
     }
     errors++;
   }
@@ -5409,11 +5318,12 @@ const schema80 = {
     "PRIVILEGED_KEY_UNCITED",
     "SETTINGS_VALIDATION_FAILED",
     "EMPTY_ACTIVE_BINDING",
+    "UNVERIFIED_CLOSING_EVIDENCE",
   ],
 };
-const pattern43 = new RegExp("^(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})$", "u");
-const pattern46 = new RegExp("^[a-z][a-z0-9-]{0,63}$", "u");
-const pattern47 = new RegExp("^[a-z][a-z0-9_]{0,63}(\\.[a-z][a-z0-9_]{0,63}){1,3}$", "u");
+const pattern42 = new RegExp("^(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})$", "u");
+const pattern45 = new RegExp("^[a-z][a-z0-9-]{0,63}$", "u");
+const pattern46 = new RegExp("^[a-z][a-z0-9_]{0,63}(\\.[a-z][a-z0-9_]{0,63}){1,3}$", "u");
 function validate45(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -5693,7 +5603,7 @@ function validate45(
     if (data.version !== undefined) {
       let data1 = data.version;
       if (typeof data1 === "string") {
-        if (!pattern43.test(data1)) {
+        if (!pattern42.test(data1)) {
           const err17 = {
             instancePath: instancePath + "/version",
             schemaPath: "#/properties/version/pattern",
@@ -5795,7 +5705,7 @@ function validate45(
     if (data.owner !== undefined) {
       let data4 = data.owner;
       if (typeof data4 === "string") {
-        if (!pattern46.test(data4)) {
+        if (!pattern45.test(data4)) {
           const err23 = {
             instancePath: instancePath + "/owner",
             schemaPath: "#/properties/owner/pattern",
@@ -5829,7 +5739,7 @@ function validate45(
     if (data.requiredScope !== undefined) {
       let data5 = data.requiredScope;
       if (typeof data5 === "string") {
-        if (!pattern47.test(data5)) {
+        if (!pattern46.test(data5)) {
           const err25 = {
             instancePath: instancePath + "/requiredScope",
             schemaPath: "#/properties/requiredScope/pattern",
@@ -6405,7 +6315,8 @@ function validate45(
               data18 === "INVARIANT_FLOOR_VIOLATION" ||
               data18 === "PRIVILEGED_KEY_UNCITED" ||
               data18 === "SETTINGS_VALIDATION_FAILED" ||
-              data18 === "EMPTY_ACTIVE_BINDING"
+              data18 === "EMPTY_ACTIVE_BINDING" ||
+              data18 === "UNVERIFIED_CLOSING_EVIDENCE"
             )
           ) {
             const err53 = {

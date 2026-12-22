@@ -5,17 +5,13 @@ $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
   Typed refusal returned when a human step cannot be opened or joined, covering unsupported steps,
-  invalid parameters, detected secrets and prior owner cancellation.
+  invalid parameters, detected secrets and prior owner cancellation. Carries closed codes only,
+  with no free text; the message is rendered where it is shown.
 type: object
 additionalProperties: false
-required: [refused, reason, message]
+required: [refused, reason]
 properties:
   refused: { const: true }
   reason:
     type: string
     enum: [unsupported_step, invalid_parameters, secret_detected, declined_by_owner]
-  message:
-    type: string
-    minLength: 1
-    maxLength: 500
-    pattern: '^[^\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]+$'

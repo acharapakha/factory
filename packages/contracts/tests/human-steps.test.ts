@@ -1,8 +1,10 @@
 // Human-step contract invariants: no recipe overlaps an agent effect class or explicit capability
 // until a broker/gateway lock exists, agent preparation rejects commands/links/checks/targets/assignees,
-// closing a step requires a stored met observation for the same step, identities are bound,
-// instructions enforce printable ASCII commands, https links, safe text and UTF-8 byte caps,
-// binding states and diagnosis codes are closed, and views enforce human assignment and pagination.
+// VerifiedHumanOutcome enforces shape-local invariants without capping history while recordStep owns
+// stored-observation lookup, identities are bound, refusals and cancel signals carry closed codes only,
+// schedules match settings bounds, instructions enforce printable ASCII commands, https links, safe text
+// and UTF-8 byte caps, binding states and diagnosis codes are closed, and views enforce human assignment
+// and pagination.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -11,19 +13,26 @@ import { test } from "node:test";
 import { parse } from "yaml";
 import {
   checkRules,
+  HTTP_STATUS,
   HUMAN_STEP_RECIPES,
   type HumanStepCapability,
   type SetupGuide,
   validateBindingFacts,
+  validateHumanStepCancelledSignal,
   validateHumanStepList,
   validateHumanStepPreparation,
+  validateHumanStepRefusal,
+  validateHumanStepRequest,
   validateHumanStepView,
   validateInstructions,
   validateObservationDiagnosis,
+  validateOpenStepResult,
   validateRecipeText,
   validateRecordStepRequest,
   validateRequestHumanStepInput,
   validateRequestHumanStepResult,
+  validateSettingsPatchForMachine,
+  validateSettingsPatchForProject,
   validateVerifiedHumanOutcome,
 } from "../src/index.ts";
 
@@ -260,39 +269,44 @@ test("SetupGuide accepts generated human-step shapes", async () => {
   assert.equal(observed.variant, "met");
 });
 
-// Why: a person's report is input, never proof; closing a step as done requires a stored "met"
-// observation belonging to this step, with distinct reference shapes for observations and reports.
-test("VerifiedHumanOutcome rejects substituted reports and requires a stored met observation for the same step", () => {
+// Why: a shape cannot look up what is stored, so recordStep must resolve verificationEvidenceRef against
+// stored observations of the same project and step and refuse with UNVERIFIED_CLOSING_EVIDENCE when
+// missing or when it refers to a report. Locally, VerifiedHumanOutcome enforces shape-local invariants
+// and references stored history by sequence number and count so long waits never invalidate closure.
+test("VerifiedHumanOutcome enforces shape-local invariants without history caps and recordStep declares UNVERIFIED_CLOSING_EVIDENCE", () => {
   const substitutedReport = {
     variant: "done",
     stepId: "hs-1",
     verificationEvidenceRef: "rep-1",
-    observationRefs: ["rep-1"],
-    reportRefs: ["rep-1"],
+    observationHistory: { lastSeq: 1, count: 1 },
+    reportHistory: { lastSeq: 1, count: 1 },
   };
-  assert.equal(validateVerifiedHumanOutcome(substitutedReport), false, "bare report ID must not close step as done");
+  assert.equal(validateVerifiedHumanOutcome(substitutedReport), false, "bare report ID must not validate");
 
   const metObs = {
     kind: "observation",
     stepId: "hs-1",
-    evidenceRef: "obs-1",
+    evidenceRef: "obs-120",
     result: "met",
     observedAt: "2026-12-22T10:10:00.000Z",
   };
-  const validDone = {
+  const longWaitDone = {
     variant: "done",
     stepId: "hs-1",
     verificationEvidenceRef: metObs,
-    observationRefs: [metObs],
-    reportRefs: [{ kind: "report", stepId: "hs-1", reportId: "rep-1" }],
+    observationHistory: { lastSeq: 120, count: 120 },
+    reportHistory: { lastSeq: 70, count: 70 },
   };
-  assert.equal(validateVerifiedHumanOutcome(validDone), true, "valid done outcome with met observation must pass");
-  assert.deepEqual(checkRules(validDone), []);
+  assert.equal(
+    validateVerifiedHumanOutcome(longWaitDone),
+    true,
+    "done outcome after >64 observations and >64 reports must validate",
+  );
+  assert.deepEqual(checkRules(longWaitDone), []);
 
   const unmetDone = {
-    ...validDone,
+    ...longWaitDone,
     verificationEvidenceRef: { ...metObs, result: "unmet" },
-    observationRefs: [{ ...metObs, result: "unmet" }],
   };
   assert.ok(
     checkRules(unmetDone).some((v) => v.rule === "human-step-verified"),
@@ -300,24 +314,40 @@ test("VerifiedHumanOutcome rejects substituted reports and requires a stored met
   );
 
   const foreignStepObs = {
-    ...validDone,
+    ...longWaitDone,
     verificationEvidenceRef: { ...metObs, stepId: "hs-other" },
-    observationRefs: [{ ...metObs, stepId: "hs-other" }],
   };
   assert.ok(
     checkRules(foreignStepObs).some((v) => v.rule === "human-step-verified"),
     "observation from another step must fail human-step-verified",
   );
 
-  const reportIdReused = {
-    ...validDone,
-    verificationEvidenceRef: { ...metObs, evidenceRef: "rep-1" },
-    observationRefs: [{ ...metObs, evidenceRef: "rep-1" }],
+  const inconsistentObsHistory = {
+    ...longWaitDone,
+    observationHistory: { lastSeq: 2, count: 5 },
   };
   assert.ok(
-    checkRules(reportIdReused).some((v) => v.rule === "human-step-verified"),
-    "reusing a report ID as observation evidenceRef must fail human-step-verified",
+    checkRules(inconsistentObsHistory).some((v) => v.rule === "human-step-verified"),
+    "observationHistory with lastSeq < count must fail human-step-verified",
   );
+
+  const inconsistentReportHistory = {
+    ...longWaitDone,
+    reportHistory: { lastSeq: 1, count: 0 },
+  };
+  assert.ok(
+    checkRules(inconsistentReportHistory).some((v) => v.rule === "human-step-verified"),
+    "reportHistory with count 0 and non-zero lastSeq must fail human-step-verified",
+  );
+
+  const recordDecl = parse(
+    readFileSync(join(PACKAGE, "temporal", "activities", "humanDesk.recordStep.v1.yaml"), "utf8"),
+  ) as { readonly failures: readonly string[] };
+  assert.ok(
+    recordDecl.failures.includes("UNVERIFIED_CLOSING_EVIDENCE"),
+    "humanDesk.recordStep.v1 must declare UNVERIFIED_CLOSING_EVIDENCE",
+  );
+  assert.ok("UNVERIFIED_CLOSING_EVIDENCE" in HTTP_STATUS, "UNVERIFIED_CLOSING_EVIDENCE must be mapped in HTTP_STATUS");
 });
 
 // Why: workflowId, stepId and outcome.stepId must identify the same step, and workflowId must
@@ -524,8 +554,9 @@ test("BindingFacts uses configuration binding states and ObservationDiagnosis fo
   );
 });
 
-// Why: agents calling request_human_step must receive all four typed refusals rather than an untyped error.
-test("request_human_step exposes all four typed refusals in its output schema", () => {
+// Why: refusals and cancel signals cross Temporal payloads and must carry closed codes only (no free
+// text that could echo secrets); user-facing messages are rendered where they are shown.
+test("request_human_step refusals and HumanStepCancelledSignal carry closed codes only with no free text", () => {
   const tool = loadServedTools().find((t) => t.name === "request_human_step");
   assert.ok(tool !== undefined, "request_human_step must be served");
   assert.equal(tool.outputSchemaId, "urn:factory:tools:RequestHumanStepResult:1");
@@ -538,19 +569,166 @@ test("request_human_step exposes all four typed refusals in its output schema", 
     assert.equal(
       validateRequestHumanStepResult({
         variant: "refused",
-        refusal: { refused: true, reason, message: `Refused: ${reason}.` },
+        refusal: { refused: true, reason },
       }),
       true,
       `RequestHumanStepResult must accept typed refusal ${reason}`,
     );
   }
+  const secretLike = `ghp_${"A".repeat(36)}`;
+  assert.equal(
+    validateHumanStepRefusal({ refused: true, reason: "secret_detected", message: secretLike }),
+    false,
+    "HumanStepRefusal must reject free-text message field",
+  );
   assert.equal(
     validateRequestHumanStepResult({
       variant: "refused",
-      refusal: { refused: true, reason: "other_reason", message: "Not allowed." },
+      refusal: { refused: true, reason: "other_reason" },
     }),
     false,
   );
+
+  assert.equal(validateHumanStepCancelledSignal({ stepId: "hs-1", reason: "owner_cancelled" }), true);
+  assert.equal(validateHumanStepCancelledSignal({ stepId: "hs-1", reason: "item_cancelled" }), true);
+  assert.equal(
+    validateHumanStepCancelledSignal({ stepId: "hs-1", reason: secretLike }),
+    false,
+    "HumanStepCancelledSignal must reject free-text reason",
+  );
+});
+
+// Why: HumanStepRequest carries both scope (with optional assignmentId) and assignmentId; when both
+// exist they must name the same assignment so a request cannot address two waiters at once.
+test("HumanStepRequest requires scope.assignmentId and assignmentId to match when both exist", () => {
+  const base = {
+    scope: { projectId: "proj-1", itemId: "item-1", assignmentId: "asgn-A" },
+    assignmentId: "asgn-A",
+    commandId: "cmd-req-1",
+    origin: {
+      variant: "missing_credential",
+      bindingRef: "bind-gh-1",
+      effectClass: "open_pr",
+      reason: "No GitHub credential is configured.",
+    },
+  };
+  assert.equal(validateHumanStepRequest(base), true);
+  assert.deepEqual(checkRules(base), []);
+
+  const withoutScopeAssignment = {
+    ...base,
+    scope: { projectId: "proj-1", itemId: "item-1" },
+  };
+  assert.equal(validateHumanStepRequest(withoutScopeAssignment), true);
+  assert.deepEqual(checkRules(withoutScopeAssignment), []);
+
+  const conflicting = {
+    ...base,
+    assignmentId: "asgn-B",
+  };
+  assert.equal(validateHumanStepRequest(conflicting), true);
+  assert.ok(
+    checkRules(conflicting).some((v) => v.rule === "assignment-consistent"),
+    "conflicting scope.assignmentId and assignmentId must fail assignment-consistent",
+  );
+});
+
+// Why: openStep resolves reminder and reconcile schedules from settings; settings and OpenStepResult
+// must accept the exact same reminder counts and intervals so a valid setting never fails the activity.
+test("settings schedule bounds and OpenStepResult accept the same reminder counts and intervals", () => {
+  const openBase = {
+    stepId: "hs-1",
+    instructionsRef: "inst-1",
+    remindAfterMs: [3_600_000],
+    recheckAfterMs: [2_000, 5_000, 30_000],
+    reconcileIntervalMs: 300_000,
+  };
+
+  // Reminder counts: 0 rejected, 1 accepted, 16 accepted, 17 rejected in both settings and OpenStepResult.
+  assert.equal(validateSettingsPatchForProject({ "human_step.remind_schedule": [] }), false);
+  assert.equal(validateOpenStepResult({ ...openBase, remindAfterMs: [] }), false);
+
+  assert.equal(validateSettingsPatchForProject({ "human_step.remind_schedule": ["1s"] }), true);
+  assert.equal(validateOpenStepResult({ ...openBase, remindAfterMs: [1_000] }), true);
+
+  assert.equal(
+    validateSettingsPatchForProject({ "human_step.remind_schedule": Array.from({ length: 16 }, () => "1h") }),
+    true,
+  );
+  assert.equal(
+    validateOpenStepResult({ ...openBase, remindAfterMs: Array.from({ length: 16 }, () => 3_600_000) }),
+    true,
+  );
+
+  assert.equal(
+    validateSettingsPatchForProject({ "human_step.remind_schedule": Array.from({ length: 17 }, () => "1h") }),
+    false,
+  );
+  assert.equal(
+    validateOpenStepResult({ ...openBase, remindAfterMs: Array.from({ length: 17 }, () => 3_600_000) }),
+    false,
+  );
+
+  // Intervals: < 1000ms rejected and >= 1000ms accepted in both settings and OpenStepResult.
+  for (const [dur, ms] of [
+    ["0ms", 0],
+    ["500ms", 500],
+    ["999ms", 999],
+  ] as const) {
+    assert.equal(
+      validateSettingsPatchForProject({ "human_step.remind_schedule": [dur] }),
+      false,
+      `remind_schedule must reject ${dur}`,
+    );
+    assert.equal(
+      validateOpenStepResult({ ...openBase, remindAfterMs: [ms] }),
+      false,
+      `remindAfterMs must reject ${ms}`,
+    );
+    assert.equal(
+      validateSettingsPatchForMachine({ "reconcile.interval": dur }),
+      false,
+      `reconcile.interval must reject ${dur}`,
+    );
+    assert.equal(
+      validateOpenStepResult({ ...openBase, reconcileIntervalMs: ms }),
+      false,
+      `reconcileIntervalMs must reject ${ms}`,
+    );
+  }
+
+  for (const [dur, ms] of [
+    ["1000ms", 1_000],
+    ["1s", 1_000],
+    ["5m", 300_000],
+  ] as const) {
+    assert.equal(
+      validateSettingsPatchForProject({ "human_step.remind_schedule": [dur] }),
+      true,
+      `remind_schedule must accept ${dur}`,
+    );
+    assert.equal(validateOpenStepResult({ ...openBase, remindAfterMs: [ms] }), true, `remindAfterMs must accept ${ms}`);
+    assert.equal(
+      validateSettingsPatchForMachine({ "reconcile.interval": dur }),
+      true,
+      `reconcile.interval must accept ${dur}`,
+    );
+    assert.equal(
+      validateOpenStepResult({ ...openBase, reconcileIntervalMs: ms }),
+      true,
+      `reconcileIntervalMs must accept ${ms}`,
+    );
+  }
+
+  // Structural comparison: RemindSchedule and OpenStepResult.remindAfterMs declare identical item bounds.
+  const remindSchema = parse(
+    readFileSync(join(PACKAGE, "schemas", "human-desk", "RemindSchedule.schema.yaml"), "utf8"),
+  ) as { readonly minItems: number; readonly maxItems: number };
+  const openSchema = parse(
+    readFileSync(join(PACKAGE, "schemas", "human-desk", "OpenStepResult.schema.yaml"), "utf8"),
+  ) as { readonly properties: { readonly remindAfterMs: { readonly minItems: number; readonly maxItems: number } } };
+  assert.equal(remindSchema.minItems, openSchema.properties.remindAfterMs.minItems);
+  assert.equal(remindSchema.maxItems, openSchema.properties.remindAfterMs.maxItems);
 });
 
 // Why: only a human may be assigned a step, instructions must exist whenever the step waits for the

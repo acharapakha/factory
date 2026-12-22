@@ -3,8 +3,7 @@
     "variant": "refused",
     "refusal": {
       "refused": true,
-      "reason": "unknown_refusal",
-      "message": "Unknown reason."
+      "reason": "unknown_refusal"
     }
   },
   "rejectedBy": "schema"

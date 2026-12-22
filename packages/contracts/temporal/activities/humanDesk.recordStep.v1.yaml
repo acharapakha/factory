@@ -13,5 +13,6 @@ evidence:
 failures:
   - invalid_request
   - access_denied
+  - UNVERIFIED_CLOSING_EVIDENCE
 lifecycle: draft
 version: 1.0.0

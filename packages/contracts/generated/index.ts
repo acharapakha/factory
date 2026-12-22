@@ -30,6 +30,7 @@ export type { Provenance } from "./types/common/Provenance.ts";
 export type { Ref } from "./types/common/Ref.ts";
 export type { RequestIdentity } from "./types/common/RequestIdentity.ts";
 export type { RunId } from "./types/common/RunId.ts";
+export type { ScheduleDuration } from "./types/common/ScheduleDuration.ts";
 export type { Scope } from "./types/common/Scope.ts";
 export type { Text } from "./types/common/Text.ts";
 export type { TurnSeq } from "./types/common/TurnSeq.ts";
@@ -81,6 +82,7 @@ export type { PolicyApprovalRequest } from "./types/human-desk/PolicyApprovalReq
 export type { RecipeText } from "./types/human-desk/RecipeText.ts";
 export type { RecordStepReceipt } from "./types/human-desk/RecordStepReceipt.ts";
 export type { RecordStepRequest } from "./types/human-desk/RecordStepRequest.ts";
+export type { RemindSchedule } from "./types/human-desk/RemindSchedule.ts";
 export type { StepNotificationReceipt } from "./types/human-desk/StepNotificationReceipt.ts";
 export type { StepNotificationRequest } from "./types/human-desk/StepNotificationRequest.ts";
 export type { StepObservation } from "./types/human-desk/StepObservation.ts";
@@ -318,6 +320,7 @@ export {
   validateRef,
   validateRequestIdentity,
   validateRunId,
+  validateScheduleDuration,
   validateScope,
   validateText,
   validateTurnSeq,
@@ -377,6 +380,7 @@ export {
   validateRecipeText,
   validateRecordStepReceipt,
   validateRecordStepRequest,
+  validateRemindSchedule,
   validateStepNotificationReceipt,
   validateStepNotificationRequest,
   validateStepObservation,

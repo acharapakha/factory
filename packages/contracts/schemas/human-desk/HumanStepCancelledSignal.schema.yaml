@@ -4,10 +4,11 @@ title: HumanStepCancelledSignal
 $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
-  Input to humanDesk.stepCancelled.v1: notifies HumanStepWorkflow that the owner declined the step.
+  Input to humanDesk.stepCancelled.v1: notifies HumanStepWorkflow that the step was cancelled.
+  Carries a closed reason code only, with no free text; any message is rendered where it is shown.
 type: object
 additionalProperties: false
 required: [stepId, reason]
 properties:
   stepId: { $ref: "urn:factory:common:Id:1" }
-  reason: { type: string, minLength: 1, maxLength: 500 }
+  reason: { type: string, enum: [owner_cancelled, item_cancelled] }

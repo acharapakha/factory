@@ -5,7 +5,7 @@ import type { Scope } from "../common/Scope.ts";
 import type { HumanStepPreparation } from "../human-desk/HumanStepPreparation.ts";
 
 /**
- * Input to humanDesk.requestStep.v1: open or join a human step from a work item workflow, either via a missing-credential route or an agent preparation.
+ * Input to humanDesk.requestStep.v1: open or join a human step from a work item workflow, either via a missing-credential route or an agent preparation. When scope.assignmentId is present, it must equal assignmentId (rule assignment-consistent).
  */
 export interface HumanStepRequest {
   scope: Scope;

@@ -5,7 +5,8 @@ $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
   Input to humanDesk.requestStep.v1: open or join a human step from a work item workflow, either via a
-  missing-credential route or an agent preparation.
+  missing-credential route or an agent preparation. When scope.assignmentId is present, it must equal
+  assignmentId (rule assignment-consistent).
 type: object
 additionalProperties: false
 required: [scope, assignmentId, commandId, origin]

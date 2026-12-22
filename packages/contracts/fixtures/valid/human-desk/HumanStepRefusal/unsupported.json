@@ -1,7 +1,6 @@
 {
   "value": {
     "refused": true,
-    "reason": "unsupported_step",
-    "message": "No setup guide is registered for this connector."
+    "reason": "unsupported_step"
   }
 }

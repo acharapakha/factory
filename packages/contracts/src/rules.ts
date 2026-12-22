@@ -57,6 +57,7 @@ export const RULES = [
   "correction-chain",
   "human-step-verified",
   "record-step-bound",
+  "assignment-consistent",
   "human-step-size",
   "human-step-view",
   ...WORK_RULES,
@@ -1198,138 +1199,105 @@ function utf8ByteLength(text: string): number {
 }
 
 /**
- * A human step closes as done only on a stored external observation with result "met" belonging to
- * the same step, listed in observationRefs, and never reusing a person's report ID. Every
- * observation and report reference must belong to this step.
+ * Shape-local invariants for a done VerifiedHumanOutcome: verificationEvidenceRef must be a "met"
+ * observation reference belonging to the same step, and observationHistory / reportHistory sequence
+ * numbers and counts must be self-consistent. This rule cannot look up stored rows; recordStep owns
+ * resolving verificationEvidenceRef against stored observations of the same project and step.
  */
 function humanStepVerified(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   if (
     node.variant !== "done" ||
     typeof node.stepId !== "string" ||
     !("verificationEvidenceRef" in node) ||
-    !Array.isArray(node.observationRefs) ||
-    !Array.isArray(node.reportRefs)
+    !isRecord(node.observationHistory) ||
+    !isRecord(node.reportHistory)
   ) {
     return [];
   }
   const out: RuleViolation[] = [];
   const stepId = node.stepId;
   const ver = node.verificationEvidenceRef;
-  const reportIds = new Set<string>();
-  const seenReportIds = new Set<string>();
-
-  node.reportRefs.forEach((entry: unknown, i) => {
-    const where = `${path}/reportRefs/${i}`;
-    if (!isRecord(entry) || entry.kind !== "report") {
-      out.push({ rule: "human-step-verified", path: where, what: "reportRefs entry is not a report reference" });
-      return;
-    }
-    if (entry.stepId !== stepId) {
-      out.push({
-        rule: "human-step-verified",
-        path: where,
-        what: `report reference belongs to step ${String(entry.stepId)}, not ${stepId}`,
-      });
-    }
-    if (typeof entry.reportId === "string") {
-      if (seenReportIds.has(entry.reportId)) {
-        out.push({
-          rule: "human-step-verified",
-          path: where,
-          what: `reportRefs lists reportId ${entry.reportId} more than once`,
-        });
-      }
-      seenReportIds.add(entry.reportId);
-      reportIds.add(entry.reportId);
-    }
-  });
-
-  let matchedVerification = false;
-  const seenEvidenceRefs = new Set<string>();
-  node.observationRefs.forEach((entry: unknown, i) => {
-    const where = `${path}/observationRefs/${i}`;
-    if (!isRecord(entry) || entry.kind !== "observation") {
-      out.push({
-        rule: "human-step-verified",
-        path: where,
-        what: "observationRefs entry is not an observation reference",
-      });
-      return;
-    }
-    if (entry.stepId !== stepId) {
-      out.push({
-        rule: "human-step-verified",
-        path: where,
-        what: `observation reference belongs to step ${String(entry.stepId)}, not ${stepId}`,
-      });
-    }
-    if (typeof entry.evidenceRef === "string") {
-      if (seenEvidenceRefs.has(entry.evidenceRef)) {
-        out.push({
-          rule: "human-step-verified",
-          path: where,
-          what: `observationRefs lists evidenceRef ${entry.evidenceRef} more than once`,
-        });
-      }
-      seenEvidenceRefs.add(entry.evidenceRef);
-      if (reportIds.has(entry.evidenceRef)) {
-        out.push({
-          rule: "human-step-verified",
-          path: where,
-          what: `observation evidenceRef ${entry.evidenceRef} matches a person's reportId`,
-        });
-      }
-    }
-    if (
-      isRecord(ver) &&
-      entry.kind === "observation" &&
-      entry.result === "met" &&
-      entry.stepId === ver.stepId &&
-      entry.evidenceRef === ver.evidenceRef &&
-      entry.observedAt === ver.observedAt
-    ) {
-      matchedVerification = true;
-    }
-  });
-
   const verPath = `${path}/verificationEvidenceRef`;
+
   if (!isRecord(ver) || ver.kind !== "observation") {
     out.push({
       rule: "human-step-verified",
       path: verPath,
-      what: "verificationEvidenceRef is not a stored observation reference",
+      what: "verificationEvidenceRef is not an observation reference",
     });
-    return out;
+  } else {
+    if (ver.result !== "met") {
+      out.push({
+        rule: "human-step-verified",
+        path: verPath,
+        what: `verificationEvidenceRef has result ${String(ver.result)}, not met`,
+      });
+    }
+    if (ver.stepId !== stepId) {
+      out.push({
+        rule: "human-step-verified",
+        path: verPath,
+        what: `verificationEvidenceRef belongs to step ${String(ver.stepId)}, not ${stepId}`,
+      });
+    }
   }
-  if (ver.result !== "met") {
-    out.push({
-      rule: "human-step-verified",
-      path: verPath,
-      what: `verificationEvidenceRef has result ${String(ver.result)}, not met`,
-    });
+
+  const obs = node.observationHistory;
+  if (typeof obs.count === "number" && typeof obs.lastSeq === "number") {
+    if (obs.count < 1) {
+      out.push({
+        rule: "human-step-verified",
+        path: `${path}/observationHistory/count`,
+        what: `observationHistory.count ${obs.count} must be at least 1`,
+      });
+    }
+    if (obs.lastSeq < obs.count) {
+      out.push({
+        rule: "human-step-verified",
+        path: `${path}/observationHistory/lastSeq`,
+        what: `observationHistory.lastSeq ${obs.lastSeq} is less than count ${obs.count}`,
+      });
+    }
   }
-  if (ver.stepId !== stepId) {
-    out.push({
-      rule: "human-step-verified",
-      path: verPath,
-      what: `verificationEvidenceRef belongs to step ${String(ver.stepId)}, not ${stepId}`,
-    });
+
+  const rep = node.reportHistory;
+  if (typeof rep.count === "number" && typeof rep.lastSeq === "number") {
+    if (rep.count === 0 && rep.lastSeq !== 0) {
+      out.push({
+        rule: "human-step-verified",
+        path: `${path}/reportHistory/lastSeq`,
+        what: `reportHistory.lastSeq ${rep.lastSeq} must be 0 when count is 0`,
+      });
+    } else if (rep.count > 0 && rep.lastSeq < rep.count) {
+      out.push({
+        rule: "human-step-verified",
+        path: `${path}/reportHistory/lastSeq`,
+        what: `reportHistory.lastSeq ${rep.lastSeq} is less than count ${rep.count}`,
+      });
+    }
   }
-  if (typeof ver.evidenceRef === "string" && reportIds.has(ver.evidenceRef)) {
-    out.push({
-      rule: "human-step-verified",
-      path: verPath,
-      what: `verificationEvidenceRef ${ver.evidenceRef} matches a person's reportId`,
-    });
-  }
-  if (!matchedVerification) {
-    out.push({
-      rule: "human-step-verified",
-      path: verPath,
-      what: "verificationEvidenceRef is not listed as a met observation in observationRefs",
-    });
-  }
+
   return out;
+}
+
+/**
+ * When a value carries both assignmentId and scope.assignmentId, they must identify the same
+ * assignment.
+ */
+function assignmentConsistent(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (typeof node.assignmentId !== "string" || !isRecord(node.scope) || typeof node.scope.assignmentId !== "string") {
+    return [];
+  }
+  if (node.assignmentId !== node.scope.assignmentId) {
+    return [
+      {
+        rule: "assignment-consistent",
+        path: `${path}/assignmentId`,
+        what: `assignmentId ${node.assignmentId} does not match scope.assignmentId ${node.scope.assignmentId}`,
+      },
+    ];
+  }
+  return [];
 }
 
 /**
@@ -1533,6 +1501,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...toolPrivileged(node, path),
       ...humanStepVerified(node, path),
       ...recordStepBound(node, path),
+      ...assignmentConsistent(node, path),
       ...humanStepSize(node, path),
       ...humanStepView(node, path),
       ...workRules(node, path, context.meter),

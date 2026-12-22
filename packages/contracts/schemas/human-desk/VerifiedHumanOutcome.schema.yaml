@@ -4,33 +4,49 @@ title: VerifiedHumanOutcome
 $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
-  The result of humanDesk.HumanStepWorkflow.v1: done, once verification against the external system
-  has stored a "met" observation belonging to this step (rule human-step-verified), with the reports
-  recorded beside it as separate StepReportRef entries; or cancelled. A reported failure never ends
-  a step.
+  The result of humanDesk.HumanStepWorkflow.v1: done, carrying the inline met observation reference
+  and sequence/count pointers to the stored observation and report history so long waits never hit
+  array caps; or cancelled. Shape validation and rule human-step-verified check shape-local
+  invariants only and cannot look up what is stored: humanDesk.recordStep.v1 must resolve the
+  observation reference against stored observations of the same project and step and refuse with
+  UNVERIFIED_CLOSING_EVIDENCE when it is missing or refers to a report. A reported failure never
+  ends a step.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
   - type: object
     additionalProperties: false
-    required: [variant, stepId, verificationEvidenceRef, observationRefs, reportRefs]
+    required: [variant, stepId, verificationEvidenceRef, observationHistory, reportHistory]
     properties:
       variant: { const: done }
       stepId: { $ref: "urn:factory:common:Id:1" }
       verificationEvidenceRef: { $ref: "urn:factory:human-desk:StepObservationRef:1" }
-      observationRefs:
-        type: array
-        minItems: 1
-        maxItems: 64
-        items: { $ref: "urn:factory:human-desk:StepObservationRef:1" }
-        uniqueItems: true
-        x-factory-set: true
-      reportRefs:
-        type: array
-        maxItems: 64
-        items: { $ref: "urn:factory:human-desk:StepReportRef:1" }
-        uniqueItems: true
-        x-factory-set: true
+      observationHistory:
+        type: object
+        additionalProperties: false
+        required: [lastSeq, count]
+        properties:
+          lastSeq:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+          count:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+      reportHistory:
+        type: object
+        additionalProperties: false
+        required: [lastSeq, count]
+        properties:
+          lastSeq:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+          count:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
   - type: object
     additionalProperties: false
     required: [variant, stepId, reason]

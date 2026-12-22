@@ -26,6 +26,7 @@ import type { PolicyApprovalRequest } from "../types/human-desk/PolicyApprovalRe
 import type { RecipeText } from "../types/human-desk/RecipeText.ts";
 import type { RecordStepReceipt } from "../types/human-desk/RecordStepReceipt.ts";
 import type { RecordStepRequest } from "../types/human-desk/RecordStepRequest.ts";
+import type { RemindSchedule } from "../types/human-desk/RemindSchedule.ts";
 import type { StepNotificationReceipt } from "../types/human-desk/StepNotificationReceipt.ts";
 import type { StepNotificationRequest } from "../types/human-desk/StepNotificationRequest.ts";
 import type { StepObservation } from "../types/human-desk/StepObservation.ts";
@@ -66,6 +67,7 @@ export declare const validatePolicyApprovalRequest: Validator<PolicyApprovalRequ
 export declare const validateRecipeText: Validator<RecipeText>;
 export declare const validateRecordStepReceipt: Validator<RecordStepReceipt>;
 export declare const validateRecordStepRequest: Validator<RecordStepRequest>;
+export declare const validateRemindSchedule: Validator<RemindSchedule>;
 export declare const validateStepNotificationReceipt: Validator<StepNotificationReceipt>;
 export declare const validateStepNotificationRequest: Validator<StepNotificationRequest>;
 export declare const validateStepObservation: Validator<StepObservation>;
