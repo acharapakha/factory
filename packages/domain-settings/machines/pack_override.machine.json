@@ -1,0 +1,84 @@
+{
+  "description": "Project pack-override re-validation",
+  "initial": "valid",
+  "states": ["valid", "revalidating", "invalid_override"],
+  "final": [],
+  "events": [
+    "promotion_candidate_ready",
+    "overrides_checked",
+    "owner_valid_patch",
+    "settings_edited",
+    "candidate_cancelled"
+  ],
+  "transitions": [
+    {
+      "from": "valid",
+      "event": "promotion_candidate_ready",
+      "to": "revalidating"
+    },
+    {
+      "from": "revalidating",
+      "event": "promotion_candidate_ready",
+      "to": "revalidating"
+    },
+    {
+      "from": "invalid_override",
+      "event": "promotion_candidate_ready",
+      "to": "revalidating"
+    },
+    {
+      "from": "revalidating",
+      "event": "overrides_checked",
+      "to": "valid",
+      "guard": "all_valid"
+    },
+    {
+      "from": "revalidating",
+      "event": "overrides_checked",
+      "to": "invalid_override",
+      "guard": "current_conflicts"
+    },
+    {
+      "from": "revalidating",
+      "event": "settings_edited",
+      "to": "revalidating",
+      "guard": "revision_changed"
+    },
+    {
+      "from": "valid",
+      "event": "settings_edited",
+      "to": "revalidating",
+      "guard": "revision_changed"
+    },
+    {
+      "from": "invalid_override",
+      "event": "settings_edited",
+      "to": "invalid_override",
+      "guard": "updated_conflicts"
+    },
+    {
+      "from": "invalid_override",
+      "event": "owner_valid_patch",
+      "to": "valid",
+      "guard": "checked_repair"
+    },
+    {
+      "from": "valid",
+      "event": "candidate_cancelled",
+      "to": "valid",
+      "guard": "pending_promotion"
+    },
+    {
+      "from": "revalidating",
+      "event": "candidate_cancelled",
+      "to": "valid",
+      "guard": "pending_promotion"
+    },
+    {
+      "from": "invalid_override",
+      "event": "candidate_cancelled",
+      "to": "valid",
+      "guard": "pending_promotion"
+    }
+  ]
+}
