@@ -1,0 +1,194 @@
+{
+  "id": "check-in-queue-and-cutoff",
+  "source": "check-in",
+  "title": "Queued check-ins keep their order through a suspended collection and owner review",
+  "instances": {
+    "first": {
+      "m": "check_in_trigger"
+    },
+    "second": {
+      "m": "check_in_trigger"
+    },
+    "third": {
+      "m": "check_in_trigger"
+    },
+    "firstAction": {
+      "m": "check_in_action"
+    },
+    "secondAction": {
+      "m": "check_in_action"
+    },
+    "thirdAction": {
+      "m": "check_in_action"
+    },
+    "stage": {
+      "m": "stage_traversal",
+      "from": "gating"
+    },
+    "run": {
+      "m": "run",
+      "from": "suspended"
+    }
+  },
+  "steps": [
+    {
+      "i": "first",
+      "e": "offered",
+      "g": {
+        "eligible_offer": true
+      },
+      "expect": "collecting"
+    },
+    {
+      "assert": {
+        "second": "due",
+        "third": "due"
+      },
+      "why": "Simultaneous later causes remain queued while the head collects."
+    },
+    {
+      "assert": {
+        "first": "collecting",
+        "stage": "gating",
+        "run": "suspended"
+      },
+      "why": "Suspension leaves the original collection active while stage exit waits."
+    },
+    {
+      "i": "first",
+      "e": "cutoff",
+      "g": {
+        "cutoff_reached": true
+      },
+      "expect": "ready"
+    },
+    {
+      "assert": {
+        "run": "suspended"
+      },
+      "why": "The cutoff does not interrupt or resume the run."
+    },
+    {
+      "i": "first",
+      "e": "turn_closed",
+      "g": {
+        "designated_turn": true
+      },
+      "reject": true,
+      "note": "A turn that closes after cutoff cannot reopen collection."
+    },
+    {
+      "assert": {
+        "second": "due",
+        "third": "due"
+      },
+      "why": "A cause queued during assessment remains behind the head."
+    },
+    {
+      "i": "first",
+      "e": "decision_recorded",
+      "g": {
+        "recorded_outcome": true
+      },
+      "expect": "assessed"
+    },
+    {
+      "i": "firstAction",
+      "e": "escalate",
+      "g": {
+        "current_trigger": true
+      },
+      "expect": "awaiting_owner"
+    },
+    {
+      "assert": {
+        "second": "due",
+        "third": "due"
+      },
+      "why": "The head still blocks the later causes during owner review."
+    },
+    {
+      "i": "firstAction",
+      "e": "owner_continue",
+      "g": {
+        "current_answer": true
+      },
+      "expect": "applied"
+    },
+    {
+      "i": "second",
+      "e": "no_turn",
+      "g": {
+        "current_trigger": true
+      },
+      "expect": "ready",
+      "note": "Candidate stage exit supplies no additional work turn."
+    },
+    {
+      "i": "second",
+      "e": "decision_recorded",
+      "g": {
+        "recorded_outcome": true
+      },
+      "expect": "assessed"
+    },
+    {
+      "i": "secondAction",
+      "e": "continue",
+      "g": {
+        "no_advice_offered": true
+      },
+      "expect": "applied"
+    },
+    {
+      "i": "third",
+      "e": "no_turn",
+      "g": {
+        "current_trigger": true
+      },
+      "expect": "ready"
+    },
+    {
+      "i": "third",
+      "e": "decision_recorded",
+      "g": {
+        "recorded_outcome": true
+      },
+      "expect": "assessed"
+    },
+    {
+      "i": "thirdAction",
+      "e": "stop",
+      "g": {
+        "current_item_status": true
+      },
+      "expect": "applied"
+    },
+    {
+      "i": "thirdAction",
+      "e": "stop",
+      "g": {
+        "current_item_status": true
+      },
+      "reject": true
+    },
+    {
+      "i": "stage",
+      "e": "all_gates_resolved",
+      "expect": "exited",
+      "note": "The item has resolved all three gates in order."
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "Each cause takes its own gate in order",
+      "verdict": "holds",
+      "why": "The next trigger remains due while the head collects, is assessed and waits for the owner."
+    },
+    {
+      "text": "Cutoff leaves the turn free to close",
+      "verdict": "holds",
+      "why": "The timer takes collection to ready at the original deadline and late closure is rejected."
+    }
+  ]
+}

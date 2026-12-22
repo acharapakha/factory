@@ -37,7 +37,8 @@ Entry `.` only.
 - Invariants: stop, cancel and `run_fenced` are accepted in every non-final run state and every non-final turn substate; an interrupted turn emits `abandon_turn` (`stop_or_cancel`); `logical_turn` has no edge out of `committed`; in `stopping` the pending disposition follows the precedence fence > cancel > stop (a stronger interrupt replaces it, a weaker or equal one never does); a new attempt that adopts a completed journal goes straight to the checkpoint and never runs the model again; a commit needs the run fence, the attempt and the reservation generation to match; a failover is a new run linked to its predecessor, never a reused run.
 - Provisioned runs keep a reserved turn during quota suspension and carry it into admission after reset. Stop, cancel and fencing abandon a retained reservation, and failover abandons it before the successor takes over.
 - Attach starts read-only after an authorized and audited open. Interactive control requires the resolved tier authorization. The run carries control through admission, execution and recovery and emits one `release_attach` on leaving that set. The caller serializes the run and attach events and executes the release.
-- Still to come, each with its own change: `checkInDue` and runtime capabilities.
+- `createCheckInCounters` and `checkInDue` track committed work turns, active time and equal trusted failures per assignment. Observations arrive in durable order. The caller persists the returned counters, schedules the absolute active-time deadline, and hands off occurrences in the returned order.
+- Still to come: runtime capabilities.
 
 ## State
 

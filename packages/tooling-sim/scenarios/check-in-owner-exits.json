@@ -1,0 +1,162 @@
+{
+  "id": "check-in-owner-exits",
+  "source": "check-in",
+  "title": "Scoped owner replies, advice acceptance and cancellation resolve only the current check-in",
+  "instances": {
+    "collection": {
+      "m": "check_in_trigger",
+      "from": "collecting"
+    },
+    "assessment": {
+      "m": "check_in_trigger",
+      "from": "ready"
+    },
+    "queued": {
+      "m": "check_in_trigger"
+    },
+    "pause": {
+      "m": "check_in_action"
+    },
+    "withdraw": {
+      "m": "check_in_action"
+    },
+    "nudge": {
+      "m": "check_in_action"
+    },
+    "switch": {
+      "m": "check_in_action"
+    }
+  },
+  "steps": [
+    {
+      "i": "collection",
+      "e": "cancel",
+      "g": {
+        "current_trigger": true
+      },
+      "expect": "cancelled"
+    },
+    {
+      "i": "assessment",
+      "e": "cancel",
+      "g": {
+        "current_trigger": true
+      },
+      "expect": "cancelled"
+    },
+    {
+      "i": "queued",
+      "e": "cancel",
+      "g": {
+        "current_trigger": true
+      },
+      "expect": "cancelled"
+    },
+    {
+      "i": "collection",
+      "e": "cutoff",
+      "g": {
+        "cutoff_reached": true
+      },
+      "reject": true
+    },
+    {
+      "i": "assessment",
+      "e": "decision_recorded",
+      "g": {
+        "recorded_outcome": true
+      },
+      "reject": true
+    },
+    {
+      "i": "pause",
+      "e": "escalate",
+      "g": {
+        "current_trigger": true
+      },
+      "expect": "awaiting_owner"
+    },
+    {
+      "i": "pause",
+      "e": "owner_pause",
+      "g": {
+        "current_pause_answer": true
+      },
+      "expect": "applied"
+    },
+    {
+      "i": "withdraw",
+      "e": "escalate",
+      "g": {
+        "current_trigger": true
+      },
+      "expect": "awaiting_owner"
+    },
+    {
+      "i": "withdraw",
+      "e": "cancel",
+      "g": {
+        "current_trigger": true
+      },
+      "expect": "superseded"
+    },
+    {
+      "i": "withdraw",
+      "e": "owner_continue",
+      "g": {
+        "current_answer": true
+      },
+      "reject": true
+    },
+    {
+      "i": "nudge",
+      "e": "offer_advice",
+      "g": {
+        "can_offer_advice": true
+      },
+      "expect": "pending"
+    },
+    {
+      "assert": {
+        "nudge": "pending"
+      },
+      "why": "Sending advice alone leaves the action pending."
+    },
+    {
+      "i": "nudge",
+      "e": "nudge",
+      "g": {
+        "advice_accepted": true
+      },
+      "expect": "applied"
+    },
+    {
+      "i": "switch",
+      "e": "offer_advice",
+      "g": {
+        "can_offer_advice": true
+      },
+      "expect": "pending"
+    },
+    {
+      "i": "switch",
+      "e": "switch_approach",
+      "g": {
+        "advice_accepted": true
+      },
+      "expect": "applied"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "Cancellation wins over late events",
+      "verdict": "holds",
+      "why": "Collection, assessment and the owner question all enter final states."
+    },
+    {
+      "text": "Advice waits for acceptance",
+      "verdict": "holds",
+      "why": "The action stays pending until the continuation accepts its advice."
+    }
+  ]
+}
