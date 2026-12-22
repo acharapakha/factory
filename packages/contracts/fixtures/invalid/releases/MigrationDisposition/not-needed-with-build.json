@@ -1,0 +1,7 @@
+{
+  "value": {
+    "variant": "not_needed",
+    "toBuild": "build-b"
+  },
+  "rejectedBy": "schema"
+}

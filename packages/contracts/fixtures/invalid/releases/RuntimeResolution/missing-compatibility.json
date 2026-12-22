@@ -1,0 +1,9 @@
+{
+  "value": {
+    "variant": "resolved",
+    "stageRuntimeRef": "sr-1",
+    "runtimeManifestRef": "rm-1",
+    "selectionRevision": 0
+  },
+  "rejectedBy": "schema"
+}

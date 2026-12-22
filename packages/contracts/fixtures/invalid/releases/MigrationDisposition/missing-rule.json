@@ -1,0 +1,12 @@
+{
+  "value": {
+    "variant": "authorized",
+    "toBuild": "build-b",
+    "compatibilityEvidenceRef": "ce-1",
+    "authorization": {
+      "variant": "rule"
+    },
+    "evidenceObligationRefs": ["obl-1"]
+  },
+  "rejectedBy": "schema"
+}

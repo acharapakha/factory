@@ -13,6 +13,7 @@ export const WORK_RULES = [
   "component-kind",
   "version-set-changes",
   "compatibility-evidence",
+  "release-workflow-bound",
   "intake-source-bound",
   "intake-disposition",
   "work-refs-resolve",
@@ -902,6 +903,14 @@ function packPresetWidening(node: Node, path: string): Violation[] {
   ];
 }
 
+/** A release check issued by an item workflow must name that same item. */
+function releaseWorkflowBound(node: Node, path: string): Violation[] {
+  const { itemManifestRef, itemId, workflowId } = node;
+  if (typeof itemManifestRef !== "string" || typeof itemId !== "string" || typeof workflowId !== "string") return [];
+  if (!workflowId.startsWith("wi/") || workflowId === `wi/${itemId}`) return [];
+  return [{ rule: "release-workflow-bound", path: `${path}/workflowId`, what: "workflowId must name this item" }];
+}
+
 /** Every rule of this file, on one object; `meter` counts the graph rules' steps. */
 export function workRules(node: Node, path: string, meter: RuleMeter = { steps: 0 }): RuleViolation[] {
   return [
@@ -912,6 +921,7 @@ export function workRules(node: Node, path: string, meter: RuleMeter = { steps: 
     ...assemblyClosure(node, path),
     ...versionSetChanges(node, path),
     ...compatibilityEvidence(node, path),
+    ...releaseWorkflowBound(node, path),
     ...intakeSourceBound(node, path),
     ...intakeDisposition(node, path),
     ...workDefinition(node, path, meter),
