@@ -1,0 +1,270 @@
+accounting:
+  implementer:
+    - usage.observe.v1
+    - usage.quotaState.v1
+broker:
+  implementer:
+    - effect.dispatch.v1
+    - effect.probe.v1
+    - effect.propose.v1
+    - effect.reconcile.v1
+check-in:
+  implementer:
+    - checkIn.assess.v1
+context:
+  implementer:
+    - context.recordSummary.v1
+    - knowledge.recordAdr.v1
+human-desk:
+  implementer:
+    - approval.request.v1
+    - humanDesk.HumanStepWorkflow.v1
+    - humanDesk.notifyStep.v1
+    - humanDesk.observeStep.v1
+    - humanDesk.openStep.v1
+    - humanDesk.recordStep.v1
+    - humanDesk.reportReceived.v1
+    - humanDesk.requestStep.v1
+    - humanDesk.stepCancelled.v1
+    - humanDesk.stepWithdrawn.v1
+  caller:
+    - effect.dispatch.v1
+    - effect.propose.v1
+    - effect.reconcile.v1
+    - humanDesk.notifyStep.v1
+    - humanDesk.observeStep.v1
+    - humanDesk.openStep.v1
+    - humanDesk.recordStep.v1
+    - humanDesk.reportReceived.v1
+    - humanDesk.stepCancelled.v1
+    - pipeline.approvalResolved.v1
+    - pipeline.humanStepClosed.v1
+    - pipeline.humanStepRequested.v1
+    - releases.approvalResolved.v1
+  receiver:
+    - humanDesk.reportReceived.v1
+    - humanDesk.stepCancelled.v1
+    - humanDesk.stepWithdrawn.v1
+intake:
+  implementer:
+    - intake.admitLinked.v1
+    - intake.prepareAdmission.v1
+    - publication.plan.v1
+    - publication.readBack.v1
+  caller:
+    - pipeline.intakeReceived.v1
+messaging:
+  implementer:
+    - messaging.bindBatch.v1
+    - messaging.present.v1
+    - messaging.redirect.v1
+    - messaging.scanMailbox.v1
+  caller:
+    - session.mailboxReady.v1
+pipeline:
+  implementer:
+    - pipeline.approvalResolved.v1
+    - pipeline.humanStepClosed.v1
+    - pipeline.humanStepRequested.v1
+    - pipeline.intakeReceived.v1
+    - pipeline.leaseDenied.v1
+    - pipeline.leaseGranted.v1
+    - pipeline.linkedOutcome.v1
+    - pipeline.ownerCommand.v1
+    - pipeline.recordTransition.v1
+    - pipeline.runtimeRevoked.v1
+    - pipeline.snapshotActivated.v1
+  caller:
+    - approval.request.v1
+    - checkIn.assess.v1
+    - effect.dispatch.v1
+    - effect.probe.v1
+    - effect.propose.v1
+    - effect.reconcile.v1
+    - gate.assess.v1
+    - gate.recordAccepted.v1
+    - humanDesk.HumanStepWorkflow.v1
+    - humanDesk.requestStep.v1
+    - humanDesk.stepWithdrawn.v1
+    - intake.admitLinked.v1
+    - intake.prepareAdmission.v1
+    - knowledge.recordAdr.v1
+    - lease.acquire.v1
+    - lease.release.v1
+    - messaging.redirect.v1
+    - pipeline.linkedOutcome.v1
+    - pipeline.ownerCommand.v1
+    - pipeline.recordTransition.v1
+    - publication.plan.v1
+    - publication.readBack.v1
+    - recovery.checkDivergence.v1
+    - releases.checkMigration.v1
+    - releases.resolveItemManifest.v1
+    - releases.resolveRuntime.v1
+    - remediation.quarantine.v1
+    - remediation.rebuildDerived.v1
+    - remediation.tombstone.v1
+    - remediation.verifyRotation.v1
+    - session.RunWorkflow.v1
+    - session.runCancelled.v1
+    - session.runFenced.v1
+    - session.stopAuthorized.v1
+    - settings.recordItemExtension.v1
+    - settings.snapshot.v1
+  receiver:
+    - pipeline.approvalResolved.v1
+    - pipeline.humanStepClosed.v1
+    - pipeline.humanStepRequested.v1
+    - pipeline.intakeReceived.v1
+    - pipeline.leaseDenied.v1
+    - pipeline.leaseGranted.v1
+    - pipeline.linkedOutcome.v1
+    - pipeline.ownerCommand.v1
+    - pipeline.runtimeRevoked.v1
+    - pipeline.snapshotActivated.v1
+projects:
+  implementer:
+    - projects.create.v1
+promotion:
+  implementer:
+    - releases.approvalResolved.v1
+    - releases.assessImpact.v1
+    - releases.checkMigration.v1
+    - releases.checkRetirement.v1
+    - releases.commitSelection.v1
+    - releases.exposureChanged.v1
+    - releases.freeze.v1
+    - releases.haltSelection.v1
+    - releases.healthChanged.v1
+    - releases.readExposureReport.v1
+    - releases.recordIncident.v1
+    - releases.reserveBuildSlots.v1
+    - releases.resolveItemManifest.v1
+    - releases.resolveRuntime.v1
+    - releases.revoked.v1
+    - releases.rollbackRequested.v1
+    - releases.runEvaluations.v1
+    - releases.setCanarySelection.v1
+    - releases.validateProjectOverrides.v1
+    - releases.verifyComponents.v1
+    - releases.verifyDeployment.v1
+  caller:
+    - approval.request.v1
+    - effect.dispatch.v1
+    - effect.probe.v1
+    - effect.propose.v1
+    - effect.reconcile.v1
+    - gate.assess.v1
+    - humanDesk.HumanStepWorkflow.v1
+    - pipeline.runtimeRevoked.v1
+    - projects.create.v1
+    - releases.assessImpact.v1
+    - releases.checkRetirement.v1
+    - releases.commitSelection.v1
+    - releases.exposureChanged.v1
+    - releases.freeze.v1
+    - releases.haltSelection.v1
+    - releases.healthChanged.v1
+    - releases.readExposureReport.v1
+    - releases.recordIncident.v1
+    - releases.reserveBuildSlots.v1
+    - releases.revoked.v1
+    - releases.rollbackRequested.v1
+    - releases.runEvaluations.v1
+    - releases.setCanarySelection.v1
+    - releases.validateProjectOverrides.v1
+    - releases.verifyComponents.v1
+    - releases.verifyDeployment.v1
+  receiver:
+    - releases.approvalResolved.v1
+    - releases.exposureChanged.v1
+    - releases.healthChanged.v1
+    - releases.revoked.v1
+    - releases.rollbackRequested.v1
+recovery:
+  implementer:
+    - recovery.checkDivergence.v1
+    - recovery.ingestJournal.v1
+  caller:
+    - effect.probe.v1
+    - effect.reconcile.v1
+    - messaging.scanMailbox.v1
+    - recovery.checkDivergence.v1
+    - recovery.ingestJournal.v1
+    - session.readJournal.v1
+remediation:
+  implementer:
+    - remediation.quarantine.v1
+    - remediation.rebuildDerived.v1
+    - remediation.tombstone.v1
+    - remediation.verifyRotation.v1
+resources:
+  implementer:
+    - lease.acquire.v1
+    - lease.release.v1
+  caller:
+    - pipeline.leaseDenied.v1
+    - pipeline.leaseGranted.v1
+scheduling:
+  implementer:
+    - scheduling.admit.v1
+    - scheduling.chooseProfile.v1
+    - scheduling.release.v1
+session:
+  implementer:
+    - session.RunWorkflow.v1
+    - session.abandonTurn.v1
+    - session.commitTurn.v1
+    - session.fenceAttempt.v1
+    - session.mailboxReady.v1
+    - session.pollQuota.v1
+    - session.provision.v1
+    - session.readJournal.v1
+    - session.recordAssembly.v1
+    - session.reserveTurn.v1
+    - session.runCancelled.v1
+    - session.runFenced.v1
+    - session.runTurn.v1
+    - session.snapshotActivated.v1
+    - session.stopAuthorized.v1
+  caller:
+    - checkIn.assess.v1
+    - context.recordSummary.v1
+    - messaging.bindBatch.v1
+    - messaging.present.v1
+    - messaging.redirect.v1
+    - messaging.scanMailbox.v1
+    - recovery.ingestJournal.v1
+    - releases.resolveRuntime.v1
+    - scheduling.admit.v1
+    - scheduling.chooseProfile.v1
+    - scheduling.release.v1
+    - session.abandonTurn.v1
+    - session.commitTurn.v1
+    - session.fenceAttempt.v1
+    - session.pollQuota.v1
+    - session.provision.v1
+    - session.readJournal.v1
+    - session.recordAssembly.v1
+    - session.reserveTurn.v1
+    - session.runTurn.v1
+    - settings.snapshot.v1
+    - usage.observe.v1
+    - usage.quotaState.v1
+  receiver:
+    - session.mailboxReady.v1
+    - session.runCancelled.v1
+    - session.runFenced.v1
+    - session.snapshotActivated.v1
+    - session.stopAuthorized.v1
+settings:
+  implementer:
+    - settings.recordItemExtension.v1
+    - settings.snapshot.v1
+  caller:
+    - pipeline.snapshotActivated.v1
+    - session.snapshotActivated.v1
+ship:
+  implementer:
+    - gate.assess.v1
+    - gate.recordAccepted.v1
