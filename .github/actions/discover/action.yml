@@ -71,9 +71,10 @@ runs:
           # No "|| true" here: if listing the changed files fails, the step fails.
           changed="$(git diff --name-only --no-renames "$SINCE" HEAD)"
           global="$(
-            jq -rn --argjson packages "$packages" --arg changed "$changed" '
+            # Through a pipe: a change to thousands of files is too long for an argument.
+            printf '%s\n' "$changed" | jq -rnR --argjson packages "$packages" '
               ($packages | map(.dir + "/")) as $dirs
-              | $changed | split("\n")[]
+              | inputs
               | select(. != "")
               | select(. as $f | $dirs | any(. as $d | $f | startswith($d)) | not)
               | select(test("^(docs/|deploy/local/|images/|[^/]+\\.md$|\\.github/dependabot\\.yml$)") | not)'
