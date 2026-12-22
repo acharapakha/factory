@@ -1,0 +1,19 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:PipelineApprovalResolved:1
+title: PipelineApprovalResolved
+$comment: >-
+  lifecycle: draft. Final fields set by the ship gate; moves to published when reviewed.
+description: >-
+  The signal pipeline.approvalResolved.v1: a work-item approval reached a final state, bound to the scope digest
+  its response answered. voidCause is present if and only if state is voided (rule approval-void-cause in
+  src/rules-ship.ts).
+type: object
+additionalProperties: false
+required: [approvalId, scopeDigest, state]
+properties:
+  approvalId: { $ref: "urn:factory:common:Id:1" }
+  scopeDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  state: { type: string, enum: [approved, denied, expired, voided] }
+  voidCause:
+    type: string
+    enum: [digest_changed, policy_tightened, revoked, item_cancelled, target_changed]

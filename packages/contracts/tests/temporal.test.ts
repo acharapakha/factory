@@ -178,6 +178,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "operationKey",
   },
   {
+    id: "gate.recordAccepted.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "operationKey",
+  },
+  {
     id: "humanDesk.HumanStepWorkflow.v1",
     kind: "child",
     execution: "workflow",

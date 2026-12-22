@@ -5,7 +5,7 @@ callers:
   - humanDesk.dispatcher
 receivers:
   - pipeline.WorkItemWorkflow
-input: urn:factory:releases:ApprovalResolved:1
+input: urn:factory:pipeline:PipelineApprovalResolved:1
 identity: operationKey
 authority: authenticatedDispatcher
 evidence:

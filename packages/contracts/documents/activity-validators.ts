@@ -103,6 +103,7 @@ import {
   validateSlotDisposition,
   validateSlotRelease,
 } from "../generated/validators/scheduling.js";
+import { validateAcceptedRevision } from "../generated/validators/security.js";
 import {
   validateAssemblyReceipt,
   validateAttemptRequest,
@@ -122,7 +123,11 @@ import {
   validateSettingsSnapshotRequest,
   validateSettingsSnapshotResult,
 } from "../generated/validators/settings.js";
-import { validateGateAssessmentInput, validateGateVerdict } from "../generated/validators/ship.js";
+import {
+  validateGateAssessmentInput,
+  validateGateVerdict,
+  validateRecordAcceptedInput,
+} from "../generated/validators/ship.js";
 import {
   validateAssessmentOutcome,
   validateLeaseDisposition,
@@ -191,6 +196,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "gate.assess.v1": {
     validateInput: (v) => checkOne(validateGateAssessmentInput, v),
     validateOutput: (v) => checkOne(validateGateVerdict, v),
+  },
+  "gate.recordAccepted.v1": {
+    validateInput: (v) => checkOne(validateRecordAcceptedInput, v),
+    validateOutput: (v) => checkOne(validateAcceptedRevision, v),
   },
   "humanDesk.notifyStep.v1": {
     validateInput: (v) => checkOne(validateStepNotificationRequest, v),

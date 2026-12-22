@@ -1,0 +1,43 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:effects:StepScopeFacts:1
+title: StepScopeFacts
+$comment: >-
+  lifecycle: draft. Final fields set by the ship gate; moves to published when reviewed.
+description: >-
+  Resolved scope facts and live code-host observations stored by the broker for one planned effect step, so the
+  ship gate can build each ApprovalStepScope without trusting caller-supplied fields.
+type: object
+additionalProperties: false
+required:
+  [
+    operationKey,
+    stepId,
+    action,
+    targetRef,
+    audience,
+    finalRepresentationDigest,
+    artifactRevision,
+    conditions,
+    observedAt,
+  ]
+properties:
+  operationKey: { $ref: "urn:factory:common:Id:1" }
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  action: { $ref: "urn:factory:common:Id:1" }
+  targetRef: { $ref: "urn:factory:security:StepTarget:1" }
+  audience: { $ref: "urn:factory:common:Digest:1" }
+  finalRepresentationDigest: { $ref: "urn:factory:common:Digest:1" }
+  artifactRevision: { type: string, minLength: 1 }
+  conditions:
+    description: Ordered; not a set, so reordering changes the step scope digest.
+    type: array
+    items: { $ref: "urn:factory:security:DeterministicCondition:1" }
+  branchHead: { type: string, minLength: 1 }
+  checks:
+    type: object
+    additionalProperties: false
+    required: [status]
+    properties:
+      status: { type: string, enum: [green, red, running, missing] }
+      evidenceRef: { $ref: "urn:factory:common:Id:1" }
+  observedAt: { $ref: "urn:factory:common:Instant:1" }

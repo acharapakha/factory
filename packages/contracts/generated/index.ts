@@ -45,6 +45,7 @@ export type { StepDispatchRequest } from "./types/effects/StepDispatchRequest.ts
 export type { StepDisposition } from "./types/effects/StepDisposition.ts";
 export type { StepProbeRequest } from "./types/effects/StepProbeRequest.ts";
 export type { StepReconciliation } from "./types/effects/StepReconciliation.ts";
+export type { StepScopeFacts } from "./types/effects/StepScopeFacts.ts";
 export type { Aggregate } from "./types/events/Aggregate.ts";
 export type { StreamCursor } from "./types/events/StreamCursor.ts";
 export type { StreamSnapshot } from "./types/events/StreamSnapshot.ts";
@@ -106,6 +107,7 @@ export type { WorkTypePackEntry } from "./types/packs/WorkTypePackEntry.ts";
 export type { BoundIntakeSignal } from "./types/pipeline/BoundIntakeSignal.ts";
 export type { OwnerCommand } from "./types/pipeline/OwnerCommand.ts";
 export type { OwnerCommandDisposition } from "./types/pipeline/OwnerCommandDisposition.ts";
+export type { PipelineApprovalResolved } from "./types/pipeline/PipelineApprovalResolved.ts";
 export type { TransitionRecordReceipt } from "./types/pipeline/TransitionRecordReceipt.ts";
 export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordRequest.ts";
 export type { CreateProjectRequest } from "./types/projects/CreateProjectRequest.ts";
@@ -229,8 +231,13 @@ export type { SettingsSnapshotRequest } from "./types/settings/SettingsSnapshotR
 export type { SettingsSnapshotResult } from "./types/settings/SettingsSnapshotResult.ts";
 export type { SettingsValues } from "./types/settings/SettingsValues.ts";
 export type { SettingsWriteCommand } from "./types/settings/SettingsWriteCommand.ts";
+export type { ChangeSummary } from "./types/ship/ChangeSummary.ts";
+export type { GateAssessment } from "./types/ship/GateAssessment.ts";
 export type { GateAssessmentInput } from "./types/ship/GateAssessmentInput.ts";
+export type { GateOwnerReason } from "./types/ship/GateOwnerReason.ts";
+export type { GateReasonCode } from "./types/ship/GateReasonCode.ts";
 export type { GateVerdict } from "./types/ship/GateVerdict.ts";
+export type { RecordAcceptedInput } from "./types/ship/RecordAcceptedInput.ts";
 export type { AssessmentOutcome } from "./types/tools/AssessmentOutcome.ts";
 export type { CheckInReport } from "./types/tools/CheckInReport.ts";
 export type { LeaseDisposition } from "./types/tools/LeaseDisposition.ts";
@@ -307,6 +314,7 @@ export {
   validateStepDisposition,
   validateStepProbeRequest,
   validateStepReconciliation,
+  validateStepScopeFacts,
 } from "./validators/effects.js";
 export {
   validateAggregate,
@@ -384,6 +392,7 @@ export {
   validateBoundIntakeSignal,
   validateOwnerCommand,
   validateOwnerCommandDisposition,
+  validatePipelineApprovalResolved,
   validateTransitionRecordReceipt,
   validateTransitionRecordRequest,
 } from "./validators/pipeline.js";
@@ -524,7 +533,15 @@ export {
   validateSettingsPatchForWorkType,
   validateSettingsWriteCommand,
 } from "./validators/settings-patch.js";
-export { validateGateAssessmentInput, validateGateVerdict } from "./validators/ship.js";
+export {
+  validateChangeSummary,
+  validateGateAssessment,
+  validateGateAssessmentInput,
+  validateGateOwnerReason,
+  validateGateReasonCode,
+  validateGateVerdict,
+  validateRecordAcceptedInput,
+} from "./validators/ship.js";
 export {
   validateAssessmentOutcome,
   validateCheckInReport,

@@ -1,0 +1,42 @@
+{
+  "value": {
+    "assessmentId": "assess-2",
+    "gateKind": "ship",
+    "scope": {
+      "projectId": "proj-1",
+      "itemId": "item-1",
+      "traversalId": "trav-1"
+    },
+    "operationKey": "op-2",
+    "inputDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "questions": [
+      {
+        "question": "reversibility",
+        "answer": "undetermined",
+        "basis": "not_judged",
+        "findingIds": []
+      },
+      {
+        "question": "risk",
+        "answer": "undetermined",
+        "basis": "not_judged",
+        "findingIds": []
+      },
+      {
+        "question": "toggle",
+        "answer": "undetermined",
+        "basis": "not_judged",
+        "findingIds": []
+      }
+    ],
+    "findings": [],
+    "ci": "missing",
+    "verdict": "failed",
+    "labels": {
+      "untrusted": false,
+      "sensitive": false,
+      "uSources": [],
+      "sSources": []
+    }
+  }
+}

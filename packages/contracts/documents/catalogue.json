@@ -283,6 +283,12 @@
       "major": 1,
       "digest": "sha256:44daa06f8ba120afa3605d8029ebd95c519b5002bbfae996032991eb5128c55a"
     },
+    "urn:factory:effects:StepScopeFacts:1": {
+      "family": "effects",
+      "name": "StepScopeFacts",
+      "major": 1,
+      "digest": "sha256:f2ed621fe53b492f2cda5aac582b66c4978a103798ec46107fa027eb7db73ce5"
+    },
     "urn:factory:events:Aggregate:1": {
       "family": "events",
       "name": "Aggregate",
@@ -648,6 +654,12 @@
       "name": "OwnerCommandDisposition",
       "major": 1,
       "digest": "sha256:027068874aa2a7e30ffdf4e2984e637e597c9e29b62722909dd0761870ed1cfa"
+    },
+    "urn:factory:pipeline:PipelineApprovalResolved:1": {
+      "family": "pipeline",
+      "name": "PipelineApprovalResolved",
+      "major": 1,
+      "digest": "sha256:13722db63cd2edc949c692817373e2fc4ac35e6dab725e0f781e8fc95a36f510"
     },
     "urn:factory:pipeline:TransitionRecordReceipt:1": {
       "family": "pipeline",
@@ -1073,7 +1085,7 @@
       "family": "security",
       "name": "AcceptedRevision",
       "major": 1,
-      "digest": "sha256:524b48218bc19c7ca606b9b406ae5295f11b8a0a52a7709da27c91f6d9a7f4ff"
+      "digest": "sha256:c9135d56799ff6d8a03cd7a3dd5153170d4c125b18bfa4c0cc5aba9b6e79c0ae"
     },
     "urn:factory:security:ApprovalEvidenceBundle:1": {
       "family": "security",
@@ -1387,17 +1399,47 @@
       "major": 1,
       "digest": "sha256:4e4e2096a46d40ba8dc47c4927e72f67507231b8665c3fe00cea9997c7386264"
     },
+    "urn:factory:ship:ChangeSummary:1": {
+      "family": "ship",
+      "name": "ChangeSummary",
+      "major": 1,
+      "digest": "sha256:66d21cee9f6f50c4a9927595ac4770299a5599816db84583ed27be771418891f"
+    },
+    "urn:factory:ship:GateAssessment:1": {
+      "family": "ship",
+      "name": "GateAssessment",
+      "major": 1,
+      "digest": "sha256:ed02d77e47c001126bffdd860b81d72990f1bc0fe478d1bfd399b015f9bf1e3b"
+    },
     "urn:factory:ship:GateAssessmentInput:1": {
       "family": "ship",
       "name": "GateAssessmentInput",
       "major": 1,
-      "digest": "sha256:bc3db4fe2df1fce29ba9bb47853a7bb83dd64938860a423bb73321e7ab73097f"
+      "digest": "sha256:e5b285acd1a09c55325b14127f91eec74f6c8c646eab466a6ea2e1102e39eee8"
+    },
+    "urn:factory:ship:GateOwnerReason:1": {
+      "family": "ship",
+      "name": "GateOwnerReason",
+      "major": 1,
+      "digest": "sha256:589377d7dac06a499586e19b21ae3e5ee9fc8fd49654d9c2e7f783e39f48f776"
+    },
+    "urn:factory:ship:GateReasonCode:1": {
+      "family": "ship",
+      "name": "GateReasonCode",
+      "major": 1,
+      "digest": "sha256:de54a9a44af4b0461af4c6160b7e203df1a55c13468e20da6eb10dff852a1b45"
     },
     "urn:factory:ship:GateVerdict:1": {
       "family": "ship",
       "name": "GateVerdict",
       "major": 1,
-      "digest": "sha256:96597e0e439da8e946e6ffd7ff44305c51f2ba6f60c6329a64df700a114359ef"
+      "digest": "sha256:5203ed4111f50c50d7a8aa4b17e6d2c212b643cec3adbd4943357a47c03b266a"
+    },
+    "urn:factory:ship:RecordAcceptedInput:1": {
+      "family": "ship",
+      "name": "RecordAcceptedInput",
+      "major": 1,
+      "digest": "sha256:1063589efb4575bd410ffc788e536ce878169698a049fa87ec061f1a735b78ae"
     },
     "urn:factory:tools:AssessmentOutcome:1": {
       "family": "tools",
@@ -1690,15 +1732,35 @@
       "callers": ["pipeline.WorkItemWorkflow", "promotion.PromotionWorkflow"],
       "receivers": [],
       "input": "urn:factory:ship:GateAssessmentInput:1",
-      "inputDigest": "sha256:bc3db4fe2df1fce29ba9bb47853a7bb83dd64938860a423bb73321e7ab73097f",
+      "inputDigest": "sha256:e5b285acd1a09c55325b14127f91eec74f6c8c646eab466a6ea2e1102e39eee8",
       "output": ["urn:factory:ship:GateVerdict:1"],
       "outputDigests": {
-        "urn:factory:ship:GateVerdict:1": "sha256:96597e0e439da8e946e6ffd7ff44305c51f2ba6f60c6329a64df700a114359ef"
+        "urn:factory:ship:GateVerdict:1": "sha256:5203ed4111f50c50d7a8aa4b17e6d2c212b643cec3adbd4943357a47c03b266a"
       },
       "identity": "operationKey",
       "authority": "policyDecision",
       "evidence": ["GateAssessed"],
       "failures": ["invalid_request", "POLICY_STORE_UNAVAILABLE"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "gate.recordAccepted.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "ship",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:ship:RecordAcceptedInput:1",
+      "inputDigest": "sha256:1063589efb4575bd410ffc788e536ce878169698a049fa87ec061f1a735b78ae",
+      "output": ["urn:factory:security:AcceptedRevision:1"],
+      "outputDigests": {
+        "urn:factory:security:AcceptedRevision:1": "sha256:c9135d56799ff6d8a03cd7a3dd5153170d4c125b18bfa4c0cc5aba9b6e79c0ae"
+      },
+      "identity": "operationKey",
+      "authority": "policyDecision",
+      "evidence": ["RevisionAccepted"],
+      "failures": ["invalid_request", "IDEMPOTENCY_CONFLICT", "POLICY_STORE_UNAVAILABLE"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -1965,8 +2027,8 @@
       "owner": "pipeline",
       "callers": ["humanDesk.dispatcher"],
       "receivers": ["pipeline.WorkItemWorkflow"],
-      "input": "urn:factory:releases:ApprovalResolved:1",
-      "inputDigest": "sha256:a64104e5220af76773137b8762c4b9f1760821ab346103b7993c121aae424c75",
+      "input": "urn:factory:pipeline:PipelineApprovalResolved:1",
+      "inputDigest": "sha256:13722db63cd2edc949c692817373e2fc4ac35e6dab725e0f781e8fc95a36f510",
       "output": [],
       "outputDigests": {},
       "identity": "operationKey",
@@ -3118,6 +3180,7 @@
     "adoption-from-staged",
     "adoption-keeps-request",
     "approval-kind",
+    "approval-void-cause",
     "ask-deadline",
     "assembly-closure",
     "command-supersedes-other",
@@ -3136,6 +3199,10 @@
     "evidence-labels-retained",
     "fence-advances",
     "final-check-result",
+    "gate-approval-bound",
+    "gate-question-answer",
+    "gate-scope",
+    "gate-verdict-findings",
     "ids-distinct",
     "instance-consistent",
     "intake-disposition",
