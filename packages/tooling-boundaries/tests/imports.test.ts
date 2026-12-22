@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -180,6 +180,14 @@ for (const [entry, app, forbidden, source] of [
     "packages/feature-pipeline/src/activities/index.ts",
     'import type { db } from "@fixture/platform-db/bindings";',
   ],
+  ["admin", "worker", "apps/worker/src/bindings/db.ts", 'export * from "@fixture/platform-db/admin";'],
+  ["migrate", "migrate", "apps/migrate/src/main.ts", 'export { db } from "@fixture/platform-db/migrate";'],
+  [
+    "bindings",
+    "api",
+    "apps/api/src/bindings/db.ts",
+    'import { db } from "@fixture/platform-db/bindings"; export { db as pool };',
+  ],
   ["admin", "worker", "packages/platform-db/src/index.ts", 'export * from "./admin.ts";'],
 ] as const) {
   test(`C3 confines platform-db/${entry} even from ${forbidden}`, () => {
@@ -241,3 +249,62 @@ test("C3 rejects a direct pg import from an activity", () => {
     assert.equal(run.status, 1);
   });
 });
+
+// Why: an inherited property must not hide a real alias in another dependency field.
+for (const [check, alias, file, rule] of [
+  ["C3", "npm:pg@8", "activities", "import-matrix"],
+  ["C5", "npm:@temporalio/workflow@1", "workflows", "sdk-outside-calls"],
+] as const) {
+  test(`${check} finds a constructor alias in devDependencies`, () => {
+    withTree(undefined, (root) => {
+      const dir = join(root, "packages/feature-pipeline");
+      const manifest = join(dir, "package.json");
+      writeFileSync(
+        manifest,
+        readFileSync(manifest, "utf8").replace(
+          '"dependencies":',
+          `"devDependencies": {"constructor": "${alias}"}, "dependencies":`,
+        ),
+      );
+      linkWorkspace(root);
+      writeFileSync(join(dir, "src", file, "index.ts"), 'export * from "constructor";\n');
+      const run = boundaries("check", "--only", check, "--root", root);
+      assert.ok(run.stdout.startsWith(`${check} ${rule} packages/feature-pipeline/src/${file}/index.ts: `), run.stdout);
+    });
+  });
+}
+
+test("C3 treats a prototype key in a feature export map as an unknown zone", () => {
+  withTree(undefined, (root) => {
+    const manifest = join(root, "packages/feature-session/package.json");
+    writeFileSync(
+      manifest,
+      readFileSync(manifest, "utf8").replace('"exports": {', '"exports": {"constructor": "./src/other.ts",'),
+    );
+    const run = boundaries("check", "--only", "C3", "--root", root);
+    assert.match(run.stdout, /exports "constructor" as .*outside any zone folder/);
+  });
+});
+
+// Why: a nested or wildcard entry can expose the same capability through another name or a relative path.
+for (const [key, target, specifier] of [
+  ["./admin/*", "./src/admin/*.ts", "@fixture/platform-db/admin/audit"],
+  ["./bindings/audit", "./src/admin/audit.ts", "@fixture/platform-db/alias"],
+  ["./*", "./src/*.ts", "./admin/audit.ts"],
+] as const) {
+  test(`C3 confines privileged targets of ${key} via ${specifier}`, () => {
+    withTree(undefined, (root) => {
+      const db = join(root, "packages/platform-db");
+      const exports = { ".": "./src/index.ts", [key]: target, "./alias": "./src/admin/audit.ts" };
+      writeFileSync(join(db, "package.json"), JSON.stringify({ name: "@fixture/platform-db", exports }));
+      mkdirSync(join(db, "src/admin"));
+      writeFileSync(join(db, "src/admin/audit.ts"), "export const db = 1;\n");
+      const file = specifier.startsWith(".")
+        ? "packages/platform-db/src/index.ts"
+        : "packages/feature-pipeline/src/api/index.ts";
+      writeFileSync(join(root, file), `export * from "${specifier}";\n`);
+      const run = boundaries("check", "--only", "C3", "--root", root);
+      assert.ok(run.stdout.startsWith(`C3 import-matrix ${file}: `), run.stdout);
+    });
+  });
+}

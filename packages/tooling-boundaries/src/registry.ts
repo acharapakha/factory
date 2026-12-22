@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Ajv } from "ajv";
 import { parseDocument } from "yaml";
@@ -36,13 +36,15 @@ const schema: unknown = JSON.parse(
 if (typeof schema !== "object" || schema === null) throw new Error("tables.schema.json is not an object");
 const validate = new Ajv({ ownProperties: true }).compile<Registry>(schema);
 
-export function readRegistry(root: string, findings: Finding[]): Registry | undefined {
+export function readRegistry(root: string, findings: Finding[]): Registry | "missing" | undefined {
   const invalid = (detail: string, coWrite = false): undefined => {
     findings.push({ check: "C2", rule: coWrite ? "cowrite-table-drift" : "tables-drift", file: REGISTRY, detail });
   };
   const real = refuseSymlinks(root, REGISTRY);
   if (!real.ok) return invalid(real.error);
-  const doc = parseDocument(readFileSync(join(root, REGISTRY), "utf8"), { stringKeys: true });
+  const path = join(root, REGISTRY);
+  if (!existsSync(path)) return "missing";
+  const doc = parseDocument(readFileSync(path, "utf8"), { stringKeys: true });
   const problem = doc.errors[0] ?? doc.warnings[0];
   if (problem) return invalid(`invalid YAML: ${problem.message.split("\n")[0]}. Fix the registry`);
   const data: unknown = doc.toJS({ maxAliasCount: 0 });

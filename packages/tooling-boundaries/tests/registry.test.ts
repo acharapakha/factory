@@ -1,7 +1,7 @@
 // Exercise C2 on the same workspace the fixture runner starts from.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -159,4 +159,38 @@ test("C2 refuses a checkpoint implemented only at another version", async (t) =>
   const root = tree(t);
   edit(root, "packages/feature-session/CHARTER.md", "flow.greet.v1", "flow.greet.v1, session.commitTurn.v2");
   await refused(root, "cowrite-table-drift");
+});
+
+// Why: the provisional marker changes publication status, not the checkpoint version.
+test("C2 accepts a provisional checkpoint at the registered version", async (t) => {
+  const root = tree(t);
+  edit(root, "packages/feature-session/CHARTER.md", "flow.greet.v1", "flow.greet.v1, session.commitTurn.v1 (p)");
+  const run = await runGate(root, ["C1", "C2"]);
+  assert.equal(run.state, "passed", JSON.stringify(run));
+});
+
+test("C2 refuses another checkpoint version in host activities", async (t) => {
+  const root = tree(t);
+  edit(
+    root,
+    "packages/feature-session/CHARTER.md",
+    "activities:",
+    "host_activities: { implements: [session.commitTurn.v2] }\nactivities:",
+  );
+  await refused(root, "cowrite-table-drift");
+});
+
+// Why: a missing registry is optional before any feature declares tables. A link is still present.
+test("C2 reports a dangling registry symlink even without table declarations", async (t) => {
+  const root = tree(t);
+  for (const feature of ["session", "messaging"]) {
+    const file = join(root, "packages", `feature-${feature}`, "CHARTER.md");
+    writeFileSync(file, readFileSync(file, "utf8").replace(/tables:\n(?: {2}.*\n)+/, ""));
+  }
+  generate(root);
+  rmSync(join(root, REGISTRY));
+  const control = await runGate(root, ["C1", "C2"]);
+  assert.equal(control.state, "passed", JSON.stringify(control));
+  symlinkSync("absent.yaml", join(root, REGISTRY));
+  await refused(root);
 });

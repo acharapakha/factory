@@ -1,6 +1,5 @@
-import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { type CharterFrontMatter, validCharters } from "./charter.ts";
+import { resolve } from "node:path";
+import { type CharterFrontMatter, contractId, validCharters } from "./charter.ts";
 import { dependencySource, dependencyUnit, type Finding, type Rule } from "./checks.ts";
 import { staleFiles } from "./generate.ts";
 import { PLATFORM, REGISTRY, readRegistry, registryRights } from "./registry.ts";
@@ -221,8 +220,8 @@ function checkTables(
       );
   }
 
-  const path = join(root, REGISTRY);
-  if (!existsSync(path)) {
+  const registry = readRegistry(root, findings);
+  if (registry === "missing") {
     for (const { file, charter } of all) {
       if (charter.tables !== undefined)
         add(
@@ -233,7 +232,6 @@ function checkTables(
     }
     return findings;
   }
-  const registry = readRegistry(root, findings);
   if (!registry) return findings;
   const rights = registryRights(registry, charters, findings);
 
@@ -273,8 +271,9 @@ function checkTables(
     const { activity, tables, owner } = only.coWrite;
     const feature = activity.split(".")[0];
     const foreign = tables.filter((t) => registry.tables[t]?.owner !== owner || registry.tables[t]?.scope !== "tenant");
-    const zone = only.charter.activities;
-    const implemented = zone === "none" ? [] : (zone?.implements ?? []);
+    const implemented = [only.charter.activities, only.charter.host_activities]
+      .flatMap((zone) => (zone === "none" ? [] : (zone?.implements ?? [])))
+      .map(contractId);
     const contract = `${activity}.v1`;
     if (foreign.length > 0)
       add(

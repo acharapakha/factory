@@ -195,16 +195,51 @@ const FIX: Partial<Record<Rule, string>> = {
   "no-circular": "Break the cycle: move the shared part into one of the files, or make one import type-only",
 };
 
+const PRIVILEGED = ["admin", "migrate", "bindings"] as const;
+
+export function compositionFile(file: string): boolean {
+  return /^src\/(main|bindings\/[^/]+)\.ts$/.test(file);
+}
+
+export function privilegedImport(name: string, specifier: string): boolean {
+  return PRIVILEGED.some((entry) => specifier === `${name}/${entry}` || specifier.startsWith(`${name}/${entry}/`));
+}
+
+/** Recover the exported subpath from the file, even for a relative import or a public alias. */
+function exposes(key: string, target: string, file: string, entry: string): boolean {
+  const star = target.indexOf("*");
+  if (star >= 0) {
+    // All stars in the target substitute the same part of the subpath.
+    const count = target.split("*").length - 1;
+    const length = 1 + (file.length - target.length) / count;
+    if (length <= 0 || !Number.isInteger(length)) return false;
+    const match = file.slice(star, star + length);
+    if (target.replaceAll("*", () => match) !== file) return false;
+    key = key.replace("*", () => match);
+  } else if (target !== file) return false;
+  // A wildcard with a fixed target shares that file across every matching subpath.
+  const prefix = key.split("*")[0] ?? "";
+  return key === entry || key.startsWith(`${entry}/`) || (key.includes("*") && entry.startsWith(prefix));
+}
+
 /** Check both the subpath and the file. Another export may alias a privileged target. */
 function databaseEntry(from: Charted, db: Unit, edge: Edge): string | undefined {
-  for (const entry of ["admin", "migrate", "bindings"]) {
-    const targets = db.manifest.exportTargets?.[`./${entry}`] ?? [];
-    const named = edge.specifier === `${db.manifest.name}/${entry}`;
-    if (!named && !targets.some((target) => edge.to === `${db.dir}/${target.replace(/^\.\//, "")}`)) continue;
+  const file = `./${edge.to.slice(db.dir.length + 1)}`;
+  for (const entry of PRIVILEGED) {
+    const name = `${db.manifest.name}/${entry}`;
+    const named = edge.specifier === name;
+    if (
+      !named &&
+      !edge.specifier.startsWith(`${name}/`) &&
+      !Object.entries(db.manifest.exportTargets ?? {}).some(([key, targets]) =>
+        targets.some((target) => exposes(key, target, file, `./${entry}`)),
+      )
+    )
+      continue;
     const composition =
       from.charter.kind === "app" &&
       from.charter.bin === undefined &&
-      /^src\/(main|bindings\/[^/]+)\.ts$/.test(edge.from.slice(from.unit.dir.length + 1));
+      compositionFile(edge.from.slice(from.unit.dir.length + 1));
     const app = entry === "admin" ? "worker" : entry === "migrate" ? "migrate" : undefined;
     if (!composition || !named || (app !== undefined && from.unit.folder !== app))
       return `imports ${edge.to}. Use platform-db/${entry} only from ${app ?? "server"} composition`;
@@ -218,7 +253,8 @@ function driver(unit: Unit, edge: Edge): string | undefined {
   if (!pkg) return undefined;
   if (pkg === "pg" || pkg === "kysely") return pkg;
   for (const field of [...DEPENDENCY_FIELDS, "devDependencies"] as const) {
-    const spec = unit.manifest[field]?.[pkg];
+    const dependencies = unit.manifest[field];
+    const spec = dependencies && Object.hasOwn(dependencies, pkg) ? dependencies[pkg] : undefined;
     if (spec === undefined) continue;
     const source = dependencySource(pkg, spec);
     if (source.from === "registry" && (source.name === "pg" || source.name === "kysely")) return source.name;
