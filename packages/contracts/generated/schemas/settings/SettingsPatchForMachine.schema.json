@@ -102,11 +102,7 @@
       "decide.local.model",
       "decide.chains.{kind}",
       "decide.thresholds.{kind}",
-      "decide.ship_gate.quorum_voters",
-      "auth.allow_token_in_sandbox.claude",
-      "auth.allow_token_in_sandbox.codex",
-      "auth.allow_token_in_sandbox.agy",
-      "decide.hosted.enabled"
+      "decide.ship_gate.quorum_voters"
     ]
   }
 }

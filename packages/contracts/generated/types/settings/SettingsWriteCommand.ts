@@ -36,10 +36,6 @@ export type SettingsWriteCommand =
         | "observability.capture_content"
         | "decide.thresholds.{kind}"
         | "decide.ship_gate.quorum_voters"
-        | "auth.allow_token_in_sandbox.claude"
-        | "auth.allow_token_in_sandbox.codex"
-        | "auth.allow_token_in_sandbox.agy"
-        | "decide.hosted.enabled"
       >;
       privilegedGrantRef?: Id;
       stepUpProof?: Id;
@@ -49,15 +45,7 @@ export type SettingsWriteCommand =
       layer: "machine";
       scopeId: Id;
       expectedRevision: number;
-      patch: Omit<
-        SettingsPatchForMachine,
-        | "observability.capture_content"
-        | "decide.ship_gate.quorum_voters"
-        | "auth.allow_token_in_sandbox.claude"
-        | "auth.allow_token_in_sandbox.codex"
-        | "auth.allow_token_in_sandbox.agy"
-        | "decide.hosted.enabled"
-      >;
+      patch: Omit<SettingsPatchForMachine, "observability.capture_content" | "decide.ship_gate.quorum_voters">;
       privilegedGrantRef?: Id;
       stepUpProof: Id;
     }
@@ -185,6 +173,7 @@ export type SettingsWriteCommand =
         | "policy.research.mode"
         | "secrets.on_detect"
         | "project.knowledge.shared_scopes"
+        | "project.configuration"
         | "decide.thresholds.{kind}"
         | "decide.ship_gate.quorum_voters"
         | "policy.widen.{ruleId}"

@@ -282,9 +282,9 @@ test("an unset is checked as the value it falls back to", () => {
 });
 
 /** A write as it arrives from outside the type system. */
-const raw = (patch: string, layer = "project"): SettingsWriteCommand =>
+const raw = (patch: string, layer = "project", scopeId = layer === "user" ? "_instance" : "s"): SettingsWriteCommand =>
   JSON.parse(
-    `{"commandId":"cmd-5","layer":"${layer}","scopeId":"s","expectedRevision":1,"patch":${patch},"stepUpProof":"su-1","privilegedGrantRef":"grant-1"}`,
+    `{"commandId":"cmd-5","layer":"${layer}","scopeId":"${scopeId}","expectedRevision":1,"patch":${patch},"stepUpProof":"su-1","privilegedGrantRef":"grant-1"}`,
   );
 
 // Why: a key the catalogue does not hold exactly has no rule to check it, so it must be refused, never skipped.
@@ -301,7 +301,9 @@ test("a command the contract does not accept is refused as a whole", () => {
     ["null widen map", raw('{"policy.widen.{ruleId}":null}')],
     ["widen map as a list", raw('{"policy.widen.{ruleId}":[]}')],
     ["widen map as a string", raw('{"policy.widen.{ruleId}":"none"}')],
-    ["non-boolean token flag", raw('{"auth.allow_token_in_sandbox.claude":"true"}', "machine")],
+    ["non-boolean token flag", raw('{"auth.allow_token_in_sandbox.claude":"true"}', "user")],
+    ["token flag at machine layer", raw('{"auth.allow_token_in_sandbox.claude":true}', "machine")],
+    ["hosted decisions flag at machine layer", raw('{"decide.hosted.enabled":true}', "machine")],
     ["unset deny list", raw('{"policy.hard_deny":null}', "session")],
     ["patch is a list", raw("[]")],
     ["patch is null", raw("null")],
@@ -369,9 +371,9 @@ test("removing or narrowing a delta that a stored widened value relies on is a l
 test("a token flag write needs a complete grant with its citation", () => {
   const KEY = "auth.allow_token_in_sandbox.claude";
   const grant = { ...GRANT, keys: [KEY] };
-  const below = { [KEY]: true };
+  const below = { [KEY]: false };
   for (const value of ["true", "null"]) {
-    const write = raw(`{"${KEY}":${value}}`, "machine");
+    const write = raw(`{"${KEY}":${value}}`, "user");
     assert.deepEqual(checkSettingsWrite(write, { ...CTX, below, grant }), [], value);
     for (const part of ["citationRef", "grantRef", "writeDigest", "keys", "active"])
       for (const broken of [undefined, null, ""]) {

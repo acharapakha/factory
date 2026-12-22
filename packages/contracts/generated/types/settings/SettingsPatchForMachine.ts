@@ -106,8 +106,4 @@ export interface SettingsPatchForMachine {
   "decide.chains.{kind}"?: { [key: string]: SettingsValues["decide.chains.{kind}"][string] | null };
   "decide.thresholds.{kind}"?: { [key: string]: SettingsValues["decide.thresholds.{kind}"][string] | null };
   "decide.ship_gate.quorum_voters"?: SettingsValues["decide.ship_gate.quorum_voters"] | null;
-  "auth.allow_token_in_sandbox.claude"?: SettingsValues["auth.allow_token_in_sandbox.claude"] | null;
-  "auth.allow_token_in_sandbox.codex"?: SettingsValues["auth.allow_token_in_sandbox.codex"] | null;
-  "auth.allow_token_in_sandbox.agy"?: SettingsValues["auth.allow_token_in_sandbox.agy"] | null;
-  "decide.hosted.enabled"?: SettingsValues["decide.hosted.enabled"] | null;
 }

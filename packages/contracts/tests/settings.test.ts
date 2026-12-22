@@ -8,19 +8,45 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import {
+  type FixedDefaultSettingsKey,
+  type MemberDefaultSettingsKey,
+  type PolicyKey,
   type PolicyWidenDelta,
+  type SetSettingsKey,
+  type SettingsDefaultSource,
+  type SettingsKey,
+  type SettingsKeyMeta,
+  type SettingsMemberValue,
   type SettingsPatchFor,
   type SettingsPatchForMachine,
   type SettingsPatchForProject,
+  type SettingsPatchForRole,
+  type SettingsPatchForSession,
   type SettingsPatchForStage,
   type SettingsPatchForUser,
+  type SettingsPatchForWorkType,
+  type SettingsSetPath,
+  type SettingsValues,
   type SettingsWriteCommand,
+  type SourcedSettingsKey,
   settingsApplyPoint,
+  settingsDefaultSources,
+  settingsDefaults,
   settingsKeyMeta,
+  settingsMemberDefaults,
+  settingsSetPaths,
+  type TemplateSettingsKey,
   validateCommandId,
   validatePolicyWidenDelta,
   validateSettingsPatchForMachine,
+  validateSettingsPatchForProject,
+  validateSettingsPatchForRole,
+  validateSettingsPatchForSession,
   validateSettingsPatchForStage,
+  validateSettingsPatchForUser,
+  validateSettingsPatchForWorkType,
+  validateSettingsValues,
+  validateSettingsWriteCommand,
   type WidenablePolicyKey,
 } from "../src/index.ts";
 
@@ -110,6 +136,66 @@ test("the patch types and the patch validators accept and reject the same patche
 
   const byLayer: SettingsPatchFor<"stage"> = { "leases.max_wait_hold": "2h" };
   assert.equal(validateSettingsPatchForStage(byLayer), true);
+
+  const projectConfig: SettingsPatchForProject = { "project.configuration": "cfg-1" };
+  assert.equal(validateSettingsPatchForProject(projectConfig), true);
+
+  // @ts-expect-error project.configuration has min_layer project, above machine
+  const configAtMachine: SettingsPatchForMachine = { "project.configuration": "cfg-1" };
+  assert.deepEqual(configAtMachine, rejected("SettingsPatchForMachine", "project-configuration"));
+  assert.equal(validateSettingsPatchForMachine(configAtMachine), false);
+
+  // @ts-expect-error project.configuration has min_layer project, above user
+  const configAtUser: SettingsPatchForUser = { "project.configuration": "cfg-1" };
+  assert.deepEqual(configAtUser, rejected("SettingsPatchForUser", "project-configuration"));
+  assert.equal(validateSettingsPatchForUser(configAtUser), false);
+
+  // @ts-expect-error project.configuration has max_layer project, below work_type
+  const configAtWorkType: SettingsPatchForWorkType = { "project.configuration": "cfg-1" };
+  assert.deepEqual(configAtWorkType, rejected("SettingsPatchForWorkType", "project-configuration"));
+  assert.equal(validateSettingsPatchForWorkType(configAtWorkType), false);
+
+  // @ts-expect-error project.configuration has max_layer project, below role
+  const configAtRole: SettingsPatchForRole = { "project.configuration": "cfg-1" };
+  assert.equal(validateSettingsPatchForRole(configAtRole), false);
+
+  // @ts-expect-error project.configuration has max_layer project, below stage
+  const configAtStage: SettingsPatchForStage = { "project.configuration": "cfg-1" };
+  assert.equal(validateSettingsPatchForStage(configAtStage), false);
+
+  // @ts-expect-error project.configuration has max_layer project, below session
+  const configAtSession: SettingsPatchForSession = { "project.configuration": "cfg-1" };
+  assert.equal(validateSettingsPatchForSession(configAtSession), false);
+
+  const userSwitches: SettingsPatchForUser = {
+    "auth.allow_token_in_sandbox.claude": true,
+    "auth.allow_token_in_sandbox.codex": false,
+    "auth.allow_token_in_sandbox.agy": null,
+    "decide.hosted.enabled": true,
+  };
+  assert.equal(validateSettingsPatchForUser(userSwitches), true);
+
+  // @ts-expect-error auth.allow_token_in_sandbox.claude has min_layer user, above machine
+  const tokenAtMachine: SettingsPatchForMachine = { "auth.allow_token_in_sandbox.claude": true };
+  assert.deepEqual(tokenAtMachine, rejected("SettingsPatchForMachine", "token-in-sandbox"));
+  assert.equal(validateSettingsPatchForMachine(tokenAtMachine), false);
+  assert.equal(validateSettingsPatchForMachine({ "auth.allow_token_in_sandbox.codex": true }), false);
+  assert.equal(validateSettingsPatchForMachine({ "auth.allow_token_in_sandbox.agy": true }), false);
+
+  // @ts-expect-error decide.hosted.enabled has min_layer user, above machine
+  const hostedAtMachine: SettingsPatchForMachine = { "decide.hosted.enabled": true };
+  assert.deepEqual(hostedAtMachine, rejected("SettingsPatchForMachine", "hosted-decisions"));
+  assert.equal(validateSettingsPatchForMachine(hostedAtMachine), false);
+
+  // @ts-expect-error auth.allow_token_in_sandbox.claude has max_layer user, below project
+  const tokenAtProject: SettingsPatchForProject = { "auth.allow_token_in_sandbox.claude": true };
+  assert.deepEqual(tokenAtProject, rejected("SettingsPatchForProject", "token-in-sandbox"));
+  assert.equal(validateSettingsPatchForProject(tokenAtProject), false);
+
+  // @ts-expect-error decide.hosted.enabled has max_layer user, below project
+  const hostedAtProject: SettingsPatchForProject = { "decide.hosted.enabled": true };
+  assert.deepEqual(hostedAtProject, rejected("SettingsPatchForProject", "hosted-decisions"));
+  assert.equal(validateSettingsPatchForProject(hostedAtProject), false);
 });
 
 // Why: a widening delta's baseline and target must have the widened key's own type, and only the
@@ -150,6 +236,18 @@ test("the key metadata carries the design's gates and apply points", () => {
   assert.equal(settingsKeyMeta["policy.widen.{ruleId}"].machineSettable, false);
   assert.equal(settingsKeyMeta["policy.widen.{ruleId}"].minLayer, "project");
   assert.equal(settingsKeyMeta["auth.allow_token_in_sandbox.claude"].widenGate, "t3_citation");
+  assert.equal(settingsKeyMeta["auth.allow_token_in_sandbox.claude"].minLayer, "user");
+  assert.equal(settingsKeyMeta["auth.allow_token_in_sandbox.codex"].minLayer, "user");
+  assert.equal(settingsKeyMeta["auth.allow_token_in_sandbox.agy"].minLayer, "user");
+  assert.equal(settingsKeyMeta["decide.hosted.enabled"].minLayer, "user");
+  assert.deepEqual(settingsKeyMeta["project.configuration"], {
+    merge: "override",
+    maxLayer: "project",
+    minLayer: "project",
+    widenGate: "t3",
+    machineSettable: true,
+    apply: { at: "next_session" },
+  });
 });
 
 // Why: a key proposed but not yet approved must not become a contract that producers can send or
@@ -209,6 +307,233 @@ test("a settings write carries the credentials and scope its keys and layer requ
   // @ts-expect-error policy.hard_deny merges by union_deny, so it cannot be unset
   const unsetDeny: SettingsPatchForProject = { "policy.hard_deny": null };
   assert.deepEqual(unsetDeny, rejected("SettingsPatchForProject", "unset-hard-deny"));
+
+  // @ts-expect-error project.configuration has widen gate t3, so the write needs stepUpProof
+  const configNoStepUp: SettingsWriteCommand = { ...head, patch: { "project.configuration": "cfg-1" } };
+  assert.deepEqual(configNoStepUp, rejected("SettingsWriteCommand", "project-configuration-without-step-up"));
+  assert.equal(validateSettingsWriteCommand(configNoStepUp), false);
+  assert.equal(
+    validateSettingsWriteCommand({ ...head, patch: { "project.configuration": "cfg-1" }, stepUpProof: "stepup-1" }),
+    true,
+  );
+});
+
+type AssertExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+
+type ExpectedPolicyKey =
+  | "session.tools"
+  | "policy.preset"
+  | "policy.hard_deny"
+  | "policy.protected_paths"
+  | "policy.approval.action_ttl"
+  | "policy.cache_max_age"
+  | "policy.approval.t2_quorum_allowed"
+  | "approvals.approver"
+  | "approvals.structured_facts_model"
+  | "project.ship_gate.policy"
+  | "project.boundary"
+  | "project.trust.sources"
+  | "taint.pinned_dependencies"
+  | "ci.tainted_mode"
+  | "project.ci.runners"
+  | "research.sensitive_web"
+  | "research.release.max_bytes"
+  | "research.trusted_origins"
+  | "policy.research.mode"
+  | "secrets.on_detect"
+  | "project.knowledge.shared_scopes"
+  | "policy.widen.{ruleId}";
+
+// Why: adding operational project selection and bounding user-only privileged switches must keep
+// PolicyKey unchanged (including policy.widen.{ruleId}) so policyHash projection and policy
+// compilation do not drift.
+test("PolicyKey keeps the exact policy projection including policy.widen.{ruleId}", () => {
+  const exact: AssertExact<PolicyKey, ExpectedPolicyKey> = true;
+  assert.equal(exact, true);
+
+  const expected: readonly PolicyKey[] = [
+    "session.tools",
+    "policy.preset",
+    "policy.hard_deny",
+    "policy.protected_paths",
+    "policy.approval.action_ttl",
+    "policy.cache_max_age",
+    "policy.approval.t2_quorum_allowed",
+    "approvals.approver",
+    "approvals.structured_facts_model",
+    "project.ship_gate.policy",
+    "project.boundary",
+    "project.trust.sources",
+    "taint.pinned_dependencies",
+    "ci.tainted_mode",
+    "project.ci.runners",
+    "research.sensitive_web",
+    "research.release.max_bytes",
+    "research.trusted_origins",
+    "policy.research.mode",
+    "secrets.on_detect",
+    "project.knowledge.shared_scopes",
+    "policy.widen.{ruleId}",
+  ];
+  const allKeys = Object.keys(settingsKeyMeta).filter((k): k is SettingsKey => Object.hasOwn(settingsKeyMeta, k));
+  const projected = allKeys.filter((k) => !settingsKeyMeta[k].machineSettable);
+  assert.deepEqual(projected, expected);
+});
+
+// Why: resolvers need shipped fixed defaults, open-map member defaults and external default sources
+// as typed runtime data so no consumer reads keys.yaml or copies catalogue defaults.
+test("the emitter exposes typed fixed defaults, member defaults and default source selectors", () => {
+  const partitionExact: AssertExact<SettingsKey, FixedDefaultSettingsKey | SourcedSettingsKey | TemplateSettingsKey> =
+    true;
+  const fixedDisjointSourced: AssertExact<Extract<FixedDefaultSettingsKey, SourcedSettingsKey>, never> = true;
+  const fixedDisjointTemplate: AssertExact<Extract<FixedDefaultSettingsKey, TemplateSettingsKey>, never> = true;
+  const memberSubsetTemplate: AssertExact<Exclude<MemberDefaultSettingsKey, TemplateSettingsKey>, never> = true;
+  const memberDisjointSourced: AssertExact<Extract<MemberDefaultSettingsKey, SourcedSettingsKey>, never> = true;
+  assert.deepEqual(
+    [partitionExact, fixedDisjointSourced, fixedDisjointTemplate, memberSubsetTemplate, memberDisjointSourced],
+    [true, true, true, true, true],
+  );
+
+  assert.equal(settingsDefaults["project.configuration"], "empty");
+  assert.equal(settingsDefaults["machine.parallelism.provider.claude"], 6);
+  assert.equal(settingsDefaults["machine.parallelism.provider.codex"], 4);
+  assert.equal(settingsDefaults["machine.parallelism.provider.agy"], 4);
+  assert.equal(settingsDefaults["auth.allow_token_in_sandbox.claude"], false);
+  assert.equal(settingsDefaults["decide.hosted.enabled"], false);
+  assert.equal(settingsDefaults["policy.preset"], "supervised");
+  assert.deepEqual(settingsDefaults["spend.hard_cap"], { variant: "off" });
+  assert.equal(settingsApplyPoint("project.skills.follow", settingsDefaults), "next_stage");
+
+  const defaultsFixture: unknown = JSON.parse(
+    readFileSync(join(PACKAGE, "fixtures/valid/settings/SettingsValues/defaults.json"), "utf8"),
+  );
+  assert.ok(isRecord(defaultsFixture) && isRecord(defaultsFixture.value));
+  for (const [key, value] of Object.entries(settingsDefaults)) {
+    assert.deepEqual(value, defaultsFixture.value[key], key);
+  }
+
+  const chainDefault: SettingsMemberValue<"decide.chains.{kind}"> = settingsMemberDefaults["decide.chains.{kind}"];
+  assert.deepEqual(chainDefault, ["local"]);
+  assert.deepEqual(settingsMemberDefaults, {
+    "project.work_types.{id}.pack_version": "latest-promoted",
+    "pack.work_type.{id}.migrate_in_flight": "never",
+    "promotion.strategy.{kind}": "all_at_once",
+    "decide.chains.{kind}": ["local"],
+  });
+
+  const expectedSources: Readonly<Record<SourcedSettingsKey, SettingsDefaultSource>> = {
+    "project.skills.source": "pack",
+    "work_type.{id}.loop_caps.{edge}": "pack",
+    "session.skills": "pack",
+    "session.tools": "pack",
+    "machine.providers.claude": "host",
+    "machine.providers.codex": "host",
+    "machine.providers.agy": "host",
+    "machine.capabilities": "host",
+    "project.bindings.{role}": "pack",
+    "policy.hard_deny": "pack",
+    "project.boundary": "project",
+    "project.trust.sources": "pack",
+    "artifacts.root": "host",
+    "decide.local.endpoint": "host",
+    "decide.local.model": "host",
+    "decide.thresholds.{kind}": "pack",
+  };
+  assert.deepEqual(settingsDefaultSources, expectedSources);
+  const isSourced = (k: SettingsKey): k is SourcedSettingsKey => Object.hasOwn(settingsDefaultSources, k);
+  for (const key of Object.keys(settingsKeyMeta).filter((k): k is SettingsKey => Object.hasOwn(settingsKeyMeta, k))) {
+    const meta: SettingsKeyMeta = settingsKeyMeta[key];
+    assert.equal(meta.defaultSource, isSourced(key) ? settingsDefaultSources[key] : undefined, key);
+  }
+
+  const emptyMaps: { readonly [K in TemplateSettingsKey]: SettingsValues[K] } = {
+    "project.work_types.{id}.pack_version": {},
+    "pack.work_type.{id}.migrate_in_flight": {},
+    "promotion.strategy.{kind}": {},
+    "work_type.{id}.loop_caps.{edge}": {},
+    "user.model_profiles.{id}": {},
+    "project.bindings.{role}": {},
+    "decide.chains.{kind}": {},
+    "decide.thresholds.{kind}": {},
+    "policy.widen.{ruleId}": {},
+  };
+  const sourcedFixed: { readonly [K in Exclude<SourcedSettingsKey, TemplateSettingsKey>]: SettingsValues[K] } = {
+    "project.skills.source": "core-source",
+    "session.skills": ["code-review"],
+    "session.tools": ["pipeline_read"],
+    "machine.providers.claude": { adapter: "claude", image: "registry.example/claude:1" },
+    "machine.providers.codex": { adapter: "codex", image: "registry.example/codex:1" },
+    "machine.providers.agy": { adapter: "agy", image: "registry.example/agy:1" },
+    "machine.capabilities": [],
+    "policy.hard_deny": ["core-floor"],
+    "project.boundary": [],
+    "project.trust.sources": ["owner-channel"],
+    "artifacts.root": "/srv/factory/projects",
+    "decide.local.endpoint": "http://127.0.0.1:8080",
+    "decide.local.model": "example-model",
+  };
+  const assembled: SettingsValues = { ...emptyMaps, ...settingsDefaults, ...sourcedFixed };
+  assert.equal(validateSettingsValues(assembled), true);
+});
+
+type ExpectedSetSettingsKey =
+  | "channel.spawn_on_ask"
+  | "project.channel.steer_from_roles"
+  | "session.skills"
+  | "session.tools"
+  | "machine.capabilities"
+  | "policy.hard_deny"
+  | "policy.protected_paths"
+  | "project.boundary"
+  | "project.trust.sources"
+  | "project.ci.runners"
+  | "research.trusted_origins"
+  | "project.knowledge.shared_scopes";
+
+// Why: canonical snapshot and policy digests sort declared sets while keeping chains and ordered
+// lists intact, so runtime metadata must distinguish every set-valued path from ordered arrays.
+test("the emitter exposes every set-valued path while excluding ordered lists and chains", () => {
+  const exactSetKeys: AssertExact<SetSettingsKey, ExpectedSetSettingsKey> = true;
+  assert.equal(exactSetKeys, true);
+
+  const widenTargets = [
+    "project.boundary",
+    "project.trust.sources",
+    "project.ci.runners",
+    "research.trusted_origins",
+    "project.knowledge.shared_scopes",
+  ] as const;
+  const expectedPaths: readonly SettingsSetPath[] = [
+    ["channel.spawn_on_ask"],
+    ["project.channel.steer_from_roles"],
+    ["session.skills"],
+    ["session.tools"],
+    ["machine.capabilities"],
+    ["project.placement", "require"],
+    ["policy.hard_deny"],
+    ["policy.protected_paths"],
+    ["project.boundary"],
+    ["project.trust.sources"],
+    ["project.ci.runners"],
+    ["research.trusted_origins"],
+    ["project.knowledge.shared_scopes"],
+    ...widenTargets.flatMap((equals): readonly SettingsSetPath[] => [
+      ["policy.widen.{ruleId}", { map: "*" }, { when: "targetKey", equals }, "fromBaseline"],
+      ["policy.widen.{ruleId}", { map: "*" }, { when: "targetKey", equals }, "toValue"],
+    ]),
+  ];
+  assert.deepEqual(settingsSetPaths, expectedPaths);
+
+  const rootedAt = new Set<SettingsKey>(settingsSetPaths.map((p) => p[0]));
+  for (const orderedKey of [
+    "spend.warn_thresholds",
+    "human_step.remind_schedule",
+    "user.release.canary_scope",
+    "project.bindings.{role}",
+    "decide.chains.{kind}",
+  ] as const) {
+    assert.equal(rootedAt.has(orderedKey), false, orderedKey);
+  }
 });
 
 // Why: consumers outside contracts need the derived schema itself without loading a validator.

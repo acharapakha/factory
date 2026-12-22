@@ -118,6 +118,7 @@
     "usage.quota.stale_after",
     "ledger.chain",
     "artifacts.root",
+    "project.configuration",
     "decide.local.endpoint",
     "decide.local.model",
     "decide.chains.{kind}",
@@ -890,6 +891,9 @@
     "artifacts.root": {
       "type": "string",
       "minLength": 1
+    },
+    "project.configuration": {
+      "$ref": "urn:factory:common:Id:1"
     },
     "decide.local.endpoint": {
       "type": "string",

@@ -1062,6 +1062,16 @@ keys:
     machine_settable: true
     widen_gate: none
     apply: next_dispatch
+  - key: project.configuration
+    group: operations
+    type: { ref: urn:factory:common:Id:1 }
+    default: empty
+    merge: override
+    max_layer: project
+    min_layer: project
+    machine_settable: true
+    widen_gate: t3
+    apply: next_session
   - key: decide.local.endpoint
     group: decisions
     type: { string: { pattern: "^https?://[^\\s]+$" } }
@@ -1113,6 +1123,7 @@ keys:
     default: false
     merge: override
     max_layer: user
+    min_layer: user
     machine_settable: true
     widen_gate: t3_citation
     apply: next_session
@@ -1122,6 +1133,7 @@ keys:
     default: false
     merge: override
     max_layer: user
+    min_layer: user
     machine_settable: true
     widen_gate: t3_citation
     apply: next_dispatch

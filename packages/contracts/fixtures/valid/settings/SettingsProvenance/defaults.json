@@ -696,6 +696,12 @@
       "mergeRule": "override",
       "widenGate": "none"
     },
+    "project.configuration": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "t3"
+    },
     "decide.local.endpoint": {
       "layer": "defaults",
       "revision": 0,

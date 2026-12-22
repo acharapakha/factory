@@ -9,7 +9,7 @@ import { parseDocument, visit } from "yaml";
 import formats from "../src/formats.ts";
 import type { Finding } from "./checks.ts";
 import { ANNOTATIONS, DIALECT, MAX_SAFE } from "./profile.ts";
-import { type Authored, isJson, type Json, type JsonObject, parseId } from "./schemas.ts";
+import { type Authored, isJson, isObject, type Json, type JsonObject, parseId } from "./schemas.ts";
 import { KEYS_FILE, LAYERS, type Layer, patchName, settingsIds, urn, WRITABLE } from "./settings-ids.ts";
 
 const APPLY_POINTS = [
@@ -24,6 +24,7 @@ const APPLY_POINTS = [
 ] as const;
 const MERGES = ["override", "min", "restrict", "union_deny", "set_union_minus_deny"] as const;
 const GATES = ["none", "t3", "t3_citation"] as const;
+const DEFAULT_SOURCES = ["host", "user", "pack", "project"] as const;
 
 const DURATION = "urn:factory:common:Duration:1";
 
@@ -66,7 +67,7 @@ interface KeyEntry {
   readonly type: KeyType;
   readonly default?: Json;
   readonly defaults?: JsonObject;
-  readonly default_source?: string;
+  readonly default_source?: (typeof DEFAULT_SOURCES)[number];
   readonly merge: (typeof MERGES)[number];
   readonly max_layer: Exclude<Layer, "defaults">;
   readonly min_layer?: Exclude<Layer, "defaults">;
@@ -511,7 +512,75 @@ function doc(description: string): string {
   return `/**\n * ${description}\n */\n`;
 }
 
-function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitted[]; files: Map<string, string> } {
+type SetStep =
+  string | { readonly map: "*" } | { readonly items: "*" } | { readonly when: string; readonly equals: string };
+
+function collectSetPaths(
+  keys: readonly Resolved[],
+  byId: ReadonlyMap<string, JsonObject>,
+): (readonly [string, ...SetStep[]])[] {
+  const paths: (readonly [string, ...SetStep[]])[] = [];
+  const walk = (keyName: string, node: JsonObject, steps: readonly SetStep[], seen: ReadonlySet<string>): void => {
+    if (typeof node.$ref === "string") {
+      if (seen.has(node.$ref)) return;
+      const target = byId.get(node.$ref);
+      if (target !== undefined) walk(keyName, target, steps, new Set([...seen, node.$ref]));
+      return;
+    }
+    if (node["x-factory-set"] === true) {
+      paths.push([keyName, ...steps]);
+      if (isObject(node.items)) walk(keyName, node.items, [...steps, { items: "*" }], seen);
+      return;
+    }
+    if (node.type === "array" && isObject(node.items)) {
+      walk(keyName, node.items, [...steps, { items: "*" }], seen);
+    }
+    if (node["x-factory-map"] !== undefined && isObject(node.patternProperties)) {
+      for (const v of Object.values(node.patternProperties)) {
+        if (isObject(v)) walk(keyName, v, [...steps, { map: "*" }], seen);
+      }
+    }
+    if (isObject(node.properties)) {
+      for (const [prop, propSchema] of Object.entries(node.properties)) {
+        if (isObject(propSchema)) walk(keyName, propSchema, [...steps, prop], seen);
+      }
+    }
+    if (Array.isArray(node.oneOf)) {
+      const disc =
+        isObject(node.discriminator) && typeof node.discriminator.propertyName === "string"
+          ? node.discriminator.propertyName
+          : undefined;
+      for (const branch of node.oneOf) {
+        if (!isObject(branch)) continue;
+        const tagNode = disc !== undefined && isObject(branch.properties) ? branch.properties[disc] : undefined;
+        const tag =
+          disc !== undefined && isObject(tagNode) && typeof tagNode.const === "string" ? tagNode.const : undefined;
+        walk(
+          keyName,
+          branch,
+          disc !== undefined && tag !== undefined ? [...steps, { when: disc, equals: tag }] : steps,
+          seen,
+        );
+      }
+    }
+  };
+  const keySchema = keyed((k) => schemaOf(k.entry.type));
+  for (const k of keys) walk(k.name, keySchema(k), [], new Set());
+  return paths;
+}
+
+function renderSetStep(step: SetStep): string {
+  if (typeof step === "string") return lit(step);
+  if ("map" in step) return '{ map: "*" }';
+  if ("items" in step) return '{ items: "*" }';
+  return `{ when: ${lit(step.when)}, equals: ${lit(step.equals)} }`;
+}
+
+function emit(
+  keys: readonly Resolved[],
+  catalogue: Catalogue,
+  published: readonly Authored[],
+): { schemas: Emitted[]; files: Map<string, string> } {
   const all = keys.map((k) => k.name);
   const policy = keys.filter((k) => !k.entry.machine_settable).map((k) => k.name);
   const widenable = keys.filter((k) => k.entry.widenable === true);
@@ -766,7 +835,24 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
     ts: `${cim.render("SettingsWriteCommand")}\n${doc(commandDescription)}export type SettingsWriteCommand =\n${commandTs};\n`,
   });
 
-  // generated/settings/keys.ts: the runtime metadata and the key unions.
+  // generated/settings/keys.ts: the runtime metadata, shipped defaults, source selectors and set paths.
+  const byId = new Map<string, JsonObject>([
+    ...published.map((s): [string, JsonObject] => [String(s.schema.$id), s.schema]),
+    ...out.map((s): [string, JsonObject] => [urn(s.name), s.schema]),
+  ]);
+  const setPaths = collectSetPaths(keys, byId);
+  const setKeys = setPaths.flatMap((p) => (p.length === 1 ? [p[0]] : []));
+  const templates = keys.filter((k) => k.mapKey !== undefined).map((k) => k.name);
+  const fixedDefaults = keys.flatMap((k) =>
+    k.mapKey === undefined && k.default !== undefined ? [{ name: k.name, value: k.default }] : [],
+  );
+  const memberDefaults = keys.flatMap((k) =>
+    k.mapKey !== undefined && k.default !== undefined ? [{ name: k.name, value: k.default }] : [],
+  );
+  const defaultSources = keys.flatMap((k) =>
+    k.entry.default_source !== undefined ? [{ name: k.name, source: k.entry.default_source }] : [],
+  );
+
   const metaOf = (k: Resolved): string => {
     const a = k.entry.apply;
     const pts = (p: Points): string => `[${pointsOf(p).map(lit).join(", ")}]`;
@@ -781,6 +867,7 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
     return (
       `  ${lit(k.name)}: { merge: ${lit(k.entry.merge)}, maxLayer: ${lit(k.entry.max_layer)}, ` +
       (k.entry.min_layer === undefined ? "" : `minLayer: ${lit(k.entry.min_layer)}, `) +
+      (k.entry.default_source === undefined ? "" : `defaultSource: ${lit(k.entry.default_source)}, `) +
       `widenGate: ${lit(k.entry.widen_gate)}, machineSettable: ${k.entry.machine_settable}, apply: ${apply} },\n`
     );
   };
@@ -792,6 +879,7 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
     `import type { SettingsKey } from "../types/settings/SettingsKey.ts";\n` +
     `import type { SettingsLayer } from "../types/settings/SettingsLayer.ts";\n` +
     WRITABLE.map((l) => `import type { ${patchName(l)} } from "../types/settings/${patchName(l)}.ts";\n`).join("") +
+    `import type { SettingsValues } from "../types/settings/SettingsValues.ts";\n` +
     "\n/** Every layer, lowest first. */\n" +
     `export const SETTINGS_LAYERS = [${LAYERS.map(lit).join(", ")}] as const satisfies readonly SettingsLayer[];\n\n` +
     '/** The layers a SettingsWriteCommand may write: every layer but "defaults". */\n' +
@@ -806,12 +894,16 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
     `export type PolicyKey = ${union(policy)};\n\n` +
     "/** The policy keys a project may widen through policy.widen.{ruleId}. */\n" +
     'export type WidenablePolicyKey = PolicyWidenDelta["targetKey"];\n\n' +
+    "/** Which external input supplies a key's layer-1 default when the catalogue fixes no value of its own. */\n" +
+    `export type SettingsDefaultSource = ${DEFAULT_SOURCES.map(lit).join(" | ")};\n\n` +
     "/** How one key merges across layers, how high it may be set, its step-up gate and when a change applies. */\n" +
     "export interface SettingsKeyMeta {\n" +
     `  readonly merge: ${MERGES.map(lit).join(" | ")};\n` +
     "  readonly maxLayer: WritableSettingsLayer;\n" +
     "  /** The lowest layer that may set the key, when not every layer up to maxLayer may. */\n" +
     "  readonly minLayer?: WritableSettingsLayer;\n" +
+    "  /** Which external input supplies the layer-1 default when the catalogue fixes no value of its own. */\n" +
+    "  readonly defaultSource?: SettingsDefaultSource;\n" +
     `  readonly widenGate: ${GATES.map(lit).join(" | ")};\n` +
     "  readonly machineSettable: boolean;\n" +
     "  /** Ordered keys apply a tightening and a loosening at their own points; union_deny only tightens. */\n" +
@@ -825,6 +917,42 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
     "}\n\n" +
     "/** The catalogue's attributes of every key. */\n" +
     `export const settingsKeyMeta = {\n${keys.map(metaOf).join("")}} as const satisfies { readonly [K in SettingsKey]: SettingsKeyMeta };\n\n` +
+    "/** Template keys over open parameters, represented as maps in SettingsValues. */\n" +
+    `export type TemplateSettingsKey = ${union(templates)};\n\n` +
+    "/** The value type of one member entry in a template map key. */\n" +
+    "export type SettingsMemberValue<K extends TemplateSettingsKey> = SettingsValues[K][keyof SettingsValues[K]];\n\n" +
+    "/** Fixed keys (closed parameters expanded) whose layer-1 default is shipped by the catalogue. */\n" +
+    `export type FixedDefaultSettingsKey = ${union(fixedDefaults.map((d) => d.name))};\n\n` +
+    "/** The catalogue's shipped layer-1 defaults for fixed keys. */\n" +
+    `export const settingsDefaults: { readonly [K in FixedDefaultSettingsKey]: SettingsValues[K] } = {\n${fixedDefaults
+      .map((d) => `  ${lit(d.name)}: ${JSON.stringify(d.value)},\n`)
+      .join("")}};\n\n` +
+    "/** Template map keys that declare a per-member default value. */\n" +
+    `export type MemberDefaultSettingsKey = ${union(memberDefaults.map((d) => d.name))};\n\n` +
+    "/** The catalogue's shipped per-member defaults for template map keys that declare one. */\n" +
+    `export const settingsMemberDefaults: { readonly [K in MemberDefaultSettingsKey]: SettingsMemberValue<K> } = {\n${memberDefaults
+      .map((d) => `  ${lit(d.name)}: ${JSON.stringify(d.value)},\n`)
+      .join("")}};\n\n` +
+    "/** Keys whose layer-1 default comes from an external input (host, user, pack or project). */\n" +
+    `export type SourcedSettingsKey = ${union(defaultSources.map((d) => d.name))};\n\n` +
+    "/** The external input that supplies each sourced key's layer-1 default. */\n" +
+    `export const settingsDefaultSources = {\n${defaultSources
+      .map((d) => `  ${lit(d.name)}: ${lit(d.source)},\n`)
+      .join("")}} as const satisfies { readonly [K in SourcedSettingsKey]: SettingsDefaultSource };\n\n` +
+    "/** Top-level keys whose own resolved value is a set (`x-factory-set`). */\n" +
+    `export type SetSettingsKey = ${union(setKeys)};\n\n` +
+    "/** One step below a SettingsKey along a path to a set-valued array (`x-factory-set`). */\n" +
+    "export type SettingsPathStep =\n" +
+    "  | string\n" +
+    '  | { readonly map: "*" }\n' +
+    '  | { readonly items: "*" }\n' +
+    "  | { readonly when: string; readonly equals: string };\n\n" +
+    "/** Path from SettingsValues to a set-valued array (`x-factory-set`), anchored at its SettingsKey. */\n" +
+    "export type SettingsSetPath = readonly [SettingsKey, ...SettingsPathStep[]];\n\n" +
+    "/** Every set-valued path in SettingsValues, in catalogue order. */\n" +
+    `export const settingsSetPaths = [\n${setPaths
+      .map(([head, ...rest]) => `  [${[lit(head), ...rest.map(renderSetStep)].join(", ")}],\n`)
+      .join("")}] as const satisfies readonly SettingsSetPath[];\n\n` +
     "/** Cross-key constraints: the value of `key` is never shorter than the value of `atLeast`. */\n" +
     `export const settingsConstraints = [\n${(catalogue.constraints ?? [])
       .map((c) => `  { key: ${lit(c.key)}, atLeast: ${lit(c.at_least)} },\n`)
@@ -969,10 +1097,16 @@ export function loadSettings(root: string, published: readonly Authored[]): Sett
   // A pending key is checked above but not published: it is not a contract until approved.
   const approved = keys.filter((k) => k.entry.pending !== true);
   const pendingNames = new Set(keys.filter((k) => k.entry.pending === true).map((k) => k.name));
-  const { schemas, files } = emit(approved, {
-    ...catalogue,
-    constraints: (catalogue.constraints ?? []).filter((c) => !pendingNames.has(c.key) && !pendingNames.has(c.at_least)),
-  });
+  const { schemas, files } = emit(
+    approved,
+    {
+      ...catalogue,
+      constraints: (catalogue.constraints ?? []).filter(
+        (c) => !pendingNames.has(c.key) && !pendingNames.has(c.at_least),
+      ),
+    },
+    published,
+  );
   const authored: Authored[] = schemas.map((s) => ({
     file: KEYS_FILE,
     family: "settings",

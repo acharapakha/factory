@@ -75,6 +75,7 @@ export interface SettingsPatchForProject {
   "project.knowledge.shared_scopes"?: SettingsValues["project.knowledge.shared_scopes"] | null;
   "retention.transcripts"?: SettingsValues["retention.transcripts"] | null;
   "retention.summaries"?: SettingsValues["retention.summaries"] | null;
+  "project.configuration"?: SettingsValues["project.configuration"] | null;
   "decide.chains.{kind}"?: { [key: string]: SettingsValues["decide.chains.{kind}"][string] | null };
   "decide.thresholds.{kind}"?: { [key: string]: SettingsValues["decide.thresholds.{kind}"][string] | null };
   "decide.ship_gate.quorum_voters"?: SettingsValues["decide.ship_gate.quorum_voters"] | null;
