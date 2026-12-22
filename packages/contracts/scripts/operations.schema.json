@@ -39,7 +39,8 @@
           "inputSchemaId": { "$ref": "#/$defs/schemaId" },
           "outputSchemaId": { "$ref": "#/$defs/schemaId" },
           "resultSchemaId": { "$ref": "#/$defs/schemaId" },
-          "pending": { "const": true }
+          "pending": { "const": true },
+          "noStore": { "const": true }
         }
       }
     }

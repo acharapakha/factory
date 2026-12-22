@@ -126,3 +126,16 @@ test("deleting events.yaml fails the gate, with or without the document", () => 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Why: clients learn that interactive control is ready from the project stream.
+test("the project stream carries the attach transition fact", () => {
+  const doc: unknown = JSON.parse(readFileSync(join(PACKAGE, DOCUMENT), "utf8"));
+  assert.ok(isRecord(doc) && isRecord(doc.channels) && isRecord(doc.channels.projectEvents));
+  const name = "factory.run.attach_changed.v1";
+  const messages = doc.channels.projectEvents.messages;
+  assert.ok(isRecord(messages) && Object.hasOwn(messages, name));
+  assert.ok(isRecord(doc.components) && isRecord(doc.components.messages));
+  const event = doc.components.messages[name];
+  assert.ok(isRecord(event));
+  assert.deepEqual(event.payload, { $ref: "#/components/schemas/FactEventOfAttachChangedEvent_v1" });
+});
