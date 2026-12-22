@@ -1,7 +1,7 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  globSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -16,10 +16,12 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, extname, join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import { field, identifierName, PARSED, parse, patternNames, stringValue, typeOf, unwrap } from "./ast.ts";
 import type { BundleRequest, BundleResult } from "./bundle-worker.ts";
 import { type CharterFrontMatter, validCharters } from "./charter.ts";
 import type { Finding } from "./checks.ts";
+import { request as askWorker } from "./worker.ts";
 import type { Unit } from "./workspace.ts";
 
 /**
@@ -481,8 +483,7 @@ const WORKER = fileURLToPath(new URL("./bundle-worker.ts", import.meta.url));
 /** Packages this tool resolves for a tree without its own install (a fixture copy): the SDK closure. */
 const OWN_MODULES = fileURLToPath(new URL("../node_modules", import.meta.url));
 
-function readResults(stdout: string): BundleResult[] {
-  const data: unknown = JSON.parse(stdout);
+function parseResults(data: unknown): BundleResult[] {
   if (!Array.isArray(data)) throw new Error("the bundle worker printed no result list");
   const strings = (value: unknown): value is string[] =>
     Array.isArray(value) && value.every((m) => typeof m === "string");
@@ -526,8 +527,61 @@ interface Entry {
   readonly file: string;
 }
 
-/** Bundles each entry in a child process. Workspace units resolve by package name through a temporary folder of links. */
-function bundleEntries(root: string, units: readonly Unit[], entries: readonly Entry[]): readonly BundleResult[] {
+// A nested thread is terminated with its fixture worker, even if the latter
+// cannot run a finally block. Keep webpack warm between requests.
+let activeWorker: Worker | undefined;
+let workerQueue: Promise<void> = Promise.resolve();
+
+export async function closeBundleWorker(): Promise<void> {
+  const worker = activeWorker;
+  activeWorker = undefined;
+  await worker?.terminate();
+}
+
+// Allow for a cold Temporal/webpack start, then each entry bundled in sequence.
+export function bundleTimeoutMs(zones: number): number {
+  return 30_000 + 15_000 * zones;
+}
+
+function startBundleWorker(): Worker {
+  const worker = new Worker(WORKER);
+  worker.once("exit", () => {
+    if (activeWorker === worker) activeWorker = undefined;
+  });
+  return worker;
+}
+
+function sendBundleRequest(request: BundleRequest): Promise<BundleResult[]> {
+  const run = async (): Promise<BundleResult[]> => {
+    activeWorker ??= startBundleWorker();
+    const worker = activeWorker;
+    worker.ref();
+    try {
+      const reply = await askWorker(worker, request, "bundle worker", bundleTimeoutMs(request.zones.length));
+      const workerError = field(reply, "error");
+      if (typeof workerError === "string") throw new Error(workerError);
+      return parseResults(field(reply, "results"));
+    } catch (error) {
+      await closeBundleWorker();
+      throw error;
+    } finally {
+      worker.unref();
+    }
+  };
+  const next = workerQueue.then(run, run);
+  workerQueue = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+/** Bundles each entry in a persistent worker thread. Workspace units resolve by package name through a temporary folder of links. */
+async function bundleEntries(
+  root: string,
+  units: readonly Unit[],
+  entries: readonly Entry[],
+): Promise<readonly BundleResult[]> {
   // Real paths throughout: the bundler writes its entry point to an in-memory file system at
   // the path it is given, and webpack looks for it at the resolved one (macOS's /var is a link).
   const top = realpathSync(root);
@@ -550,14 +604,7 @@ function bundleEntries(root: string, units: readonly Unit[], entries: readonly E
       zones: entries.map(({ feature, file }) => ({ zone: feature.dir, entry: join(top, file) })),
       modules: [modules, OWN_MODULES],
     };
-    const run = spawnSync(process.execPath, [WORKER, JSON.stringify(request)], {
-      cwd: top,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    if (run.error !== undefined) throw run.error;
-    if (run.status !== 0) throw new Error(`the bundle worker exited with ${String(run.status)}: ${run.stderr.trim()}`);
-    return matchResults(request.zones, readResults(run.stdout));
+    return matchResults(request.zones, await sendBundleRequest(request));
   } finally {
     rmSync(links, { recursive: true, force: true });
   }
@@ -571,12 +618,23 @@ function targetsOf(value: unknown): string[] {
   return Object.entries(value).flatMap(([condition, target]) => (condition === "types" ? [] : targetsOf(target)));
 }
 
+function workflowTargets(path: string): string[] {
+  const manifest: unknown = JSON.parse(readFileSync(path, "utf8"));
+  return [...new Set(targetsOf(field(field(manifest, "exports"), "./workflows")))];
+}
+
+/** Upper bound before a fixture is materialized. Replaced or removed targets only add slack. */
+export function countWorkflowTargets(root: string): number {
+  if (!existsSync(root)) return 0;
+  return globSync("*/feature-*/package.json", { cwd: root }).reduce(
+    (count, path) => count + workflowTargets(join(root, path)).length,
+    0,
+  );
+}
+
 /** The files a feature's `./workflows` export points to, from the root; or why there are none. */
 function workflowEntries(root: string, unit: Unit): { files: string[] } | { problem: string } {
-  const manifest: unknown = JSON.parse(readFileSync(join(root, unit.dir, "package.json"), "utf8"));
-  const exports = field(manifest, "exports");
-  const value = typeof exports === "object" && exports !== null ? field(exports, "./workflows") : undefined;
-  const targets = [...new Set(targetsOf(value))];
+  const targets = workflowTargets(join(root, unit.dir, "package.json"));
   if (targets.length === 0) return { problem: "package.json exports no ./workflows target" };
   const files: string[] = [];
   for (const target of targets) {
@@ -616,16 +674,16 @@ function treeDigest(root: string): string {
 }
 
 /** C7: no source names `ignoreModules`, and every workflow bundle holds only allowlisted modules. */
-export function checkBundles(root: string, units: readonly Unit[]): Finding[] {
+export async function checkBundles(root: string, units: readonly Unit[]): Promise<Finding[]> {
   const digest = treeDigest(root);
   const cached = outcomes.get(digest);
   if (cached !== undefined) return cached;
-  const findings = bundleFindings(root, units);
+  const findings = await bundleFindings(root, units);
   outcomes.set(digest, findings);
   return findings;
 }
 
-function bundleFindings(root: string, units: readonly Unit[]): Finding[] {
+async function bundleFindings(root: string, units: readonly Unit[]): Promise<Finding[]> {
   const findings = ignoreModulesFindings(root);
   const charters = validCharters(root, units);
   for (const unit of units) {
@@ -675,7 +733,7 @@ function bundleFindings(root: string, units: readonly Unit[]): Finding[] {
   if (entries.length === 0) return findings;
 
   const top = realpathSync(root);
-  const results = bundleEntries(root, units, entries);
+  const results = await bundleEntries(root, units, entries);
   for (const [index, result] of results.entries()) {
     const entry = entries[index];
     if (entry === undefined) throw new Error("the bundle worker reported more results than entries");
