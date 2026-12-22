@@ -70,7 +70,19 @@ tcp "$grpc" || fail "temporal: no TCP connection on $grpc"
 http "http://$ui/healthz" >/dev/null || fail "temporal-ui: /healthz did not answer on $ui"
 has NAMESPACE_STATE_REGISTERED "http://$ui/api/v1/namespaces/$ns" ||
   fail "temporal: namespace '$ns' is not registered"
-pass "temporal: namespace '$ns' registered; client port $grpc; UI at http://$ui"
+# Verify the shared namespace can retain closed workflows for the full local retention period.
+factory="$(http "http://$ui/api/v1/namespaces/factory")" ||
+  fail "temporal: namespace 'factory' is not registered"
+[[ "$factory" == *NAMESPACE_STATE_REGISTERED* ]] || fail "temporal: namespace 'factory' is not registered"
+[[ "$factory" =~ \"workflowExecutionRetentionTtl\"[[:space:]]*:[[:space:]]*\"604800s\" ]] ||
+  fail "temporal: namespace 'factory' retention is not 7 days"
+# Workflow queries on the shared namespace require ProjectId with the exact Keyword type.
+attributes="$("${compose[@]}" --progress quiet run --rm --no-deps -T --entrypoint temporal temporal-namespace \
+  operator search-attribute list -n factory --color never --output text --command-timeout 5s 2>&1)" ||
+  fail "temporal: could not list search attributes: $attributes"
+awk '$1 == "ProjectId" && $2 == "Keyword" && NF == 2 { found = 1 } END { exit !found }' <<<"$attributes" ||
+  fail "temporal: namespace 'factory' is missing ProjectId (Keyword)"
+pass "temporal: namespaces '$ns' and 'factory' registered, ProjectId is Keyword; client port $grpc; UI at http://$ui"
 
 # 4. NATS is up with JetStream enabled.
 mon="$(addr nats 8222)"

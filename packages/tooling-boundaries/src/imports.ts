@@ -11,7 +11,7 @@ import { type CharterFrontMatter, validCharters } from "./charter.ts";
 import { type Finding, RULES } from "./checks.ts";
 import { checkGraph, edgesOf, runtimeImported } from "./import-graph.ts";
 import { checkSources } from "./import-sources.ts";
-import type { Unit } from "./workspace.ts";
+import { RUNTIME_CONDITIONS, TYPE_CONDITIONS, type Unit } from "./workspace.ts";
 
 /**
  * Check C3: the import rules of the matrix, generated from the charters and run by
@@ -82,14 +82,19 @@ const under = (dir: string): string => `^${esc(dir)}/`;
 /** An exported file of a unit, as an exact path. */
 const file = (dir: string, target: string): string => `^${esc(`${dir}/${target.replace(/^\.\//, "")}`)}$`;
 
-/** The files a unit's `exports` subpaths point at. `*` patterns match within the pattern. */
+/**
+ * The files a unit's `exports` subpaths resolve to. Rules exempt these, so a target no
+ * resolver takes is left out, and `*` is a wildcard only where the subpath has one, as in Node.
+ */
 function targetFiles(unit: Unit, subpath?: (key: string) => boolean): string[] {
-  const targets = unit.manifest.exportTargets ?? {};
+  const targets = unit.manifest.reachedTargets ?? {};
   return Object.entries(targets)
     .filter(([key]) => subpath === undefined || subpath(key))
-    .flatMap(([, files]) => files)
-    .filter((target) => target.startsWith("./"))
-    .map((target) => file(unit.dir, target).replaceAll("\\*", ".+"));
+    .flatMap(([key, files]) =>
+      files
+        .filter((target) => target.startsWith("./"))
+        .map((target) => (key.includes("*") ? file(unit.dir, target).replaceAll("\\*", ".+") : file(unit.dir, target))),
+    );
 }
 
 /** camelCase to kebab-case: `commitTurn` → `commit-turn`. */
@@ -118,15 +123,6 @@ export interface DepcruiseConfig {
  * They are not followed rather than excluded, so an import into them still shows (and fails).
  */
 const FIXTURE_TREES = "^packages/tooling-boundaries/fixtures/";
-
-/**
- * The `exports` conditions Node 26 resolves an `import` with by default, in the order its
- * documentation lists them; and the ones the type checker uses. Which branch wins is decided
- * by the order of the keys in the `exports` map, so a missing condition (`module-sync`, say)
- * would let a branch Node takes go unchecked.
- */
-const RUNTIME_CONDITIONS = ["node-addons", "node", "import", "module-sync", "default"];
-const TYPE_CONDITIONS = ["types", "import", "node", "default"];
 
 /** The dependency-cruiser options every C3 run uses. Nothing is excluded; `node_modules` is only not followed. */
 const OPTIONS: ICruiseOptions = {
@@ -366,7 +362,7 @@ export async function checkImports(root: string, units: readonly Unit[]): Promis
   // Module paths are reported relative to the base folder, with symlinks resolved.
   const base = realpathSync(root);
   // Twice: an `exports` map can send the type checker and Node to different files, and
-  // either one may break a rule. The graph walk and the source checks read Node's view.
+  // either one may break a rule. Database entries also check aliases under both conditions.
   const run = async (conditionNames: readonly string[]): Promise<ICruiseResult> => {
     const result = await cruise(
       units.map((unit) => unit.dir),
@@ -395,7 +391,7 @@ export async function checkImports(root: string, units: readonly Unit[]): Promis
     return { check: "C3", rule: name, file: violation.from, detail: `${describe(violation)}. ${FIX[name]}` };
   });
   const reported = new Set([...violations.values()].map((v) => `${v.from}\0${v.to}`));
-  const graph = checkGraph({ units, charters, edges: edgesOf(output), reported });
+  const graph = checkGraph({ units, charters, edges: edgesOf(output), typeEdges: edgesOf(types), reported });
   const files = output.modules.map((module) => module.source);
   return [
     ...imports,

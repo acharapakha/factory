@@ -6,6 +6,7 @@
 /packages/domain-policy/** @acharapakha
 /.dependency-cruiser.cjs @acharapakha
 /biome.json @acharapakha
+/pnpm-workspace.yaml @acharapakha
 /packages/contracts/schemas/** @acharapakha
 /.github/** @acharapakha
 /evals/** @acharapakha

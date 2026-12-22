@@ -187,8 +187,6 @@ export function scaffold(root: string, unit: NewUnit): Result<string, string> {
   const [area = "", folder = ""] = dir.split("/");
   const areas = workspaceAreas(root);
   if (!areas.ok) return areas;
-  if (!areas.value.includes(area))
-    return err(`pnpm-workspace.yaml has no ${area}/* pattern, so ${dir} would not be a package`);
   // Before discovery, which would follow a symlinked area.
   for (const each of new Set([...areas.value, dir, GENERATED_DIR])) {
     const real = refuseSymlinks(root, each);
