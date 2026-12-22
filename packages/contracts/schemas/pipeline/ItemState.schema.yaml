@@ -1,0 +1,19 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:ItemState:1
+title: ItemState
+$comment: "lifecycle: draft."
+description: The state of an item before or after a recorded transition.
+type: string
+enum:
+  - received
+  - triaging
+  - ready
+  - awaiting_type
+  - running
+  - paused
+  - parked_migration
+  - parked_runtime
+  - delivered
+  - failed
+  - closed
+  - cancelled

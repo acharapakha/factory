@@ -4,10 +4,11 @@ title: MigrationApplied
 $comment: "lifecycle: draft."
 description: >-
   The recorded migration and replacement manifest. Preserve the transferred counters and obligations.
-  A gate whose position has passed is absent. A mandatory outstanding check must be reassessed.
+  A gate whose position has passed is absent. The workflow parks if any absent gate is mandatory for the remaining work.
+  Supply the last closed traversal as boundaryTraversalId. Omit it only before the first stage.
 type: object
 additionalProperties: false
-required: [projectId, itemId, boundaryTraversalId, nextStage, migrationId, itemManifestRef, absentGateIds]
+required: [projectId, itemId, nextStage, migrationId, itemManifestRef, absentGates]
 properties:
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
   itemId: { $ref: "urn:factory:common:ItemId:1" }
@@ -15,4 +16,15 @@ properties:
   nextStage: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
   migrationId: { $ref: "urn:factory:common:Id:1" }
   itemManifestRef: { $ref: "urn:factory:common:Id:1" }
-  absentGateIds: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  absentGates:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items:
+      type: object
+      additionalProperties: false
+      required: [stageId, gateId, mandatory]
+      properties:
+        stageId: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+        gateId: { $ref: "urn:factory:common:Id:1" }
+        mandatory: { type: boolean }

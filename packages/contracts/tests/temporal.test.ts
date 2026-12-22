@@ -868,7 +868,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["pipeline.WorkItemWorkflow"],
-    identity: "requestIdentity",
+    identity: "commandKey",
   },
   {
     id: "settings.snapshot.v1",

@@ -6,6 +6,12 @@
     "nextStage": "validate",
     "migrationId": "migration-1",
     "itemManifestRef": "im-2",
-    "absentGateIds": ["review"]
+    "absentGates": [
+      {
+        "stageId": "implement",
+        "gateId": "review",
+        "mandatory": true
+      }
+    ]
   }
 }

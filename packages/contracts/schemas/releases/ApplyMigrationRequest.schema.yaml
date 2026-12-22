@@ -4,12 +4,13 @@ title: ApplyMigrationRequest
 $comment: "lifecycle: draft."
 description: >-
   On the successor execution after reading the transfer, apply the check recorded at checkEffectSeq
-  for this project and workflow. Verify the closed boundary, next stage, actual build, tested plan,
+  for this project and workflow. Verify the stage boundary, next stage, actual build, tested plan,
   authorization and evidence obligations from storage. Park if any check fails. Replay the first
   answer for (projectId, workflowId, effectSeq) without applying the migration twice.
+  Supply the last closed traversal as boundaryTraversalId. Omit it only before the first stage.
 type: object
 additionalProperties: false
-required: [projectId, itemId, workflowId, effectSeq, checkEffectSeq, boundaryTraversalId, nextStage]
+required: [projectId, itemId, workflowId, effectSeq, checkEffectSeq, nextStage]
 properties:
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
   itemId: { $ref: "urn:factory:common:ItemId:1" }

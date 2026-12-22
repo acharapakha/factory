@@ -155,6 +155,7 @@ export type { BoundIntakeSignal } from "./types/pipeline/BoundIntakeSignal.ts";
 export type { CheckInAdviceAcceptedSignal } from "./types/pipeline/CheckInAdviceAcceptedSignal.ts";
 export type { CheckInAnsweredSignal } from "./types/pipeline/CheckInAnsweredSignal.ts";
 export type { CheckInTurnClosedSignal } from "./types/pipeline/CheckInTurnClosedSignal.ts";
+export type { ItemState } from "./types/pipeline/ItemState.ts";
 export type { LinkedOutcomeSignal } from "./types/pipeline/LinkedOutcomeSignal.ts";
 export type { MigrationRequiredSignal } from "./types/pipeline/MigrationRequiredSignal.ts";
 export type { OperationDecision } from "./types/pipeline/OperationDecision.ts";
@@ -162,7 +163,6 @@ export type { OperationDecisionRequest } from "./types/pipeline/OperationDecisio
 export type { OwnerCommand } from "./types/pipeline/OwnerCommand.ts";
 export type { OwnerCommandDisposition } from "./types/pipeline/OwnerCommandDisposition.ts";
 export type { PipelineApprovalResolved } from "./types/pipeline/PipelineApprovalResolved.ts";
-export type { PlannedTask } from "./types/pipeline/PlannedTask.ts";
 export type { RunWaitSignal } from "./types/pipeline/RunWaitSignal.ts";
 export type { SpawnRequestedSignal } from "./types/pipeline/SpawnRequestedSignal.ts";
 export type { StageAssessment } from "./types/pipeline/StageAssessment.ts";
@@ -582,6 +582,7 @@ export {
   validateCheckInAdviceAcceptedSignal,
   validateCheckInAnsweredSignal,
   validateCheckInTurnClosedSignal,
+  validateItemState,
   validateLinkedOutcomeSignal,
   validateMigrationRequiredSignal,
   validateOperationDecision,
@@ -589,7 +590,6 @@ export {
   validateOwnerCommand,
   validateOwnerCommandDisposition,
   validatePipelineApprovalResolved,
-  validatePlannedTask,
   validateRunWaitSignal,
   validateSpawnRequestedSignal,
   validateStageAssessment,

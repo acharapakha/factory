@@ -18,6 +18,7 @@ export const WORK_RULES = [
   "item-transition-source",
   "migration-check-order",
   "stage-evidence-bound",
+  "ship-acceptance",
   "intake-source-bound",
   "intake-disposition",
   "work-refs-resolve",
@@ -696,8 +697,6 @@ function workDefinition(node: Node, path: string, meter: RuleMeter): Violation[]
 
 /** An item link (`sourceItemId` beside `targetItemId`) joins two different items. */
 function linkNotSelf(node: Node, path: string): Violation[] {
-  if (typeof node.itemId === "string" && isRecord(node.event) && node.event.linkedItemId === node.itemId)
-    return [{ rule: "link-not-self", path, what: `item ${node.itemId} waits on itself` }];
   if (typeof node.sourceItemId !== "string" || node.sourceItemId !== node.targetItemId) return [];
   return [{ rule: "link-not-self", path, what: `item ${node.sourceItemId} links to itself` }];
 }
@@ -930,11 +929,14 @@ function itemEffect(node: Node, path: string): Violation[] {
     return out;
   }
   const { commandKey, causation } = node;
-  const confirmsType = fromState === "awaiting_type" && toState === "ready";
+  const requiresCommand =
+    (fromState === "awaiting_type" && toState === "ready") ||
+    (fromState === "paused" && toState === "running") ||
+    toState === "cancelled";
   if (
     (commandKey === undefined) === (causation === undefined) ||
     (isRecord(causation) && causation.variant === "command") ||
-    (confirmsType && commandKey === undefined)
+    (requiresCommand && commandKey === undefined)
   ) {
     out.push({
       rule: "item-transition-source",
@@ -944,17 +946,23 @@ function itemEffect(node: Node, path: string): Violation[] {
   }
   const exit = fromState === "running" && (toState === "running" || toState === "delivered");
   if (
-    exit !== isRecord(stageEvidence) ||
-    (toState === "delivered" && !exit) ||
-    (isRecord(stageEvidence) && stageEvidence.itemId !== itemId)
+    (toState === "delivered" && !isRecord(stageEvidence)) ||
+    (isRecord(stageEvidence) && (!exit || stageEvidence.itemId !== itemId))
   ) {
     out.push({
       rule: "stage-evidence-bound",
       path: `${path}/stageEvidence`,
-      what: "only a running stage exit must carry this item's evidence",
+      what: "this item's stage evidence is required for delivery and allowed only on running stage exits",
     });
   }
   return out;
+}
+
+/** A passing ship assessment must identify the revision accepted for its traversal. */
+function shipAcceptance(node: Node, path: string): Violation[] {
+  if (node.stageId !== "ship" || !Array.isArray(node.outputs) || !Array.isArray(node.checkpoints)) return [];
+  if (node.acceptedRevisionRef !== undefined) return [];
+  return [{ rule: "ship-acceptance", path, what: "ship evidence must name the accepted revision" }];
 }
 
 /** Release effects use the same item's workflow, except session provisioning uses a run workflow. */
@@ -985,6 +993,7 @@ export function workRules(node: Node, path: string, meter: RuleMeter = { steps: 
     ...compatibilityEvidence(node, path),
     ...releaseWorkflowBound(node, path),
     ...itemEffect(node, path),
+    ...shipAcceptance(node, path),
     ...intakeSourceBound(node, path),
     ...intakeDisposition(node, path),
     ...workDefinition(node, path, meter),

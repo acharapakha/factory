@@ -16,17 +16,52 @@ const schema31 = {
   $id: "urn:factory:settings:ItemExtensionReceipt:1",
   title: "ItemExtensionReceipt",
   $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
-  description: "Result of settings.recordItemExtension.v1: the recorded extension ID, revision and timestamp.",
+  description: "The recorded extension and the verified edge, increment and citation from the stored command.",
   type: "object",
   additionalProperties: false,
-  required: ["extensionId", "revision", "recordedAt"],
+  required: [
+    "projectId",
+    "itemId",
+    "commandKey",
+    "edgeId",
+    "extraTraversals",
+    "citationRef",
+    "extensionId",
+    "revision",
+    "recordedAt",
+  ],
   properties: {
+    commandKey: { type: "string", format: "uuid" },
+    projectId: { $ref: "urn:factory:common:ProjectId:1" },
+    itemId: { $ref: "urn:factory:common:ItemId:1" },
+    edgeId: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
+    extraTraversals: { type: "integer", minimum: 1, maximum: 9007199254740991 },
+    citationRef: { $ref: "urn:factory:common:Id:1" },
     extensionId: { $ref: "urn:factory:common:Id:1" },
     revision: { type: "integer", minimum: 0, maximum: 9007199254740991 },
     recordedAt: { $ref: "urn:factory:common:Instant:1" },
   },
 };
 const schema32 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:common:ProjectId:1",
+  title: "ProjectId",
+  description:
+    "The project an object belongs to (kernel ProjectId). Every project record and every nested reference carries it.",
+  type: "string",
+  pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+  "x-factory-brand": "ProjectId",
+};
+const schema33 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:common:ItemId:1",
+  title: "ItemId",
+  description: "A work item (kernel ItemId).",
+  type: "string",
+  pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+  "x-factory-brand": "ItemId",
+};
+const schema34 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Id:1",
   title: "Id",
@@ -35,7 +70,7 @@ const schema32 = {
   type: "string",
   pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
 };
-const schema33 = {
+const schema36 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Instant:1",
   title: "Instant",
@@ -45,9 +80,12 @@ const schema33 = {
   format: "date-time",
   pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
 };
+const func1 = Object.prototype.hasOwnProperty;
+const formats0 = req0.uuid;
+const formats2 = req0["date-time"];
 const pattern4 = new RegExp("^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$", "u");
-const pattern5 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
-const formats0 = req0["date-time"];
+const pattern6 = new RegExp("^[a-z][a-z0-9_-]{0,63}$", "u");
+const pattern9 = new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u");
 function validate20(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -63,292 +101,8 @@ function validate20(
     evaluated0.items = undefined;
   }
   if (data && typeof data == "object" && !Array.isArray(data)) {
-    if (data.extensionId === undefined) {
-      const err0 = {
-        instancePath,
-        schemaPath: "#/required",
-        keyword: "required",
-        params: { missingProperty: "extensionId" },
-        message: "must have required property '" + "extensionId" + "'",
-      };
-      if (vErrors === null) {
-        vErrors = [err0];
-      } else {
-        vErrors.push(err0);
-      }
-      errors++;
-    }
-    if (data.revision === undefined) {
-      const err1 = {
-        instancePath,
-        schemaPath: "#/required",
-        keyword: "required",
-        params: { missingProperty: "revision" },
-        message: "must have required property '" + "revision" + "'",
-      };
-      if (vErrors === null) {
-        vErrors = [err1];
-      } else {
-        vErrors.push(err1);
-      }
-      errors++;
-    }
-    if (data.recordedAt === undefined) {
-      const err2 = {
-        instancePath,
-        schemaPath: "#/required",
-        keyword: "required",
-        params: { missingProperty: "recordedAt" },
-        message: "must have required property '" + "recordedAt" + "'",
-      };
-      if (vErrors === null) {
-        vErrors = [err2];
-      } else {
-        vErrors.push(err2);
-      }
-      errors++;
-    }
-    for (const key0 in data) {
-      if (!(key0 === "extensionId" || key0 === "revision" || key0 === "recordedAt")) {
-        const err3 = {
-          instancePath,
-          schemaPath: "#/additionalProperties",
-          keyword: "additionalProperties",
-          params: { additionalProperty: key0 },
-          message: "must NOT have additional properties",
-        };
-        if (vErrors === null) {
-          vErrors = [err3];
-        } else {
-          vErrors.push(err3);
-        }
-        errors++;
-      }
-    }
-    if (data.extensionId !== undefined) {
-      let data0 = data.extensionId;
-      if (typeof data0 === "string") {
-        if (!pattern4.test(data0)) {
-          const err4 = {
-            instancePath: instancePath + "/extensionId",
-            schemaPath: "urn:factory:common:Id:1/pattern",
-            keyword: "pattern",
-            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
-            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
-          };
-          if (vErrors === null) {
-            vErrors = [err4];
-          } else {
-            vErrors.push(err4);
-          }
-          errors++;
-        }
-      } else {
-        const err5 = {
-          instancePath: instancePath + "/extensionId",
-          schemaPath: "urn:factory:common:Id:1/type",
-          keyword: "type",
-          params: { type: "string" },
-          message: "must be string",
-        };
-        if (vErrors === null) {
-          vErrors = [err5];
-        } else {
-          vErrors.push(err5);
-        }
-        errors++;
-      }
-    }
-    if (data.revision !== undefined) {
-      let data1 = data.revision;
-      if (!(typeof data1 == "number" && !(data1 % 1) && !isNaN(data1) && isFinite(data1))) {
-        const err6 = {
-          instancePath: instancePath + "/revision",
-          schemaPath: "#/properties/revision/type",
-          keyword: "type",
-          params: { type: "integer" },
-          message: "must be integer",
-        };
-        if (vErrors === null) {
-          vErrors = [err6];
-        } else {
-          vErrors.push(err6);
-        }
-        errors++;
-      }
-      if (typeof data1 == "number" && isFinite(data1)) {
-        if (data1 > 9007199254740991 || isNaN(data1)) {
-          const err7 = {
-            instancePath: instancePath + "/revision",
-            schemaPath: "#/properties/revision/maximum",
-            keyword: "maximum",
-            params: { comparison: "<=", limit: 9007199254740991 },
-            message: "must be <= 9007199254740991",
-          };
-          if (vErrors === null) {
-            vErrors = [err7];
-          } else {
-            vErrors.push(err7);
-          }
-          errors++;
-        }
-        if (data1 < 0 || isNaN(data1)) {
-          const err8 = {
-            instancePath: instancePath + "/revision",
-            schemaPath: "#/properties/revision/minimum",
-            keyword: "minimum",
-            params: { comparison: ">=", limit: 0 },
-            message: "must be >= 0",
-          };
-          if (vErrors === null) {
-            vErrors = [err8];
-          } else {
-            vErrors.push(err8);
-          }
-          errors++;
-        }
-      }
-    }
-    if (data.recordedAt !== undefined) {
-      let data2 = data.recordedAt;
-      if (typeof data2 === "string") {
-        if (!pattern5.test(data2)) {
-          const err9 = {
-            instancePath: instancePath + "/recordedAt",
-            schemaPath: "urn:factory:common:Instant:1/pattern",
-            keyword: "pattern",
-            params: { pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" },
-            message: 'must match pattern "' + "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" + '"',
-          };
-          if (vErrors === null) {
-            vErrors = [err9];
-          } else {
-            vErrors.push(err9);
-          }
-          errors++;
-        }
-        if (!formats0(data2)) {
-          const err10 = {
-            instancePath: instancePath + "/recordedAt",
-            schemaPath: "urn:factory:common:Instant:1/format",
-            keyword: "format",
-            params: { format: "date-time" },
-            message: 'must match format "' + "date-time" + '"',
-          };
-          if (vErrors === null) {
-            vErrors = [err10];
-          } else {
-            vErrors.push(err10);
-          }
-          errors++;
-        }
-      } else {
-        const err11 = {
-          instancePath: instancePath + "/recordedAt",
-          schemaPath: "urn:factory:common:Instant:1/type",
-          keyword: "type",
-          params: { type: "string" },
-          message: "must be string",
-        };
-        if (vErrors === null) {
-          vErrors = [err11];
-        } else {
-          vErrors.push(err11);
-        }
-        errors++;
-      }
-    }
-  } else {
-    const err12 = {
-      instancePath,
-      schemaPath: "#/type",
-      keyword: "type",
-      params: { type: "object" },
-      message: "must be object",
-    };
-    if (vErrors === null) {
-      vErrors = [err12];
-    } else {
-      vErrors.push(err12);
-    }
-    errors++;
-  }
-  validate20.errors = vErrors;
-  return errors === 0;
-}
-validate20.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-export const validateItemExtensionRequest = validate21;
-const schema34 = {
-  $schema: "https://json-schema.org/draft/2020-12/schema",
-  $id: "urn:factory:settings:ItemExtensionRequest:1",
-  title: "ItemExtensionRequest",
-  $comment: "lifecycle: draft.",
-  description:
-    "Record one finite edge extension using the scoped commandKey as requestId. Check the owner decision, citation, edge and increment against the stored receipt and pinned definition. Return the original receipt on retry. Never reset a counter or change a project setting.",
-  type: "object",
-  additionalProperties: false,
-  required: ["requestId", "projectId", "itemId", "edgeId", "extraTraversals", "citationRef"],
-  properties: {
-    requestId: { $ref: "urn:factory:common:Id:1" },
-    projectId: { $ref: "urn:factory:common:ProjectId:1" },
-    itemId: { $ref: "urn:factory:common:ItemId:1" },
-    edgeId: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
-    extraTraversals: { type: "integer", minimum: 1, maximum: 9007199254740991 },
-    citationRef: { $ref: "urn:factory:common:Id:1" },
-  },
-};
-const schema36 = {
-  $schema: "https://json-schema.org/draft/2020-12/schema",
-  $id: "urn:factory:common:ProjectId:1",
-  title: "ProjectId",
-  description:
-    "The project an object belongs to (kernel ProjectId). Every project record and every nested reference carries it.",
-  type: "string",
-  pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
-  "x-factory-brand": "ProjectId",
-};
-const schema37 = {
-  $schema: "https://json-schema.org/draft/2020-12/schema",
-  $id: "urn:factory:common:ItemId:1",
-  title: "ItemId",
-  description: "A work item (kernel ItemId).",
-  type: "string",
-  pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
-  "x-factory-brand": "ItemId",
-};
-const pattern9 = new RegExp("^[a-z][a-z0-9_-]{0,63}$", "u");
-function validate21(
-  data,
-  { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
-) {
-  /*# sourceURL="urn:factory:settings:ItemExtensionRequest:1" */
-  let vErrors = null;
-  let errors = 0;
-  const evaluated0 = validate21.evaluated;
-  if (evaluated0.dynamicProps) {
-    evaluated0.props = undefined;
-  }
-  if (evaluated0.dynamicItems) {
-    evaluated0.items = undefined;
-  }
-  if (data && typeof data == "object" && !Array.isArray(data)) {
-    if (data.requestId === undefined) {
-      const err0 = {
-        instancePath,
-        schemaPath: "#/required",
-        keyword: "required",
-        params: { missingProperty: "requestId" },
-        message: "must have required property '" + "requestId" + "'",
-      };
-      if (vErrors === null) {
-        vErrors = [err0];
-      } else {
-        vErrors.push(err0);
-      }
-      errors++;
-    }
     if (data.projectId === undefined) {
-      const err1 = {
+      const err0 = {
         instancePath,
         schemaPath: "#/required",
         keyword: "required",
@@ -356,19 +110,34 @@ function validate21(
         message: "must have required property '" + "projectId" + "'",
       };
       if (vErrors === null) {
+        vErrors = [err0];
+      } else {
+        vErrors.push(err0);
+      }
+      errors++;
+    }
+    if (data.itemId === undefined) {
+      const err1 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "itemId" },
+        message: "must have required property '" + "itemId" + "'",
+      };
+      if (vErrors === null) {
         vErrors = [err1];
       } else {
         vErrors.push(err1);
       }
       errors++;
     }
-    if (data.itemId === undefined) {
+    if (data.commandKey === undefined) {
       const err2 = {
         instancePath,
         schemaPath: "#/required",
         keyword: "required",
-        params: { missingProperty: "itemId" },
-        message: "must have required property '" + "itemId" + "'",
+        params: { missingProperty: "commandKey" },
+        message: "must have required property '" + "commandKey" + "'",
       };
       if (vErrors === null) {
         vErrors = [err2];
@@ -422,18 +191,54 @@ function validate21(
       }
       errors++;
     }
+    if (data.extensionId === undefined) {
+      const err6 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "extensionId" },
+        message: "must have required property '" + "extensionId" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err6];
+      } else {
+        vErrors.push(err6);
+      }
+      errors++;
+    }
+    if (data.revision === undefined) {
+      const err7 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "revision" },
+        message: "must have required property '" + "revision" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err7];
+      } else {
+        vErrors.push(err7);
+      }
+      errors++;
+    }
+    if (data.recordedAt === undefined) {
+      const err8 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "recordedAt" },
+        message: "must have required property '" + "recordedAt" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err8];
+      } else {
+        vErrors.push(err8);
+      }
+      errors++;
+    }
     for (const key0 in data) {
-      if (
-        !(
-          key0 === "requestId" ||
-          key0 === "projectId" ||
-          key0 === "itemId" ||
-          key0 === "edgeId" ||
-          key0 === "extraTraversals" ||
-          key0 === "citationRef"
-        )
-      ) {
-        const err6 = {
+      if (!func1.call(schema31.properties, key0)) {
+        const err9 = {
           instancePath,
           schemaPath: "#/additionalProperties",
           keyword: "additionalProperties",
@@ -441,43 +246,43 @@ function validate21(
           message: "must NOT have additional properties",
         };
         if (vErrors === null) {
-          vErrors = [err6];
+          vErrors = [err9];
         } else {
-          vErrors.push(err6);
+          vErrors.push(err9);
         }
         errors++;
       }
     }
-    if (data.requestId !== undefined) {
-      let data0 = data.requestId;
+    if (data.commandKey !== undefined) {
+      let data0 = data.commandKey;
       if (typeof data0 === "string") {
-        if (!pattern4.test(data0)) {
-          const err7 = {
-            instancePath: instancePath + "/requestId",
-            schemaPath: "urn:factory:common:Id:1/pattern",
-            keyword: "pattern",
-            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
-            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+        if (!formats0(data0)) {
+          const err10 = {
+            instancePath: instancePath + "/commandKey",
+            schemaPath: "#/properties/commandKey/format",
+            keyword: "format",
+            params: { format: "uuid" },
+            message: 'must match format "' + "uuid" + '"',
           };
           if (vErrors === null) {
-            vErrors = [err7];
+            vErrors = [err10];
           } else {
-            vErrors.push(err7);
+            vErrors.push(err10);
           }
           errors++;
         }
       } else {
-        const err8 = {
-          instancePath: instancePath + "/requestId",
-          schemaPath: "urn:factory:common:Id:1/type",
+        const err11 = {
+          instancePath: instancePath + "/commandKey",
+          schemaPath: "#/properties/commandKey/type",
           keyword: "type",
           params: { type: "string" },
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err8];
+          vErrors = [err11];
         } else {
-          vErrors.push(err8);
+          vErrors.push(err11);
         }
         errors++;
       }
@@ -486,7 +291,7 @@ function validate21(
       let data1 = data.projectId;
       if (typeof data1 === "string") {
         if (!pattern4.test(data1)) {
-          const err9 = {
+          const err12 = {
             instancePath: instancePath + "/projectId",
             schemaPath: "urn:factory:common:ProjectId:1/pattern",
             keyword: "pattern",
@@ -494,14 +299,14 @@ function validate21(
             message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
           };
           if (vErrors === null) {
-            vErrors = [err9];
+            vErrors = [err12];
           } else {
-            vErrors.push(err9);
+            vErrors.push(err12);
           }
           errors++;
         }
       } else {
-        const err10 = {
+        const err13 = {
           instancePath: instancePath + "/projectId",
           schemaPath: "urn:factory:common:ProjectId:1/type",
           keyword: "type",
@@ -509,9 +314,9 @@ function validate21(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err10];
+          vErrors = [err13];
         } else {
-          vErrors.push(err10);
+          vErrors.push(err13);
         }
         errors++;
       }
@@ -520,7 +325,7 @@ function validate21(
       let data2 = data.itemId;
       if (typeof data2 === "string") {
         if (!pattern4.test(data2)) {
-          const err11 = {
+          const err14 = {
             instancePath: instancePath + "/itemId",
             schemaPath: "urn:factory:common:ItemId:1/pattern",
             keyword: "pattern",
@@ -528,71 +333,19 @@ function validate21(
             message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
           };
           if (vErrors === null) {
-            vErrors = [err11];
+            vErrors = [err14];
           } else {
-            vErrors.push(err11);
+            vErrors.push(err14);
           }
           errors++;
         }
       } else {
-        const err12 = {
+        const err15 = {
           instancePath: instancePath + "/itemId",
           schemaPath: "urn:factory:common:ItemId:1/type",
           keyword: "type",
           params: { type: "string" },
           message: "must be string",
-        };
-        if (vErrors === null) {
-          vErrors = [err12];
-        } else {
-          vErrors.push(err12);
-        }
-        errors++;
-      }
-    }
-    if (data.edgeId !== undefined) {
-      let data3 = data.edgeId;
-      if (typeof data3 === "string") {
-        if (!pattern9.test(data3)) {
-          const err13 = {
-            instancePath: instancePath + "/edgeId",
-            schemaPath: "#/properties/edgeId/pattern",
-            keyword: "pattern",
-            params: { pattern: "^[a-z][a-z0-9_-]{0,63}$" },
-            message: 'must match pattern "' + "^[a-z][a-z0-9_-]{0,63}$" + '"',
-          };
-          if (vErrors === null) {
-            vErrors = [err13];
-          } else {
-            vErrors.push(err13);
-          }
-          errors++;
-        }
-      } else {
-        const err14 = {
-          instancePath: instancePath + "/edgeId",
-          schemaPath: "#/properties/edgeId/type",
-          keyword: "type",
-          params: { type: "string" },
-          message: "must be string",
-        };
-        if (vErrors === null) {
-          vErrors = [err14];
-        } else {
-          vErrors.push(err14);
-        }
-        errors++;
-      }
-    }
-    if (data.extraTraversals !== undefined) {
-      let data4 = data.extraTraversals;
-      if (!(typeof data4 == "number" && !(data4 % 1) && !isNaN(data4) && isFinite(data4))) {
-        const err15 = {
-          instancePath: instancePath + "/extraTraversals",
-          schemaPath: "#/properties/extraTraversals/type",
-          keyword: "type",
-          params: { type: "integer" },
-          message: "must be integer",
         };
         if (vErrors === null) {
           vErrors = [err15];
@@ -601,14 +354,17 @@ function validate21(
         }
         errors++;
       }
-      if (typeof data4 == "number" && isFinite(data4)) {
-        if (data4 > 9007199254740991 || isNaN(data4)) {
+    }
+    if (data.edgeId !== undefined) {
+      let data3 = data.edgeId;
+      if (typeof data3 === "string") {
+        if (!pattern6.test(data3)) {
           const err16 = {
-            instancePath: instancePath + "/extraTraversals",
-            schemaPath: "#/properties/extraTraversals/maximum",
-            keyword: "maximum",
-            params: { comparison: "<=", limit: 9007199254740991 },
-            message: "must be <= 9007199254740991",
+            instancePath: instancePath + "/edgeId",
+            schemaPath: "#/properties/edgeId/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[a-z][a-z0-9_-]{0,63}$" },
+            message: 'must match pattern "' + "^[a-z][a-z0-9_-]{0,63}$" + '"',
           };
           if (vErrors === null) {
             vErrors = [err16];
@@ -617,8 +373,57 @@ function validate21(
           }
           errors++;
         }
+      } else {
+        const err17 = {
+          instancePath: instancePath + "/edgeId",
+          schemaPath: "#/properties/edgeId/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err17];
+        } else {
+          vErrors.push(err17);
+        }
+        errors++;
+      }
+    }
+    if (data.extraTraversals !== undefined) {
+      let data4 = data.extraTraversals;
+      if (!(typeof data4 == "number" && !(data4 % 1) && !isNaN(data4) && isFinite(data4))) {
+        const err18 = {
+          instancePath: instancePath + "/extraTraversals",
+          schemaPath: "#/properties/extraTraversals/type",
+          keyword: "type",
+          params: { type: "integer" },
+          message: "must be integer",
+        };
+        if (vErrors === null) {
+          vErrors = [err18];
+        } else {
+          vErrors.push(err18);
+        }
+        errors++;
+      }
+      if (typeof data4 == "number" && isFinite(data4)) {
+        if (data4 > 9007199254740991 || isNaN(data4)) {
+          const err19 = {
+            instancePath: instancePath + "/extraTraversals",
+            schemaPath: "#/properties/extraTraversals/maximum",
+            keyword: "maximum",
+            params: { comparison: "<=", limit: 9007199254740991 },
+            message: "must be <= 9007199254740991",
+          };
+          if (vErrors === null) {
+            vErrors = [err19];
+          } else {
+            vErrors.push(err19);
+          }
+          errors++;
+        }
         if (data4 < 1 || isNaN(data4)) {
-          const err17 = {
+          const err20 = {
             instancePath: instancePath + "/extraTraversals",
             schemaPath: "#/properties/extraTraversals/minimum",
             keyword: "minimum",
@@ -626,9 +431,9 @@ function validate21(
             message: "must be >= 1",
           };
           if (vErrors === null) {
-            vErrors = [err17];
+            vErrors = [err20];
           } else {
-            vErrors.push(err17);
+            vErrors.push(err20);
           }
           errors++;
         }
@@ -638,7 +443,7 @@ function validate21(
       let data5 = data.citationRef;
       if (typeof data5 === "string") {
         if (!pattern4.test(data5)) {
-          const err18 = {
+          const err21 = {
             instancePath: instancePath + "/citationRef",
             schemaPath: "urn:factory:common:Id:1/pattern",
             keyword: "pattern",
@@ -646,14 +451,14 @@ function validate21(
             message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
           };
           if (vErrors === null) {
-            vErrors = [err18];
+            vErrors = [err21];
           } else {
-            vErrors.push(err18);
+            vErrors.push(err21);
           }
           errors++;
         }
       } else {
-        const err19 = {
+        const err22 = {
           instancePath: instancePath + "/citationRef",
           schemaPath: "urn:factory:common:Id:1/type",
           keyword: "type",
@@ -661,15 +466,148 @@ function validate21(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err19];
+          vErrors = [err22];
         } else {
-          vErrors.push(err19);
+          vErrors.push(err22);
+        }
+        errors++;
+      }
+    }
+    if (data.extensionId !== undefined) {
+      let data6 = data.extensionId;
+      if (typeof data6 === "string") {
+        if (!pattern4.test(data6)) {
+          const err23 = {
+            instancePath: instancePath + "/extensionId",
+            schemaPath: "urn:factory:common:Id:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err23];
+          } else {
+            vErrors.push(err23);
+          }
+          errors++;
+        }
+      } else {
+        const err24 = {
+          instancePath: instancePath + "/extensionId",
+          schemaPath: "urn:factory:common:Id:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err24];
+        } else {
+          vErrors.push(err24);
+        }
+        errors++;
+      }
+    }
+    if (data.revision !== undefined) {
+      let data7 = data.revision;
+      if (!(typeof data7 == "number" && !(data7 % 1) && !isNaN(data7) && isFinite(data7))) {
+        const err25 = {
+          instancePath: instancePath + "/revision",
+          schemaPath: "#/properties/revision/type",
+          keyword: "type",
+          params: { type: "integer" },
+          message: "must be integer",
+        };
+        if (vErrors === null) {
+          vErrors = [err25];
+        } else {
+          vErrors.push(err25);
+        }
+        errors++;
+      }
+      if (typeof data7 == "number" && isFinite(data7)) {
+        if (data7 > 9007199254740991 || isNaN(data7)) {
+          const err26 = {
+            instancePath: instancePath + "/revision",
+            schemaPath: "#/properties/revision/maximum",
+            keyword: "maximum",
+            params: { comparison: "<=", limit: 9007199254740991 },
+            message: "must be <= 9007199254740991",
+          };
+          if (vErrors === null) {
+            vErrors = [err26];
+          } else {
+            vErrors.push(err26);
+          }
+          errors++;
+        }
+        if (data7 < 0 || isNaN(data7)) {
+          const err27 = {
+            instancePath: instancePath + "/revision",
+            schemaPath: "#/properties/revision/minimum",
+            keyword: "minimum",
+            params: { comparison: ">=", limit: 0 },
+            message: "must be >= 0",
+          };
+          if (vErrors === null) {
+            vErrors = [err27];
+          } else {
+            vErrors.push(err27);
+          }
+          errors++;
+        }
+      }
+    }
+    if (data.recordedAt !== undefined) {
+      let data8 = data.recordedAt;
+      if (typeof data8 === "string") {
+        if (!pattern9.test(data8)) {
+          const err28 = {
+            instancePath: instancePath + "/recordedAt",
+            schemaPath: "urn:factory:common:Instant:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" },
+            message: 'must match pattern "' + "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err28];
+          } else {
+            vErrors.push(err28);
+          }
+          errors++;
+        }
+        if (!formats2(data8)) {
+          const err29 = {
+            instancePath: instancePath + "/recordedAt",
+            schemaPath: "urn:factory:common:Instant:1/format",
+            keyword: "format",
+            params: { format: "date-time" },
+            message: 'must match format "' + "date-time" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err29];
+          } else {
+            vErrors.push(err29);
+          }
+          errors++;
+        }
+      } else {
+        const err30 = {
+          instancePath: instancePath + "/recordedAt",
+          schemaPath: "urn:factory:common:Instant:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err30];
+        } else {
+          vErrors.push(err30);
         }
         errors++;
       }
     }
   } else {
-    const err20 = {
+    const err31 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -677,9 +615,224 @@ function validate21(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err20];
+      vErrors = [err31];
     } else {
-      vErrors.push(err20);
+      vErrors.push(err31);
+    }
+    errors++;
+  }
+  validate20.errors = vErrors;
+  return errors === 0;
+}
+validate20.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateItemExtensionRequest = validate21;
+const schema37 = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $id: "urn:factory:settings:ItemExtensionRequest:1",
+  title: "ItemExtensionRequest",
+  $comment: "lifecycle: draft.",
+  description:
+    "Load the stored owner command by commandKey and verify its project, item, extension decision, citation and finite edge increment against the pinned definition. Return the original receipt on retry. Never reset a counter or change a project setting.",
+  type: "object",
+  additionalProperties: false,
+  required: ["projectId", "itemId", "commandKey"],
+  properties: {
+    projectId: { $ref: "urn:factory:common:ProjectId:1" },
+    itemId: { $ref: "urn:factory:common:ItemId:1" },
+    commandKey: { type: "string", format: "uuid" },
+  },
+};
+function validate21(
+  data,
+  { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
+) {
+  /*# sourceURL="urn:factory:settings:ItemExtensionRequest:1" */
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate21.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
+  if (data && typeof data == "object" && !Array.isArray(data)) {
+    if (data.projectId === undefined) {
+      const err0 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "projectId" },
+        message: "must have required property '" + "projectId" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err0];
+      } else {
+        vErrors.push(err0);
+      }
+      errors++;
+    }
+    if (data.itemId === undefined) {
+      const err1 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "itemId" },
+        message: "must have required property '" + "itemId" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err1];
+      } else {
+        vErrors.push(err1);
+      }
+      errors++;
+    }
+    if (data.commandKey === undefined) {
+      const err2 = {
+        instancePath,
+        schemaPath: "#/required",
+        keyword: "required",
+        params: { missingProperty: "commandKey" },
+        message: "must have required property '" + "commandKey" + "'",
+      };
+      if (vErrors === null) {
+        vErrors = [err2];
+      } else {
+        vErrors.push(err2);
+      }
+      errors++;
+    }
+    for (const key0 in data) {
+      if (!(key0 === "projectId" || key0 === "itemId" || key0 === "commandKey")) {
+        const err3 = {
+          instancePath,
+          schemaPath: "#/additionalProperties",
+          keyword: "additionalProperties",
+          params: { additionalProperty: key0 },
+          message: "must NOT have additional properties",
+        };
+        if (vErrors === null) {
+          vErrors = [err3];
+        } else {
+          vErrors.push(err3);
+        }
+        errors++;
+      }
+    }
+    if (data.projectId !== undefined) {
+      let data0 = data.projectId;
+      if (typeof data0 === "string") {
+        if (!pattern4.test(data0)) {
+          const err4 = {
+            instancePath: instancePath + "/projectId",
+            schemaPath: "urn:factory:common:ProjectId:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err4];
+          } else {
+            vErrors.push(err4);
+          }
+          errors++;
+        }
+      } else {
+        const err5 = {
+          instancePath: instancePath + "/projectId",
+          schemaPath: "urn:factory:common:ProjectId:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err5];
+        } else {
+          vErrors.push(err5);
+        }
+        errors++;
+      }
+    }
+    if (data.itemId !== undefined) {
+      let data1 = data.itemId;
+      if (typeof data1 === "string") {
+        if (!pattern4.test(data1)) {
+          const err6 = {
+            instancePath: instancePath + "/itemId",
+            schemaPath: "urn:factory:common:ItemId:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err6];
+          } else {
+            vErrors.push(err6);
+          }
+          errors++;
+        }
+      } else {
+        const err7 = {
+          instancePath: instancePath + "/itemId",
+          schemaPath: "urn:factory:common:ItemId:1/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err7];
+        } else {
+          vErrors.push(err7);
+        }
+        errors++;
+      }
+    }
+    if (data.commandKey !== undefined) {
+      let data2 = data.commandKey;
+      if (typeof data2 === "string") {
+        if (!formats0(data2)) {
+          const err8 = {
+            instancePath: instancePath + "/commandKey",
+            schemaPath: "#/properties/commandKey/format",
+            keyword: "format",
+            params: { format: "uuid" },
+            message: 'must match format "' + "uuid" + '"',
+          };
+          if (vErrors === null) {
+            vErrors = [err8];
+          } else {
+            vErrors.push(err8);
+          }
+          errors++;
+        }
+      } else {
+        const err9 = {
+          instancePath: instancePath + "/commandKey",
+          schemaPath: "#/properties/commandKey/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err9];
+        } else {
+          vErrors.push(err9);
+        }
+        errors++;
+      }
+    }
+  } else {
+    const err10 = {
+      instancePath,
+      schemaPath: "#/type",
+      keyword: "type",
+      params: { type: "object" },
+      message: "must be object",
+    };
+    if (vErrors === null) {
+      vErrors = [err10];
+    } else {
+      vErrors.push(err10);
     }
     errors++;
   }
@@ -688,7 +841,7 @@ function validate21(
 }
 validate21.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validatePolicyWidenDelta = validate22;
-const schema39 = {
+const schema40 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:PolicyWidenDelta:1",
   title: "PolicyWidenDelta",
@@ -945,9 +1098,9 @@ const schema39 = {
   ],
   discriminator: { propertyName: "targetKey" },
 };
-const func1 = req1.default;
+const func2 = req1.default;
 const func0 = req2.default;
-const pattern39 = new RegExp("^https://[A-Za-z0-9*.-]+(:[0-9]{1,5})?$", "u");
+const pattern40 = new RegExp("^https://[A-Za-z0-9*.-]+(:[0-9]{1,5})?$", "u");
 function validate22(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -1140,7 +1293,7 @@ function validate22(
                 instancePath: instancePath + "/fromBaseline",
                 schemaPath: "#/oneOf/0/properties/fromBaseline/enum",
                 keyword: "enum",
-                params: { allowedValues: schema39.oneOf[0].properties.fromBaseline.enum },
+                params: { allowedValues: schema40.oneOf[0].properties.fromBaseline.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -1173,7 +1326,7 @@ function validate22(
                 instancePath: instancePath + "/toValue",
                 schemaPath: "#/oneOf/0/properties/toValue/enum",
                 keyword: "enum",
-                params: { allowedValues: schema39.oneOf[0].properties.toValue.enum },
+                params: { allowedValues: schema40.oneOf[0].properties.toValue.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -1187,7 +1340,7 @@ function validate22(
           if (data.reason !== undefined) {
             let data4 = data.reason;
             if (typeof data4 === "string") {
-              if (func1(data4) < 1) {
+              if (func2(data4) < 1) {
                 const err13 = {
                   instancePath: instancePath + "/reason",
                   schemaPath: "#/oneOf/0/properties/reason/minLength",
@@ -1255,7 +1408,7 @@ function validate22(
           if (data.expiresAt !== undefined) {
             let data6 = data.expiresAt;
             if (typeof data6 === "string") {
-              if (!pattern5.test(data6)) {
+              if (!pattern9.test(data6)) {
                 const err17 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -1270,7 +1423,7 @@ function validate22(
                 }
                 errors++;
               }
-              if (!formats0(data6)) {
+              if (!formats2(data6)) {
                 const err18 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/format",
@@ -1507,7 +1660,7 @@ function validate22(
           if (data.reason !== undefined) {
             let data11 = data.reason;
             if (typeof data11 === "string") {
-              if (func1(data11) < 1) {
+              if (func2(data11) < 1) {
                 const err32 = {
                   instancePath: instancePath + "/reason",
                   schemaPath: "#/oneOf/1/properties/reason/minLength",
@@ -1575,7 +1728,7 @@ function validate22(
           if (data.expiresAt !== undefined) {
             let data13 = data.expiresAt;
             if (typeof data13 === "string") {
-              if (!pattern5.test(data13)) {
+              if (!pattern9.test(data13)) {
                 const err36 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -1590,7 +1743,7 @@ function validate22(
                 }
                 errors++;
               }
-              if (!formats0(data13)) {
+              if (!formats2(data13)) {
                 const err37 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/format",
@@ -1814,7 +1967,7 @@ function validate22(
                 instancePath: instancePath + "/fromBaseline",
                 schemaPath: "#/oneOf/2/properties/fromBaseline/enum",
                 keyword: "enum",
-                params: { allowedValues: schema39.oneOf[2].properties.fromBaseline.enum },
+                params: { allowedValues: schema40.oneOf[2].properties.fromBaseline.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -1847,7 +2000,7 @@ function validate22(
                 instancePath: instancePath + "/toValue",
                 schemaPath: "#/oneOf/2/properties/toValue/enum",
                 keyword: "enum",
-                params: { allowedValues: schema39.oneOf[2].properties.toValue.enum },
+                params: { allowedValues: schema40.oneOf[2].properties.toValue.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -1861,7 +2014,7 @@ function validate22(
           if (data.reason !== undefined) {
             let data18 = data.reason;
             if (typeof data18 === "string") {
-              if (func1(data18) < 1) {
+              if (func2(data18) < 1) {
                 const err53 = {
                   instancePath: instancePath + "/reason",
                   schemaPath: "#/oneOf/2/properties/reason/minLength",
@@ -1929,7 +2082,7 @@ function validate22(
           if (data.expiresAt !== undefined) {
             let data20 = data.expiresAt;
             if (typeof data20 === "string") {
-              if (!pattern5.test(data20)) {
+              if (!pattern9.test(data20)) {
                 const err57 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -1944,7 +2097,7 @@ function validate22(
                 }
                 errors++;
               }
-              if (!formats0(data20)) {
+              if (!formats2(data20)) {
                 const err58 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/format",
@@ -2168,7 +2321,7 @@ function validate22(
                 instancePath: instancePath + "/fromBaseline",
                 schemaPath: "#/oneOf/3/properties/fromBaseline/enum",
                 keyword: "enum",
-                params: { allowedValues: schema39.oneOf[3].properties.fromBaseline.enum },
+                params: { allowedValues: schema40.oneOf[3].properties.fromBaseline.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -2201,7 +2354,7 @@ function validate22(
                 instancePath: instancePath + "/toValue",
                 schemaPath: "#/oneOf/3/properties/toValue/enum",
                 keyword: "enum",
-                params: { allowedValues: schema39.oneOf[3].properties.toValue.enum },
+                params: { allowedValues: schema40.oneOf[3].properties.toValue.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -2215,7 +2368,7 @@ function validate22(
           if (data.reason !== undefined) {
             let data25 = data.reason;
             if (typeof data25 === "string") {
-              if (func1(data25) < 1) {
+              if (func2(data25) < 1) {
                 const err74 = {
                   instancePath: instancePath + "/reason",
                   schemaPath: "#/oneOf/3/properties/reason/minLength",
@@ -2283,7 +2436,7 @@ function validate22(
           if (data.expiresAt !== undefined) {
             let data27 = data.expiresAt;
             if (typeof data27 === "string") {
-              if (!pattern5.test(data27)) {
+              if (!pattern9.test(data27)) {
                 const err78 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -2298,7 +2451,7 @@ function validate22(
                 }
                 errors++;
               }
-              if (!formats0(data27)) {
+              if (!formats2(data27)) {
                 const err79 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/format",
@@ -2659,7 +2812,7 @@ function validate22(
           if (data.reason !== undefined) {
             let data34 = data.reason;
             if (typeof data34 === "string") {
-              if (func1(data34) < 1) {
+              if (func2(data34) < 1) {
                 const err99 = {
                   instancePath: instancePath + "/reason",
                   schemaPath: "#/oneOf/4/properties/reason/minLength",
@@ -2727,7 +2880,7 @@ function validate22(
           if (data.expiresAt !== undefined) {
             let data36 = data.expiresAt;
             if (typeof data36 === "string") {
-              if (!pattern5.test(data36)) {
+              if (!pattern9.test(data36)) {
                 const err103 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -2742,7 +2895,7 @@ function validate22(
                 }
                 errors++;
               }
-              if (!formats0(data36)) {
+              if (!formats2(data36)) {
                 const err104 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/format",
@@ -3103,7 +3256,7 @@ function validate22(
           if (data.reason !== undefined) {
             let data43 = data.reason;
             if (typeof data43 === "string") {
-              if (func1(data43) < 1) {
+              if (func2(data43) < 1) {
                 const err124 = {
                   instancePath: instancePath + "/reason",
                   schemaPath: "#/oneOf/5/properties/reason/minLength",
@@ -3171,7 +3324,7 @@ function validate22(
           if (data.expiresAt !== undefined) {
             let data45 = data.expiresAt;
             if (typeof data45 === "string") {
-              if (!pattern5.test(data45)) {
+              if (!pattern9.test(data45)) {
                 const err128 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -3186,7 +3339,7 @@ function validate22(
                 }
                 errors++;
               }
-              if (!formats0(data45)) {
+              if (!formats2(data45)) {
                 const err129 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/format",
@@ -3410,7 +3563,7 @@ function validate22(
                 instancePath: instancePath + "/fromBaseline",
                 schemaPath: "#/oneOf/6/properties/fromBaseline/enum",
                 keyword: "enum",
-                params: { allowedValues: schema39.oneOf[6].properties.fromBaseline.enum },
+                params: { allowedValues: schema40.oneOf[6].properties.fromBaseline.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -3443,7 +3596,7 @@ function validate22(
                 instancePath: instancePath + "/toValue",
                 schemaPath: "#/oneOf/6/properties/toValue/enum",
                 keyword: "enum",
-                params: { allowedValues: schema39.oneOf[6].properties.toValue.enum },
+                params: { allowedValues: schema40.oneOf[6].properties.toValue.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -3457,7 +3610,7 @@ function validate22(
           if (data.reason !== undefined) {
             let data50 = data.reason;
             if (typeof data50 === "string") {
-              if (func1(data50) < 1) {
+              if (func2(data50) < 1) {
                 const err145 = {
                   instancePath: instancePath + "/reason",
                   schemaPath: "#/oneOf/6/properties/reason/minLength",
@@ -3525,7 +3678,7 @@ function validate22(
           if (data.expiresAt !== undefined) {
             let data52 = data.expiresAt;
             if (typeof data52 === "string") {
-              if (!pattern5.test(data52)) {
+              if (!pattern9.test(data52)) {
                 const err149 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -3540,7 +3693,7 @@ function validate22(
                 }
                 errors++;
               }
-              if (!formats0(data52)) {
+              if (!formats2(data52)) {
                 const err150 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/format",
@@ -3764,7 +3917,7 @@ function validate22(
                 instancePath: instancePath + "/fromBaseline",
                 schemaPath: "#/oneOf/7/properties/fromBaseline/enum",
                 keyword: "enum",
-                params: { allowedValues: schema39.oneOf[7].properties.fromBaseline.enum },
+                params: { allowedValues: schema40.oneOf[7].properties.fromBaseline.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -3797,7 +3950,7 @@ function validate22(
                 instancePath: instancePath + "/toValue",
                 schemaPath: "#/oneOf/7/properties/toValue/enum",
                 keyword: "enum",
-                params: { allowedValues: schema39.oneOf[7].properties.toValue.enum },
+                params: { allowedValues: schema40.oneOf[7].properties.toValue.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -3811,7 +3964,7 @@ function validate22(
           if (data.reason !== undefined) {
             let data57 = data.reason;
             if (typeof data57 === "string") {
-              if (func1(data57) < 1) {
+              if (func2(data57) < 1) {
                 const err166 = {
                   instancePath: instancePath + "/reason",
                   schemaPath: "#/oneOf/7/properties/reason/minLength",
@@ -3879,7 +4032,7 @@ function validate22(
           if (data.expiresAt !== undefined) {
             let data59 = data.expiresAt;
             if (typeof data59 === "string") {
-              if (!pattern5.test(data59)) {
+              if (!pattern9.test(data59)) {
                 const err170 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -3894,7 +4047,7 @@ function validate22(
                 }
                 errors++;
               }
-              if (!formats0(data59)) {
+              if (!formats2(data59)) {
                 const err171 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/format",
@@ -4255,7 +4408,7 @@ function validate22(
           if (data.reason !== undefined) {
             let data66 = data.reason;
             if (typeof data66 === "string") {
-              if (func1(data66) < 1) {
+              if (func2(data66) < 1) {
                 const err191 = {
                   instancePath: instancePath + "/reason",
                   schemaPath: "#/oneOf/8/properties/reason/minLength",
@@ -4323,7 +4476,7 @@ function validate22(
           if (data.expiresAt !== undefined) {
             let data68 = data.expiresAt;
             if (typeof data68 === "string") {
-              if (!pattern5.test(data68)) {
+              if (!pattern9.test(data68)) {
                 const err195 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -4338,7 +4491,7 @@ function validate22(
                 }
                 errors++;
               }
-              if (!formats0(data68)) {
+              if (!formats2(data68)) {
                 const err196 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/format",
@@ -4569,7 +4722,7 @@ function validate22(
                 instancePath: instancePath + "/fromBaseline",
                 schemaPath: "#/oneOf/9/properties/fromBaseline/enum",
                 keyword: "enum",
-                params: { allowedValues: schema39.oneOf[9].properties.fromBaseline.enum },
+                params: { allowedValues: schema40.oneOf[9].properties.fromBaseline.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -4609,7 +4762,7 @@ function validate22(
                 instancePath: instancePath + "/toValue",
                 schemaPath: "#/oneOf/9/properties/toValue/enum",
                 keyword: "enum",
-                params: { allowedValues: schema39.oneOf[9].properties.toValue.enum },
+                params: { allowedValues: schema40.oneOf[9].properties.toValue.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -4623,7 +4776,7 @@ function validate22(
           if (data.reason !== undefined) {
             let data73 = data.reason;
             if (typeof data73 === "string") {
-              if (func1(data73) < 1) {
+              if (func2(data73) < 1) {
                 const err212 = {
                   instancePath: instancePath + "/reason",
                   schemaPath: "#/oneOf/9/properties/reason/minLength",
@@ -4691,7 +4844,7 @@ function validate22(
           if (data.expiresAt !== undefined) {
             let data75 = data.expiresAt;
             if (typeof data75 === "string") {
-              if (!pattern5.test(data75)) {
+              if (!pattern9.test(data75)) {
                 const err216 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -4706,7 +4859,7 @@ function validate22(
                 }
                 errors++;
               }
-              if (!formats0(data75)) {
+              if (!formats2(data75)) {
                 const err217 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/format",
@@ -5011,7 +5164,7 @@ function validate22(
           if (data.reason !== undefined) {
             let data80 = data.reason;
             if (typeof data80 === "string") {
-              if (func1(data80) < 1) {
+              if (func2(data80) < 1) {
                 const err235 = {
                   instancePath: instancePath + "/reason",
                   schemaPath: "#/oneOf/10/properties/reason/minLength",
@@ -5079,7 +5232,7 @@ function validate22(
           if (data.expiresAt !== undefined) {
             let data82 = data.expiresAt;
             if (typeof data82 === "string") {
-              if (!pattern5.test(data82)) {
+              if (!pattern9.test(data82)) {
                 const err239 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -5094,7 +5247,7 @@ function validate22(
                 }
                 errors++;
               }
-              if (!formats0(data82)) {
+              if (!formats2(data82)) {
                 const err240 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/format",
@@ -5303,7 +5456,7 @@ function validate22(
               for (let i12 = 0; i12 < len6; i12++) {
                 let data86 = data85[i12];
                 if (typeof data86 === "string") {
-                  if (!pattern39.test(data86)) {
+                  if (!pattern40.test(data86)) {
                     const err252 = {
                       instancePath: instancePath + "/fromBaseline/" + i12,
                       schemaPath: "#/oneOf/11/properties/fromBaseline/items/pattern",
@@ -5386,7 +5539,7 @@ function validate22(
               for (let i14 = 0; i14 < len7; i14++) {
                 let data88 = data87[i14];
                 if (typeof data88 === "string") {
-                  if (!pattern39.test(data88)) {
+                  if (!pattern40.test(data88)) {
                     const err256 = {
                       instancePath: instancePath + "/toValue/" + i14,
                       schemaPath: "#/oneOf/11/properties/toValue/items/pattern",
@@ -5465,7 +5618,7 @@ function validate22(
           if (data.reason !== undefined) {
             let data89 = data.reason;
             if (typeof data89 === "string") {
-              if (func1(data89) < 1) {
+              if (func2(data89) < 1) {
                 const err260 = {
                   instancePath: instancePath + "/reason",
                   schemaPath: "#/oneOf/11/properties/reason/minLength",
@@ -5533,7 +5686,7 @@ function validate22(
           if (data.expiresAt !== undefined) {
             let data91 = data.expiresAt;
             if (typeof data91 === "string") {
-              if (!pattern5.test(data91)) {
+              if (!pattern9.test(data91)) {
                 const err264 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -5548,7 +5701,7 @@ function validate22(
                 }
                 errors++;
               }
-              if (!formats0(data91)) {
+              if (!formats2(data91)) {
                 const err265 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/format",
@@ -5772,7 +5925,7 @@ function validate22(
                 instancePath: instancePath + "/fromBaseline",
                 schemaPath: "#/oneOf/12/properties/fromBaseline/enum",
                 keyword: "enum",
-                params: { allowedValues: schema39.oneOf[12].properties.fromBaseline.enum },
+                params: { allowedValues: schema40.oneOf[12].properties.fromBaseline.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -5805,7 +5958,7 @@ function validate22(
                 instancePath: instancePath + "/toValue",
                 schemaPath: "#/oneOf/12/properties/toValue/enum",
                 keyword: "enum",
-                params: { allowedValues: schema39.oneOf[12].properties.toValue.enum },
+                params: { allowedValues: schema40.oneOf[12].properties.toValue.enum },
                 message: "must be equal to one of the allowed values",
               };
               if (vErrors === null) {
@@ -5819,7 +5972,7 @@ function validate22(
           if (data.reason !== undefined) {
             let data96 = data.reason;
             if (typeof data96 === "string") {
-              if (func1(data96) < 1) {
+              if (func2(data96) < 1) {
                 const err281 = {
                   instancePath: instancePath + "/reason",
                   schemaPath: "#/oneOf/12/properties/reason/minLength",
@@ -5887,7 +6040,7 @@ function validate22(
           if (data.expiresAt !== undefined) {
             let data98 = data.expiresAt;
             if (typeof data98 === "string") {
-              if (!pattern5.test(data98)) {
+              if (!pattern9.test(data98)) {
                 const err285 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -5902,7 +6055,7 @@ function validate22(
                 }
                 errors++;
               }
-              if (!formats0(data98)) {
+              if (!formats2(data98)) {
                 const err286 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/format",
@@ -6263,7 +6416,7 @@ function validate22(
           if (data.reason !== undefined) {
             let data105 = data.reason;
             if (typeof data105 === "string") {
-              if (func1(data105) < 1) {
+              if (func2(data105) < 1) {
                 const err306 = {
                   instancePath: instancePath + "/reason",
                   schemaPath: "#/oneOf/13/properties/reason/minLength",
@@ -6331,7 +6484,7 @@ function validate22(
           if (data.expiresAt !== undefined) {
             let data107 = data.expiresAt;
             if (typeof data107 === "string") {
-              if (!pattern5.test(data107)) {
+              if (!pattern9.test(data107)) {
                 const err310 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -6346,7 +6499,7 @@ function validate22(
                 }
                 errors++;
               }
-              if (!formats0(data107)) {
+              if (!formats2(data107)) {
                 const err311 = {
                   instancePath: instancePath + "/expiresAt",
                   schemaPath: "urn:factory:common:Instant:1/format",
@@ -6446,7 +6599,7 @@ function validate22(
 }
 validate22.evaluated = { dynamicProps: true, dynamicItems: false };
 export const validateSettingsApplyPoint = validate23;
-const schema76 = {
+const schema77 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsApplyPoint:1",
   title: "SettingsApplyPoint",
@@ -6508,7 +6661,7 @@ function validate23(
       instancePath,
       schemaPath: "#/enum",
       keyword: "enum",
-      params: { allowedValues: schema76.enum },
+      params: { allowedValues: schema77.enum },
       message: "must be equal to one of the allowed values",
     };
     if (vErrors === null) {
@@ -6523,7 +6676,7 @@ function validate23(
 }
 validate23.evaluated = { dynamicProps: false, dynamicItems: false };
 export const validateSettingsKey = validate24;
-const schema77 = {
+const schema78 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsKey:1",
   title: "SettingsKey",
@@ -6813,7 +6966,7 @@ function validate24(
       instancePath,
       schemaPath: "#/enum",
       keyword: "enum",
-      params: { allowedValues: schema77.enum },
+      params: { allowedValues: schema78.enum },
       message: "must be equal to one of the allowed values",
     };
     if (vErrors === null) {
@@ -6828,7 +6981,7 @@ function validate24(
 }
 validate24.evaluated = { dynamicProps: false, dynamicItems: false };
 export const validateSettingsKeyProvenance = validate25;
-const schema78 = {
+const schema79 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsKeyProvenance:1",
   title: "SettingsKeyProvenance",
@@ -6845,7 +6998,7 @@ const schema78 = {
     grantRef: { $ref: "urn:factory:common:Id:1" },
   },
 };
-const schema79 = {
+const schema80 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsLayer:1",
   title: "SettingsLayer",
@@ -6987,7 +7140,7 @@ function validate25(
           instancePath: instancePath + "/layer",
           schemaPath: "urn:factory:settings:SettingsLayer:1/enum",
           keyword: "enum",
-          params: { allowedValues: schema79.enum },
+          params: { allowedValues: schema80.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -7078,7 +7231,7 @@ function validate25(
           instancePath: instancePath + "/mergeRule",
           schemaPath: "#/properties/mergeRule/enum",
           keyword: "enum",
-          params: { allowedValues: schema78.properties.mergeRule.enum },
+          params: { allowedValues: schema79.properties.mergeRule.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -7111,7 +7264,7 @@ function validate25(
           instancePath: instancePath + "/widenGate",
           schemaPath: "#/properties/widenGate/enum",
           keyword: "enum",
-          params: { allowedValues: schema78.properties.widenGate.enum },
+          params: { allowedValues: schema79.properties.widenGate.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -7255,7 +7408,7 @@ function validate26(
       instancePath,
       schemaPath: "#/enum",
       keyword: "enum",
-      params: { allowedValues: schema79.enum },
+      params: { allowedValues: schema80.enum },
       message: "must be equal to one of the allowed values",
     };
     if (vErrors === null) {
@@ -7270,7 +7423,7 @@ function validate26(
 }
 validate26.evaluated = { dynamicProps: false, dynamicItems: false };
 export const validateSettingsProvenance = validate27;
-const schema83 = {
+const schema84 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsProvenance:1",
   title: "SettingsProvenance",
@@ -7608,9 +7761,8 @@ const schema83 = {
     },
   },
 };
-const func23 = Object.prototype.hasOwnProperty;
-const pattern51 = new RegExp("^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$", "u");
-const pattern57 = new RegExp(
+const pattern52 = new RegExp("^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$", "u");
+const pattern58 = new RegExp(
   "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})\\.(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$",
   "u",
 );
@@ -9460,7 +9612,7 @@ function validate27(
       errors++;
     }
     for (const key0 in data) {
-      if (!func23.call(schema83.properties, key0)) {
+      if (!func1.call(schema84.properties, key0)) {
         const err122 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -9522,7 +9674,7 @@ function validate27(
       let data3 = data["project.work_types.{id}.pack_version"];
       if (data3 && typeof data3 == "object" && !Array.isArray(data3)) {
         for (const key1 in data3) {
-          if (!pattern51.test(key1)) {
+          if (!pattern52.test(key1)) {
             const err123 = {
               instancePath: instancePath + "/project.work_types.{id}.pack_version",
               schemaPath: "#/properties/project.work_types.%7Bid%7D.pack_version/additionalProperties",
@@ -9539,7 +9691,7 @@ function validate27(
           }
         }
         for (const key2 in data3) {
-          if (pattern51.test(key2)) {
+          if (pattern52.test(key2)) {
             if (
               !validate25(data3[key2], {
                 instancePath:
@@ -9577,7 +9729,7 @@ function validate27(
       let data5 = data["pack.work_type.{id}.migrate_in_flight"];
       if (data5 && typeof data5 == "object" && !Array.isArray(data5)) {
         for (const key3 in data5) {
-          if (!pattern51.test(key3)) {
+          if (!pattern52.test(key3)) {
             const err125 = {
               instancePath: instancePath + "/pack.work_type.{id}.migrate_in_flight",
               schemaPath: "#/properties/pack.work_type.%7Bid%7D.migrate_in_flight/additionalProperties",
@@ -9594,7 +9746,7 @@ function validate27(
           }
         }
         for (const key4 in data5) {
-          if (pattern51.test(key4)) {
+          if (pattern52.test(key4)) {
             if (
               !validate25(data5[key4], {
                 instancePath:
@@ -9632,7 +9784,7 @@ function validate27(
       let data7 = data["promotion.strategy.{kind}"];
       if (data7 && typeof data7 == "object" && !Array.isArray(data7)) {
         for (const key5 in data7) {
-          if (!pattern51.test(key5)) {
+          if (!pattern52.test(key5)) {
             const err127 = {
               instancePath: instancePath + "/promotion.strategy.{kind}",
               schemaPath: "#/properties/promotion.strategy.%7Bkind%7D/additionalProperties",
@@ -9649,7 +9801,7 @@ function validate27(
           }
         }
         for (const key6 in data7) {
-          if (pattern51.test(key6)) {
+          if (pattern52.test(key6)) {
             if (
               !validate25(data7[key6], {
                 instancePath:
@@ -9965,7 +10117,7 @@ function validate27(
       let data29 = data["work_type.{id}.loop_caps.{edge}"];
       if (data29 && typeof data29 == "object" && !Array.isArray(data29)) {
         for (const key7 in data29) {
-          if (!pattern57.test(key7)) {
+          if (!pattern58.test(key7)) {
             const err129 = {
               instancePath: instancePath + "/work_type.{id}.loop_caps.{edge}",
               schemaPath: "#/properties/work_type.%7Bid%7D.loop_caps.%7Bedge%7D/additionalProperties",
@@ -9982,7 +10134,7 @@ function validate27(
           }
         }
         for (const key8 in data29) {
-          if (pattern57.test(key8)) {
+          if (pattern58.test(key8)) {
             if (
               !validate25(data29[key8], {
                 instancePath:
@@ -10620,7 +10772,7 @@ function validate27(
       let data74 = data["user.model_profiles.{id}"];
       if (data74 && typeof data74 == "object" && !Array.isArray(data74)) {
         for (const key9 in data74) {
-          if (!pattern51.test(key9)) {
+          if (!pattern52.test(key9)) {
             const err131 = {
               instancePath: instancePath + "/user.model_profiles.{id}",
               schemaPath: "#/properties/user.model_profiles.%7Bid%7D/additionalProperties",
@@ -10637,7 +10789,7 @@ function validate27(
           }
         }
         for (const key10 in data74) {
-          if (pattern51.test(key10)) {
+          if (pattern52.test(key10)) {
             if (
               !validate25(data74[key10], {
                 instancePath:
@@ -10673,7 +10825,7 @@ function validate27(
       let data76 = data["project.bindings.{role}"];
       if (data76 && typeof data76 == "object" && !Array.isArray(data76)) {
         for (const key11 in data76) {
-          if (!pattern51.test(key11)) {
+          if (!pattern52.test(key11)) {
             const err133 = {
               instancePath: instancePath + "/project.bindings.{role}",
               schemaPath: "#/properties/project.bindings.%7Brole%7D/additionalProperties",
@@ -10690,7 +10842,7 @@ function validate27(
           }
         }
         for (const key12 in data76) {
-          if (pattern51.test(key12)) {
+          if (pattern52.test(key12)) {
             if (
               !validate25(data76[key12], {
                 instancePath:
@@ -11314,7 +11466,7 @@ function validate27(
       let data120 = data["decide.chains.{kind}"];
       if (data120 && typeof data120 == "object" && !Array.isArray(data120)) {
         for (const key13 in data120) {
-          if (!pattern51.test(key13)) {
+          if (!pattern52.test(key13)) {
             const err135 = {
               instancePath: instancePath + "/decide.chains.{kind}",
               schemaPath: "#/properties/decide.chains.%7Bkind%7D/additionalProperties",
@@ -11331,7 +11483,7 @@ function validate27(
           }
         }
         for (const key14 in data120) {
-          if (pattern51.test(key14)) {
+          if (pattern52.test(key14)) {
             if (
               !validate25(data120[key14], {
                 instancePath: instancePath + "/decide.chains.{kind}/" + key14.replace(/~/g, "~0").replace(/\//g, "~1"),
@@ -11366,7 +11518,7 @@ function validate27(
       let data122 = data["decide.thresholds.{kind}"];
       if (data122 && typeof data122 == "object" && !Array.isArray(data122)) {
         for (const key15 in data122) {
-          if (!pattern51.test(key15)) {
+          if (!pattern52.test(key15)) {
             const err137 = {
               instancePath: instancePath + "/decide.thresholds.{kind}",
               schemaPath: "#/properties/decide.thresholds.%7Bkind%7D/additionalProperties",
@@ -11383,7 +11535,7 @@ function validate27(
           }
         }
         for (const key16 in data122) {
-          if (pattern51.test(key16)) {
+          if (pattern52.test(key16)) {
             if (
               !validate25(data122[key16], {
                 instancePath:
@@ -11489,7 +11641,7 @@ function validate27(
       let data129 = data["policy.widen.{ruleId}"];
       if (data129 && typeof data129 == "object" && !Array.isArray(data129)) {
         for (const key17 in data129) {
-          if (!pattern51.test(key17)) {
+          if (!pattern52.test(key17)) {
             const err139 = {
               instancePath: instancePath + "/policy.widen.{ruleId}",
               schemaPath: "#/properties/policy.widen.%7BruleId%7D/additionalProperties",
@@ -11506,7 +11658,7 @@ function validate27(
           }
         }
         for (const key18 in data129) {
-          if (pattern51.test(key18)) {
+          if (pattern52.test(key18)) {
             if (
               !validate25(data129[key18], {
                 instancePath: instancePath + "/policy.widen.{ruleId}/" + key18.replace(/~/g, "~0").replace(/\//g, "~1"),
@@ -11557,7 +11709,7 @@ function validate27(
 }
 validate27.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateSettingsSnapshot = validate150;
-const schema84 = {
+const schema85 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsSnapshot:1",
   title: "SettingsSnapshot",
@@ -11588,7 +11740,7 @@ const schema84 = {
     provenance: { $ref: "urn:factory:settings:SettingsProvenance:1" },
   },
 };
-const schema85 = {
+const schema86 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Digest:1",
   title: "Digest",
@@ -11597,8 +11749,8 @@ const schema85 = {
   type: "string",
   pattern: "^sha256:[0-9a-f]{64}$",
 };
-const pattern69 = new RegExp("^sha256:[0-9a-f]{64}$", "u");
-const schema90 = {
+const pattern70 = new RegExp("^sha256:[0-9a-f]{64}$", "u");
+const schema91 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsValues:1",
   title: "SettingsValues",
@@ -12131,7 +12283,7 @@ const schema90 = {
     },
   },
 };
-const schema92 = {
+const schema93 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Duration:1",
   title: "Duration",
@@ -12140,7 +12292,7 @@ const schema92 = {
   type: "string",
   pattern: "^[0-9]+(ms|s|m|h|d|mo)$",
 };
-const schema97 = {
+const schema98 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Money:1",
   title: "Money",
@@ -12150,7 +12302,7 @@ const schema97 = {
   required: ["amount", "currency"],
   properties: { amount: { type: "string", pattern: "^-?\\d+(\\.\\d+)?$" }, currency: { type: "string", minLength: 1 } },
 };
-const schema100 = {
+const schema101 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:ScheduleDuration:1",
   title: "ScheduleDuration",
@@ -12160,19 +12312,19 @@ const schema100 = {
   pattern:
     "^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$",
 };
-const pattern77 = new RegExp("^(latest-promoted|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?)$", "u");
-const pattern83 = new RegExp("^[0-9]+(ms|s|m|h|d|mo)$", "u");
-const pattern88 = new RegExp("^(off|[0-9]+(ms|s|m|h|d|mo))$", "u");
-const pattern93 = new RegExp("^-?\\d+(\\.\\d+)?$", "u");
-const pattern95 = new RegExp("^[a-z][a-z0-9_]{0,63}$", "u");
-const pattern97 = new RegExp("^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$", "u");
-const pattern96 = new RegExp(
+const pattern78 = new RegExp("^(latest-promoted|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?)$", "u");
+const pattern84 = new RegExp("^[0-9]+(ms|s|m|h|d|mo)$", "u");
+const pattern89 = new RegExp("^(off|[0-9]+(ms|s|m|h|d|mo))$", "u");
+const pattern94 = new RegExp("^-?\\d+(\\.\\d+)?$", "u");
+const pattern96 = new RegExp("^[a-z][a-z0-9_]{0,63}$", "u");
+const pattern98 = new RegExp("^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$", "u");
+const pattern97 = new RegExp(
   "^([1-9][0-9]{0,14}ms|[1-9][0-9]{0,11}s|[1-9][0-9]{0,9}m|[1-9][0-9]{0,7}h|[1-9][0-9]{0,6}d|[1-9][0-9]{0,5}mo)$",
   "u",
 );
-const pattern132 = new RegExp("^(forever|[0-9]+(ms|s|m|h|d|mo))$", "u");
-const pattern135 = new RegExp("^https?://[^\\s]+$", "u");
-const schema99 = {
+const pattern133 = new RegExp("^(forever|[0-9]+(ms|s|m|h|d|mo))$", "u");
+const pattern136 = new RegExp("^https?://[^\\s]+$", "u");
+const schema100 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:human-desk:RemindSchedule:1",
   title: "RemindSchedule",
@@ -12217,7 +12369,7 @@ function validate152(
     for (let i0 = 0; i0 < len0; i0++) {
       let data0 = data[i0];
       if (typeof data0 === "string") {
-        if (!pattern96.test(data0)) {
+        if (!pattern97.test(data0)) {
           const err1 = {
             instancePath: instancePath + "/" + i0,
             schemaPath: "urn:factory:common:ScheduleDuration:1/pattern",
@@ -14119,7 +14271,7 @@ function validate151(
       errors++;
     }
     for (const key0 in data) {
-      if (!func23.call(schema90.properties, key0)) {
+      if (!func1.call(schema91.properties, key0)) {
         const err122 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -14157,7 +14309,7 @@ function validate151(
           instancePath: instancePath + "/project.skills.follow",
           schemaPath: "#/properties/project.skills.follow/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["project.skills.follow"].enum },
+          params: { allowedValues: schema91.properties["project.skills.follow"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -14224,7 +14376,7 @@ function validate151(
           instancePath: instancePath + "/runtime.resolve_at",
           schemaPath: "#/properties/runtime.resolve_at/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["runtime.resolve_at"].enum },
+          params: { allowedValues: schema91.properties["runtime.resolve_at"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -14239,7 +14391,7 @@ function validate151(
       let data3 = data["project.work_types.{id}.pack_version"];
       if (data3 && typeof data3 == "object" && !Array.isArray(data3)) {
         for (const key1 in data3) {
-          if (!pattern51.test(key1)) {
+          if (!pattern52.test(key1)) {
             const err129 = {
               instancePath: instancePath + "/project.work_types.{id}.pack_version",
               schemaPath: "#/properties/project.work_types.%7Bid%7D.pack_version/additionalProperties",
@@ -14256,10 +14408,10 @@ function validate151(
           }
         }
         for (const key2 in data3) {
-          if (pattern51.test(key2)) {
+          if (pattern52.test(key2)) {
             let data4 = data3[key2];
             if (typeof data4 === "string") {
-              if (!pattern77.test(data4)) {
+              if (!pattern78.test(data4)) {
                 const err130 = {
                   instancePath:
                     instancePath +
@@ -14320,7 +14472,7 @@ function validate151(
       let data5 = data["pack.work_type.{id}.migrate_in_flight"];
       if (data5 && typeof data5 == "object" && !Array.isArray(data5)) {
         for (const key3 in data5) {
-          if (!pattern51.test(key3)) {
+          if (!pattern52.test(key3)) {
             const err133 = {
               instancePath: instancePath + "/pack.work_type.{id}.migrate_in_flight",
               schemaPath: "#/properties/pack.work_type.%7Bid%7D.migrate_in_flight/additionalProperties",
@@ -14337,7 +14489,7 @@ function validate151(
           }
         }
         for (const key4 in data5) {
-          if (pattern51.test(key4)) {
+          if (pattern52.test(key4)) {
             let data6 = data5[key4];
             if (typeof data6 !== "string") {
               const err134 = {
@@ -14369,7 +14521,7 @@ function validate151(
                 keyword: "enum",
                 params: {
                   allowedValues:
-                    schema90.properties["pack.work_type.{id}.migrate_in_flight"].patternProperties[
+                    schema91.properties["pack.work_type.{id}.migrate_in_flight"].patternProperties[
                       "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
                     ].enum,
                 },
@@ -14404,7 +14556,7 @@ function validate151(
       let data7 = data["promotion.strategy.{kind}"];
       if (data7 && typeof data7 == "object" && !Array.isArray(data7)) {
         for (const key5 in data7) {
-          if (!pattern51.test(key5)) {
+          if (!pattern52.test(key5)) {
             const err137 = {
               instancePath: instancePath + "/promotion.strategy.{kind}",
               schemaPath: "#/properties/promotion.strategy.%7Bkind%7D/additionalProperties",
@@ -14421,7 +14573,7 @@ function validate151(
           }
         }
         for (const key6 in data7) {
-          if (pattern51.test(key6)) {
+          if (pattern52.test(key6)) {
             let data8 = data7[key6];
             if (typeof data8 !== "string") {
               const err138 = {
@@ -14449,7 +14601,7 @@ function validate151(
                 keyword: "enum",
                 params: {
                   allowedValues:
-                    schema90.properties["promotion.strategy.{kind}"].patternProperties[
+                    schema91.properties["promotion.strategy.{kind}"].patternProperties[
                       "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
                     ].enum,
                 },
@@ -14502,7 +14654,7 @@ function validate151(
           instancePath: instancePath + "/machine.release.channel",
           schemaPath: "#/properties/machine.release.channel/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["machine.release.channel"].enum },
+          params: { allowedValues: schema91.properties["machine.release.channel"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -14617,7 +14769,7 @@ function validate151(
             for (let i0 = 0; i0 < len0; i0++) {
               let data13 = data12[i0];
               if (typeof data13 === "string") {
-                if (!pattern9.test(data13)) {
+                if (!pattern6.test(data13)) {
                   const err149 = {
                     instancePath: instancePath + "/user.release.canary_scope/work_types/" + i0,
                     schemaPath: "#/properties/user.release.canary_scope/properties/work_types/items/pattern",
@@ -15265,7 +15417,7 @@ function validate151(
     if (data["providers.cli_update_cadence"] !== undefined) {
       let data28 = data["providers.cli_update_cadence"];
       if (typeof data28 === "string") {
-        if (!pattern83.test(data28)) {
+        if (!pattern84.test(data28)) {
           const err188 = {
             instancePath: instancePath + "/providers.cli_update_cadence",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -15749,7 +15901,7 @@ function validate151(
     if (data["leases.max_wait_hold"] !== undefined) {
       let data38 = data["leases.max_wait_hold"];
       if (typeof data38 === "string") {
-        if (!pattern83.test(data38)) {
+        if (!pattern84.test(data38)) {
           const err217 = {
             instancePath: instancePath + "/leases.max_wait_hold",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -15834,7 +15986,7 @@ function validate151(
       let data40 = data["work_type.{id}.loop_caps.{edge}"];
       if (data40 && typeof data40 == "object" && !Array.isArray(data40)) {
         for (const key11 in data40) {
-          if (!pattern57.test(key11)) {
+          if (!pattern58.test(key11)) {
             const err222 = {
               instancePath: instancePath + "/work_type.{id}.loop_caps.{edge}",
               schemaPath: "#/properties/work_type.%7Bid%7D.loop_caps.%7Bedge%7D/additionalProperties",
@@ -15851,7 +16003,7 @@ function validate151(
           }
         }
         for (const key12 in data40) {
-          if (pattern57.test(key12)) {
+          if (pattern58.test(key12)) {
             let data41 = data40[key12];
             if (!(typeof data41 == "number" && !(data41 % 1) && !isNaN(data41) && isFinite(data41))) {
               const err223 = {
@@ -15996,7 +16148,7 @@ function validate151(
           instancePath: instancePath + "/poc.box_action",
           schemaPath: "#/properties/poc.box_action/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["poc.box_action"].enum },
+          params: { allowedValues: schema91.properties["poc.box_action"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -16010,7 +16162,7 @@ function validate151(
     if (data["poc.time_box"] !== undefined) {
       let data44 = data["poc.time_box"];
       if (typeof data44 === "string") {
-        if (!pattern83.test(data44)) {
+        if (!pattern84.test(data44)) {
           const err232 = {
             instancePath: instancePath + "/poc.time_box",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -16044,7 +16196,7 @@ function validate151(
     if (data["bug.needs_info.auto_close_after"] !== undefined) {
       let data45 = data["bug.needs_info.auto_close_after"];
       if (typeof data45 === "string") {
-        if (!pattern88.test(data45)) {
+        if (!pattern89.test(data45)) {
           const err234 = {
             instancePath: instancePath + "/bug.needs_info.auto_close_after",
             schemaPath: "#/properties/bug.needs_info.auto_close_after/pattern",
@@ -16114,7 +16266,7 @@ function validate151(
           instancePath: instancePath + "/project.intake.untrusted_comments",
           schemaPath: "#/properties/project.intake.untrusted_comments/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["project.intake.untrusted_comments"].enum },
+          params: { allowedValues: schema91.properties["project.intake.untrusted_comments"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -16147,7 +16299,7 @@ function validate151(
           instancePath: instancePath + "/project.missing_credential.route",
           schemaPath: "#/properties/project.missing_credential.route/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["project.missing_credential.route"].enum },
+          params: { allowedValues: schema91.properties["project.missing_credential.route"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -16180,7 +16332,7 @@ function validate151(
           instancePath: instancePath + "/project.release.on_partial",
           schemaPath: "#/properties/project.release.on_partial/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["project.release.on_partial"].enum },
+          params: { allowedValues: schema91.properties["project.release.on_partial"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -16261,7 +16413,7 @@ function validate151(
     if (data["run.idle_sandbox_ttl"] !== undefined) {
       let data52 = data["run.idle_sandbox_ttl"];
       if (typeof data52 === "string") {
-        if (!pattern83.test(data52)) {
+        if (!pattern84.test(data52)) {
           const err247 = {
             instancePath: instancePath + "/run.idle_sandbox_ttl",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -16364,7 +16516,7 @@ function validate151(
           instancePath: instancePath + "/run.on_backbone_unavailable",
           schemaPath: "#/properties/run.on_backbone_unavailable/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["run.on_backbone_unavailable"].enum },
+          params: { allowedValues: schema91.properties["run.on_backbone_unavailable"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -16447,7 +16599,7 @@ function validate151(
           instancePath: instancePath + "/pack.runs.resume_policy",
           schemaPath: "#/properties/pack.runs.resume_policy/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["pack.runs.resume_policy"].enum },
+          params: { allowedValues: schema91.properties["pack.runs.resume_policy"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -16480,7 +16632,7 @@ function validate151(
           instancePath: instancePath + "/channel.delivery",
           schemaPath: "#/properties/channel.delivery/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["channel.delivery"].enum },
+          params: { allowedValues: schema91.properties["channel.delivery"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -16513,7 +16665,7 @@ function validate151(
           instancePath: instancePath + "/redirect_on_dead_addressee",
           schemaPath: "#/properties/redirect_on_dead_addressee/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties.redirect_on_dead_addressee.enum },
+          params: { allowedValues: schema91.properties.redirect_on_dead_addressee.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -16527,7 +16679,7 @@ function validate151(
     if (data["channel.ask_deadline"] !== undefined) {
       let data59 = data["channel.ask_deadline"];
       if (typeof data59 === "string") {
-        if (!pattern83.test(data59)) {
+        if (!pattern84.test(data59)) {
           const err263 = {
             instancePath: instancePath + "/channel.ask_deadline",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -16565,7 +16717,7 @@ function validate151(
         for (let i1 = 0; i1 < len1; i1++) {
           let data61 = data60[i1];
           if (typeof data61 === "string") {
-            if (!pattern9.test(data61)) {
+            if (!pattern6.test(data61)) {
               const err265 = {
                 instancePath: instancePath + "/channel.spawn_on_ask/" + i1,
                 schemaPath: "#/properties/channel.spawn_on_ask/items/pattern",
@@ -16648,7 +16800,7 @@ function validate151(
         for (let i3 = 0; i3 < len2; i3++) {
           let data63 = data62[i3];
           if (typeof data63 === "string") {
-            if (!pattern9.test(data63)) {
+            if (!pattern6.test(data63)) {
               const err269 = {
                 instancePath: instancePath + "/project.channel.steer_from_roles/" + i3,
                 schemaPath: "#/properties/project.channel.steer_from_roles/items/pattern",
@@ -16746,7 +16898,7 @@ function validate151(
           instancePath: instancePath + "/project.steer.verify",
           schemaPath: "#/properties/project.steer.verify/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["project.steer.verify"].enum },
+          params: { allowedValues: schema91.properties["project.steer.verify"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -16779,7 +16931,7 @@ function validate151(
           instancePath: instancePath + "/project.steer.on_violation",
           schemaPath: "#/properties/project.steer.on_violation/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["project.steer.on_violation"].enum },
+          params: { allowedValues: schema91.properties["project.steer.on_violation"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -16812,7 +16964,7 @@ function validate151(
           instancePath: instancePath + "/user.attach.default_mode",
           schemaPath: "#/properties/user.attach.default_mode/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["user.attach.default_mode"].enum },
+          params: { allowedValues: schema91.properties["user.attach.default_mode"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -16862,7 +17014,7 @@ function validate151(
           instancePath: instancePath + "/machine.attach.transport",
           schemaPath: "#/properties/machine.attach.transport/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["machine.attach.transport"].enum },
+          params: { allowedValues: schema91.properties["machine.attach.transport"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -16895,7 +17047,7 @@ function validate151(
           instancePath: instancePath + "/user.communication.steer_confirm",
           schemaPath: "#/properties/user.communication.steer_confirm/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["user.communication.steer_confirm"].enum },
+          params: { allowedValues: schema91.properties["user.communication.steer_confirm"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -16928,7 +17080,7 @@ function validate151(
           instancePath: instancePath + "/communicator.live_checkin",
           schemaPath: "#/properties/communicator.live_checkin/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["communicator.live_checkin"].enum },
+          params: { allowedValues: schema91.properties["communicator.live_checkin"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -17184,7 +17336,7 @@ function validate151(
                   if (data76.amount !== undefined) {
                     let data77 = data76.amount;
                     if (typeof data77 === "string") {
-                      if (!pattern93.test(data77)) {
+                      if (!pattern94.test(data77)) {
                         const err300 = {
                           instancePath: instancePath + "/spend.hard_cap/limit/amount",
                           schemaPath: "urn:factory:common:Money:1/properties/amount/pattern",
@@ -17218,7 +17370,7 @@ function validate151(
                   if (data76.currency !== undefined) {
                     let data78 = data76.currency;
                     if (typeof data78 === "string") {
-                      if (func1(data78) < 1) {
+                      if (func2(data78) < 1) {
                         const err302 = {
                           instancePath: instancePath + "/spend.hard_cap/limit/currency",
                           schemaPath: "urn:factory:common:Money:1/properties/currency/minLength",
@@ -17548,7 +17700,7 @@ function validate151(
         for (let i8 = 0; i8 < len5; i8++) {
           let data84 = data83[i8];
           if (typeof data84 === "string") {
-            if (!pattern95.test(data84)) {
+            if (!pattern96.test(data84)) {
               const err321 = {
                 instancePath: instancePath + "/session.tools/" + i8,
                 schemaPath: "#/properties/session.tools/items/pattern",
@@ -17928,7 +18080,7 @@ function validate151(
     if (data["machine.providers.claude.cli_version"] !== undefined) {
       let data91 = data["machine.providers.claude.cli_version"];
       if (typeof data91 === "string") {
-        if (!pattern97.test(data91)) {
+        if (!pattern98.test(data91)) {
           const err342 = {
             instancePath: instancePath + "/machine.providers.claude.cli_version",
             schemaPath: "#/properties/machine.providers.claude.cli_version/pattern",
@@ -17962,7 +18114,7 @@ function validate151(
     if (data["machine.providers.codex.cli_version"] !== undefined) {
       let data92 = data["machine.providers.codex.cli_version"];
       if (typeof data92 === "string") {
-        if (!pattern97.test(data92)) {
+        if (!pattern98.test(data92)) {
           const err344 = {
             instancePath: instancePath + "/machine.providers.codex.cli_version",
             schemaPath: "#/properties/machine.providers.codex.cli_version/pattern",
@@ -17996,7 +18148,7 @@ function validate151(
     if (data["machine.providers.agy.cli_version"] !== undefined) {
       let data93 = data["machine.providers.agy.cli_version"];
       if (typeof data93 === "string") {
-        if (!pattern97.test(data93)) {
+        if (!pattern98.test(data93)) {
           const err346 = {
             instancePath: instancePath + "/machine.providers.agy.cli_version",
             schemaPath: "#/properties/machine.providers.agy.cli_version/pattern",
@@ -18049,7 +18201,7 @@ function validate151(
           instancePath: instancePath + "/machine.providers.claude.self_test",
           schemaPath: "#/properties/machine.providers.claude.self_test/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["machine.providers.claude.self_test"].enum },
+          params: { allowedValues: schema91.properties["machine.providers.claude.self_test"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -18082,7 +18234,7 @@ function validate151(
           instancePath: instancePath + "/machine.providers.codex.self_test",
           schemaPath: "#/properties/machine.providers.codex.self_test/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["machine.providers.codex.self_test"].enum },
+          params: { allowedValues: schema91.properties["machine.providers.codex.self_test"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -18115,7 +18267,7 @@ function validate151(
           instancePath: instancePath + "/machine.providers.agy.self_test",
           schemaPath: "#/properties/machine.providers.agy.self_test/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["machine.providers.agy.self_test"].enum },
+          params: { allowedValues: schema91.properties["machine.providers.agy.self_test"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -18179,7 +18331,7 @@ function validate151(
         if (data97.adapter !== undefined) {
           let data98 = data97.adapter;
           if (typeof data98 === "string") {
-            if (!pattern9.test(data98)) {
+            if (!pattern6.test(data98)) {
               const err357 = {
                 instancePath: instancePath + "/machine.providers.claude/adapter",
                 schemaPath: "#/properties/machine.providers.claude/properties/adapter/pattern",
@@ -18213,7 +18365,7 @@ function validate151(
         if (data97.image !== undefined) {
           let data99 = data97.image;
           if (typeof data99 === "string") {
-            if (func1(data99) < 1) {
+            if (func2(data99) < 1) {
               const err359 = {
                 instancePath: instancePath + "/machine.providers.claude/image",
                 schemaPath: "#/properties/machine.providers.claude/properties/image/minLength",
@@ -18313,7 +18465,7 @@ function validate151(
         if (data100.adapter !== undefined) {
           let data101 = data100.adapter;
           if (typeof data101 === "string") {
-            if (!pattern9.test(data101)) {
+            if (!pattern6.test(data101)) {
               const err365 = {
                 instancePath: instancePath + "/machine.providers.codex/adapter",
                 schemaPath: "#/properties/machine.providers.codex/properties/adapter/pattern",
@@ -18347,7 +18499,7 @@ function validate151(
         if (data100.image !== undefined) {
           let data102 = data100.image;
           if (typeof data102 === "string") {
-            if (func1(data102) < 1) {
+            if (func2(data102) < 1) {
               const err367 = {
                 instancePath: instancePath + "/machine.providers.codex/image",
                 schemaPath: "#/properties/machine.providers.codex/properties/image/minLength",
@@ -18447,7 +18599,7 @@ function validate151(
         if (data103.adapter !== undefined) {
           let data104 = data103.adapter;
           if (typeof data104 === "string") {
-            if (!pattern9.test(data104)) {
+            if (!pattern6.test(data104)) {
               const err373 = {
                 instancePath: instancePath + "/machine.providers.agy/adapter",
                 schemaPath: "#/properties/machine.providers.agy/properties/adapter/pattern",
@@ -18481,7 +18633,7 @@ function validate151(
         if (data103.image !== undefined) {
           let data105 = data103.image;
           if (typeof data105 === "string") {
-            if (func1(data105) < 1) {
+            if (func2(data105) < 1) {
               const err375 = {
                 instancePath: instancePath + "/machine.providers.agy/image",
                 schemaPath: "#/properties/machine.providers.agy/properties/image/minLength",
@@ -18535,7 +18687,7 @@ function validate151(
         for (let i10 = 0; i10 < len6; i10++) {
           let data107 = data106[i10];
           if (typeof data107 === "string") {
-            if (!pattern9.test(data107)) {
+            if (!pattern6.test(data107)) {
               const err378 = {
                 instancePath: instancePath + "/machine.capabilities/" + i10,
                 schemaPath: "#/properties/machine.capabilities/items/pattern",
@@ -18615,7 +18767,7 @@ function validate151(
       let data108 = data["user.model_profiles.{id}"];
       if (data108 && typeof data108 == "object" && !Array.isArray(data108)) {
         for (const key21 in data108) {
-          if (!pattern51.test(key21)) {
+          if (!pattern52.test(key21)) {
             const err382 = {
               instancePath: instancePath + "/user.model_profiles.{id}",
               schemaPath: "#/properties/user.model_profiles.%7Bid%7D/additionalProperties",
@@ -18632,7 +18784,7 @@ function validate151(
           }
         }
         for (const key22 in data108) {
-          if (pattern51.test(key22)) {
+          if (pattern52.test(key22)) {
             let data109 = data108[key22];
             if (data109 && typeof data109 == "object" && !Array.isArray(data109)) {
               if (data109.provider === undefined) {
@@ -18756,7 +18908,7 @@ function validate151(
                     keyword: "enum",
                     params: {
                       allowedValues:
-                        schema90.properties["user.model_profiles.{id}"].patternProperties[
+                        schema91.properties["user.model_profiles.{id}"].patternProperties[
                           "^(?:(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63})$"
                         ].properties.provider.enum,
                     },
@@ -18773,7 +18925,7 @@ function validate151(
               if (data109.model !== undefined) {
                 let data111 = data109.model;
                 if (typeof data111 === "string") {
-                  if (func1(data111) < 1) {
+                  if (func2(data111) < 1) {
                     const err390 = {
                       instancePath:
                         instancePath +
@@ -18817,7 +18969,7 @@ function validate151(
               if (data109.effort !== undefined) {
                 let data112 = data109.effort;
                 if (typeof data112 === "string") {
-                  if (!pattern9.test(data112)) {
+                  if (!pattern6.test(data112)) {
                     const err392 = {
                       instancePath:
                         instancePath +
@@ -18861,7 +19013,7 @@ function validate151(
               if (data109.modelClass !== undefined) {
                 let data113 = data109.modelClass;
                 if (typeof data113 === "string") {
-                  if (!pattern9.test(data113)) {
+                  if (!pattern6.test(data113)) {
                     const err394 = {
                       instancePath:
                         instancePath +
@@ -18941,7 +19093,7 @@ function validate151(
       let data114 = data["project.bindings.{role}"];
       if (data114 && typeof data114 == "object" && !Array.isArray(data114)) {
         for (const key24 in data114) {
-          if (!pattern51.test(key24)) {
+          if (!pattern52.test(key24)) {
             const err398 = {
               instancePath: instancePath + "/project.bindings.{role}",
               schemaPath: "#/properties/project.bindings.%7Brole%7D/additionalProperties",
@@ -18958,7 +19110,7 @@ function validate151(
           }
         }
         for (const key25 in data114) {
-          if (pattern51.test(key25)) {
+          if (pattern52.test(key25)) {
             let data115 = data114[key25];
             if (data115 && typeof data115 == "object" && !Array.isArray(data115)) {
               if (data115.chain === undefined) {
@@ -19004,7 +19156,7 @@ function validate151(
                   for (let i12 = 0; i12 < len7; i12++) {
                     let data117 = data116[i12];
                     if (typeof data117 === "string") {
-                      if (!pattern9.test(data117)) {
+                      if (!pattern6.test(data117)) {
                         const err401 = {
                           instancePath:
                             instancePath +
@@ -19071,7 +19223,7 @@ function validate151(
               if (data115.distinct_provider_from !== undefined) {
                 let data118 = data115.distinct_provider_from;
                 if (typeof data118 === "string") {
-                  if (!pattern9.test(data118)) {
+                  if (!pattern6.test(data118)) {
                     const err404 = {
                       instancePath:
                         instancePath +
@@ -19169,7 +19321,7 @@ function validate151(
           instancePath: instancePath + "/project.bindings.removal_mode",
           schemaPath: "#/properties/project.bindings.removal_mode/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["project.bindings.removal_mode"].enum },
+          params: { allowedValues: schema91.properties["project.bindings.removal_mode"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -19183,7 +19335,7 @@ function validate151(
     if (data["failover.wait_under"] !== undefined) {
       let data120 = data["failover.wait_under"];
       if (typeof data120 === "string") {
-        if (!pattern83.test(data120)) {
+        if (!pattern84.test(data120)) {
           const err410 = {
             instancePath: instancePath + "/failover.wait_under",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -19236,7 +19388,7 @@ function validate151(
           instancePath: instancePath + "/failover.on_exhausted",
           schemaPath: "#/properties/failover.on_exhausted/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["failover.on_exhausted"].enum },
+          params: { allowedValues: schema91.properties["failover.on_exhausted"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -19270,7 +19422,7 @@ function validate151(
         if (data122.prefer !== undefined) {
           let data123 = data122.prefer;
           if (typeof data123 === "string") {
-            if (!pattern9.test(data123)) {
+            if (!pattern6.test(data123)) {
               const err415 = {
                 instancePath: instancePath + "/project.placement/prefer",
                 schemaPath: "#/properties/project.placement/properties/prefer/pattern",
@@ -19308,7 +19460,7 @@ function validate151(
             for (let i13 = 0; i13 < len8; i13++) {
               let data125 = data124[i13];
               if (typeof data125 === "string") {
-                if (!pattern9.test(data125)) {
+                if (!pattern6.test(data125)) {
                   const err417 = {
                     instancePath: instancePath + "/project.placement/require/" + i13,
                     schemaPath: "#/properties/project.placement/properties/require/items/pattern",
@@ -19422,7 +19574,7 @@ function validate151(
           instancePath: instancePath + "/policy.preset",
           schemaPath: "#/properties/policy.preset/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["policy.preset"].enum },
+          params: { allowedValues: schema91.properties["policy.preset"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -19518,7 +19670,7 @@ function validate151(
         for (let i17 = 0; i17 < len10; i17++) {
           let data130 = data129[i17];
           if (typeof data130 === "string") {
-            if (func1(data130) < 1) {
+            if (func2(data130) < 1) {
               const err428 = {
                 instancePath: instancePath + "/policy.protected_paths/" + i17,
                 schemaPath: "#/properties/policy.protected_paths/items/minLength",
@@ -19647,7 +19799,7 @@ function validate151(
         if (data131.t2 !== undefined) {
           let data132 = data131.t2;
           if (typeof data132 === "string") {
-            if (!pattern83.test(data132)) {
+            if (!pattern84.test(data132)) {
               const err435 = {
                 instancePath: instancePath + "/policy.approval.action_ttl/t2",
                 schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -19681,7 +19833,7 @@ function validate151(
         if (data131.t3 !== undefined) {
           let data133 = data131.t3;
           if (typeof data133 === "string") {
-            if (!pattern83.test(data133)) {
+            if (!pattern84.test(data133)) {
               const err437 = {
                 instancePath: instancePath + "/policy.approval.action_ttl/t3",
                 schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -19731,7 +19883,7 @@ function validate151(
     if (data["policy.cache_max_age"] !== undefined) {
       let data134 = data["policy.cache_max_age"];
       if (typeof data134 === "string") {
-        if (!pattern83.test(data134)) {
+        if (!pattern84.test(data134)) {
           const err440 = {
             instancePath: instancePath + "/policy.cache_max_age",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -19801,7 +19953,7 @@ function validate151(
           instancePath: instancePath + "/approvals.approver",
           schemaPath: "#/properties/approvals.approver/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["approvals.approver"].enum },
+          params: { allowedValues: schema91.properties["approvals.approver"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -19834,7 +19986,7 @@ function validate151(
           instancePath: instancePath + "/approvals.structured_facts_model",
           schemaPath: "#/properties/approvals.structured_facts_model/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["approvals.structured_facts_model"].enum },
+          params: { allowedValues: schema91.properties["approvals.structured_facts_model"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -19867,7 +20019,7 @@ function validate151(
           instancePath: instancePath + "/project.ship_gate.policy",
           schemaPath: "#/properties/project.ship_gate.policy/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["project.ship_gate.policy"].enum },
+          params: { allowedValues: schema91.properties["project.ship_gate.policy"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -20056,7 +20208,7 @@ function validate151(
           instancePath: instancePath + "/taint.pinned_dependencies",
           schemaPath: "#/properties/taint.pinned_dependencies/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["taint.pinned_dependencies"].enum },
+          params: { allowedValues: schema91.properties["taint.pinned_dependencies"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -20089,7 +20241,7 @@ function validate151(
           instancePath: instancePath + "/ci.tainted_mode",
           schemaPath: "#/properties/ci.tainted_mode/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["ci.tainted_mode"].enum },
+          params: { allowedValues: schema91.properties["ci.tainted_mode"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -20207,7 +20359,7 @@ function validate151(
           instancePath: instancePath + "/research.sensitive_web",
           schemaPath: "#/properties/research.sensitive_web/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["research.sensitive_web"].enum },
+          params: { allowedValues: schema91.properties["research.sensitive_web"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -20275,7 +20427,7 @@ function validate151(
         for (let i25 = 0; i25 < len14; i25++) {
           let data150 = data149[i25];
           if (typeof data150 === "string") {
-            if (!pattern39.test(data150)) {
+            if (!pattern40.test(data150)) {
               const err470 = {
                 instancePath: instancePath + "/research.trusted_origins/" + i25,
                 schemaPath: "#/properties/research.trusted_origins/items/pattern",
@@ -20373,7 +20525,7 @@ function validate151(
           instancePath: instancePath + "/policy.research.mode",
           schemaPath: "#/properties/policy.research.mode/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["policy.research.mode"].enum },
+          params: { allowedValues: schema91.properties["policy.research.mode"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -20406,7 +20558,7 @@ function validate151(
           instancePath: instancePath + "/secrets.on_detect",
           schemaPath: "#/properties/secrets.on_detect/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["secrets.on_detect"].enum },
+          params: { allowedValues: schema91.properties["secrets.on_detect"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -20517,7 +20669,7 @@ function validate151(
           instancePath: instancePath + "/temporal.namespace_mode",
           schemaPath: "#/properties/temporal.namespace_mode/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["temporal.namespace_mode"].enum },
+          params: { allowedValues: schema91.properties["temporal.namespace_mode"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -20531,7 +20683,7 @@ function validate151(
     if (data["evidence.commit_timeout"] !== undefined) {
       let data156 = data["evidence.commit_timeout"];
       if (typeof data156 === "string") {
-        if (!pattern83.test(data156)) {
+        if (!pattern84.test(data156)) {
           const err484 = {
             instancePath: instancePath + "/evidence.commit_timeout",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -20615,7 +20767,7 @@ function validate151(
     if (data["evidence.journal.ingest_interval"] !== undefined) {
       let data158 = data["evidence.journal.ingest_interval"];
       if (typeof data158 === "string") {
-        if (!pattern83.test(data158)) {
+        if (!pattern84.test(data158)) {
           const err489 = {
             instancePath: instancePath + "/evidence.journal.ingest_interval",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -20649,7 +20801,7 @@ function validate151(
     if (data["reconcile.interval"] !== undefined) {
       let data159 = data["reconcile.interval"];
       if (typeof data159 === "string") {
-        if (!pattern96.test(data159)) {
+        if (!pattern97.test(data159)) {
           const err491 = {
             instancePath: instancePath + "/reconcile.interval",
             schemaPath: "urn:factory:common:ScheduleDuration:1/pattern",
@@ -20689,7 +20841,7 @@ function validate151(
     if (data["recovery.boot_deadline"] !== undefined) {
       let data160 = data["recovery.boot_deadline"];
       if (typeof data160 === "string") {
-        if (!pattern83.test(data160)) {
+        if (!pattern84.test(data160)) {
           const err493 = {
             instancePath: instancePath + "/recovery.boot_deadline",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -20723,7 +20875,7 @@ function validate151(
     if (data["outbox.relay_interval"] !== undefined) {
       let data161 = data["outbox.relay_interval"];
       if (typeof data161 === "string") {
-        if (!pattern83.test(data161)) {
+        if (!pattern84.test(data161)) {
           const err495 = {
             instancePath: instancePath + "/outbox.relay_interval",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -20757,7 +20909,7 @@ function validate151(
     if (data["outbox.stale_after"] !== undefined) {
       let data162 = data["outbox.stale_after"];
       if (typeof data162 === "string") {
-        if (!pattern83.test(data162)) {
+        if (!pattern84.test(data162)) {
           const err497 = {
             instancePath: instancePath + "/outbox.stale_after",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -20791,7 +20943,7 @@ function validate151(
     if (data["outbox.retention"] !== undefined) {
       let data163 = data["outbox.retention"];
       if (typeof data163 === "string") {
-        if (!pattern83.test(data163)) {
+        if (!pattern84.test(data163)) {
           const err499 = {
             instancePath: instancePath + "/outbox.retention",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -20825,7 +20977,7 @@ function validate151(
     if (data["retention.transcripts"] !== undefined) {
       let data164 = data["retention.transcripts"];
       if (typeof data164 === "string") {
-        if (!pattern83.test(data164)) {
+        if (!pattern84.test(data164)) {
           const err501 = {
             instancePath: instancePath + "/retention.transcripts",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -20859,7 +21011,7 @@ function validate151(
     if (data["retention.summaries"] !== undefined) {
       let data165 = data["retention.summaries"];
       if (typeof data165 === "string") {
-        if (!pattern132.test(data165)) {
+        if (!pattern133.test(data165)) {
           const err503 = {
             instancePath: instancePath + "/retention.summaries",
             schemaPath: "#/properties/retention.summaries/pattern",
@@ -20910,7 +21062,7 @@ function validate151(
     if (data["observability.trace_retention"] !== undefined) {
       let data167 = data["observability.trace_retention"];
       if (typeof data167 === "string") {
-        if (!pattern83.test(data167)) {
+        if (!pattern84.test(data167)) {
           const err506 = {
             instancePath: instancePath + "/observability.trace_retention",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -20944,7 +21096,7 @@ function validate151(
     if (data["usage.quota.stale_after"] !== undefined) {
       let data168 = data["usage.quota.stale_after"];
       if (typeof data168 === "string") {
-        if (!pattern83.test(data168)) {
+        if (!pattern84.test(data168)) {
           const err508 = {
             instancePath: instancePath + "/usage.quota.stale_after",
             schemaPath: "urn:factory:common:Duration:1/pattern",
@@ -20997,7 +21149,7 @@ function validate151(
           instancePath: instancePath + "/ledger.chain",
           schemaPath: "#/properties/ledger.chain/enum",
           keyword: "enum",
-          params: { allowedValues: schema90.properties["ledger.chain"].enum },
+          params: { allowedValues: schema91.properties["ledger.chain"].enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -21011,7 +21163,7 @@ function validate151(
     if (data["artifacts.root"] !== undefined) {
       let data170 = data["artifacts.root"];
       if (typeof data170 === "string") {
-        if (func1(data170) < 1) {
+        if (func2(data170) < 1) {
           const err512 = {
             instancePath: instancePath + "/artifacts.root",
             schemaPath: "#/properties/artifacts.root/minLength",
@@ -21045,7 +21197,7 @@ function validate151(
     if (data["decide.local.endpoint"] !== undefined) {
       let data171 = data["decide.local.endpoint"];
       if (typeof data171 === "string") {
-        if (!pattern135.test(data171)) {
+        if (!pattern136.test(data171)) {
           const err514 = {
             instancePath: instancePath + "/decide.local.endpoint",
             schemaPath: "#/properties/decide.local.endpoint/pattern",
@@ -21079,7 +21231,7 @@ function validate151(
     if (data["decide.local.model"] !== undefined) {
       let data172 = data["decide.local.model"];
       if (typeof data172 === "string") {
-        if (func1(data172) < 1) {
+        if (func2(data172) < 1) {
           const err516 = {
             instancePath: instancePath + "/decide.local.model",
             schemaPath: "#/properties/decide.local.model/minLength",
@@ -21114,7 +21266,7 @@ function validate151(
       let data173 = data["decide.chains.{kind}"];
       if (data173 && typeof data173 == "object" && !Array.isArray(data173)) {
         for (const key29 in data173) {
-          if (!pattern51.test(key29)) {
+          if (!pattern52.test(key29)) {
             const err518 = {
               instancePath: instancePath + "/decide.chains.{kind}",
               schemaPath: "#/properties/decide.chains.%7Bkind%7D/additionalProperties",
@@ -21131,14 +21283,14 @@ function validate151(
           }
         }
         for (const key30 in data173) {
-          if (pattern51.test(key30)) {
+          if (pattern52.test(key30)) {
             let data174 = data173[key30];
             if (Array.isArray(data174)) {
               const len16 = data174.length;
               for (let i29 = 0; i29 < len16; i29++) {
                 let data175 = data174[i29];
                 if (typeof data175 === "string") {
-                  if (!pattern9.test(data175)) {
+                  if (!pattern6.test(data175)) {
                     const err519 = {
                       instancePath:
                         instancePath +
@@ -21219,7 +21371,7 @@ function validate151(
       let data176 = data["decide.thresholds.{kind}"];
       if (data176 && typeof data176 == "object" && !Array.isArray(data176)) {
         for (const key31 in data176) {
-          if (!pattern51.test(key31)) {
+          if (!pattern52.test(key31)) {
             const err523 = {
               instancePath: instancePath + "/decide.thresholds.{kind}",
               schemaPath: "#/properties/decide.thresholds.%7Bkind%7D/additionalProperties",
@@ -21236,7 +21388,7 @@ function validate151(
           }
         }
         for (const key32 in data176) {
-          if (pattern51.test(key32)) {
+          if (pattern52.test(key32)) {
             let data177 = data176[key32];
             if (typeof data177 == "number" && isFinite(data177)) {
               if (data177 > 1 || isNaN(data177)) {
@@ -21430,7 +21582,7 @@ function validate151(
       let data183 = data["policy.widen.{ruleId}"];
       if (data183 && typeof data183 == "object" && !Array.isArray(data183)) {
         for (const key33 in data183) {
-          if (!pattern51.test(key33)) {
+          if (!pattern52.test(key33)) {
             const err535 = {
               instancePath: instancePath + "/policy.widen.{ruleId}",
               schemaPath: "#/properties/policy.widen.%7BruleId%7D/additionalProperties",
@@ -21447,7 +21599,7 @@ function validate151(
           }
         }
         for (const key34 in data183) {
-          if (pattern51.test(key34)) {
+          if (pattern52.test(key34)) {
             if (
               !validate22(data183[key34], {
                 instancePath: instancePath + "/policy.widen.{ruleId}/" + key34.replace(/~/g, "~0").replace(/\//g, "~1"),
@@ -21648,7 +21800,7 @@ function validate150(
       errors++;
     }
     for (const key0 in data) {
-      if (!func23.call(schema84.properties, key0)) {
+      if (!func1.call(schema85.properties, key0)) {
         const err9 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -21667,7 +21819,7 @@ function validate150(
     if (data.snapshotHash !== undefined) {
       let data0 = data.snapshotHash;
       if (typeof data0 === "string") {
-        if (!pattern69.test(data0)) {
+        if (!pattern70.test(data0)) {
           const err10 = {
             instancePath: instancePath + "/snapshotHash",
             schemaPath: "urn:factory:common:Digest:1/pattern",
@@ -21701,7 +21853,7 @@ function validate150(
     if (data.policyHash !== undefined) {
       let data1 = data.policyHash;
       if (typeof data1 === "string") {
-        if (!pattern69.test(data1)) {
+        if (!pattern70.test(data1)) {
           const err12 = {
             instancePath: instancePath + "/policyHash",
             schemaPath: "urn:factory:common:Digest:1/pattern",
@@ -21903,7 +22055,7 @@ function validate150(
     if (data.resolvedAt !== undefined) {
       let data6 = data.resolvedAt;
       if (typeof data6 === "string") {
-        if (!pattern5.test(data6)) {
+        if (!pattern9.test(data6)) {
           const err24 = {
             instancePath: instancePath + "/resolvedAt",
             schemaPath: "urn:factory:common:Instant:1/pattern",
@@ -21918,7 +22070,7 @@ function validate150(
           }
           errors++;
         }
-        if (!formats0(data6)) {
+        if (!formats2(data6)) {
           const err25 = {
             instancePath: instancePath + "/resolvedAt",
             schemaPath: "urn:factory:common:Instant:1/format",
@@ -21997,7 +22149,7 @@ function validate150(
 }
 validate150.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateSettingsSnapshotActivatedEvent = validate157;
-const schema120 = {
+const schema121 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsSnapshotActivatedEvent:1",
   title: "SettingsSnapshotActivatedEvent",
@@ -22230,7 +22382,7 @@ function validate157(
       errors++;
     }
     for (const key0 in data) {
-      if (!func23.call(schema120.properties, key0)) {
+      if (!func1.call(schema121.properties, key0)) {
         const err10 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -22351,7 +22503,7 @@ function validate157(
     if (data.prevSnapshotHash !== undefined) {
       let data3 = data.prevSnapshotHash;
       if (typeof data3 === "string") {
-        if (!pattern69.test(data3)) {
+        if (!pattern70.test(data3)) {
           const err17 = {
             instancePath: instancePath + "/prevSnapshotHash",
             schemaPath: "urn:factory:common:Digest:1/pattern",
@@ -22385,7 +22537,7 @@ function validate157(
     if (data.nextSnapshotHash !== undefined) {
       let data4 = data.nextSnapshotHash;
       if (typeof data4 === "string") {
-        if (!pattern69.test(data4)) {
+        if (!pattern70.test(data4)) {
           const err19 = {
             instancePath: instancePath + "/nextSnapshotHash",
             schemaPath: "urn:factory:common:Digest:1/pattern",
@@ -22419,7 +22571,7 @@ function validate157(
     if (data.policyHash !== undefined) {
       let data5 = data.policyHash;
       if (typeof data5 === "string") {
-        if (!pattern69.test(data5)) {
+        if (!pattern70.test(data5)) {
           const err21 = {
             instancePath: instancePath + "/policyHash",
             schemaPath: "urn:factory:common:Digest:1/pattern",
@@ -22651,7 +22803,7 @@ function validate157(
               instancePath: instancePath + "/tightenedKeys/" + i0,
               schemaPath: "urn:factory:settings:SettingsKey:1/enum",
               keyword: "enum",
-              params: { allowedValues: schema77.enum },
+              params: { allowedValues: schema78.enum },
               message: "must be equal to one of the allowed values",
             };
             if (vErrors === null) {
@@ -22853,7 +23005,7 @@ function validate157(
               instancePath: instancePath + "/loosenedKeys/" + i2,
               schemaPath: "urn:factory:settings:SettingsKey:1/enum",
               keyword: "enum",
-              params: { allowedValues: schema77.enum },
+              params: { allowedValues: schema78.enum },
               message: "must be equal to one of the allowed values",
             };
             if (vErrors === null) {
@@ -23055,7 +23207,7 @@ function validate157(
               instancePath: instancePath + "/immediateKeys/" + i4,
               schemaPath: "urn:factory:settings:SettingsKey:1/enum",
               keyword: "enum",
-              params: { allowedValues: schema77.enum },
+              params: { allowedValues: schema78.enum },
               message: "must be equal to one of the allowed values",
             };
             if (vErrors === null) {
@@ -23178,7 +23330,7 @@ function validate157(
             if (data14.role !== undefined) {
               let data15 = data14.role;
               if (typeof data15 === "string") {
-                if (!pattern9.test(data15)) {
+                if (!pattern6.test(data15)) {
                   const err42 = {
                     instancePath: instancePath + "/bindingRemovals/" + i6 + "/role",
                     schemaPath: "#/properties/bindingRemovals/items/properties/role/pattern",
@@ -23231,7 +23383,7 @@ function validate157(
                 for (let i7 = 0; i7 < len4; i7++) {
                   let data17 = data16[i7];
                   if (typeof data17 === "string") {
-                    if (!pattern9.test(data17)) {
+                    if (!pattern6.test(data17)) {
                       const err45 = {
                         instancePath: instancePath + "/bindingRemovals/" + i6 + "/removedProviders/" + i7,
                         schemaPath: "#/properties/bindingRemovals/items/properties/removedProviders/items/pattern",
@@ -23329,7 +23481,7 @@ function validate157(
                   instancePath: instancePath + "/bindingRemovals/" + i6 + "/mode",
                   schemaPath: "#/properties/bindingRemovals/items/properties/mode/enum",
                   keyword: "enum",
-                  params: { allowedValues: schema120.properties.bindingRemovals.items.properties.mode.enum },
+                  params: { allowedValues: schema121.properties.bindingRemovals.items.properties.mode.enum },
                   message: "must be equal to one of the allowed values",
                 };
                 if (vErrors === null) {
@@ -23392,7 +23544,7 @@ function validate157(
 }
 validate157.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateSettingsSnapshotRequest = validate158;
-const schema130 = {
+const schema131 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsSnapshotRequest:1",
   title: "SettingsSnapshotRequest",
@@ -23409,7 +23561,7 @@ const schema130 = {
     expectedSnapshotRef: { $ref: "urn:factory:common:Ref:1" },
   },
 };
-const schema131 = {
+const schema132 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Scope:1",
   title: "Scope",
@@ -23426,7 +23578,7 @@ const schema131 = {
     sessionId: { $ref: "urn:factory:common:Id:1" },
   },
 };
-const schema135 = {
+const schema136 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:AssignmentId:1",
   title: "AssignmentId",
@@ -23435,7 +23587,7 @@ const schema135 = {
   pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
   "x-factory-brand": "AssignmentId",
 };
-const schema136 = {
+const schema137 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:RunId:1",
   title: "RunId",
@@ -23723,7 +23875,7 @@ function validate159(
   return errors === 0;
 }
 validate159.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-const schema139 = {
+const schema140 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Ref:1",
   title: "Ref",
@@ -23744,8 +23896,8 @@ const schema139 = {
     released: { $ref: "urn:factory:common:Id:1" },
   },
 };
-const pattern163 = new RegExp("^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$", "u");
-const schema144 = {
+const pattern164 = new RegExp("^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$", "u");
+const schema145 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Labels:1",
   title: "Labels",
@@ -24180,7 +24332,7 @@ function validate161(
       errors++;
     }
     for (const key0 in data) {
-      if (!func23.call(schema139.properties, key0)) {
+      if (!func1.call(schema140.properties, key0)) {
         const err6 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -24233,7 +24385,7 @@ function validate161(
     if (data.kind !== undefined) {
       let data1 = data.kind;
       if (typeof data1 === "string") {
-        if (!pattern95.test(data1)) {
+        if (!pattern96.test(data1)) {
           const err9 = {
             instancePath: instancePath + "/kind",
             schemaPath: "#/properties/kind/pattern",
@@ -24335,7 +24487,7 @@ function validate161(
     if (data.digest !== undefined) {
       let data4 = data.digest;
       if (typeof data4 === "string") {
-        if (!pattern69.test(data4)) {
+        if (!pattern70.test(data4)) {
           const err15 = {
             instancePath: instancePath + "/digest",
             schemaPath: "urn:factory:common:Digest:1/pattern",
@@ -24369,7 +24521,7 @@ function validate161(
     if (data.schemaId !== undefined) {
       let data5 = data.schemaId;
       if (typeof data5 === "string") {
-        if (!pattern163.test(data5)) {
+        if (!pattern164.test(data5)) {
           const err17 = {
             instancePath: instancePath + "/schemaId",
             schemaPath: "#/properties/schemaId/pattern",
@@ -24666,7 +24818,7 @@ function validate158(
           instancePath: instancePath + "/applyPoint",
           schemaPath: "urn:factory:settings:SettingsApplyPoint:1/enum",
           keyword: "enum",
-          params: { allowedValues: schema76.enum },
+          params: { allowedValues: schema77.enum },
           message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
@@ -24711,7 +24863,7 @@ function validate158(
 }
 validate158.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateSettingsSnapshotResult = validate166;
-const schema150 = {
+const schema151 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsSnapshotResult:1",
   title: "SettingsSnapshotResult",
@@ -24912,7 +25064,7 @@ function validate166(
     if (data.snapshotHash !== undefined) {
       let data1 = data.snapshotHash;
       if (typeof data1 === "string") {
-        if (!pattern69.test(data1)) {
+        if (!pattern70.test(data1)) {
           const err8 = {
             instancePath: instancePath + "/snapshotHash",
             schemaPath: "urn:factory:common:Digest:1/pattern",

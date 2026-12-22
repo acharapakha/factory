@@ -2,10 +2,7 @@
   "value": {
     "projectId": "proj-1",
     "itemId": "item-1",
-    "requestId": "6f1c1d1e-2b3a-5c4d-8e9f-0a1b2c3d4e5f",
-    "edgeId": "fix",
-    "extraTraversals": 0,
-    "citationRef": "cit-1"
+    "commandKey": "req-1"
   },
   "rejectedBy": "schema"
 }

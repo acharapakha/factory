@@ -48,12 +48,6 @@ properties:
           variant: { const: no_answer }
       - type: object
         additionalProperties: false
-        required: [variant, approvalRef]
-        properties:
-          variant: { const: approval_opened }
-          approvalRef: { $ref: "urn:factory:common:Id:1" }
-      - type: object
-        additionalProperties: false
         required: [variant]
         properties:
           variant: { const: binding_exhausted }
@@ -77,15 +71,3 @@ properties:
         required: [variant]
         properties:
           variant: { const: credential_provided }
-      - type: object
-        additionalProperties: false
-        required: [variant, resourceRef]
-        properties:
-          variant: { const: lease_queued }
-          resourceRef: { $ref: "urn:factory:common:Id:1" }
-      - type: object
-        additionalProperties: false
-        required: [variant, linkedItemId]
-        properties:
-          variant: { const: spawn_edge_taken }
-          linkedItemId: { $ref: "urn:factory:common:ItemId:1" }

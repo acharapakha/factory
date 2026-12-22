@@ -3,16 +3,13 @@ $id: urn:factory:settings:ItemExtensionRequest:1
 title: ItemExtensionRequest
 $comment: "lifecycle: draft."
 description: >-
-  Record one finite edge extension using the scoped commandKey as requestId. Check the owner
-  decision, citation, edge and increment against the stored receipt and pinned definition. Return
-  the original receipt on retry. Never reset a counter or change a project setting.
+  Load the stored owner command by commandKey and verify its project, item, extension decision,
+  citation and finite edge increment against the pinned definition. Return the original receipt
+  on retry. Never reset a counter or change a project setting.
 type: object
 additionalProperties: false
-required: [requestId, projectId, itemId, edgeId, extraTraversals, citationRef]
+required: [projectId, itemId, commandKey]
 properties:
-  requestId: { $ref: "urn:factory:common:Id:1" }
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
   itemId: { $ref: "urn:factory:common:ItemId:1" }
-  edgeId: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
-  extraTraversals: { type: integer, minimum: 1, maximum: 9007199254740991 }
-  citationRef: { $ref: "urn:factory:common:Id:1" }
+  commandKey: { type: string, format: uuid }

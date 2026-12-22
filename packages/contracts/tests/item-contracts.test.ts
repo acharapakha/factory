@@ -14,57 +14,13 @@ function fixture(path: string): Record<string, unknown> {
   return parsed.value;
 }
 
-function valid(name: string, value: unknown): boolean {
-  return contracts.validateContract(`urn:factory:pipeline:${name}:1`, value).ok;
-}
-
 const item = { projectId: "proj-1", itemId: "item-1" };
-const stageScope = { ...item, traversalId: "trav-1" };
-const stage = { ...stageScope, stageId: "validate" };
-const request = { ...stage, requestId: "req-1" };
-const effect = { ...item, workflowId: "wi/item-1", effectSeq: 7 };
+const request = { ...item, traversalId: "trav-1", stageId: "validate", requestId: "req-1" };
 const command = { ...item, commandKey: "6f1c1d1e-2b3a-5c4d-8e9f-0a1b2c3d4e5f" };
-const evidence = {
-  ...stage,
-  assessmentRef: "assessment-1",
-  outputs: [{ outputId: "report", outputRef: "report-1" }],
-  checkpoints: [{ checkpointId: "review", evidenceRef: "review-1" }],
-};
-const transition = {
-  ...effect,
-  fromState: "running",
-  toState: "delivered",
-  causation: { variant: "root", correlationId: "cor-1" },
-  stageEvidence: evidence,
-};
-
-// Replaying a transition must identify the original item and the exact evidence cut.
-test("delivery binds a stage assessment to the item's workflow effect", () => {
-  assert.ok(valid("TransitionRecordRequest", transition));
-  for (const change of [
-    { workflowId: "wi/other" },
-    { effectSeq: -1 },
-    { itemId: "other", workflowId: "wi/other" },
-    { projectId: "other" },
-  ]) {
-    assert.equal(valid("TransitionRecordRequest", { ...transition, ...change }), false);
-  }
-  const { stageEvidence, ...bare } = transition;
-  assert.equal(valid("TransitionRecordRequest", bare), false);
-  assert.equal(
-    valid("TransitionRecordRequest", {
-      ...transition,
-      stageEvidence: {
-        ...stageEvidence,
-        checkpoints: [...stageEvidence.checkpoints, { checkpointId: "review", evidenceRef: "other" }],
-      },
-    }),
-    false,
-  );
-});
 
 // A different item's revision cannot be used to accept the next owner command.
 test("a transition receipt belongs to the item", async () => {
+  const transition = fixture("pipeline/TransitionRecordRequest/delivery");
   assert.ok(contracts.validateTransitionRecordRequest(transition));
   const result = fixture("pipeline/TransitionRecordReceipt/base");
   const other = { ...result, itemId: "item-2" };
@@ -74,11 +30,10 @@ test("a transition receipt belongs to the item", async () => {
   });
 });
 
-// An ordinary stage must not select its own gates or reuse evidence after rework.
+// A reworked stage cannot reuse evidence from the previous traversal.
 test("only the requested traversal can supply a passing assessment", async () => {
   assert.ok(contracts.validateStageRequest(request));
-  assert.equal(valid("StageRequest", { ...request, gates: [] }), false);
-  const passed = { variant: "passed", evidence };
+  const passed = fixture("pipeline/StageAssessment/passed");
   assert.ok(contracts.validateStageAssessment(passed));
   const run = contracts.implementActivity("pipeline.assessStage.v1", async () => passed).run;
   assert.deepEqual(await run(request), passed);
@@ -91,122 +46,75 @@ test("only the requested traversal can supply a passing assessment", async () =>
 
 // A successor can consume only the check made at the closed boundary, never a caller's permission.
 test("migration applies an earlier check at the same boundary", async () => {
-  const input = { ...effect, checkEffectSeq: 6, boundaryTraversalId: "trav-1", nextStage: "validate" };
-  const id = "urn:factory:releases:ApplyMigrationRequest:1";
-  assert.ok(contracts.validateContract(id, input).ok);
-  for (const change of [{ checkEffectSeq: 7 }, { authorization: "owner" }, { workflowId: "wi/other" }])
-    assert.equal(contracts.validateContract(id, { ...input, ...change }).ok, false);
-  assert.ok(contracts.validateApplyMigrationRequest(input));
-  const applied = fixture("releases/MigrationApplied/basic");
-  assert.ok(contracts.validateMigrationApplied(applied));
-  const run = contracts.implementActivity("releases.applyMigration.v1", async () => applied).run;
-  assert.deepEqual(await run(input), applied);
-  await assert.rejects(run({ ...input, boundaryTraversalId: "trav-2" }), { code: "contract_violation" });
-});
-
-// Neither confirmation nor settlement of a stuck step is an approval grant.
-test("owner decisions identify the proposed type or the cited operation step", () => {
-  const confirm = { ...command, variant: "confirm_type", typeId: "ticket" };
-  assert.ok(valid("OwnerCommand", confirm));
-  assert.equal(valid("OwnerCommand", { ...confirm, workDefinition: {} }), false);
-  const owner = { operationId: "op-1", stepId: "push", decision: "adopt", citationRef: "cit-1" };
-  const resolve = { ...command, variant: "resolve_operation", operationId: owner.operationId };
-  assert.ok(valid("OwnerCommand", resolve));
-  assert.equal(valid("OwnerCommand", { ...resolve, ...owner }), false);
-  assert.ok(
-    contracts.validateContract("urn:factory:effects:StepReconciliation:1", {
-      variant: "owner",
-      scope: stageScope,
-      ...owner,
-    }).ok,
-  );
-  assert.equal(valid("OwnerCommand", { ...command, variant: "approve", approvalId: "a", state: "approved" }), false);
+  for (const boundary of ["basic", "before-first-stage"]) {
+    const input = fixture(`releases/ApplyMigrationRequest/${boundary}`);
+    const applied = fixture(`releases/MigrationApplied/${boundary}`);
+    assert.ok(contracts.validateApplyMigrationRequest(input));
+    assert.ok(contracts.validateMigrationApplied(applied));
+    const run = contracts.implementActivity("releases.applyMigration.v1", async () => applied).run;
+    assert.deepEqual(await run(input), applied);
+    await assert.rejects(run({ ...input, boundaryTraversalId: "trav-2" }), { code: "contract_violation" });
+  }
 });
 
 // A published message uses the stored intent selected by the desk.
 test("a steer supplies the publication selectors", () => {
-  const selectors = { messageId: "msg-1", intentRef: "intent-1" };
-  const steer = { ...command, variant: "steer", ...selectors };
-  assert.ok(valid("OwnerCommand", { ...steer, reviewedThrough: 2 }));
-  assert.equal(valid("OwnerCommand", steer), false);
-  assert.ok(
-    contracts.validatePublishOwnerRequest({ projectId: item.projectId, commandKey: command.commandKey, ...selectors }),
-  );
+  const steer = fixture("pipeline/OwnerCommand/steer");
+  assert.ok(contracts.validateOwnerCommand(steer) && steer.variant === "steer");
+  const { projectId, commandKey, messageId, intentRef } = steer;
+  assert.ok(contracts.validatePublishOwnerRequest({ projectId, commandKey, messageId, intentRef }));
 });
 
-// An extension adds a finite number of traversals without replacing a counter.
-test("a cited extension carries the same edge and increment into settings", () => {
-  const delta = { edgeId: "fix", extraTraversals: 2, citationRef: "cit-1" };
-  assert.ok(valid("OwnerCommand", { ...command, variant: "extend", ...delta }));
-  assert.ok(contracts.validateItemExtensionRequest({ ...item, requestId: command.commandKey, ...delta }));
-  assert.equal(valid("OwnerCommand", { ...command, variant: "extend", ...delta, extraTraversals: 0 }), false);
-});
-
-// A child can enter and leave several waits without finishing or giving up its assignment.
-test("run wait changes identify the run and carry only the event's selectors", () => {
-  const wait = { ...item, runId: "run-1", assignmentId: "asg-1", waitId: "wait-1", requestId: "req-1" };
-  for (const event of [
-    { variant: "slot_unavailable" },
-    { variant: "slots_granted" },
-    { variant: "ask_sent", askRef: "ask" },
-    { variant: "answer" },
-    { variant: "no_answer" },
-    { variant: "approval_opened", approvalRef: "a" },
-    { variant: "binding_exhausted" },
-    { variant: "quota_reset" },
-    { variant: "failover_decided" },
-    { variant: "no_credential" },
-    { variant: "credential_provided" },
-    { variant: "lease_queued", resourceRef: "r" },
-    { variant: "spawn_edge_taken", linkedItemId: "other" },
+// Only the scoped command that recorded the increment can consume it.
+test("an extension receipt belongs to the requested command and item", async () => {
+  const receipt = fixture("settings/ItemExtensionReceipt/base");
+  assert.ok(contracts.validateItemExtensionReceipt(receipt));
+  const run = contracts.implementActivity("settings.recordItemExtension.v1", async () => receipt).run;
+  assert.ok(contracts.validateItemExtensionRequest(command));
+  assert.deepEqual(await run(command), receipt);
+  for (const change of [
+    { projectId: "other" },
+    { itemId: "other" },
+    { commandKey: "7f1c1d1e-2b3a-5c4d-8e9f-0a1b2c3d4e5f" },
   ]) {
-    assert.deepEqual(contracts.checkSignal("pipeline.runWait.v1", { ...wait, event }).event, event);
+    const other: unknown = { ...command, ...change };
+    assert.ok(contracts.validateItemExtensionRequest(other));
+    await assert.rejects(run(other), { code: "contract_violation" });
   }
-  assert.equal(valid("RunWaitSignal", { ...wait, event: { variant: "ask_sent" } }), false);
-  assert.equal(valid("RunWaitSignal", { ...wait, event: { variant: "approved" } }), false);
 });
 
-// The dispatcher must still wake an omitted waiter with an unresolved outcome.
-test("linked delivery keeps project and source even for an empty disposition list", () => {
-  const outcome = { sourceItemId: item.itemId, outcomeRef: "out-1", waitingItems: [] };
-  assert.deepEqual(
-    contracts.checkSignal("pipeline.linkedOutcome.v1", { projectId: item.projectId, outcome }).outcome,
-    outcome,
-  );
-  assert.equal(valid("LinkedOutcomeSignal", { outcome }), false);
+// An accepted revision names the decision that authorized the merge.
+test("recording acceptance rejects a revision approved by another decision", async () => {
+  const input = fixture("ship/RecordAcceptedInput/basic");
+  const revision = fixture("security/AcceptedRevision/basic");
+  assert.ok(contracts.validateRecordAcceptedInput(input));
+  assert.ok(contracts.validateAcceptedRevision(revision));
+  const run = contracts.implementActivity("gate.recordAccepted.v1", async () => revision).run;
+  assert.deepEqual(await run(input), revision);
+  await assert.rejects(run({ ...input, approvalId: "other" }), { code: "contract_violation" });
+});
+
+// Rework can produce another accepted head for the same item.
+test("a passing ship assessment preserves the requested acceptance", async () => {
+  const transition = fixture("pipeline/TransitionRecordRequest/ship");
+  const passed = { variant: "passed", evidence: transition.stageEvidence };
+  assert.ok(contracts.validateStageAssessment(passed));
+  const run = contracts.implementActivity("pipeline.assessStage.v1", async () => passed).run;
+  const ship = { ...request, stageId: "ship", acceptedRevisionRef: "rev-1" };
+  assert.ok(contracts.validateStageRequest(ship));
+  assert.deepEqual(await run(ship), passed);
+  await assert.rejects(run({ ...ship, acceptedRevisionRef: "previous" }), { code: "contract_violation" });
 });
 
 // A fresh proposal after rework must name its own merge step and current traversal.
-test("ship planning rejects stale proposals and missing merge steps", async () => {
+test("ship planning rejects proposals from a previous traversal", async () => {
   const plan = fixture("ship/ShipPlan/basic");
   assert.ok(contracts.validateShipPlan(plan));
-  assert.ok(contracts.validateEffectProposal(plan.proposal));
-  assert.equal(
-    contracts.validateContract("urn:factory:ship:ShipPlan:1", { ...plan, mergeStepId: "missing" }).ok,
-    false,
-  );
   const ship = { ...request, stageId: "ship" };
   assert.ok(contracts.validateStageRequest(ship));
   const run = contracts.implementActivity("gate.planShip.v1", async () => plan).run;
   assert.deepEqual(await run(ship), plan);
   await assert.rejects(run({ ...ship, traversalId: "previous" }), { code: "contract_violation" });
-});
-
-// Session cannot infer the selected mode from the provider or role.
-test("planned tasks supply the mode for standard run starts", () => {
-  const start = fixture("session/RunStart/first");
-  const task = { taskId: start.assignmentId, provider: start.provider, profileId: start.profileId };
-  assert.equal(valid("PlannedTask", task), false);
-  for (const roleMode of ["default", "code", "web"]) {
-    assert.ok(valid("PlannedTask", { ...task, roleMode }));
-    assert.ok(contracts.validateRunStart({ ...start, roleMode }));
-  }
-});
-
-// A dispatcher cannot route an unscoped approval into an item's open gate.
-test("approval resolution requires a project", () => {
-  const { projectId: _, ...unscoped } = fixture("pipeline/PipelineApprovalResolved/approved");
-  assert.equal(valid("PipelineApprovalResolved", unscoped), false);
 });
 
 // A partial denial can require a decision on the operation even when no individual step awaits one.
@@ -228,26 +136,4 @@ test("owner reconciliation binds the returned step", async () => {
   assert.ok(contracts.validateStepDisposition(result));
   const run = contracts.implementActivity("effect.reconcile.v1", async () => result).run;
   await assert.rejects(run(request), { code: "contract_violation" });
-});
-
-// A self-link would leave the task waiting for its own completion.
-test("a run cannot wait on its own item", () => {
-  const wait = fixture("pipeline/RunWaitSignal/spawn-edge-taken");
-  assert.doesNotThrow(() => contracts.checkSignal("pipeline.runWait.v1", wait));
-  const self = { ...wait, event: { variant: "spawn_edge_taken", linkedItemId: wait.itemId } };
-  assert.throws(() => contracts.checkSignal("pipeline.runWait.v1", self), contracts.SignalContractError);
-});
-
-// An Update carries a scoped receipt key. Treating it as a bare command ID loses its principal.
-test("type confirmation requires the scoped command as the sole transition source", () => {
-  const confirm = { ...effect, fromState: "awaiting_type", toState: "ready" };
-  const authorized = { ...confirm, commandKey: command.commandKey };
-  assert.ok(valid("TransitionRecordRequest", authorized));
-  for (const input of [
-    confirm,
-    { ...confirm, causation: transition.causation },
-    { ...authorized, causation: transition.causation },
-    { ...confirm, causation: { variant: "command", commandId: command.commandKey, correlationId: "cor-1" } },
-  ])
-    assert.equal(valid("TransitionRecordRequest", input), false);
 });

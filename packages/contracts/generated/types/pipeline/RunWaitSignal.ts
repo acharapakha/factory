@@ -32,10 +32,6 @@ export interface RunWaitSignal {
         variant: "no_answer";
       }
     | {
-        variant: "approval_opened";
-        approvalRef: Id;
-      }
-    | {
         variant: "binding_exhausted";
       }
     | {
@@ -49,13 +45,5 @@ export interface RunWaitSignal {
       }
     | {
         variant: "credential_provided";
-      }
-    | {
-        variant: "lease_queued";
-        resourceRef: Id;
-      }
-    | {
-        variant: "spawn_edge_taken";
-        linkedItemId: ItemId;
       };
 }

@@ -4,7 +4,7 @@ import type { ProjectId } from "../common/ProjectId.ts";
 import type { RunId } from "../common/RunId.ts";
 
 /**
- * The Update pipeline.ownerCommand.v1: a closed union of the owner's controls over an item. commandKey is the scoped command identity (the UUIDv5 over the whole receipt key) and the Update ID, so a repeated delivery is one command, also after continue-as-new. Confirm only the pending type. Look up the decision for the active operation by commandKey. Neither command grants approval. Resolve steers and finite extensions against the stored scoped command and reject any mismatch. For stop, cancel and resume, runId targets a run of the item. Omit it for an item-wide command.
+ * The Update pipeline.ownerCommand.v1: a closed union of the owner's controls over an item. commandKey is the scoped command identity (the UUIDv5 over the whole receipt key) and the Update ID, so a repeated delivery is one command, also after continue-as-new. Confirm only the pending type. Look up the decision for the active operation by commandKey. Neither command grants approval. Resolve steers against the stored scoped command. For extend, read the edge, increment and citation only from the stored command. For stop, cancel and resume, runId targets a run of the item. Omit it for an item-wide command.
  */
 export type OwnerCommand =
   | {
@@ -64,9 +64,6 @@ export type OwnerCommand =
       projectId: ProjectId;
       itemId: ItemId;
       expectedRevision?: Id;
-      edgeId: string;
-      extraTraversals: number;
-      citationRef: Id;
     }
   | {
       variant: "confirm_type";

@@ -16,7 +16,14 @@ export type StageAssessment =
   | {
       variant: "finding";
       findingId: Id;
-      kind: "not_ready" | "local_fix" | "systemic_redesign" | "rejected" | "still_active" | "cleared_false_positive";
+      kind:
+        | "not_ready"
+        | "local_fix"
+        | "systemic_redesign"
+        | "ship_condition_unmet"
+        | "rejected"
+        | "still_active"
+        | "cleared_false_positive";
     }
   | {
       variant: "escalated";

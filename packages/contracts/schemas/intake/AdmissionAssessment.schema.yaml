@@ -5,6 +5,9 @@ $comment: >-
   lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
 description: >-
   What intake.prepareAdmission.v1 concludes about an intake record: admit it, hold it, refuse it for lineage depth, or dismiss it. Every outcome other than admit names its reason.
+  Before returning refused_depth, intake.prepareAdmission.v1 prepares the depth_exceeded check-in
+  for the bound item with frozen refusal evidence. Return the same triggerId on retry so the
+  workflow can call checkIn.assess.v1 directly.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
@@ -21,9 +24,10 @@ oneOf:
       reasonRef: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false
-    required: [variant, reasonRef]
+    required: [variant, reasonRef, triggerId]
     properties:
       variant: { const: refused_depth }
+      triggerId: { $ref: "urn:factory:common:Id:1" }
       reasonRef: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false

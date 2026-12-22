@@ -35,9 +35,11 @@ const ACTIVITY_PAIR_CHECKS: {
       ? []
       : ["ship plan belongs to another traversal"];
   },
+  "gate.recordAccepted.v1": (input, output) =>
+    input.approvalId === output.integrityDecisionRef ? [] : ["revision belongs to another approval"],
   "pipeline.assessStage.v1": (input, output) => {
     if (output.variant !== "passed") return [];
-    for (const key of ["projectId", "itemId", "stageId", "traversalId"] as const) {
+    for (const key of ["projectId", "itemId", "stageId", "traversalId", "acceptedRevisionRef"] as const) {
       if (input[key] !== output.evidence[key]) return [`assessment changed ${key}`];
     }
     return [];
@@ -45,6 +47,12 @@ const ACTIVITY_PAIR_CHECKS: {
   "pipeline.readOperationDecision.v1": (input, output) =>
     input.operationId === output.operationId ? [] : ["decision belongs to another operation"],
   "pipeline.recordTransition.v1": (input, output) => (input.itemId === output.itemId ? [] : ["recorded another item"]),
+  "settings.recordItemExtension.v1": (input, output) => {
+    for (const key of ["projectId", "itemId", "commandKey"] as const) {
+      if (input[key] !== output[key]) return [`extension changed ${key}`];
+    }
+    return [];
+  },
   "releases.applyMigration.v1": (input, output) => {
     for (const key of ["projectId", "itemId", "boundaryTraversalId", "nextStage"] as const) {
       if (input[key] !== output[key]) return [`migration changed ${key}`];

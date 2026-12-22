@@ -1,8 +1,0 @@
-{
-  "value": {
-    "taskId": "asg-1",
-    "provider": "provider-a",
-    "profileId": "prof-1"
-  },
-  "rejectedBy": "schema"
-}

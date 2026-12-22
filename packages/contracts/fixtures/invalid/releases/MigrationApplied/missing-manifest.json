@@ -5,7 +5,13 @@
     "boundaryTraversalId": "trav-1",
     "nextStage": "validate",
     "migrationId": "migration-1",
-    "absentGateIds": ["review"]
+    "absentGates": [
+      {
+        "stageId": "implement",
+        "gateId": "review",
+        "mandatory": true
+      }
+    ]
   },
   "rejectedBy": "schema"
 }

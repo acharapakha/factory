@@ -1,0 +1,25 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "workflowId": "wi/item-1",
+    "effectSeq": 7,
+    "fromState": "ready",
+    "toState": "running",
+    "causation": {
+      "variant": "root",
+      "correlationId": "cor-1"
+    },
+    "stageEvidence": {
+      "projectId": "proj-1",
+      "itemId": "item-1",
+      "traversalId": "trav-1",
+      "stageId": "ship",
+      "assessmentRef": "assessment-1",
+      "outputs": [],
+      "checkpoints": [],
+      "acceptedRevisionRef": "rev-1"
+    }
+  },
+  "rejectedBy": "stage-evidence-bound"
+}

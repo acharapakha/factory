@@ -7,8 +7,9 @@
     "waitId": "wait-1",
     "requestId": "req-1",
     "event": {
-      "variant": "approval_opened",
-      "approvalRef": "approval-1"
+      "variant": "spawn_edge_taken",
+      "linkedItemId": "item-2"
     }
-  }
+  },
+  "rejectedBy": "schema"
 }

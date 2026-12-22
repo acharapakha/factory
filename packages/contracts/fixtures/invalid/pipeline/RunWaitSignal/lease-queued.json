@@ -7,9 +7,9 @@
     "waitId": "wait-1",
     "requestId": "req-1",
     "event": {
-      "variant": "spawn_edge_taken",
-      "linkedItemId": "item-1"
+      "variant": "lease_queued",
+      "resourceRef": "res-1"
     }
   },
-  "rejectedBy": "link-not-self"
+  "rejectedBy": "schema"
 }
