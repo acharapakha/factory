@@ -1,4 +1,30 @@
 export {
+  type ApprovalEffect,
+  type ApprovalEvent,
+  type ApprovalRejection,
+  type ApprovalState,
+  type Approver,
+  approval,
+  approvalValid,
+  openApproval,
+  type VoidCause,
+} from "./approval.ts";
+export {
+  type AuthorizationEffect,
+  type AuthorizationEvent,
+  type AuthorizationRejection,
+  type AuthorizationState,
+  authorize,
+  type DenialReason,
+  type FinalCheckEventType,
+  finalCheckEvent,
+  type IdentityCheck,
+  type InvocationKey,
+  type RejectionReason,
+  type Requirement,
+  receiveRequest,
+} from "./authorization.ts";
+export {
   type AccessGrants,
   type AuthorshipProof,
   type CapabilityId,
@@ -17,3 +43,10 @@ export {
   type TrustSources,
   type UntrustedCause,
 } from "./labels.ts";
+export {
+  type InvocationRow,
+  isScopeOf,
+  matchStepScope,
+  type StepFacts,
+  type StepScopeRefusal,
+} from "./step-scope.ts";

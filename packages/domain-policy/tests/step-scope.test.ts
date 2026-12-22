@@ -1,0 +1,80 @@
+// matchStepScope through the package entry: an approval authorizes only the one entry that is exactly the
+// proposed step, and only while that entry has an invocation left under this approval.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { approvalValid, type InvocationRow, matchStepScope, type StepFacts } from "../src/index.ts";
+import {
+  approvalScope,
+  MERGE,
+  MERGE_ENTRY,
+  OPEN_PR,
+  OPEN_PR_ENTRY,
+  PUSH,
+  PUSH_ENTRY,
+  row,
+} from "./machine-fixtures.ts";
+
+const scope = approvalScope();
+const other = `sha256:${"9".repeat(64)}` as const;
+
+// Why: each step consumes only its own scope; the push scope presented for merge, another ref, another
+// revision or another payload must not match, or one decision could authorize a different effect.
+test("each step matches only its own entry; any other step, target or digest is a scope mismatch", () => {
+  for (const [step, entry] of [
+    [PUSH, PUSH_ENTRY],
+    [OPEN_PR, OPEN_PR_ENTRY],
+    [MERGE, MERGE_ENTRY],
+  ] as const) {
+    assert.deepEqual(matchStepScope(scope, step, []), { ok: true, value: entry }, step.stepId);
+  }
+  const mismatches: readonly StepFacts[] = [
+    { ...PUSH, stepId: "merge" },
+    { ...PUSH, action: "merge" },
+    { ...PUSH, operationKey: "op-head-2" },
+    { ...PUSH, finalRepresentationDigest: other },
+    { ...PUSH, targetRef: { ...PUSH.targetRef, object: "refs/heads/other" } },
+    { ...PUSH, targetRef: { ...PUSH.targetRef, system: "tracker" } },
+    { ...PUSH, targetRef: { ...PUSH.targetRef, revision: "rev-2" } },
+    { ...PUSH, targetRef: { system: "git", object: PUSH.targetRef.object } },
+    { ...OPEN_PR, targetRef: { ...OPEN_PR.targetRef, revision: "rev-1" } },
+  ];
+  for (const step of mismatches) {
+    assert.deepEqual(matchStepScope(scope, step, []), { ok: false, error: "scope_mismatch" }, JSON.stringify(step));
+  }
+});
+
+// Why: usage decides admission; a reserved or consumed row of this approval blocks a second dispatch (a
+// replay at the limit), while a released row or another approval's row for the same step does not.
+test("an entry with a reserved or consumed row under this approval is at its limit", () => {
+  const cases: readonly [readonly InvocationRow[], boolean][] = [
+    [[], true],
+    [[row("apr-1", PUSH_ENTRY, "reserved")], false],
+    [[row("apr-1", PUSH_ENTRY, "consumed")], false],
+    [[row("apr-1", PUSH_ENTRY, "released")], true],
+    [[row("apr-2", PUSH_ENTRY, "consumed")], true],
+    [[row("apr-1", OPEN_PR_ENTRY, "consumed")], true],
+  ];
+  for (const [rows, free] of cases) {
+    assert.deepEqual(
+      matchStepScope(scope, PUSH, rows),
+      free ? { ok: true, value: PUSH_ENTRY } : { ok: false, error: "at_limit" },
+      JSON.stringify(rows),
+    );
+  }
+});
+
+// Why: if two entries were ever the same step, picking one would be arbitrary; fail closed instead.
+test("two entries for the same step are a mismatch, not a choice", () => {
+  const twice = approvalScope({ steps: [PUSH_ENTRY, { ...PUSH_ENTRY, stepScopeDigest: other }] });
+  assert.deepEqual(matchStepScope(twice, PUSH, []), { ok: false, error: "scope_mismatch" });
+});
+
+// Why: the final check's approvalValid needs an approved approval, a matching entry and a free invocation;
+// each failing alone must make it false.
+test("approvalValid holds only for an approved approval with a free matching entry", () => {
+  assert.equal(approvalValid({ tag: "approved", scope }, PUSH, []), true);
+  assert.equal(approvalValid({ tag: "pending", scope }, PUSH, []), false);
+  assert.equal(approvalValid({ tag: "voided", scope, cause: "revoked" }, PUSH, []), false);
+  assert.equal(approvalValid({ tag: "approved", scope }, { ...PUSH, finalRepresentationDigest: other }, []), false);
+  assert.equal(approvalValid({ tag: "approved", scope }, PUSH, [row("apr-1", PUSH_ENTRY, "consumed")]), false);
+});
