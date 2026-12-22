@@ -1,0 +1,91 @@
+{
+  "description": "Apply one check-in assessment or its owner decision",
+  "initial": "pending",
+  "states": ["pending", "awaiting_advice", "awaiting_owner", "applied", "superseded"],
+  "final": ["applied", "superseded"],
+  "events": [
+    "offer_advice",
+    "continue",
+    "nudge",
+    "switch_approach",
+    "escalate",
+    "stop",
+    "owner_continue",
+    "owner_pause",
+    "cancel"
+  ],
+  "transitions": [
+    {
+      "from": "pending",
+      "event": "offer_advice",
+      "to": "awaiting_advice",
+      "guard": "can_offer_advice"
+    },
+    {
+      "from": "pending",
+      "event": "continue",
+      "to": "applied",
+      "guard": "current_trigger"
+    },
+    {
+      "from": "awaiting_advice",
+      "event": "nudge",
+      "to": "applied",
+      "guard": "advice_accepted"
+    },
+    {
+      "from": "awaiting_advice",
+      "event": "switch_approach",
+      "to": "applied",
+      "guard": "advice_accepted"
+    },
+    {
+      "from": "pending",
+      "event": "escalate",
+      "to": "awaiting_owner",
+      "guard": "current_trigger"
+    },
+    {
+      "from": "awaiting_advice",
+      "event": "escalate",
+      "to": "awaiting_owner",
+      "guard": "current_trigger"
+    },
+    {
+      "from": "pending",
+      "event": "stop",
+      "to": "applied",
+      "guard": "current_item_status"
+    },
+    {
+      "from": "awaiting_owner",
+      "event": "owner_continue",
+      "to": "applied",
+      "guard": "current_answer"
+    },
+    {
+      "from": "awaiting_owner",
+      "event": "owner_pause",
+      "to": "applied",
+      "guard": "current_pause_answer"
+    },
+    {
+      "from": "pending",
+      "event": "cancel",
+      "to": "superseded",
+      "guard": "current_trigger"
+    },
+    {
+      "from": "awaiting_advice",
+      "event": "cancel",
+      "to": "superseded",
+      "guard": "current_trigger"
+    },
+    {
+      "from": "awaiting_owner",
+      "event": "cancel",
+      "to": "superseded",
+      "guard": "current_trigger"
+    }
+  ]
+}

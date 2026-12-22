@@ -1,7 +1,17 @@
 // What the work machines ask their interpreter to do. Each effect is data; the workflow runs it and
 // sends the result back as an event. The union is closed: a new effect is a change here.
 
-import type { Id } from "@acharapakha/factory-contracts";
+import {
+  type CheckInAnsweredSignal,
+  type CheckInGateSignal,
+  type CheckInQuestionRequest,
+  type Id,
+  type Instant,
+  validateAssignmentId,
+  validateId,
+  validateItemId,
+  validateProjectId,
+} from "@acharapakha/factory-contracts";
 import type { AssignmentId, ItemId, ProjectId, RunId } from "@acharapakha/factory-kernel";
 
 /** The identity of an intake record: one source object seen through one connector, in one project. */
@@ -59,6 +69,30 @@ export type WorkFact =
 /** Why a stage plan was refused. */
 export type PlanRejection = "over_max_tasks" | "cyclic";
 
+/** One gate, keyed by project, item and trigger. Item-only causes may have no subject assignment. */
+export type CheckInScope = Readonly<Omit<CheckInAnsweredSignal, "decisionRef"> & { assignmentId?: AssignmentId }>;
+
+export function isCheckInScope(scope: CheckInScope): boolean {
+  return (
+    scope != null &&
+    validateProjectId(scope.projectId) &&
+    validateItemId(scope.itemId) &&
+    validateId(scope.triggerId) &&
+    (scope.assignmentId === undefined || validateAssignmentId(scope.assignmentId))
+  );
+}
+
+export function checkInGateEffect(
+  { projectId, assignmentId, triggerId }: CheckInScope,
+  disposition:
+    | { readonly variant: "withdraw" }
+    | Pick<Extract<CheckInGateSignal, { variant: "release" }>, "variant" | "advice">,
+): readonly WorkEffect[] {
+  return assignmentId === undefined
+    ? []
+    : [{ kind: "check_in_gate", gate: { ...disposition, projectId, assignmentId, triggerId } }];
+}
+
 export type WorkEffect =
   // Activities.
   | { readonly kind: "select_admission"; readonly record: IntakeRecordRef }
@@ -88,8 +122,17 @@ export type WorkEffect =
   | { readonly kind: "cancel_task"; readonly assignmentId: AssignmentId }
   | { readonly kind: "cancel_run"; readonly runId: RunId }
   | { readonly kind: "cancel_human_step"; readonly stepId: Id }
-  | { readonly kind: "item_event"; readonly itemId: ItemId; readonly event: "runtime_unavailable" }
+  | {
+      readonly kind: "item_event";
+      readonly itemId: ItemId;
+      readonly event: "runtime_unavailable" | "checkin_stop" | "human_pause";
+    }
   | ({ readonly kind: "signal_waiter"; readonly waiter: ItemId; readonly source: ItemId } & LinkedOutcomeSignal)
+  // Check-in gates.
+  | { readonly kind: "check_in_gate"; readonly gate: CheckInGateSignal }
+  | { readonly kind: "check_in_question"; readonly question: CheckInQuestionRequest }
+  | { readonly kind: "request_check_in_assessment" | "cancel_check_in_assessment"; readonly scope: CheckInScope }
+  | { readonly kind: "arm_check_in_cutoff"; readonly scope: CheckInScope; readonly collectUntil: Instant }
   // Timers.
   | { readonly kind: "start_observe_window"; readonly itemId: ItemId }
   // Facts.
