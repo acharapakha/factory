@@ -1,0 +1,15 @@
+id: demo.secondWriter.v1
+kind: activity
+execution: control
+owner: demo
+callers: [demo.Worker]
+input: urn:factory:common:Id:1
+output: urn:factory:common:Id:1
+identity: none
+authority: none
+evidence: []
+failures: []
+lifecycle: draft
+version: 1.0.0
+co_writes:
+  tables: [messages]

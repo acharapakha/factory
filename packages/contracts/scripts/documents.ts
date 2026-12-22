@@ -42,6 +42,8 @@ export function formatText(input: string, file: string): string {
       encoding: "utf8",
       // Biome once waited forever for the end of its input.
       timeout: 30_000,
+      // The compatibility baseline is larger than the default 1 MiB.
+      maxBuffer: 64 * 1024 * 1024,
     },
   );
   if (r.error !== undefined) throw new Error(`biome format failed on ${file}`, { cause: r.error });

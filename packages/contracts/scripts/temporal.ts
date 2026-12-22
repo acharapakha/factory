@@ -83,10 +83,11 @@ export interface TemporalDeclaration {
   readonly failures: readonly string[];
   readonly lifecycle: "draft" | "published" | "deprecated" | "internal_only" | "historical_only" | "retired";
   readonly version: string;
+  readonly semantics?: string;
   readonly co_writes?: { readonly tables: readonly string[] };
 }
 
-interface LoadedDeclaration {
+export interface LoadedDeclaration {
   readonly file: string;
   readonly folderKind: DeclarationKind;
   readonly declaration: TemporalDeclaration;
@@ -168,13 +169,13 @@ function versionMajor(version: string): number {
   return Number(version.split(".")[0]);
 }
 
-function outputsOf(d: TemporalDeclaration): readonly string[] {
+export function outputsOf(d: TemporalDeclaration): readonly string[] {
   if (d.output === undefined) return [];
   return typeof d.output === "string" ? [d.output] : d.output;
 }
 
 /** Loads and meta-validates every declaration file under temporal/. */
-function loadDeclarations(root: string): {
+export function loadDeclarations(root: string): {
   readonly loaded: readonly LoadedDeclaration[];
   readonly findings: readonly Finding[];
 } {
@@ -774,6 +775,7 @@ function renderCatalogue(
       failures: d.failures,
       lifecycle: d.lifecycle,
       version: d.version,
+      ...(d.semantics !== undefined ? { semanticsDigest: digest(d.semantics) } : {}),
       ...(d.co_writes !== undefined ? { co_writes: d.co_writes } : {}),
     };
   });

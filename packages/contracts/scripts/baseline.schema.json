@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "compat", "http", "files", "families", "events"],
+  "properties": {
+    "version": { "const": 1 },
+    "compat": { "type": "string" },
+    "http": { "type": "array", "items": { "type": "string" } },
+    "files": { "type": "object", "additionalProperties": { "type": "string" } },
+    "events": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "version", "data", "envelope"],
+        "properties": {
+          "type": { "type": "string" },
+          "version": { "type": "string" },
+          "data": { "type": "string" },
+          "envelope": { "type": "string" }
+        }
+      }
+    },
+    "families": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["family", "major", "lifecycle", "schemas", "declarations", "fixtures"],
+        "properties": {
+          "family": { "type": "string" },
+          "major": { "type": "integer" },
+          "lifecycle": { "type": "string" },
+          "schemas": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "digest", "schema"],
+              "properties": {
+                "name": { "type": "string" },
+                "digest": { "type": "string" },
+                "schema": { "type": "object" }
+              }
+            }
+          },
+          "declarations": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "version", "lifecycle", "identity", "input", "output"],
+              "properties": {
+                "id": { "type": "string" },
+                "version": { "type": "string" },
+                "lifecycle": { "type": "string" },
+                "identity": { "type": "string" },
+                "input": { "type": "string" },
+                "output": { "type": "array", "items": { "type": "string" } },
+                "semanticsDigest": { "type": "string" }
+              }
+            }
+          },
+          "fixtures": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "value"],
+                "properties": {
+                  "name": { "type": "string" },
+                  "value": {},
+                  "projectId": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

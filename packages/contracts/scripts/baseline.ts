@@ -1,0 +1,255 @@
+// The publisher and compatibility gate use the same append operation. The gate always
+// seeds it from the base commit, independently of the files submitted for review.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import { digest } from "../src/digest.ts";
+import { DOCUMENTS, formatJson } from "./documents.ts";
+import { closure, EVENTS_FILE, expandEventEnvelopes, loadEvents } from "./events.ts";
+import { loadValidFixtures, type ValidFixture } from "./fixtures.ts";
+import { bundle, expand, lintedSchemas } from "./generate.ts";
+import { isTemplate } from "./profile.ts";
+import { isJson, isObject, type JsonObject, parseId } from "./schemas.ts";
+import { loadDeclarations, outputsOf, TEMPORAL_DIR } from "./temporal.ts";
+
+export const PUB = "published";
+export const BASELINE = "baseline.json";
+export const COMPAT_REL = "compat/v1/openapi.compat.v1.json";
+export const HTTP = ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"];
+export const DOCUMENT_PATHS = [...HTTP, COMPAT_REL];
+
+interface BaselineDecl {
+  readonly id: string;
+  readonly version: string;
+  readonly lifecycle: string;
+  readonly identity: string;
+  readonly input: string;
+  readonly output: readonly string[];
+  readonly semanticsDigest?: string;
+}
+interface BaselineEvent {
+  readonly type: string;
+  readonly version: string;
+  readonly data: string;
+  readonly envelope: string;
+}
+interface FamilyBaseline {
+  readonly family: string;
+  readonly major: number;
+  readonly lifecycle: string;
+  readonly schemas: Record<string, { readonly name: string; readonly digest: string; readonly schema: JsonObject }>;
+  readonly declarations: Record<string, BaselineDecl>;
+  readonly fixtures: Record<string, readonly ValidFixture[]>;
+}
+interface BaselineDoc {
+  readonly version: 1;
+  readonly compat: string;
+  readonly http: readonly string[];
+  readonly files: Readonly<Record<string, string>>;
+  readonly families: Readonly<Record<string, FamilyBaseline>>;
+  readonly events: Readonly<Record<string, BaselineEvent>>;
+}
+
+export type OpenApiDocument = JsonObject & { paths: JsonObject; components: JsonObject & { schemas: JsonObject } };
+
+export function isDocument(doc: JsonObject | undefined): doc is OpenApiDocument {
+  return !!doc && isObject(doc.paths) && isObject(doc.components) && isObject(doc.components.schemas);
+}
+
+export interface Snapshot {
+  readonly doc: BaselineDoc;
+  readonly documents: ReadonlyMap<string, OpenApiDocument>;
+}
+
+export const isBaseline = new Ajv2020({ strict: true }).compile<BaselineDoc>(
+  JSON.parse(readFileSync(join(import.meta.dirname, "baseline.schema.json"), "utf8")),
+);
+const isDraft = (s: JsonObject): boolean => typeof s.$comment === "string" && /\blifecycle:\s*draft\b/.test(s.$comment);
+const byKey = <T>(xs: readonly T[], k: (x: T) => string): T[] =>
+  [...xs].sort((a, b) => (k(a) < k(b) ? -1 : k(a) > k(b) ? 1 : 0));
+
+export function parseObject(text: string): JsonObject | undefined {
+  try {
+    const v: unknown = JSON.parse(text);
+    return isJson(v) && isObject(v) ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+export function readObject(path: string) {
+  return existsSync(path) ? parseObject(readFileSync(path, "utf8")) : undefined;
+}
+
+export function collectPublished(root: string) {
+  const { schemas, settingsFindings } = lintedSchemas(root);
+  if (schemas === undefined) {
+    return settingsFindings.length > 0
+      ? settingsFindings.map((f) => `${f.check} ${f.rule} ${f.file}: ${f.what}. ${f.fix}`).join("\n")
+      : "profile or settings check has findings";
+  }
+  const declLoad = existsSync(join(root, TEMPORAL_DIR)) ? loadDeclarations(root) : { loaded: [], findings: [] };
+  if (declLoad.findings.length > 0) return "temporal declarations have findings";
+  const ev = existsSync(join(root, EVENTS_FILE)) ? loadEvents(root) : { events: [] };
+  if (Array.isArray(ev)) return "event catalogue has findings";
+  const { expanded, envelopes } =
+    ev.events.length > 0
+      ? expandEventEnvelopes(ev, schemas)
+      : { expanded: expand(schemas), envelopes: new Map<string, string>() };
+  const ids = new Set(expanded.map((s) => String(s.schema.$id)));
+  const roots = new Set<string>();
+  for (const s of expanded)
+    if (!isTemplate(s.schema) && s.family !== "bootstrap" && !isDraft(s.schema)) roots.add(String(s.schema.$id));
+  for (const { declaration: d } of declLoad.loaded)
+    if (d.lifecycle !== "draft") for (const id of [d.input, ...outputsOf(d)]) if (ids.has(id)) roots.add(id);
+  for (const envId of envelopes.values()) if (ids.has(envId)) roots.add(envId);
+  return {
+    expanded,
+    published: closure(expanded, [...roots].sort()),
+    decls: declLoad.loaded,
+    events: ev.events,
+    envelopes,
+    fixtures: loadValidFixtures(root, expanded),
+  };
+}
+
+type Published = Exclude<ReturnType<typeof collectPublished>, string>;
+
+function buildCompatDocument({ published, events, envelopes }: Published): OpenApiDocument {
+  const paths: Record<string, JsonObject> = {};
+  const route = (path: string, operationId: string, component: string) => {
+    const schema = { $ref: `#/components/schemas/${component}` };
+    paths[path] = {
+      post: {
+        operationId,
+        requestBody: { required: true, content: { "application/json": { schema } } },
+        responses: { "200": { description: "OK", content: { "application/json": { schema } } } },
+      },
+    };
+  };
+  for (const s of byKey(published, (x) => String(x.schema.$id))) {
+    const p = s.family === "bootstrap" || isTemplate(s.schema) ? undefined : parseId(String(s.schema.$id));
+    if (p !== undefined)
+      route(`/schemas/${p.family}/${p.name}/v${p.major}`, `${p.name}_v${p.major}`, `${p.name}_v${p.major}`);
+  }
+  for (const ev of byKey(events, (x) => x.type)) {
+    const p = parseId(envelopes.get(ev.type) ?? "");
+    if (p !== undefined) route(`/events/${ev.type}`, `event_${ev.type.replaceAll(".", "_")}`, `${p.name}_v${p.major}`);
+  }
+  return {
+    openapi: "3.1.0",
+    info: { title: "Factory compat", version: "1.0.0" },
+    paths,
+    components: { schemas: bundle(published) },
+  };
+}
+
+// Freeze whole operations and component schemas, including when a new method shares an old path.
+function appendDocument(current: OpenApiDocument, base?: OpenApiDocument): OpenApiDocument {
+  if (!base) return current;
+  const { paths, components } = base;
+  const merged = { ...paths };
+  for (const [path, methods] of Object.entries(current.paths)) {
+    const old = paths[path];
+    if (!isObject(methods) || (old !== undefined && !isObject(old))) throw new Error(`invalid path ${path}`);
+    merged[path] = { ...methods, ...old };
+  }
+  return {
+    ...base,
+    paths: merged,
+    components: { ...components, schemas: { ...current.components.schemas, ...components.schemas } },
+  };
+}
+
+export function buildBaselines(
+  col: Published,
+  current: ReadonlyMap<string, OpenApiDocument>,
+  base?: Snapshot,
+): Snapshot {
+  const documents = new Map<string, OpenApiDocument>();
+  const files: Record<string, string> = {};
+  for (const [path, doc] of current) {
+    const merged = appendDocument(doc, base?.documents.get(path));
+    documents.set(path, merged);
+    files[path] = digest(merged);
+  }
+  const families: Record<string, FamilyBaseline> = structuredClone(base?.doc.families ?? {});
+  const group = (family: string, major: number) =>
+    (families[`${family}/v${major}`] ??= {
+      family,
+      major,
+      lifecycle: "published",
+      schemas: {},
+      declarations: {},
+      fixtures: {},
+    });
+  for (const s of byKey(col.published, (s) => String(s.schema.$id))) {
+    const id = String(s.schema.$id);
+    const p = parseId(id);
+    if (!p || s.family === "bootstrap" || isTemplate(s.schema)) continue;
+    const g = group(p.family, p.major);
+    if (Object.hasOwn(g.schemas, id)) continue;
+    g.schemas[id] = { name: s.name, digest: digest(s.schema), schema: s.schema };
+    const fx = col.fixtures.get(id);
+    if (fx) g.fixtures[id] = fx;
+  }
+  for (const { declaration: d } of col.decls) {
+    const p = parseId(d.input);
+    if (!p || d.lifecycle === "draft") continue;
+    group(p.family, p.major).declarations[d.id] ??= {
+      id: d.id,
+      version: d.version,
+      lifecycle: d.lifecycle,
+      identity: d.identity,
+      input: d.input,
+      output: outputsOf(d),
+      ...(d.semantics !== undefined ? { semanticsDigest: digest(d.semantics) } : {}),
+    };
+  }
+  const events = { ...base?.doc.events };
+  for (const { type, version, data } of col.events) {
+    const envelope = col.envelopes.get(type);
+    if (!envelope) throw new Error(`missing envelope for ${type}`);
+    events[type] ??= { type, version, data, envelope };
+  }
+  return { documents, doc: { version: 1, compat: COMPAT_REL, http: HTTP, files, families, events } };
+}
+
+export function currentDocuments(root: string, col: Published) {
+  const docs = new Map<string, OpenApiDocument>();
+  for (const rel of HTTP) {
+    const path = join(DOCUMENTS, rel.slice("http/v1/".length));
+    const doc = readObject(join(root, path));
+    if (!isDocument(doc)) return path;
+    docs.set(rel, doc);
+  }
+  docs.set(COMPAT_REL, buildCompatDocument(col));
+  return docs;
+}
+
+export function writeBaselines(root: string): readonly string[] {
+  const col = collectPublished(root);
+  if (typeof col === "string") throw new Error(col);
+  const current = currentDocuments(root, col);
+  if (typeof current === "string") throw new Error(`missing or invalid ${current}`);
+  const dir = join(root, PUB);
+  const manifest = join(dir, BASELINE);
+  let seed: Snapshot | undefined;
+  if (existsSync(manifest)) {
+    const doc = readObject(manifest);
+    if (!isBaseline(doc)) throw new Error("invalid baseline manifest");
+    const documents = new Map<string, OpenApiDocument>();
+    for (const rel of DOCUMENT_PATHS) {
+      const old = readObject(join(dir, rel));
+      if (!isDocument(old) || digest(old) !== doc.files[rel]) throw new Error(`missing or modified ${rel}`);
+      documents.set(rel, old);
+    }
+    seed = { doc, documents };
+  }
+  const { doc, documents } = buildBaselines(col, current, seed);
+  for (const [rel, data] of documents) {
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    writeFileSync(join(dir, rel), formatJson(data, `${PUB}/${rel}`));
+  }
+  writeFileSync(manifest, formatJson(doc, `${PUB}/${BASELINE}`));
+  return [BASELINE, ...documents.keys()].map((rel) => `${PUB}/${rel}`).sort();
+}

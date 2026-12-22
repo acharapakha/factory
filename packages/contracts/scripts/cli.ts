@@ -4,7 +4,9 @@
 
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { writeBaselines } from "./baseline.ts";
 import { CHECKS, DOCUMENT_SOURCES, type Finding, formatFinding, runChecks } from "./checks.ts";
+import { compatCheck } from "./compat.ts";
 import { writeDocuments } from "./documents.ts";
 import { writeGenerated } from "./generate.ts";
 import { checkPack } from "./packs.ts";
@@ -20,6 +22,13 @@ const USAGE = `Usage: contracts <command> [options]
             [--only <check>]   one of: ${[...CHECKS.keys()].join(", ")}
             [--json]           print {"findings":[{check,rule,file,what,fix}]} instead
             [--root <dir>]     package to check (default: this package)
+  compat    Check compatibility against the base branch's published/ baseline (read via git)
+            [--base <ref>]     git ref to compare against (default: merge base with origin/main)
+            [--oasdiff <bin>]  path to the oasdiff binary (default: OASDIFF_BIN or oasdiff)
+            [--json]           print {"findings":[{check,rule,file,what,fix}]} instead
+            [--root <dir>]     package to check (default: this package)
+  baseline  Append newly published contracts (leaves frozen published/bootstrap/ untouched)
+            [--root <dir>]     package to baseline (default: this package)
 `;
 
 function fail(message: string): never {
@@ -35,6 +44,8 @@ async function main(argv: readonly string[]): Promise<void> {
         options: {
           mode: { type: "string" },
           only: { type: "string" },
+          base: { type: "string" },
+          oasdiff: { type: "string" },
           json: { type: "boolean", default: false },
           root: { type: "string", default: resolve(import.meta.dirname, "..") },
           help: { type: "boolean", short: "h", default: false },
@@ -58,6 +69,8 @@ async function main(argv: readonly string[]): Promise<void> {
       !dir ||
       extra.length !== 1 ||
       values.only !== undefined ||
+      values.base !== undefined ||
+      values.oasdiff !== undefined ||
       values.json ||
       (mode !== "authoring" && mode !== "activate")
     )
@@ -73,10 +86,14 @@ async function main(argv: readonly string[]): Promise<void> {
     return;
   }
   if (values.mode !== undefined) fail("--mode requires check-pack");
-  if (command !== "check" && command !== "generate") fail(`unknown command "${command}"\n${USAGE}`);
+  if (command !== "check" && command !== "generate" && command !== "compat" && command !== "baseline") {
+    fail(`unknown command "${command}"\n${USAGE}`);
+  }
   if (extra.length > 0) fail(`unexpected argument "${extra.join(" ")}"`);
   if (command === "generate") {
-    if (values.only !== undefined || values.json) fail("generate takes only --root");
+    if (values.only !== undefined || values.base !== undefined || values.oasdiff !== undefined || values.json) {
+      fail("generate takes only --root");
+    }
     try {
       workStates(values.root, true);
       const count = await writeGenerated(values.root);
@@ -88,6 +105,42 @@ async function main(argv: readonly string[]): Promise<void> {
     }
     return;
   }
+  if (command === "baseline") {
+    if (values.only !== undefined || values.base !== undefined || values.oasdiff !== undefined || values.json) {
+      fail("baseline takes only --root");
+    }
+    try {
+      const written = writeBaselines(values.root);
+      process.stdout.write(`contracts: wrote ${written.length} file(s) to published/\n`);
+    } catch (e) {
+      fail(e instanceof Error ? e.message : String(e));
+    }
+    return;
+  }
+  if (command === "compat") {
+    if (values.only !== undefined) fail("compat does not take --only");
+    let findings: readonly Finding[];
+    try {
+      findings = compatCheck(
+        values.root,
+        {
+          ...(values.oasdiff !== undefined ? { oasdiffBin: values.oasdiff } : {}),
+          ...(values.base !== undefined ? { baseRef: values.base } : {}),
+        },
+        (line) => (values.json ? process.stderr : process.stdout).write(`${line}\n`),
+      );
+    } catch (e) {
+      fail(e instanceof Error ? e.message : String(e));
+    }
+    if (values.json) {
+      process.stdout.write(`${JSON.stringify({ findings })}\n`);
+    } else {
+      for (const f of findings) process.stdout.write(`${formatFinding(f)}\n`);
+    }
+    process.exitCode = findings.length > 0 ? 1 : 0;
+    return;
+  }
+  if (values.oasdiff !== undefined || values.base !== undefined) fail("check does not take --oasdiff or --base");
   if (values.only !== undefined && !CHECKS.has(values.only)) {
     fail(`unknown check "${values.only}"; known: ${[...CHECKS.keys()].join(", ")}`);
   }
