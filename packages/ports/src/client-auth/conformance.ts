@@ -3,18 +3,25 @@ import assert from "node:assert/strict";
 import { Writable } from "node:stream";
 import { describe, test as nodeTest } from "node:test";
 import { inspect } from "node:util";
+import { credentialEncodings } from "../conformance/credential-encodings.ts";
 import type { ClientAuth, ClientAuthResult } from "./index.ts";
 
-type Success = "human" | "delegated" | "runOrigin";
-type Scenario = Success | "expired" | "missing" | "revoked" | "invalidRecord" | "unavailable";
-type Fixture = Readonly<{ now: () => number; expiresAt: number; token: string }>;
+type Success = "human" | "unverifiedHuman" | "relayedHuman" | "delegated" | "runOrigin";
+type Scenario = Success | "invalidToken" | "missing" | "revoked" | "invalidRecord" | "unavailable";
+type Fixture = Readonly<{ now: () => number; expiresAt: number; token: string; requestToken: string }>;
 type OwnerChannel = Readonly<{ verifiedOwnerChannel: boolean }>;
 
 const TOKEN = "client-auth-conformance-canary-8d16b432";
+const WRONG_TOKEN = `${TOKEN}-wrong`;
+const TOKEN_FORMS = [TOKEN, WRONG_TOKEN].flatMap((token) => credentialEncodings(Buffer.from(token)));
 const EXPIRES_AT = 1_000;
 
 function assertNoToken(text: string, where: string): void {
-  assert.ok(!text.includes(TOKEN), `client auth disclosed a bearer token in ${where}`);
+  const joinedBytes = text.replace(/(?<=\d),\s+(?=\d)/g, ",");
+  assert.ok(
+    !TOKEN_FORMS.some((form) => text.includes(form) || joinedBytes.includes(form)),
+    `client auth disclosed a bearer token in ${where}`,
+  );
 }
 
 function checkValue(value: unknown, where: string): void {
@@ -22,15 +29,23 @@ function checkValue(value: unknown, where: string): void {
     inspect(value, {
       customInspect: false,
       depth: null,
+      getters: true,
       showHidden: true,
       maxArrayLength: null,
       maxStringLength: null,
     }),
     where,
   );
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    assert.fail(`client auth produced ${where} that could not be serialized as JSON`);
+  }
+  assertNoToken(json ?? "", where);
 }
 
-/** Bind the synthetic token and login fixture to the request, omitting the token for the missing case. */
+/** Seed the login for token and bind the request with requestToken. Omit the login for the missing case. */
 export function clientAuthConformance<P extends OwnerChannel>(
   label: string,
   open: (scenario: Scenario, fixture: Fixture) => ClientAuth<P> | Promise<ClientAuth<P>>,
@@ -69,7 +84,8 @@ export function clientAuthConformance<P extends OwnerChannel>(
     }
 
     function bind(scenario: Scenario, now = () => EXPIRES_AT - 1): Promise<ClientAuth<P>> {
-      return checked(() => open(scenario, { now, expiresAt: EXPIRES_AT, token: TOKEN }));
+      const requestToken = scenario === "invalidToken" ? WRONG_TOKEN : TOKEN;
+      return checked(() => open(scenario, { now, expiresAt: EXPIRES_AT, token: TOKEN, requestToken }));
     }
 
     async function authenticate(auth: ClientAuth<P>): Promise<ClientAuthResult<P>> {
@@ -85,6 +101,8 @@ export function clientAuthConformance<P extends OwnerChannel>(
         assert.equal(result.value.verifiedOwnerChannel, true, "human owner channel was lost");
       } else {
         assert.equal(result.value.verifiedOwnerChannel, false, `${scenario} caller returned as the verified owner`);
+      }
+      if (scenario === "delegated" || scenario === "runOrigin") {
         const other = scenario === "delegated" ? "runOrigin" : "delegated";
         assert.notDeepEqual(result.value, samples[other], "delegated and run-origin principals must be distinct");
       }
@@ -93,6 +111,8 @@ export function clientAuthConformance<P extends OwnerChannel>(
 
     const successes: readonly (readonly [Success, string])[] = [
       ["human", "a human login preserves the verified identity and session"],
+      ["unverifiedHuman", "a human login alone does not verify owner authorship"],
+      ["relayedHuman", "a relay cannot verify owner authorship"],
       ["delegated", "delegation preserves both the originating identity and the intermediary"],
       ["runOrigin", "a run origin survives client mediation"],
     ];
@@ -105,13 +125,30 @@ export function clientAuthConformance<P extends OwnerChannel>(
     // Why: a login ceases to authenticate at the expiry boundary.
     test("one login expires at the boundary", async () => {
       let now = EXPIRES_AT - 1;
-      const auth = await bind("expired", () => now);
+      const auth = await bind("human", () => now);
       assertSuccess(await authenticate(auth), "human");
       now = EXPIRES_AT;
       assert.deepEqual(await authenticate(auth), { ok: false, error: "unauthenticated" });
     });
 
+    for (const [name, clock] of [
+      ["negative infinity", () => -Infinity],
+      ["positive infinity", () => Infinity],
+      ["NaN", () => NaN],
+      [
+        "a throw",
+        () => {
+          throw new Error("clock failed");
+        },
+      ],
+    ] as const) {
+      test(`client auth reports an unavailable clock on ${name}`, async () => {
+        assert.deepEqual(await authenticate(await bind("human", clock)), { ok: false, error: "unavailable" });
+      });
+    }
+
     for (const [scenario, name] of [
+      ["invalidToken", "a wrong bearer token"],
       ["missing", "a missing login"],
       ["revoked", "a revoked login"],
       ["invalidRecord", "an invalid stored record"],

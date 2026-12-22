@@ -60,6 +60,11 @@ const invalidPrincipals = [
     { ...human, origin: "connector" },
   ],
   [
+    "a connector actor claiming verified owner authorship",
+    "only a human actor can attest owner authorship",
+    { ...human, actor: { ...human.actor, kind: "connector" } },
+  ],
+  [
     "delegated owner authorship",
     "delegation preserves the originating principal",
     { ...human, actor: { ...human.actor, onBehalfOf: "another-person" } },

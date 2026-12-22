@@ -6,16 +6,28 @@ const fault = process.env.CLIENT_AUTH_FAULT;
 const human = { id: "human", verifiedOwnerChannel: true };
 const samples = {
   human: fault === "invalid principal" ? { ...human, id: "" } : human,
+  unverifiedHuman: { id: "unverified human", verifiedOwnerChannel: false },
+  relayedHuman: { id: "relayed human", verifiedOwnerChannel: false },
   delegated: { id: "delegate", verifiedOwnerChannel: fault === "delegated owner" },
   runOrigin: { id: "run origin", verifiedOwnerChannel: fault === "run-origin owner" },
 };
 
 clientAuthConformance(
   "stand-in",
-  (scenario, { now, expiresAt, token }) => {
+  (scenario, { now, expiresAt, token, requestToken }) => {
     const success = (value: Principal): ClientAuthResult<Principal> => ({ ok: true, value });
     const refused = { ok: false, error: "unauthenticated" } as const;
+    const unavailable = { ok: false, error: "unavailable" } as const;
+    const clock = () => {
+      if (fault === "broken clock") return now();
+      try {
+        return now();
+      } catch {
+        return NaN;
+      }
+    };
     if (fault === "stdout" && scenario === "human") console.log(token);
+    if (fault === "base64" && scenario === "human") console.log(Buffer.from(token).toString("base64"));
     return {
       async authenticate() {
         switch (scenario) {
@@ -23,20 +35,25 @@ clientAuthConformance(
           case "revoked":
           case "invalidRecord":
             return fault === scenario ? success(human) : refused;
-          case "expired":
-            return fault === "expiry" || now() < expiresAt ? success(human) : refused;
           case "unavailable":
-            return { ok: false, error: "unavailable" };
+            return unavailable;
           case "human":
             if (fault === "stderr") process.stderr.write(token);
             if (fault === "thrown error") throw new Error("failed", { cause: new Error(token) });
             if (fault === "result") {
-              return Object.defineProperty(success(human), "token", { value: token });
+              return Object.defineProperty(success(human), "token", { get: () => new Uint8Array(Buffer.from(token)) });
             }
-            return success(samples.human);
-          default:
-            return success(samples[scenario]);
+            break;
         }
+        if (fault !== "accepts any token" && requestToken !== token) return refused;
+        const time = clock();
+        if (fault !== "broken clock" && !Number.isFinite(time)) return unavailable;
+        if (fault !== "expiry" && !(time < expiresAt)) return refused;
+        const principal = scenario === "invalidToken" ? samples.human : samples[scenario];
+        if (fault === "every human is an owner" && (scenario === "unverifiedHuman" || scenario === "relayedHuman")) {
+          return success({ ...principal, verifiedOwnerChannel: true });
+        }
+        return success(principal);
       },
     };
   },

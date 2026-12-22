@@ -1,7 +1,10 @@
 import { type ClientPrincipal, validateClientPrincipal } from "@acharapakha/factory-contracts";
 import type { ClientAuth, ClientAuthResult } from "@acharapakha/factory-ports/client-auth";
 
-type Login = Readonly<{ principal: unknown; expiresAt: number; revoked?: boolean }> | "unavailable" | undefined;
+type Login =
+  | Readonly<{ principal: unknown; expiresAt: number; token: string; requestToken: string; revoked?: boolean }>
+  | "unavailable"
+  | undefined;
 
 /** A request-bound fake over a synthetic login, with expiry in clock milliseconds. */
 export class FakeClientAuth implements ClientAuth<ClientPrincipal> {
@@ -15,7 +18,12 @@ export class FakeClientAuth implements ClientAuth<ClientPrincipal> {
 
   async authenticate(): Promise<ClientAuthResult<ClientPrincipal>> {
     if (this.#login === "unavailable") return { ok: false, error: "unavailable" };
-    if (typeof this.#login !== "object" || this.#login === null || this.#login.revoked === true) {
+    if (
+      typeof this.#login !== "object" ||
+      this.#login === null ||
+      this.#login.revoked === true ||
+      this.#login.requestToken !== this.#login.token
+    ) {
       return { ok: false, error: "unauthenticated" };
     }
 
