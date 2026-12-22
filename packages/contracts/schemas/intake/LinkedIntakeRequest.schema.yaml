@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:intake:LinkedIntakeRequest:1
+title: LinkedIntakeRequest
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of intake.admitLinked.v1: admit one node of a verified publication as an intake once its blockers close. The intake ID keeps a repeated admission one admission.
+type: object
+additionalProperties: false
+required: [projectId, publicationId, nodeId, intakeId]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  publicationId: { $ref: "urn:factory:common:Id:1" }
+  nodeId: { $ref: "urn:factory:common:Id:1" }
+  intakeId: { $ref: "urn:factory:common:Id:1" }
+  sourceItemId: { $ref: "urn:factory:common:ItemId:1" }

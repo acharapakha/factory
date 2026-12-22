@@ -1,0 +1,72 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:OwnerCommand:1
+title: OwnerCommand
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The Update pipeline.ownerCommand.v1: a closed union of the owner's controls over an item. commandKey is the scoped command identity (the UUIDv5 over the whole receipt key) and the Update ID, so a repeated delivery is one command, also after continue-as-new.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, commandKey, itemId]
+    properties:
+      variant: { const: pause }
+      commandKey: { type: string, format: uuid }
+      itemId: { $ref: "urn:factory:common:ItemId:1" }
+      expectedRevision: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, commandKey, itemId]
+    properties:
+      variant: { const: resume }
+      commandKey: { type: string, format: uuid }
+      itemId: { $ref: "urn:factory:common:ItemId:1" }
+      expectedRevision: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, commandKey, itemId]
+    properties:
+      variant: { const: cancel }
+      commandKey: { type: string, format: uuid }
+      itemId: { $ref: "urn:factory:common:ItemId:1" }
+      expectedRevision: { $ref: "urn:factory:common:Id:1" }
+      reasonRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, commandKey, itemId]
+    properties:
+      variant: { const: stop }
+      commandKey: { type: string, format: uuid }
+      itemId: { $ref: "urn:factory:common:ItemId:1" }
+      expectedRevision: { $ref: "urn:factory:common:Id:1" }
+      reasonRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, commandKey, itemId, approvalId]
+    properties:
+      variant: { const: approve }
+      commandKey: { type: string, format: uuid }
+      itemId: { $ref: "urn:factory:common:ItemId:1" }
+      expectedRevision: { $ref: "urn:factory:common:Id:1" }
+      approvalId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, commandKey, itemId, messageId]
+    properties:
+      variant: { const: steer }
+      commandKey: { type: string, format: uuid }
+      itemId: { $ref: "urn:factory:common:ItemId:1" }
+      expectedRevision: { $ref: "urn:factory:common:Id:1" }
+      messageId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, commandKey, itemId, extensionKind, amount]
+    properties:
+      variant: { const: extend }
+      commandKey: { type: string, format: uuid }
+      itemId: { $ref: "urn:factory:common:ItemId:1" }
+      expectedRevision: { $ref: "urn:factory:common:Id:1" }
+      extensionKind: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+      amount: { type: integer, minimum: 1, maximum: 1000000 }

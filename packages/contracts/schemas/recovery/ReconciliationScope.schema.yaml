@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:recovery:ReconciliationScope:1
+title: ReconciliationScope
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of recovery.checkDivergence.v1: one reconciliation pass over a project, or over one item of it.
+type: object
+additionalProperties: false
+required: [projectId]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }

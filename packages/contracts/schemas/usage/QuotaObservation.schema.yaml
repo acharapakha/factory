@@ -1,0 +1,41 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:usage:QuotaObservation:1
+title: QuotaObservation
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The result of session.pollQuota.v1 and the input of usage.observe.v1: what one poll saw of a provider account, with its origin and measurement quality, or that the provider gave no quota reading. Accounting assigns the revision when it accepts it.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, provider, providerAccountRef, observedAt, origin, windows, measurementQuality, evidenceRef]
+    properties:
+      variant: { const: observed }
+      provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+      providerAccountRef: { $ref: "urn:factory:common:Id:1" }
+      observedAt: { $ref: "urn:factory:common:Instant:1" }
+      origin: { type: string, enum: [rpc, cli_command, stream] }
+      windows:
+        type: array
+        items:
+          type: object
+          additionalProperties: false
+          required: [kind, unit, limitReached]
+          properties:
+            kind: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$" }
+            remaining: { type: number, minimum: 0 }
+            unit: { type: string, enum: [percent, tokens, requests, unknown] }
+            resetsAt: { $ref: "urn:factory:common:Instant:1" }
+            limitReached: { type: boolean }
+      measurementQuality: { $ref: "urn:factory:usage:MeasurementQuality:1" }
+      evidenceRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, provider, providerAccountRef, observedAt]
+    properties:
+      variant: { const: unavailable }
+      provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+      providerAccountRef: { $ref: "urn:factory:common:Id:1" }
+      observedAt: { $ref: "urn:factory:common:Instant:1" }

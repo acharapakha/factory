@@ -1,0 +1,25 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:publication:PublicationDisposition:1
+title: PublicationDisposition
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The result of publication.readBack.v1: the created graph matches the plan exactly, or it does not, with the conflicting nodes and the evidence the owner reconciles.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, publicationId]
+    properties:
+      variant: { const: verified }
+      publicationId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, publicationId, conflictNodeIds, reconciliationEvidenceRef]
+    properties:
+      variant: { const: mismatch }
+      publicationId: { $ref: "urn:factory:common:Id:1" }
+      conflictNodeIds:
+        { type: array, minItems: 1, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+      reconciliationEvidenceRef: { $ref: "urn:factory:common:Id:1" }

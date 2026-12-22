@@ -1,0 +1,17 @@
+{
+  "value": {
+    "operationId": "op-1",
+    "operationKey": "op-0001",
+    "stepId": "s-1",
+    "scope": {
+      "projectId": "proj-1",
+      "itemId": "item-1"
+    },
+    "dispatchAttemptId": "da-1",
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 3
+    }
+  }
+}

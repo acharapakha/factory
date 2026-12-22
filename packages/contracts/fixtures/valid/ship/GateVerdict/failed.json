@@ -1,0 +1,7 @@
+{
+  "value": {
+    "variant": "failed",
+    "reasonCode": "out_of_scope",
+    "findingRefs": ["f-1"]
+  }
+}

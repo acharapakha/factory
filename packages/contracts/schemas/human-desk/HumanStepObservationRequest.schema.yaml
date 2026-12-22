@@ -1,0 +1,29 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:HumanStepObservationRequest:1
+title: HumanStepObservationRequest
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of humanDesk.observeStep.v1: look at a human step's external target, on a scheduled poll or on a connector webhook, which names its source event.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, stepId, scope, target, criteriaRef]
+    properties:
+      variant: { const: poll }
+      stepId: { $ref: "urn:factory:common:Id:1" }
+      scope: { $ref: "urn:factory:common:Scope:1" }
+      target: { $ref: "urn:factory:security:StepTarget:1" }
+      criteriaRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, stepId, scope, target, criteriaRef, sourceEventRef]
+    properties:
+      variant: { const: webhook }
+      stepId: { $ref: "urn:factory:common:Id:1" }
+      scope: { $ref: "urn:factory:common:Scope:1" }
+      target: { $ref: "urn:factory:security:StepTarget:1" }
+      criteriaRef: { $ref: "urn:factory:common:Id:1" }
+      sourceEventRef: { $ref: "urn:factory:common:Id:1" }

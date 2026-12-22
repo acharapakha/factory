@@ -1,0 +1,20 @@
+{
+  "value": {
+    "gateId": "gate-1",
+    "gateKind": "release",
+    "scope": {
+      "projectId": "proj-1",
+      "itemId": "item-1"
+    },
+    "steerListRef": "steer-1",
+    "contractAmendmentRefs": [],
+    "scopeReportRef": "scope-rep-1",
+    "labels": {
+      "untrusted": false,
+      "sensitive": false,
+      "uSources": [],
+      "sSources": []
+    }
+  },
+  "rejectedBy": "schema"
+}

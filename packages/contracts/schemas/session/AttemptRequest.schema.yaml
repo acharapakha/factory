@@ -1,0 +1,40 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:AttemptRequest:1
+title: AttemptRequest
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of session.fenceAttempt.v1: advance a run's fence for a new attempt, a stop, a revocation (with its fence reason) or a successor. The run token the bump mints stays out of workflow history.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, projectId, runId, attemptId]
+    properties:
+      variant: { const: new_attempt }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
+      runId: { $ref: "urn:factory:common:RunId:1" }
+      attemptId: { $ref: "urn:factory:common:AttemptId:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, projectId, runId]
+    properties:
+      variant: { const: stop }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
+      runId: { $ref: "urn:factory:common:RunId:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, projectId, runId, fenceReason]
+    properties:
+      variant: { const: revoke }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
+      runId: { $ref: "urn:factory:common:RunId:1" }
+      fenceReason: { type: string, enum: [revoked, contained, binding_removed] }
+  - type: object
+    additionalProperties: false
+    required: [variant, projectId, runId]
+    properties:
+      variant: { const: successor }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
+      runId: { $ref: "urn:factory:common:RunId:1" }

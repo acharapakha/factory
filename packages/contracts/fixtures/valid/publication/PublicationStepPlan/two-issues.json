@@ -1,0 +1,37 @@
+{
+  "value": {
+    "publicationId": "pub-1",
+    "operationKey": "op-pub-1",
+    "steps": [
+      {
+        "variant": "issue",
+        "stepKey": "s1",
+        "nodeId": "node-1",
+        "dependsOn": []
+      },
+      {
+        "variant": "issue",
+        "stepKey": "s2",
+        "nodeId": "node-2",
+        "dependsOn": []
+      },
+      {
+        "variant": "relation",
+        "stepKey": "s3",
+        "edgeId": "edge-1",
+        "dependsOn": ["s1", "s2"]
+      },
+      {
+        "variant": "read_back",
+        "stepKey": "s4",
+        "dependsOn": ["s3"]
+      },
+      {
+        "variant": "open_barrier",
+        "stepKey": "s5",
+        "nodeId": "node-2",
+        "dependsOn": ["s4"]
+      }
+    ]
+  }
+}

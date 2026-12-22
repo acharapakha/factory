@@ -1,0 +1,33 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:GateVerdict:1
+title: GateVerdict
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The result of gate.assess.v1: the gate passed, failed with a reason code, or needs the owner (an advisory-only assessment of tainted input, an abstention, a single voter or a disagreement).
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, findingRefs]
+    properties:
+      variant: { const: passed }
+      findingRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+      ballotSetRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, reasonCode, findingRefs]
+    properties:
+      variant: { const: failed }
+      reasonCode: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+      findingRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+      ballotSetRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, reason, approvalScopeRef]
+    properties:
+      variant: { const: owner_required }
+      reason: { type: string, enum: [tainted_advisory, abstention, single_voter, disagreement] }
+      approvalScopeRef: { $ref: "urn:factory:common:Id:1" }
+      ballotSetRef: { $ref: "urn:factory:common:Id:1" }

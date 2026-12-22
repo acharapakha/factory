@@ -1,0 +1,38 @@
+import type { ErrorObject } from "ajv";
+import type { AssemblyReceipt } from "../types/session/AssemblyReceipt.ts";
+import type { AttemptRequest } from "../types/session/AttemptRequest.ts";
+import type { JournalRef } from "../types/session/JournalRef.ts";
+import type { JournalRequest } from "../types/session/JournalRequest.ts";
+import type { MailboxWakeup } from "../types/session/MailboxWakeup.ts";
+import type { ProvisionDisposition } from "../types/session/ProvisionDisposition.ts";
+import type { QuotaPollRequest } from "../types/session/QuotaPollRequest.ts";
+import type { RunFence } from "../types/session/RunFence.ts";
+import type { RunOutcome } from "../types/session/RunOutcome.ts";
+import type { RunStart } from "../types/session/RunStart.ts";
+import type { TurnAbandonDisposition } from "../types/session/TurnAbandonDisposition.ts";
+import type { TurnAbandonRequest } from "../types/session/TurnAbandonRequest.ts";
+import type { TurnExecution } from "../types/session/TurnExecution.ts";
+import type { TurnExecutionResult } from "../types/session/TurnExecutionResult.ts";
+import type { TurnReservationRequest } from "../types/session/TurnReservationRequest.ts";
+
+/** A standalone Ajv validator: a type guard that leaves its errors on the function. */
+interface Validator<T> {
+  (data: unknown): data is T;
+  errors?: ErrorObject[] | null;
+}
+
+export declare const validateAssemblyReceipt: Validator<AssemblyReceipt>;
+export declare const validateAttemptRequest: Validator<AttemptRequest>;
+export declare const validateJournalRef: Validator<JournalRef>;
+export declare const validateJournalRequest: Validator<JournalRequest>;
+export declare const validateMailboxWakeup: Validator<MailboxWakeup>;
+export declare const validateProvisionDisposition: Validator<ProvisionDisposition>;
+export declare const validateQuotaPollRequest: Validator<QuotaPollRequest>;
+export declare const validateRunFence: Validator<RunFence>;
+export declare const validateRunOutcome: Validator<RunOutcome>;
+export declare const validateRunStart: Validator<RunStart>;
+export declare const validateTurnAbandonDisposition: Validator<TurnAbandonDisposition>;
+export declare const validateTurnAbandonRequest: Validator<TurnAbandonRequest>;
+export declare const validateTurnExecution: Validator<TurnExecution>;
+export declare const validateTurnExecutionResult: Validator<TurnExecutionResult>;
+export declare const validateTurnReservationRequest: Validator<TurnReservationRequest>;

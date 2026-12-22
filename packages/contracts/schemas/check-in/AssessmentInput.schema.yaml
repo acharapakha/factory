@@ -1,0 +1,30 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:check-in:AssessmentInput:1
+title: AssessmentInput
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of checkIn.assess.v1: the trigger that fired and the run's own report for it, if any. An absent report is itself an input to the assessment.
+type: object
+additionalProperties: false
+required: [projectId, itemId, triggerId, trigger]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  triggerId: { $ref: "urn:factory:common:Id:1" }
+  trigger:
+    type: string
+    enum:
+      [
+        every_turns,
+        every_minutes,
+        same_failure_repeats,
+        spend_fraction,
+        no_answer,
+        box_reached,
+        depth_exceeded,
+        forbidden_config_write,
+      ]
+  report: { $ref: "urn:factory:tools:CheckInReport:1" }
+  askId: { $ref: "urn:factory:common:Id:1" }

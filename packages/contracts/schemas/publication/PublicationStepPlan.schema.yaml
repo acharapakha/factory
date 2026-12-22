@@ -1,0 +1,55 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:publication:PublicationStepPlan:1
+title: PublicationStepPlan
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The result of publication.plan.v1: the recorded step plan that publication advances under its stable identity. A relation step names its edge; an issue or barrier step names its node.
+type: object
+additionalProperties: false
+required: [publicationId, operationKey, steps]
+properties:
+  publicationId: { $ref: "urn:factory:common:Id:1" }
+  operationKey: { $ref: "urn:factory:common:Id:1" }
+  steps:
+    type: array
+    minItems: 1
+    items:
+      type: object
+      discriminator: { propertyName: variant }
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [variant, stepKey, nodeId, dependsOn]
+          properties:
+            variant: { const: issue }
+            stepKey: { $ref: "urn:factory:common:Id:1" }
+            nodeId: { $ref: "urn:factory:common:Id:1" }
+            dependsOn:
+              { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+        - type: object
+          additionalProperties: false
+          required: [variant, stepKey, edgeId, dependsOn]
+          properties:
+            variant: { const: relation }
+            stepKey: { $ref: "urn:factory:common:Id:1" }
+            edgeId: { $ref: "urn:factory:common:Id:1" }
+            dependsOn:
+              { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+        - type: object
+          additionalProperties: false
+          required: [variant, stepKey, dependsOn]
+          properties:
+            variant: { const: read_back }
+            stepKey: { $ref: "urn:factory:common:Id:1" }
+            dependsOn:
+              { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+        - type: object
+          additionalProperties: false
+          required: [variant, stepKey, nodeId, dependsOn]
+          properties:
+            variant: { const: open_barrier }
+            stepKey: { $ref: "urn:factory:common:Id:1" }
+            nodeId: { $ref: "urn:factory:common:Id:1" }
+            dependsOn:
+              { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }

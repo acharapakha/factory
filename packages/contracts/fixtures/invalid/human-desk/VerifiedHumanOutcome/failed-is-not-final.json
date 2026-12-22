@@ -1,0 +1,8 @@
+{
+  "value": {
+    "variant": "failed",
+    "stepId": "hs-1",
+    "reason": "item_cancelled"
+  },
+  "rejectedBy": "schema"
+}

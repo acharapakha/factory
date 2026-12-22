@@ -1,0 +1,20 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "status": "complete",
+    "entries": [
+      {
+        "variant": "committed",
+        "evidenceId": "ev-1",
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      {
+        "variant": "rejected",
+        "evidenceId": "ev-2",
+        "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "rule": "attempt_superseded"
+      }
+    ]
+  }
+}

@@ -1,7 +1,10 @@
 import type { ErrorObject } from "ajv";
+import type { AdmissionAssessment } from "../types/intake/AdmissionAssessment.ts";
 import type { AdmissionResult } from "../types/intake/AdmissionResult.ts";
 import type { IngressResult } from "../types/intake/IngressResult.ts";
 import type { IntakeRecord } from "../types/intake/IntakeRecord.ts";
+import type { IntakeRef } from "../types/intake/IntakeRef.ts";
+import type { LinkedIntakeRequest } from "../types/intake/LinkedIntakeRequest.ts";
 import type { SourceEvent } from "../types/intake/SourceEvent.ts";
 import type { SourceObject } from "../types/intake/SourceObject.ts";
 
@@ -11,8 +14,11 @@ interface Validator<T> {
   errors?: ErrorObject[] | null;
 }
 
+export declare const validateAdmissionAssessment: Validator<AdmissionAssessment>;
 export declare const validateAdmissionResult: Validator<AdmissionResult>;
 export declare const validateIngressResult: Validator<IngressResult>;
 export declare const validateIntakeRecord: Validator<IntakeRecord>;
+export declare const validateIntakeRef: Validator<IntakeRef>;
+export declare const validateLinkedIntakeRequest: Validator<LinkedIntakeRequest>;
 export declare const validateSourceEvent: Validator<SourceEvent>;
 export declare const validateSourceObject: Validator<SourceObject>;

@@ -1,0 +1,20 @@
+{
+  "value": {
+    "variant": "bound",
+    "batchId": "batch-1",
+    "logicalTurn": {
+      "projectId": "proj-1",
+      "assignmentId": "asg-1",
+      "logicalTurnSeq": 7
+    },
+    "deliveryIds": [],
+    "possiblySeen": false,
+    "refused": [
+      {
+        "deliveryId": "dl-3",
+        "rule": "expired"
+      }
+    ]
+  },
+  "rejectedBy": "schema"
+}

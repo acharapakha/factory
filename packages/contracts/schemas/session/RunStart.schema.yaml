@@ -1,0 +1,26 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:RunStart:1
+title: RunStart
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input that starts the child workflow session.RunWorkflow.v1 for one run of an assignment: its place in the item, its provider binding and its stage runtime. A successor run names its predecessor and why it follows it.
+type: object
+additionalProperties: false
+required: [projectId, itemId, traversalId, assignmentId, runId, provider, profileId, stageRuntime]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  traversalId: { $ref: "urn:factory:common:Id:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  profileId: { $ref: "urn:factory:common:Id:1" }
+  stageRuntime: { $ref: "urn:factory:releases:StageRuntime:1" }
+  predecessor:
+    type: object
+    additionalProperties: false
+    required: [runId, reason]
+    properties:
+      runId: { $ref: "urn:factory:common:RunId:1" }
+      reason: { type: string, enum: [redirect, failover, revoke, resume] }

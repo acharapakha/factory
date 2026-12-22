@@ -1,5 +1,8 @@
 import type { ErrorObject } from "ajv";
 import type { MeasurementQuality } from "../types/usage/MeasurementQuality.ts";
+import type { ObservationDisposition } from "../types/usage/ObservationDisposition.ts";
+import type { QuotaObservation } from "../types/usage/QuotaObservation.ts";
+import type { QuotaQuery } from "../types/usage/QuotaQuery.ts";
 import type { QuotaState } from "../types/usage/QuotaState.ts";
 import type { SpendRollup } from "../types/usage/SpendRollup.ts";
 import type { SpendTotal } from "../types/usage/SpendTotal.ts";
@@ -13,6 +16,9 @@ interface Validator<T> {
 }
 
 export declare const validateMeasurementQuality: Validator<MeasurementQuality>;
+export declare const validateObservationDisposition: Validator<ObservationDisposition>;
+export declare const validateQuotaObservation: Validator<QuotaObservation>;
+export declare const validateQuotaQuery: Validator<QuotaQuery>;
 export declare const validateQuotaState: Validator<QuotaState>;
 export declare const validateSpendRollup: Validator<SpendRollup>;
 export declare const validateSpendTotal: Validator<SpendTotal>;

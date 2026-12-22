@@ -1,0 +1,9 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "publicationId": "pub-1",
+    "intakeId": "in-2",
+    "sourceItemId": "item-1"
+  },
+  "rejectedBy": "schema"
+}

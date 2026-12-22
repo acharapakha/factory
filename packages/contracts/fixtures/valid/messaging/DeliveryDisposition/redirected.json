@@ -1,0 +1,9 @@
+{
+  "value": {
+    "variant": "redirected",
+    "deliveryId": "dl-1",
+    "successorDeliveryId": "dl-9",
+    "resolvedRunId": "run-3",
+    "successorChain": ["run-2", "run-3"]
+  }
+}

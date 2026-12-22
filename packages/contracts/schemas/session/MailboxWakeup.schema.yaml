@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:MailboxWakeup:1
+title: MailboxWakeup
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The signal session.mailboxReady.v1: identifiers of the mailbox that has work, never content or authority.
+type: object
+additionalProperties: false
+required: [projectId, recipientAssignmentId]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  recipientAssignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  eventId: { $ref: "urn:factory:common:Id:1" }

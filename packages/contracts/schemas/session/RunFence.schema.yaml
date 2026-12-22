@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:RunFence:1
+title: RunFence
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The signal session.runFenced.v1: fence the receiving run because its release was revoked, its run was contained, or its binding was removed with stop_now. The workflow ID names the run; causeRef names the revocation, containment or settings change.
+type: object
+additionalProperties: false
+required: [reason]
+properties:
+  reason: { type: string, enum: [revoked, contained, binding_removed] }
+  causeRef: { $ref: "urn:factory:common:Id:1" }

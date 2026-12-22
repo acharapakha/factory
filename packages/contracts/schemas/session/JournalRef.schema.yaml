@@ -1,0 +1,30 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:JournalRef:1
+title: JournalRef
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The result of session.readJournal.v1 and the input of recovery.ingestJournal.v1: a journal found, by reference and digest, or missing. kind says whether it is the runner's turn journal or the gateway's evidence journal, which the design names with one type.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, kind, projectId, runId, journalId, digest]
+    properties:
+      variant: { const: found }
+      kind: { type: string, enum: [turn, evidence] }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
+      runId: { $ref: "urn:factory:common:RunId:1" }
+      logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+      journalId: { $ref: "urn:factory:common:Id:1" }
+      digest: { $ref: "urn:factory:common:Digest:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, kind, projectId, runId]
+    properties:
+      variant: { const: missing }
+      kind: { type: string, enum: [turn, evidence] }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
+      runId: { $ref: "urn:factory:common:RunId:1" }
+      logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }

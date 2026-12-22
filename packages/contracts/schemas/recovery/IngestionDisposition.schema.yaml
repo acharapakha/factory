@@ -1,0 +1,42 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:recovery:IngestionDisposition:1
+title: IngestionDisposition
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The result of recovery.ingestJournal.v1: each journal entry committed, in conflict, or rejected by a named rule (such as attempt_superseded); incomplete while ingestion cannot finish, so the turn commit waits.
+type: object
+additionalProperties: false
+required: [projectId, status, entries]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  status: { type: string, enum: [complete, incomplete] }
+  entries:
+    type: array
+    items:
+      type: object
+      discriminator: { propertyName: variant }
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [variant, evidenceId, digest]
+          properties:
+            variant: { const: committed }
+            evidenceId: { $ref: "urn:factory:common:Id:1" }
+            digest: { $ref: "urn:factory:common:Digest:1" }
+        - type: object
+          additionalProperties: false
+          required: [variant, evidenceId, digest]
+          properties:
+            variant: { const: conflict }
+            evidenceId: { $ref: "urn:factory:common:Id:1" }
+            digest: { $ref: "urn:factory:common:Digest:1" }
+        - type: object
+          additionalProperties: false
+          required: [variant, evidenceId, digest, rule]
+          properties:
+            variant: { const: rejected }
+            evidenceId: { $ref: "urn:factory:common:Id:1" }
+            digest: { $ref: "urn:factory:common:Digest:1" }
+            rule: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }

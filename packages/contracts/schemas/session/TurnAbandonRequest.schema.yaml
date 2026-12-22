@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:TurnAbandonRequest:1
+title: TurnAbandonRequest
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of session.abandonTurn.v1: move a reserved turn to abandoned under the current fence, for the event that ends it. It writes only turns.
+type: object
+additionalProperties: false
+required: [logicalTurn, fence, event]
+properties:
+  logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+  fence: { $ref: "urn:factory:common:Fence:1" }
+  event: { type: string, enum: [nothing_presented, fresh_rehydration, failover_fresh_session, stop_or_cancel] }

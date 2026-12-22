@@ -1,0 +1,7 @@
+{
+  "value": {
+    "variant": "owner_required",
+    "reason": "tainted_advisory",
+    "approvalScopeRef": "as-1"
+  }
+}

@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:QuotaPollRequest:1
+title: QuotaPollRequest
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of session.pollQuota.v1 (host): poll one provider account's quota.
+type: object
+additionalProperties: false
+required: [provider, providerAccountRef]
+properties:
+  provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  providerAccountRef: { $ref: "urn:factory:common:Id:1" }

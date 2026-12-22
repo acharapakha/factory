@@ -1,0 +1,29 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:PolicyApprovalRequest:1
+title: PolicyApprovalRequest
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+description: >-
+  The input of approval.request.v1, after a policy decision: open an approval with a scope fixed when it opens, or attach a step to an existing approval. The authority context is never supplied by the caller.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, scope, authorizationRef, proposalRef, approvalScope]
+    properties:
+      variant: { const: open }
+      scope: { $ref: "urn:factory:common:Scope:1" }
+      authorizationRef: { $ref: "urn:factory:common:Id:1" }
+      proposalRef: { $ref: "urn:factory:common:Id:1" }
+      approvalScope: { $ref: "urn:factory:security:ApprovalScope:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, scope, authorizationRef, approvalId, operationKey, stepId]
+    properties:
+      variant: { const: attach }
+      scope: { $ref: "urn:factory:common:Scope:1" }
+      authorizationRef: { $ref: "urn:factory:common:Id:1" }
+      approvalId: { $ref: "urn:factory:common:Id:1" }
+      operationKey: { $ref: "urn:factory:common:Id:1" }
+      stepId: { $ref: "urn:factory:common:Id:1" }
