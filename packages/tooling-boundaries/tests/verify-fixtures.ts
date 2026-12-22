@@ -33,6 +33,8 @@ for (const fixture of [
   "fx-cowrite-table-drift",
   "fx-cowrite-undeclared",
   "fx-npm-alias-dep",
+  "fx-test-internal-beside-proof",
+  "fx-test-internal-from-proof",
   // The import forms and zones C3 must catch, each alone with its rule.
   "fx-domain-to-domain",
   "fx-type-only-feature",
