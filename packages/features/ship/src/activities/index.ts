@@ -1,0 +1,21 @@
+import { ActivityContractError, implementActivity, registerActivities } from "@acharapakha/factory-contracts";
+import { accept } from "./accept.ts";
+import { assess } from "./assess.ts";
+import type { GateHost } from "./bind.ts";
+import { planShip } from "./plan.ts";
+import type { ShipStore } from "./types.ts";
+
+export type { GateHost } from "./bind.ts";
+export type { AssessmentRecord, MergeSnapshot, ShipSnapshot, ShipSource, ShipStore } from "./types.ts";
+
+export function shipActivities(store: ShipStore, host: GateHost) {
+  return registerActivities([
+    implementActivity("gate.planShip.v1", async (input) => {
+      if (input.acceptedRevisionRef !== undefined)
+        throw new ActivityContractError("invalid_request", "gate.planShip.v1", ["acceptedRevisionRef"]);
+      return store.plan(input, (source) => planShip(input, source));
+    }),
+    implementActivity("gate.assess.v1", (input) => assess(store, host, input)),
+    implementActivity("gate.recordAccepted.v1", (input) => accept(store, input)),
+  ]);
+}
