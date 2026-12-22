@@ -2,6 +2,8 @@
 // executables, for the failures gitleaks itself cannot be made to show.
 
 import assert from "node:assert/strict";
+import type { ChildProcess } from "node:child_process";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,10 +37,22 @@ test("an engine that stops reading stdin and exits 0 fails the run", async () =>
   assert.equal(!result.ok && result.error.kind, "stdin-failed");
 });
 
-test("an engine that reads all of stdin and exits 0 succeeds with its output", async () => {
+test("the engine returns a private report and clears the stdout chunks", async (t) => {
   const engine = standIn("reads-all", "cat > /dev/null\necho '[]'");
+  const chunks: Buffer[] = [];
+  function observe(event: unknown) {
+    const child = (event as { process: ChildProcess }).process;
+    child.once("spawn", () => child.stdout?.on("data", (chunk: Buffer) => chunks.push(chunk)));
+  }
+  subscribe("child_process", observe);
+  t.after(() => {
+    unsubscribe("child_process", observe);
+  });
   const result = await runEngine(run(engine, new Uint8Array(4 * 1024 * 1024)));
-  assert.deepEqual(result.ok && result.value.toString("utf8"), "[]\n");
+  assert.ok(result.ok);
+  assert.equal(result.value.toString("utf8"), "[]\n");
+  assert.equal(result.value.buffer.byteLength, result.value.byteLength);
+  assert.deepEqual(Buffer.concat(chunks), Buffer.alloc(result.value.byteLength));
 });
 
 test("a non-zero exit fails the run", async () => {

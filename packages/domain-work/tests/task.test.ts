@@ -25,11 +25,15 @@ const ruleW: readonly WorkEffect[] = [
 // to ready on the answer, and finishes on the same run, so siblings are never starved by a long wait.
 test("a task waits on an answer holding nothing, then runs to done", () => {
   let state = step({ tag: "pending", assignmentId: task }, { type: "deps_satisfied" }).state;
+  assert.deepEqual(state, { tag: "ready", assignmentId: task, runId: null, linkedResume: null, leaseDenial: null });
   state = step(state, { type: "run_started", runId: run }).state;
   const waiting = step(state, { type: "ask_sent", askRef: "ask-1" });
   assert.deepEqual(waiting.state, { tag: "waiting_answer", assignmentId: task, runId: run, askRef: "ask-1" });
   const back = step(waiting.state, { type: "answer" });
-  assert.deepEqual(back, { state: { tag: "ready", assignmentId: task, runId: run, linkedResume: null }, effects: [] });
+  assert.deepEqual(back, {
+    state: { tag: "ready", assignmentId: task, runId: run, linkedResume: null, leaseDenial: null },
+    effects: [],
+  });
   state = step(back.state, { type: "run_started", runId: run }).state;
   const done = step(state, { type: "result_accepted", resultRef: "result-1" });
   assert.deepEqual(done.state, {
@@ -67,11 +71,57 @@ test("a queued lease records the wait-for edge", () => {
   ]);
 });
 
-// Why: the one exception to Rule W; a declared verification hold keeps the run's leases (the resource
-// under verification stays as it is) but still gives back the turn slot.
-test("a human step declared as a verification hold keeps the leases and releases the slot", () => {
+// Why: the verification step takes custody of run leases while the task releases its turn slot.
+test("a declared verification step takes custody of the run leases", () => {
   const next = step(running, { type: "human_step_opened", stepId: "step-1", verificationHold: true });
-  assert.deepEqual(next.effects, [{ kind: "release_turn_slot", assignmentId: task }]);
+  assert.deepEqual(next.state, {
+    tag: "waiting_human_step",
+    assignmentId: task,
+    runId: run,
+    stepId: "step-1",
+    verificationHold: true,
+  });
+  assert.deepEqual(next.effects, [
+    { kind: "release_turn_slot", assignmentId: task },
+    { kind: "hold_leases_for_verification", assignmentId: task, runId: run, stepId: "step-1" },
+  ]);
+});
+
+// Why: finishing or cancelling a verification step must release its workflow-held leases.
+test("leaving a verification step releases its leases on every exit", () => {
+  const waiting = step(running, { type: "human_step_opened", stepId: "step-1", verificationHold: true }).state;
+  for (const type of ["human_step_done", "human_step_cancelled", "task_cancelled"] as const) {
+    const result = step(waiting, { type });
+    assert.equal(result.state.tag, type === "task_cancelled" ? "cancelled" : "ready");
+    assert.deepEqual(
+      result.effects.filter((e) => e.kind === "release_verification_leases"),
+      [
+        {
+          kind: "release_verification_leases",
+          assignmentId: task,
+          stepId: "step-1",
+          reason: type === "task_cancelled" ? "task_cancelled" : "verification_done",
+        },
+      ],
+    );
+  }
+});
+
+// Why: the next run needs to know which resource was denied and why before requesting it again.
+test("a lease denial wakes the queued task with the resource and reason", () => {
+  const waiting = step(running, { type: "lease_queued", resourceRef: "db-1" }).state;
+  for (const reasonCode of ["resource_retired", "wait_cycle"]) {
+    assert.deepEqual(step(waiting, { type: "lease_denied", reasonCode }), {
+      state: {
+        tag: "ready",
+        assignmentId: task,
+        runId: run,
+        linkedResume: null,
+        leaseDenial: { resourceRef: "db-1", reasonCode },
+      },
+      effects: [],
+    });
+  }
 });
 
 // Why: cancel reaches every child; from every state that accepts it, a cancelled task cancels its run
@@ -82,15 +132,15 @@ test("a cancel from every cancellable state cancels exactly the task's children"
   const cancelRun: WorkEffect = { kind: "cancel_run", runId: run };
   const cases: readonly [TaskState, readonly WorkEffect[]][] = [
     [{ tag: "pending", assignmentId: task }, []],
-    [{ tag: "ready", assignmentId: task, runId: null, linkedResume: null }, []],
-    [{ tag: "ready", ...withRun, linkedResume: null }, [cancelRun]],
+    [{ tag: "ready", assignmentId: task, runId: null, linkedResume: null, leaseDenial: null }, []],
+    [{ tag: "ready", ...withRun, linkedResume: null, leaseDenial: null }, [cancelRun]],
     [{ tag: "running", ...withRun }, [cancelRun]],
     [{ tag: "waiting_capacity", ...withRun }, [cancelRun]],
     [{ tag: "waiting_lease", ...withRun, resourceRef: "db-1" }, [cancelRun]],
     [{ tag: "waiting_answer", ...withRun, askRef: "ask-1" }, [cancelRun]],
     [{ tag: "waiting_approval", ...withRun, approvalRef: "approval-1" }, [cancelRun]],
     [
-      { tag: "waiting_human_step", ...withRun, stepId: "step-1" },
+      { tag: "waiting_human_step", ...withRun, stepId: "step-1", verificationHold: false },
       [cancelRun, { kind: "cancel_human_step", stepId: "step-1" }],
     ],
     [{ tag: "waiting_linked_item", ...withRun, linkedItemId: itemId("item-2") }, [cancelRun]],
@@ -118,8 +168,11 @@ test("every wake event returns its wait to ready on the same run", () => {
     [{ tag: "waiting_approval", ...withRun, approvalRef: "approval-1" }, { type: "approved" }],
     [{ tag: "waiting_approval", ...withRun, approvalRef: "approval-1" }, { type: "denied" }],
     [{ tag: "waiting_approval", ...withRun, approvalRef: "approval-1" }, { type: "expired" }],
-    [{ tag: "waiting_human_step", ...withRun, stepId: "step-1" }, { type: "human_step_done" }],
-    [{ tag: "waiting_human_step", ...withRun, stepId: "step-1" }, { type: "human_step_cancelled" }],
+    [{ tag: "waiting_human_step", ...withRun, stepId: "step-1", verificationHold: false }, { type: "human_step_done" }],
+    [
+      { tag: "waiting_human_step", ...withRun, stepId: "step-1", verificationHold: false },
+      { type: "human_step_cancelled" },
+    ],
     [{ tag: "waiting_quota", ...withRun }, { type: "quota_reset" }],
     [{ tag: "waiting_quota", ...withRun }, { type: "failover_decided" }],
     [{ tag: "waiting_credential", ...withRun }, { type: "credential_provided" }],
@@ -128,7 +181,7 @@ test("every wake event returns its wait to ready on the same run", () => {
   for (const [state, event] of wakes) {
     assert.deepEqual(
       step(state, event),
-      { state: { tag: "ready", ...withRun, linkedResume: null }, effects: [] },
+      { state: { tag: "ready", ...withRun, linkedResume: null, leaseDenial: null }, effects: [] },
       `${event.type} in ${state.tag}`,
     );
   }
@@ -150,6 +203,7 @@ test("a linked item's outcome resumes, supersedes or fails the waiting task", ()
     assignmentId: task,
     runId: run,
     linkedResume: { criteriaRef: "c-2", inputRefs: ["input-1", "input-2"] },
+    leaseDenial: null,
   });
   assert.deepEqual(step(waiting, { type: "linked_superseded", by: [itemId("item-3")] }).state, {
     tag: "done",

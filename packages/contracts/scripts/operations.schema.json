@@ -38,6 +38,7 @@
           "status": { "type": "integer" },
           "inputSchemaId": { "$ref": "#/$defs/schemaId" },
           "outputSchemaId": { "$ref": "#/$defs/schemaId" },
+          "resultSchemaId": { "$ref": "#/$defs/schemaId" },
           "pending": { "const": true }
         }
       }
