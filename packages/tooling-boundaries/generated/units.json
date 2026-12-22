@@ -56,6 +56,12 @@
       "package": "@acharapakha/factory-platform-fault-hook"
     },
     {
+      "dir": "packages/platform-otel",
+      "kind": "platform",
+      "name": "otel",
+      "package": "@acharapakha/factory-platform-otel"
+    },
+    {
       "dir": "packages/platform-scan",
       "kind": "platform",
       "name": "scan",
