@@ -12,45 +12,43 @@ import { dirname, join, relative, sep } from "node:path";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
 import { renderAllowlists } from "./bundle.ts";
 import { callsDirs, renderCalls } from "./calls.ts";
-import { validCharters } from "./charter.ts";
-import { depcruiseConfig } from "./imports.ts";
+import { type CharterFrontMatter, validCharters } from "./charter.ts";
+import { type DepcruiseConfig, depcruiseConfig } from "./imports.ts";
 import { renderPurity } from "./purity.ts";
-import type { Unit } from "./workspace.ts";
+import { discover, type Unit } from "./workspace.ts";
 
 /** Where every generated file lives, from the workspace root. Nothing else is written there. */
 export const GENERATED_DIR = "packages/tooling-boundaries/generated";
 
-/**
- * The generated files, by path from the workspace root, rendered from the charters.
- * Only fields that later rules read go in, so a charter edit changes the output only
- * when the generated rules must change too.
- */
-export function render(root: string, units: readonly Unit[]): ReadonlyMap<string, string> {
+/** Every unit's charter, or a throw: a unit without a valid charter would silently drop out of every generated rule. */
+function allCharters(root: string, units: readonly Unit[]): ReadonlyMap<string, CharterFrontMatter> {
   const charters = validCharters(root, units);
-  // A unit without a valid charter would silently drop out of every generated rule.
   const invalid = units.filter((unit) => !charters.has(unit.dir)).map((unit) => unit.dir);
   if (invalid.length > 0)
     throw new Error(`no valid charter in ${invalid.join(", ")}; fix it first (check C1 names the problem)`);
-  const index = units.flatMap((unit) => {
-    const charter = charters.get(unit.dir);
-    if (charter === undefined) return [];
-    return [{ dir: unit.dir, kind: charter.kind, name: charter.name, package: unit.manifest.name ?? null }];
-  });
-  const document = {
-    generatedBy: "boundaries generate, from every CHARTER.md. Do not edit: run boundaries generate",
-    units: index,
-  };
-  const depcruise = {
-    generatedBy: document.generatedBy,
-    ...depcruiseConfig(units, charters),
-  };
-  return new Map([
-    [`${GENERATED_DIR}/units.json`, `${JSON.stringify(document, null, 2)}\n`],
-    [`${GENERATED_DIR}/depcruise.json`, `${JSON.stringify(depcruise, null, 2)}\n`],
-    ...renderPurity(),
-    ...renderAllowlists(units, charters),
-    ...renderCalls(units, charters),
-  ]);
+  return charters;
+}
+
+/**
+ * The generated files, by path from the workspace root, rendered from the charters.
+ * Only fields that later rules read go in, so a charter edit changes the output only
+ * when the generated rules must change too. Nothing that lists every unit is written:
+ * each new unit would change it, and parallel changes would conflict on it.
+ */
+export function render(root: string, units: readonly Unit[]): ReadonlyMap<string, string> {
+  const charters = allCharters(root, units);
+  return new Map([...renderPurity(), ...renderAllowlists(units, charters), ...renderCalls(units, charters)]);
+}
+
+/**
+ * C3's dependency-cruiser options and rules, built from the charters at call time as
+ * check C3 builds them, for running dependency-cruiser by hand (`.dependency-cruiser.cjs`).
+ * Throws while any unit lacks a valid charter.
+ */
+export function depcruiseRules(root: string): DepcruiseConfig {
+  const units = discover(root);
+  if (!units.ok) throw new Error(units.error);
+  return depcruiseConfig(units.value, allCharters(root, units.value));
 }
 
 /** Every path from the root down to `dir` that exists must be a real folder, not a symlink. */
