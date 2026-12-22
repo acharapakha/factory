@@ -21,20 +21,27 @@
       "value": {
         "variant": "inline",
         "data": {
-          "claim": "The tests pass on the branch.",
-          "refs": [
+          "variant": "claim",
+          "statement": "The tests pass on the branch.",
+          "basis": {
+            "variant": "reported"
+          },
+          "evidence": [
             {
-              "projectId": "proj-2",
-              "kind": "artifact",
-              "id": "art-1",
-              "schemaId": "urn:factory:common:Text:1",
-              "labels": {
-                "untrusted": true,
-                "sensitive": false,
-                "uSources": ["prov-9"],
-                "sSources": []
-              },
-              "provenanceRef": "prov-1"
+              "variant": "object",
+              "ref": {
+                "projectId": "proj-2",
+                "kind": "artifact",
+                "id": "art-1",
+                "schemaId": "urn:factory:common:Text:1",
+                "labels": {
+                  "untrusted": true,
+                  "sensitive": false,
+                  "uSources": ["prov-9"],
+                  "sSources": []
+                },
+                "provenanceRef": "prov-1"
+              }
             }
           ]
         }

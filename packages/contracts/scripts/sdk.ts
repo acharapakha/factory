@@ -106,16 +106,15 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
       use("../generated/index.ts", `type ${output}`);
       params.push(`${query}: ${output}["${query}"]`);
       path += `?${query}=\${${query}}`;
-      if (query === "depth") {
+      if (query === "depth" && field.type === "integer") {
         if (typeof field.minimum !== "number" || typeof field.maximum !== "number")
           throw new Error("Missing depth bounds");
         checks.push(`!Number.isInteger(depth) || depth < ${field.minimum} || depth > ${field.maximum}`);
-        bindings.push("result.depth === depth");
       } else {
-        if (!Array.isArray(field.enum)) throw new Error("Missing spend scopes");
-        checks.push(`!${JSON.stringify(field.enum)}.includes(scope)`);
-        bindings.push("result.scope === scope");
+        if (!Array.isArray(field.enum)) throw new Error(`Missing query choices for ${query}`);
+        checks.push(`!${JSON.stringify(field.enum)}.includes(${query})`);
       }
+      bindings.push(`result.${query} === ${query}`);
     }
     if (o.inputSchemaId && o.method === "GET") {
       const input = guard(o.inputSchemaId);
