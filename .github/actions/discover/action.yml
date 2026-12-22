@@ -5,8 +5,8 @@ description: >
   releases lists the publishable ones that have a build script.
   With "since" set (a pull request), packages holds only the affected ones: those with a
   changed file since that commit, plus every package that depends on them (pnpm's
-  "...[<since>]" filter). A changed file outside every package that could still change
-  a package's result (lockfile, root config, CI) selects all of them.
+  "...[<since>]" filter), plus contracts when pack files change. A changed file outside every
+  package that could still change a package's result (lockfile, root config, CI) selects all of them.
   Needs pnpm, jq and the "since" commit in the checkout.
 inputs:
   since:
@@ -69,7 +69,7 @@ runs:
           # package.json, tsconfig.base.json, .nvmrc, turbo.json, CI, a folder under packages/
           # that is not a package) can change every package, so it keeps the full matrix.
           # No "|| true" here: if listing the changed files fails, the step fails.
-          changed="$(git diff --name-only "$SINCE" HEAD)"
+          changed="$(git diff --name-only --no-renames "$SINCE" HEAD)"
           global="$(
             jq -rn --argjson packages "$packages" --arg changed "$changed" '
               ($packages | map(.dir + "/")) as $dirs
@@ -86,7 +86,11 @@ runs:
               pnpm -r ls --depth -1 --json --filter "...[$SINCE]" \
                 | jq -c --arg root "$root" '[.[] | select(.path != $root) | .name]'
             )"
-            packages="$(echo "$packages" | jq -c --argjson affected "$affected" '[.[] | select(.name as $n | $affected | index($n))]')"
+            # The contracts test checks all packs together. Packs declare no dependency on it.
+            packages="$(echo "$packages" | jq -c --argjson affected "$affected" --arg changed "$changed" '
+              ($changed | test("(^|\\n)packages/pack-[^/]+/")) as $pack_changed
+              | [.[] | select((.name as $n | $affected | index($n)) != null
+                             or ($pack_changed and .dir == "packages/contracts"))]')"
           fi
         fi
         echo "packages=$packages" >> "$GITHUB_OUTPUT"
