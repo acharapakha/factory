@@ -1,0 +1,29 @@
+{
+  "rejectedBy": "pack-preset-widening",
+  "value": {
+    "schemaVersion": 1,
+    "presetId": "supervised",
+    "description": "Require approval.",
+    "widenRelativeToSupervised": true,
+    "denyAllExternalWrites": false,
+    "egressProfile": "standard",
+    "policyValues": {
+      "project.ship_gate.policy": "always_ask",
+      "ci.tainted_mode": "after_approval",
+      "research.sensitive_web": "release",
+      "policy.research.mode": "code_first",
+      "policy.approval.t2_quorum_allowed": false,
+      "approvals.approver": "owner",
+      "taint.pinned_dependencies": "untrusted",
+      "secrets.on_detect": "quarantine"
+    },
+    "workSettingValues": {
+      "project.attach.interactive_allowed": true,
+      "project.intake.untrusted_comments": "quote_as_data"
+    },
+    "extraHardDeny": [],
+    "tierOverrides": {
+      "git_push": "T3"
+    }
+  }
+}

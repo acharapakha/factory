@@ -1,0 +1,6 @@
+{
+  "value": {
+    "session.tools": ["bad-name"]
+  },
+  "rejectedBy": "schema"
+}

@@ -2,7 +2,7 @@
 kind: testkit
 name: testkit
 purpose: "Test support: named fault points for crash fixtures and builders for lifecycle values."
-imports: [contracts, platform-fault-hook]
+imports: [contracts, platform-fault-hook, ports]
 external: []
 ---
 
@@ -14,7 +14,7 @@ Test support for the run lifecycle: arming one fault point of `platform-fault-ho
 
 - **Owns:** the `FACTORY_FAULTS` start check, its refusal outside `NODE_ENV=test`, the armed handler and its `SIGKILL` default (`src/faults.ts`); the builders (`src/builders/`).
 - **Does not own:** the point registry and the hook production code calls (`platform-fault-hook`), the wire shapes the builders fill (`contracts`), the crash fixtures and their expected outcomes (the suites that use this unit).
-- **May import:** `contracts`, `platform-fault-hook`. Dev-only: never a runtime dependency of anything (C9), so no production artifact can arm a point or kill a process.
+- **May import:** `contracts`, `platform-fault-hook`, `ports` (only a test that binds a port's value slots to the generated types). Dev-only: never a runtime dependency of anything (C9), so no production artifact can arm a point or kill a process.
 
 ## Interface
 

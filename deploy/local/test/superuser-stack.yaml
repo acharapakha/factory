@@ -1,0 +1,21 @@
+# Test fixture, layered over ../compose.yaml by upgrade.test.sh: the stack as it was before
+# the Postgres roles existed. Temporal owns nothing and connects as the superuser.
+#
+# It runs the Temporal minor before the first release this stack shipped with, so the
+# upgrade also applies a real schema migration to tables the superuser created. Keep it
+# on an older schema than compose.yaml: the test fails if there is nothing to migrate.
+services:
+  postgres-bootstrap:
+    entrypoint: ["true"]
+
+  temporal-schema:
+    image: temporalio/admin-tools:1.32.4@sha256:23566c9013ff7d89f9e6cb30c92361e2f34110ebb52d0236a56b75fe8bd4fc08
+    environment:
+      SQL_USER: ${POSTGRES_USER:-factory}
+      SQL_PASSWORD: ${POSTGRES_PASSWORD:-factory-dev-only}
+
+  temporal:
+    image: temporalio/server:1.32.4@sha256:2626fe0b9d50c6db7337f079442c9ac2ea2b141306d16ba4ed1645e73b8e2139
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-factory}
+      POSTGRES_PWD: ${POSTGRES_PASSWORD:-factory-dev-only}
