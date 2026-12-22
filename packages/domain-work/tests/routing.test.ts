@@ -4,17 +4,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { RequestIdentity, WorkDefinition } from "@acharapakha/factory-contracts";
+import * as work from "../src/index.ts";
 import {
   candidateEdges,
   type EdgeCounters,
+  type ResolvedRoutingOutcome,
   type RouteInput,
   route,
   type SpawnInput,
   spawnOnAsk,
+  type TraversalOutcome,
+  type TraversalSignals,
   type ValidWorkType,
   validateWorkType,
 } from "../src/index.ts";
-import { assignmentId, projectId, turnSeq } from "./ids.ts";
+import { assignmentId, itemId, projectId, turnSeq } from "./ids.ts";
 
 type Edge = WorkDefinition["edges"][number];
 
@@ -281,4 +285,154 @@ test("an edge named constructor is counted from zero and bounded by the limit", 
     decision: "escalate",
     reason: "max_transitions",
   });
+});
+
+const traversal = { itemId: itemId("item-1"), stageId: "build", traversalSeq: 1 };
+const passed: TraversalOutcome = { variant: "passed" };
+const finding = { findingId: "review", kind: "local_fix" } satisfies TraversalSignals["findings"][number];
+
+const outcomeCases: readonly {
+  why: string;
+  signals?: Partial<TraversalSignals>;
+  exitFindings?: readonly string[];
+  exitOutcome?: TraversalOutcome;
+  outcome: ResolvedRoutingOutcome["outcome"];
+  reason: string;
+}[] = [
+  {
+    why: "an unclassified exit finding takes precedence over a successful ship",
+    exitFindings: ["unknown"],
+    signals: { shipOperation: "complete" },
+    outcome: "escalated",
+    reason: "unclassified_finding",
+  },
+  {
+    why: "different classifications of one finding conflict even when redesign would otherwise dominate",
+    exitFindings: ["review"],
+    signals: { findings: [finding, { ...finding, kind: "systemic_redesign" }] },
+    outcome: "escalated",
+    reason: "conflicting_findings",
+  },
+  ...(
+    [
+      ["over_max_tasks", "plan_rejected_over_max_tasks"],
+      ["cyclic", "plan_rejected_cyclic"],
+      ["task_failed_after_retries", "task_failed_after_retries"],
+    ] satisfies readonly [Extract<TraversalOutcome, { variant: "failed" }>["reason"], string][]
+  ).map(([reason, expected]): (typeof outcomeCases)[number] => ({
+    why: `traversal failure ${reason} supersedes a successful ship`,
+    exitOutcome: { variant: "failed", reason },
+    signals: { shipOperation: "complete" },
+    outcome: "escalated",
+    reason: expected,
+  })),
+  {
+    why: "verified shipping takes precedence over an active remediation signal",
+    signals: { shipOperation: "complete", remediation: "still_active" },
+    outcome: "passed",
+    reason: "ship_verified",
+  },
+  {
+    why: "verified shipping conflicts with outstanding findings",
+    signals: { shipOperation: "complete", findings: [finding] },
+    outcome: "escalated",
+    reason: "conflicting_findings",
+  },
+  {
+    why: "a shipping condition failure can route to rework",
+    signals: { shipOperation: "superseded_by_route" },
+    outcome: "ship_condition_unmet",
+    reason: "ship_condition_unmet",
+  },
+  {
+    why: "refused shipping routes to rejection",
+    signals: { shipOperation: "refused" },
+    outcome: "rejected",
+    reason: "ship_refused",
+  },
+  ...(["abandoned", "needs_owner"] satisfies readonly TraversalSignals["shipOperation"][]).map(
+    (shipOperation): (typeof outcomeCases)[number] => ({
+      why: `shipping disposition ${shipOperation} requires escalation`,
+      signals: { shipOperation },
+      outcome: "escalated",
+      reason: "ship_unresolved",
+    }),
+  ),
+  {
+    why: "closed remediation with no blocking findings passes",
+    signals: { remediation: "closed" },
+    outcome: "passed",
+    reason: "remediation_closed",
+  },
+  {
+    why: "a confirmed false positive keeps its distinct route",
+    exitFindings: ["review"],
+    signals: { remediation: "cleared_false_positive", findings: [{ ...finding, kind: "cleared_false_positive" }] },
+    outcome: "cleared_false_positive",
+    reason: "cleared_false_positive",
+  },
+  {
+    why: "active remediation takes precedence over a stage finding",
+    signals: { remediation: "still_active", findings: [finding] },
+    outcome: "still_active",
+    reason: "still_active",
+  },
+  ...(["closed", "cleared_false_positive"] satisfies readonly NonNullable<TraversalSignals["remediation"]>[]).map(
+    (remediation): (typeof outcomeCases)[number] => ({
+      why: `remediation disposition ${remediation} conflicts with an active finding`,
+      signals: { remediation, findings: [{ ...finding, kind: "still_active" }] },
+      outcome: "escalated",
+      reason: "conflicting_findings",
+    }),
+  ),
+  {
+    why: "redesign dominates distinct local findings regardless of their order",
+    exitFindings: ["review", "design"],
+    signals: { findings: [{ findingId: "design", kind: "systemic_redesign" }, finding] },
+    outcome: "systemic_redesign",
+    reason: "systemic_redesign",
+  },
+  {
+    why: "unrelated dispositions cannot pick a route by array order",
+    signals: { findings: [finding, { findingId: "design", kind: "not_ready" }] },
+    outcome: "escalated",
+    reason: "conflicting_findings",
+  },
+  {
+    why: "repeated identical classifications are consistent",
+    exitFindings: ["review"],
+    signals: { findings: [finding, finding] },
+    outcome: "local_fix",
+    reason: "local_fix",
+  },
+  {
+    why: "a passed traversal without findings follows the clean pass route",
+    outcome: "passed",
+    reason: "clean_pass",
+  },
+];
+
+for (const { why, signals, exitFindings = [], exitOutcome = passed, outcome, reason } of outcomeCases) {
+  test(why, () => {
+    assert.deepEqual(
+      work.resolveRoutingOutcome(
+        { tag: "exited", traversal, outcome: exitOutcome, findings: exitFindings },
+        { findings: [], ...signals },
+      ),
+      { outcome, reason },
+    );
+  });
+}
+
+// Why: a finding from a newer producer must not become an edge outcome the resolver does not understand.
+test("an unsupported finding classification escalates", () => {
+  const unknown = { ...finding };
+  Reflect.set(unknown, "kind", "unexpected");
+  assert.deepEqual(
+    work.resolveRoutingOutcome(
+      { tag: "exited", traversal, outcome: passed, findings: ["review"] },
+      { findings: [unknown] },
+    ),
+    { outcome: "escalated", reason: "unclassified_finding" },
+  );
 });

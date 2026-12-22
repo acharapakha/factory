@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { WorkDefinition } from "@acharapakha/factory-contracts";
-import { type ValidWorkType, validateWorkType } from "../src/index.ts";
+import { type DefinitionError, type ValidWorkType, validateWorkType } from "../src/index.ts";
 
 type Edge = WorkDefinition["edges"][number];
 
@@ -121,6 +121,94 @@ test("several problems are reported together", () => {
 // workflow; a value that is not plain JSON data cannot be copied faithfully and fails by its path.
 test("a definition holding non-JSON data fails by its path", () => {
   const raw: WorkDefinition = structuredClone(definition);
-  Reflect.set(raw.limits, "maxTransitions", new Date(0));
-  assert.throws(() => validateWorkType(raw), /definition\/limits\/maxTransitions is not plain JSON data/);
+  Reflect.set(raw, "version", new Date(0));
+  assert.throws(() => validateWorkType(raw), /definition\/version is not plain JSON data/);
 });
+
+const planned = stageEdge("planned", "plan", "build");
+const fallback = stageEdge("fallback", "plan", "build");
+const capped = { ...planned, cap: 1, onCap: "fallback" };
+
+const routingDefects: readonly {
+  why: string;
+  patch: Partial<WorkDefinition>;
+  errors: readonly DefinitionError[];
+}[] = [
+  {
+    why: "duplicate edge IDs would share a counter",
+    patch: { edges: [planned, planned] },
+    errors: [{ error: "duplicate_edge", edgeId: "planned" }],
+  },
+  {
+    why: "a capped edge needs a fallback",
+    patch: { edges: [{ ...planned, cap: 1 }] },
+    errors: [{ error: "cap_on_cap_mismatch", edgeId: "planned" }],
+  },
+  {
+    why: "a fallback without a cap can never be taken on cap",
+    patch: { edges: [{ ...planned, onCap: "fallback" }, fallback] },
+    errors: [{ error: "cap_on_cap_mismatch", edgeId: "planned" }],
+  },
+  ...[0, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.POSITIVE_INFINITY].map((cap): (typeof routingDefects)[number] => ({
+    why: `edge cap ${cap} is not a positive safe integer`,
+    patch: { edges: [{ ...capped, cap }, fallback] },
+    errors: [{ error: "cap_on_cap_mismatch", edgeId: "planned" }],
+  })),
+  {
+    why: "a cap cannot send routing to an undeclared edge",
+    patch: { edges: [capped] },
+    errors: [{ error: "unknown_on_cap", edgeId: "planned", onCap: "fallback" }],
+  },
+  {
+    why: "a cap cannot borrow an edge that leaves another stage",
+    patch: { edges: [capped, { ...fallback, from: "build" }] },
+    errors: [{ error: "on_cap_wrong_stage", edgeId: "planned", onCap: "fallback" }],
+  },
+  {
+    why: "a cap cannot send an edge back to itself",
+    patch: { edges: [{ ...capped, onCap: "planned" }] },
+    errors: [{ error: "on_cap_cycle", edgeId: "planned" }],
+  },
+  {
+    why: "a chain entering a multi-edge cycle has no uncapped exit",
+    patch: {
+      edges: [
+        capped,
+        { ...fallback, cap: 1, onCap: "loop" },
+        { ...fallback, edgeId: "loop", cap: 1, onCap: "fallback" },
+      ],
+    },
+    errors: [
+      { error: "on_cap_cycle", edgeId: "planned" },
+      { error: "on_cap_cycle", edgeId: "fallback" },
+      { error: "on_cap_cycle", edgeId: "loop" },
+    ],
+  },
+  {
+    why: "an item cannot terminate with an undeclared outcome",
+    patch: { edges: [{ ...planned, to: { variant: "terminate", outcomeId: "unknown" } }] },
+    errors: [{ error: "unknown_terminate_outcome", edgeId: "planned", outcomeId: "unknown" }],
+  },
+  {
+    why: "a spawn rule must admit both this edge and its target type",
+    patch: {
+      edges: [{ ...planned, to: { variant: "spawn", typeId: "review" } }],
+      linkedAdmissionRules: [
+        { variant: "route_spawn", edgeId: "planned", typeId: "incident" },
+        { variant: "route_spawn", edgeId: "other", typeId: "review" },
+      ],
+    },
+    errors: [{ error: "missing_route_spawn", edgeId: "planned", typeId: "review" }],
+  },
+  ...[0, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN].map((maxTransitions): (typeof routingDefects)[number] => ({
+    why: `transition limit ${maxTransitions} is not a positive safe integer`,
+    patch: { limits: { maxTransitions } },
+    errors: [{ error: "invalid_max_transitions", maxTransitions }],
+  })),
+];
+
+for (const { why, patch, errors } of routingDefects) {
+  test(why, () => {
+    assert.deepEqual(validateWorkType({ ...definition, ...patch }), { ok: false, error: errors });
+  });
+}
