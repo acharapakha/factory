@@ -126,3 +126,23 @@ test("run_fence bumps the generation and ends terminal on a successor", () => {
   assert.deepEqual(ended.state, { tag: "terminal", fence: fence("r1", "att2", 4) });
   assert.equal(runFenceTransition(ended.state, { type: "fence_stop" }).ok, false);
 });
+
+// Why: a bumped generation does not make the same attempt a valid adopter of a reserved turn.
+for (const type of ["adopt_native_resume", "adopt_completed_journal"] as const) {
+  test(`${type} refuses the same attempt even under a bumped fence`, () => {
+    const event = { type, fence: fence("r1", "att1", 2) };
+    assert.deepEqual(logicalTurnTransition(reserved, event), {
+      ok: false,
+      error: { rejected: "invalid_transition", state: reserved, event },
+    });
+  });
+}
+
+// Why: transferring a reservation requires a different run, even if the current run starts a new attempt.
+test("native transfer refuses a new attempt of the same run", () => {
+  const event: LogicalTurnEvent = { type: "transfer_to_successor_native", fence: fence("r1", "att2", 2) };
+  assert.deepEqual(logicalTurnTransition(reserved, event), {
+    ok: false,
+    error: { rejected: "invalid_transition", state: reserved, event },
+  });
+});
