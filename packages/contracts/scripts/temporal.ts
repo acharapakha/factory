@@ -32,6 +32,15 @@ export const CATALOGUE_FILE = `${DOCUMENTS}/catalogue.json`;
 const CHECK = "temporal";
 const CO_WRITES_OWNER = "session.commitTurn.v1";
 
+const PENDING = [
+  "lease.granted",
+  "pipeline.projectStatus",
+  "recovery.rebuildProjection",
+  "releases.selfTest",
+  "session.probe",
+  "usage.recordSpend",
+];
+
 type DeclarationKind = "activity" | "child" | "signal" | "update";
 
 const FOLDERS: Readonly<Record<string, DeclarationKind>> = {
@@ -246,6 +255,16 @@ function lintDeclarations(
         ),
       );
     }
+    const name = d.id.slice(0, d.id.lastIndexOf(".v"));
+    if (PENDING.includes(name))
+      findings.push(
+        finding(
+          "pending-resolved",
+          file,
+          `${d.id} declares the pending name ${name}`,
+          "Remove it from PENDING in scripts/temporal.ts",
+        ),
+      );
     const prior = seenIds.get(d.id);
     if (prior !== undefined) {
       findings.push(
@@ -772,6 +791,7 @@ function renderCatalogue(
     version: 1,
     schemas: schemaMap,
     declarations: declEntries,
+    pending: PENDING,
     events: catalogueEvents(root, schemas),
     tools: catalogueTools(root, schemas),
     operations: catalogueOperations(root, schemas),
