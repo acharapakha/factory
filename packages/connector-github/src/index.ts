@@ -6,6 +6,8 @@ import type {
   CodeHostRepo,
   CodeHostResult,
 } from "@acharapakha/factory-ports/code-host";
+import { gitOperations } from "./git.ts";
+import { type GitExec, gitRunner } from "./git-runner.ts";
 import {
   apiBase,
   authFailed,
@@ -22,6 +24,7 @@ import {
 } from "./http.ts";
 import { verifyWebhook } from "./webhook.ts";
 
+export type { GitExec } from "./git-runner.ts";
 export type { HttpTransport } from "./http.ts";
 
 export interface Credential {
@@ -39,6 +42,7 @@ export interface GitHubCodeHostOptions {
   readonly apiBaseUrl?: string;
   readonly timeoutMs?: number;
   readonly maxPages?: number;
+  readonly gitExec?: GitExec;
   readonly transport?: HttpTransport;
   readonly now?: () => number;
 }
@@ -69,7 +73,8 @@ interface Scope {
   readonly permissionSet: PermissionSet;
 }
 
-interface GitHubCodeHost extends Pick<CodeHost, "capabilities" | "health" | "verifyWebhook"> {
+interface GitHubCodeHost
+  extends Pick<CodeHost, "capabilities" | "health" | "verifyWebhook" | "pushBranch" | "probeRef"> {
   checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
   dispose(): Promise<void>;
 }
@@ -138,7 +143,9 @@ function encode(value: unknown) {
 export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
   const { appId, installationId, auth, now = Date.now, maxPages = 20 } = options;
   const base = configuration(options);
-  const request = client(options.transport ?? fetch, options.timeoutMs ?? 15000, now);
+  const timeoutMs = options.timeoutMs ?? 15000;
+  const request = client(options.transport ?? fetch, timeoutMs, now);
+  const runner = gitRunner(timeoutMs, options.gitExec);
   const tokens = new Set<Minting | Token | Rejected>();
   let disposed = false;
 
@@ -235,10 +242,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
     }
   }
 
-  async function checkAccess(
-    repo: CodeHostRepo,
-    permissionSet: PermissionSet,
-  ): Promise<CodeHostResult<CodeHostGrantedPermissions>> {
+  async function verifiedToken(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<Token>> {
     if (!base.ok) return base;
     if (!Object.hasOwn(permissions, permissionSet)) return invalid("permissionSet");
     if (!validRepo(repo.owner, repo.name)) return invalid("repo");
@@ -280,9 +284,14 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
         await revoke(entry);
         return fail({ kind: "permission_denied", reason: "Repository scope mismatch" });
       }
-      return ok(entry.grantedPermissions);
+      return ok(entry);
     }
     return authFailed("Installation token rejected after refresh");
+  }
+
+  async function checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet) {
+    const result = await verifiedToken(repo, permissionSet);
+    return result.ok ? ok(result.value.grantedPermissions) : result;
   }
 
   async function health(repo?: CodeHostRepo): Promise<CodeHostHealth> {
@@ -309,7 +318,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
 
   async function dispose() {
     disposed = true;
-    const pending: Promise<unknown>[] = [];
+    const pending: Promise<unknown>[] = [runner.dispose()];
     for (const entry of tokens) {
       if (entry.state === "minting") pending.push(entry.pending);
       else if (entry.expiresAtMs <= now()) tokens.delete(entry);
@@ -327,6 +336,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
       supportsBranchProtectionCheck: true,
       supportsPerRevisionEditAuthorship: false,
     }),
+    ...gitOperations(verifiedToken, runner, base, now),
     health,
     checkAccess,
     dispose,
