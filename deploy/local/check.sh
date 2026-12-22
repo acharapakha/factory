@@ -26,7 +26,9 @@ has() {
 # Host address of a published container port, e.g. 127.0.0.1:8080 (follows overrides).
 addr() {
   local a
-  a="$("${compose[@]}" port "$1" "$2" 2>/dev/null)" && [[ -n "$a" ]] || fail "$1: port $2 is not published"
+  if ! a="$("${compose[@]}" port "$1" "$2" 2>/dev/null)" || [[ -z "$a" ]]; then
+    fail "$1: port $2 is not published"
+  fi
   printf '%s' "$a"
 }
 
@@ -47,10 +49,10 @@ pass "containers healthy, setup jobs exited 0"
 # 2. Postgres answers a query, and Temporal's databases live in it.
 pg="$(addr postgres 5432)"
 tcp "$pg" || fail "postgres: no TCP connection on $pg"
-dbs="$("${compose[@]}" exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tA' 2>&1 <<'SQL'
-select count(*) from pg_database where datname in ('temporal', 'temporal_visibility');
-SQL
-)" || fail "postgres: query failed: $dbs"
+sql="select count(*) from pg_database where datname in ('temporal', 'temporal_visibility')"
+# shellcheck disable=SC2016 # the variables expand inside the container, on purpose
+dbs="$("${compose[@]}" exec -T -e SQL="$sql" postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$SQL"' 2>&1)" ||
+  fail "postgres: query failed: $dbs"
 [[ "$dbs" == 2 ]] || fail "postgres: expected Temporal's 2 databases, found $dbs"
 pass "postgres: query ok, Temporal databases present; client port $pg"
 
