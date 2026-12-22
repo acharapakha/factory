@@ -27,9 +27,9 @@ export function assertNamespaceMode(mode: string): SupportedNamespaceMode {
   throw new RouteMismatchError(`unsupported temporal.namespace_mode "${mode}"; expected "per_project"`);
 }
 
-export function assertSegment(label: string, value: string): string {
-  if (!ID_SEGMENT.test(value) || value.includes("..")) {
-    throw new RouteMismatchError(`invalid ${label}: "${value}"`);
+export function assertSegment(label: string, value: unknown): string {
+  if (typeof value !== "string" || !ID_SEGMENT.test(value) || value.includes("..")) {
+    throw new RouteMismatchError(`invalid ${label}: "${String(value)}"`);
   }
   return value;
 }
@@ -43,6 +43,14 @@ export function projectNamespace(projectId: string): string {
 const PREFIX = { work_item: "wi/", run: "run/", human_step: "hs/", reconciler: "reconciler/" } as const;
 export type WorkflowKind = keyof typeof PREFIX;
 
+/** The type each kind of workflow runs as. No reconciler exists yet, so nothing can claim to be one. */
+export const WORKFLOW_TYPE: Readonly<Record<WorkflowKind, string | undefined>> = {
+  work_item: "WorkItemWorkflow",
+  run: "session.RunWorkflow.v1",
+  human_step: "humanDesk.HumanStepWorkflow.v1",
+  reconciler: undefined,
+};
+
 /** The one workflow a route or an activity call names. A reconciler's local ID is its project ID. */
 export interface WorkflowTarget {
   readonly kind: WorkflowKind;
@@ -50,7 +58,8 @@ export interface WorkflowTarget {
 }
 
 /** Reads the target out of a canonical workflow ID and refuses any other ID. */
-export function parseWorkflowId(workflowId: string): WorkflowTarget {
+export function parseWorkflowId(workflowId: unknown): WorkflowTarget {
+  if (typeof workflowId !== "string") throw new RouteMismatchError("the workflow ID is missing");
   for (const kind of Object.keys(PREFIX) as WorkflowKind[]) {
     if (workflowId.startsWith(PREFIX[kind])) {
       return { kind, id: assertSegment(`${kind} ID`, workflowId.slice(PREFIX[kind].length)) };
@@ -100,6 +109,8 @@ export function buildRoute(target: RouteTarget): WorkflowRoute {
 
 /** Checks a stored {@link WorkflowRoute} against what its project and workflow ID derive, and returns its target. */
 export function verifyRoute(route: WorkflowRoute): WorkflowTarget {
+  // A stored route is data, so its type proves nothing.
+  if (typeof route !== "object" || route === null) throw new RouteMismatchError("the route is missing");
   assertNamespaceMode(route.mode);
   const namespace = projectNamespace(route.projectId);
   if (route.namespace !== namespace) {

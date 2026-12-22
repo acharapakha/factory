@@ -20,7 +20,7 @@ Owns host-runner process startup, the check of its environment, and binding host
 
 - **Environment:** the runner starts only when every variable is on its allowlist: the settings above and what a plain login shell sets. Any other name is refused and named, never its value. Start it with a clean environment (`env -i`). A package-manager script adds variables of its own, so there is no `start` script.
 - **Activities:** `src/bindings/activities.ts` lists the host activities. A feature adds its own there. **The list is empty today, so the runner refuses to start** and names the missing registrations.
-- **Limit:** activities get no Temporal client, but the runner holds a connection to Temporal. A Temporal server without authorization, such as the local one, lets any process that reaches it use every namespace. Only authorization at the server can close that.
+- **Limit:** activities get no Temporal client, which guards against mistakes and is no security boundary. The runner's process holds a connection to Temporal. A Temporal server without authorization, such as the local one, lets any process that reaches it use every namespace. Only authorization at the server can close that.
 
 ## State
 

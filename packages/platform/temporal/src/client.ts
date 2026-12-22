@@ -18,6 +18,18 @@ export type UpdateOutcome =
   | { readonly state: "completed"; readonly result: unknown }
   | { readonly state: "uncertain"; readonly updateId: string };
 
+/**
+ * The JSON that would be sent, as a copy. The SDK serializes after our checks, and by then the caller
+ * could have changed its object, so only what was checked may be sent.
+ */
+export function snapshot(value: unknown): unknown {
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    throw new RouteMismatchError("the input is no JSON value");
+  }
+}
+
 /** Temporal client of one project. It checks route, receiver and payload IDs before every call. */
 export interface ProjectTemporalClient {
   readonly projectId: ProjectId;
@@ -69,7 +81,8 @@ export function clientFor(
     projectId,
     namespace,
 
-    async start(route, workflow, input) {
+    async start(route, workflow, rawInput) {
+      const input = snapshot(rawInput);
       check(route, "start", workflow, input);
       const handle = await client.workflow.start(workflow, {
         workflowId: route.workflowId,
@@ -79,12 +92,15 @@ export function clientFor(
       return { workflowId: handle.workflowId, firstExecutionRunId: handle.firstExecutionRunId };
     },
 
-    async signal(route, signal, payload) {
+    async signal(route, signal, rawPayload) {
+      const payload = snapshot(rawPayload);
       check(route, "signal", signal, payload);
       await client.workflow.getHandle(route.workflowId).signal(signal, payload);
     },
 
-    async signalWithStart(route, workflow, input, signal, payload) {
+    async signalWithStart(route, workflow, rawInput, signal, rawPayload) {
+      const input = snapshot(rawInput);
+      const payload = snapshot(rawPayload);
       check(route, "start", workflow, input);
       check(route, "signal", signal, payload);
       const handle = await client.workflow.signalWithStart(workflow, {
@@ -97,7 +113,8 @@ export function clientFor(
       return { workflowId: handle.workflowId, firstExecutionRunId: handle.signaledRunId };
     },
 
-    async update(route, update, input) {
+    async update(route, update, rawInput) {
+      const input = snapshot(rawInput);
       check(route, "update", update, input);
       const updateId = typeof input === "object" && input !== null ? Reflect.get(input, "commandKey") : undefined;
       if (typeof updateId !== "string" || updateId === "") {

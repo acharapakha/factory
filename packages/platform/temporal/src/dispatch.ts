@@ -12,7 +12,7 @@ import {
   type UpdateName,
   updateNames,
 } from "@acharapakha/factory-contracts/temporal";
-import type { ProjectTemporalClient, StartedWorkflow, UpdateOutcome } from "./client.ts";
+import { type ProjectTemporalClient, type StartedWorkflow, snapshot, type UpdateOutcome } from "./client.ts";
 import { verifyRoute, type WorkflowRoute } from "./routes.ts";
 
 /** Raised when a dispatch intent names an undeclared contract or carries an invalid stored input. */
@@ -78,8 +78,10 @@ export interface DispatchSink {
  */
 export function dispatchSink(resolveClient: (projectId: ProjectId) => ProjectTemporalClient): DispatchSink {
   return {
-    async dispatch(intent: DispatchIntent): Promise<DispatchResult> {
-      verifyRoute(intent.route);
+    async dispatch(stored: DispatchIntent): Promise<DispatchResult> {
+      // One copy is validated, checked and sent. Its fields are data until the checks below have passed.
+      const intent = snapshot(stored) as DispatchIntent;
+      verifyRoute(intent?.route);
       const client = resolveClient(intent.route.projectId);
 
       switch (intent.kind) {

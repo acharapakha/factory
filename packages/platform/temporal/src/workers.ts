@@ -22,8 +22,10 @@ import {
   assertNamespaceMode,
   assertSegment,
   NAMESPACE_MODE_PER_PROJECT,
+  parseWorkflowId,
   projectNamespace,
   RouteMismatchError,
+  WORKFLOW_TYPE,
 } from "./routes.ts";
 
 /** Worker deployment name used for pinned workflow builds. */
@@ -35,6 +37,7 @@ export interface ActivityContext {
     readonly workflowNamespace?: string | undefined;
     readonly taskQueue: string;
     readonly workflowExecution?: { readonly workflowId: string } | undefined;
+    readonly workflowType?: string | undefined;
     readonly activityType: string;
   };
   readonly client: unknown;
@@ -76,6 +79,12 @@ export function createActivityGuardInterceptor(
         if (info.workflowExecution === undefined) {
           throw new RouteMismatchError("activity context is missing workflowExecution identity");
         }
+        const { kind } = parseWorkflowId(info.workflowExecution.workflowId);
+        if (info.workflowType === undefined || info.workflowType !== WORKFLOW_TYPE[kind]) {
+          throw new RouteMismatchError(
+            `workflow "${info.workflowExecution.workflowId}" can't have type "${info.workflowType}"`,
+          );
+        }
         verifyContract(
           "activity",
           info.activityType,
@@ -83,7 +92,8 @@ export function createActivityGuardInterceptor(
           info.workflowExecution.workflowId,
           input.args[0],
         );
-        // The SDK has no option for this: it builds a client on the worker's connection for every activity.
+        // A guard against mistakes in our own code, not a security boundary: the SDK still holds the client it
+        // builds on the worker's connection for every activity, and has no option to leave it out.
         Object.defineProperty(context, "client", {
           get: () => {
             throw new RouteMismatchError("activities get no Temporal client");
@@ -289,7 +299,8 @@ export async function bundleWorkflows(workflowsPath: string): Promise<WorkflowBu
 
 /**
  * The life of a worker process: check the registrations, connect, run until a shutdown signal or
- * the first failure, then close the connection. The SDK stops running workers on SIGINT and SIGTERM.
+ * the first failure, then close the connection. The SDK stops the
+ * workers on SIGINT and SIGTERM, also when the signal comes before they run.
  */
 export async function runWorkers(address: string, config: Omit<CreateWorkersConfig, "connection">): Promise<void> {
   planWorkers(config);

@@ -4,6 +4,7 @@ import { describe, test } from "node:test";
 import { type ActivityHandler, implementActivity, type ProjectId } from "@acharapakha/factory-contracts";
 import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
 import type { Connection } from "@temporalio/client";
+import { parse } from "yaml";
 import {
   type ActivityContext,
   assertNamespaceMode,
@@ -58,8 +59,16 @@ describe("routes", () => {
       { workflowId: "other" },
       { workflowId: "wi/" },
       { workflowId: `reconciler/${P2}` },
+      ...["mode", "projectId", "namespace", "workflowId", "taskQueue"].flatMap((key) => [
+        { [key]: undefined },
+        { [key]: null },
+        { [key]: 7 },
+      ]),
     ]) {
       assert.throws(() => verifyRoute({ ...itemRoute, ...wrong }), RouteMismatchError, JSON.stringify(wrong));
+    }
+    for (const route of [null, undefined, "wi/i1"]) {
+      assert.throws(() => verifyRoute(route as unknown as typeof itemRoute), RouteMismatchError);
     }
   });
 });
@@ -82,8 +91,74 @@ function valueAt(payload: unknown, path: string): unknown {
     );
 }
 
+type Schema = { readonly [key: string]: unknown };
+const schemas = new Map<string, Schema>();
+for (const file of readdirSync(new URL("schemas/", CONTRACTS), { recursive: true, encoding: "utf8" })) {
+  if (!file.endsWith(".schema.yaml")) continue;
+  const schema: Schema = parse(readFileSync(new URL(`schemas/${file}`, CONTRACTS), "utf8"));
+  schemas.set(String(schema.$id), schema);
+}
+
+const IDENTITIES = { project: "projectId", item: "itemId", run: "runId", step: "stepId", workflowId: "workflowId" };
+type Identity = keyof typeof IDENTITIES;
+
+/** Every path in the schema whose name or type is a project, item, run, step or workflow ID. */
+function identityPaths(id: string): Map<string, Identity> {
+  const found = new Map<string, Identity>();
+  const visit = (node: unknown, root: Schema, path: string, name: string, open: readonly string[]): void => {
+    if (typeof node !== "object" || node === null) return;
+    const schema = node as Schema;
+    for (const [identity, suffix] of Object.entries(IDENTITIES)) {
+      const typed = String(schema.$ref).toLowerCase() === `urn:factory:common:${suffix}:1`.toLowerCase();
+      if (typed || name.toLowerCase().endsWith(suffix.toLowerCase())) found.set(path, identity as Identity);
+    }
+    if (typeof schema.$ref === "string" && !open.includes(schema.$ref + root.$id)) {
+      const [target = "", fragment = ""] = schema.$ref.split("#");
+      const next = target === "" ? root : schemas.get(target);
+      // The settings enums are generated from another source and hold only strings.
+      if (next === undefined) assert.match(target, /^urn:factory:settings:Settings(Key|ApplyPoint):1$/);
+      else {
+        const inner = fragment
+          .split("/")
+          .filter(Boolean)
+          .reduce<unknown>((at, key) => (at as Schema)[key], next);
+        visit(inner, next, path, "", [...open, schema.$ref + root.$id]);
+      }
+    }
+    for (const [key, child] of Object.entries(schema.properties ?? {})) {
+      visit(child, root, path === "" ? key : `${path}.${key}`, key, open);
+    }
+    visit(schema.items, root, `${path}[]`, "", open);
+    visit(schema.additionalProperties, root, `${path}.*`, "", open);
+    for (const key of ["allOf", "oneOf", "anyOf"]) {
+      const parts = schema[key];
+      if (Array.isArray(parts)) for (const part of parts) visit(part, root, path, "", open);
+    }
+    for (const key of ["then", "else"]) visit(schema[key], root, path, "", open);
+  };
+  const schema = schemas.get(id) ?? assert.fail(`no schema ${id}`);
+  visit(schema, schema, "", "", []);
+  return found;
+}
+
+/** IDs that name something other than the workflow the contract goes to or comes from. */
+const OTHERS: Readonly<Record<string, readonly string[]>> = {
+  "context.recordSummary.v1": ["outcome.successorRunId"],
+  "effect.dispatch.v1": ["stepId"], // a step of the effect, not a human step
+  "effect.propose.v1": ["steps[].stepId"],
+  "effect.reconcile.v1": ["stepId"],
+  "intake.admitLinked.v1": ["sourceItemId"],
+  "pipeline.linkedOutcome.v1": [
+    "outcome.sourceItemId",
+    "outcome.waitingItems[].itemId",
+    "outcome.waitingItems[].disposition.itemIds[]",
+  ],
+  "session.RunWorkflow.v1": ["predecessor.runId"],
+  "session.successorStarted.v1": ["successorRunId"],
+};
+
 // Why: the guard trusts this table. A place that the contract doesn't have, or an ID it leaves out, would let a wrong route pass.
-test("the places table matches the declared contracts and their valid examples", () => {
+test("the places table names every identity that the contract schemas declare", () => {
   const catalogue: { declarations: Declaration[] } = JSON.parse(
     readFileSync(new URL("documents/catalogue.json", CONTRACTS), "utf8"),
   );
@@ -94,7 +169,6 @@ test("the places table matches the declared contracts and their valid examples",
     "recovery.ReconcileWorkflow": "reconciler",
     "promotion.PromotionWorkflow": "promotion",
   };
-  let examples = 0;
   for (const { id, kind, callers, receivers, input } of catalogue.declarations) {
     const table: ContractKind = kind === "child" ? "start" : kind;
     const places = contractPlaces(table, id);
@@ -102,30 +176,29 @@ test("the places table matches the declared contracts and their valid examples",
     assert.deepEqual([...places.workflows].sort(), declared.map((name) => kinds[name]).sort(), id);
     if (places.workflows.every((workflow) => workflow === "promotion")) continue;
 
+    const compared: Readonly<Record<Identity, boolean>> = {
+      project: true,
+      workflowId: true,
+      item: places.workflows.includes("work_item"),
+      run: places.workflows.includes("run"),
+      step: places.workflows.includes("human_step"),
+    };
+    const inSchema = [...identityPaths(input)].filter(([, identity]) => compared[identity]).map(([path]) => path);
+    const listed = (Object.keys(compared) as Identity[])
+      .filter((identity) => compared[identity])
+      .flatMap((identity) => places[identity] ?? []);
+    const inTable = listed.map((place) => place.replace(/\?$/, ""));
+    assert.deepEqual([...inTable, ...(OTHERS[id] ?? [])].sort(), inSchema.sort(), id);
+
     const [family, name] = input.split(":").slice(2);
     const folder = new URL(`fixtures/valid/${family}/${name}/`, CONTRACTS);
-    const checks = [
-      { places: places.project, known: ["projectId", "scope.projectId", "logicalTurn.projectId"], applies: true },
-      { places: places.item, known: ["itemId", "scope.itemId"], applies: places.workflows.includes("work_item") },
-      { places: places.run, known: ["runId", "fence.runId", "scope.runId"], applies: places.workflows.includes("run") },
-      { places: places.workflowId ? [places.workflowId] : [], known: ["workflowId"], applies: true },
-    ];
     for (const file of readdirSync(folder)) {
-      const { value: payload }: { value: unknown } = JSON.parse(readFileSync(new URL(file, folder), "utf8"));
-      examples++;
-      for (const check of checks) {
-        const listed = check.places ?? [];
-        for (const place of listed.filter((entry) => !entry.endsWith("?"))) {
-          assert.equal(typeof valueAt(payload, place), "string", `${id}: ${file} has no ${place}`);
-        }
-        for (const path of check.applies ? check.known : []) {
-          const covered = listed.some((entry) => entry.replace(/\?$/, "") === path);
-          assert.ok(covered || valueAt(payload, path) === undefined, `${id}: ${path} is not checked`);
-        }
+      const { value }: { value: unknown } = JSON.parse(readFileSync(new URL(file, folder), "utf8"));
+      for (const place of listed.filter((entry) => !entry.endsWith("?"))) {
+        assert.equal(typeof valueAt(value, place), "string", `${id}: ${file} has no ${place}`);
       }
     }
   }
-  assert.ok(examples > 100, `only ${examples} examples`);
 });
 
 interface Call {
@@ -230,6 +303,54 @@ describe("clientFor and dispatchSink", () => {
       calls.map(({ method }) => method),
       ["startWorkflowExecution", "signalWorkflowExecution"],
     );
+  });
+
+  // Why: the SDK reads the input again after our checks. A caller that reuses its object would send unchecked IDs.
+  test("sends the input that was checked, not what the caller's object says later", async () => {
+    const { connection, calls } = recordingConnection(({ method }) =>
+      method === "updateWorkflowExecution"
+        ? { stage: 3, updateRef: { workflowExecution: { runId: "x" } }, outcome: { success: { payloads: [] } } }
+        : { runId: "exec-1" },
+    );
+    /** An object that names our project on the first read and another one from then on. */
+    const changing = <T extends object>(rest: T) => {
+      let reads = 0;
+      return Object.defineProperty({ ...rest, projectId: "" }, "projectId", {
+        enumerable: true,
+        get: () => (reads++ === 0 ? P1 : P2),
+      });
+    };
+    const client = clientFor(connection, P1);
+    const start = "humanDesk.HumanStepWorkflow.v1";
+    const cancel = "humanDesk.stepCancelled.v1";
+    const steady = cancelled(P1, "s1");
+    const input = () => ({ stepId: "s1", scope: changing({}) });
+    await client.start(stepRoute, start, input());
+    await client.signal(stepRoute, cancel, changing(steady));
+    await client.signalWithStart(stepRoute, start, input(), cancel, changing(steady));
+    await client.update(itemRoute, "pipeline.ownerCommand.v1", changing(COMMAND));
+    await sinkOn(connection).dispatch({ kind: "signal", route: stepRoute, signal: cancel, payload: changing(steady) });
+    const sent = JSON.stringify(calls, (_key, value: unknown) =>
+      value instanceof Uint8Array ? Buffer.from(value).toString() : value,
+    );
+    assert.equal(calls.length, 5);
+    assert.ok(sent.includes(`\\"projectId\\":\\"${P1}`), sent);
+    assert.ok(!sent.includes(P2), sent);
+  });
+
+  // Why: a run started with another project's stage runtime would work with that project's settings.
+  test("refuses a run start whose stage runtime belongs to another project", async () => {
+    const { connection, calls } = recordingConnection();
+    const route = buildRoute({ kind: "run", projectId: P1, runId: "r1" });
+    const start = (projectId: string) =>
+      clientFor(connection, P1).start(route, "session.RunWorkflow.v1", {
+        projectId: P1,
+        runId: "r1",
+        stageRuntime: { projectId },
+      });
+    await assert.rejects(start(P2), RouteMismatchError);
+    assert.equal(calls.length, 0);
+    await start(P1);
   });
 
   // Why: stored intents are data. What this build doesn't declare must fail, never pass as sent.
@@ -407,6 +528,7 @@ describe("activity guard", () => {
         workflowNamespace: `proj-${P1}`,
         taskQueue: "run.h1",
         workflowExecution: { workflowId: "run/r1" },
+        workflowType: "session.RunWorkflow.v1",
         activityType: "session.teardown.v1",
         ...info,
       },
@@ -436,12 +558,33 @@ describe("activity guard", () => {
       queue: [{ taskQueue: "run.h2" }, TEARDOWN],
       "no workflow": [{ workflowExecution: undefined }, TEARDOWN],
       "unknown workflow ID": [{ workflowExecution: { workflowId: "other" } }, TEARDOWN],
-      "undeclared caller": [{ workflowExecution: { workflowId: "wi/r1" } }, TEARDOWN],
+      "undeclared caller": [{ workflowExecution: { workflowId: "wi/r1" }, workflowType: "WorkItemWorkflow" }, TEARDOWN],
+      "another workflow type": [{ workflowType: "WorkItemWorkflow" }, TEARDOWN],
+      "no workflow type": [{ workflowType: undefined }, TEARDOWN],
       "undeclared activity": [{ activityType: "undeclared.v1" }, TEARDOWN],
       "another project": [{}, { ...TEARDOWN, projectId: P2 }],
       "no project": [{}, { ...TEARDOWN, projectId: undefined }],
       "another run": [{}, { ...TEARDOWN, runId: "r2" }],
       "nested project": [runTurn, { ...RUN_TURN, logicalTurn: { ...RUN_TURN.logicalTurn, projectId: P2 } }],
+      "dead run of another": [
+        { activityType: "messaging.redirect.v1" },
+        { projectId: P1, deliveryId: "d1", deadRunId: "r2" },
+      ],
+      "ADR of another item": [
+        {
+          activityType: "knowledge.recordAdr.v1",
+          workflowExecution: { workflowId: "wi/i1" },
+          workflowType: "WorkItemWorkflow",
+        },
+        { itemId: "i1", outcome: { itemId: "i2" } },
+      ],
+      "listed project": [
+        runTurn,
+        {
+          ...RUN_TURN,
+          abandonedStagedRequests: [{ logicalTurn: RUN_TURN.logicalTurn }, { logicalTurn: { projectId: P2 } }],
+        },
+      ],
       "nested run": [runTurn, { ...RUN_TURN, fence: { ...FENCE, runId: "r2" } }],
     };
     for (const [label, [info, payload]] of Object.entries(wrong)) {
@@ -459,6 +602,7 @@ describe("activity guard", () => {
           workflowNamespace: `proj-${P1}`,
           taskQueue: "control",
           workflowExecution: { workflowId: "hs/s1" },
+          workflowType: "humanDesk.HumanStepWorkflow.v1",
           activityType: "effect.dispatch.v1",
         },
         client: undefined,

@@ -60,7 +60,15 @@ async function run(t: TestContext, registrations: readonly WorkerRegistration[])
     await within("namespace", ensureProjectNamespace(client, projectId));
   }
   worker = await within("connect worker", NativeConnection.connect({ address }));
-  const group = await within("create workers", createWorkers({ connection: worker, registrations }));
+  const starting = createWorkers({ connection: worker, registrations });
+  // Set before the first wait on it, so workers that come late are stopped too.
+  stopWorkers = async () => {
+    const group = await starting;
+    const running = group.run();
+    group.shutdown();
+    await running;
+  };
+  const group = await within("create workers", starting);
   const running = group.run();
   running.catch(() => {});
   stopWorkers = async () => {
@@ -133,7 +141,7 @@ test("an unversioned host worker runs an activity of a pinned workflow", { timeo
     fence: { runId: "r1", attemptId: "a1", generation: 1 },
     sessionId: "x1",
   };
-  const input = { projectId, runId: "r1", queue: hostQueue(hostId), request };
+  const input = { projectId, runId: "r1", stageRuntime: { projectId }, queue: hostQueue(hostId), request };
   await within("start", client.start(route, "session.RunWorkflow.v1", input));
   assert.deepEqual(await within("result", client.result(route)), { sessionId: "x1", disposition: "removed" });
   assert.equal(clientSeen, "refused");
@@ -150,20 +158,47 @@ test("an unversioned host worker runs an activity of a pinned workflow", { timeo
   assert.equal(versioning?.deploymentVersion?.buildId, buildId);
 });
 
-// Why: this is what a worker process runs. It must serve work, stop on the signal a supervisor sends, and end.
-test("runWorkers serves its project until SIGTERM", { timeout: 120_000 }, async (t) => {
+/** Starts a worker process's life for a new project. The test's end stops it, however the test ends. */
+async function runProcess(t: TestContext) {
   const projectId = randomUUID() as ProjectId;
   const connection = await within("connect", Connection.connect({ address }));
-  t.after(() => within("close client", connection.close()));
-  await within("namespace", ensureProjectNamespace(connection, projectId));
-  const running = runWorkers(address, {
-    registrations: [{ role: "control", projectId, workflowBundle, activities: [unused] }],
+  let running = Promise.resolve();
+  let ended = true;
+  const stop = async () => {
+    if (!ended) process.kill(process.pid, "SIGTERM");
+    await within("stop", running);
+  };
+  t.after(async () => {
+    try {
+      await stop();
+    } finally {
+      await within("close client", connection.close());
+    }
   });
+  await within("namespace", ensureProjectNamespace(connection, projectId));
+  ended = false;
+  running = runWorkers(address, {
+    registrations: [{ role: "control", projectId, workflowBundle, activities: [unused] }],
+  }).finally(() => {
+    ended = true;
+  });
+  running.catch(() => {});
+  return { projectId, connection, stop, running };
+}
+
+// Why: this is what a worker process runs. It must serve work, stop on the signal a supervisor sends, and end.
+test("runWorkers serves its project until SIGTERM", { timeout: 120_000 }, async (t) => {
+  const { projectId, connection, stop, running } = await runProcess(t);
   const client = clientFor(connection, projectId);
   const route = buildRoute({ kind: "work_item", projectId, itemId: "i1" });
   const input = { projectId, itemId: "i1", canary: "served" };
   await within("start", client.start(route, "WorkItemWorkflow", input));
   assert.deepEqual(await within("result", Promise.race([client.result(route), running])), input);
-  process.kill(process.pid, "SIGTERM");
-  await within("stop", running);
+  await stop();
+});
+
+// Why: the SDK takes over the signal before its workers run. If it dropped an early one, the process would never stop.
+test("runWorkers stops on a SIGTERM that comes while it starts", { timeout: 120_000 }, async (t) => {
+  const { stop } = await runProcess(t);
+  await stop();
 });

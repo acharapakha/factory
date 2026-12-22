@@ -4,7 +4,7 @@
 import type { ActivityName, ChildName, SignalName, UpdateName } from "@acharapakha/factory-contracts/temporal";
 import { parseWorkflowId, RouteMismatchError, type WorkflowKind } from "./routes.ts";
 
-/** A dotted path into the payload. A trailing `?` marks a value the contract lets callers leave out. */
+/** A dotted path into the payload; `[]` reads every entry of a list. A trailing `?` marks a value that may be absent. */
 type Place = string;
 
 export interface ContractPlaces {
@@ -40,7 +40,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "approval.request.v1": { workflows: ["work_item", "promotion"], ...SCOPE },
   "checkIn.assess.v1": { workflows: ["run", "work_item"], project: PROJECT, item: ITEM, run: ["runId?"] },
   "checkIn.prepare.v1": { ...itemOnly, project: PROJECT, item: ITEM },
-  "context.recordSummary.v1": { ...runOnly, project: PROJECT, run: RUN },
+  "context.recordSummary.v1": { ...runOnly, project: PROJECT, run: ["runId", "outcome.runId"] },
   "effect.dispatch.v1": { workflows: ["work_item", "human_step", "promotion"], ...SCOPE },
   "effect.probe.v1": { workflows: ["work_item", "promotion", "reconciler"], ...SCOPE },
   "effect.propose.v1": { workflows: ["work_item", "human_step", "promotion"], ...SCOPE },
@@ -49,22 +49,27 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "gate.planShip.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "gate.recordAccepted.v1": { ...itemOnly, ...SCOPE },
   "humanDesk.checkInQuestion.v1": { ...itemOnly, project: PROJECT, item: ITEM },
-  "humanDesk.notifyStep.v1": { ...stepOnly, ...SCOPE, step: STEP },
+  "humanDesk.notifyStep.v1": { ...stepOnly, ...SCOPE, step: ["stepId", "observation.stepId?"] },
   "humanDesk.observeStep.v1": { ...stepOnly, ...SCOPE, step: STEP },
   "humanDesk.openStep.v1": { ...stepOnly, ...SCOPE, step: STEP },
   "humanDesk.recordReport.v1": { ...stepOnly, project: PROJECT, step: STEP },
-  "humanDesk.recordStep.v1": { ...stepOnly, ...SCOPE, step: STEP, workflowId: "workflowId" },
+  "humanDesk.recordStep.v1": {
+    ...stepOnly,
+    ...SCOPE,
+    step: ["stepId", "outcome.stepId", "outcome.verificationEvidenceRef.stepId?"],
+    workflowId: "workflowId",
+  },
   "humanDesk.requestStep.v1": { ...itemOnly, ...SCOPE },
   "humanDesk.withdrawWaiter.v1": { ...stepOnly, project: PROJECT, step: STEP },
   "intake.admitLinked.v1": { ...itemOnly, project: PROJECT },
   "intake.prepareAdmission.v1": { ...itemOnly, project: PROJECT },
-  "knowledge.recordAdr.v1": { ...itemOnly, project: [], item: ITEM },
+  "knowledge.recordAdr.v1": { ...itemOnly, project: [], item: ["itemId", "outcome.itemId"] },
   "lease.acquire.v1": { ...itemOnly, project: [] },
   "lease.release.v1": { ...itemOnly, project: [] },
   "messaging.bindBatch.v1": { ...runOnly, project: TURN, run: FENCE },
   "messaging.present.v1": { ...runOnly, project: TURN, run: FENCE },
   "messaging.publishOwner.v1": { workflows: ["work_item", "human_step"], project: PROJECT },
-  "messaging.redirect.v1": { workflows: ["run", "work_item"], project: PROJECT },
+  "messaging.redirect.v1": { workflows: ["run", "work_item"], project: PROJECT, run: ["deadRunId"] },
   "messaging.resolveWait.v1": { workflows: ["run", "work_item"], project: PROJECT, item: ITEM },
   // A union: one variant names the project in its turn, the others at the top.
   "messaging.scanMailbox.v1": {
@@ -74,7 +79,12 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   },
   "pipeline.assessStage.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "pipeline.readOperationDecision.v1": { ...itemOnly, project: PROJECT, item: ITEM },
-  "pipeline.recordTransition.v1": { ...itemOnly, project: PROJECT, item: ITEM, workflowId: "workflowId" },
+  "pipeline.recordTransition.v1": {
+    ...itemOnly,
+    project: ["projectId", "stageEvidence.projectId?"],
+    item: ["itemId", "stageEvidence.itemId?"],
+    workflowId: "workflowId",
+  },
   "projects.create.v1": promotionOnly,
   "publication.plan.v1": { ...itemOnly, project: [] },
   "publication.readBack.v1": { ...itemOnly, project: [] },
@@ -111,7 +121,11 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "scheduling.release.v1": { ...runOnly, project: PROJECT, run: RUN_AND_FENCE },
   "session.abandonTurn.v1": { ...runOnly, project: TURN, run: FENCE },
   "session.bindRunToken.v1": { ...runOnly, project: PROJECT, run: FENCE },
-  "session.commitTurn.v1": { ...runOnly, project: TURN, run: FENCE },
+  "session.commitTurn.v1": {
+    ...runOnly,
+    project: ["logicalTurn.projectId", "stagedRequestIds[].logicalTurn.projectId?"],
+    run: FENCE,
+  },
   "session.fenceAttempt.v1": { ...runOnly, project: PROJECT, run: RUN },
   "session.pollQuota.v1": { ...runOnly, project: PROJECT },
   "session.prepareCommit.v1": { ...runOnly, project: TURN, run: FENCE },
@@ -125,11 +139,24 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "session.readTurn.v1": { ...runOnly, project: TURN },
   "session.recordAssembly.v1": { ...runOnly, project: PROJECT, run: FENCE },
   "session.recordTransition.v1": { ...runOnly, project: PROJECT, run: RUN, workflowId: "workflowId" },
-  "session.reserveTurn.v1": { ...runOnly, project: ["projectId", "adoption.turn.projectId?"], run: FENCE },
-  "session.runTurn.v1": { ...runOnly, project: TURN, run: FENCE },
+  "session.reserveTurn.v1": {
+    ...runOnly,
+    project: ["projectId", "adoption.turn.projectId?"],
+    run: ["fence.runId", "adoption.priorFence.runId?"],
+  },
+  "session.runTurn.v1": {
+    ...runOnly,
+    project: ["logicalTurn.projectId", "abandonedStagedRequests[].logicalTurn.projectId?"],
+    run: FENCE,
+  },
   "session.teardown.v1": { ...runOnly, project: PROJECT, run: RUN_AND_FENCE },
   "settings.recordItemExtension.v1": { ...itemOnly, project: PROJECT, item: ITEM },
-  "settings.snapshot.v1": { workflows: ["work_item", "run"], ...SCOPE, run: ["scope.runId?"] },
+  "settings.snapshot.v1": {
+    workflows: ["work_item", "run"],
+    ...SCOPE,
+    project: ["scope.projectId", "packRef.projectId?", "expectedSnapshotRef.projectId?"],
+    run: ["scope.runId?"],
+  },
   "usage.observe.v1": { ...runOnly, project: [] },
   "usage.quotaState.v1": { ...runOnly, project: [] },
 };
@@ -161,6 +188,7 @@ const SIGNALS: Readonly<Record<SignalName, ContractPlaces>> = {
   "releases.healthChanged.v1": promotionOnly,
   "releases.revoked.v1": promotionOnly,
   "releases.rollbackRequested.v1": promotionOnly,
+  "session.approvalResolved.v1": { ...runOnly, project: PROJECT, run: RUN },
   "session.checkInGate.v1": { ...runOnly, project: PROJECT },
   "session.mailboxReady.v1": { ...runOnly, project: PROJECT },
   "session.runCommand.v1": { ...runOnly, project: PROJECT },
@@ -180,7 +208,7 @@ export type StartName = ChildName | "WorkItemWorkflow";
 const STARTS: Readonly<Record<StartName, ContractPlaces>> = {
   WorkItemWorkflow: { ...itemOnly, project: PROJECT, item: ITEM },
   "humanDesk.HumanStepWorkflow.v1": { ...stepOnly, ...SCOPE, step: STEP },
-  "session.RunWorkflow.v1": { ...runOnly, project: PROJECT, run: RUN },
+  "session.RunWorkflow.v1": { ...runOnly, project: ["projectId", "stageRuntime.projectId"], run: RUN },
 };
 
 const CONTRACTS = { activity: ACTIVITIES, signal: SIGNALS, update: UPDATES, start: STARTS } as const;
@@ -194,13 +222,20 @@ export function contractPlaces(kind: ContractKind, name: string): ContractPlaces
   return places;
 }
 
-function read(payload: unknown, path: string): unknown {
-  let value = payload;
-  for (const key of path.split(".")) {
-    if (typeof value !== "object" || value === null || !Object.hasOwn(value, key)) return undefined;
-    value = Reflect.get(value, key);
+/** Every value at the path: one, or one for each entry of a list. */
+function read(payload: unknown, path: string): unknown[] {
+  let values = [payload];
+  for (const part of path.split(".")) {
+    const list = part.endsWith("[]");
+    const key = list ? part.slice(0, -2) : part;
+    values = values
+      .map((value) =>
+        typeof value === "object" && value !== null && Object.hasOwn(value, key) ? Reflect.get(value, key) : undefined,
+      )
+      .flatMap((value: unknown) => (list && Array.isArray(value) ? value : [value]))
+      .filter((value) => value !== undefined);
   }
-  return value;
+  return values;
 }
 
 function compare(contract: string, payload: unknown, places: readonly Place[], expected: string): void {
@@ -208,10 +243,15 @@ function compare(contract: string, payload: unknown, places: readonly Place[], e
   for (const place of places) {
     const optional = place.endsWith("?");
     const path = optional ? place.slice(0, -1) : place;
-    const value = read(payload, path);
-    if (value === undefined && optional) continue;
-    if (value !== expected) {
-      throw new RouteMismatchError(`${contract}: ${path} "${String(value)}" does not match "${expected}"`);
+    const values = read(payload, path);
+    if (values.length === 0) {
+      if (optional) continue;
+      throw new RouteMismatchError(`${contract}: ${path} is missing`);
+    }
+    for (const value of values) {
+      if (value !== expected) {
+        throw new RouteMismatchError(`${contract}: ${path} "${String(value)}" does not match "${expected}"`);
+      }
     }
     found = true;
   }
