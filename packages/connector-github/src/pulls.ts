@@ -135,7 +135,7 @@ async function change(
     return ambiguous(operation);
   const n = opening ? raw.number : req.prNumber;
   const parsed = decodePr(s, repo, n, raw);
-  const url = prUrl(repo, n, raw);
+  const url = prUrl(s.hostname, repo, n, raw);
   if (!parsed.ok || !url || parsed.value.marker !== marker) return ambiguous(operation);
   const { pr } = parsed.value;
   if (
@@ -163,7 +163,7 @@ async function change(
 export function pullOperations(
   open: OpenReadSession,
   writer: OpenWriter,
-  installationId: string,
+  connectorInstanceId: string,
   now: () => number,
 ): Pick<
   CodeHost,
@@ -179,15 +179,15 @@ export function pullOperations(
   | "listPrComments"
   | "verifyPocBranchProtection"
 > {
-  const write = writeWith(open, writer);
+  const write = writeWith(writer);
   const read = readWith(open);
-  async function probe(repo: CodeHostRepo, run: (s: ReadSession) => Promise<CodeHostProbeOutcome>) {
-    const result = await read(repo, async (s) => ok(await run(s)));
+  async function probe(repo: CodeHostRepo, run: (s: ReadSession, repo: CodeHostRepo) => Promise<CodeHostProbeOutcome>) {
+    const result = await read(repo, async (s, target) => ok(await run(s, target)));
     return result.ok ? result.value : probeError(result.error);
   }
   return {
     manifest,
-    ...provenance(open, installationId),
+    ...provenance(open, connectorInstanceId),
     async openPr(input) {
       const req = { ...input, repo: { ...input?.repo } };
       if (!validOperation(req.operationId) || (req.draft !== undefined && typeof req.draft !== "boolean"))
@@ -214,19 +214,21 @@ export function pullOperations(
       const approved = { ...req, requiredChecksOnHead: [...req.requiredChecksOnHead] };
       return write(req.repo, "merge", prepareMerge(approved, now));
     },
-    async probePr(req) {
-      if (!req) return failure("invalid_spec");
-      return probe(req.repo, (s) => probePr(s, req, now));
+    async probePr(input) {
+      if (!input) return failure("invalid_spec");
+      const req = { ...input };
+      return probe(req.repo, (s, repo) => probePr(s, { ...req, repo }, now));
     },
-    async probeMerge(req) {
-      if (!req) return failure("invalid_spec");
+    async probeMerge(input) {
+      if (!input) return failure("invalid_spec");
+      const req = { ...input };
       if (req.mergeMethod === "rebase")
         return { ok: false, failure: { code: "invalid_spec", retryable: false, reason: rebaseRefusal } };
-      return probe(req.repo, (s) => probeMerge(s, req, now));
+      return probe(req.repo, (s, repo) => probeMerge(s, { ...req, repo }, now));
     },
     async verifyPocBranchProtection(repo, policy) {
       if (!policy) return invalid("policy");
-      return read(repo, (s) => verifyGuard(s, repo, policy));
+      return read(repo, (s, target) => verifyGuard(s, target, policy));
     },
   };
 }

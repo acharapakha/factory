@@ -30,19 +30,22 @@ import {
   type TriggersExecutorFact,
   type WorkflowFileSnapshot,
 } from "@acharapakha/factory-ports/code-host";
+import { rejected, renewOnce } from "./access.ts";
 import { checkMirrorAncestry } from "./git.ts";
 import type { gitRunner } from "./git-runner.ts";
-import { invalid, ok, type Reply, record, validRepo } from "./http.ts";
+import { invalid, isTimeout, ok, type Reply, record, validRepo } from "./http.ts";
 import { splitOperation } from "./operation.ts";
 import { normalizePrText, prRepresentationDigest } from "./render.ts";
 import { analyzeWorkflowTriggers } from "./workflows.ts";
 
 export interface ReadSession {
+  readonly hostname: string;
+  readonly binding: keyof typeof rejected;
   readonly baseUrl: string;
   readonly repoUrl: string;
   setPaginationIds(repoId: number | undefined, orgId: number | undefined): void;
   invalidated(): boolean;
-  hasPermission(name: string): boolean;
+  canQuery(name: string): boolean;
   get(url: string): Promise<CodeHostResult<Reply>>;
   getPages(url: string): Promise<CodeHostResult<readonly unknown[]>>;
 }
@@ -110,10 +113,6 @@ function isEffectClass(value: unknown): value is CodeHostEffectClass {
 
 function is404(error: CodeHostError): boolean {
   return error.kind === "unavailable" && error.statusCode === 404;
-}
-
-function isTimeout(error: CodeHostError): boolean {
-  return error.kind === "unavailable" && error.statusCode === null && error.reason === "GitHub request timed out";
 }
 
 function isTruncatedPagination(error: CodeHostError): boolean {
@@ -430,7 +429,7 @@ async function fetchIntegrations(
   repoVisibility: RepoVisibilityFact,
   orgInstallations: OrgInstallationsOutcome | null,
 ): Promise<IntegrationsFact> {
-  if (!session.hasPermission("repository_hooks")) return unknownFact("missing_permission");
+  if (!session.canQuery("repository_hooks")) return unknownFact("missing_permission");
   if (repoVisibility.status !== "known") return unknownFact(repoVisibility.reason);
 
   const repoHooksRes = await session.getPages(`${session.repoUrl}/hooks?per_page=100`);
@@ -569,7 +568,7 @@ async function fetchTriggersExecutor(
   refState: RefStateFact,
   lookup: (branch: string) => Promise<RefLookupResult>,
 ): Promise<TriggersExecutorFact> {
-  if (!session.hasPermission("contents")) return unknownFact("missing_permission");
+  if (!session.canQuery("contents")) return unknownFact("missing_permission");
   const { owner, name } = target.repo;
   if (baseBranch === undefined) return unknownFact("base_workflows_unverified");
   if (!target.headSha) return unknownFact("pushed_workflows_unverified");
@@ -584,7 +583,7 @@ async function fetchTriggersExecutor(
   const prBases = new Set<string>();
   if (target.effectClass === "git_push") {
     if (refState.status !== "known") return unknownFact(refState.reason);
-    if (!session.hasPermission("pull_requests")) return unknownFact("missing_permission");
+    if (!session.canQuery("pull_requests")) return unknownFact("missing_permission");
     const openPrsRes = await session.getPages(
       `${session.repoUrl}/pulls?state=open&head=${encodeURIComponent(`${owner}:${target.branch}`)}&per_page=100`,
     );
@@ -684,7 +683,7 @@ async function fetchBranchProtection(
   repoVisibility: RepoVisibilityFact,
   refState: RefStateFact,
 ): Promise<BranchProtectionFact> {
-  if (!session.hasPermission("administration")) return unknownFact("missing_permission");
+  if (!session.canQuery("administration")) return unknownFact("missing_permission");
   if (repoVisibility.status !== "known") return unknownFact(repoVisibility.reason);
   if (refState.status !== "known") return unknownFact(refState.reason);
 
@@ -836,7 +835,7 @@ async function fetchChecksOnHead(
       ? unknownFact("upstream_error")
       : { status: "not_applicable" };
   }
-  if (!session.hasPermission("checks") || !session.hasPermission("statuses")) {
+  if (!session.canQuery("checks") || !session.canQuery("statuses")) {
     return unknownFact("missing_permission");
   }
   const { owner, name } = target.repo;
@@ -961,7 +960,7 @@ async function fetchPrState(session: ReadSession, target: CodeHostLiveFactsTarge
       ? unknownFact("upstream_error")
       : { status: "not_applicable" };
   }
-  if (!session.hasPermission("pull_requests")) return unknownFact("missing_permission");
+  if (!session.canQuery("pull_requests")) return unknownFact("missing_permission");
   const res = await session.get(`${session.repoUrl}/pulls/${target.prNumber}`);
   if (!res.ok) return unknownFact(mapErrorReason(res.error));
   return parsePr(session, target.repo, target.prNumber, res.value.body);
@@ -1032,7 +1031,7 @@ async function fetchHeadIncludesBase(
   // Without a runner only GitHub can answer. A merge passes none, because its head must already be pushed.
   runner?: ReturnType<typeof gitRunner>,
 ): Promise<HeadIncludesBaseFact> {
-  if (!session.hasPermission("contents")) return unknownFact("missing_permission");
+  if (!session.canQuery("contents")) return unknownFact("missing_permission");
   if (
     baseBranch === undefined ||
     baseRefLookup === null ||
@@ -1130,13 +1129,20 @@ export async function gatherLiveFacts(
   if (!validated.ok) return validated;
   const target = validated.value;
 
-  const sessionRes = await openReadSession(target.repo);
-  if (!sessionRes.ok) return sessionRes;
-  // Access proofs and dependent reads must share one token. Retry the whole read once on renewal.
-  const facts = await readFacts(sessionRes.value, now, target, runner);
-  if (!sessionRes.value.invalidated()) return facts;
-  const renewed = await openReadSession(target.repo);
-  return renewed.ok ? readFacts(renewed.value, now, target, runner) : facts;
+  let partial: CodeHostResult<CodeHostLiveFacts> | undefined;
+  return renewOnce(async () => {
+    const sessionRes = await openReadSession(target.repo);
+    if (!sessionRes.ok) return partial ?? sessionRes;
+    // Access proofs and dependent reads must share one token.
+    const facts = await readFacts(sessionRes.value, now, target, runner);
+    if (!sessionRes.value.invalidated()) return facts;
+    // Keep the App's unknown facts if a replacement installation grant is unavailable.
+    if (sessionRes.value.binding === "installation") {
+      if (partial) return facts;
+      partial = facts;
+    }
+    return rejected[sessionRes.value.binding];
+  });
 }
 
 async function readFacts(
@@ -1160,7 +1166,7 @@ async function readFacts(
   const baseBranch = target.baseBranch ?? defaultBranch;
   let baseRefLookup: RefLookupResult | null = null;
   let ref_state: RefStateFact;
-  if (!session.hasPermission("contents")) {
+  if (!session.canQuery("contents")) {
     ref_state = unknownFact("missing_permission");
   } else {
     const defaultRef = defaultBranch ? await lookup(defaultBranch) : null;
@@ -1226,7 +1232,6 @@ export {
   gitObject,
   is404,
   isPositiveInt,
-  isTimeout,
   lookupBranchRef,
   matchesFullName,
   matchesUrl,

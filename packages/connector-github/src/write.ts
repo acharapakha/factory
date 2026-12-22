@@ -1,9 +1,13 @@
 import type { CodeHostRepo, CodeHostResult } from "@acharapakha/factory-ports/code-host";
-import type { OpenReadSession, ReadSession } from "./facts.ts";
-import { authFailed, fail, type Reply } from "./http.ts";
+import { type Access, rejected, renewOnce } from "./access.ts";
+import type { ReadSession } from "./facts.ts";
+import { fail, type Reply } from "./http.ts";
 
 export type Writer = (method: "POST" | "PATCH" | "PUT", path: string, body: unknown) => Promise<CodeHostResult<Reply>>;
-export type OpenWriter = (repo: CodeHostRepo, permission: "merge" | "pr_write") => Promise<CodeHostResult<Writer>>;
+export type OpenWriter = (
+  repo: CodeHostRepo,
+  permission: "merge" | "pr_write",
+) => Promise<CodeHostResult<{ session: ReadSession; write: Writer; recheck: Access["recheck"] }>>;
 export const precondition = (reason: string) =>
   fail({ kind: "precondition_failed", reason, expected: "approved", actual: "changed_or_unverified" });
 export const violation = (rule: string) =>
@@ -11,22 +15,23 @@ export const violation = (rule: string) =>
 export const ambiguous = (operation: string) =>
   fail({ kind: "ambiguous", operation, reason: "GitHub write outcome unknown" });
 
-export function writeWith(open: OpenReadSession, writer: OpenWriter) {
+export function writeWith(writer: OpenWriter) {
   return async function run<T>(
     repo: CodeHostRepo,
     operation: "open_pr" | "update_pr" | "merge",
     act: (s: ReadSession, send: Writer) => Promise<CodeHostResult<T>>,
   ): Promise<CodeHostResult<T>> {
-    for (let i = 0; i < 2; i++) {
+    return renewOnce(async () => {
       const access = await writer(repo, operation === "merge" ? "merge" : "pr_write");
       if (!access.ok) return access;
-      const session = await open(repo);
-      if (!session.ok) return session;
+      const { session, write, recheck } = access.value;
       let dispatched = false;
       const send: Writer = async (method, path, body) => {
-        if (session.value.invalidated()) return authFailed("Installation token invalidated");
+        if (session.invalidated()) return rejected[session.binding];
+        const grant = await recheck?.();
+        if (grant && !grant.ok) return grant;
         dispatched = true;
-        const result = await access.value(method, path, body);
+        const result = await write(method, path, body);
         if (
           result.ok ||
           result.error.kind === "auth_failed" ||
@@ -51,11 +56,11 @@ export function writeWith(open: OpenReadSession, writer: OpenWriter) {
         }
         return ambiguous(operation);
       };
-      const result = await act(session.value, send);
+      const result = await act(session, send);
       // Only a definitive rejection can retry a dispatched request. Re-run every precondition.
-      if (!result.ok && (result.error.kind === "auth_failed" || (!dispatched && session.value.invalidated()))) continue;
+      if (!result.ok && (result.error.kind === "auth_failed" || (!dispatched && session.invalidated())))
+        return rejected[session.binding];
       return result;
-    }
-    return authFailed("Installation token rejected after refresh");
+    });
   };
 }
