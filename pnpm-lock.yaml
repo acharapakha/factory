@@ -297,6 +297,15 @@ importers:
         specifier: workspace:*
         version: link:../kernel
 
+  packages/domain-decisions:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@acharapakha/factory-kernel':
+        specifier: workspace:*
+        version: link:../kernel
+
   packages/domain-effects:
     dependencies:
       '@acharapakha/factory-contracts':
@@ -374,6 +383,10 @@ importers:
       '@acharapakha/factory-kernel':
         specifier: workspace:*
         version: link:../kernel
+    devDependencies:
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
 
   packages/feature-session:
     dependencies:
