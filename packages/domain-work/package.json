@@ -1,0 +1,19 @@
+{
+  "name": "@acharapakha/factory-domain-work",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The rules of a work item's life, from intake record through its graph of stages and tasks to its outcome.",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test 'tests/**/*.test.ts'"
+  },
+  "dependencies": {
+    "@acharapakha/factory-contracts": "workspace:*",
+    "@acharapakha/factory-kernel": "workspace:*"
+  }
+}
