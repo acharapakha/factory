@@ -1,0 +1,7 @@
+{
+  "name": "@fixture/ports",
+  "private": true,
+  "exports": {
+    "./work-source/*": "./lib/*.ts"
+  }
+}

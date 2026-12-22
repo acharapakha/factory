@@ -1,0 +1,14 @@
+{
+  "name": "@fixture/kernel",
+  "private": true,
+  "exports": {
+    ".": {
+      "module-sync": "./src/runtime.ts",
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "pg": "^8.0.0"
+  }
+}

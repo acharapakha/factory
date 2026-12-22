@@ -168,9 +168,9 @@ test("a conditional apply point follows the value it depends on", () => {
 
 // Why: Biome skips a file over 1 MiB, so an oversized validator module goes unformatted and unlinted.
 test("each settings validator module stays under 1 MiB", () => {
-  for (const module of ["settings.js", "settings-patch.js"]) {
-    const size = statSync(join(PACKAGE, "generated", "validators", module)).size;
-    assert.ok(size < 1024 * 1024, `${module} is ${size} bytes`);
+  for (const file of ["settings.js", "settings-patch.js"]) {
+    const size = statSync(join(PACKAGE, "generated", "validators", file)).size;
+    assert.ok(size < 1024 * 1024, `${file} is ${size} bytes`);
   }
 });
 

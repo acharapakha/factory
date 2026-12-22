@@ -12,6 +12,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
 import { renderAllowlists } from "./bundle.ts";
 import { validCharters } from "./charter.ts";
+import { depcruiseConfig } from "./imports.ts";
 import { renderPurity } from "./purity.ts";
 import type { Unit } from "./workspace.ts";
 
@@ -38,8 +39,13 @@ export function render(root: string, units: readonly Unit[]): ReadonlyMap<string
     generatedBy: "boundaries generate, from every CHARTER.md. Do not edit: run boundaries generate",
     units: index,
   };
+  const depcruise = {
+    generatedBy: document.generatedBy,
+    ...depcruiseConfig(units, charters),
+  };
   return new Map([
     [`${GENERATED_DIR}/units.json`, `${JSON.stringify(document, null, 2)}\n`],
+    [`${GENERATED_DIR}/depcruise.json`, `${JSON.stringify(depcruise, null, 2)}\n`],
     ...renderPurity(),
     ...renderAllowlists(units, charters),
   ]);

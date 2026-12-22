@@ -1,0 +1,8 @@
+{
+  "name": "@fixture/ports",
+  "private": true,
+  "exports": {
+    "./work-source": "./src/work-source/index.ts",
+    "./work-source/conformance": "./src/work-source/conformance.ts"
+  }
+}

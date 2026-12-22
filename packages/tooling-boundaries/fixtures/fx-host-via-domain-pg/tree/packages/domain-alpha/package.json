@@ -1,0 +1,14 @@
+{
+  "name": "@fixture/domain-alpha",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@fixture/kernel": "workspace:*",
+    "pg": "^8.0.0"
+  },
+  "devDependencies": {
+    "@fixture/testkit": "workspace:*"
+  }
+}

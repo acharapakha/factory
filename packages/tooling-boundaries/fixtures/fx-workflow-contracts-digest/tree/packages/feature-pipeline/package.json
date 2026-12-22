@@ -1,0 +1,16 @@
+{
+  "name": "@fixture/feature-pipeline",
+  "private": true,
+  "exports": {
+    "./workflows": "./src/workflows/index.ts",
+    "./activities": "./src/activities/index.ts",
+    "./activities/host": "./src/activities/host/index.ts",
+    "./api": "./src/api/index.ts"
+  },
+  "dependencies": {
+    "@fixture/domain-alpha": "workspace:*",
+    "@fixture/kernel": "workspace:*",
+    "@fixture/platform-db": "workspace:*",
+    "@fixture/contracts": "workspace:*"
+  }
+}

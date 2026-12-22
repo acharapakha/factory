@@ -17,6 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { linkWorkspace } from "../src/index.ts";
 
 const PACKAGE = join(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "src/cli.ts");
@@ -31,6 +32,8 @@ function withClean(body: (dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "boundaries-new-"));
   try {
     cpSync(CLEAN, dir, { recursive: true });
+    // As pnpm install would, so workspace imports resolve.
+    linkWorkspace(dir);
     body(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -165,7 +168,7 @@ test("new refuses to run over an unexpected file in the generated folder", () =>
 
 // Why: folder and package names are identities. A folder that differs only in case is the
 // same folder on macOS and Windows, and a package already named what the new one would
-// be named breaks the workspace link; both are refused before anything is written.
+// be named, in any case, clashes on those systems too; both are refused before anything is written.
 test("new refuses a case-only folder clash and a package name already taken", () => {
   withClean((dir) => {
     cpSync(join(dir, "packages/domain-alpha"), join(dir, "packages/domain-Beta"), { recursive: true });
@@ -177,11 +180,11 @@ test("new refuses a case-only folder clash and a package name already taken", ()
     const manifest = join(dir, "packages/domain-alpha/package.json");
     writeFileSync(
       manifest,
-      readFileSync(manifest, "utf8").replace(/"name": "[^"]+"/, '"name": "@acharapakha/factory-domain-gamma"'),
+      readFileSync(manifest, "utf8").replace(/"name": "[^"]+"/, '"name": "@acharapakha/factory-Domain-Gamma"'),
     );
     const taken = boundaries("new", "domain", "gamma", "--purpose", "A test unit.", "--root", dir);
     assert.equal(taken.status, 1);
-    assert.match(taken.stderr, /packages\/domain-alpha is already named @acharapakha\/factory-domain-gamma/);
+    assert.match(taken.stderr, /packages\/domain-alpha is already named @acharapakha\/factory-Domain-Gamma/);
     assert.ok(!existsSync(join(dir, "packages/domain-gamma")));
   });
 });

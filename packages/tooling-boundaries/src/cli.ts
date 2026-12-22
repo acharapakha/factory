@@ -38,7 +38,7 @@ function usage(message: string): number {
   return 2;
 }
 
-function main(argv: readonly string[]): number {
+async function main(argv: readonly string[]): Promise<number> {
   const [command, ...rest] = argv;
   if (command === "check" || command === "bundle") {
     const { values } = parseArgs({
@@ -50,7 +50,7 @@ function main(argv: readonly string[]): number {
     const unknown = only.filter((id) => !CHECKS.some((check) => check === id));
     if (unknown.length > 0) return usage(`unknown check ${unknown.join(", ")}; available: ${CHECKS.join(", ")}`);
     const checks = CHECKS.filter((check: CheckId) => only.includes(check));
-    const run = runGate(values.root === undefined ? workspaceRoot(process.cwd()) : resolve(values.root), checks);
+    const run = await runGate(values.root === undefined ? workspaceRoot(process.cwd()) : resolve(values.root), checks);
     process.stdout.write(`${values.json === true ? JSON.stringify(run, null, 2) : formatRun(run)}\n`);
     return run.state === "passed" ? 0 : 1;
   }
@@ -76,7 +76,7 @@ function main(argv: readonly string[]): number {
       return usage("name at most one of --isolated, --combined");
     const modes: FixtureMode[] =
       values.isolated === true ? ["isolated"] : values.combined === true ? ["combined"] : ["isolated", "combined"];
-    const results = runFixtures(values.dir === undefined ? FIXTURES_DIR : resolve(values.dir), modes);
+    const results = await runFixtures(values.dir === undefined ? FIXTURES_DIR : resolve(values.dir), modes);
     for (const r of results) process.stdout.write(`${r.ok ? "ok  " : "FAIL"} ${r.name} [${r.mode}] ${r.detail}\n`);
     const failed = results.filter((r) => !r.ok).length;
     process.stdout.write(`fixtures ${failed === 0 ? "passed" : `failed: ${failed} of ${results.length}`}\n`);
@@ -124,7 +124,7 @@ function main(argv: readonly string[]): number {
 }
 
 try {
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);
   const code = error instanceof Error ? Reflect.get(error, "code") : undefined;

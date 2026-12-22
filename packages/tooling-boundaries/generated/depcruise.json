@@ -1,0 +1,348 @@
+{
+  "generatedBy": "boundaries generate, from every CHARTER.md. Do not edit: run boundaries generate",
+  "options": {
+    "tsPreCompilationDeps": true,
+    "doNotFollow": {
+      "path": [
+        "(^|/)node_modules/",
+        "^packages/tooling-boundaries/fixtures/"
+      ]
+    },
+    "enhancedResolveOptions": {
+      "exportsFields": [
+        "exports"
+      ],
+      "conditionNames": [
+        "node-addons",
+        "node",
+        "import",
+        "module-sync",
+        "default"
+      ],
+      "extensions": [
+        ".ts",
+        ".mts",
+        ".cts",
+        ".tsx",
+        ".js",
+        ".mjs",
+        ".cjs",
+        ".jsx",
+        ".json"
+      ]
+    }
+  },
+  "forbidden": [
+    {
+      "name": "no-domain-to-domain",
+      "severity": "error",
+      "from": {
+        "path": "^packages/(domain-[^/]+)/"
+      },
+      "to": {
+        "path": "^packages/domain-[^/]+/",
+        "pathNot": "^packages/$1/",
+        "dependencyTypesNot": [
+          "local"
+        ]
+      }
+    },
+    {
+      "name": "no-feature-to-feature",
+      "severity": "error",
+      "from": {
+        "path": "^packages/(feature-[^/]+)/"
+      },
+      "to": {
+        "path": "^packages/feature-[^/]+/",
+        "pathNot": "^packages/$1/",
+        "dependencyTypesNot": [
+          "local"
+        ]
+      }
+    },
+    {
+      "name": "no-feature-to-connector",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-[^/]+/"
+      },
+      "to": {
+        "path": "^packages/connector-[^/]+/",
+        "dependencyTypesNot": [
+          "local"
+        ]
+      }
+    },
+    {
+      "name": "workflow-not-own-activities",
+      "severity": "error",
+      "from": {
+        "path": "^packages/(feature-[^/]+)/src/workflows/"
+      },
+      "to": {
+        "path": "^packages/$1/src/activities/"
+      }
+    },
+    {
+      "name": "host-zone-no-db",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-[^/]+/src/activities/host/"
+      },
+      "to": {
+        "path": [
+          "^packages/platform-db/",
+          "^node_modules/pg(/|$)",
+          "^node_modules/\\.pnpm/[^/]+/node_modules/pg(/|$)",
+          "^pg(/|$)",
+          "^node_modules/kysely(/|$)",
+          "^node_modules/\\.pnpm/[^/]+/node_modules/kysely(/|$)",
+          "^kysely(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "api-zone-no-temporal",
+      "severity": "error",
+      "from": {
+        "path": "^packages/feature-[^/]+/src/api/"
+      },
+      "to": {
+        "path": [
+          "^packages/platform-temporal/",
+          "^node_modules/@temporalio/",
+          "^node_modules/\\.pnpm/[^/]+/node_modules/@temporalio/",
+          "^@temporalio/"
+        ]
+      }
+    },
+    {
+      "name": "connector-own-port-only:connector-secrets-file",
+      "severity": "error",
+      "from": {
+        "path": "^packages/connector-secrets-file/"
+      },
+      "to": {
+        "path": "^packages/ports/",
+        "pathNot": [
+          "^packages/ports/src/secret-store/index\\.ts$",
+          "^packages/ports/src/secret-store/conformance\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "ports-no-runtime",
+      "severity": "error",
+      "from": {
+        "path": "^packages/ports/src/",
+        "pathNot": "^packages/ports/src/(|.*/)conformance(/|\\.ts$)"
+      },
+      "to": {
+        "pathNot": [
+          "^packages/kernel/",
+          "^packages/ports/",
+          "^(\\.|/)",
+          "^(@acharapakha/factory-connector-secrets-file|@acharapakha/factory-contracts|@acharapakha/factory-kernel|@acharapakha/factory-ports|@acharapakha/factory-tooling-boundaries|@acharapakha/factory-tooling-sim)(/|$)"
+        ],
+        "dependencyTypesNot": [
+          "type-only"
+        ]
+      }
+    },
+    {
+      "name": "ports-no-runtime:conformance",
+      "severity": "error",
+      "from": {
+        "path": "^packages/ports/src/",
+        "pathNot": "^packages/ports/src/(|.*/)conformance(/|\\.ts$)"
+      },
+      "to": {
+        "path": "^packages/ports/src/(|.*/)conformance(/|\\.ts$)"
+      }
+    },
+    {
+      "name": "entry-points-only:unresolved",
+      "severity": "error",
+      "from": {
+        "path": "^((packages|apps)/[^/]+)/"
+      },
+      "to": {
+        "couldNotResolve": true
+      }
+    },
+    {
+      "name": "entry-points-only:relative",
+      "severity": "error",
+      "from": {
+        "path": "^((packages|apps)/[^/]+)/"
+      },
+      "to": {
+        "path": "^(packages|apps)/",
+        "pathNot": "^$1/",
+        "dependencyTypes": [
+          "local"
+        ]
+      }
+    },
+    {
+      "name": "entry-points-only:outside",
+      "severity": "error",
+      "from": {
+        "path": "^((packages|apps)/[^/]+)/"
+      },
+      "to": {
+        "pathNot": [
+          "^(packages|apps)/[^/]+/",
+          "^node_modules/"
+        ],
+        "couldNotResolve": false,
+        "dependencyTypesNot": [
+          "core"
+        ]
+      }
+    },
+    {
+      "name": "entry-points-only:nested-modules",
+      "severity": "error",
+      "from": {
+        "path": "^((packages|apps)/[^/]+)/"
+      },
+      "to": {
+        "path": "^(packages|apps)/[^/]+/(|.*/)node_modules/"
+      }
+    },
+    {
+      "name": "entry-points-only:fixtures",
+      "severity": "error",
+      "from": {
+        "path": "^((packages|apps)/[^/]+)/",
+        "pathNot": "^packages/tooling-boundaries/fixtures/"
+      },
+      "to": {
+        "path": "^packages/tooling-boundaries/fixtures/"
+      }
+    },
+    {
+      "name": "tests-through-entry-points:connector-secrets-file",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^packages/connector-secrets-file/(|.*/)(tests?|__tests__)/",
+          "^packages/connector-secrets-file/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
+      },
+      "to": {
+        "path": "^packages/connector-secrets-file/src/",
+        "pathNot": [
+          "^packages/connector-secrets-file/src/index\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "tests-through-entry-points:contracts",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^packages/contracts/(|.*/)(tests?|__tests__)/",
+          "^packages/contracts/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
+      },
+      "to": {
+        "path": "^packages/contracts/src/",
+        "pathNot": [
+          "^packages/contracts/src/index\\.ts$",
+          "^packages/contracts/src/temporal\\.ts$",
+          "^packages/contracts/src/sdk\\.ts$",
+          "^packages/contracts/src/digest\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "tests-through-entry-points:kernel",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^packages/kernel/(|.*/)(tests?|__tests__)/",
+          "^packages/kernel/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
+      },
+      "to": {
+        "path": "^packages/kernel/src/",
+        "pathNot": [
+          "^packages/kernel/src/index\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "tests-through-entry-points:ports",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^packages/ports/(|.*/)(tests?|__tests__)/",
+          "^packages/ports/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
+      },
+      "to": {
+        "path": "^packages/ports/src/",
+        "pathNot": [
+          "^packages/ports/src/secret-store/index\\.ts$",
+          "^packages/ports/src/secret-store/conformance\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "tests-through-entry-points:tooling-boundaries",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^packages/tooling-boundaries/(|.*/)(tests?|__tests__)/",
+          "^packages/tooling-boundaries/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
+      },
+      "to": {
+        "path": "^packages/tooling-boundaries/src/",
+        "pathNot": [
+          "^packages/tooling-boundaries/src/index\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "tests-through-entry-points:tooling-sim",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^packages/tooling-sim/(|.*/)(tests?|__tests__)/",
+          "^packages/tooling-sim/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
+      },
+      "to": {
+        "path": "^packages/tooling-sim/src/",
+        "pathNot": [
+          "^packages/tooling-sim/src/index\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "sql-tag-in-platform-db-only",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^packages/platform-db/",
+          "^packages/feature-[^/]+/src/(workflows|activities/host)/",
+          "^packages/ports/src/(?!(|.*/)conformance(/|\\.ts$))"
+        ]
+      },
+      "to": {
+        "path": [
+          "^node_modules/kysely(/|$)",
+          "^node_modules/\\.pnpm/[^/]+/node_modules/kysely(/|$)",
+          "^kysely(/|$)"
+        ],
+        "dependencyTypesNot": [
+          "type-only"
+        ]
+      }
+    }
+  ]
+}

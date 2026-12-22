@@ -3,8 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { matchResults } from "../src/bundle.ts";
-import type { BundleResult } from "../src/bundle-worker.ts";
+import { type BundleResult, matchResults } from "../src/index.ts";
 
 const zones = ["packages/feature-a", "packages/feature-b"] as const;
 const requested = zones.map((zone) => ({ zone, entry: `/w/${zone}/src/workflows/index.ts` }));

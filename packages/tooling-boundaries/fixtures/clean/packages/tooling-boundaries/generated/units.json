@@ -26,6 +26,12 @@
       "package": "@fixture/feature-messaging"
     },
     {
+      "dir": "packages/feature-pipeline",
+      "kind": "feature",
+      "name": "pipeline",
+      "package": "@fixture/feature-pipeline"
+    },
+    {
       "dir": "packages/feature-session",
       "kind": "feature",
       "name": "session",

@@ -1,0 +1,164 @@
+// Black-box tests of C3 (import rules) through the `boundaries` CLI. Which rule each import
+// form and zone trips is proved by the C3 fixtures (fx-domain-to-domain and the rest).
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { linkWorkspace } from "../src/index.ts";
+
+const PACKAGE = join(import.meta.dirname, "..");
+const CLI = join(PACKAGE, "src/cli.ts");
+const FIXTURES = join(PACKAGE, "fixtures");
+
+function boundaries(...args: string[]): { status: number | null; stdout: string; stderr: string } {
+  const run = spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
+  return { status: run.status, stdout: run.stdout, stderr: run.stderr };
+}
+
+/** The clean tree plus an optional fixture overlay, linked as pnpm install would. */
+function withTree(overlay: string | undefined, body: (dir: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "boundaries-c3-"));
+  try {
+    cpSync(join(FIXTURES, "clean"), dir, { recursive: true });
+    if (overlay !== undefined) cpSync(join(FIXTURES, overlay, "tree"), dir, { recursive: true });
+    linkWorkspace(dir);
+    body(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Why: the finding line is what a developer reads in CI: the importing file, what it
+// imports, and how to fix it, one line per import.
+test("a C3 finding names the importing file, the imported module and the fix", () => {
+  withTree("fx-domain-to-domain", (dir) => {
+    const run = boundaries("check", "--only", "C3", "--root", dir);
+    assert.equal(run.status, 1);
+    assert.equal(
+      run.stdout,
+      [
+        "C3 no-domain-to-domain packages/domain-beta/src/index.ts: imports packages/domain-alpha/src/index.ts. A domain never imports another domain, type-only included. Compose them in a feature",
+        "boundaries failed: C3 failed",
+        "",
+      ].join("\n"),
+    );
+  });
+});
+
+// Why: a cruise that sees no modules proves nothing; it must fail the gate, never pass it.
+test("C3 is unavailable when there is no source to cruise", () => {
+  withTree(undefined, (dir) => {
+    for (const unit of [
+      "kernel",
+      "domain-alpha",
+      "testkit",
+      "platform-db",
+      "feature-session",
+      "feature-pipeline",
+      "feature-flow",
+    ])
+      for (const folder of ["src", "tests"])
+        rmSync(join(dir, "packages", unit, folder), { recursive: true, force: true });
+    const run = boundaries("check", "--only", "C3", "--root", dir);
+    assert.equal(run.status, 1);
+    assert.match(run.stdout, /^C3 unavailable: dependency-cruiser cruised 0 modules$/m);
+  });
+});
+
+// Why: the workflow zone's contracts allowance is exact: `.` type-only and `./temporal` at
+// run time pass, so a workflow can use declared names without reaching validators or digests.
+test("a workflow may import contracts types from . and names from ./temporal", () => {
+  withTree("fx-workflow-contracts-digest", (dir) => {
+    writeFileSync(
+      join(dir, "packages/feature-pipeline/src/workflows/index.ts"),
+      [
+        'import type { Shape } from "@fixture/contracts";',
+        'import { activityName } from "@fixture/contracts/temporal";',
+        "",
+        "export const step = (shape: Shape): string => activityName + shape.id;",
+        "",
+      ].join("\n"),
+    );
+    const run = boundaries("check", "--only", "C3", "--root", dir);
+    assert.equal(run.stdout, "boundaries passed: C3 passed (10 units)\n");
+    assert.equal(run.status, 0);
+  });
+});
+
+// Why: a package folder of its own inside a unit (here a symlink, as a stray install or a
+// hand-made link would leave) must not become a back door past another unit's exports:
+// a cross-unit import counts only by the target's package name, to one of its entry files.
+test("a unit-local node_modules link into another unit is not a way past its entry points", () => {
+  withTree(undefined, (dir) => {
+    const modules = join(dir, "packages/feature-pipeline/node_modules");
+    symlinkSync("../../platform-db/src", join(modules, "shortcut"), "dir");
+    writeFileSync(
+      join(dir, "packages/feature-pipeline/src/api/index.ts"),
+      'import { db } from "shortcut/index.ts";\n\nexport const api = db;\n',
+    );
+    const run = boundaries("check", "--only", "C3", "--root", dir);
+    assert.match(
+      run.stdout,
+      /^C3 entry-points-only packages\/feature-pipeline\/src\/api\/index\.ts: imports packages\/platform-db\/src\/index\.ts as "shortcut\/index\.ts"\. /m,
+    );
+    assert.equal(run.status, 1);
+  });
+});
+
+// Why: `import("./a.ts").A` in a type position is erased like `import type`; a cycle that
+// needs it is no cycle at run time, so no-circular must not report it.
+test("a type-position import() does not close a runtime cycle", () => {
+  withTree(undefined, (dir) => {
+    const src = join(dir, "packages/domain-alpha/src");
+    writeFileSync(
+      join(src, "a.ts"),
+      'import { b } from "./b.ts";\n\nexport type A = { readonly n: number };\nexport const a = b;\n',
+    );
+    writeFileSync(join(src, "b.ts"), 'export type B = import("./a.ts").A;\nexport const b = 1;\n');
+    const run = boundaries("check", "--only", "C3", "--root", dir);
+    assert.equal(run.stdout, "boundaries passed: C3 passed (9 units)\n");
+    assert.equal(run.status, 0);
+  });
+});
+
+// Why: a link under the package's own name is still a way past `exports` when it points
+// elsewhere: the subpath must be one the target exports, and the file the one it names.
+test("a same-name link to another unit's folder does not open subpaths its exports lack", () => {
+  withTree(undefined, (dir) => {
+    const link = join(dir, "packages/feature-pipeline/node_modules/@fixture/platform-db");
+    rmSync(link);
+    symlinkSync("../../../platform-db/src", link, "dir");
+    writeFileSync(
+      join(dir, "packages/feature-pipeline/src/api/index.ts"),
+      'import { db } from "@fixture/platform-db/index.ts";\n\nexport const api = db;\n',
+    );
+    const run = boundaries("check", "--only", "C3", "--root", dir);
+    assert.match(
+      run.stdout,
+      /^C3 entry-points-only packages\/feature-pipeline\/src\/api\/index\.ts: imports packages\/platform-db\/src\/index\.ts as "@fixture\/platform-db\/index\.ts"\. /m,
+    );
+    assert.equal(run.status, 1);
+  });
+});
+
+// Why: generated validators carry schema fields named `require`; in a generated file such a
+// property is data and must not fail C3. Hand-written code gets no such allowance, since
+// `const loader = module; loader.require(x)` looks the same.
+test("a property named require is data in generated files only", () => {
+  withTree(undefined, (dir) => {
+    const text =
+      'export const schema = { require: ["a"] };\nexport const read = (data: { require?: string[] }): number => data.require?.length ?? 0;\n';
+    mkdirSync(join(dir, "packages/domain-alpha/generated"));
+    writeFileSync(join(dir, "packages/domain-alpha/generated/rules.ts"), text);
+    const generated = boundaries("check", "--only", "C3", "--root", dir);
+    assert.equal(generated.stdout, "boundaries passed: C3 passed (9 units)\n");
+
+    writeFileSync(join(dir, "packages/domain-alpha/src/rules.ts"), text);
+    const written = boundaries("check", "--only", "C3", "--root", dir);
+    assert.match(written.stdout, /^C3 entry-points-only packages\/domain-alpha\/src\/rules\.ts: uses require, /m);
+    assert.equal(written.status, 1);
+  });
+});

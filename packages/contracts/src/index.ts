@@ -1,7 +1,9 @@
 // Entry ".": generated types and one `validate<Name>` per schema, the settings key metadata, the
-// hand-written generics, and the cross-field rules that run after a schema check.
+// hand-written generics, the cross-field rules that run after a schema check, and the string
+// formats the validators use.
 export * from "../generated/index.ts";
 export * from "../generated/settings/keys.ts";
+export { default as formats } from "./formats.ts";
 export type { Command, Content, FactEvent, MachineCommand, MachineFactEvent } from "./generics.ts";
 export { decodeProblemCore, HTTP_STATUS, type KnownProblemCode, problemType } from "./problems.ts";
 export {

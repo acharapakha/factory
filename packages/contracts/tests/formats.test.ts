@@ -1,9 +1,8 @@
-// Black-box tests of the format functions generated validators call (formats.ts is imported by
-// generated code, not by an entry, so it is tested directly).
+// Black-box tests of the format functions generated validators call, through the "." entry.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import formats from "../src/formats.ts";
+import { formats } from "../src/index.ts";
 
 // Why: date-time is the instant's single spelling; a second accepted spelling (an offset, no
 // milliseconds) or an impossible date would give one moment two digests.

@@ -1,0 +1,10 @@
+{
+  "name": "@fixture/cli",
+  "private": true,
+  "bin": {
+    "cli": "./src/main.ts"
+  },
+  "dependencies": {
+    "@fixture/kernel": "workspace:*"
+  }
+}

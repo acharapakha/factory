@@ -1,0 +1,9 @@
+{
+  "name": "@fixture/contracts",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts",
+    "./temporal": "./src/temporal.ts",
+    "./digest": "./src/digest.ts"
+  }
+}

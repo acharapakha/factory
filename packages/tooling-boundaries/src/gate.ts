@@ -1,5 +1,6 @@
 import { checkBundles } from "./bundle.ts";
 import { type CheckId, checkCharters, checkDevOnlyDependencies, type Finding } from "./checks.ts";
+import { checkImports } from "./imports.ts";
 import { checkParity } from "./parity.ts";
 import { checkProtectedOwners } from "./protected.ts";
 import { checkPurity } from "./purity.ts";
@@ -17,17 +18,19 @@ export interface GateRun {
   readonly outcomes: readonly CheckOutcome[];
 }
 
-const RUN: Record<CheckId, (root: string, units: readonly Unit[]) => readonly Finding[]> = {
-  C1: checkCharters,
-  C2: checkParity,
-  C4: checkPurity,
-  C7: checkBundles,
-  C9: checkDevOnlyDependencies,
-  C10: checkProtectedOwners,
-};
+const RUN: Record<CheckId, (root: string, units: readonly Unit[]) => readonly Finding[] | Promise<readonly Finding[]>> =
+  {
+    C1: checkCharters,
+    C2: checkParity,
+    C3: checkImports,
+    C4: checkPurity,
+    C7: checkBundles,
+    C9: checkDevOnlyDependencies,
+    C10: checkProtectedOwners,
+  };
 
 /** Runs the given checks over the workspace at `root`. Every check runs, so one run lists every finding. */
-export function runGate(root: string, checks: readonly CheckId[]): GateRun {
+export async function runGate(root: string, checks: readonly CheckId[]): Promise<GateRun> {
   let units: readonly Unit[] = [];
   let reason: string | undefined;
   try {
@@ -39,17 +42,21 @@ export function runGate(root: string, checks: readonly CheckId[]): GateRun {
     reason = `cannot read the workspace: ${error instanceof Error ? error.message : String(error)}`;
   }
 
-  const outcomes = checks.map((check): CheckOutcome => {
-    if (reason !== undefined) return { kind: "unavailable", check, reason };
-    try {
-      const findings = RUN[check](root, units);
-      return findings.length === 0
-        ? { kind: "passed", check, units: units.length }
-        : { kind: "failed", check, findings };
-    } catch (error) {
-      return { kind: "unavailable", check, reason: error instanceof Error ? error.message : String(error) };
+  const outcomes: CheckOutcome[] = [];
+  for (const check of checks) {
+    if (reason !== undefined) {
+      outcomes.push({ kind: "unavailable", check, reason });
+      continue;
     }
-  });
+    try {
+      const findings = await RUN[check](root, units);
+      outcomes.push(
+        findings.length === 0 ? { kind: "passed", check, units: units.length } : { kind: "failed", check, findings },
+      );
+    } catch (error) {
+      outcomes.push({ kind: "unavailable", check, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
   return { state: outcomes.every((o) => o.kind === "passed") ? "passed" : "failed", outcomes };
 }
 
