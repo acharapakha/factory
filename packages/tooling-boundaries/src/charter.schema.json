@@ -72,10 +72,63 @@
         }
       }
     },
-    "workflow": { "$ref": "#/definitions/zone" },
-    "activities": { "$ref": "#/definitions/zone" },
-    "host_activities": { "$ref": "#/definitions/zone" },
-    "api": { "$ref": "#/definitions/zone" }
+    "workflow": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "imports": { "$ref": "#/definitions/units" },
+            "types": {
+              "description": "the workflow types the zone defines",
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$" }
+            },
+            "calls": {
+              "description": "what the zone's workflows call, through the generated calls.ts (C5)",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "activities": { "$ref": "#/definitions/contracts" },
+                "children": { "$ref": "#/definitions/contracts" },
+                "signals": { "$ref": "#/definitions/contracts" },
+                "cancels": { "$ref": "#/definitions/contracts" }
+              }
+            },
+            "receives": {
+              "description": "the signals and Updates the zone's workflows receive",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "signals": { "$ref": "#/definitions/contracts" },
+                "updates": { "$ref": "#/definitions/contracts" }
+              }
+            }
+          }
+        },
+        { "const": "none" }
+      ]
+    },
+    "activities": { "$ref": "#/definitions/activityZone" },
+    "host_activities": { "$ref": "#/definitions/activityZone" },
+    "api": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "imports": { "$ref": "#/definitions/units" },
+            "handlers": { "description": "the API handlers the zone serves", "$ref": "#/definitions/names" },
+            "dispatches": {
+              "description": "the signals and Updates its handlers deliver through the outbox",
+              "$ref": "#/definitions/contracts"
+            }
+          }
+        },
+        { "const": "none" }
+      ]
+    }
   },
   "definitions": {
     "text": { "type": "string", "minLength": 1 },
@@ -85,9 +138,26 @@
       "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]*(/[a-z0-9-]+)?$" }
     },
     "tables": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" } },
-    "zone": {
+    "names": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/text" } },
+    "contracts": {
+      "description": "Temporal contract names, <family>.<operation>.v<major>; a \" (p)\" suffix marks a name contracts does not declare yet",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z][A-Za-z0-9]*(\\.[A-Za-z0-9]+)+\\.v[1-9][0-9]*( \\(p\\))?$" }
+    },
+    "activityZone": {
       "oneOf": [
-        { "type": "object", "properties": { "imports": { "$ref": "#/definitions/units" } } },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "imports": { "$ref": "#/definitions/units" },
+            "implements": {
+              "description": "the activities the zone implements; their callers are in the declarations",
+              "$ref": "#/definitions/contracts"
+            }
+          }
+        },
         { "const": "none" }
       ]
     }
