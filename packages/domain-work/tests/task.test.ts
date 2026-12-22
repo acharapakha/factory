@@ -67,11 +67,49 @@ test("a queued lease records the wait-for edge", () => {
   ]);
 });
 
-// Why: the one exception to Rule W; a declared verification hold keeps the run's leases (the resource
-// under verification stays as it is) but still gives back the turn slot.
-test("a human step declared as a verification hold keeps the leases and releases the slot", () => {
+// Why: the verification step takes custody of run leases while the task releases its turn slot.
+test("a declared verification step takes custody of the run leases", () => {
   const next = step(running, { type: "human_step_opened", stepId: "step-1", verificationHold: true });
-  assert.deepEqual(next.effects, [{ kind: "release_turn_slot", assignmentId: task }]);
+  assert.deepEqual(next.state, {
+    tag: "waiting_human_step",
+    assignmentId: task,
+    runId: run,
+    stepId: "step-1",
+    verificationHold: true,
+  });
+  assert.deepEqual(next.effects, [
+    { kind: "release_turn_slot", assignmentId: task },
+    { kind: "hold_leases_for_verification", assignmentId: task, runId: run, stepId: "step-1" },
+  ]);
+});
+
+// Why: finishing or cancelling a verification step must release its workflow-held leases.
+test("leaving a verification step releases its leases on every exit", () => {
+  const waiting = step(running, { type: "human_step_opened", stepId: "step-1", verificationHold: true }).state;
+  for (const type of ["human_step_done", "human_step_cancelled", "task_cancelled"] as const) {
+    const result = step(waiting, { type });
+    assert.equal(result.state.tag, type === "task_cancelled" ? "cancelled" : "ready");
+    assert.deepEqual(
+      result.effects.filter((e) => e.kind === "release_verification_leases"),
+      [
+        {
+          kind: "release_verification_leases",
+          assignmentId: task,
+          stepId: "step-1",
+          reason: type === "task_cancelled" ? "task_cancelled" : "verification_done",
+        },
+      ],
+    );
+  }
+});
+
+// Why: denying a queued request wakes the task on its existing run when no grant will arrive.
+test("a lease denial wakes the queued task", () => {
+  const waiting = step(running, { type: "lease_queued", resourceRef: "db-1" }).state;
+  assert.deepEqual(step(waiting, { type: "lease_denied", reasonCode: "resource_retired" }), {
+    state: { tag: "ready", assignmentId: task, runId: run, linkedResume: null },
+    effects: [],
+  });
 });
 
 // Why: cancel reaches every child; from every state that accepts it, a cancelled task cancels its run
@@ -90,7 +128,7 @@ test("a cancel from every cancellable state cancels exactly the task's children"
     [{ tag: "waiting_answer", ...withRun, askRef: "ask-1" }, [cancelRun]],
     [{ tag: "waiting_approval", ...withRun, approvalRef: "approval-1" }, [cancelRun]],
     [
-      { tag: "waiting_human_step", ...withRun, stepId: "step-1" },
+      { tag: "waiting_human_step", ...withRun, stepId: "step-1", verificationHold: false },
       [cancelRun, { kind: "cancel_human_step", stepId: "step-1" }],
     ],
     [{ tag: "waiting_linked_item", ...withRun, linkedItemId: itemId("item-2") }, [cancelRun]],
@@ -118,8 +156,11 @@ test("every wake event returns its wait to ready on the same run", () => {
     [{ tag: "waiting_approval", ...withRun, approvalRef: "approval-1" }, { type: "approved" }],
     [{ tag: "waiting_approval", ...withRun, approvalRef: "approval-1" }, { type: "denied" }],
     [{ tag: "waiting_approval", ...withRun, approvalRef: "approval-1" }, { type: "expired" }],
-    [{ tag: "waiting_human_step", ...withRun, stepId: "step-1" }, { type: "human_step_done" }],
-    [{ tag: "waiting_human_step", ...withRun, stepId: "step-1" }, { type: "human_step_cancelled" }],
+    [{ tag: "waiting_human_step", ...withRun, stepId: "step-1", verificationHold: false }, { type: "human_step_done" }],
+    [
+      { tag: "waiting_human_step", ...withRun, stepId: "step-1", verificationHold: false },
+      { type: "human_step_cancelled" },
+    ],
     [{ tag: "waiting_quota", ...withRun }, { type: "quota_reset" }],
     [{ tag: "waiting_quota", ...withRun }, { type: "failover_decided" }],
     [{ tag: "waiting_credential", ...withRun }, { type: "credential_provided" }],

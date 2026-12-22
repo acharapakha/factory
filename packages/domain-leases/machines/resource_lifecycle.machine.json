@@ -1,0 +1,65 @@
+{
+  "description": "Resource lifecycle",
+  "initial": "registering",
+  "states": ["registering", "active", "unhealthy", "draining", "retired", "registration_failed"],
+  "final": ["retired", "registration_failed"],
+  "events": [
+    "setup_succeeded",
+    "setup_failed",
+    "health_failed",
+    "retire_requested",
+    "health_restored",
+    "last_lease_cleared"
+  ],
+  "transitions": [
+    {
+      "from": "registering",
+      "event": "setup_succeeded",
+      "to": "active",
+      "guard": "execution_site_is_control"
+    },
+    {
+      "from": "registering",
+      "event": "setup_failed",
+      "to": "registration_failed"
+    },
+    {
+      "from": "active",
+      "event": "health_failed",
+      "to": "unhealthy"
+    },
+    {
+      "from": "active",
+      "event": "retire_requested",
+      "to": "retired",
+      "guard": "no_active_leases"
+    },
+    {
+      "from": "active",
+      "event": "retire_requested",
+      "to": "draining"
+    },
+    {
+      "from": "unhealthy",
+      "event": "health_restored",
+      "to": "active"
+    },
+    {
+      "from": "unhealthy",
+      "event": "retire_requested",
+      "to": "retired",
+      "guard": "no_active_leases"
+    },
+    {
+      "from": "unhealthy",
+      "event": "retire_requested",
+      "to": "draining"
+    },
+    {
+      "from": "draining",
+      "event": "last_lease_cleared",
+      "to": "retired",
+      "guard": "no_active_leases"
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 // The task (assignment) machine: one role's piece of work inside a traversal. Machine file:
 // machines/task.machine.json; the transition table is generated from it.
 
-import type { Id } from "@acharapakha/factory-contracts";
+import type { Id, LeaseDeniedSignal } from "@acharapakha/factory-contracts";
 import type { AssignmentId, ItemId, RunId, Transition } from "@acharapakha/factory-kernel";
 import type { LinkedResume, WorkEffect } from "./effects.ts";
 import { type Builder, type InvalidTransition, machine, type Next } from "./machine.ts";
@@ -37,7 +37,7 @@ export type TaskState =
   | ({ readonly tag: "waiting_lease"; readonly resourceRef: Id } & WithRun)
   | ({ readonly tag: "waiting_answer"; readonly askRef: Id } & WithRun)
   | ({ readonly tag: "waiting_approval"; readonly approvalRef: Id } & WithRun)
-  | ({ readonly tag: "waiting_human_step"; readonly stepId: Id } & WithRun)
+  | ({ readonly tag: "waiting_human_step"; readonly stepId: Id; readonly verificationHold: boolean } & WithRun)
   | ({ readonly tag: "waiting_linked_item"; readonly linkedItemId: ItemId } & WithRun)
   | ({ readonly tag: "waiting_quota" } & WithRun)
   | ({ readonly tag: "waiting_credential" } & WithRun)
@@ -65,6 +65,7 @@ export type TaskEvent =
   | { readonly type: "no_credential" }
   | { readonly type: "slots_granted" }
   | { readonly type: "lease_granted" }
+  | { readonly type: "lease_denied"; readonly reasonCode: LeaseDeniedSignal["reasonCode"] }
   | { readonly type: "answer" }
   | { readonly type: "no_answer" }
   | { readonly type: "approved" }
@@ -85,14 +86,28 @@ export type TaskEvent =
 type Build<K extends TaskTransitionId> = Builder<TaskState, TaskEvent, WorkEffect, FromOf<K>, EventOf<K>, ToOf<K>>;
 type Waiting = Exclude<Extract<TaskState, WithRun>, { readonly tag: "running" }>;
 
-/**
- * Rule W: entering a wait releases the turn slot and every run lease; the task re-acquires on leaving.
- * The one exception keeps the leases: a human step the stage declares as a verification hold.
- */
-function wait<S extends Waiting>(state: S, keep: "verification_hold" | null = null): Next<S, WorkEffect> {
+/** Entering a wait releases the turn slot and either releases or transfers run leases. */
+function wait<S extends Waiting>(state: S): Next<S, WorkEffect> {
   const slot: WorkEffect = { kind: "release_turn_slot", assignmentId: state.assignmentId };
-  const leases: WorkEffect = { kind: "release_run_leases", assignmentId: state.assignmentId };
-  return { state, effects: keep === null ? [slot, leases] : [slot] };
+  const leases: WorkEffect =
+    state.tag === "waiting_human_step" && state.verificationHold === true
+      ? {
+          kind: "hold_leases_for_verification",
+          assignmentId: state.assignmentId,
+          runId: state.runId,
+          stepId: state.stepId,
+        }
+      : { kind: "release_run_leases", assignmentId: state.assignmentId };
+  return { state, effects: [slot, leases] };
+}
+
+function releaseVerification(
+  s: Extract<TaskState, { tag: "waiting_human_step" }>,
+  reason: Extract<WorkEffect, { kind: "release_verification_leases" }>["reason"],
+): readonly WorkEffect[] {
+  return s.verificationHold === true
+    ? [{ kind: "release_verification_leases", assignmentId: s.assignmentId, stepId: s.stepId, reason }]
+    : [];
 }
 
 /** Leaving a wait: back to ready, keeping the run for the next start. */
@@ -105,7 +120,9 @@ const resume = (s: WithRun): Next<Extract<TaskState, { tag: "ready" }>, WorkEffe
 function cancel(s: Exclude<TaskState, { tag: "done" | "failed" | "cancelled" }>) {
   const effects: WorkEffect[] = [];
   if (s.tag !== "pending" && s.runId !== null) effects.push({ kind: "cancel_run", runId: s.runId });
-  if (s.tag === "waiting_human_step") effects.push({ kind: "cancel_human_step", stepId: s.stepId });
+  if (s.tag === "waiting_human_step") {
+    effects.push({ kind: "cancel_human_step", stepId: s.stepId }, ...releaseVerification(s, "task_cancelled"));
+  }
   return { state: { tag: "cancelled", assignmentId: s.assignmentId }, effects } as const;
 }
 
@@ -134,20 +151,27 @@ const build: { [K in TaskTransitionId]: Build<K> } = {
   "running.approval_opened.waiting_approval": (s, e) =>
     wait({ tag: "waiting_approval", ...at(s), approvalRef: e.approvalRef }),
   "running.human_step_opened.waiting_human_step": (s, e) =>
-    wait({ tag: "waiting_human_step", ...at(s), stepId: e.stepId }, e.verificationHold ? "verification_hold" : null),
+    wait({ tag: "waiting_human_step", ...at(s), stepId: e.stepId, verificationHold: e.verificationHold === true }),
   "running.spawn_edge_taken.waiting_linked_item": (s, e) =>
     wait({ tag: "waiting_linked_item", ...at(s), linkedItemId: e.linkedItemId }),
   "running.binding_exhausted.waiting_quota": (s) => wait({ tag: "waiting_quota", ...at(s) }),
   "running.no_credential.waiting_credential": (s) => wait({ tag: "waiting_credential", ...at(s) }),
   "waiting_capacity.slots_granted.ready": resume,
   "waiting_lease.lease_granted.ready": resume,
+  "waiting_lease.lease_denied.ready": resume,
   "waiting_answer.answer.ready": resume,
   "waiting_answer.no_answer.ready": resume,
   "waiting_approval.approved.ready": resume,
   "waiting_approval.denied.ready": resume,
   "waiting_approval.expired.ready": resume,
-  "waiting_human_step.human_step_done.ready": resume,
-  "waiting_human_step.human_step_cancelled.ready": resume,
+  "waiting_human_step.human_step_done.ready": (s) => ({
+    ...resume(s),
+    effects: releaseVerification(s, "verification_done"),
+  }),
+  "waiting_human_step.human_step_cancelled.ready": (s) => ({
+    ...resume(s),
+    effects: releaseVerification(s, "verification_done"),
+  }),
   "waiting_linked_item.linked_resumed.ready": (s, e) => ({
     state: {
       tag: "ready",
