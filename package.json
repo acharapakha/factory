@@ -12,7 +12,10 @@
     "format": "biome check --write .",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
-    "build": "turbo run build"
+    "build": "turbo run build",
+    "stack:up": "docker compose -f deploy/local/compose.yaml up -d --wait --wait-timeout 300 postgres temporal temporal-ui nats jaeger",
+    "stack:down": "docker compose -f deploy/local/compose.yaml down",
+    "stack:check": "deploy/local/check.sh"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",

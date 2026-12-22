@@ -4,6 +4,7 @@ name: ci
 #   prepare ──┬── lint
 #             └── package / <each workspace package>: typecheck → test → build → smoke
 #   audit (lockfile only, runs at once)
+#   prepare ── local-stack (only when deploy/local, dependabot.yml or this file changed)
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
 #   run built and smoke-tested, when its version is not on npm yet)
 #                                          all of them ── ci-ok (the one required check)
@@ -31,15 +32,27 @@ jobs:
     outputs:
       packages: ${{ steps.discover.outputs.packages }}
       releases: ${{ steps.discover.outputs.releases }}
+      local-stack: ${{ steps.changes.outputs.local-stack }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Two commits: HEAD^1 is the base (the PR merge commit, or the previous main).
+          fetch-depth: 2
       - uses: ./.github/actions/setup
         with:
           mode: install
       - id: discover
         uses: ./.github/actions/discover
+      - id: changes
+        # The local stack job runs only when its files (or what drives it) changed.
+        run: |
+          git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+          if grep -qE '^(deploy/local/|\.github/dependabot\.yml$|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
+            echo "local-stack=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "local-stack=false" >> "$GITHUB_OUTPUT"
+          fi
 
   audit:
     runs-on: ubuntu-latest
@@ -67,6 +80,28 @@ jobs:
           mode: restore
       - run: pnpm run lint
 
+  local-stack:
+    # Brings deploy/local up, checks it, takes it down: the signal for compose image bumps.
+    needs: prepare
+    if: needs.prepare.outputs.local-stack == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          mode: none
+      - run: docker compose -f deploy/local/compose.yaml config -q
+      - run: shellcheck deploy/local/check.sh deploy/local/temporal/*.sh
+      - run: pnpm stack:up
+      - run: pnpm stack:check
+      - if: failure()
+        run: docker compose -f deploy/local/compose.yaml logs --no-color --tail 100
+      - if: always()
+        run: pnpm stack:down --volumes
+
   package:
     needs: prepare
     if: needs.prepare.outputs.packages != '[]'
@@ -83,7 +118,7 @@ jobs:
     # The single status to require on main. Skipped stages (no packages yet)
     # pass; any failure or cancellation fails.
     if: always()
-    needs: [prepare, audit, lint, package]
+    needs: [prepare, audit, lint, local-stack, package]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

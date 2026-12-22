@@ -11,3 +11,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  - package-ecosystem: docker-compose
+    directory: /deploy/local
+    schedule:
+      interval: weekly
+    groups:
+      # Server and admin-tools (schema tool) must stay on the same Temporal version.
+      temporal:
+        patterns: ["temporalio/*"]
