@@ -112,7 +112,9 @@ describe("connector-github", () => {
       { app_id: 13 },
       { suspended_at: "today" },
       { permissions: read },
-      ...["administration", "repository_hooks"].map((k) => ({ permissions: { ...installation.permissions, [k]: "write" } })),
+      ...["administration", "repository_hooks"].map((k) => ({
+        permissions: { ...installation.permissions, [k]: "write" },
+      })),
     ];
     const { host, calls } = open([
       response(installation),
