@@ -2,7 +2,7 @@
 // already passed its schema check; `checkRules` in rules.ts runs them on every object inside a value. The work-*
 // rules are the pack validator for a WorkDefinition.
 
-import type { RuleViolation } from "./rules.ts";
+import type { RuleMeter, RuleViolation } from "./rules.ts";
 
 /** The rules this file adds, by the names findings and the catalogue use. */
 export const WORK_RULES = [
@@ -352,6 +352,8 @@ function intakeDisposition(node: Node, path: string): Violation[] {
 /** A work definition's parts, read once. */
 interface Pack {
   readonly node: Node;
+  /** Counts graph steps; see RuleContext.meter. */
+  readonly meter: RuleMeter;
   readonly path: string;
   readonly initial: string | undefined;
   readonly stages: ReadonlySet<string>;
@@ -371,7 +373,7 @@ function target(edge: Node): Node {
 }
 
 /** A work definition (`initialStage` beside `stages`, `edges` and `terminationOutcomes`), or undefined. */
-function readPack(node: Node, path: string): Pack | undefined {
+function readPack(node: Node, path: string, meter: RuleMeter): Pack | undefined {
   if (
     typeof node.initialStage !== "string" ||
     !Array.isArray(node.stages) ||
@@ -394,6 +396,7 @@ function readPack(node: Node, path: string): Pack | undefined {
   }
   return {
     node,
+    meter,
     path,
     initial: node.initialStage,
     stages: new Set(records(node.stages).map((s) => String(s.stageId))),
@@ -469,6 +472,7 @@ function capChains(pack: Pack): Map<string, string> {
     while (at?.onCap !== undefined && state.get(String(at.edgeId)) === undefined) {
       state.set(String(at.edgeId), "open");
       walked.push(String(at.edgeId));
+      pack.meter.steps += 1;
       at = pack.edgeIds.get(String(at.onCap));
     }
     // The walk stopped at an uncapped or unknown edge (the chain ends), an edge already resolved, or one still
@@ -524,6 +528,7 @@ function distances(pack: Pack): Map<string, number> {
   for (let i = 0; i < queue.length; i += 1) {
     const stage = queue[i] ?? "";
     for (const next of pack.next.get(stage) ?? []) {
+      pack.meter.steps += 1;
       if (dist.has(next) || !pack.stages.has(next)) continue;
       dist.set(next, (dist.get(stage) ?? 0) + 1);
       queue.push(next);
@@ -585,7 +590,8 @@ type Vertex = string | typeof SUCCESS;
 
 /**
  * The stages every path from the initial stage to a successful termination passes through: the dominators of a
- * success sink, by the iterative algorithm of Cooper, Harvey and Kennedy (near-linear on pack-shaped graphs).
+ * success sink. Linear in the pack: take one path P to success; a stage on P dominates success unless a search
+ * that starts on P before it, and leaves P only to rejoin it, rejoins P beyond it. Each edge is followed once.
  * Empty when no successful termination is reachable.
  */
 function successDominators(pack: Pack, dist: ReadonlyMap<string, number>): Set<Vertex> {
@@ -595,65 +601,46 @@ function successDominators(pack: Pack, dist: ReadonlyMap<string, number>): Set<V
     if (v === SUCCESS) return [];
     const next: Vertex[] = (pack.next.get(v) ?? []).filter((s) => dist.has(s));
     if (pack.succeeds.has(v)) next.push(SUCCESS);
+    pack.meter.steps += next.length;
     return next;
   };
-  // Postorder by an iterative depth-first search, so a long pack cannot exhaust the stack.
-  const order = new Map<Vertex, number>();
-  const postorder: Vertex[] = [];
-  const preds = new Map<Vertex, Vertex[]>();
-  const stack: [Vertex, Vertex[]][] = [[root, children(root)]];
-  const visited = new Set<Vertex>([root]);
-  while (stack.length > 0) {
-    const top = stack[stack.length - 1];
-    if (top === undefined) break;
-    const child = top[1].pop();
-    if (child === undefined) {
-      stack.pop();
-      order.set(top[0], postorder.length);
-      postorder.push(top[0]);
-      continue;
-    }
-    const list = preds.get(child);
-    if (list === undefined) preds.set(child, [top[0]]);
-    else list.push(top[0]);
-    if (!visited.has(child)) {
-      visited.add(child);
-      stack.push([child, children(child)]);
+  // One path to success, by breadth-first search with parent links.
+  const parent = new Map<Vertex, Vertex>([[root, root]]);
+  const queue: Vertex[] = [root];
+  for (let i = 0; i < queue.length && !parent.has(SUCCESS); i += 1) {
+    const v = queue[i] ?? root;
+    for (const c of children(v)) {
+      if (parent.has(c)) continue;
+      parent.set(c, v);
+      queue.push(c);
     }
   }
-  if (!order.has(SUCCESS)) return new Set();
-  const idom = new Map<Vertex, Vertex>([[root, root]]);
-  const rank = (v: Vertex): number => order.get(v) ?? -1;
-  const intersect = (a: Vertex, b: Vertex): Vertex => {
-    let x: Vertex = a;
-    let y: Vertex = b;
-    while (x !== y) {
-      while (rank(x) < rank(y)) x = idom.get(x) ?? root;
-      while (rank(y) < rank(x)) y = idom.get(y) ?? root;
-    }
-    return x;
-  };
-  for (let changed = true; changed; ) {
-    changed = false;
-    for (let i = postorder.length - 2; i >= 0; i -= 1) {
-      const v = postorder[i];
-      if (v === undefined) continue;
-      let next: Vertex | undefined;
-      for (const p of preds.get(v) ?? []) {
-        if (!idom.has(p)) continue;
-        next = next === undefined ? p : intersect(p, next);
-      }
-      if (next !== undefined && idom.get(v) !== next) {
-        idom.set(v, next);
-        changed = true;
-      }
-    }
-  }
-  const dominators = new Set<Vertex>([SUCCESS]);
+  if (!parent.has(SUCCESS)) return new Set();
+  const path: Vertex[] = [SUCCESS];
   for (let v: Vertex = SUCCESS; v !== root; ) {
-    v = idom.get(v) ?? root;
-    dominators.add(v);
+    v = parent.get(v) ?? root;
+    path.push(v);
   }
+  path.reverse();
+  const onPath = new Map(path.map((v, i) => [v, i]));
+  // Sweep P in order: `frontier` is the furthest point of P reached so far without passing the current vertex.
+  const dominators = new Set<Vertex>();
+  const explored = new Set<Vertex>();
+  let frontier = 0;
+  path.forEach((v, i) => {
+    if (frontier <= i) dominators.add(v);
+    const stack: Vertex[] = [v];
+    for (let x = stack.pop(); x !== undefined; x = stack.pop()) {
+      for (const c of children(x)) {
+        const at = onPath.get(c);
+        if (at !== undefined) frontier = Math.max(frontier, at);
+        else if (!explored.has(c)) {
+          explored.add(c);
+          stack.push(c);
+        }
+      }
+    }
+  });
   return dominators;
 }
 
@@ -685,8 +672,8 @@ function workPathGuarded(pack: Pack, dist: ReadonlyMap<string, number>): Violati
 }
 
 /** The pack validator: the work-* rules on a work definition. */
-function workDefinition(node: Node, path: string): Violation[] {
-  const pack = readPack(node, path);
+function workDefinition(node: Node, path: string, meter: RuleMeter): Violation[] {
+  const pack = readPack(node, path, meter);
   if (pack === undefined) return [];
   const dist = distances(pack);
   return [
@@ -766,7 +753,7 @@ function quorumConsistent(node: Node, path: string): Violation[] {
 }
 
 /** A reviewed plan (`nodes` beside `edges` of `fromNodeId`): edges join two distinct nodes, once, without a cycle. */
-function planGraph(node: Node, path: string): Violation[] {
+function planGraph(node: Node, path: string, meter: RuleMeter): Violation[] {
   const edges = records(node.edges);
   if (!Array.isArray(node.nodes) || !edges.some((e) => "fromNodeId" in e)) return [];
   const nodes = new Set(records(node.nodes).map((n) => String(n.nodeId)));
@@ -792,6 +779,7 @@ function planGraph(node: Node, path: string): Violation[] {
   const ready = [...nodes].filter((n) => incoming.get(n) === 0);
   for (let i = 0; i < ready.length; i += 1) {
     for (const to of next.get(ready[i] ?? "") ?? []) {
+      meter.steps += 1;
       const left = (incoming.get(to) ?? 0) - 1;
       incoming.set(to, left);
       if (left === 0) ready.push(to);
@@ -876,8 +864,8 @@ function publicationReadiness(node: Node, path: string): Violation[] {
   return out;
 }
 
-/** Every rule of this file, on one object. */
-export function workRules(node: Node, path: string): RuleViolation[] {
+/** Every rule of this file, on one object; `meter` counts the graph rules' steps. */
+export function workRules(node: Node, path: string, meter: RuleMeter = { steps: 0 }): RuleViolation[] {
   return [
     ...idsDistinct(node, path),
     ...componentsDistinct(node, path),
@@ -888,11 +876,11 @@ export function workRules(node: Node, path: string): RuleViolation[] {
     ...compatibilityEvidence(node, path),
     ...intakeSourceBound(node, path),
     ...intakeDisposition(node, path),
-    ...workDefinition(node, path),
+    ...workDefinition(node, path, meter),
     ...linkNotSelf(node, path),
     ...linkedOutcome(node, path),
     ...quorumConsistent(node, path),
-    ...planGraph(node, path),
+    ...planGraph(node, path, meter),
     ...lineageGrantBound(node, path),
     ...publicationMapping(node, path),
     ...publicationReadiness(node, path),

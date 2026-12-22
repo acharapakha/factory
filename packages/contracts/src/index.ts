@@ -8,8 +8,10 @@ export {
   checkRules,
   checkStagedAdoption,
   checkUsageCorrections,
+  RULE_REPORT_CAP,
   RULES,
   type RuleContext,
+  type RuleMeter,
   type RuleName,
   type RuleViolation,
 } from "./rules.ts";
