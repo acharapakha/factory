@@ -9,11 +9,19 @@ import { FIXTURES, sim, withWorkspace } from "./harness.ts";
 
 const SCENARIO = join(FIXTURES, "scenarios/turn.json");
 
-function setUp(root: string, scenario: string): void {
+const ROWS = join(FIXTURES, "rows");
+
+/** Stages the named fixture machines from `from` and writes one scenario. */
+function setUp(
+  root: string,
+  scenario: string,
+  from = join(FIXTURES, "machines"),
+  names = ["run", "logical_turn"],
+): void {
   const machines = join(root, "packages/tooling-sim/machines/domain-runs");
   mkdirSync(machines, { recursive: true });
-  for (const name of ["run", "logical_turn"]) {
-    cpSync(join(FIXTURES, "machines", `${name}.machine.json`), join(machines, `${name}.machine.json`));
+  for (const name of names) {
+    cpSync(join(from, `${name}.machine.json`), join(machines, `${name}.machine.json`));
   }
   const scenarios = join(root, "packages/tooling-sim/scenarios");
   mkdirSync(scenarios, { recursive: true });
@@ -57,5 +65,38 @@ test("a scenario with an unknown key fails before any step runs", async () => {
     const run = sim("scenarios", "--root", root);
     assert.equal(run.status, 1);
     assert.match(run.stdout, /turn\.json: scenario-file: steps\[0\]: unknown key "expcet"/);
+  });
+});
+
+const rowsScenario = (): string => readFileSync(join(ROWS, "rows.json"), "utf8");
+const setUpRows = (root: string, scenario: string): void => setUp(root, scenario, ROWS, ["gate", "call", "grant"]);
+
+// Why: effect scenarios derive the final-check events and the invocation rows instead of writing
+// them by hand; if the derivation drifts, a scenario would prove a flow the machines do not have.
+test("a final check fires its derived receipt and a bound call writes and consumes its row", async () => {
+  await withWorkspace((root) => {
+    setUpRows(root, rowsScenario());
+    const run = sim("scenarios", "--root", root);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.match(
+      run.stdout,
+      /# FinalCheck result=allowed → receipt final_check_allowed \(derived\) \[approvalValid from apr=approved, row apr\/push=none\]\n {2}gate\(gate\): open --final_check_allowed--> allowed\n/,
+    );
+    assert.match(run.stdout, /row apr\/push: none → reserved\n/);
+    assert.match(run.stdout, /row apr\/push: reserved → consumed\n {2}ASSERT row apr\/push=consumed: ok/);
+    assert.match(run.stdout, /apr\(grant\): approved --step_consumed\[scopes_remain=false\]--> spent/);
+    assert.match(run.stdout, /NEGATIVE CHECK \(row apr\/push dropped at step result\): 2 failure\(s\) — ok/);
+  });
+});
+
+// Why: a negative rerun that still passes means the scenario does not depend on the row it claims
+// to; the run must fail rather than report a proof it does not have.
+test("a negative rerun that still passes fails the run", async () => {
+  await withWorkspace((root) => {
+    setUpRows(root, rowsScenario().replace('"dropRow": "apr/push"', '"dropRow": "apr/other"'));
+    const run = sim("scenarios", "--root", root);
+    assert.equal(run.status, 1);
+    assert.match(run.stdout, /0 failure\(s\) — FAILED: the scenario passes without the row/);
+    assert.match(run.stdout, /sim scenarios failed .*: scenarios T02\n$/);
   });
 });

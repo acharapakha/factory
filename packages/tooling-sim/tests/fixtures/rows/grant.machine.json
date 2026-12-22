@@ -1,0 +1,11 @@
+{
+  "description": "An approval that covers several step scopes until each is used.",
+  "initial": "approved",
+  "states": ["approved", "spent"],
+  "final": ["spent"],
+  "events": ["step_consumed"],
+  "transitions": [
+    { "from": "approved", "event": "step_consumed", "to": "approved", "guard": "scopes_remain" },
+    { "from": "approved", "event": "step_consumed", "to": "spent" }
+  ]
+}

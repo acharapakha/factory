@@ -19,11 +19,13 @@ const USAGE = `Usage:
       prints the traces as Markdown.
 Exit 0 when it passes, 1 when it fails, 2 on bad usage.`;
 
-/** The nearest folder at or above `from` that holds pnpm-workspace.yaml, else `from`. */
-function workspaceRoot(from: string): string {
+const isWorkspace = (dir: string): boolean => existsSync(join(dir, "pnpm-workspace.yaml"));
+
+/** The nearest folder at or above `from` that holds pnpm-workspace.yaml, if any. */
+function workspaceRoot(from: string): string | undefined {
   for (let dir = resolve(from); ; dir = dirname(dir)) {
-    if (existsSync(join(dir, "pnpm-workspace.yaml"))) return dir;
-    if (dirname(dir) === dir) return resolve(from);
+    if (isWorkspace(dir)) return dir;
+    if (dirname(dir) === dir) return undefined;
   }
 }
 
@@ -51,6 +53,8 @@ async function main(argv: readonly string[]): Promise<number> {
     return usage(error instanceof Error ? error.message : String(error));
   }
   const root = values.root === undefined ? workspaceRoot(process.cwd()) : resolve(values.root);
+  if (root === undefined) return usage("no pnpm-workspace.yaml at or above this folder; pass --root");
+  if (!isWorkspace(root)) return usage(`${root} holds no pnpm-workspace.yaml`);
 
   if (command === "gen") {
     if (values.check === true) {

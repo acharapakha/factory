@@ -75,7 +75,10 @@ export interface Scenario {
   readonly instances: Readonly<Record<string, Instance>>;
   readonly steps: readonly Step[];
   readonly mustHold: readonly MustHold[];
-  /** Rerun with this row deleted after the step with this id; the rerun must fail. */
+  /**
+   * Rerun with the row `dropRow` deleted when the run reaches the step whose id is `afterStep`
+   * (the steps before it have run); the rerun must fail.
+   */
   readonly negative?: { readonly dropRow: string; readonly afterStep: string } | undefined;
 }
 
@@ -220,6 +223,8 @@ export function parseScenario(json: unknown): Parsed<Scenario> {
       if (!isRecord(neg)) fail("negative is not an object");
       only(neg, ["dropRow", "afterStep"], "negative");
       negative = { dropRow: str(neg.dropRow, "negative.dropRow"), afterStep: str(neg.afterStep, "negative.afterStep") };
+      const target = negative.afterStep;
+      if (!steps.some((s) => s.id === target)) fail(`negative.afterStep: no step has id "${target}"`);
     }
     return {
       ok: true,

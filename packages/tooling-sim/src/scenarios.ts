@@ -177,13 +177,13 @@ async function runScenario(
   const res: Tally = { steps: 0, unexpectedReject: 0, expectedReject: 0, expectFail: 0 };
   const queue: Step[] = [...s.steps];
   for (let st = queue.shift(); st !== undefined; st = queue.shift()) {
-    if (st.kind === "finalCheck") {
-      queue.unshift(...expandFinalCheck(st, ctx));
-      continue;
-    }
     if (drop !== undefined && st.id === drop.afterStep) {
       ctx.rows.delete(drop.dropRow);
       lines.push(`  # NEGATIVE: row ${drop.dropRow} dropped`);
+    }
+    if (st.kind === "finalCheck") {
+      queue.unshift(...expandFinalCheck(st, ctx));
+      continue;
     }
     if (st.kind === "bind") {
       live(ctx, st.bind).inv = st.inv;
@@ -375,7 +375,7 @@ export async function runScenarios(root: string): Promise<ScenariosRun> {
           negativeOk = bad > 0;
           run.lines.push(
             "",
-            `NEGATIVE CHECK (row ${s.negative.dropRow} dropped after step ${s.negative.afterStep}): ${bad} failure(s) — ${
+            `NEGATIVE CHECK (row ${s.negative.dropRow} dropped at step ${s.negative.afterStep}): ${bad} failure(s) — ${
               negativeOk ? "ok, the scenario depends on the row" : "FAILED: the scenario passes without the row"
             }`,
           );

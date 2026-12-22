@@ -14,10 +14,11 @@ export function sim(...args: string[]): { status: number | null; stdout: string;
   return { status: run.status, stdout: run.stdout, stderr: run.stderr };
 }
 
-/** An empty workspace root (an ES module package, as the repo is), removed after the body, however it ends. */
+/** An empty pnpm workspace root (an ES module package, as the repo is), removed after the body, however it ends. */
 export async function withWorkspace(body: (root: string) => void | Promise<void>): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "sim-"));
   writeFileSync(join(root, "package.json"), '{ "type": "module" }\n');
+  writeFileSync(join(root, "pnpm-workspace.yaml"), "packages:\n  - packages/*\n");
   try {
     await body(root);
   } finally {

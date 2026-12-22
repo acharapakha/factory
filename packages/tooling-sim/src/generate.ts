@@ -2,7 +2,7 @@
 // owner unit does not exist yet.
 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, relative } from "node:path";
+import { dirname } from "node:path";
 import { MACHINE_NAME, parseMachine } from "./machine.ts";
 import { renderMachine } from "./render.ts";
 import {
@@ -98,8 +98,8 @@ export function generate(root: string): { written: string[]; removed: string[]; 
     if (existsSync(path) && readFileSync(path, "utf8") === content) continue;
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, content);
-    written.push(relative(root, path));
+    written.push(relPath(root, path));
   }
   for (const path of orphans) rmSync(path);
-  return { written, removed: orphans.map((path) => relative(root, path)), findings: [] };
+  return { written, removed: orphans.map((path) => relPath(root, path)), findings: [] };
 }

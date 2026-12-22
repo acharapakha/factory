@@ -23,7 +23,8 @@ function cliPath(): string {
   return join(dirname(manifest), bin);
 }
 
-const CLI = cliPath();
+/** Resolved on first use, so importing the package never needs the tool. */
+let cli: string | undefined;
 const LIMIT = Math.max(2, availableParallelism() * 2);
 let running = 0;
 const waiting: (() => void)[] = [];
@@ -47,7 +48,8 @@ export async function statechart(args: readonly string[]): Promise<ToolRun> {
   await slot();
   try {
     return await new Promise<ToolRun>((resolve, reject) => {
-      execFile(process.execPath, [CLI, ...args], { encoding: "utf8" }, (error, stdout, stderr) => {
+      cli ??= cliPath();
+      execFile(process.execPath, [cli, ...args], { encoding: "utf8" }, (error, stdout, stderr) => {
         if (error !== null && typeof error.code !== "number") reject(error);
         else resolve({ code: error === null ? 0 : Number(error.code), out: stdout + stderr });
       });

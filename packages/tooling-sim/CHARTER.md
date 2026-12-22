@@ -30,7 +30,7 @@ Turns each validated machine file into a typed transition table, checks that the
 - `sim check [--root <dir>]` prints one line per finding, `<file>: <rule>: <detail>`, then a verdict, and exits 0 or 1. Rules: `machine-file` (unreadable or malformed), `validate` (the statechart tool's errors), `fresh`, `unique-name`, `staged-placement` (a staged file outside an owner folder, or whose owner unit exists), `public-text` (design-document references, section signs and identifier tokens in machine files and scenarios).
 - `sim scenarios [--root <dir>]` runs every scenario, one `statechart simulate --from` call per step, then fires every declared transition once and checks one rejected event per machine. It prints the traces and both coverage tables as Markdown, then a verdict, and exits 1 when a step ends in another state than expected, an event is refused unexpectedly, a negative rerun still passes, or a transition does not fire as declared.
 - `.` exports the same as functions (`generate`, `check`, `runScenarios`, `renderMachine`, `parseMachine`, `parseScenario`).
-- Exit 2 on bad usage.
+- Exit 2 on bad usage, or when the root (`--root`, else the nearest folder above) holds no `pnpm-workspace.yaml`.
 
 ## State
 

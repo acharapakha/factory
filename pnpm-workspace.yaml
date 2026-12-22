@@ -1,5 +1,6 @@
 packages:
   - apps/*
   - packages/*
+# Published less than a day before it was added; remove once 0.1.0 is older than the release-age cutoff.
 minimumReleaseAgeExclude:
   - "@acharapakha/statechart@0.1.0"
