@@ -43,7 +43,8 @@
                   "setTimeout": "No timers or scheduling here",
                   "console": "No logging: return what happened as data",
                   "Date": "Take the time through Clock",
-                  "Temporal": "Take the time through Clock"
+                  "Temporal": "Take the time through Clock",
+                  "Intl": "No Intl: it reads the clock and the host locale. Format in the app, or take a formatter through a port"
                 }
               }
             },

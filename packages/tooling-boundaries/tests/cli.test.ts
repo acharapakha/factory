@@ -83,6 +83,8 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
     "fx-domain-data-import",
     "fx-domain-import-type",
     "fx-domain-module-require",
+    "fx-domain-intl",
+    "fx-domain-to-locale",
     "fx-workflow-process",
     "fx-workflow-fetch",
     "fx-workflow-global-object",

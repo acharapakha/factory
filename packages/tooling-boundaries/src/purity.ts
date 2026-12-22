@@ -14,7 +14,7 @@ import {
 import { builtinModules, createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
-import { field, identifierName, PARSED, parse, stringValue, typeOf, unwrap } from "./ast.ts";
+import { field, identifierName, PARSED, parse, patternNames, stringValue, typeOf, unwrap } from "./ast.ts";
 import type { Finding, Rule } from "./checks.ts";
 import type { Unit } from "./workspace.ts";
 
@@ -79,6 +79,7 @@ const GLOBALS: Record<Zone, Readonly<Record<string, string>>> = {
     console: "No logging: return what happened as data",
     Date: "Take the time through Clock",
     Temporal: "Take the time through Clock",
+    Intl: "No Intl: it reads the clock and the host locale. Format in the app, or take a formatter through a port",
   },
   workflow: {
     ...SHARED_GLOBALS,
@@ -346,37 +347,6 @@ const BUILTIN_ROOTS = new Set([
   "console",
 ]);
 
-/** The names a binding pattern declares. */
-function patternNames(pattern: unknown): string[] {
-  const node = field(pattern, "pat") ?? pattern;
-  switch (typeOf(node)) {
-    case "Identifier":
-      return [identifierName(node) ?? ""].filter((n) => n !== "");
-    case "ArrayPattern": {
-      const elements = field(node, "elements");
-      return Array.isArray(elements) ? elements.flatMap(patternNames) : [];
-    }
-    case "ObjectPattern": {
-      const properties = field(node, "properties");
-      return Array.isArray(properties)
-        ? properties.flatMap((p) =>
-            typeOf(p) === "AssignmentPatternProperty"
-              ? patternNames(field(p, "key"))
-              : typeOf(p) === "KeyValuePatternProperty"
-                ? patternNames(field(p, "value"))
-                : patternNames(field(p, "argument")),
-          )
-        : [];
-    }
-    case "AssignmentPattern":
-      return patternNames(field(node, "left"));
-    case "RestElement":
-      return patternNames(field(node, "argument"));
-    default:
-      return [];
-  }
-}
-
 /** Every name the file binds: variables, parameters, functions, classes, imports and catch parameters. */
 function localBindings(body: readonly unknown[]): ReadonlySet<string> {
   const names = new Set<string>();
@@ -421,6 +391,9 @@ function rootedInLocal(object: unknown, locals: ReadonlySet<string>): boolean {
   const name = identifierName(current);
   return name !== undefined && locals.has(name);
 }
+
+/** Methods that read the host locale or time zone. */
+const LOCALE_METHODS = ["toLocaleString", "toLocaleDateString", "toLocaleTimeString"];
 
 /** Keys that reach Function or a shared prototype. */
 const UNSAFE_KEYS = ["constructor", "prototype", "__proto__"];
@@ -600,6 +573,12 @@ function analyse(zone: Zone, file: string, body: readonly unknown[], unit: Unit)
         const prop = field(node, "property");
         const base = identifierName(object);
         const method = identifierName(prop);
+        // toLocale*String reads the host locale and time zone, and a Date's the clock.
+        if (zone === "domain" && method !== undefined && LOCALE_METHODS.includes(method))
+          add(
+            "domain-global",
+            `calls ${method}, which reads the host locale and time zone. Format in the app, or through a port`,
+          );
         // valueOf, call, bind and apply on Math, Date or a global object hand it on unchecked.
         if (base !== undefined && REBOUND_OBJECTS.includes(base) && method !== undefined && REBINDERS.includes(method))
           add(

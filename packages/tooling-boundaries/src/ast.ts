@@ -67,3 +67,34 @@ export function identifierName(node: unknown): string | undefined {
   const value = field(node, "value");
   return typeof value === "string" ? value : undefined;
 }
+
+/** The names a binding pattern declares. */
+export function patternNames(pattern: unknown): string[] {
+  const node = field(pattern, "pat") ?? pattern;
+  switch (typeOf(node)) {
+    case "Identifier":
+      return [identifierName(node) ?? ""].filter((n) => n !== "");
+    case "ArrayPattern": {
+      const elements = field(node, "elements");
+      return Array.isArray(elements) ? elements.flatMap(patternNames) : [];
+    }
+    case "ObjectPattern": {
+      const properties = field(node, "properties");
+      return Array.isArray(properties)
+        ? properties.flatMap((p) =>
+            typeOf(p) === "AssignmentPatternProperty"
+              ? patternNames(field(p, "key"))
+              : typeOf(p) === "KeyValuePatternProperty"
+                ? patternNames(field(p, "value"))
+                : patternNames(field(p, "argument")),
+          )
+        : [];
+    }
+    case "AssignmentPattern":
+      return patternNames(field(node, "left"));
+    case "RestElement":
+      return patternNames(field(node, "argument"));
+    default:
+      return [];
+  }
+}
