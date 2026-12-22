@@ -148,6 +148,8 @@ jobs:
       - run: shellcheck deploy/local/check.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/test/*.sh
       - run: pnpm stack:up
       - run: pnpm stack:check
+      # The upgrade test starts its own stack, so stop this one first.
+      - run: pnpm stack:down --volumes
       # A volume from before the Postgres roles, with workflow data, upgrades in place.
       - run: deploy/local/test/upgrade.test.sh
       - if: failure()

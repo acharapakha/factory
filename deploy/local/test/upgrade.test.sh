@@ -23,6 +23,15 @@ trap cleanup EXIT
 
 # Temporal CLI against the running server, in a throwaway container.
 cli() { "${new[@]}" run --rm --no-deps -T --entrypoint temporal temporal-namespace "$@"; }
+# Temporal reports healthy once its frontend answers; its history service may need a few
+# seconds more. Repeats a command until it succeeds, for up to 30 tries.
+retry() {
+  for _ in $(seq 1 30); do
+    if "$@" >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  fail "Temporal did not become ready for: $*"
+}
 # Query as the superuser: sql <database> <query>.
 sql() {
   # shellcheck disable=SC2016 # expands inside the container, on purpose
@@ -32,13 +41,14 @@ visibility_version() { sql temporal_visibility 'select curr_version from schema_
 visibility_owner() { sql temporal_visibility "select tableowner = '$1' from pg_tables where tablename = 'executions_visibility'"; }
 
 cleanup || true
-"${old[@]}" up -d --wait --wait-timeout 300 "${services[@]}" || fail "the superuser stack did not start"
+"${old[@]}" up -d --wait --wait-timeout 300 postgres temporal || fail "the superuser stack did not start"
+"${old[@]}" run --rm --no-deps -T temporal-namespace >/dev/null || fail "fixture: could not register the namespace"
 superuser="$(sql postgres 'select current_user' 2>/dev/null)" || fail "could not query the superuser stack"
 [[ "$(visibility_owner "$superuser")" == t ]] || fail "fixture: Temporal's tables are not the superuser's"
 before="$(visibility_version)"
 
 # One open and one closed workflow. No worker runs: the history and visibility rows are the data.
-cli workflow start --workflow-id seed-open --type Seed --task-queue seed --input '"kept"' >/dev/null
+retry cli workflow start --workflow-id seed-open --type Seed --task-queue seed --input '"kept"'
 cli workflow start --workflow-id seed-closed --type Seed --task-queue seed >/dev/null
 cli workflow terminate --workflow-id seed-closed --reason seeded >/dev/null
 history() { cli workflow show --workflow-id "$1" --output json; }
@@ -53,6 +63,8 @@ closed_before="$(history seed-closed)"
 
 after="$(visibility_version)"
 [[ "$before" != "$after" ]] || fail "no schema migration ran (still $after); move the fixture to an older Temporal"
+retry history seed-open
+retry history seed-closed
 [[ "$(history seed-open)" == "$open_before" && "$(history seed-closed)" == "$closed_before" ]] ||
   fail "workflow history changed in the upgrade"
 
@@ -61,7 +73,26 @@ cli workflow signal --workflow-id seed-open --name after-upgrade >/dev/null || f
 [[ "$(history seed-open)" == *after-upgrade* ]] || fail "the signal was not recorded"
 [[ "$(cli workflow count --query "WorkflowType = 'Seed'")" == *2* ]] || fail "visibility lost the seeded workflows"
 
-# A second bring-up is a no-op that still passes.
-"${new[@]}" up -d --wait --wait-timeout 300 "${services[@]}" || fail "the second bring-up failed"
-"$here/check.sh" >/dev/null || fail "check.sh failed after the second bring-up"
+# A statement that sets a password and fails (here: read-only) must not reach any log.
+if out="$("${new[@]}" run --rm --no-deps -T -e PGOPTIONS='-c default_transaction_read_only=on' postgres-bootstrap 2>&1)"; then
+  fail "the bootstrap passed in a read-only session"
+fi
+out+="$("${new[@]}" logs --no-color postgres)"
+[[ "$out" == *"cannot execute ALTER ROLE in a read-only transaction"* ]] || fail "the read-only bootstrap failed for another reason: $out"
+[[ "$out" != *"PASSWORD '"* ]] || fail "a failed statement wrote a role password to the log"
+
+# Remove the containers, keep the volume. A failing bootstrap stops the bring-up before Temporal.
+"${new[@]}" down || fail "could not stop the upgraded stack"
+if POSTGRES_PASSWORD=wrong "${new[@]}" up -d --wait --wait-timeout 300 "${services[@]}"; then
+  fail "the bring-up passed although the bootstrap cannot log in"
+fi
+state() { "${new[@]}" ps -a --format '{{.State}} {{.ExitCode}}' "$1"; }
+[[ "$(state postgres-bootstrap)" == "exited "[1-9]* ]] || fail "the bring-up failed, but not in the bootstrap: $(state postgres-bootstrap)"
+[[ "$(state temporal)" == "created 0" ]] || fail "Temporal started after a failed bootstrap: $(state temporal)"
+
+# With the right password the bootstrap runs again on the converted volume, and all still passes.
+"${new[@]}" up -d --wait --wait-timeout 300 "${services[@]}" || fail "the second bootstrap run failed"
+"$here/check.sh" >/dev/null || fail "check.sh failed after the second bootstrap run"
+retry history seed-closed
+[[ "$(history seed-closed)" == "$closed_before" ]] || fail "workflow history changed in the second bootstrap run"
 echo "ok    upgrade: superuser volume moved to roles, visibility schema $before -> $after as temporal, workflows intact"

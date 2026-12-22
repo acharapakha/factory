@@ -44,11 +44,19 @@ none "$db" "role membership" "
 none "$db" "service role owns an object" "
   select distinct refobjid::regrole from pg_shdepend
   where deptype = 'o' and refclassid = 'pg_authid'::regclass and refobjid::regrole::text in ($services)"
-none "$db" "wrong database owner, or PUBLIC can connect" "
-  select d from (values ('$db', 'factory_migrator'), ('temporal', 'temporal'), ('temporal_visibility', 'temporal')) e(d, o)
-  left join pg_database on datname = d
-  where datname is null or datdba::regrole::text <> o or has_database_privilege('public', d, 'CONNECT')"
-none "$db" "schema public in $db: wrong owner, or PUBLIC can create" "
+none "$db" "wrong database owner" "
+  select d from (values (current_database(), 'factory_migrator'), ('temporal', 'temporal'), ('temporal_visibility', 'temporal')) e(d, o)
+  left join pg_database on datname = d where datname is null or datdba::regrole::text <> o"
+# Only the owner may create temporary tables; PUBLIC may do nothing. Temporal's schema tool
+# also connects to the postgres database.
+none "$db" "wrong CONNECT or TEMPORARY privilege" "
+  select r || ' on ' || d from unnest(array['public', $roles]) r,
+    (values (current_database(), 'factory_migrator'), ('temporal', 'temporal'), ('temporal_visibility', 'temporal'),
+      ('postgres', null), ('template1', null)) e(d, o)
+  where has_database_privilege(r, d, 'TEMPORARY') <> (r = coalesce(o, ''))
+     or has_database_privilege(r, d, 'CONNECT') <>
+        case when d = current_database() then r like 'factory\_%' else r = 'temporal' and d <> 'template1' end"
+none "$db" "schema public of the factory database: wrong owner, or PUBLIC can create" "
   select nspowner::regrole from pg_namespace where nspname = 'public'
   and (nspowner::regrole::text <> 'factory_migrator' or has_schema_privilege('public', oid, 'CREATE'))"
 # Extension members stay with the superuser: Postgres itself assigns them there. Schema
@@ -82,5 +90,8 @@ denied "password authentication failed" factory_app wrong "$db" 'select 1'
 denied "permission denied for database" temporal "$TEMPORAL_DB_PASSWORD" "$db" 'select 1'
 denied "permission denied for database" factory_app "$FACTORY_APP_PASSWORD" temporal 'select 1'
 denied "permission denied for database" factory_app "$FACTORY_APP_PASSWORD" temporal_visibility 'select 1'
+denied "permission denied for database" factory_app "$FACTORY_APP_PASSWORD" postgres 'select 1'
+denied "permission denied for database" factory_app "$FACTORY_APP_PASSWORD" template1 'select 1'
+denied "permission denied to create temporary tables" factory_app "$FACTORY_APP_PASSWORD" "$db" 'create temp table denied (id int)'
 denied "permission denied for schema public" factory_app "$FACTORY_APP_PASSWORD" "$db" 'create table public.denied (id int)'
 denied "permission denied to set role" factory_app "$FACTORY_APP_PASSWORD" "$db" 'set role factory_remediation_svc'
