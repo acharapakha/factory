@@ -6,6 +6,7 @@ export function readiness(role: Service) {
 }
 
 export type { ProjectContext } from "./bindings.ts";
+export { lastingFailure } from "./failures.ts";
 export { listPositions, openRepositories, readLedger, recordActivity } from "./repositories/activity.ts";
 export {
   bindRunToken,
@@ -48,6 +49,7 @@ export {
   type RuntimeReleaseRecord,
   readItemManifest,
   readRuntimeProfile,
+  readRuntimeRelease,
   readStageRuntime,
   recordItemManifest,
   recordRuntimeRelease,

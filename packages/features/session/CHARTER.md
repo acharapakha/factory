@@ -23,6 +23,8 @@ tables:
     tables: [deliveries, messages, staged_messages, asks, spawn_intents]
     reason: A turn and its publications and acknowledgements must commit together.
 external:
+  - { name: yaml, verdict: direct, dev: true, reason: Reads the shipped packs in tests }
+  - { name: "@temporalio/activity", verdict: direct, reason: Non-retryable refusals of control activities }
   - { name: "@temporalio/workflow", verdict: direct, reason: Temporal workflow runtime and generated calls }
   - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Time-skipping workflow tests }
   - { name: "@temporalio/worker", verdict: direct, dev: true, reason: Test workers and history replay }
@@ -76,6 +78,9 @@ workflow:
       - session.snapshotActivated.v1
       - session.spawnResolved.v1
       - session.successorStarted.v1
+activities:
+  imports: [contracts, domain-policy, domain-runs, platform-db, ports/artifact-store]
+  implements: [session.recordAssembly.v1]
 host_activities:
   imports:
     [
@@ -105,6 +110,13 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 ## Interface
 
 `./workflows` exports `RunWorkflow` under the child contract name `session.RunWorkflow.v1`. It takes a `RunStart` and returns a final `RunOutcome`. The `runState` query reports the current run state tag. A stopped run waits for a command or successor.
+
+`recordAssembly(host)` implements `session.recordAssembly.v1` for one project. It builds the session from the stage's pinned release, the item's stage and a settings snapshot. Before it returns the receipt, it writes two files to the project's file store as canonical JSON:
+
+- the launch content, under `launchContentDigest`;
+- the `SessionAssembly`, under `assemblyDigest`. It names the profile.
+
+The session host can check both without a token. A tool outside `servedTools`, a skill the release lacks, a revoked release and an unknown model profile give a stored refusal. A validator session fails: the launch content can't ask for a read-only clone. A later attempt that resumes the session gets the first assembly.
 
 `./activities/host` exports `handleOutput(host, input)` and its host and input types.
 
