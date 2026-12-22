@@ -1,0 +1,12 @@
+{
+  "value": {
+    "type": "urn:factory:problem:unauthenticated",
+    "title": "Unauthenticated",
+    "status": 401,
+    "code": "unauthenticated",
+    "retryable": false,
+    "correlationId": "corr-4",
+    "detail": "free text"
+  },
+  "rejectedBy": "schema"
+}

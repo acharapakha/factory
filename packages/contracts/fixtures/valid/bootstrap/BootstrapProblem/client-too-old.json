@@ -1,0 +1,15 @@
+{
+  "value": {
+    "type": "urn:factory:problem:client_too_old",
+    "title": "Client too old",
+    "status": 410,
+    "code": "client_too_old",
+    "retryable": false,
+    "correlationId": "corr-1",
+    "requestedMajor": 1,
+    "minimumSupportedMajor": 2,
+    "currentMajor": 3,
+    "family": "public",
+    "upgradeHint": "Upgrade the client to a release that speaks major 2 or later."
+  }
+}

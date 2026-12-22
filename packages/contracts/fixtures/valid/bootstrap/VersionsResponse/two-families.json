@@ -1,0 +1,9 @@
+{
+  "value": {
+    "bootstrap": 1,
+    "families": [
+      { "family": "public", "majors": [1, 2], "current": 2, "deprecated": [1] },
+      { "family": "mcp", "majors": [1], "current": 1, "deprecated": [] }
+    ]
+  }
+}

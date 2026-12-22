@@ -1,0 +1,11 @@
+{
+  "value": {
+    "type": "urn:factory:problem:teapot",
+    "title": "Teapot",
+    "status": 200,
+    "code": "teapot",
+    "retryable": false,
+    "correlationId": "corr-6"
+  },
+  "rejectedBy": "schema"
+}

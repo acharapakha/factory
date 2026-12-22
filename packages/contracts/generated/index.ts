@@ -1,3 +1,5 @@
+export type { BootstrapProblem } from "./types/bootstrap/BootstrapProblem.ts";
+export type { VersionsResponse } from "./types/bootstrap/VersionsResponse.ts";
 export type { ActorRef } from "./types/common/ActorRef.ts";
 export type { AssignmentId } from "./types/common/AssignmentId.ts";
 export type { AttemptId } from "./types/common/AttemptId.ts";
@@ -14,12 +16,15 @@ export type { Labels } from "./types/common/Labels.ts";
 export type { LogicalTurn } from "./types/common/LogicalTurn.ts";
 export type { MachineScope } from "./types/common/MachineScope.ts";
 export type { Money } from "./types/common/Money.ts";
+export type { Problem } from "./types/common/Problem.ts";
+export type { ProblemCode } from "./types/common/ProblemCode.ts";
 export type { ProjectId } from "./types/common/ProjectId.ts";
 export type { Provenance } from "./types/common/Provenance.ts";
 export type { Ref } from "./types/common/Ref.ts";
 export type { RequestIdentity } from "./types/common/RequestIdentity.ts";
 export type { RunId } from "./types/common/RunId.ts";
 export type { Scope } from "./types/common/Scope.ts";
+export type { Text } from "./types/common/Text.ts";
 export type { TurnSeq } from "./types/common/TurnSeq.ts";
 export type { EffectOperation } from "./types/effects/EffectOperation.ts";
 export type { EffectStep } from "./types/effects/EffectStep.ts";
@@ -41,6 +46,7 @@ export type { EffectDeclaration } from "./types/security/EffectDeclaration.ts";
 export type { FinalCheck } from "./types/security/FinalCheck.ts";
 export type { ReleaseReceipt } from "./types/security/ReleaseReceipt.ts";
 export type { StepTarget } from "./types/security/StepTarget.ts";
+export { validateBootstrapProblem, validateVersionsResponse } from "./validators/bootstrap.js";
 export {
   validateActorRef,
   validateAssignmentId,
@@ -58,12 +64,15 @@ export {
   validateLogicalTurn,
   validateMachineScope,
   validateMoney,
+  validateProblem,
+  validateProblemCode,
   validateProjectId,
   validateProvenance,
   validateRef,
   validateRequestIdentity,
   validateRunId,
   validateScope,
+  validateText,
   validateTurnSeq,
 } from "./validators/common.js";
 export {

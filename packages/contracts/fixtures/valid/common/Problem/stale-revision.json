@@ -1,0 +1,18 @@
+{
+  "value": {
+    "type": "urn:factory:problem:stale_revision",
+    "title": "Stale revision",
+    "status": 409,
+    "code": "stale_revision",
+    "retryable": false,
+    "correlationId": "corr-7",
+    "currentRevision": "rev-12",
+    "message": {
+      "value": { "variant": "inline", "data": "The plan changed while you were editing it." },
+      "labels": { "untrusted": false, "sensitive": false, "uSources": [], "sSources": [] },
+      "provenanceRef": "prov-1",
+      "disclosureScopeRef": "ds-1"
+    },
+    "recovery": { "kind": "reload", "permittedAction": "retry_with_current_revision" }
+  }
+}

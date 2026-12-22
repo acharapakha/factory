@@ -1,0 +1,11 @@
+{
+  "value": {
+    "type": "urn:factory:problem:access_denied",
+    "code": "access_denied",
+    "status": 403,
+    "correlationId": "corr-13",
+    "title": "Access denied",
+    "retryable": false
+  },
+  "rejectedBy": "problem-consistent"
+}
