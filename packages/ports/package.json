@@ -6,6 +6,8 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "exports": {
+    "./step-up": "./src/step-up/index.ts",
+    "./step-up/conformance": "./src/step-up/conformance.ts",
     "./secret-store": "./src/secret-store/index.ts",
     "./secret-store/conformance": "./src/secret-store/conformance.ts"
   },

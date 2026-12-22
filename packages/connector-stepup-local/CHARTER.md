@@ -1,0 +1,31 @@
+---
+kind: connector
+name: stepup-local
+purpose: Verifies one-time codes locally for approvals bound to a digest.
+owner: core
+implements_port: step-up
+imports: [ports/step-up]
+external: []
+---
+
+# connector-stepup-local (module)
+
+Verifies one-time codes locally for approvals bound to a digest. It implements the `step-up` port.
+
+## Boundary
+
+- Owns the code check, replay protection, failure count and lockout.
+- The caller authenticates the owner, checks the approval is open and acts on the result. The challenge machine belongs to domain-policy.
+- Imports only its own port and Node built-ins.
+- Database persistence, the human-desk route including owner notices, and the human-only `factory stepup enroll` command are still to come.
+
+## Interface
+
+- `localStepUp({ seed, recoveryHashes, store, now? })` returns a `StepUp` for one owner. Supply the seed as raw bytes and the SHA-256 hashes of high-entropy recovery codes as lower-case hex. Invalid credentials throw a value-free `RangeError`. The clock defaults to `Date.now`.
+- Six ASCII digits select RFC 6238 with HMAC-SHA-1 and a 30-second step. The previous, current and next steps are eligible. Other answers are checked against recovery hashes. A successful answer consumes the matched step or recovery hash across all challenges for this owner.
+- Each challenge lasts five minutes. Opening a challenge removes expired entries. The owner's fifth consecutive failure closes all pending challenges and blocks issue and verification for fifteen minutes. Only that result sets `notifyOwner`. Times are whole milliseconds since the epoch.
+- No call logs or returns a seed, code or recovery hash.
+
+## State
+
+Use one `StepUpStore` per owner across calls. Its `transact` serializes access to pending challenges, the owner’s consecutive failure count, the lock deadline, used steps and spent recovery hashes. Successful verification or lock expiry resets the count. Storage errors fail closed. `memoryStepUpStore()` is for tests only and loses state at restart.
