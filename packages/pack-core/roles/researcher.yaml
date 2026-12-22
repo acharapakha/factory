@@ -13,6 +13,5 @@ skills:
   - research
 tools:
   - pipeline_send
-  - knowledge_search
   - check_in
 permittedEffectClasses: []

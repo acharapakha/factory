@@ -19,8 +19,6 @@ skills:
 tools:
   - pipeline_send
   - pipeline_ask
-  - knowledge_search
-  - propose_edit
   - check_in
   - request_human_step
 permittedEffectClasses:

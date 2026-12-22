@@ -86,8 +86,9 @@ export function checkPackNumber(value: number, source: string | undefined, offse
 }
 
 const metadata = new Set(["CHARTER.md", "package.json", "README.md", "LICENSE"]);
+const turboLog = /^\.turbo\/turbo-[A-Za-z0-9][A-Za-z0-9_-]*\.log$/;
 export function checkPackPath(path: string, regular: boolean, declared: ReadonlySet<string>, report: Report) {
-  if (!regular || (!path.endsWith(".yaml") && !metadata.has(path)))
+  if (!regular || (!path.endsWith(".yaml") && !metadata.has(path) && !turboLog.test(path)))
     report("pack-data-only", "/", "not a regular pack data or metadata file", "Remove the file or link");
   else if (path.endsWith(".yaml") && path !== "pack.yaml" && !declared.has(path))
     report("pack-unlisted-file", "/", "file is absent from the manifest", "List the file in pack.yaml or remove it");

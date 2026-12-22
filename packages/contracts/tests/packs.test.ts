@@ -333,6 +333,70 @@ test("a writable detour cannot bypass an empty stage ceiling with propose_edit",
   assert.match(result.out, /pack-detour-roles/);
 });
 
+// Why: Turbo writes .turbo/turbo-<task>.log at the pack root during workspace runs;
+// only regular, non-executable logs at that path may pass, in both authoring and activation.
+test("pack check allows regular Turbo logs in .turbo and rejects executables, links and other files", (t) => {
+  for (const mode of ["authoring", "activate"] as const) {
+    const ok = setup(t);
+    ok.save();
+    write(join(ok.pack, ".turbo/turbo-test.log"), "ok\n");
+    const allowed = ok.run("check-pack", "--mode", mode, ok.pack);
+    assert.equal(allowed.code, 0, `${mode}: ${allowed.err || allowed.out}`);
+
+    const cases: readonly { name: string; rule: string; mutate: (tree: Tree) => void }[] = [
+      {
+        name: "executable file in .turbo",
+        rule: "pack-data-only",
+        mutate: ({ pack }) => {
+          const log = join(pack, ".turbo/turbo-test.log");
+          write(log, "#!/bin/sh\n");
+          chmodSync(log, 0o755);
+        },
+      },
+      {
+        name: "symlink inside .turbo",
+        rule: "pack-data-only",
+        mutate: ({ pack, root }) => {
+          mkdirSync(join(pack, ".turbo"), { recursive: true });
+          const target = join(root, "outside.log");
+          write(target, "outside\n");
+          symlinkSync(target, join(pack, ".turbo/turbo-test.log"));
+        },
+      },
+      {
+        name: "unlisted yaml inside .turbo",
+        rule: "pack-unlisted-file",
+        mutate: ({ pack }) => {
+          write(join(pack, ".turbo/extra.yaml"), "a: 1\n");
+        },
+      },
+      {
+        name: "non-turbo regular file inside .turbo",
+        rule: "pack-data-only",
+        mutate: ({ pack }) => {
+          write(join(pack, ".turbo/other.log"), "not a turbo task log\n");
+        },
+      },
+      {
+        name: "nested turbo log inside .turbo subdirectory",
+        rule: "pack-data-only",
+        mutate: ({ pack }) => {
+          write(join(pack, ".turbo/nested/turbo-test.log"), "nested\n");
+        },
+      },
+    ];
+
+    for (const { name, rule, mutate } of cases) {
+      const tree = setup(t);
+      tree.save();
+      mutate(tree);
+      const res = tree.run("check-pack", "--mode", mode, tree.pack);
+      assert.equal(res.code, 1, `${mode} ${name}: expected failure, got ${res.out}`);
+      assert.match(res.out, new RegExp(`^packs ${rule} `), `${mode} ${name}: ${res.out}`);
+    }
+  }
+});
+
 // Why: the core pack's own test script is what package-scoped CI and root turbo run;
 // it must pass from the package, from the root (ignoring Turbo's .turbo log folder) and in CI,
 // reject a symlinked .turbo, and fail when a pack file violates a rule.
@@ -403,7 +467,7 @@ test("real pack-core roles, policy presets and secret_incident flow match the ex
       {
         roleId: "lead",
         writeAccess: "task_branch",
-        tools: ["pipeline_send", "pipeline_ask", "check_in", "knowledge_search", "usage_get"],
+        tools: ["pipeline_send", "pipeline_ask", "check_in", "usage_get"],
         permittedEffectClasses: [
           "git_push",
           "open_pr",
@@ -420,13 +484,13 @@ test("real pack-core roles, policy presets and secret_incident flow match the ex
       {
         roleId: "researcher",
         writeAccess: "none",
-        tools: ["pipeline_send", "knowledge_search", "check_in"],
+        tools: ["pipeline_send", "check_in"],
         permittedEffectClasses: [],
       },
       {
         roleId: "architect",
         writeAccess: "artifacts_only",
-        tools: ["pipeline_send", "pipeline_ask", "knowledge_search", "propose_edit", "check_in", "request_human_step"],
+        tools: ["pipeline_send", "pipeline_ask", "check_in", "request_human_step"],
         permittedEffectClasses: ["plan_publication", "artifact_publish"],
       },
       {

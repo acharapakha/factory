@@ -48,7 +48,6 @@ function readPack(root: string, dir: string, out: Finding[]): Pack | undefined {
   const regular = new Set<string>();
   const scan = (prefix: string) => {
     for (const entry of readdirSync(join(dir, prefix), { withFileTypes: true })) {
-      if (prefix === "" && entry.name === ".turbo" && entry.isDirectory()) continue;
       const path = join(prefix, entry.name);
       if (entry.isDirectory()) scan(path);
       else if (entry.isFile() && (lstatSync(join(dir, path)).mode & 0o111) === 0) regular.add(path);

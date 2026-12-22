@@ -20,7 +20,6 @@ tools:
   - pipeline_send
   - pipeline_ask
   - check_in
-  - knowledge_search
   - usage_get
 permittedEffectClasses:
   - git_push
