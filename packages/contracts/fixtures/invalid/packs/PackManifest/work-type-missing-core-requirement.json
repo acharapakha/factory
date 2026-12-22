@@ -1,0 +1,13 @@
+{
+  "rejectedBy": "pack-manifest-kind",
+  "value": {
+    "schemaVersion": 1,
+    "packId": "review",
+    "version": "1.0.0",
+    "kind": "work_type",
+    "description": "Review a change.",
+    "contents": {
+      "workTypes": ["work-types/review.yaml"]
+    }
+  }
+}

@@ -589,6 +589,48 @@
       "major": 1,
       "digest": "sha256:fcb10360617654148f606015cd2d35d92214925d4374c817ab1381e6b822230a"
     },
+    "urn:factory:packs:CommonPackDefaults:1": {
+      "family": "packs",
+      "name": "CommonPackDefaults",
+      "major": 1,
+      "digest": "sha256:e5fb3073b04e4c7ab9528bd2e1877add79f5f15d822281967eaad7384c5f6ad4"
+    },
+    "urn:factory:packs:PackManifest:1": {
+      "family": "packs",
+      "name": "PackManifest",
+      "major": 1,
+      "digest": "sha256:5811bb9106ec15fe64d83bb7a860f09c8d2ac6a1170b3c810068e17a91068bc4"
+    },
+    "urn:factory:packs:PolicyPreset:1": {
+      "family": "packs",
+      "name": "PolicyPreset",
+      "major": 1,
+      "digest": "sha256:d05e4cff457195887010b226d001ed8f01d91dba8995473be9ee7e2e0ff6bdb0"
+    },
+    "urn:factory:packs:RoleDefinition:1": {
+      "family": "packs",
+      "name": "RoleDefinition",
+      "major": 1,
+      "digest": "sha256:1dca7a686301518a828d67add5e1f63b1ac53efecd928eb276e80eb0623bed0e"
+    },
+    "urn:factory:packs:StageBinding:1": {
+      "family": "packs",
+      "name": "StageBinding",
+      "major": 1,
+      "digest": "sha256:5ac3130b3dfa21804091f1f95d957e3062fe998a7b92debd6c9baf2d9e6910af"
+    },
+    "urn:factory:packs:WorkTypeBudget:1": {
+      "family": "packs",
+      "name": "WorkTypeBudget",
+      "major": 1,
+      "digest": "sha256:907d36c955877c837d0ced9a97d911a91267e149582a33176fb00b6eb8fc100e"
+    },
+    "urn:factory:packs:WorkTypePackEntry:1": {
+      "family": "packs",
+      "name": "WorkTypePackEntry",
+      "major": 1,
+      "digest": "sha256:dc346fb28fa2d9b280e41e00c353e1e86b35726f26912b15b88e047762a96638"
+    },
     "urn:factory:pipeline:BoundIntakeSignal:1": {
       "family": "pipeline",
       "name": "BoundIntakeSignal",
@@ -1241,7 +1283,7 @@
       "family": "settings",
       "name": "SettingsKey",
       "major": 1,
-      "digest": "sha256:f809f8595784a9b31e812e238c74dc86695d95adb79e8cbf8e0ce79cdb8c8f52"
+      "digest": "sha256:e27b847cc9a121f3069a32c3c44a607d8a745b239e7c3badde9322d54ccc7397"
     },
     "urn:factory:settings:SettingsKeyProvenance:1": {
       "family": "settings",
@@ -1259,25 +1301,25 @@
       "family": "settings",
       "name": "SettingsPatch",
       "major": 1,
-      "digest": "sha256:9fa9c543f7c5691856cfefe09b6f7db0b3a4818afe036367340345a20531abac"
+      "digest": "sha256:0b2ec07907d32b9e80c54da4ee6270a88ad88c06aea5ace5e6ff73081b321c8c"
     },
     "urn:factory:settings:SettingsPatchForMachine:1": {
       "family": "settings",
       "name": "SettingsPatchForMachine",
       "major": 1,
-      "digest": "sha256:74f0f1104ab097e25c8eb7e391e3c09c52b166c6c5891f707bf2e396f9c08847"
+      "digest": "sha256:09eb8b57b1680061fda6cda229303c635bc497c39384f69f948a9787c3d43e95"
     },
     "urn:factory:settings:SettingsPatchForProject:1": {
       "family": "settings",
       "name": "SettingsPatchForProject",
       "major": 1,
-      "digest": "sha256:ae163a02eaca92b11c21bc8ae35562cb3d42e115cb10eb08e8bd791f9337e3e7"
+      "digest": "sha256:13fb184469bf6e821d4a51a6a3fd1758b22eadc950085d21629fa9996c6e21c7"
     },
     "urn:factory:settings:SettingsPatchForRole:1": {
       "family": "settings",
       "name": "SettingsPatchForRole",
       "major": 1,
-      "digest": "sha256:504846a03bef82f8f9d29ed1b3ab837a2eba44020f09c10db25c3e37d7b025e6"
+      "digest": "sha256:63ba79e86cd91d2375a978920c32fd268b70fa4ded1556137a57f8d9a9f1910d"
     },
     "urn:factory:settings:SettingsPatchForSession:1": {
       "family": "settings",
@@ -1289,25 +1331,25 @@
       "family": "settings",
       "name": "SettingsPatchForStage",
       "major": 1,
-      "digest": "sha256:c271123d94bd6a6877d336248ec7336b4cdd3311cb6eacce82f67df5bd7a676a"
+      "digest": "sha256:cf15088c169becc1396785647f136b056f369774430d9e5229d3438ceceaa25b"
     },
     "urn:factory:settings:SettingsPatchForUser:1": {
       "family": "settings",
       "name": "SettingsPatchForUser",
       "major": 1,
-      "digest": "sha256:a876f11d379dbd9dffb9d5fa942a621f4fa3c2750505f8acce6755f1b73ee4d6"
+      "digest": "sha256:bcfed7d01607ce23073bed56771ddf5156c568212c81f0490058696490d2271e"
     },
     "urn:factory:settings:SettingsPatchForWorkType:1": {
       "family": "settings",
       "name": "SettingsPatchForWorkType",
       "major": 1,
-      "digest": "sha256:518a54c1974b7e94b2246dfdfe86d9b7a1ca7c3af8ba65d7abe65b20e43fa76f"
+      "digest": "sha256:6ae31afa95ac38f0683f6d1bb95701ab0f7b163ada170dcbca7aa7d5bf0192d8"
     },
     "urn:factory:settings:SettingsProvenance:1": {
       "family": "settings",
       "name": "SettingsProvenance",
       "major": 1,
-      "digest": "sha256:b84cb5dea84808ab271d4e3d8fc61c19aef4cf885a23f9feac96403b418fdcdc"
+      "digest": "sha256:678edacabed037a18c6b4a0b52e332d410c13302c16e7ffb026978e6c15ec8dc"
     },
     "urn:factory:settings:SettingsSnapshot:1": {
       "family": "settings",
@@ -1337,13 +1379,13 @@
       "family": "settings",
       "name": "SettingsValues",
       "major": 1,
-      "digest": "sha256:34a1ce9e30eea6145dbf311f77a4fa97659f4c6298d309322415b9a0c1e49afd"
+      "digest": "sha256:0eda0166d2e78e105e5c5b0e56dfec7005b9d73a39acad58979cdd6f659cf212"
     },
     "urn:factory:settings:SettingsWriteCommand:1": {
       "family": "settings",
       "name": "SettingsWriteCommand",
       "major": 1,
-      "digest": "sha256:4f1c4b624c689a41e6d5789d199679bd6c4b7a2285de22d4e4d641edb1809d45"
+      "digest": "sha256:4e4e2096a46d40ba8dc47c4927e72f67507231b8665c3fe00cea9997c7386264"
     },
     "urn:factory:ship:GateAssessmentInput:1": {
       "family": "ship",
@@ -3107,6 +3149,8 @@
     "message-identity",
     "message-labels-retained",
     "observation-origin",
+    "pack-manifest-kind",
+    "pack-preset-widening",
     "partial-disposition",
     "plan-graph",
     "problem-consistent",
