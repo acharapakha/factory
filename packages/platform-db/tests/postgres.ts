@@ -22,7 +22,6 @@ const tombstone = (args: string) =>
 const namedArgs = "entry_id uuid, project_id uuid";
 const fixture: Expansion = {
   tables: {
-    projects: { scope: "global", columns: { id: "uuid" }, key: ["id"] },
     attempts: {
       scope: "tenant",
       columns: { project_id: "uuid", run_id: "integer", generation: "integer", attempt_id: "integer" },
@@ -34,10 +33,12 @@ const fixture: Expansion = {
       key: ["project_id", "run_id", "generation", "attempt_id"],
       references: { attempts: ["project_id", "run_id", "generation", "attempt_id"] },
     },
+    notes: { scope: "tenant", columns: { project_id: "uuid", id: "integer" }, key: ["project_id", "id"] },
     protected_rows: { scope: "tenant", columns: { project_id: "uuid", id: "integer" }, key: ["project_id", "id"] },
   },
   sql: [
     "grant select,insert on public.turns to factory_app",
+    "grant select,insert on public.notes to factory_app",
     "grant update(project_id) on public.turns to factory_app",
     "create view public.visible_rows with (security_barrier=true) as select id from public.protected_rows",
     "grant select on public.visible_rows to factory_app",
@@ -53,6 +54,8 @@ const fixture: Expansion = {
   facts: [
     ["grant", "table", "public", "turns", "", "factory_app", "SELECT"],
     ["grant", "table", "public", "turns", "", "factory_app", "INSERT"],
+    ["grant", "table", "public", "notes", "", "factory_app", "SELECT"],
+    ["grant", "table", "public", "notes", "", "factory_app", "INSERT"],
     ["grant", "column", "public", "turns", "project_id", "factory_app", "UPDATE"],
     ["view", "visible_rows", "SELECT id FROM public.protected_rows;"],
     ["grant", "view", "public", "visible_rows", "", "factory_app", "SELECT"],
@@ -82,13 +85,17 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   t.after(() => client.end());
   const history = async () => (await client.query("select xmin::text,* from public.schema_migrations")).rows;
   const before = await history();
-  assert.equal(before.length, 1);
+  assert.equal(before.length, 2);
   assert.equal(run().status, 0);
   assert.deepEqual(await history(), before);
   await client.query("update public.schema_migrations set checksum=sha256('wrong'::bytea)");
   assert.equal(run().status, 1);
   assert.equal(await gate.selfCheck(appConfig), false);
-  await client.query("update public.schema_migrations set checksum=$1", [before[0]?.checksum]);
+  for (const row of before)
+    await client.query("update public.schema_migrations set checksum=$1 where sequence=$2", [
+      row.checksum,
+      row.sequence,
+    ]);
   assert.deepEqual(await Promise.all([plan.run(config), plan.run(config)]), ["ready", "ready"]);
   assert.equal(await migrationPlan([]).run(config), "RECOVERY_PLAN_REQUIRED");
 });
@@ -107,7 +114,7 @@ test("raw service SQL enforces visibility, write checks and complete references"
     await app.end();
     await owner.end();
   });
-  await owner.query("insert into public.projects values ($1),($2)", [p1, p2]);
+  await owner.query("insert into public.projects values ($1,1,2,1),($2,2,2,1)", [p1, p2]);
   for (const {
     turn: { projectId: project },
     canary: id,
@@ -335,7 +342,7 @@ test("resumes a scoped copy and retains the expansion without clearance", async 
   assert.deepEqual((await owner.query("select id from public.copied")).rows, [{ id: 2 }]);
   assert.deepEqual((await owner.query("select id from public.protected_rows")).rows, [{ id: 2 }]);
   await owner.query("rollback");
-  await owner.query("update public.schema_migrations set status=2 where sequence=3");
+  await owner.query("update public.schema_migrations set status=2 where sequence=4");
   assert.equal(await gate.selfCheck(appConfig), false);
   assert.equal(await copy.run(config), "stopped");
 });
