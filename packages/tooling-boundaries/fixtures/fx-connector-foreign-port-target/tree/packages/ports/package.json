@@ -1,0 +1,8 @@
+{
+  "name": "@fixture/ports",
+  "private": true,
+  "exports": {
+    "./work-source": { "types": "./src/work-source/index.ts", "default": "./src/code-host/index.ts" },
+    "./code-host": "./src/code-host/index.ts"
+  }
+}
