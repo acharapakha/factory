@@ -78,6 +78,14 @@ function isCommonJsExport(target: unknown): boolean {
   return identifierName(current) === "exports";
 }
 
+/** Modules that start or load code, each with the only names a server app may import from it. */
+const STARTERS: Readonly<Record<string, readonly string[]>> = {
+  child_process: ["fork"],
+  worker_threads: ["Worker", "isMainThread", "parentPort", "workerData", "threadId"],
+  module: ["createRequire"],
+  cluster: [],
+};
+
 /** The C8 findings of one parsed code file of a server app. */
 function analyse(app: string, rel: string, body: readonly unknown[]): Finding[] {
   const findings: Finding[] = [];
@@ -86,7 +94,14 @@ function analyse(app: string, rel: string, body: readonly unknown[]): Finding[] 
     if (!findings.some((f) => f.rule === rule && f.detail === detail))
       findings.push({ check: "C8", rule, file, detail });
   };
-  const fromSrc = (specifier: string): void => {
+  const fromSrc = (specifier: string, loaded = false): void => {
+    if (loaded && Object.hasOwn(STARTERS, specifier.replace(/^node:/, ""))) {
+      add(
+        "app-extra-module",
+        `loads ${specifier} at run time, which starts or loads code. Import what you need by name`,
+      );
+      return;
+    }
     if (specifier.startsWith("#")) {
       add(
         "app-extra-module",
@@ -109,6 +124,36 @@ function analyse(app: string, rel: string, body: readonly unknown[]): Finding[] 
         `imports ${specifier}, which is not src/main.ts or src/bindings/*.ts. Move the logic to a feature or domain and import its entry point`,
       );
   };
+  // Modules that start or load code: only these named imports, unrenamed, are allowed from them.
+  const starters = new Map<string, string>();
+  for (const node of body) {
+    const source = stringValue(field(node, "source"));
+    const module = source?.replace(/^node:/, "");
+    if (module === undefined || !Object.hasOwn(STARTERS, module)) continue;
+    if (typeOf(node) !== "ImportDeclaration" || field(node, "typeOnly") === true) {
+      if (typeOf(node) !== "ImportDeclaration")
+        add("app-extra-module", `re-exports ${source}, which starts or loads code. Import what you need by name`);
+      continue;
+    }
+    const specifiers = field(node, "specifiers");
+    for (const s of Array.isArray(specifiers) ? specifiers : []) {
+      if (field(s, "isTypeOnly") === true) continue;
+      const local = identifierName(field(s, "local"));
+      const importedNode = field(s, "imported");
+      const imported = importedNode == null ? local : (identifierName(importedNode) ?? stringValue(importedNode));
+      if (
+        typeOf(s) !== "ImportSpecifier" ||
+        local === undefined ||
+        imported !== local ||
+        !STARTERS[module]?.includes(local)
+      )
+        add(
+          "app-extra-module",
+          `imports ${typeOf(s) === "ImportSpecifier" ? `${imported ?? "a name"}${imported === local ? "" : ` as ${local ?? ""}`}` : "the whole module"} from ${source}, which a server app may not use that way: only ${(STARTERS[module] ?? []).join(", ") || "nothing"}, by its own name`,
+        );
+      else starters.set(local, module);
+    }
+  }
   for (const node of body) {
     // Bindings export what main.ts calls; main.ts, the process itself, exports nothing.
     const why = rel === MAIN ? exportOf(node) : undefined;
@@ -121,10 +166,7 @@ function analyse(app: string, rel: string, body: readonly unknown[]): Finding[] 
   const loaders = new Set(["require"]);
   const isCreateRequire = (node: unknown): boolean => {
     const callee = unwrap(field(unwrap(node), "callee"));
-    return (
-      typeOf(unwrap(node)) === "CallExpression" &&
-      (identifierName(callee) === "createRequire" || identifierName(field(callee, "property")) === "createRequire")
-    );
+    return typeOf(unwrap(node)) === "CallExpression" && starters.get(identifierName(callee) ?? "") === "module";
   };
   const collect = (node: unknown): void => {
     if (Array.isArray(node)) {
@@ -169,13 +211,53 @@ function analyse(app: string, rel: string, body: readonly unknown[]): Finding[] 
           "hands module.exports or exports to a call, which can export from it. A server app exports nothing",
         );
       if (typeOf(callee) === "Import" || loaders.has(identifierName(callee) ?? "") || isCreateRequire(callee)) {
-        if (first !== undefined) fromSrc(first);
+        if (first !== undefined) fromSrc(first, true);
         else
           add(
             "app-unanalysable",
             "loads a module whose name is computed, so C8 cannot tell what code the app runs. Import it by a literal path",
           );
       }
+    }
+    if (type === "CallExpression" || type === "NewExpression") {
+      const callee = identifierName(unwrap(field(node, "callee")));
+      if (callee !== undefined && (callee === "fork" || callee === "Worker") && starters.has(callee)) {
+        const args = field(node, "arguments");
+        const first = unwrap(Array.isArray(args) ? field(args[0], "expression") : undefined);
+        const literal = stringValue(first);
+        const url =
+          typeOf(first) === "NewExpression" && identifierName(field(first, "callee")) === "URL"
+            ? field(first, "arguments")
+            : undefined;
+        const relative = Array.isArray(url) ? stringValue(field(url[0], "expression")) : undefined;
+        const base = Array.isArray(url) ? unwrap(field(url[1], "expression")) : undefined;
+        const fromFile =
+          relative !== undefined &&
+          Array.isArray(url) &&
+          url.length === 2 &&
+          typeOf(base) === "MemberExpression" &&
+          typeOf(field(base, "object")) === "MetaProperty" &&
+          identifierName(field(base, "property")) === "url";
+        const target =
+          literal !== undefined
+            ? posix.normalize(literal)
+            : fromFile
+              ? posix.normalize(posix.join(posix.dirname(rel), relative))
+              : undefined;
+        if (target === undefined || !isCode(target))
+          add(
+            "app-extra-module",
+            `starts ${callee ?? "a process"} with ${literal ?? relative ?? "a target C8 cannot read"}, which is not src/main.ts or src/bindings/*.ts. Start only those, by a literal path`,
+          );
+        for (const value of Object.values(node)) if (value !== field(node, "callee")) visit(value);
+        return;
+      }
+    }
+    if (type === "ImportDeclaration") return;
+    if (type === "Identifier") {
+      const name = identifierName(node);
+      if (name !== undefined && (name === "fork" || name === "Worker") && starters.has(name))
+        add("app-extra-module", `uses ${name} other than as a direct call or new, so C8 cannot tell what it starts`);
     }
     if (type === "TsExternalModuleReference") {
       const specifier = stringValue(field(node, "expression"));
@@ -187,45 +269,26 @@ function analyse(app: string, rel: string, body: readonly unknown[]): Finding[] 
   return findings;
 }
 
-/** A code file named on a command line: a path with a script extension, quotes stripped. */
-const CODE_ARGUMENT = /\.[cm]?[jt]sx?$/;
-
 /**
- * Why a package.json script may run code beyond src/main.ts, or undefined. Each command may run
- * src/main.ts, or tests through `node --test`; a preload flag, NODE_OPTIONS, inline code and any
- * other code file are refused, and a script that is not a string cannot be read.
+ * The scripts a server app may have, each exactly: start the process from src/main.ts, typecheck,
+ * and run the tests. Anything else (another file, a flag, a shell, NODE_OPTIONS) can run code
+ * beyond src/main.ts, so it fails.
  */
-function scriptProblem(script: unknown): { rule: Rule; detail: string } | undefined {
-  if (typeof script !== "string") return { rule: "app-unanalysable", detail: "is not a string. Fix it" };
-  if (/NODE_OPTIONS/.test(script))
-    return {
-      rule: "app-unanalysable",
-      detail: "sets NODE_OPTIONS, which can load any module. Start from src/main.ts alone",
-    };
-  if (/(^|\s)(--import|--require|--loader|--experimental-loader|-r)(=|\s)/.test(script))
-    return {
-      rule: "app-extra-module",
-      detail: "preloads a module, so the process runs code beyond src/main.ts. Start from src/main.ts alone",
-    };
-  for (const command of script.split(/&&|\|\||;|\|/)) {
-    const words = command
-      .trim()
-      .split(/\s+/)
-      .map((word) => word.replace(/^['"]|['"]$/g, ""));
-    const testing = words[0] === "node" && words.includes("--test");
-    if (words[0] === "node" && words.some((word) => /^(-e|-p|--eval|--print)(=|$)/.test(word)))
-      return { rule: "app-unanalysable", detail: "runs inline code. Start from src/main.ts alone" };
-    for (const word of words) {
-      if (!CODE_ARGUMENT.test(word) && !word.includes("*")) continue;
-      const path = posix.normalize(word);
-      if (path === MAIN || (testing && path.startsWith("tests/"))) continue;
-      return {
-        rule: "app-extra-module",
-        detail: `runs ${word}, which is not src/main.ts. Start from src/main.ts alone`,
-      };
-    }
-  }
-  return undefined;
+const SCRIPTS: Readonly<Record<string, string>> = {
+  start: "node src/main.ts",
+  typecheck: "tsc -p tsconfig.json",
+  test: "node --test 'tests/**/*.test.ts'",
+};
+
+/** Why a package.json script is not on the allowlist, or undefined. */
+function scriptProblem(name: string, script: unknown): string | undefined {
+  const allowed = Object.hasOwn(SCRIPTS, name) ? SCRIPTS[name] : undefined;
+  if (allowed !== undefined && script === allowed) return undefined;
+  return `is ${JSON.stringify(script)}, which a server app may not run. A server app's scripts are exactly ${Object.entries(
+    SCRIPTS,
+  )
+    .map(([key, value]) => `${key}: ${value}`)
+    .join(", ")}`;
 }
 
 /** The command names a manifest's `bin` ships, sorted; a string `bin` ships the package's own name. */
@@ -316,8 +379,8 @@ export function checkApps(root: string, units: readonly Unit[]): Finding[] {
     const scripts = field(manifest, "scripts");
     if (typeof scripts === "object" && scripts !== null)
       for (const [name, script] of Object.entries(scripts)) {
-        const why = scriptProblem(script);
-        if (why !== undefined) add(why.rule, manifestPath, `script ${name} ${why.detail}`);
+        const why = scriptProblem(name, script);
+        if (why !== undefined) add("app-extra-module", manifestPath, `script ${name} ${why}`);
       }
   }
   return findings;

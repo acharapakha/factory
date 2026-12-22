@@ -197,6 +197,12 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
     "fx-app-create-require",
     "fx-app-object-assign-exports",
     "fx-app-bin-invalid-target",
+    "fx-app-script-shell",
+    "fx-app-script-test-flag",
+    "fx-app-fork",
+    "fx-app-worker",
+    "fx-app-spawn",
+    "fx-app-create-require-alias",
   ]) {
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));
@@ -209,6 +215,8 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
   assert.match(run.stdout, /^ok {3}ok-input-shapes \[isolated\] C6 alone: passed$/m);
   // A client app (its charter lists bin) is not held to the server-app shape.
   assert.match(run.stdout, /^ok {3}ok-client-app \[isolated\] C8 alone: passed$/m);
+  // A server app may start a binding by a literal path, and has the three allowed scripts.
+  assert.match(run.stdout, /^ok {3}ok-app-allowed-forms \[isolated\] C8 alone: passed$/m);
 });
 
 // Why: the runner is what keeps the gate honest; it must fail when a fixture stops

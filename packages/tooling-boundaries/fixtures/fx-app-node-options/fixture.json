@@ -1,1 +1,1 @@
-{ "check": "C8", "rule": "app-unanalysable" }
+{ "check": "C8", "rule": "app-extra-module" }
