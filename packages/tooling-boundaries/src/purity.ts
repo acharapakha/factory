@@ -47,6 +47,8 @@ const SHARED_GLOBALS: Readonly<Record<string, string>> = {
   XMLHttpRequest: IO,
   WebSocket: IO,
   require: "Use an import",
+  module: "Use an import or export: zones are ES modules",
+  exports: "Use an export: zones are ES modules",
   Buffer: "Use Uint8Array",
   crypto: "No crypto: take randomness through Random, other crypto through a port",
   performance: "No performance clock: take the time through Clock",
@@ -307,6 +309,12 @@ function unwired(root: string): string[] {
   }
 }
 
+/** Keys that reach Function or a shared prototype. */
+const UNSAFE_KEYS = ["constructor", "prototype", "__proto__"];
+/** Objects that must only be used through their members, and the methods that hand them on. */
+const REBOUND_OBJECTS = ["Math", "Date", "globalThis", "global", "self", "window"];
+const REBINDERS = ["valueOf", "call", "bind", "apply"];
+
 /** Alternative names for the global object; each is forbidden in both zones. */
 const GLOBAL_OBJECTS = ["globalThis", "global", "self", "window"] as const;
 /** Packages a zone may not import, beyond Node built-ins. A name ending in `/` forbids its whole scope. */
@@ -373,6 +381,9 @@ function packageName(specifier: string): string | undefined {
 
 /** Why a zone may not import `specifier`, or undefined when it may. Aliases resolve through the unit's manifest. */
 function forbiddenImport(zone: Zone, specifier: string, unit: Unit): string | undefined {
+  // A URL module (data:, blob:, http:, file:) carries or fetches code C4 never reads.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(specifier) && !specifier.startsWith("node:"))
+    return `imports the URL ${specifier.slice(0, 40)}, whose code C4 cannot read. Import a module by path or package name`;
   if (specifier.startsWith("#"))
     return `imports ${specifier}, a subpath import C4 cannot follow. Import the module by path`;
   const bare = specifier.startsWith("node:") ? specifier.slice("node:".length) : specifier;
@@ -436,15 +447,24 @@ function analyse(zone: Zone, file: string, body: readonly unknown[], unit: Unit)
     const why = forbiddenImport(zone, value, unit);
     if (why !== undefined) add(`${zone}-import`, why);
   };
-  const property = (node: unknown): void => {
-    // A non-computed property name is not a reference; `constructor` reaches Function.
-    if (typeOf(node) === "Computed") {
-      const expression = field(node, "expression");
-      if (stringValue(expression) === "constructor")
-        add(`${zone}-global`, "reaches .constructor, which builds code at run time. Remove it");
-      visit(expression);
-    } else if (identifierName(node) === "constructor")
-      add(`${zone}-global`, "reaches .constructor, which builds code at run time. Remove it");
+  const property = (node: unknown, member: boolean): void => {
+    // A non-computed property name is not a reference; `constructor`, `prototype` and
+    // `__proto__` reach Function or a shared prototype. A computed member access needs a
+    // literal key: one C4 cannot read may spell any of them, or `random`.
+    const key = typeOf(node) === "Computed" ? unwrap(field(node, "expression")) : node;
+    const name =
+      typeOf(node) === "Computed"
+        ? (stringValue(key) ?? (typeOf(key) === "NumericLiteral" ? String(field(key, "value")) : undefined))
+        : identifierName(node);
+    if (name !== undefined && UNSAFE_KEYS.includes(name))
+      add(`${zone}-global`, `reaches .${name}, which leads to code built at run time. Remove it`);
+    if (typeOf(node) !== "Computed") return;
+    if (member && name === undefined)
+      add(
+        `${zone}-global`,
+        "has a computed member access whose key is not a string or number literal. Use a literal key, or a Map",
+      );
+    visit(field(node, "expression"));
   };
   const visit = (node: unknown): void => {
     if (Array.isArray(node)) {
@@ -464,9 +484,17 @@ function analyse(zone: Zone, file: string, body: readonly unknown[], unit: Unit)
       case "SuperPropExpression": {
         const object = unwrap(field(node, "object"));
         const prop = field(node, "property");
+        const base = identifierName(object);
+        const method = identifierName(prop);
+        // valueOf, call, bind and apply on Math, Date or a global object hand it on unchecked.
+        if (base !== undefined && REBOUND_OBJECTS.includes(base) && method !== undefined && REBINDERS.includes(method))
+          add(
+            zone === "domain" && base === "Math" ? "domain-random" : `${zone}-global`,
+            `uses ${base}.${method}, which hands ${base} on where C4 cannot follow it. Use its members directly`,
+          );
         // Math.<member> other than random is the one allowed use of Math in a domain.
-        if (zone === "domain" && identifierName(object) === "Math") {
-          const name = identifierName(prop);
+        if (zone === "domain" && base === "Math") {
+          const name = method;
           if (name === undefined || name === "random")
             add(
               "domain-random",
@@ -475,7 +503,8 @@ function analyse(zone: Zone, file: string, body: readonly unknown[], unit: Unit)
                 : "uses a computed member of Math, which may be Math.random. Take randomness through Random",
             );
         } else visit(field(node, "object"));
-        property(prop);
+        // A computed member of Math in a domain is already a domain-random finding.
+        property(prop, !(zone === "domain" && base === "Math"));
         return;
       }
       case "ImportDeclaration":
@@ -534,7 +563,7 @@ function analyse(zone: Zone, file: string, body: readonly unknown[], unit: Unit)
     }
     if (typeof type === "string" && KEYED.has(type)) {
       const key = field(node, "key");
-      if (typeOf(key) === "Computed") property(key);
+      if (typeOf(key) === "Computed") property(key, false);
       for (const [name, value] of Object.entries(node))
         if (name !== "key" && name !== "span" && name !== "ctxt" && !TYPE_FIELDS.has(name)) visit(value);
       return;
@@ -545,6 +574,17 @@ function analyse(zone: Zone, file: string, body: readonly unknown[], unit: Unit)
       visit(value);
     }
   };
+  // Types are erased and skipped above, but `import("…")` in a type still names a module.
+  const types = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) types(item);
+      return;
+    }
+    if (typeof node !== "object" || node === null) return;
+    if (typeOf(node) === "TsImportType") importOf(field(node, "argument"), "type import");
+    for (const value of Object.values(node)) types(value);
+  };
+  types(body);
   visit(body);
   return findings;
 }
