@@ -73,7 +73,7 @@ if (import.meta.main) {
     console.error(
       `public-text: ${hits.length} reference${hits.length === 1 ? "" : "s"} to private documents. ` +
         "Rewrite each as a plain description of what it means (a public standard may keep its section); " +
-          "mark a real binary file binary in .gitattributes.",
+        "mark a real binary file binary in .gitattributes.",
     );
     process.exitCode = 1;
   }
