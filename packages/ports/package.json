@@ -15,6 +15,7 @@
     "./worker-runtime": "./src/worker-runtime/index.ts",
     "./worker-runtime/conformance": "./src/worker-runtime/conformance.ts",
     "./container-runtime": "./src/container-runtime/index.ts",
+    "./container-runtime/conformance": "./src/container-runtime/conformance.ts",
     "./work-source": "./src/work-source/index.ts",
     "./work-source/conformance": "./src/work-source/conformance.ts",
     "./code-host": "./src/code-host/index.ts",
