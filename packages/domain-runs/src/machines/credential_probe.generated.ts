@@ -22,9 +22,11 @@ export type CredentialProbeEventType = (typeof CREDENTIAL_PROBE_EVENTS)[number];
 export type CredentialProbeGuard = (typeof CREDENTIAL_PROBE_GUARDS)[number];
 export type CredentialProbeTransitionId =
   | "unprobed.probe_started.probing"
+  | "unprobed.material_change.unprobed"
   | "probing.result_isolated.isolated"
   | "probing.result_readable.readable_compensated"
   | "probing.result_failed.failed"
+  | "probing.material_change.unprobed"
   | "isolated.material_change.unprobed"
   | "readable_compensated.material_change.unprobed"
   | "failed.material_change.unprobed";
@@ -56,6 +58,9 @@ export function credentialProbeStep(
       if (type === "probe_started") {
         return { id: "unprobed.probe_started.probing", to: "probing" };
       }
+      if (type === "material_change") {
+        return { id: "unprobed.material_change.unprobed", to: "unprobed" };
+      }
       return null;
     case "probing":
       if (type === "result_isolated") {
@@ -66,6 +71,9 @@ export function credentialProbeStep(
       }
       if (type === "result_failed") {
         return { id: "probing.result_failed.failed", to: "failed" };
+      }
+      if (type === "material_change") {
+        return { id: "probing.material_change.unprobed", to: "unprobed" };
       }
       return null;
     case "isolated":
