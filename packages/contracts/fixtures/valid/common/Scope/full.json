@@ -1,0 +1,10 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "traversalId": "tr-1",
+    "assignmentId": "asg-1",
+    "runId": "run-1",
+    "sessionId": "ses-1"
+  }
+}

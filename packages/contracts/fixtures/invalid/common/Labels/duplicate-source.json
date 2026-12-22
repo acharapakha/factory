@@ -1,0 +1,9 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "untrusted": true,
+    "sensitive": true,
+    "uSources": ["prov-1"],
+    "sSources": ["src-1", "src-1"]
+  }
+}

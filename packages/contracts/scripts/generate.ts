@@ -294,6 +294,20 @@ export function toEsm(source: string): string {
 }
 
 /**
+ * The Ajv every validator is built with (§8.3 step 6), holding the published schemas. The generator
+ * passes code options and format stubs; the fixtures check passes the real format predicates.
+ */
+export function validatorAjv(
+  schemas: readonly Authored[],
+  options: Pick<ConstructorParameters<typeof Ajv2020>[0] & object, "code" | "formats">,
+): Ajv2020 {
+  const ajv = new Ajv2020({ strict: true, allErrors: true, discriminator: true, ...options });
+  for (const keyword of [...ANNOTATIONS, "x-extensible-enum"]) ajv.addKeyword(keyword);
+  for (const s of schemas) ajv.addSchema(s.schema, idOf(s));
+  return ajv;
+}
+
+/**
  * Step 6, validators: one standalone module per family, generated/validators/<family>.js + .d.ts.
  * `schemas` is the published form (instances included); only the `exported` ones get a validator.
  */
@@ -301,18 +315,11 @@ function emitValidators(schemas: readonly Authored[], exported: readonly Authore
   const stub = (): boolean => true; // compile-time only: the code refers to FORMATS_MODULE instead
   // One Ajv per family: its counters (validateN, schemaN) then depend only on what that family's
   // module reaches, so adding a schema elsewhere does not rewrite this family's file.
-  const ajvFor = (): Ajv2020 => {
-    const ajv = new Ajv2020({
-      strict: true,
-      allErrors: true,
-      discriminator: true,
+  const ajvFor = (): Ajv2020 =>
+    validatorAjv(schemas, {
       code: { source: true, esm: true, formats: _`require(${FORMATS_MODULE})` },
       formats: Object.fromEntries(FORMATS.map((f) => [f, stub])),
     });
-    for (const keyword of [...ANNOTATIONS, "x-extensible-enum"]) ajv.addKeyword(keyword);
-    for (const s of schemas) ajv.addSchema(s.schema, idOf(s));
-    return ajv;
-  };
 
   const files = new Map<string, string>();
   const families = [...new Set(exported.map((s) => s.family))].sort();
@@ -405,7 +412,10 @@ function format(files: ReadonlyMap<string, string>): Map<string, string> {
 }
 
 /** Loads and lints once; `undefined` when the profile has findings. */
-function lintedSchemas(root: string): { readonly schemas: readonly Authored[] | undefined; readonly count: number } {
+export function lintedSchemas(root: string): {
+  readonly schemas: readonly Authored[] | undefined;
+  readonly count: number;
+} {
   const loaded = loadSchemas(root);
   const count = loaded.findings.length + lintSchemas(loaded.schemas).length;
   return { schemas: count === 0 ? loaded.schemas : undefined, count };

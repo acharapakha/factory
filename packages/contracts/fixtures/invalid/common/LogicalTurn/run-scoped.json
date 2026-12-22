@@ -1,0 +1,9 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "projectId": "proj-1",
+    "assignmentId": "asg-1",
+    "logicalTurnSeq": 7,
+    "runId": "run-1"
+  }
+}

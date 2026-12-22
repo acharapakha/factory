@@ -1,0 +1,9 @@
+{
+  "rejectedBy": "sensitive-sources",
+  "value": {
+    "untrusted": true,
+    "sensitive": true,
+    "uSources": ["prov-1"],
+    "sSources": []
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "amount": 12.5,
+    "currency": "EUR"
+  }
+}
