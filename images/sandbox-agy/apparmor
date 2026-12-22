@@ -2,7 +2,8 @@
 # It is Docker's default profile (github.com/moby/profiles, apparmor/template.go, Apache-2.0),
 # rendered for this name, with one change: `deny mount,` became `mount,`, because agy's own
 # sandbox mounts inside the namespaces it creates. A mount in the container's own namespaces
-# still fails: every capability is dropped. Load it on the host before a run:
+# still fails: every capability is dropped. Not narrowed by filesystem type: the mounts agy
+# makes per command are not measured without a login. Load it on the host before a run:
 #   sudo apparmor_parser -r -W images/sandbox-agy/apparmor
 #include <tunables/global>
 
