@@ -4436,7 +4436,7 @@
         "urn:factory:usage:ObservationDisposition:1": "sha256:65791a63b0091c1522dc1404b2ab0e5a1cb53df1485c985822966a847827f20e"
       },
       "identity": "none",
-      "authority": "activeAttempt",
+      "authority": "workflowControl",
       "evidence": ["QuotaObserved"],
       "failures": ["invalid_request", "stale_revision"],
       "lifecycle": "draft",

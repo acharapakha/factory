@@ -333,8 +333,11 @@ test("exhausted bindings route quota polls without a slot or an active attempt",
     const provider =
       name === "scheduling.chooseProfile.v1" ? result.provider : fixture("scheduling/ProfileChoice/base").provider;
     const poll = { projectId: request.projectId, provider, providerAccountRef: result.providerAccountRef };
-    const observation = fixture("usage/QuotaObservation/unavailable");
+    const observation = fixture("usage/QuotaObservation/observed");
     assert.deepEqual(await call("session.pollQuota.v1", observation)(poll), observation);
+    // Only a recorded reading can end the wait, so recording needs no attempt either.
+    const recorded = fixture("usage/ObservationDisposition/accepted");
+    assert.deepEqual(await call("usage.observe.v1", recorded)(observation), recorded);
   }
 });
 

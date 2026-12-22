@@ -872,6 +872,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     execution: "control",
     callers: ["session.RunWorkflow"],
     identity: "none",
+    authority: "workflowControl",
   },
   {
     id: "usage.quotaState.v1",
@@ -879,6 +880,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     execution: "control",
     callers: ["session.RunWorkflow"],
     identity: "none",
+    authority: "workflowControl",
   },
 ];
 
@@ -983,7 +985,7 @@ test("RunWorkflow activities declare retry identities, authority and conflicting
     (d) =>
       d.kind === "activity" &&
       d.callers.includes("session.RunWorkflow") &&
-      /^(session|messaging|scheduling)\./.test(d.id),
+      /^(session|messaging|scheduling|usage)\./.test(d.id),
   );
   const expected = EXPECTED_DECLARATIONS.filter((d) => d.authority !== undefined);
   assert.deepEqual(
