@@ -1915,11 +1915,23 @@
       "major": 1,
       "digest": "sha256:b9c8cece36892d81a0e5189f091906a83bc3c9602b386a050b8d7df9f016c8a4"
     },
+    "urn:factory:tools:CheckInInput:1": {
+      "family": "tools",
+      "name": "CheckInInput",
+      "major": 1,
+      "digest": "sha256:90e7a9b5dc0806d85fe9f5d594c62f5b6f86b87fc69703c22010a5c2ed79d77f"
+    },
     "urn:factory:tools:CheckInReport:1": {
       "family": "tools",
       "name": "CheckInReport",
       "major": 1,
       "digest": "sha256:8364a814b31f1fac8217a67dd4534e0b9dfe83ddee1f9b2860d907ce7d75234c"
+    },
+    "urn:factory:tools:DeliveryPage:1": {
+      "family": "tools",
+      "name": "DeliveryPage",
+      "major": 1,
+      "digest": "sha256:488ef5f2cae6c4361174643f08f64ff041e694ab0bede7bc9ba6bbf8900733f2"
     },
     "urn:factory:tools:EvidenceReadInput:1": {
       "family": "tools",
@@ -1938,6 +1950,12 @@
       "name": "GetWorkContextInput",
       "major": 1,
       "digest": "sha256:b2024865ed074fbdf35c747e5a1e3c5df10d5428077a05a2493271790ef2a35f"
+    },
+    "urn:factory:tools:GitBranchName:1": {
+      "family": "tools",
+      "name": "GitBranchName",
+      "major": 1,
+      "digest": "sha256:d5a6ebae513372b2cd4f5ad481d23692874870877ad4bf23b1c0adcf24b58ce0"
     },
     "urn:factory:tools:HumanStepRef:1": {
       "family": "tools",
@@ -2005,11 +2023,47 @@
       "major": 1,
       "digest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d"
     },
+    "urn:factory:tools:PipelineAskInput:1": {
+      "family": "tools",
+      "name": "PipelineAskInput",
+      "major": 1,
+      "digest": "sha256:83e056d7576d8121ae6f5ab172154ccedc8ad90b597c0dbabd9cb04324e4e55f"
+    },
+    "urn:factory:tools:PipelineReadInput:1": {
+      "family": "tools",
+      "name": "PipelineReadInput",
+      "major": 1,
+      "digest": "sha256:45e8abc5fb40b8855f0a19a85c72f7125aebb10aa34f750d53341f0192f0bc70"
+    },
+    "urn:factory:tools:PipelineSendInput:1": {
+      "family": "tools",
+      "name": "PipelineSendInput",
+      "major": 1,
+      "digest": "sha256:c9495904ef45d1f4a931ec2a227d3090ebf187bc57cecc418f5c388f56ba7ae5"
+    },
     "urn:factory:tools:ProposalReceipt:1": {
       "family": "tools",
       "name": "ProposalReceipt",
       "major": 1,
       "digest": "sha256:3704b9ff516c237ef916e6e3901643a158ceac6dff85677614e3444b31f3b06a"
+    },
+    "urn:factory:tools:ProposeDeployInput:1": {
+      "family": "tools",
+      "name": "ProposeDeployInput",
+      "major": 1,
+      "digest": "sha256:21d97706be493427f540dfad5dd6003d1385775e7151b8061d25d36a3569c545"
+    },
+    "urn:factory:tools:ProposeGitPushInput:1": {
+      "family": "tools",
+      "name": "ProposeGitPushInput",
+      "major": 1,
+      "digest": "sha256:14788c23359dbb75ee70cad5eb7ddd04f4211607f006d5885a03163ce0126889"
+    },
+    "urn:factory:tools:ProposeOpenPrInput:1": {
+      "family": "tools",
+      "name": "ProposeOpenPrInput",
+      "major": 1,
+      "digest": "sha256:96375707393e6e8f3c3b4eee428461eeef548d90936f70917b08d2d13edf6838"
     },
     "urn:factory:tools:QueuePosition:1": {
       "family": "tools",
@@ -2034,6 +2088,12 @@
       "name": "RecordEvidenceItem",
       "major": 1,
       "digest": "sha256:0e7d8445da779be01e3e5932a59430e0cabbb892081fe7b655b63494f294471d"
+    },
+    "urn:factory:tools:RequestApprovalInput:1": {
+      "family": "tools",
+      "name": "RequestApprovalInput",
+      "major": 1,
+      "digest": "sha256:8b6734190ebd2d2ad3870ddf02ca7f07df7268f57ce6091db43f56d51daaf94e"
     },
     "urn:factory:tools:RequestHumanStepInput:1": {
       "family": "tools",
@@ -2071,6 +2131,18 @@
       "major": 1,
       "digest": "sha256:83f4fdd295b3dd2288a765e11fa15f43acc06d273f7e793dfee6c2b1f1b33c57"
     },
+    "urn:factory:tools:StagedMessage:1": {
+      "family": "tools",
+      "name": "StagedMessage",
+      "major": 1,
+      "digest": "sha256:5644bfef574dd6fade7c3482d05a11d24e16558d605290bd2d7bededca23b5b1"
+    },
+    "urn:factory:tools:StagedQuestion:1": {
+      "family": "tools",
+      "name": "StagedQuestion",
+      "major": 1,
+      "digest": "sha256:9bcec5a2b62a05ba160ccdb7505a1663ca43b2468912f0701090070dea3b526e"
+    },
     "urn:factory:tools:StagedReportReceipt:1": {
       "family": "tools",
       "name": "StagedReportReceipt",
@@ -2082,6 +2154,12 @@
       "name": "ToolCatalogueEntry",
       "major": 1,
       "digest": "sha256:9161d0f26b039881e4849de2a5961fffe11147365d8722005f678326b7e1d8a0"
+    },
+    "urn:factory:tools:UsageGetInput:1": {
+      "family": "tools",
+      "name": "UsageGetInput",
+      "major": 1,
+      "digest": "sha256:7b479e92d5edc6358954d485f63a502356235101480565574d4af2e8fb10e9a6"
     },
     "urn:factory:usage:MeasurementQuality:1": {
       "family": "usage",
@@ -4184,6 +4262,16 @@
   ],
   "tools": [
     {
+      "name": "check_in",
+      "version": "1.0.0",
+      "owner": "check-in",
+      "inputSchemaId": "urn:factory:tools:CheckInInput:1",
+      "inputDigest": "sha256:90e7a9b5dc0806d85fe9f5d594c62f5b6f86b87fc69703c22010a5c2ed79d77f",
+      "outputSchemaId": "urn:factory:tools:StagedReportReceipt:1",
+      "outputDigest": "sha256:0d9f0a8733661e5b60d9033ecc9eb86ca360794653279970ac519e7843a0dfa3",
+      "outageSafe": false
+    },
+    {
       "name": "evidence_read",
       "version": "1.0.0",
       "owner": "context",
@@ -4264,6 +4352,66 @@
       "outageSafe": false
     },
     {
+      "name": "pipeline_ask",
+      "version": "1.0.0",
+      "owner": "messaging",
+      "inputSchemaId": "urn:factory:tools:PipelineAskInput:1",
+      "inputDigest": "sha256:83e056d7576d8121ae6f5ab172154ccedc8ad90b597c0dbabd9cb04324e4e55f",
+      "outputSchemaId": "urn:factory:tools:StagedQuestion:1",
+      "outputDigest": "sha256:9bcec5a2b62a05ba160ccdb7505a1663ca43b2468912f0701090070dea3b526e",
+      "outageSafe": false
+    },
+    {
+      "name": "pipeline_read",
+      "version": "1.0.0",
+      "owner": "messaging",
+      "inputSchemaId": "urn:factory:tools:PipelineReadInput:1",
+      "inputDigest": "sha256:45e8abc5fb40b8855f0a19a85c72f7125aebb10aa34f750d53341f0192f0bc70",
+      "outputSchemaId": "urn:factory:tools:DeliveryPage:1",
+      "outputDigest": "sha256:488ef5f2cae6c4361174643f08f64ff041e694ab0bede7bc9ba6bbf8900733f2",
+      "outageSafe": false
+    },
+    {
+      "name": "pipeline_send",
+      "version": "1.0.0",
+      "owner": "messaging",
+      "inputSchemaId": "urn:factory:tools:PipelineSendInput:1",
+      "inputDigest": "sha256:c9495904ef45d1f4a931ec2a227d3090ebf187bc57cecc418f5c388f56ba7ae5",
+      "outputSchemaId": "urn:factory:tools:StagedMessage:1",
+      "outputDigest": "sha256:5644bfef574dd6fade7c3482d05a11d24e16558d605290bd2d7bededca23b5b1",
+      "outageSafe": false
+    },
+    {
+      "name": "propose_deploy",
+      "version": "1.0.0",
+      "owner": "broker",
+      "inputSchemaId": "urn:factory:tools:ProposeDeployInput:1",
+      "inputDigest": "sha256:21d97706be493427f540dfad5dd6003d1385775e7151b8061d25d36a3569c545",
+      "outputSchemaId": "urn:factory:tools:ProposalReceipt:1",
+      "outputDigest": "sha256:3704b9ff516c237ef916e6e3901643a158ceac6dff85677614e3444b31f3b06a",
+      "outageSafe": false
+    },
+    {
+      "name": "propose_git_push",
+      "version": "1.0.0",
+      "owner": "broker",
+      "inputSchemaId": "urn:factory:tools:ProposeGitPushInput:1",
+      "inputDigest": "sha256:14788c23359dbb75ee70cad5eb7ddd04f4211607f006d5885a03163ce0126889",
+      "outputSchemaId": "urn:factory:tools:ProposalReceipt:1",
+      "outputDigest": "sha256:3704b9ff516c237ef916e6e3901643a158ceac6dff85677614e3444b31f3b06a",
+      "outageSafe": false
+    },
+    {
+      "name": "propose_open_pr",
+      "version": "1.0.0",
+      "owner": "broker",
+      "inputSchemaId": "urn:factory:tools:ProposeOpenPrInput:1",
+      "inputDigest": "sha256:96375707393e6e8f3c3b4eee428461eeef548d90936f70917b08d2d13edf6838",
+      "outputSchemaId": "urn:factory:tools:ProposalReceipt:1",
+      "outputDigest": "sha256:3704b9ff516c237ef916e6e3901643a158ceac6dff85677614e3444b31f3b06a",
+      "outageSafe": false
+    },
+    {
       "name": "record_evidence",
       "version": "1.0.0",
       "owner": "context",
@@ -4272,6 +4420,16 @@
       "outputSchemaId": "urn:factory:evidence:EvidenceAcceptance:1",
       "outputDigest": "sha256:3228b6b3b3e3cec8053f5e3a7875e75c32b6df14baa43b2180f2ae4a37809fd6",
       "outageSafe": true
+    },
+    {
+      "name": "request_approval",
+      "version": "1.0.0",
+      "owner": "human-desk",
+      "inputSchemaId": "urn:factory:tools:RequestApprovalInput:1",
+      "inputDigest": "sha256:8b6734190ebd2d2ad3870ddf02ca7f07df7268f57ce6091db43f56d51daaf94e",
+      "outputSchemaId": "urn:factory:human-desk:ApprovalRef:1",
+      "outputDigest": "sha256:7d962435e4e7623d89f4ac15b7313505c22a9cecd519629c94d2e46e88046bfe",
+      "outageSafe": false
     },
     {
       "name": "request_human_step",
@@ -4301,6 +4459,16 @@
       "inputDigest": "sha256:ee30f5d7219d6fd16f94fbc47afdd6d1f3dded52de15bfa51c0b35d6e87c5612",
       "outputSchemaId": "urn:factory:tools:ResourceStatus:1",
       "outputDigest": "sha256:83f4fdd295b3dd2288a765e11fa15f43acc06d273f7e793dfee6c2b1f1b33c57",
+      "outageSafe": false
+    },
+    {
+      "name": "usage_get",
+      "version": "1.0.0",
+      "owner": "accounting",
+      "inputSchemaId": "urn:factory:tools:UsageGetInput:1",
+      "inputDigest": "sha256:7b479e92d5edc6358954d485f63a502356235101480565574d4af2e8fb10e9a6",
+      "outputSchemaId": "urn:factory:usage:SpendRollup:1",
+      "outputDigest": "sha256:f21980eed9d63367fa78fc991b13ae1054a5975a1f9c5ddb714a0a95585e6944",
       "outageSafe": false
     }
   ],
@@ -4694,6 +4862,7 @@
     "assembly-closure",
     "assignment-consistent",
     "attach-display-command",
+    "check-in-reference-limit",
     "command-supersedes-other",
     "compatibility-evidence",
     "component-kind",
