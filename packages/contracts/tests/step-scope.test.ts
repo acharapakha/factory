@@ -6,12 +6,14 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { checkRules, validateApprovalStepScope } from "@acharapakha/factory-contracts";
 import {
   type ApprovalStepScope,
   canonicalJson,
   type Digest,
   digest,
   InvalidStepScope,
+  type JsonValue,
   type StepScopeView,
   stepScopeDigest,
   toApprovalStepScope,
@@ -32,14 +34,29 @@ type Vector = {
   | { readonly function: "toApprovalStepScope+stepScopeDigest" | "digest"; readonly input: StepScopeView }
 );
 
+// Each input also as plain JSON, for the functions that take any JSON value: the generated entry
+// types are interfaces, which TypeScript does not treat as JSON index signatures.
+const files = readdirSync(DIR)
+  .sort()
+  .map((name) => readFileSync(join(DIR, name), "utf8"));
 const vectors: ReadonlyMap<string, Vector> = new Map(
-  readdirSync(DIR)
-    .sort()
-    .map((name): [string, Vector] => {
-      const v: Vector = JSON.parse(readFileSync(join(DIR, name), "utf8"));
-      return [v.vector, v];
-    }),
+  files.map((text): [string, Vector] => {
+    const v: Vector = JSON.parse(text);
+    return [v.vector, v];
+  }),
 );
+const inputs: ReadonlyMap<string, JsonValue> = new Map(
+  files.map((text): [string, JsonValue] => {
+    const v: { readonly vector: string; readonly input: JsonValue } = JSON.parse(text);
+    return [v.vector, v.input];
+  }),
+);
+
+function input(name: string): JsonValue {
+  const value = inputs.get(name);
+  if (value === undefined) throw new Error(`no vector ${name}`);
+  return value;
+}
 
 function run(v: Vector): string {
   switch (v.function) {
@@ -48,7 +65,7 @@ function run(v: Vector): string {
     case "toApprovalStepScope+stepScopeDigest":
       return stepScopeDigest(toApprovalStepScope(v.input));
     case "digest":
-      return digest(v.input);
+      return digest(input(v.vector));
   }
 }
 
@@ -87,7 +104,7 @@ test("all ten step-scope vectors give their expected digest or are rejected", ()
       assert.throws(() => run(v), InvalidStepScope, v.vector);
     } else {
       assert.equal(run(v), v.expect.digest, v.vector);
-      if (v.function === "stepScopeDigest") assert.equal(canonicalJson(v.input), v.expect.canonical, v.vector);
+      if (v.function === "stepScopeDigest") assert.equal(canonicalJson(input(v.vector)), v.expect.canonical, v.vector);
     }
   }
 });
@@ -108,7 +125,7 @@ test("the vectors relate as the rule requires", () => {
   ]) {
     assert.notEqual(expected(differs), d1, differs);
   }
-  assert.match(canonicalJson(entry("v10-unicode-audience")), /"note":"Zoë approves – €😀"/);
+  assert.match(canonicalJson(input("v10-unicode-audience")), /"note":"Zoë approves – €😀"/);
 });
 
 // Why: broker and human-desk trust a stored stepScopeDigest only after recomputing it; a stale
@@ -117,7 +134,6 @@ test("verifyStepScopeDigest accepts a matching stored digest and refuses a stale
   const stored: ApprovalStepScope = { ...entry("v01-base"), stepScopeDigest: expected("v01-base") };
   assert.equal(verifyStepScopeDigest(stored), true);
   assert.equal(verifyStepScopeDigest({ ...stored, maximumInvocations: 2 }), false);
-  // @ts-expect-error: not a Digest; the runtime check matters for untyped callers.
   assert.throws(() => verifyStepScopeDigest({ ...stored, stepScopeDigest: "md5:00" }), InvalidStepScope);
 });
 
@@ -156,4 +172,17 @@ test("verification and hashing see one plain snapshot, and nested faults are Inv
   const nestedUndefined = { ...original, targetRef: { ...original.targetRef, revision: undefined } };
   // @ts-expect-error: undefined is not an absent field; the runtime check matters for untyped callers.
   assert.throws(() => stepScopeDigest(nestedUndefined), InvalidStepScope);
+});
+
+// Why: a stored entry edited after approval (here retargeted at another pull request) keeps a
+// well-formed digest, so only recomputation catches it; the fixture must pass every other check, or
+// the digest comparison would not be what refuses it.
+test("nx-step-scope-digest-mismatch fails verifyStepScopeDigest alone", () => {
+  const file = resolve(DIR, "..", "..", "negative", "step-scope", "nx-step-scope-digest-mismatch.json");
+  const { value }: { readonly value: ApprovalStepScope } = JSON.parse(readFileSync(file, "utf8"));
+  assert.equal(validateApprovalStepScope(value), true);
+  assert.deepEqual(checkRules(value), []);
+  assert.equal(verifyStepScopeDigest(value), false);
+  const { stepScopeDigest: _stale, ...entryOnly } = value;
+  assert.equal(verifyStepScopeDigest({ ...value, stepScopeDigest: stepScopeDigest(entryOnly) }), true);
 });

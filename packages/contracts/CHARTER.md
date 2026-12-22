@@ -39,10 +39,10 @@ What crosses every boundary of the factory: JSON Schema 2020-12 shapes, the Open
 
 ## Interface
 
-- `.`: generated types and `validate<Name>(input: unknown): input is Name` per schema, a type guard that leaves Ajv's errors on `validate<Name>.errors`; the hand-written generics (`Content<T>`) for the schema templates; and `checkRules(value, { projectId? })` with `RULES` and its types (`RuleName`, `RuleViolation`, `RuleContext`): the cross-field rules a schema cannot state (`sensitive-sources`, `untrusted-sources`, `ref-in-project`, `content-labels-retained`), run after the schema check.
+- `.`: generated types and `validate<Name>(input: unknown): input is Name` per schema, a type guard that leaves Ajv's errors on `validate<Name>.errors`; the hand-written generics (`Content<T>`) for the schema templates; and `checkRules(value, { projectId? })` with `RULES` and its types (`RuleName`, `RuleViolation`, `RuleContext`): the cross-field rules a schema cannot state (`sensitive-sources`, `untrusted-sources`, `ref-in-project`, `content-labels-retained`, `evidence-labels-retained`, `partial-disposition`, `step-invocation-key`, `final-check-result`, `release-receipt-bound`), run after the schema check.
 - `./temporal`: typed activity, child-workflow, signal and Update references (names and types only, safe in workflow code).
 - `./sdk`: the public API client for client apps.
-- `./digest`: `canonicalJson` (pure), and `digest`, `digestBytes` and `stepScopeDigest`, which use `node:crypto`. A separate entry so that domain and workflow code may import `.` but not this.
+- `./digest`: `canonicalJson` (pure), and `digest`, `digestBytes` and `stepScopeDigest`, which use `node:crypto`. `stepScopeDigest`, `verifyStepScopeDigest` and `toApprovalStepScope` check entries with the generated `ApprovalStepScope` validator (security family). A separate entry so that domain and workflow code may import `.` but not this.
 - `./readers` (pure readers of earlier majors) is added together with the first major 2; there is no earlier major yet.
 - One authoritative declaration per shape; transports refer to it by schema ID and never copy it. Activity inputs are closed objects.
 - The gate: `pnpm run check`, or `node scripts/cli.ts check [--only <check>] [--json]`. It exits 0 with no findings, 1 with findings and 2 on a usage error, and prints one line per finding: `<check> <rule> <file>: <what>. <fix>`.
