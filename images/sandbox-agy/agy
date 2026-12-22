@@ -1,73 +1,124 @@
-#!/bin/sh
-# The agy every process in this image starts. agy's own terminal sandbox (its commands run in
-# their own user, mount, PID and UTS namespaces) is the credential boundary in this image.
-# agy fails open: when that sandbox cannot start it logs "Terminal sandbox unavailable" and
-# carries on without it, and no flag or setting makes it stop. This wrapper stops it instead:
-# - the sandbox is always requested (--sandbox), and every flag that could turn it off, move
-#   agy's log or run agy elsewhere is refused, in any spelling (-flag, --flag, -flag=value);
-# - agy logs to a file only this wrapper chooses, and agy is stopped as soon as that log
-#   reports the sandbox unavailable, for as long as agy runs;
-# - agy must log that it is enabling the sandbox within $enable_deadline seconds of the start
-#   (it does so before its first turn), or it is stopped. Its startup check of the sandbox comes
-#   with that line; whether its sandbox server then stays up depends on agy's settings, so the
-#   log is the signal, not the process list.
-# Stopping: SIGTERM to agy (it exits on it, as PID 1 too), then, 2 s later, SIGKILL to every
-# other process in the container, so no command agy started outlives it. The message on stderr
-# starts with "sandbox-agy:". Only the commands below that run no agent pass straight through.
-set -eu
-enable_deadline=60
-case ${1-} in
-  login | logout | help | changelog | models | usage | --help | -h | --version)
-    exec /opt/agy/antigravity "$@"
-    ;;
-esac
-# A prompt that itself looks like one of these flags is refused too; the adapter quotes prompts
-# through stdin or a file, never as such an argument.
-for arg in "$@"; do
-  name=${arg#-}
-  name=${name#-}
-  name=${name%%=*}
-  case $arg in -*)
-    case $name in
-      log-file | sandbox | settings | server | no-server | remote-agent | remote-control | hub)
-        echo "sandbox-agy: -$name is fixed by the image" >&2
-        exit 2
-        ;;
-    esac
-    ;;
-  esac
-done
-log=$(mktemp /tmp/agy-log.XXXXXX)
-# After the exec below, this process is agy.
-agy=$$
+#!/usr/bin/perl
+# sandbox-agy's `agy`: runs the Antigravity CLI only inside its own terminal sandbox, the image's
+# credential boundary (ADR-0015 v2). agy fails open: when its sandbox cannot start it warns
+# and runs commands unsandboxed. This wrapper trusts nothing agy or the agent can write, such
+# as agy's log; it asks the kernel:
+#   1. Before agy starts, it makes the same namespaces and mounts agy's sandbox makes
+#      (clone with new user, mount, PID and UTS namespaces; / private; two tmpfs; a fresh proc).
+#      If the kernel refuses any step, agy is never started: nothing of the agent's can run.
+#   2. agy then runs under ./guard, which traces it and kills everything under it when a
+#      process is about to run a program in this user namespace, that is outside agy's
+#      sandbox, at that exec (see that file).
+# Also fixed: the flags that could turn the sandbox off or run agy elsewhere, agy's environment
+# (an allowlist), and its config (byte-identical to the image's templates, no symlinks).
+use strict;
+use warnings;
+use POSIX ();
 
-stop() {
-  echo "sandbox-agy: $1; agy stopped (fail closed)" >&2
-  kill -TERM "$agy" 2>/dev/null || true
-  sleep 2
-  # Every process this one may signal, except itself and PID 1 (which ignores SIGKILL sent from
-  # inside its namespace, so it was asked with SIGTERM above).
-  kill -KILL -1 2>/dev/null || true
-  kill -KILL "$agy" 2>/dev/null || true
-  exit 0
+my $AGY       = '/opt/agy/antigravity';
+my $GUARD     = '/usr/local/lib/sandbox-agy/guard';
+my $TEMPLATES = '/etc/factory/harness';
+# The container's environment allowlist (profile.json `environment`), plus TERM for a terminal.
+my @ENV_NAMES = qw(HOME LANG PATH NODE_VERSION HOSTNAME TERM HTTPS_PROXY HTTP_PROXY NO_PROXY
+  NODE_EXTRA_CA_CERTS SSL_CERT_FILE FACTORY_GATEWAY_URL FACTORY_RUN_TOKEN);
+# Commands that run no agent: passed through (still with the fixed environment).
+my %PLAIN = map { $_ => 1 } qw(login logout help changelog models usage --help -h --version);
+# Flags that could turn the sandbox off, load other settings or run agy elsewhere.
+my %FIXED = map { $_ => 1 } qw(sandbox log-file settings server no-server remote-agent remote-control hub);
+my %NR = (    # syscall numbers: clone, mount
+  aarch64 => [ 220, 40 ],
+  x86_64  => [ 56,  165 ],
+);
+
+sub refuse { print STDERR "sandbox-agy: $_[0]\n"; exit 2 }
+
+my $nr = $NR{ (POSIX::uname())[4] } or refuse('unsupported architecture');
+my ($SYS_CLONE, $SYS_MOUNT) = @$nr;
+
+my %env = map { defined $ENV{$_} ? ($_ => $ENV{$_}) : () } @ENV_NAMES;
+%ENV = (%env, AGY_CLI_DISABLE_AUTO_UPDATE => 'true');
+
+exec { $AGY } $AGY, @ARGV or refuse("cannot run agy: $!") if @ARGV && $PLAIN{ $ARGV[0] };
+
+for my $arg (@ARGV) {
+  next unless $arg =~ /^-+([^=]+)/;
+  refuse("-$1 is fixed by the image") if $FIXED{ lc $1 };
 }
 
-(
-  started=$(date +%s)
-  enabled=no
-  while kill -0 "$agy" 2>/dev/null; do
-    if grep -q 'Terminal sandbox unavailable' "$log" 2>/dev/null; then
-      stop "agy reports its terminal sandbox unavailable"
-    fi
-    if [ "$enabled" = no ]; then
-      if grep -q 'enabling terminal sandbox' "$log" 2>/dev/null; then
-        enabled=yes
-      elif [ $(($(date +%s) - started)) -ge "$enable_deadline" ]; then
-        stop "agy did not enable its terminal sandbox within ${enable_deadline}s"
-      fi
-    fi
-    sleep 0.1
-  done
-) </dev/null >/dev/null &
+# The config agy reads at start is the image's, byte for byte, reached through no symlink.
+my $home = $ENV{HOME} // refuse('HOME is not set');
+open my $find, '-|', 'find', $TEMPLATES, '-type', 'f' or refuse("find: $!");
+chomp(my @templates = <$find>);
+close $find or refuse('cannot list the config templates');
+for my $template (@templates) {
+  my $rel  = substr $template, length($TEMPLATES) + 1;
+  my $path = $home;
+  for my $part (split m{/}, $rel) {
+    $path .= "/$part";
+    refuse("~/$rel is not the image's config") if -l $path;
+  }
+  refuse("~/$rel is not the image's config") unless -f $path && slurp($path) eq slurp($template);
+}
 
-exec /opt/agy/antigravity --sandbox --log-file "$log" "$@"
+sub slurp {
+  open my $fh, '<', $_[0] or return "\0unreadable";
+  local $/;
+  return scalar <$fh>;
+}
+
+# 1. Pre-flight: agy's sandbox setup, in a child, before agy exists.
+my $failed = preflight();
+if (defined $failed) {
+  print STDERR "sandbox-agy: the kernel refuses agy's sandbox ($failed); agy not started (fail closed)\n";
+  exit 3;
+}
+
+sub preflight {
+  my ($zero, $uid, $gid) = (0, $<, (split / /, $()[0]);
+  pipe(my $go_r, my $go_w) or return "pipe: $!";
+  pipe(my $err_r, my $err_w) or return "pipe: $!";
+  my $flags = 0x34020000 | POSIX::SIGCHLD;    # CLONE_NEWNS|NEWUTS|NEWUSER|NEWPID
+  my $pid   = syscall($SYS_CLONE, $flags, $zero, $zero, $zero, $zero);
+  return "clone: $!" if $pid < 0;
+  if ($pid == 0) {
+    close $go_w;
+    close $err_r;
+    my $fail = sub { syswrite $err_w, $_[0]; POSIX::_exit(1) };
+    sysread($go_r, my $byte, 1) == 1 or $fail->('no user namespace mapping');
+    my ($none, $root, $tmpfs, $proc) = ('none', '/', 'tmpfs', 'proc');
+    my ($shm, $setup, $sandbox, $sproc) = ('/dev/shm', '/dev/shm/setup', '/dev/shm/setup/root', '/dev/shm/setup/root/proc');
+    my $mount = sub {
+      my ($source, $target, $type, $mflags) = @_;
+      syscall($SYS_MOUNT, $source, $target, $type, $mflags, $zero) == 0 or $fail->("mount $target: $!");
+    };
+    $mount->($none, $root, $zero, 0x44000);    # MS_REC|MS_PRIVATE
+    $mount->($tmpfs, $shm, $tmpfs, $zero);
+    mkdir $setup or $fail->("mkdir: $!");
+    mkdir $sandbox or $fail->("mkdir: $!");
+    $mount->($tmpfs, $sandbox, $tmpfs, $zero);
+    mkdir $sproc or $fail->("mkdir: $!");
+    $mount->($proc, $sproc, $proc, 0xe);       # MS_NOSUID|MS_NODEV|MS_NOEXEC
+    POSIX::_exit(0);
+  }
+  close $go_r;
+  close $err_w;
+  # The parent maps the child's root to this uid and gid, writing by numeric pid from outside
+  # the new namespaces.
+  my $mapped = write_proc($pid, 'setgroups', 'deny') && write_proc($pid, 'uid_map', "0 $uid 1")
+    && write_proc($pid, 'gid_map', "0 $gid 1");
+  syswrite $go_w, 'g' if $mapped;
+  close $go_w;
+  my $why = '';
+  1 while sysread($err_r, $why, 512, length $why);
+  waitpid($pid, 0);
+  return $? == 0 ? undef : ($why || 'user namespace mapping');
+}
+
+sub write_proc {
+  my ($pid, $file, $value) = @_;
+  open my $fh, '>', "/proc/$pid/$file" or return 0;
+  return (syswrite($fh, $value) // 0) == length $value && close $fh;
+}
+
+# 2. Run agy under the guard, which watches it with the kernel's view of namespaces.
+exec { $GUARD } $GUARD, $AGY, '--sandbox', @ARGV or refuse("cannot run the guard: $!");
