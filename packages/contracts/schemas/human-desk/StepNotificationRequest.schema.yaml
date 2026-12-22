@@ -4,8 +4,11 @@ title: StepNotificationRequest
 $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
-  Input to humanDesk.notifyStep.v1: notify the assigned human about a human step. Identity is the pair
-  (stepId, noticeSeq), so reminders, diagnoses and outcomes each carry a distinct sequence number.
+  Commit a notice for the stored assignee once per (stepId, noticeSeq). For instructions,
+  diagnosis and verification_delayed, use the triggering observeStep result for this step.
+  Resolve evidence against the project and step before rendering. An unavailable initial check
+  means the current state is unknown. Reminders use stored instructions and outcomes use the
+  committed closing fact. Delivery belongs to the broker.
 type: object
 additionalProperties: false
 required: [stepId, scope, notice, noticeSeq]
@@ -19,3 +22,4 @@ properties:
     type: integer
     minimum: 1
     maximum: 9007199254740991
+  observation: { $ref: "urn:factory:human-desk:ExternalObservation:1" }

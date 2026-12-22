@@ -467,13 +467,13 @@
       "family": "human-desk",
       "name": "HumanReportRef",
       "major": 1,
-      "digest": "sha256:6867d411bfd4df5f13a9bb7021007c5e5f00c0fbbd77d03e667975db80d8a0ce"
+      "digest": "sha256:edfabff786b55e9394342fcb1bc061daf980e2bfe989972748271c894d19714c"
     },
     "urn:factory:human-desk:HumanReportRequest:1": {
       "family": "human-desk",
       "name": "HumanReportRequest",
       "major": 1,
-      "digest": "sha256:4c651329ac7d87ef46c6346258f756ba8bed12f0b6df9d75c77e4af7b90242aa"
+      "digest": "sha256:d6d4e3f5fd99769bd2755d095d036e413f37050aecfbb2277d0e705964fa74ce"
     },
     "urn:factory:human-desk:HumanStepCancelRequest:1": {
       "family": "human-desk",
@@ -485,13 +485,13 @@
       "family": "human-desk",
       "name": "HumanStepCancelledSignal",
       "major": 1,
-      "digest": "sha256:cb69e9b1bb01b5d1b3db319dbb8a74ad1304686737d5740eecf9675fcee2f4a2"
+      "digest": "sha256:e96de8b45cf6d15f039d34cb23bc72bdc44751d2948521e8bbe61b39da329471"
     },
     "urn:factory:human-desk:HumanStepClosedSignal:1": {
       "family": "human-desk",
       "name": "HumanStepClosedSignal",
       "major": 1,
-      "digest": "sha256:a0c17208264537b705591561b9461430da31797e13cae84329a0b0a2361d868c"
+      "digest": "sha256:469be1eae8c7f96068f882b404ff3d942a6cbf25b29e57e2bf747d6879f9e15e"
     },
     "urn:factory:human-desk:HumanStepList:1": {
       "family": "human-desk",
@@ -533,7 +533,7 @@
       "family": "human-desk",
       "name": "HumanStepRequestedSignal",
       "major": 1,
-      "digest": "sha256:561b663ed6b69f08bb9fbab1c29e95a141cd9e0a47d84948ebb40b9e1bc8359c"
+      "digest": "sha256:30565c00430eba8a0f7a5b111b3ffd0b6ace97ea51488e8e8868574e087e0326"
     },
     "urn:factory:human-desk:HumanStepStart:1": {
       "family": "human-desk",
@@ -551,13 +551,13 @@
       "family": "human-desk",
       "name": "HumanStepView",
       "major": 1,
-      "digest": "sha256:26e3e070df7c803310b8a44bdd7730db6a42aa811bcf52354fb52317b89e59c5"
+      "digest": "sha256:341422d6dc5510a413c6ba2b32c502346f6f1ed1c8089882edbe11d9dade61cc"
     },
     "urn:factory:human-desk:HumanStepWithdrawnSignal:1": {
       "family": "human-desk",
       "name": "HumanStepWithdrawnSignal",
       "major": 1,
-      "digest": "sha256:64b8beda98db053557df6ce1c875dd929daf81c9f973186841f539e3184bdf9c"
+      "digest": "sha256:02c98e99ee3a3e20ded94afab9604e28d7d52ad40b25b481be2010fd91eca3e2"
     },
     "urn:factory:human-desk:Instructions:1": {
       "family": "human-desk",
@@ -595,17 +595,29 @@
       "major": 1,
       "digest": "sha256:15e27cd207efa6aee6c514a26f3e6ea7992e0311d7d3d9979f743a67bca044c5"
     },
+    "urn:factory:human-desk:RecordReportReceipt:1": {
+      "family": "human-desk",
+      "name": "RecordReportReceipt",
+      "major": 1,
+      "digest": "sha256:9b8e46cb6bdbb490387f276f85f191cc450ebff95cd2cd1f977c358b38ff6a70"
+    },
+    "urn:factory:human-desk:RecordReportRequest:1": {
+      "family": "human-desk",
+      "name": "RecordReportRequest",
+      "major": 1,
+      "digest": "sha256:9c59887db872eed1da0120742f88976863c555acbd669045660e1f7863dbe5a1"
+    },
     "urn:factory:human-desk:RecordStepReceipt:1": {
       "family": "human-desk",
       "name": "RecordStepReceipt",
       "major": 1,
-      "digest": "sha256:189c9f4c1ab9f4ff58394a65f178bd3afbb420359c84b447d8505270a77a0c9b"
+      "digest": "sha256:767fd0c7a0257ddb1ce6c454d3d27d88fc928824da1d028f4604550c650df0cb"
     },
     "urn:factory:human-desk:RecordStepRequest:1": {
       "family": "human-desk",
       "name": "RecordStepRequest",
       "major": 1,
-      "digest": "sha256:69237ad03c5c975d738d39e78c830e263d261362769d6ce66ba3ceda5cbc0e06"
+      "digest": "sha256:3281774883400ae9497a649cb25820f4896ffa5da9df1148473e40dc38c29494"
     },
     "urn:factory:human-desk:RemindSchedule:1": {
       "family": "human-desk",
@@ -617,13 +629,13 @@
       "family": "human-desk",
       "name": "StepNotificationReceipt",
       "major": 1,
-      "digest": "sha256:b0c8adf92c341ee250e5583e221b574b111d210795b8b33ef653d9ac26c800b9"
+      "digest": "sha256:f67a08b5539af3b46f9c57cb84261ddb87564624ceb6b180a4aac0b4b88c0518"
     },
     "urn:factory:human-desk:StepNotificationRequest:1": {
       "family": "human-desk",
       "name": "StepNotificationRequest",
       "major": 1,
-      "digest": "sha256:26970787b891cc4ee90e06917bf4f443b68e6fef0eb84e8b8a5ce0f53a8fdbfb"
+      "digest": "sha256:0b1b284c9f12f00f2c74c586b8b9dd25ec2caaf6cfef27be1414e67c4ab20dfe"
     },
     "urn:factory:human-desk:StepObservation:1": {
       "family": "human-desk",
@@ -635,19 +647,19 @@
       "family": "human-desk",
       "name": "StepObservationRef",
       "major": 1,
-      "digest": "sha256:cd1a3655e830c7e04b9306c499824a6eac2510e345488bef3e1a9cee94c34e62"
-    },
-    "urn:factory:human-desk:StepReportRef:1": {
-      "family": "human-desk",
-      "name": "StepReportRef",
-      "major": 1,
-      "digest": "sha256:7347f4932b8a4c9a39be1d032ee401d38140032d84aed914f65e1dab3715a3cb"
+      "digest": "sha256:15a1597d024470558b38ddd3f6c1fff97364383c2ed1fb650af88db8a7c8fc54"
     },
     "urn:factory:human-desk:VerifiedHumanOutcome:1": {
       "family": "human-desk",
       "name": "VerifiedHumanOutcome",
       "major": 1,
       "digest": "sha256:97970fbe3d9254cf308c4aed351c5cfd6e1e3b7b0bb2f873c7e4e734658369a8"
+    },
+    "urn:factory:human-desk:WithdrawWaiterResult:1": {
+      "family": "human-desk",
+      "name": "WithdrawWaiterResult",
+      "major": 1,
+      "digest": "sha256:4ddfa31216e7796ae0bc4fe4b9f2dccd61e2fb2340ce6e0e5eebe738cf0a8fc6"
     },
     "urn:factory:intake:AdmissionAssessment:1": {
       "family": "intake",
@@ -2633,15 +2645,15 @@
       "callers": ["humanDesk.HumanStepWorkflow"],
       "receivers": [],
       "input": "urn:factory:human-desk:StepNotificationRequest:1",
-      "inputDigest": "sha256:26970787b891cc4ee90e06917bf4f443b68e6fef0eb84e8b8a5ce0f53a8fdbfb",
+      "inputDigest": "sha256:0b1b284c9f12f00f2c74c586b8b9dd25ec2caaf6cfef27be1414e67c4ab20dfe",
       "output": ["urn:factory:human-desk:StepNotificationReceipt:1"],
       "outputDigests": {
-        "urn:factory:human-desk:StepNotificationReceipt:1": "sha256:b0c8adf92c341ee250e5583e221b574b111d210795b8b33ef653d9ac26c800b9"
+        "urn:factory:human-desk:StepNotificationReceipt:1": "sha256:f67a08b5539af3b46f9c57cb84261ddb87564624ceb6b180a4aac0b4b88c0518"
       },
       "identity": "stepNoticeSeq",
       "authority": "workflowControl",
       "evidence": ["HumanStepNotified"],
-      "failures": ["invalid_request"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -2661,7 +2673,7 @@
       "identity": "stepObservationSeq",
       "authority": "workflowControl",
       "evidence": ["ExternalObserved"],
-      "failures": ["invalid_request", "access_denied"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -2681,7 +2693,27 @@
       "identity": "stepKey",
       "authority": "workflowControl",
       "evidence": ["HumanStepOpened"],
-      "failures": ["invalid_request", "access_denied"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "humanDesk.recordReport.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "human-desk",
+      "callers": ["humanDesk.HumanStepWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:human-desk:RecordReportRequest:1",
+      "inputDigest": "sha256:9c59887db872eed1da0120742f88976863c555acbd669045660e1f7863dbe5a1",
+      "output": ["urn:factory:human-desk:RecordReportReceipt:1"],
+      "outputDigests": {
+        "urn:factory:human-desk:RecordReportReceipt:1": "sha256:9b8e46cb6bdbb490387f276f85f191cc450ebff95cd2cd1f977c358b38ff6a70"
+      },
+      "identity": "reportId",
+      "authority": "workflowControl",
+      "evidence": ["HumanReportJudged"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -2693,15 +2725,15 @@
       "callers": ["humanDesk.HumanStepWorkflow"],
       "receivers": [],
       "input": "urn:factory:human-desk:RecordStepRequest:1",
-      "inputDigest": "sha256:69237ad03c5c975d738d39e78c830e263d261362769d6ce66ba3ceda5cbc0e06",
+      "inputDigest": "sha256:3281774883400ae9497a649cb25820f4896ffa5da9df1148473e40dc38c29494",
       "output": ["urn:factory:human-desk:RecordStepReceipt:1"],
       "outputDigests": {
-        "urn:factory:human-desk:RecordStepReceipt:1": "sha256:189c9f4c1ab9f4ff58394a65f178bd3afbb420359c84b447d8505270a77a0c9b"
+        "urn:factory:human-desk:RecordStepReceipt:1": "sha256:767fd0c7a0257ddb1ce6c454d3d27d88fc928824da1d028f4604550c650df0cb"
       },
       "identity": "workflowEffectSeq",
       "authority": "workflowControl",
       "evidence": ["HumanStepRecorded"],
-      "failures": ["invalid_request", "access_denied", "UNVERIFIED_CLOSING_EVIDENCE"],
+      "failures": ["invalid_request", "access_denied", "UNVERIFIED_CLOSING_EVIDENCE", "IDEMPOTENCY_CONFLICT"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -2712,10 +2744,10 @@
       "callers": ["humanDesk.dispatcher"],
       "receivers": ["humanDesk.HumanStepWorkflow"],
       "input": "urn:factory:human-desk:HumanReportRef:1",
-      "inputDigest": "sha256:6867d411bfd4df5f13a9bb7021007c5e5f00c0fbbd77d03e667975db80d8a0ce",
+      "inputDigest": "sha256:edfabff786b55e9394342fcb1bc061daf980e2bfe989972748271c894d19714c",
       "output": [],
       "outputDigests": {},
-      "identity": "stepKey",
+      "identity": "reportId",
       "authority": "authenticatedDispatcher",
       "evidence": ["HumanReportReceived"],
       "failures": [],
@@ -2750,7 +2782,7 @@
       "callers": ["humanDesk.dispatcher"],
       "receivers": ["humanDesk.HumanStepWorkflow"],
       "input": "urn:factory:human-desk:HumanStepCancelledSignal:1",
-      "inputDigest": "sha256:cb69e9b1bb01b5d1b3db319dbb8a74ad1304686737d5740eecf9675fcee2f4a2",
+      "inputDigest": "sha256:e96de8b45cf6d15f039d34cb23bc72bdc44751d2948521e8bbe61b39da329471",
       "output": [],
       "outputDigests": {},
       "identity": "stepKey",
@@ -2767,13 +2799,33 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": ["humanDesk.HumanStepWorkflow"],
       "input": "urn:factory:human-desk:HumanStepWithdrawnSignal:1",
-      "inputDigest": "sha256:64b8beda98db053557df6ce1c875dd929daf81c9f973186841f539e3184bdf9c",
+      "inputDigest": "sha256:02c98e99ee3a3e20ded94afab9604e28d7d52ad40b25b481be2010fd91eca3e2",
       "output": [],
       "outputDigests": {},
-      "identity": "stepKey",
+      "identity": "stepAssignmentId",
       "authority": "workflowControl",
       "evidence": ["HumanStepWithdrawn"],
       "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "humanDesk.withdrawWaiter.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "human-desk",
+      "callers": ["humanDesk.HumanStepWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:human-desk:HumanStepWithdrawnSignal:1",
+      "inputDigest": "sha256:02c98e99ee3a3e20ded94afab9604e28d7d52ad40b25b481be2010fd91eca3e2",
+      "output": ["urn:factory:human-desk:WithdrawWaiterResult:1"],
+      "outputDigests": {
+        "urn:factory:human-desk:WithdrawWaiterResult:1": "sha256:4ddfa31216e7796ae0bc4fe4b9f2dccd61e2fb2340ce6e0e5eebe738cf0a8fc6"
+      },
+      "identity": "stepAssignmentId",
+      "authority": "workflowControl",
+      "evidence": ["HumanStepWaiterWithdrawn"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -3096,10 +3148,10 @@
       "callers": ["humanDesk.dispatcher"],
       "receivers": ["pipeline.WorkItemWorkflow"],
       "input": "urn:factory:human-desk:HumanStepClosedSignal:1",
-      "inputDigest": "sha256:a0c17208264537b705591561b9461430da31797e13cae84329a0b0a2361d868c",
+      "inputDigest": "sha256:469be1eae8c7f96068f882b404ff3d942a6cbf25b29e57e2bf747d6879f9e15e",
       "output": [],
       "outputDigests": {},
-      "identity": "stepKey",
+      "identity": "stepAssignmentId",
       "authority": "authenticatedDispatcher",
       "evidence": ["HumanStepClosed"],
       "failures": [],
@@ -3113,10 +3165,10 @@
       "callers": ["humanDesk.dispatcher"],
       "receivers": ["pipeline.WorkItemWorkflow"],
       "input": "urn:factory:human-desk:HumanStepRequestedSignal:1",
-      "inputDigest": "sha256:561b663ed6b69f08bb9fbab1c29e95a141cd9e0a47d84948ebb40b9e1bc8359c",
+      "inputDigest": "sha256:30565c00430eba8a0f7a5b111b3ffd0b6ace97ea51488e8e8868574e087e0326",
       "output": [],
       "outputDigests": {},
-      "identity": "stepKey",
+      "identity": "stepAssignmentId",
       "authority": "authenticatedDispatcher",
       "evidence": ["HumanStepRequested"],
       "failures": [],
@@ -5248,6 +5300,7 @@
     "staged-in-turn",
     "step-checks-evidence",
     "step-invocation-key",
+    "step-notice-observation",
     "step-target-bound",
     "steps-distinct",
     "summary-run-bound",

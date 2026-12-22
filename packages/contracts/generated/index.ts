@@ -97,6 +97,8 @@ export type { OpenStepRequest } from "./types/human-desk/OpenStepRequest.ts";
 export type { OpenStepResult } from "./types/human-desk/OpenStepResult.ts";
 export type { PolicyApprovalRequest } from "./types/human-desk/PolicyApprovalRequest.ts";
 export type { RecipeText } from "./types/human-desk/RecipeText.ts";
+export type { RecordReportReceipt } from "./types/human-desk/RecordReportReceipt.ts";
+export type { RecordReportRequest } from "./types/human-desk/RecordReportRequest.ts";
 export type { RecordStepReceipt } from "./types/human-desk/RecordStepReceipt.ts";
 export type { RecordStepRequest } from "./types/human-desk/RecordStepRequest.ts";
 export type { RemindSchedule } from "./types/human-desk/RemindSchedule.ts";
@@ -104,8 +106,8 @@ export type { StepNotificationReceipt } from "./types/human-desk/StepNotificatio
 export type { StepNotificationRequest } from "./types/human-desk/StepNotificationRequest.ts";
 export type { StepObservation } from "./types/human-desk/StepObservation.ts";
 export type { StepObservationRef } from "./types/human-desk/StepObservationRef.ts";
-export type { StepReportRef } from "./types/human-desk/StepReportRef.ts";
 export type { VerifiedHumanOutcome } from "./types/human-desk/VerifiedHumanOutcome.ts";
+export type { WithdrawWaiterResult } from "./types/human-desk/WithdrawWaiterResult.ts";
 export type { AdmissionAssessment } from "./types/intake/AdmissionAssessment.ts";
 export type { AdmissionResult } from "./types/intake/AdmissionResult.ts";
 export type { IngressResult } from "./types/intake/IngressResult.ts";
@@ -504,6 +506,8 @@ export {
   validateOpenStepResult,
   validatePolicyApprovalRequest,
   validateRecipeText,
+  validateRecordReportReceipt,
+  validateRecordReportRequest,
   validateRecordStepReceipt,
   validateRecordStepRequest,
   validateRemindSchedule,
@@ -511,8 +515,8 @@ export {
   validateStepNotificationRequest,
   validateStepObservation,
   validateStepObservationRef,
-  validateStepReportRef,
   validateVerifiedHumanOutcome,
+  validateWithdrawWaiterResult,
 } from "./validators/human-desk.js";
 export {
   validateAdmissionAssessment,

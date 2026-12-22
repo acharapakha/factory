@@ -2,13 +2,21 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:human-desk:HumanReportRef:1
 title: HumanReportRef
 $comment: >-
-  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
-  The signal humanDesk.reportReceived.v1: a person's report on a human step, by reference, with the outcome they reported. A report is an assertion; only verification ends the step.
+  For an open step the route signals humanDesk.reportReceived.v1 with the committed publication
+  keys. The workflow calls messaging.publishOwner.v1 for each report it judges, including
+  report_while_checking. All retries use the same keys so the report is posted exactly once.
+  Check the scoped command receipt and stored intent before publication. The outcome is a claim
+  and cannot serve as verification evidence.
 type: object
 additionalProperties: false
-required: [stepId, reportId, outcome]
+required: [projectId, stepId, reportId, outcome, commandKey, intentRef, messageId]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
   stepId: { $ref: "urn:factory:common:Id:1" }
   reportId: { $ref: "urn:factory:common:Id:1" }
   outcome: { type: string, enum: [done, failed, unsure] }
+  commandKey: { type: string, format: uuid }
+  intentRef: { $ref: "urn:factory:common:Id:1" }
+  messageId: { $ref: "urn:factory:common:Id:1" }

@@ -4,11 +4,15 @@ title: HumanStepWithdrawnSignal
 $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
-  Input to humanDesk.stepWithdrawn.v1: removes one waiting assignment from a human step without
-  cancelling the step while other waiters remain.
+  Input to humanDesk.stepWithdrawn.v1 and humanDesk.withdrawWaiter.v1. Within the project,
+  (stepId, assignmentId) identifies one wait. Under the step row lock shared with joins and close,
+  verify that the assignment waits on this step and that the assignment or its item was cancelled
+  before ending the wait.
+  A retry returns the first result even if the remaining waiters have since changed.
 type: object
 additionalProperties: false
-required: [stepId, assignmentId]
+required: [projectId, stepId, assignmentId]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
   stepId: { $ref: "urn:factory:common:Id:1" }
   assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }

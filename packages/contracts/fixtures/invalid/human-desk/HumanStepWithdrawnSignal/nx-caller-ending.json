@@ -1,0 +1,9 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "stepId": "hs-1",
+    "assignmentId": "asgn-1",
+    "endedAs": "cancelled"
+  },
+  "rejectedBy": "schema"
+}

@@ -1,8 +1,7 @@
 {
   "value": {
-    "kind": "observation",
     "stepId": "hs-1",
-    "reportId": "rep-1"
+    "assignmentId": "asgn-1"
   },
   "rejectedBy": "schema"
 }

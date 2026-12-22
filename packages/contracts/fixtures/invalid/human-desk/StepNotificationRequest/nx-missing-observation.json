@@ -1,0 +1,11 @@
+{
+  "value": {
+    "stepId": "hs-1",
+    "scope": {
+      "projectId": "proj-1"
+    },
+    "noticeSeq": 1,
+    "notice": "instructions"
+  },
+  "rejectedBy": "step-notice-observation"
+}

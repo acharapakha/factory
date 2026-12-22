@@ -4,11 +4,12 @@ title: HumanStepClosedSignal
 $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
-  Input to pipeline.humanStepClosed.v1: delivers a human step's verified outcome to one waiting
-  assignment in WorkItemWorkflow.
+  The dispatcher delivers the committed outcome once per (outcome.stepId, assignmentId) in
+  the project. A withdrawn assignment already has its ending and receives no closing signal.
 type: object
 additionalProperties: false
-required: [assignmentId, outcome]
+required: [projectId, assignmentId, outcome]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
   assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
   outcome: { $ref: "urn:factory:human-desk:VerifiedHumanOutcome:1" }
