@@ -162,7 +162,10 @@ test("a machine file that names a private design document fails sim check", asyn
     const file = join(root, UNIT, "machines/logical_turn.machine.json");
     const body: unknown = JSON.parse(readFileSync(file, "utf8"));
     assert.ok(typeof body === "object" && body !== null);
-    placeMachine(root, MACHINES, "logical_turn", { ...body, description: "Logical turn, as A9.md \u00a72 designs it." });
+    placeMachine(root, MACHINES, "logical_turn", {
+      ...body,
+      description: "Logical turn, as A9.md \u00a72 designs it.",
+    });
     assert.equal(sim("gen", "--root", root).status, 0);
     const checked = sim("check", "--root", root);
     assert.equal(checked.status, 1);
