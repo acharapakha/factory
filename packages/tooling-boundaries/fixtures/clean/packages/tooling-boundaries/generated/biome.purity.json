@@ -67,6 +67,7 @@
                       "kysely/**",
                       "nats",
                       "nats/**",
+                      "@nats-io/**",
                       "@opentelemetry/**"
                     ],
                     "message": "domain: no I/O package. Reach I/O through a port, from an activity"
@@ -143,6 +144,7 @@
                       "kysely/**",
                       "nats",
                       "nats/**",
+                      "@nats-io/**",
                       "@opentelemetry/**"
                     ],
                     "message": "workflow: no I/O package. Call an activity"

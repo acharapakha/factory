@@ -6,7 +6,7 @@ name: ci
 #             └── package / <each affected package on a PR, every package on main>:
 #                 typecheck → test → build → smoke
 #   audit (lockfile only, runs at once)
-#   prepare ── isolation (required PostgreSQL proofs)
+#   prepare ── isolation (required PostgreSQL and NATS proofs)
 #   prepare ── local-stack (stack, migration or workflow changes)
 #   prepare ── images (only when images/, the Docker connector or its port, their toolchain inputs or this file changed):
 #              build the sandbox images, start each with its container profile and check it from inside,
