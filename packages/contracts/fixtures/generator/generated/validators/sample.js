@@ -60,7 +60,12 @@ const schema31 = {
     },
     bodyDigest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "bytes" },
     turn: { $ref: "urn:factory:common:TurnSeq:1" },
-    attempts: { type: "array", items: { type: "integer" }, minItems: 1, maxItems: 3 },
+    attempts: {
+      type: "array",
+      items: { type: "integer", minimum: -9007199254740991, maximum: 9007199254740991 },
+      minItems: 1,
+      maxItems: 3,
+    },
   },
 };
 const schema32 = {
@@ -1549,9 +1554,41 @@ function validate20(
             }
             errors++;
           }
+          if (typeof data19 == "number" && isFinite(data19)) {
+            if (data19 > 9007199254740991 || isNaN(data19)) {
+              const err38 = {
+                instancePath: instancePath + "/attempts/" + i1,
+                schemaPath: "#/properties/attempts/items/maximum",
+                keyword: "maximum",
+                params: { comparison: "<=", limit: 9007199254740991 },
+                message: "must be <= 9007199254740991",
+              };
+              if (vErrors === null) {
+                vErrors = [err38];
+              } else {
+                vErrors.push(err38);
+              }
+              errors++;
+            }
+            if (data19 < -9007199254740991 || isNaN(data19)) {
+              const err39 = {
+                instancePath: instancePath + "/attempts/" + i1,
+                schemaPath: "#/properties/attempts/items/minimum",
+                keyword: "minimum",
+                params: { comparison: ">=", limit: -9007199254740991 },
+                message: "must be >= -9007199254740991",
+              };
+              if (vErrors === null) {
+                vErrors = [err39];
+              } else {
+                vErrors.push(err39);
+              }
+              errors++;
+            }
+          }
         }
       } else {
-        const err38 = {
+        const err40 = {
           instancePath: instancePath + "/attempts",
           schemaPath: "#/properties/attempts/type",
           keyword: "type",
@@ -1559,15 +1596,15 @@ function validate20(
           message: "must be array",
         };
         if (vErrors === null) {
-          vErrors = [err38];
+          vErrors = [err40];
         } else {
-          vErrors.push(err38);
+          vErrors.push(err40);
         }
         errors++;
       }
     }
   } else {
-    const err39 = {
+    const err41 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -1575,9 +1612,9 @@ function validate20(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err39];
+      vErrors = [err41];
     } else {
-      vErrors.push(err39);
+      vErrors.push(err41);
     }
     errors++;
   }

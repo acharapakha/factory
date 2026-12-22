@@ -36,9 +36,7 @@ export interface SessionAssembly {
   /**
    * The exact contract version negotiated, per contract family.
    */
-  contractVersions: {
-    [k: string]: string | undefined;
-  };
+  contractVersions: Readonly<Record<string, string>>;
   policyRevision: Id;
   authorityCeilingRef: Id;
   credentialProbeRef: Id;

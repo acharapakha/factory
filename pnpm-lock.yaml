@@ -288,6 +288,8 @@ importers:
 
   packages/kernel: {}
 
+  packages/platform-db: {}
+
   packages/platform-fault-hook: {}
 
   packages/platform-scan:
