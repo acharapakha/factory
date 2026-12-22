@@ -1,0 +1,14 @@
+{
+  "value": {
+    "to": {
+      "variant": "run",
+      "runId": "run-2"
+    },
+    "kind": "answer",
+    "body": {
+      "variant": "answer",
+      "text": "Yes."
+    }
+  },
+  "rejectedBy": "message-body-kind"
+}

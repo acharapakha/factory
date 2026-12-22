@@ -1879,6 +1879,12 @@
       "major": 1,
       "digest": "sha256:b2024865ed074fbdf35c747e5a1e3c5df10d5428077a05a2493271790ef2a35f"
     },
+    "urn:factory:tools:GitBranchName:1": {
+      "family": "tools",
+      "name": "GitBranchName",
+      "major": 1,
+      "digest": "sha256:d5a6ebae513372b2cd4f5ad481d23692874870877ad4bf23b1c0adcf24b58ce0"
+    },
     "urn:factory:tools:HumanStepRef:1": {
       "family": "tools",
       "name": "HumanStepRef",
@@ -1961,7 +1967,7 @@
       "family": "tools",
       "name": "PipelineSendInput",
       "major": 1,
-      "digest": "sha256:0110547d6b8e91798d02c7f39b8f228e4b8c4dbb63c86cb2077a7b1a6b7f25e0"
+      "digest": "sha256:c9495904ef45d1f4a931ec2a227d3090ebf187bc57cecc418f5c388f56ba7ae5"
     },
     "urn:factory:tools:ProposalReceipt:1": {
       "family": "tools",
@@ -1979,13 +1985,13 @@
       "family": "tools",
       "name": "ProposeGitPushInput",
       "major": 1,
-      "digest": "sha256:61d0e023b9f8657f79c2ada3a04c33f1d9972287d9bfc8900920e48cbfa0b7b4"
+      "digest": "sha256:14788c23359dbb75ee70cad5eb7ddd04f4211607f006d5885a03163ce0126889"
     },
     "urn:factory:tools:ProposeOpenPrInput:1": {
       "family": "tools",
       "name": "ProposeOpenPrInput",
       "major": 1,
-      "digest": "sha256:7cec0a57c16df40eb9ae64f17378d23b6188c725a7f8a2d64b4c7d40312bf180"
+      "digest": "sha256:96375707393e6e8f3c3b4eee428461eeef548d90936f70917b08d2d13edf6838"
     },
     "urn:factory:tools:QueuePosition:1": {
       "family": "tools",
@@ -4256,7 +4262,7 @@
       "version": "1.0.0",
       "owner": "messaging",
       "inputSchemaId": "urn:factory:tools:PipelineSendInput:1",
-      "inputDigest": "sha256:0110547d6b8e91798d02c7f39b8f228e4b8c4dbb63c86cb2077a7b1a6b7f25e0",
+      "inputDigest": "sha256:c9495904ef45d1f4a931ec2a227d3090ebf187bc57cecc418f5c388f56ba7ae5",
       "outputSchemaId": "urn:factory:tools:StagedMessage:1",
       "outputDigest": "sha256:5644bfef574dd6fade7c3482d05a11d24e16558d605290bd2d7bededca23b5b1",
       "outageSafe": false
@@ -4276,7 +4282,7 @@
       "version": "1.0.0",
       "owner": "broker",
       "inputSchemaId": "urn:factory:tools:ProposeGitPushInput:1",
-      "inputDigest": "sha256:61d0e023b9f8657f79c2ada3a04c33f1d9972287d9bfc8900920e48cbfa0b7b4",
+      "inputDigest": "sha256:14788c23359dbb75ee70cad5eb7ddd04f4211607f006d5885a03163ce0126889",
       "outputSchemaId": "urn:factory:tools:ProposalReceipt:1",
       "outputDigest": "sha256:3704b9ff516c237ef916e6e3901643a158ceac6dff85677614e3444b31f3b06a",
       "outageSafe": false
@@ -4286,7 +4292,7 @@
       "version": "1.0.0",
       "owner": "broker",
       "inputSchemaId": "urn:factory:tools:ProposeOpenPrInput:1",
-      "inputDigest": "sha256:7cec0a57c16df40eb9ae64f17378d23b6188c725a7f8a2d64b4c7d40312bf180",
+      "inputDigest": "sha256:96375707393e6e8f3c3b4eee428461eeef548d90936f70917b08d2d13edf6838",
       "outputSchemaId": "urn:factory:tools:ProposalReceipt:1",
       "outputDigest": "sha256:3704b9ff516c237ef916e6e3901643a158ceac6dff85677614e3444b31f3b06a",
       "outageSafe": false

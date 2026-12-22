@@ -311,6 +311,7 @@ export type { DeliveryPage } from "./types/tools/DeliveryPage.ts";
 export type { EvidenceReadInput } from "./types/tools/EvidenceReadInput.ts";
 export type { EvidenceView } from "./types/tools/EvidenceView.ts";
 export type { GetWorkContextInput } from "./types/tools/GetWorkContextInput.ts";
+export type { GitBranchName } from "./types/tools/GitBranchName.ts";
 export type { HumanStepRef } from "./types/tools/HumanStepRef.ts";
 export type { LeaseAcquireInput } from "./types/tools/LeaseAcquireInput.ts";
 export type { LeaseDisposition } from "./types/tools/LeaseDisposition.ts";
@@ -718,6 +719,7 @@ export {
   validateEvidenceReadInput,
   validateEvidenceView,
   validateGetWorkContextInput,
+  validateGitBranchName,
   validateHumanStepRef,
   validateLeaseAcquireInput,
   validateLeaseDisposition,

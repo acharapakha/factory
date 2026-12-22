@@ -3,6 +3,7 @@ $id: urn:factory:tools:PipelineSendInput:1
 title: PipelineSendInput
 description: >-
   Stage a message for the current turn. The body tag matches the send kind (rule message-body-kind).
+  Only an answer may go to a human. Both answer and ack require replyTo.
   The sender and the labels of its references come from the server.
 type: object
 additionalProperties: false

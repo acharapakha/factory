@@ -1,0 +1,7 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:GitBranchName:1
+title: GitBranchName
+description: A short branch name matching the code host's GIT_BRANCH_NAME.
+type: string
+maxLength: 255
+pattern: '^(?!refs\/)(?!.*\.\.)(?!.*\.lock(?:\/|$))[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?(?:\/[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)*$'

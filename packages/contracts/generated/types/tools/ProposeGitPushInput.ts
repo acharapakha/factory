@@ -1,5 +1,6 @@
 import type { CommandId } from "../common/CommandId.ts";
 import type { InputRef } from "../common/InputRef.ts";
+import type { GitBranchName } from "../tools/GitBranchName.ts";
 
 /**
  * Propose pushing a stored revision to a branch.
@@ -7,5 +8,5 @@ import type { InputRef } from "../common/InputRef.ts";
 export interface ProposeGitPushInput {
   commandId: CommandId;
   revisionRef: InputRef;
-  branch: string;
+  branch: GitBranchName;
 }

@@ -3,7 +3,7 @@ import type { InputRef } from "../common/InputRef.ts";
 import type { RunId } from "../common/RunId.ts";
 
 /**
- * Stage a message for the current turn. The body tag matches the send kind (rule message-body-kind). The sender and the labels of its references come from the server.
+ * Stage a message for the current turn. The body tag matches the send kind (rule message-body-kind). Only an answer may go to a human. Both answer and ack require replyTo. The sender and the labels of its references come from the server.
  */
 export interface PipelineSendInput {
   to:
