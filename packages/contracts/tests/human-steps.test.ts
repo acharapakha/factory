@@ -181,7 +181,11 @@ test("no served or run-audience tool overlaps explicit human-step capabilities",
     "request_human_step must be served in mcp-catalogue.v1.json",
   );
 
-  const candidates = [...served, ...loadAllTools().filter((tool) => tool.audience === "run")];
+  // Only a person can call a tool for humans or administrators, so an agent never gets it.
+  const candidates = [
+    ...served.filter((tool) => tool.audience !== "human" && tool.audience !== "administrator"),
+    ...loadAllTools().filter((tool) => tool.audience === "run"),
+  ];
   assert.deepEqual(findCapabilityViolations(candidates, EXPLICIT_AGENT_TOOL_CAPABILITIES), []);
 
   // Every audited entry corresponds to a real candidate tool (no stale entries).
