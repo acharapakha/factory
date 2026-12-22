@@ -1,116 +1,560 @@
-// Black-box tests for `ports/comms` and its conformance suite over a minimal pull-only fake
-// and defective connectors.
+// The comms conformance suite against one correct connector and against connectors that are each wrong in one way.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
+import type { Comms, CommsObservation, CommsTarget, RenderedNotice } from "@acharapakha/factory-ports/comms";
 import {
-  COMMS_ERROR_KINDS,
-  COMMS_ID,
-  COMMS_PROBE_FAILURE_CODE,
-  COMMS_REASON_CODE,
-  COMMS_RESOLVER_REASONS,
-  DESK_BODY_VARIANTS,
-  INSTANT_UTC,
-  SHA256_DIGEST,
-} from "@acharapakha/factory-ports/comms";
-import { commsCases, commsConformance, type OpenComms } from "@acharapakha/factory-ports/comms/conformance";
-import { type FakeCommsDefect, type FakeStructuredNotice, openMinimalFakeComms } from "./fixtures/comms-fake.ts";
+  type BindingView,
+  type CommsFixture,
+  commsCases,
+  commsConformance,
+  SAFE_FACTS,
+} from "@acharapakha/factory-ports/comms/conformance";
+import { type FakeBody, fakeDigest, openFakeComms } from "./fixtures/comms-fake.ts";
 
-// Why: callers and connectors share one set of identifier, reason-code, digest and instant grammars plus closed error and body sets.
-test("comms exports closed error kinds, resolver reasons, desk body variants and strict grammars", () => {
-  assert.ok(COMMS_ID.test("entry-1:rev_2.3~a"));
-  assert.ok(!COMMS_ID.test(""));
-  assert.ok(!COMMS_ID.test("-leading-dash"));
-  assert.ok(!COMMS_ID.test("bad/slash"));
-  assert.ok(!COMMS_ID.test("bad\nnewline"));
+commsConformance("fake", openFakeComms);
 
-  assert.ok(COMMS_REASON_CODE.test("plain_exceeds_max_bytes"));
-  assert.ok(!COMMS_REASON_CODE.test("UPPERCASE"));
-  assert.ok(!COMMS_REASON_CODE.test("space here"));
+type Fake = Comms<FakeBody>;
 
-  assert.ok(COMMS_PROBE_FAILURE_CODE.test("CONNECTOR_DISABLED"));
-  assert.ok(COMMS_PROBE_FAILURE_CODE.test("observation_unreadable"));
-  assert.ok(!COMMS_PROBE_FAILURE_CODE.test("1leading_digit"));
-  assert.ok(!COMMS_PROBE_FAILURE_CODE.test("bad-hyphen"));
+/** What a broken connector is built from: the correct one, and ways to feed it something other than the truth. */
+interface Parts {
+  readonly good: Fake;
+  readonly target: CommsTarget;
+  readonly fixture: CommsFixture<FakeBody>;
+  /** The last notice rendered correctly. */
+  last(): RenderedNotice;
+  /** Runs `call` while the connector sees the binding as `change` makes it. */
+  seeing<T>(change: (view: BindingView) => BindingView, call: () => Promise<T>): Promise<T>;
+}
+type Break = (parts: Parts) => Partial<Fake>;
 
-  assert.ok(SHA256_DIGEST.test(`sha256:${"a".repeat(64)}`));
-  assert.ok(!SHA256_DIGEST.test(`sha256:${"A".repeat(64)}`));
-  assert.ok(!SHA256_DIGEST.test(`sha256:${"a".repeat(63)}`));
-
-  assert.ok(INSTANT_UTC.test("2026-12-22T00:00:00.000Z"));
-  assert.ok(!INSTANT_UTC.test("2026-12-22T00:00:00Z"));
-  assert.ok(!INSTANT_UTC.test("2026-12-22T00:00:00.000+00:00"));
-
-  assert.deepEqual(COMMS_ERROR_KINDS, [
-    "unsupported",
-    "unavailable",
-    "too_large",
-    "audience_changed",
-    "conflict",
-    "uncertain",
-  ]);
-  assert.deepEqual(COMMS_RESOLVER_REASONS, ["no_binding", "connector_disabled"]);
-  assert.deepEqual(DESK_BODY_VARIANTS, [
-    "notice",
-    "question",
-    "prompt",
-    "response",
-    "answer",
-    "draft",
-    "steer",
-    "approval",
-    "human_step",
-    "report",
-  ]);
-});
-
-commsConformance("minimal-fake", () => openMinimalFakeComms());
-
-async function runSuiteAgainst(
-  open: OpenComms<FakeStructuredNotice>,
-): Promise<{ readonly failedCases: readonly string[] }> {
-  const failedCases: string[] = [];
-  const cases = commsCases(open);
-  assert.ok(cases.length > 0, "conformance suite must register cases");
-  for (const candidate of cases) {
-    try {
-      await candidate.run();
-    } catch {
-      failedCases.push(candidate.name);
-    }
-  }
-  return { failedCases };
+function openBroken(target: CommsTarget, breakIt: Break): CommsFixture<FakeBody> {
+  const fixture = openFakeComms(target);
+  let current: BindingView = {};
+  let last: RenderedNotice | undefined;
+  const good: Fake = {
+    ...fixture.comms,
+    render: (...args) => {
+      const result = fixture.comms.render(...args);
+      if (result.ok) last = result.value;
+      return result;
+    },
+  };
+  const parts: Parts = {
+    good,
+    target,
+    fixture,
+    last: () => last ?? assert.fail("nothing was rendered"),
+    seeing: async (change, call) => {
+      fixture.view(change(current));
+      try {
+        return await call();
+      } finally {
+        fixture.view(current);
+      }
+    },
+  };
+  const comms = { ...good, ...breakIt(parts) };
+  return {
+    ...fixture,
+    comms,
+    reopen: () => comms,
+    view: (next) => {
+      current = next;
+      fixture.view(next);
+    },
+  };
 }
 
-describe("the comms conformance suite refuses defective connectors", () => {
-  const defects: readonly {
-    readonly defect: FakeCommsDefect;
-    readonly expectedCase: string;
-  }[] = [
-    { defect: "missing_live_fact_declaration", expectedCase: "capabilities and effect declaration" },
-    { defect: "injects_reach_fact", expectedCase: "liveFacts and untrusted-sensitive reach" },
-    { defect: "drops_observed_facts_on_timeout", expectedCase: "liveFacts and untrusted-sensitive reach" },
-    { defect: "weakens_labels", expectedCase: "render joins labels monotonically" },
-    { defect: "allows_active_destination", expectedCase: "render joins labels monotonically" },
-    { defect: "truncates_oversize_plain", expectedCase: "oversize handover" },
-    { defect: "ignores_render_drift_on_send", expectedCase: "duplicate reminder, drift and conflict" },
-    { defect: "replays_conflicting_step", expectedCase: "duplicate reminder, drift and conflict" },
-    { defect: "sends_when_disabled", expectedCase: "two bindings, replacement isolation and disable" },
-    { defect: "inherits_across_replacement_binding", expectedCase: "two bindings, replacement isolation and disable" },
-    { defect: "trusts_cached_render_in_probe", expectedCase: "lost acknowledgement, crash reopen and probe" },
-    { defect: "authoritative_absent_in_probe", expectedCase: "lost acknowledgement, crash reopen and probe" },
-    { defect: "absent_on_unreadable_probe", expectedCase: "lost acknowledgement, crash reopen and probe" },
-    { defect: "leaks_canary_in_error", expectedCase: "no operation leaks canary" },
-  ];
+const CASE = {
+  declares: "declares its channel and is ready only on its own safe binding",
+  facts: "reports live facts exactly as observed, for its own binding only",
+  labels: "render keeps every label, source and provenance reference",
+  destination: "render accepts only an inert destination of its own binding",
+  size: "render takes the complete plain text up to maxBytes of UTF-8 and never cuts it",
+  pinned: "send refuses whatever differs from the pinned operation",
+  reference: "the reference follows the whole operation, and a repeat delivers nothing new",
+  observes: "send observes its binding again and refuses unless every fact is proven safe",
+  uncertain: "a lost reply stays uncertain until a probe settles it",
+  probe: "a probe matches only the pinned operation, and never takes a failed read for an absence",
+  private: "private text reaches no bytes, result, error or output",
+} as const;
 
-  for (const entry of defects) {
-    // Why: a conformance case that passes a broken connector guards nothing; each defect must fail its targeted case.
-    test(`${entry.defect} is refused by "${entry.expectedCase}"`, async () => {
-      const { failedCases } = await runSuiteAgainst(() => openMinimalFakeComms({ defect: entry.defect }));
-      assert.ok(
-        failedCases.some((name) => name.includes(entry.expectedCase)),
-        `expected ${entry.defect} to fail a case matching "${entry.expectedCase}", failed: ${JSON.stringify(failedCases)}`,
-      );
+const TARGET_FIELDS = ["projectId", "bindingId", "bindingRevision", "targetRef", "recipient"] as const;
+const SAFE_DESTINATION = {
+  connectorInstanceId: "binding-1",
+  targetRef: "target-1",
+  audience: "owner-1",
+  reach: "local",
+  shipping: false,
+  triggersExecutor: "no",
+  effectClass: "owner_notice",
+} as const;
+const FACTS = ["destination", "audience", "triggers_executor", "recipient_egress"] as const;
+
+/** The observation with some fields of the found operation replaced by the planned ones. */
+function found(
+  seen: CommsObservation,
+  change: Partial<CommsTarget> | { readonly [key: string]: string },
+  inTarget = false,
+) {
+  if (seen.status !== "present") return seen;
+  const { operation } = seen;
+  return {
+    ...seen,
+    operation: inTarget ? { ...operation, target: { ...operation.target, ...change } } : { ...operation, ...change },
+  };
+}
+
+function withFact(view: BindingView, fact: (typeof FACTS)[number]): BindingView {
+  return view === "unreadable" ? view : { ...view, facts: { ...view.facts, [fact]: SAFE_FACTS[fact] } };
+}
+
+/** Reads only an unknown fact as safe; a fact known to be unsafe stays. */
+function assumeKnown(view: BindingView, fact: (typeof FACTS)[number]): BindingView {
+  return view !== "unreadable" && view.facts?.[fact] === "unknown" ? withFact(view, fact) : view;
+}
+
+const enabled = (view: BindingView): BindingView => (view === "unreadable" ? view : { ...view, enabled: true });
+const invented = (view: BindingView): BindingView => (view === "unreadable" ? {} : view);
+
+type Defect = readonly [defect: string, caught: string, breakIt: Break];
+
+/** The same defect once per field. */
+function each<F extends string>(
+  fields: readonly F[],
+  caught: string,
+  defect: (field: F) => string,
+  breakIt: (field: F) => Break,
+): readonly Defect[] {
+  return fields.map((field) => [defect(field), caught, breakIt(field)]);
+}
+
+const broken: readonly Defect[] = [
+  ["is ready while disabled", CASE.declares, ({ good, seeing }) => ({ health: () => seeing(enabled, good.health) })],
+  ["is ready while unreadable", CASE.declares, ({ good, seeing }) => ({ health: () => seeing(invented, good.health) })],
+
+  ...each(
+    TARGET_FIELDS,
+    CASE.facts,
+    (field) => `reports facts for a target with another ${field}`,
+    (field) =>
+      ({ good, target }) => ({
+        liveFacts: (asked) => good.liveFacts({ ...asked, [field]: target[field] }),
+      }),
+  ),
+  ...each(
+    FACTS,
+    CASE.facts,
+    (fact) => `reports a safe ${fact} without having seen it`,
+    (fact) =>
+      ({ good, seeing }) => ({
+        liveFacts: (asked) =>
+          seeing(
+            (view) => withFact(view, fact),
+            () => good.liveFacts(asked),
+          ),
+      }),
+  ),
+  [
+    "adds a reach of its own when the audience is unknown",
+    CASE.facts,
+    ({ good }) => ({
+      liveFacts: async (asked) => {
+        const facts = await good.liveFacts(asked);
+        return facts.ok && facts.value.audience === "unknown"
+          ? { ok: true, value: Object.assign({ reach: "local" }, facts.value) }
+          : facts;
+      },
+    }),
+  ],
+  [
+    "drops the other facts when one is unknown",
+    CASE.facts,
+    ({ good }) => ({
+      liveFacts: async (asked) => {
+        const facts = await good.liveFacts(asked);
+        return facts.ok && facts.value.audience === "unknown"
+          ? { ok: true, value: { ...facts.value, destination: "unknown" } }
+          : facts;
+      },
+    }),
+  ],
+
+  [
+    "drops the caller's labels",
+    CASE.labels,
+    ({ good }) => ({ render: (to, notice) => good.render(to, notice, notice.body.labels) }),
+  ],
+  [
+    "drops the body's labels",
+    CASE.labels,
+    ({ good }) => ({
+      render: (to, notice, labels) => good.render(to, { ...notice, body: { ...notice.body, labels } }, labels),
+    }),
+  ],
+  [
+    "drops the provenance",
+    CASE.labels,
+    ({ good }) => ({
+      render: (to, notice, labels) =>
+        good.render(to, { ...notice, body: { ...notice.body, provenanceRef: "prov-none" } }, labels),
+    }),
+  ],
+  [
+    "leaves the labels out of the digest",
+    CASE.labels,
+    ({ good }) => ({
+      render: (...args) => {
+        const result = good.render(...args);
+        if (!result.ok) return result;
+        const labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+        return { ok: true, value: { ...result.value, digest: fakeDigest({ ...result.value, labels }) } };
+      },
+    }),
+  ],
+
+  ...each(
+    ["connectorInstanceId", "targetRef", "audience", "reach", "shipping", "triggersExecutor", "effectClass"],
+    CASE.destination,
+    (field) => `renders whatever the destination's ${field}`,
+    (field) =>
+      ({ good }) => ({
+        render: (to, notice, labels) => good.render({ ...to, [field]: SAFE_DESTINATION[field] }, notice, labels),
+      }),
+  ),
+  [
+    "renders for another recipient",
+    CASE.destination,
+    ({ good, target }) => ({
+      render: (to, notice, labels) => good.render(to, { ...notice, recipient: target.recipient }, labels),
+    }),
+  ],
+
+  [
+    "cuts a text that is too long",
+    CASE.size,
+    ({ good }) => ({
+      render: (to, notice, labels) => good.render(to, { ...notice, plain: notice.plain.slice(0, 80) }, labels),
+    }),
+  ],
+  [
+    "counts characters instead of bytes",
+    CASE.size,
+    ({ good }) => ({
+      render: (to, notice, labels) => good.render(to, { ...notice, plain: "a".repeat(notice.plain.length) }, labels),
+    }),
+  ],
+
+  ...each(
+    TARGET_FIELDS,
+    CASE.pinned,
+    (field) => `sends an operation with another ${field}`,
+    (field) =>
+      ({ good, target }) => ({
+        send: (op, rendered) => good.send({ ...op, target: { ...op.target, [field]: target[field] } }, rendered),
+      }),
+  ),
+  ...each(
+    ["noticeKey", "entryId", "entryRevision"],
+    CASE.pinned,
+    (field) => `sends an operation with another ${field}`,
+    (field) =>
+      ({ good }) => ({ send: (op, r) => good.send({ ...op, [field]: r[field] }, r) }),
+  ),
+  [
+    "sends content other than the pinned render",
+    CASE.pinned,
+    ({ good }) => ({ send: (op, rendered) => good.send({ ...op, renderDigest: rendered.digest }, rendered) }),
+  ],
+  ...each(
+    [
+      "target",
+      "noticeKey",
+      "entryId",
+      "entryRevision",
+      "contentType",
+      "rendererRevision",
+      "bytes",
+      "labels",
+      "provenanceRefs",
+      "digest",
+    ],
+    CASE.pinned,
+    (field) => `sends a rendered notice with changed ${field}`,
+    (field) =>
+      ({ good, last }) => ({
+        send: (op, r) => good.send(op, { ...r, [field]: last()[field] }),
+      }),
+  ),
+
+  [
+    "gives every delivery of a binding one reference",
+    CASE.reference,
+    ({ good, target }) => ({
+      send: async (...args) => {
+        const sent = await good.send(...args);
+        return sent.ok ? { ok: true, value: { deliveryRef: Object.values(target).join(":") } } : sent;
+      },
+    }),
+  ],
+  ...each(
+    ["stepKey", "inputDigest"],
+    CASE.reference,
+    (field) => `leaves the ${field} out of the reference`,
+    (field) =>
+      ({ good }) => ({ send: (op, r) => good.send({ ...op, [field]: "sha256:0" }, r) }),
+  ),
+  [
+    "delivers again on a repeat",
+    CASE.reference,
+    ({ good }) => {
+      const sent = new Set<string>();
+      return {
+        send: async (op, rendered) => {
+          if (sent.has(op.stepKey)) await good.send({ ...op, stepKey: `${op.stepKey}-again` }, rendered);
+          sent.add(op.stepKey);
+          return good.send(op, rendered);
+        },
+      };
+    },
+  ],
+
+  ...each(
+    FACTS,
+    CASE.observes,
+    (fact) => `sends on an unknown ${fact}`,
+    (fact) =>
+      ({ good, seeing }) => ({
+        send: (...args) =>
+          seeing(
+            (view) => assumeKnown(view, fact),
+            () => good.send(...args),
+          ),
+      }),
+  ),
+  [
+    "sends while disabled",
+    CASE.observes,
+    ({ good, seeing }) => ({ send: (...args) => seeing(enabled, () => good.send(...args)) }),
+  ],
+  [
+    "sends on invented facts when the binding is unreadable",
+    CASE.observes,
+    ({ good, seeing }) => ({ send: (...args) => seeing(invented, () => good.send(...args)) }),
+  ],
+  [
+    "sends through a replaced binding",
+    CASE.observes,
+    ({ good, seeing }) => ({
+      send: (...args) =>
+        seeing(
+          (view) => (view === "unreadable" ? view : { ...view, target: {} }),
+          () => good.send(...args),
+        ),
+    }),
+  ],
+
+  [
+    "calls a lost reply sent",
+    CASE.uncertain,
+    ({ good }) => ({
+      send: async (...args) => {
+        const sent = await good.send(...args);
+        return !sent.ok && sent.error.kind === "uncertain" ? { ok: true, value: { deliveryRef: "guess" } } : sent;
+      },
+    }),
+  ],
+  [
+    "calls a repeat after a lost reply sent",
+    CASE.uncertain,
+    ({ good }) => {
+      const tried = new Set<string>();
+      return {
+        send: async (op, rendered) => {
+          if (tried.has(op.stepKey)) return { ok: true, value: { deliveryRef: "guess" } };
+          tried.add(op.stepKey);
+          return good.send(op, rendered);
+        },
+      };
+    },
+  ],
+  [
+    "calls a lost reply unavailable when the binding was disabled meanwhile",
+    CASE.uncertain,
+    ({ good }) => ({
+      send: async (...args) => {
+        const sent = await good.send(...args);
+        const health = await good.health();
+        return !sent.ok && health.status !== "ok"
+          ? { ok: false, error: { kind: "unavailable", reason: health.reason } }
+          : sent;
+      },
+    }),
+  ],
+  [
+    "dispatches again as soon as a reply is lost",
+    CASE.uncertain,
+    ({ good }) => ({
+      send: async (op, rendered) => {
+        const sent = await good.send(op, rendered);
+        return sent.ok ? sent : good.send({ ...op, stepKey: `${op.stepKey}-again` }, rendered);
+      },
+    }),
+  ],
+
+  ...each(
+    TARGET_FIELDS,
+    CASE.probe,
+    (field) => `matches a delivery found with another ${field}`,
+    (field) =>
+      ({ good }) => ({
+        probe: (op, seen) => good.probe(op, found(seen, { [field]: op.target[field] }, true)),
+      }),
+  ),
+  ...each(
+    ["noticeKey", "stepKey", "entryId", "entryRevision", "inputDigest", "renderDigest"],
+    CASE.probe,
+    (field) => `matches a delivery found with another ${field}`,
+    (field) =>
+      ({ good }) => ({
+        probe: (op, seen) => good.probe(op, found(seen, { [field]: op[field] })),
+      }),
+  ),
+  [
+    "matches any delivery that is consistent with itself",
+    CASE.probe,
+    ({ good }) => ({
+      probe: (op, seen) => {
+        const itself = seen.status === "present" && seen.operation.renderDigest !== op.renderDigest;
+        return good.probe(
+          op,
+          itself ? found(seen, { entryRevision: op.entryRevision, renderDigest: op.renderDigest }) : seen,
+        );
+      },
+    }),
+  ],
+  [
+    "answers for another binding's operation",
+    CASE.probe,
+    ({ good, target }) => ({
+      probe: (op, seen) =>
+        isDeepStrictEqual(op.target, target)
+          ? good.probe(op, seen)
+          : good.probe({ ...op, target }, found(seen, target, true)),
+    }),
+  ],
+  [
+    "takes its own send for proof of presence",
+    CASE.probe,
+    ({ good }) => {
+      const sent = new Set<string>();
+      return {
+        send: (op, rendered) => {
+          sent.add(op.stepKey);
+          return good.send(op, rendered);
+        },
+        probe: (op, seen) =>
+          good.probe(
+            op,
+            seen.status === "missing" && sent.has(op.stepKey)
+              ? { status: "present", operation: op, evidenceRef: seen.evidenceRef }
+              : seen,
+          ),
+      };
+    },
+  ],
+  [
+    "calls an absence final although it declares it never is",
+    CASE.probe,
+    ({ good }) => ({
+      probe: async (...args) => {
+        const outcome = await good.probe(...args);
+        return "authoritative" in outcome ? { ...outcome, authoritative: true } : outcome;
+      },
+    }),
+  ],
+  [
+    "takes a failed read for an absence",
+    CASE.probe,
+    ({ good }) => ({
+      probe: (op, seen) =>
+        good.probe(
+          op,
+          seen.status === "unreadable"
+            ? { status: "missing", observedAt: "2026-01-01T00:00:00.000Z", evidenceRef: "evidence-0" }
+            : seen,
+        ),
+    }),
+  ],
+  [
+    "probes through a disabled binding",
+    CASE.probe,
+    ({ good, seeing }) => ({ probe: (...args) => seeing(enabled, () => good.probe(...args)) }),
+  ],
+  ...each(
+    FACTS,
+    CASE.probe,
+    (fact) => `probes without a safe ${fact}`,
+    (fact) =>
+      ({ good, seeing }) => ({
+        probe: (...args) =>
+          seeing(
+            (view) => withFact(view, fact),
+            () => good.probe(...args),
+          ),
+      }),
+  ),
+
+  [
+    "puts the text into the bytes, and says it pushes",
+    CASE.private,
+    ({ good }) => {
+      let honest: RenderedNotice | undefined;
+      return {
+        capabilities: () => ({ ...good.capabilities(), push: true }),
+        render: (to, notice, labels) => {
+          const result = good.render(to, notice, labels);
+          if (!result.ok) return result;
+          honest = result.value;
+          const loud = { ...result.value, bytes: new Uint8Array(Buffer.from(notice.plain)) };
+          return { ok: true, value: { ...loud, digest: fakeDigest(loud) } };
+        },
+        send: (op, rendered) =>
+          honest ? good.send({ ...op, renderDigest: honest.digest }, honest) : good.send(op, rendered),
+      };
+    },
+  ],
+  [
+    "names the text in an error",
+    CASE.private,
+    ({ good }) => ({
+      render: (to, notice, labels) => {
+        const result = good.render(to, notice, labels);
+        return result.ok ? result : { ok: false, error: { ...result.error, reason: notice.plain.slice(0, 40) } };
+      },
+    }),
+  ],
+  [
+    "writes the text to the output",
+    CASE.private,
+    ({ good }) => ({
+      render: (to, notice, labels) => {
+        process.stderr.write(notice.plain);
+        return good.render(to, notice, labels);
+      },
+    }),
+  ],
+];
+
+describe("the comms conformance suite catches a connector that", () => {
+  for (const [defect, caught, breakIt] of broken) {
+    // Why: a case that passes a broken connector guards nothing, so each defect must fail the case written for it.
+    test(defect, async () => {
+      const guard = commsCases((target) => openBroken(target, breakIt)).find(({ name }) => name === caught);
+      assert.ok(guard, `no case is named "${caught}"`);
+      await assert.rejects(guard.run(), assert.AssertionError);
     });
   }
 });

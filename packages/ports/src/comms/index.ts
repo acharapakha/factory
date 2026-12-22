@@ -1,27 +1,26 @@
-// The comms effect port: owner channel capability declaration, readiness, uncached boundary
-// facts, destination-aware notice rendering with monotonic label joining, idempotent delivery,
-// and observation-backed reconciliation probes.
-// No imports: ports have no runtime dependencies.
+// The comms port: delivers one owner notice through one channel binding.
+// The caller holds the durable operation and hands all of it to `send` and to `probe`, so a connector
+// remembers nothing between calls and a restart changes no answer.
+// No imports: ports have no runtime dependencies. Wire values are spelled out structurally, except the
+// notice body, which is a slot the feature and each connector bind to the generated contract type.
 
-/** Canonical SHA-256 digest (`sha256:` followed by 64 lowercase hex digits). */
-export type Sha256Digest = `sha256:${string}`;
+/** A SHA-256 digest: `sha256:` and 64 lower-case hex digits. */
+export type CommsDigest = `sha256:${string}`;
 
-/** ASCII opaque identifier grammar matching `urn:factory:common:Id:1`. */
-export const COMMS_ID = /^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/;
-
-/** Lowercase field and safe reason-code grammar matching `EffectDeclaration` code tokens. */
+/** A code that names a cause and carries no content. */
 export const COMMS_REASON_CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
-/** Probe failure code grammar matching `urn:factory:effects:ProbeFailure:1`. */
-export const COMMS_PROBE_FAILURE_CODE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
-
-/** Canonical SHA-256 digest grammar matching `urn:factory:common:Digest:1`. */
-export const SHA256_DIGEST = /^sha256:[0-9a-f]{64}$/;
-
-/** Canonical UTC instant grammar matching `urn:factory:common:Instant:1`. */
-export const INSTANT_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-
-/** Closed set of safe connector failure kinds; none carries content or credentials. */
+/**
+ * Why a call failed.
+ * - `unsupported`: the notice or destination is not one this channel can carry.
+ * - `unavailable`: the binding is disabled or could not be read.
+ * - `too_large`: the complete plain text exceeds `maxBytes`. It is never cut.
+ * - `audience_changed`: the recipient or a boundary fact is not proven safe.
+ * - `conflict`: a value differs from the pinned operation or from the binding.
+ * - `uncertain`: the notice may have been sent. Only a probe settles it.
+ *
+ * Every kind except `uncertain` says that this call sent nothing.
+ */
 export const COMMS_ERROR_KINDS = [
   "unsupported",
   "unavailable",
@@ -31,99 +30,49 @@ export const COMMS_ERROR_KINDS = [
   "uncertain",
 ] as const;
 
-export type CommsErrorKind = (typeof COMMS_ERROR_KINDS)[number];
+/** A failure without content: `reason` matches {@link COMMS_REASON_CODE}. */
+export interface CommsError {
+  readonly kind: (typeof COMMS_ERROR_KINDS)[number];
+  readonly reason: string;
+}
 
-/** Additional binding-resolution failure codes supplied by the channel resolver. */
-export const COMMS_RESOLVER_REASONS = ["no_binding", "connector_disabled"] as const;
-
-export type CommsResolverReason = (typeof COMMS_RESOLVER_REASONS)[number];
-
-/** Closed set of `DeskBody` discriminator tags carried inside a notice presentation. */
-export const DESK_BODY_VARIANTS = [
-  "notice",
-  "question",
-  "prompt",
-  "response",
-  "answer",
-  "draft",
-  "steer",
-  "approval",
-  "human_step",
-  "report",
-] as const;
-
-export type CommsDeskBodyVariant = (typeof DESK_BODY_VARIANTS)[number];
+/** The same shape as kernel's `Result`; ports have no runtime dependencies, so it is spelled out here. */
+export type CommsResult<T> =
+  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: CommsError };
 
 export type CommsReach = "local" | "project_inert" | "project_active" | "outside";
-export type CommsTier = "T0" | "T1" | "T2" | "T3";
-export type CommsLiveFactName = "audience" | "triggers_executor" | "integrations" | "recipient_egress";
 
-/** Structural mirror of `urn:factory:security:EffectDeclaration:1` for owner notice delivery. */
+/** What a connector declares for owner notices, in the shape of the contract's `EffectDeclaration`. */
 export interface CommsEffectDeclaration {
   readonly effectClass: "owner_notice";
+  readonly tier: "T0" | "T1" | "T2" | "T3";
   readonly reach_floor: CommsReach;
   readonly shipping: boolean;
   readonly caller_controlled: string[];
-  readonly live_facts: CommsLiveFactName[];
-  readonly triggers_executor: {
-    readonly probe: string;
-    readonly on_unknown: "project_active" | "outside";
-  };
+  readonly live_facts: string[];
+  readonly triggers_executor: { readonly probe: string; readonly on_unknown: "project_active" | "outside" };
   readonly probe: string;
   readonly absenceAuthoritativeAfter: string;
-  readonly tier: CommsTier;
 }
 
-/** Declared transport capabilities, plain-detail byte limit, and effect declaration of a comms connector. */
+/** What the channel can show. A flag that is false means the caller relies on the plain text instead. */
 export interface CommsCapabilities {
   readonly port: "comms";
+  /** The connector's unit name. */
   readonly connectorId: string;
   readonly buttons: boolean;
   readonly threads: boolean;
   readonly richContent: boolean;
   readonly push: boolean;
+  /** The most UTF-8 bytes of plain text one notice may have. */
   readonly maxBytes: number;
   readonly effect: CommsEffectDeclaration;
 }
 
-/** Readiness check outcome; `reason` is a safe ASCII code and never carries content or secrets. */
+/** Whether a notice could be sent now. `reason` matches {@link COMMS_REASON_CODE}. */
 export type CommsHealth = { readonly status: "ok" } | { readonly status: "unavailable"; readonly reason: string };
 
-/** Content-free failure value for comms operations. */
-export interface CommsError {
-  readonly kind: CommsErrorKind;
-  /** Optional safe code (`COMMS_REASON_CODE`), never user text or secret material. */
-  readonly reason?: string;
-}
-
-/** Result shape matching kernel's `Result`, spelled out without runtime dependencies. */
-export type CommsResult<T> =
-  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: CommsError };
-
-/** An observed fact value, or `"unknown"` when the check timed out or could not be verified. */
-export type CommsFact<T> = T | "unknown";
-
-/** Structural mirror of a triggered execution or forwarding path for reach evaluation. */
-export interface CommsTriggeredPath {
-  readonly listedRunner: CommsFact<boolean>;
-  readonly probeCurrent: CommsFact<boolean>;
-  readonly destinationsInside: CommsFact<boolean>;
-}
-
-/**
- * Uncached live target facts matching the policy `LiveFacts` input without importing a domain.
- * Contains boundary and audience observations, never a connector-supplied `reach`.
- */
-export interface CommsLiveFacts {
-  readonly destination: CommsFact<"inside" | "outside">;
-  readonly audience?: CommsFact<"project" | "wider">;
-  readonly triggers_executor?: CommsFact<readonly CommsTriggeredPath[]>;
-  readonly integrations?: CommsFact<readonly CommsTriggeredPath[]>;
-  readonly recipient_egress?: CommsFact<boolean>;
-  readonly reach?: never;
-}
-
-/** Scoped channel binding target inspected by `liveFacts(target)`. */
+/** One revision of one channel binding, and the owner it reaches. */
 export interface CommsTarget {
   readonly projectId: string;
   readonly bindingId: string;
@@ -132,7 +81,27 @@ export interface CommsTarget {
   readonly recipient: string;
 }
 
-/** Resolved destination matching `urn:factory:common:Destination:1`. */
+/** An observed value, or `unknown` when it could not be read. */
+export type CommsFact<T> = T | "unknown";
+
+/** One path a delivery triggers, forwarding included. */
+export interface CommsTriggeredPath {
+  readonly listedRunner: CommsFact<boolean>;
+  readonly probeCurrent: CommsFact<boolean>;
+  readonly destinationsInside: CommsFact<boolean>;
+}
+
+/** What was observed about a target just now. Policy computes reach from it; a connector never does. */
+export interface CommsLiveFacts {
+  readonly destination: CommsFact<"inside" | "outside">;
+  readonly audience: CommsFact<"project" | "wider">;
+  /** Empty when a delivery triggers nothing. */
+  readonly triggers_executor: CommsFact<readonly CommsTriggeredPath[]>;
+  /** Whether the recipient's context can send content on. */
+  readonly recipient_egress: CommsFact<boolean>;
+}
+
+/** The destination policy approved, in the shape of the contract's `Destination`. */
 export interface CommsDestination {
   readonly effectClass: string;
   readonly connectorInstanceId?: string;
@@ -145,15 +114,7 @@ export interface CommsDestination {
   readonly checkedAt: string;
 }
 
-/** Input label view accepting both mutable contract `Labels` and `readonly` source arrays. */
-export interface CommsLabelsInput {
-  readonly untrusted: boolean;
-  readonly sensitive: boolean;
-  readonly uSources: readonly string[];
-  readonly sSources: readonly string[];
-}
-
-/** Monotonic integrity and confidentiality labels matching `urn:factory:common:Labels:1`. */
+/** Integrity and confidentiality labels with their sources, in the shape of the contract's `Labels`. */
 export interface CommsLabels {
   readonly untrusted: boolean;
   readonly sensitive: boolean;
@@ -161,105 +122,53 @@ export interface CommsLabels {
   readonly sSources: string[];
 }
 
-/** Structural mirror of `urn:factory:common:Ref:1` for `Content` envelopes. */
-export interface CommsRef {
-  readonly projectId: string;
-  readonly kind: string;
-  readonly id: string;
-  readonly revision?: string;
-  readonly digest?: Sha256Digest;
-  readonly schemaId: string;
-  readonly labels: CommsLabelsInput;
-  readonly provenanceRef: string;
-  readonly released?: string;
-}
-
-/** Structural mirror of `Content<T, S>` from `contracts`. */
-export interface CommsContent<T, S extends string = string> {
-  readonly schemaId: S;
-  readonly value:
-    | { readonly variant: "inline"; readonly data: T }
-    | { readonly variant: "ref"; readonly ref: CommsRef };
-  readonly labels: CommsLabelsInput;
-  readonly provenanceRef: string;
-  readonly disclosureScopeRef: string;
-  readonly released?: string;
-}
-
-/** Structural discriminator constraint on `DeskBody`. Callers bind `B` to `contracts`'s `DeskBody`. */
-export interface CommsStructuredBody {
-  readonly variant: CommsDeskBodyVariant;
-}
-
-/** Structured desk body paired with its complete plain-text fallback. */
-export interface CommsPresentation<B extends CommsStructuredBody = CommsStructuredBody> {
-  readonly structured: B;
+/** One desk entry revision to announce. */
+export interface CommsNotice<Body> {
+  readonly recipient: string;
+  readonly noticeKey: string;
+  readonly entryId: string;
+  readonly entryRevision: string;
+  /** The structured content in its labelled envelope. */
+  readonly body: Body;
+  /** The complete plain-text equivalent of the body. */
   readonly plain: string;
 }
 
-/** One owner-bound notice to render for a channel destination. */
-export interface CommsNotice<B extends CommsStructuredBody = CommsStructuredBody> {
-  readonly recipient: string;
+/** The exact bytes to send, bound to what they are for and to every label they carry. */
+export interface RenderedNotice {
+  readonly target: CommsTarget;
   readonly noticeKey: string;
   readonly entryId: string;
-  readonly revision: string;
-  readonly body: CommsContent<CommsPresentation<B>>;
-}
-
-/** Exact transport representation, media type, renderer revision, byte digest and joined labels. */
-export interface RenderedNotice {
-  readonly entryId: string;
-  readonly revision: string;
-  readonly targetRef: string;
-  readonly audience: string;
+  readonly entryRevision: string;
   readonly contentType: string;
   readonly rendererRevision: string;
   readonly bytes: Uint8Array;
-  readonly digest: Sha256Digest;
   readonly labels: CommsLabels;
   readonly provenanceRefs: readonly string[];
+  /** Covers every other field, so changed labels are as visible as changed bytes. */
+  readonly digest: CommsDigest;
 }
 
-/** Input to `send(...)` for one keyed delivery step. */
-export interface CommsSendInput {
-  readonly recipient: string;
+/** One delivery as the caller pinned it before the first send. It never changes afterwards. */
+export interface CommsOperation {
+  readonly target: CommsTarget;
   readonly noticeKey: string;
   readonly stepKey: string;
-  readonly rendered: RenderedNotice;
-  readonly inputDigest: Sha256Digest;
+  readonly entryId: string;
+  readonly entryRevision: string;
+  readonly inputDigest: CommsDigest;
+  /** The `digest` of the {@link RenderedNotice}. */
+  readonly renderDigest: CommsDigest;
 }
 
-/** Delivery reference returned by `send(...)`. */
-export interface CommsSendReceipt {
-  readonly deliveryRef: string;
-}
-
-/**
- * Fresh scoped observation supplied by the broker from the protected desk entry and destination
- * plan so a pull-only connector needs no database grant and never trusts a cached render.
- */
-export type CommsProbeObservation =
+/** What the caller just read at the target. `operation` is what was found there, not what was planned. */
+export type CommsObservation =
   | {
       readonly status: "present";
-      readonly bindingId: string;
-      readonly bindingRevision: string;
-      readonly targetRef: string;
-      readonly recipient: string;
-      readonly noticeKey: string;
-      readonly stepKey: string;
-      readonly entryId: string;
-      readonly revision: string;
-      readonly renderDigest: Sha256Digest;
-      readonly inputDigest: Sha256Digest;
-      readonly observedAt: string;
-      readonly evidenceRef: string;
-      readonly differenceRef?: string;
-    }
-  | {
-      readonly status: "missing";
-      readonly observedAt: string;
+      readonly operation: CommsOperation;
       readonly evidenceRef: string;
     }
+  | { readonly status: "missing"; readonly observedAt: string; readonly evidenceRef: string }
   | {
       readonly status: "unreadable";
       readonly code: string;
@@ -267,50 +176,40 @@ export type CommsProbeObservation =
       readonly observationRef?: string;
     };
 
-/** Input to `probe(...)` for reconciling or verifying actual target availability. */
-export interface CommsProbeInput {
-  readonly recipient: string;
-  readonly noticeKey: string;
-  readonly stepKey: string;
-  readonly inputDigest: Sha256Digest;
-  readonly observation: CommsProbeObservation;
-}
-
-/** Structural mirror of `urn:factory:effects:ProbeResult:1`. */
-export type CommsProbeResult =
+/** The contract's `ProbeResult`, or its `ProbeFailure` when nothing could be established. */
+export type CommsProbeOutcome =
   | {
       readonly variant: "absent";
       readonly authoritative: boolean;
       readonly observedAt: string;
       readonly evidenceRef: string;
     }
-  | {
-      readonly variant: "present_matching";
-      readonly targetRef: string;
-      readonly evidenceRef: string;
-    }
-  | {
-      readonly variant: "present_conflicting";
-      readonly targetRef: string;
-      readonly differenceRef: string;
-    };
+  | { readonly variant: "present_matching"; readonly targetRef: string; readonly evidenceRef: string }
+  | { readonly variant: "present_conflicting"; readonly targetRef: string; readonly differenceRef: string }
+  | { readonly code: string; readonly retryable: boolean; readonly observationRef?: string };
 
-/** Structural mirror of `urn:factory:effects:ProbeFailure:1`. */
-export interface CommsProbeFailure {
-  readonly code: string;
-  readonly retryable: boolean;
-  readonly observationRef?: string;
-}
-
-/** Outcome of `probe(...)`: either a `ProbeResult` variant or a `ProbeFailure`. */
-export type CommsProbeOutcome = CommsProbeResult | CommsProbeFailure;
-
-/** Replaceable owner communication channel effect port. */
-export interface Comms<B extends CommsStructuredBody = CommsStructuredBody> {
+/** One channel binding. */
+export interface Comms<Body> {
   capabilities(): CommsCapabilities;
   health(): Promise<CommsHealth>;
+  /** Observes the target now. Refuses a target that is not this binding; reports unsafe facts as they are. */
   liveFacts(target: CommsTarget): Promise<CommsResult<CommsLiveFacts>>;
-  render(destination: CommsDestination, body: CommsNotice<B>, labels: CommsLabelsInput): CommsResult<RenderedNotice>;
-  send(input: CommsSendInput): Promise<CommsResult<CommsSendReceipt>>;
-  probe(input: CommsProbeInput): Promise<CommsProbeOutcome>;
+  /**
+   * Builds the bytes for an inert destination of this binding. `labels` covers the plain text and is joined
+   * with the body's own: labels, sources and provenance are only ever added. The bytes never hold text labelled
+   * untrusted or sensitive, since a channel may show them unasked.
+   */
+  render(destination: CommsDestination, notice: CommsNotice<Body>, labels: CommsLabels): CommsResult<RenderedNotice>;
+  /**
+   * Observes the binding again, then sends only if every fact is proven safe and `rendered` is what `operation`
+   * pinned. The reference depends on the whole operation: the same operation gives the same reference and
+   * one delivery. After `uncertain`, probe; sending again does not settle it.
+   */
+  send(operation: CommsOperation, rendered: RenderedNotice): Promise<CommsResult<{ readonly deliveryRef: string }>>;
+  /**
+   * Compares a fresh observation with the pinned operation. `present_matching` needs every field equal and carries
+   * the reference `send` gives. An observation that failed, or a binding that is no longer safe, is a failure
+   * and never an absence.
+   */
+  probe(operation: CommsOperation, observation: CommsObservation): Promise<CommsProbeOutcome>;
 }
