@@ -4,10 +4,21 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { writeFixtureCatalogue } from "./catalogue.ts";
 
 const PACKAGE = join(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "src/cli.ts");
@@ -45,4 +56,185 @@ test("C6 refuses a symlinked declaration and a symlinked declarations folder", (
     rmSync(dir, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
   }
+});
+
+function catalogueFixture(): string {
+  const root = mkdtempSync(join(tmpdir(), "boundaries-c6-"));
+  cpSync(join(PACKAGE, "fixtures/clean"), root, { recursive: true });
+  writeFixtureCatalogue(root);
+  return root;
+}
+
+// Why: matching charters can be checked from published data alone, and pending names grant no rights.
+test("C6 reports conformance by feature and lists pending names separately", (t) => {
+  const root = catalogueFixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  rmSync(join(root, TEMPORAL), { recursive: true });
+  const run = c6(root);
+  assert.equal(run.status, 0, run.stdout);
+  assert.match(run.stdout, /^C6 flow passed$/m);
+  assert.match(run.stdout, /^C6 session passed$/m);
+  assert.match(run.stdout, /^C6 pending: flow\.future$/m);
+});
+
+// Why: a broken catalogue must never silently switch the gate back to source declarations.
+test("C6 rejects a malformed catalogue even with valid YAML", (t) => {
+  const root = catalogueFixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(
+    join(root, "packages/contracts/documents/catalogue.json"),
+    '{"version":1,"pending":[],"declarations":[{}]}',
+  );
+  const run = c6(root);
+  assert.equal(run.status, 1);
+  assert.match(run.stdout, /^C6 contracts-unreadable packages\/contracts\/documents\/catalogue.json:/m);
+});
+
+// Why: a missing reverse call belongs to the caller even when the finding points at the catalogue.
+test("C6 attributes a catalogue caller mismatch to its feature", (t) => {
+  const root = catalogueFixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  rmSync(join(root, TEMPORAL), { recursive: true });
+  const file = join(root, "packages/contracts/documents/catalogue.json");
+  writeFileSync(file, readFileSync(file, "utf8").replace("flow.FlowWorkflow", "flow.OtherWorkflow"));
+  const run = c6(root);
+  assert.equal(run.status, 1);
+  assert.match(run.stdout, /^C6 flow failed: caller-not-authorized, undeclared-caller$/m);
+  assert.match(run.stdout, /^C6 session passed$/m);
+});
+
+// Why: a keys file alone proves no URN.
+test("C6 rejects missing settings references", (t) => {
+  const root = catalogueFixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const contracts = join(root, "packages/contracts");
+  mkdirSync(join(contracts, "settings"));
+  writeFileSync(join(contracts, "settings/keys.yaml"), "keys: []");
+  const input = join(contracts, "schemas/flow/Greeting.schema.yaml");
+  const id = "urn:factory:settings:SettingsApplyPoint:1";
+  writeFileSync(input, `${readFileSync(input, "utf8")}  point: { $ref: "${id}" }\n`);
+  const missing = c6(root);
+  assert.equal(missing.status, 1, missing.stdout);
+  assert.match(missing.stdout, /C6 open-input .*SettingsApplyPoint:1, which no schema declares/);
+});
+
+// Each generated schema gets its own input so the gate reports every unreadable shape in one run.
+test("C6 follows every generated settings schema and checks published map values", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "boundaries-settings-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "pnpm-workspace.yaml"), "packages: ['apps/*', 'packages/*']");
+  const contracts = join(root, "packages/contracts");
+  mkdirSync(join(contracts, "documents"), { recursive: true });
+  const source = join(PACKAGE, "../contracts");
+  for (const part of ["package.json", "schemas/common", "generated/schemas/settings"])
+    cpSync(join(source, part), join(contracts, part), { recursive: true });
+  const generated = join(contracts, "generated/schemas/settings");
+  const files = readdirSync(generated);
+  assert.ok(files.includes("SettingsWriteCommand.schema.json"));
+  const declarations = files.map((file) => {
+    const { $id, title } = JSON.parse(readFileSync(join(generated, file), "utf8")) as { $id: string; title: string };
+    const input = `urn:fixture:flow:${title}Input:1`;
+    writeFileSync(
+      join(contracts, `schemas/${title}Input.schema.yaml`),
+      JSON.stringify({
+        $id: input,
+        type: "object",
+        additionalProperties: false,
+        properties: { value: { $ref: $id } },
+      }),
+    );
+    return {
+      id: `flow.${title}.v1`,
+      kind: "activity",
+      execution: "control",
+      owner: "flow",
+      callers: ["flow.FlowWorkflow"],
+      input,
+    };
+  });
+  writeFileSync(join(contracts, "documents/catalogue.json"), JSON.stringify({ version: 1, declarations, pending: [] }));
+  const run = c6(root);
+  assert.equal(run.status, 0, run.stdout);
+  const values = join(generated, "SettingsValues.schema.json");
+  const data = JSON.parse(readFileSync(values, "utf8")) as {
+    properties: Record<string, { patternProperties?: Record<string, unknown> }>;
+  };
+  const patterns = Object.values(data.properties).find((p) => p.patternProperties)?.patternProperties;
+  assert.ok(patterns);
+  for (const pattern of Object.keys(patterns)) patterns[pattern] = {};
+  writeFileSync(values, JSON.stringify(data));
+  assert.match(c6(root).stdout, /^C6 open-input .*flow\.SettingsValues\.v1.*map whose values/m);
+});
+
+test("C6 refuses an absent contracts unit even without feature charters", (t) => {
+  const root = catalogueFixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const folder of readdirSync(join(root, "packages")))
+    if (folder === "contracts" || folder.startsWith("feature-"))
+      rmSync(join(root, "packages", folder), { recursive: true });
+  const run = c6(root);
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stdout, /^C6 contracts-unreadable packages\/contracts:/m);
+});
+
+test("workspace discovery refuses a linked contracts unit or a charter without its manifest", (t) => {
+  const root = catalogueFixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const contracts = join(root, "packages/contracts");
+  renameSync(contracts, join(root, "saved"));
+  symlinkSync(join(root, "saved"), contracts);
+  assert.match(c6(root).stdout, /^C6 unavailable: packages\/contracts is a symlink/m);
+  rmSync(contracts);
+  renameSync(join(root, "saved"), contracts);
+  rmSync(join(contracts, "package.json"));
+  assert.match(c6(root).stdout, /^C6 unavailable: packages\/contracts has a CHARTER.md but no package.json/m);
+});
+
+test("C6 requires the catalogue even after the generator folder is gone", (t) => {
+  const root = catalogueFixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const contracts = join(root, "packages/contracts");
+  cpSync(join(PACKAGE, "../contracts/package.json"), join(contracts, "package.json"));
+  rmSync(join(contracts, "documents"), { recursive: true });
+  const run = c6(root);
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stdout, /^C6 contracts-unreadable packages\/contracts\/documents/m);
+});
+
+test("C6 requires explicit opt-in from a source-only fixture", (t) => {
+  const root = catalogueFixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const contracts = join(root, "packages/contracts");
+  rmSync(join(contracts, "documents"), { recursive: true });
+  assert.equal(c6(root).status, 0);
+  writeFileSync(join(contracts, "package.json"), JSON.stringify({ name: "@fixture/contracts" }));
+  assert.equal(c6(root).status, 1);
+  writeFileSync(join(contracts, "package.json"), JSON.stringify({ name: "contracts", sourceOnlyFixture: true }));
+  assert.equal(c6(root).status, 1);
+});
+
+test("C6 rejects a catalogue that omits an edited caller", (t) => {
+  const root = catalogueFixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, TEMPORAL, "activities/flow.greet.v1.yaml");
+  writeFileSync(file, readFileSync(file, "utf8").replace("flow.FlowWorkflow", "flow.OtherWorkflow"));
+  const run = c6(root);
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stdout, /^C6 contracts-unreadable .*catalogue.*stale/m);
+});
+
+test("C6 marks both feature charters when their caller families collide", (t) => {
+  const root = catalogueFixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const name of ["a-1", "a1"]) {
+    const dir = join(root, "packages", `feature-${name}`);
+    mkdirSync(dir);
+    writeFileSync(join(dir, "package.json"), "{}");
+    const charter = readFileSync(join(root, "packages/feature-pipeline/CHARTER.md"), "utf8");
+    writeFileSync(join(dir, "CHARTER.md"), charter.replaceAll("pipeline", name));
+  }
+  const run = c6(root);
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stdout, /^C6 a-1 failed: contracts-unreadable$/m);
+  assert.match(run.stdout, /^C6 a1 failed: contracts-unreadable$/m);
 });

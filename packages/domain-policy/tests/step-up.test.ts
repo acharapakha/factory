@@ -40,12 +40,17 @@ function run(state: StepUpState, events: readonly StepUpEvent[]): StepUpState {
 }
 
 // Why: a code authorizes exactly one approval: only a valid code, in a time step never used before, for the digest
-// the owner is shown, verifies, and the caller learns which time step to mark used.
+// the owner is shown, verifies, records when it verified, and tells the caller which time step to mark used.
 test("a valid unused code for the approval's digest verifies and names its time step", () => {
   assert.equal(issued.tag, "issued");
   const next = stepUpTransition(issued, code());
   assert.ok(next.ok);
-  assert.equal(next.value.state.tag, "verified");
+  assert.deepEqual(next.value.state, {
+    tag: "verified",
+    challenge: issued.challenge,
+    timeStep: 100,
+    verifiedAt: at(1000),
+  });
   assert.deepEqual(next.value.effects, [
     { kind: "step_up_verified", challengeId: "ch-1", approvalId: "ap-1", timeStep: 100 },
   ]);
@@ -198,4 +203,40 @@ test("a lock holds when its time cannot be read; a challenge needs a digest and 
   assert.throws(() => issueChallenge({ ...input, issuedAt: Number.NaN as Instant }), RangeError);
   for (const field of ["aggregateDigest", "challengeId", "approvalId"])
     assert.throws(() => issueChallenge({ ...input, [field]: "" }), RangeError, field);
+});
+
+// Why: a live clock on `event.at` must be read once per decision, or separate reads can admit an out-of-window code or
+// record a verification time different from the instant checked.
+test("stepUpTransition reads the submission time once per decision", () => {
+  const from1000 = issueChallenge({
+    challengeId: "ch-2",
+    approvalId: "ap-1",
+    aggregateDigest: DIGEST,
+    issuedAt: at(1000),
+  });
+  const timed = (readings: readonly Instant[]): StepUpEvent => {
+    let i = 0;
+    return {
+      type: "code_submitted",
+      get at(): Instant {
+        return readings[i++] ?? at(999);
+      },
+      codeValid: true,
+      timeStep: 100,
+      timeStepUsed: false,
+      expectedDigest: DIGEST,
+    };
+  };
+  const splitOut = stepUpTransition(from1000, timed([at(1000 + STEP_UP_TTL_MS), at(1000 + STEP_UP_TTL_MS), at(999)]));
+  assert.ok(!splitOut.ok);
+  assert.equal(splitOut.error.rejected, "challenge_expired");
+
+  const validThenExpired = stepUpTransition(from1000, timed([at(2000), at(1000 + STEP_UP_TTL_MS)]));
+  assert.ok(validThenExpired.ok);
+  assert.deepEqual(validThenExpired.value.state, {
+    tag: "verified",
+    challenge: from1000.challenge,
+    timeStep: 100,
+    verifiedAt: at(2000),
+  });
 });

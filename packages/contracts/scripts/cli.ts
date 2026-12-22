@@ -67,7 +67,9 @@ async function main(argv: readonly string[]): Promise<void> {
 
   let findings: readonly Finding[];
   try {
-    findings = await runChecks(values.root, values.only);
+    findings = await runChecks(values.root, values.only, (line) =>
+      (values.json ? process.stderr : process.stdout).write(`${line}\n`),
+    );
   } catch (e) {
     fail(e instanceof Error ? e.message : String(e));
   }

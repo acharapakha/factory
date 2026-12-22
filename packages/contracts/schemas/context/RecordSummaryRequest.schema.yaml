@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:context:RecordSummaryRequest:1
+title: RecordSummaryRequest
+description: >-
+  Input to context.recordSummary.v1: record the session summary for a finished run from its final outcome.
+  The run ID is the retry identity so repeated calls return the same summary.
+type: object
+additionalProperties: false
+required: [projectId, runId, outcome]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  outcome: { $ref: "urn:factory:session:RunOutcome:1" }
