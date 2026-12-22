@@ -1,5 +1,5 @@
-// Work-type validation of a contracts WorkDefinition, structural shape only: the stage graph refers only to
-// stages it declares, and nothing is declared twice. The contracts pack validator holds the full rules.
+// Work-type validation of the structural rules that runtime routing relies on.
+// The contracts pack validator holds the full rules.
 
 import type { Id, WorkDefinition } from "@acharapakha/factory-contracts";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
@@ -80,7 +80,15 @@ export type DefinitionError =
       readonly end: "from" | "to";
       readonly stageId: Id;
     }
-  | { readonly error: "duplicate_required_output"; readonly output: string };
+  | { readonly error: "duplicate_required_output"; readonly output: string }
+  | { readonly error: "duplicate_edge"; readonly edgeId: Id }
+  | { readonly error: "cap_on_cap_mismatch"; readonly edgeId: Id }
+  | { readonly error: "unknown_on_cap"; readonly edgeId: Id; readonly onCap: Id }
+  | { readonly error: "on_cap_wrong_stage"; readonly edgeId: Id; readonly onCap: Id }
+  | { readonly error: "on_cap_cycle"; readonly edgeId: Id }
+  | { readonly error: "unknown_terminate_outcome"; readonly edgeId: Id; readonly outcomeId: Id }
+  | { readonly error: "missing_route_spawn"; readonly edgeId: Id; readonly typeId: Id }
+  | { readonly error: "invalid_max_transitions"; readonly maxTransitions: number };
 
 /** Each value that occurs more than once, once, in order of its second occurrence. */
 function duplicates(values: readonly string[]): string[] {
@@ -115,5 +123,67 @@ export function validateWorkType(definition: WorkDefinition): Result<ValidWorkTy
   });
   for (const output of duplicates(definition.requiredOutputs.map((o) => o.outputId)))
     errors.push({ error: "duplicate_required_output", output });
+  validateRouting(definition, errors);
   return errors.length > 0 ? err(errors) : ok(new ValidWorkType(made, definition));
+}
+
+type Edge = WorkDefinition["edges"][number];
+
+function positiveSafeInteger(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 1;
+}
+
+function validateRouting(definition: WorkDefinition, errors: DefinitionError[]): void {
+  const edges = new Map(definition.edges.map((edge) => [edge.edgeId, edge]));
+  const outcomes = new Set(definition.terminationOutcomes.map((outcome) => outcome.outcomeId));
+  const spawnRules = new Map<Id, Set<Id>>();
+  for (const rule of definition.linkedAdmissionRules) {
+    if (rule.variant !== "route_spawn") continue;
+    const types = spawnRules.get(rule.edgeId) ?? new Set<Id>();
+    types.add(rule.typeId);
+    spawnRules.set(rule.edgeId, types);
+  }
+
+  for (const edgeId of duplicates(definition.edges.map((edge) => edge.edgeId))) {
+    errors.push({ error: "duplicate_edge", edgeId });
+  }
+  const capChains = checkCapChains(edges);
+  for (const { edgeId, from, cap, onCap, to } of definition.edges) {
+    if (cap === undefined ? onCap !== undefined : onCap === undefined || !positiveSafeInteger(cap)) {
+      errors.push({ error: "cap_on_cap_mismatch", edgeId });
+    }
+    if (onCap !== undefined) {
+      const fallback = edges.get(onCap);
+      if (fallback === undefined) errors.push({ error: "unknown_on_cap", edgeId, onCap });
+      else if (fallback.from !== from) errors.push({ error: "on_cap_wrong_stage", edgeId, onCap });
+      if (capChains.get(edgeId) === "loops") errors.push({ error: "on_cap_cycle", edgeId });
+    }
+    if (to.variant === "terminate" && !outcomes.has(to.outcomeId)) {
+      errors.push({ error: "unknown_terminate_outcome", edgeId, outcomeId: to.outcomeId });
+    }
+    if (to.variant === "spawn" && !spawnRules.get(edgeId)?.has(to.typeId)) {
+      errors.push({ error: "missing_route_spawn", edgeId, typeId: to.typeId });
+    }
+  }
+
+  const { maxTransitions } = definition.limits;
+  if (!positiveSafeInteger(maxTransitions)) errors.push({ error: "invalid_max_transitions", maxTransitions });
+}
+
+/** Follow each on-cap link once, caching whether the chain ends or repeats. */
+function checkCapChains(edges: ReadonlyMap<Id, Edge>): ReadonlyMap<Id, "open" | "ends" | "loops"> {
+  const state = new Map<Id, "open" | "ends" | "loops">();
+  for (const start of edges.values()) {
+    const walked: Id[] = [];
+    let at: Edge | undefined = start;
+    while (at?.onCap !== undefined && !state.has(at.edgeId)) {
+      state.set(at.edgeId, "open");
+      walked.push(at.edgeId);
+      at = edges.get(at.onCap);
+    }
+    const reached = at?.onCap === undefined ? "ends" : state.get(at.edgeId);
+    const verdict = reached === "ends" ? "ends" : "loops";
+    for (const id of walked) state.set(id, verdict);
+  }
+  return state;
 }
