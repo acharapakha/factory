@@ -136,7 +136,9 @@ function withCopy(body: (dir: string) => void): void {
   try {
     cpSync(join(PACKAGE, "schemas", "bootstrap"), join(dir, "schemas", "bootstrap"), { recursive: true });
     cpSync(join(PACKAGE, "published", "bootstrap"), join(dir, "published", "bootstrap"), { recursive: true });
-    cpSync(join(PACKAGE, "src", "formats.ts"), join(dir, "src", "formats.ts"));
+    for (const file of ["package.json", "src/formats.ts", "scripts/generate.ts", "scripts/schemas.ts"]) {
+      cpSync(join(PACKAGE, file), join(dir, file));
+    }
     body(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -167,8 +169,8 @@ test("the frozen check accepts a new code and changed documentation", () => {
 // Why: every other change breaks a client that already decodes major 1, and each must be caught however
 // it is made: in the schema at any depth (a changed or added field, also one named description, a
 // removed code, a new code outside the code pattern, a reference into a family that moves on its own, a
-// shape gone or new), in the baseline edited along with it or deleted with it, or in the format
-// predicates the validators run, which the schema text does not show.
+// shape gone or new), in the baseline edited along with it or deleted with it, or in the code that
+// turns the text into a validator (format predicates, generator, Ajv version), which the text does not show.
 test("the frozen check rejects any other change to the bootstrap family, at each place it can be made", () => {
   const schema = (name: string): string => `schemas/bootstrap/${name}.schema.yaml`;
   const cases: [string, (dir: string) => void, [string, ...string[]]][] = [
@@ -248,7 +250,28 @@ test("the frozen check rejects any other change to the bootstrap family, at each
           "export function uri(value: string): boolean {",
           'export function uri(value: string): boolean {\n  if (value.startsWith("urn:")) return false;',
         ),
-      [`${BASELINE}/corpus.json`],
+      ["src/formats.ts", `${BASELINE}/corpus.json`],
+    ],
+    [
+      "format predicate narrowed to a case no hand-picked sample had",
+      (d) =>
+        replaceIn(
+          join(d, "src", "formats.ts"),
+          "export function uri(value: string): boolean {",
+          "export function uri(value: string): boolean {\n  if (/:v[0-9]+$/.test(value)) return false;",
+        ),
+      ["src/formats.ts", `${BASELINE}/corpus.json`],
+    ],
+    [
+      "generator changed",
+      (d) =>
+        replaceIn(join(d, "scripts", "generate.ts"), "export function expand(", "// changed\nexport function expand("),
+      ["scripts/generate.ts"],
+    ],
+    [
+      "validator library changed",
+      (d) => replaceIn(join(d, "package.json"), '"ajv": "8.20.0"', '"ajv": "8.20.1"'),
+      ["package.json"],
     ],
   ];
   for (const [name, change, files] of cases) {

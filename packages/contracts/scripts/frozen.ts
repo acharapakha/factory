@@ -3,14 +3,15 @@
 //   digest, so it cannot be edited or deleted along with a schema.
 // - Each authored schema, in its published form, must equal its baseline, except for documentation
 //   keywords on schema nodes and new members of an open enum (which must still match its pattern).
-// - The frozen sample corpus must get the same verdicts from validators compiled now, with the current
-//   generator and format predicates: the schema text does not show a change to either.
+// - The code that builds the validators (format predicates, generator, Ajv version) is pinned by digest,
+//   and the frozen sample corpus must get the same verdicts from validators compiled now: the schema text
+//   shows neither.
 // Dev-only.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { digest } from "../src/digest.ts";
+import { digest, digestBytes } from "../src/digest.ts";
 import packageFormats from "../src/formats.ts";
 import type { Finding } from "./checks.ts";
 import { expand, validatorAjv } from "./generate.ts";
@@ -27,8 +28,23 @@ const CORPUS = "corpus.json";
 const MANIFEST: ReadonlyMap<string, string> = new Map([
   ["BootstrapProblem.schema.json", "sha256:d26c35e897d30ecc5644fb425524991b7e341de4de25006bb6fd8e932916d9df"],
   ["VersionsResponse.schema.json", "sha256:5af7aa14e591791cb5a7827843d24ccd011af10bfad572bd12deb4ca81bf8f1e"],
-  [CORPUS, "sha256:970cd885550b241845c57f832c428496c12750ff4b9021c40aed414db26807e0"],
+  [CORPUS, "sha256:273974d6e4b9ee290df144747bc6358bbb31d6d7d8874e1d804198a19e756fe9"],
 ]);
+
+/**
+ * The code that turns the frozen text into a validator, with the digest of its bytes: the format
+ * predicates the validators call, and the generator that expands, compiles and emits them. A change to
+ * any of them may change what major 1 accepts in ways no sample shows, so it fails until it is checked
+ * against the corpus and its digest is bumped here, deliberately.
+ */
+const CODE: ReadonlyMap<string, string> = new Map([
+  ["src/formats.ts", "sha256:253eaeda4faaa26acb6ee477cab64676f2ff94e8aa45b1f21747850a4af4cce5"],
+  ["scripts/generate.ts", "sha256:325f6014fdde1529f94d7554ac013edf8e7c0100a23f1aa00d6a641974d715ad"],
+  ["scripts/schemas.ts", "sha256:3532c2689ba5ac1784083592e74dd1eec45ed4f3829cb91aeea7c97f338a478a"],
+]);
+
+/** The validator library the frozen verdicts were taken with (package.json dependencies). */
+const AJV_VERSION = "8.20.0";
 
 /** Keys a schema node may change freely: they document, and no validator or type reads them. */
 const DOC_KEYS: ReadonlySet<string> = new Set(["description", "$comment", "examples"]);
@@ -153,6 +169,34 @@ function readBaseline(root: string, out: Finding[]): Map<string, Json> {
   return intact;
 }
 
+/** The validator code and library under `root` are the ones the frozen verdicts were taken with. */
+function checkCode(root: string, out: Finding[]): void {
+  const bump =
+    "Run the frozen corpus against the change; if major 1 still gets every frozen verdict, bump the digest in scripts/frozen.ts deliberately, otherwise revert";
+  for (const [file, expected] of CODE) {
+    const path = join(root, file);
+    if (!existsSync(path)) {
+      out.push(finding(file, "the code the frozen validators depend on is missing", "Restore it"));
+    } else if (digestBytes(readFileSync(path)) !== expected) {
+      out.push(finding(file, "the code the frozen validators depend on changed", bump));
+    }
+  }
+  const manifestPath = join(root, "package.json");
+  const manifest: { readonly dependencies?: Readonly<Record<string, string>> } = existsSync(manifestPath)
+    ? JSON.parse(readFileSync(manifestPath, "utf8"))
+    : {};
+  const ajv = manifest.dependencies?.ajv;
+  if (ajv !== AJV_VERSION) {
+    out.push(
+      finding(
+        "package.json",
+        `ajv is ${ajv ?? "absent"}, not ${AJV_VERSION}, the version the frozen verdicts were taken with`,
+        bump.replace("the digest", "AJV_VERSION"),
+      ),
+    );
+  }
+}
+
 /** The samples of each shape: `{ <Name>: { accept: [...], reject: [...] } }`. */
 function corpusOf(value: Json | undefined): Map<string, { accept: readonly Json[]; reject: readonly Json[] }> {
   const out = new Map<string, { accept: readonly Json[]; reject: readonly Json[] }>();
@@ -171,6 +215,7 @@ export async function frozen(root: string): Promise<readonly Finding[]> {
   if (!existsSync(join(root, "schemas"))) return [];
   const out: Finding[] = [];
   const baseline = readBaseline(root, out);
+  checkCode(root, out);
   const authored = loadSchemas(root).schemas.filter((s) => s.family === FAMILY);
   const published = new Map(expand(authored).map((s) => [s.name, s]));
   const frozenNames = [...MANIFEST.keys()].filter((n) => n.endsWith(".schema.json")).map((n) => n.slice(0, -12));

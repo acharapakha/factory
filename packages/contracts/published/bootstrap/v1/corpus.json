@@ -73,6 +73,134 @@
         "retryable": true,
         "correlationId": "a.b:c~d-9",
         "retryAfterMs": 9007199254740991
+      },
+      {
+        "type": "urn:factory:problem:v2",
+        "title": "T",
+        "status": 401,
+        "code": "v2",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:A",
+        "title": "T",
+        "status": 401,
+        "code": "A",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "title": "T",
+        "status": 401,
+        "code": "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:x_1_Z",
+        "title": "T",
+        "status": 401,
+        "code": "x_1_Z",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:V10",
+        "title": "T",
+        "status": 400,
+        "code": "V10",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "t",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1",
+        "upgradeHint": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1",
+        "upgradeHint": "u"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "0"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1",
+        "family": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1",
+        "family": "a"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1",
+        "requestedMajor": 0
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1",
+        "requestedMajor": 9007199254740991,
+        "minimumSupportedMajor": 1,
+        "currentMajor": 9007199254740991
       }
     ],
     "reject": [
@@ -165,29 +293,410 @@
         "retryable": true,
         "correlationId": "corr-6",
         "retryAfterMs": -1
+      },
+      {
+        "type": "urn:factory:problem:abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "title": "T",
+        "status": 401,
+        "code": "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:",
+        "title": "T",
+        "status": 401,
+        "code": "",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "http://example.org/problem/unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "https://example.org/problems/v2",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "tag:example.org,2026:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "URN:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated#v2",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated ",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated?v=2",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem/unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 399,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 600,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 400.5,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1",
+        "upgradeHint": ""
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1",
+        "upgradeHint": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "\u00e9"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1",
+        "family": "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1",
+        "family": "9f"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1",
+        "retryAfterMs": 9007199254740992
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1",
+        "requestedMajor": -1
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1",
+        "currentMajor": 0
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "T",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1",
+        "minimumSupportedMajor": 9007199254740992
       }
     ]
   },
   "VersionsResponse": {
     "accept": [
-      { "bootstrap": 1, "families": [] },
+      {
+        "bootstrap": 1,
+        "families": []
+      },
       {
         "bootstrap": 1,
         "families": [
-          { "family": "public", "majors": [1, 2], "current": 2, "deprecated": [1] },
-          { "family": "mcp", "majors": [1], "current": 1, "deprecated": [] }
+          {
+            "family": "public",
+            "majors": [1, 2],
+            "current": 2,
+            "deprecated": [1]
+          },
+          {
+            "family": "mcp",
+            "majors": [1],
+            "current": 1,
+            "deprecated": []
+          }
+        ]
+      },
+      {
+        "bootstrap": 1,
+        "families": [
+          {
+            "family": "public",
+            "majors": [9007199254740991],
+            "current": 9007199254740991,
+            "deprecated": []
+          }
+        ]
+      },
+      {
+        "bootstrap": 1,
+        "families": [
+          {
+            "family": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "majors": [1],
+            "current": 1,
+            "deprecated": []
+          }
+        ]
+      },
+      {
+        "bootstrap": 1,
+        "families": [
+          {
+            "family": "a",
+            "majors": [1],
+            "current": 1,
+            "deprecated": []
+          }
+        ]
+      },
+      {
+        "bootstrap": 1,
+        "families": [
+          {
+            "family": "public",
+            "majors": [3, 1, 2],
+            "current": 3,
+            "deprecated": [1, 2]
+          }
         ]
       }
     ],
     "reject": [
-      { "bootstrap": 2, "families": [] },
-      { "bootstrap": 1 },
-      { "bootstrap": 1, "families": [], "extra": true },
-      { "bootstrap": 1, "families": [{ "family": "public", "majors": [], "current": 1, "deprecated": [] }] },
-      { "bootstrap": 1, "families": [{ "family": "public", "majors": [1, 1], "current": 1, "deprecated": [] }] },
-      { "bootstrap": 1, "families": [{ "family": "Public", "majors": [1], "current": 1, "deprecated": [] }] },
-      { "bootstrap": 1, "families": [{ "family": "public", "majors": [0], "current": 1, "deprecated": [] }] },
-      { "bootstrap": 1, "families": [{ "family": "public", "majors": [1], "current": 1 }] }
+      {
+        "bootstrap": 2,
+        "families": []
+      },
+      {
+        "bootstrap": 1
+      },
+      {
+        "bootstrap": 1,
+        "families": [],
+        "extra": true
+      },
+      {
+        "bootstrap": 1,
+        "families": [
+          {
+            "family": "public",
+            "majors": [],
+            "current": 1,
+            "deprecated": []
+          }
+        ]
+      },
+      {
+        "bootstrap": 1,
+        "families": [
+          {
+            "family": "public",
+            "majors": [1, 1],
+            "current": 1,
+            "deprecated": []
+          }
+        ]
+      },
+      {
+        "bootstrap": 1,
+        "families": [
+          {
+            "family": "Public",
+            "majors": [1],
+            "current": 1,
+            "deprecated": []
+          }
+        ]
+      },
+      {
+        "bootstrap": 1,
+        "families": [
+          {
+            "family": "public",
+            "majors": [0],
+            "current": 1,
+            "deprecated": []
+          }
+        ]
+      },
+      {
+        "bootstrap": 1,
+        "families": [
+          {
+            "family": "public",
+            "majors": [1],
+            "current": 1
+          }
+        ]
+      },
+      {
+        "bootstrap": 1,
+        "families": [
+          {
+            "family": "public",
+            "majors": [9007199254740992],
+            "current": 1,
+            "deprecated": []
+          }
+        ]
+      },
+      {
+        "bootstrap": 1,
+        "families": [
+          {
+            "family": "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "majors": [1],
+            "current": 1,
+            "deprecated": []
+          }
+        ]
+      },
+      {
+        "bootstrap": 1,
+        "families": [
+          {
+            "family": "public",
+            "majors": [1],
+            "current": 0,
+            "deprecated": []
+          }
+        ]
+      },
+      {
+        "bootstrap": 1,
+        "families": [
+          {
+            "family": "public",
+            "majors": [1],
+            "current": 1,
+            "deprecated": [1, 1]
+          }
+        ]
+      },
+      {
+        "bootstrap": 1,
+        "families": [
+          {
+            "family": "public",
+            "majors": [1.5],
+            "current": 1,
+            "deprecated": []
+          }
+        ]
+      },
+      {
+        "bootstrap": 1,
+        "families": [
+          {
+            "family": "public",
+            "majors": [1],
+            "current": 1,
+            "deprecated": [0]
+          }
+        ]
+      }
     ]
   }
 }
