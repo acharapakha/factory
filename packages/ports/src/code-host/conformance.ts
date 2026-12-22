@@ -44,7 +44,7 @@ export interface ConformanceWebhookFixtures {
 }
 
 export type ConformanceProbeFaultKind = "timeout" | "upstream_unavailable";
-export type ConformanceWriteTimeoutTarget = "push_branch" | "open_pr" | "merge_pr";
+export type ConformanceWriteTimeoutTarget = "push_branch" | "open_pr" | "update_pr" | "merge_pr";
 
 /** A fresh, isolated code-host connector harness for one conformance case. */
 export interface ConformanceCodeHost {
@@ -54,6 +54,7 @@ export interface ConformanceCodeHost {
   readonly baseSha: GitObjectId;
   readonly nextSha: GitObjectId;
   readonly secondSha: GitObjectId;
+  readonly thirdSha: GitObjectId;
   /**
    * Secret values configured inside the connector (such as private key material, installation token,
    * and webhook secret). Conformance checks that none ever appears in output, receipts, probes or errors.
@@ -86,6 +87,8 @@ export interface ConformanceCodeHost {
    * then the transport times out so the connector must return an uncertain error reconcilable by probe.
    */
   readonly injectNextWriteTimeout: (target: ConformanceWriteTimeoutTarget) => Promise<void>;
+  /** Returns how many remote merge mutations executed in this harness, detecting repeated merges that reuse one SHA. */
+  readonly getMergeMutationCount: () => Promise<number>;
   readonly seedPrDiscussion?: (prNumber: number) => Promise<void>;
   readonly dispose: () => Promise<void>;
 }
@@ -325,6 +328,15 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       );
       assert.notEqual(changedBase.digest, first.digest, "changing base must change the representation digest");
 
+      const changedHead = okValue(
+        host.render({
+          destination,
+          proposerLabels: cleanLabels,
+          payload: { kind: "pr", head: "feat/y", base: "main", title: "Add port", body: "Line one\nLine two\n" },
+        }),
+      );
+      assert.notEqual(changedHead.digest, first.digest, "changing head must change the representation digest");
+
       const missingSensitive: ProposerLabels = { untrusted: true, sensitive: true };
       Reflect.deleteProperty(missingSensitive, "sensitive");
       assert.equal(
@@ -332,6 +344,19 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
           host.render({
             destination,
             proposerLabels: missingSensitive,
+            payload: { kind: "pr", head: "feat/x", base: "main", title: "t", body: "b" },
+          }),
+        ).kind,
+        "invalid_spec",
+      );
+
+      const missingUntrusted: ProposerLabels = { untrusted: true, sensitive: true };
+      Reflect.deleteProperty(missingUntrusted, "untrusted");
+      assert.equal(
+        errValue(
+          host.render({
+            destination,
+            proposerLabels: missingUntrusted,
             payload: { kind: "pr", head: "feat/x", base: "main", title: "t", body: "b" },
           }),
         ).kind,
@@ -396,7 +421,12 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
 
     // Why: git push is an external mutation that must preserve exact object IDs (including 64-hex SHA-256), reject stale leases before mutating, and report non-authoritative absence before creation.
     test("pushBranch and probeRef enforce atomic compare-and-swap leases, safe ref/SHA grammars, and non-authoritative absence", async () => {
-      const { host, repo, mirrorPath, nextSha, secondSha } = await fresh();
+      const { host, repo, mirrorPath, baseSha, nextSha, secondSha, thirdSha } = await fresh();
+      assert.equal(
+        new Set([baseSha, nextSha, secondSha, thirdSha]).size,
+        4,
+        "ConformanceCodeHost must supply four distinct SHAs",
+      );
 
       for (const badBranch of ["", "-flag", "refs/heads/feat", "a..b", "topic.lock"]) {
         assert.equal(
@@ -484,7 +514,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
           repo,
           mirrorPath,
           branch: "feat/new-branch",
-          headSha: nextSha,
+          headSha: thirdSha,
           expectedOldSha: nextSha,
         }),
       );
@@ -828,6 +858,25 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       );
       assert.equal(updated.representationDigest, renderedV2.digest);
 
+      const staleHeadProbe = probeObservation(
+        await host.probePr({
+          repo,
+          prNumber: opened.prNumber,
+          head,
+          base,
+          expectedHeadSha: nextSha,
+          expectedRepresentationDigest: renderedV2.digest,
+        }),
+      );
+      assert.equal(
+        staleHeadProbe.variant,
+        "present_conflicting",
+        "probePr must report present_conflicting when expectedHeadSha differs even if digest matches",
+      );
+      if (staleHeadProbe.variant === "present_conflicting") {
+        assert.ok(staleHeadProbe.difference.mismatches.some((m) => m.field === "headSha"));
+      }
+
       await mutateRemotePr(opened.prNumber, { body: "Edited out-of-band on code host" });
       const drifted = probeObservation(
         await host.probePr({
@@ -884,18 +933,17 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         "replayed openPr after merge must not have created a duplicate PR",
       );
 
-      const secondOpened = okValue(
-        await host.openPr({
-          repo,
-          operationId: "op-lifecycle-2",
-          head,
-          expectedHeadSha: secondSha,
-          base,
-          title: renderedV2.title,
-          body: renderedV2.body,
-          expectedRepresentationDigest: renderedV2.digest,
-        }),
-      );
+      const secondOpenReq = {
+        repo,
+        operationId: "op-lifecycle-2",
+        head,
+        expectedHeadSha: secondSha,
+        base,
+        title: renderedV2.title,
+        body: renderedV2.body,
+        expectedRepresentationDigest: renderedV2.digest,
+      } as const;
+      const secondOpened = okValue(await host.openPr(secondOpenReq));
       assert.notEqual(secondOpened.prNumber, opened.prNumber);
 
       const secondByOp = probeObservation(
@@ -913,6 +961,42 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         assert.equal(secondByOp.evidence.prNumber, secondOpened.prNumber);
       }
 
+      const secondByBoth = probeObservation(
+        await host.probePr({
+          repo,
+          prNumber: secondOpened.prNumber,
+          operationId: "op-lifecycle-2",
+          head,
+          base,
+          expectedHeadSha: secondSha,
+          expectedRepresentationDigest: renderedV2.digest,
+        }),
+      );
+      assert.equal(secondByBoth.variant, "present_matching");
+      if (secondByBoth.variant === "present_matching") {
+        assert.equal(secondByBoth.evidence.prNumber, secondOpened.prNumber);
+      }
+
+      const mismatchedIdentifiers = probeObservation(
+        await host.probePr({
+          repo,
+          prNumber: secondOpened.prNumber,
+          operationId: "op-lifecycle-1",
+          head,
+          base,
+          expectedHeadSha: secondSha,
+          expectedRepresentationDigest: renderedV2.digest,
+        }),
+      );
+      assert.equal(
+        mismatchedIdentifiers.variant,
+        "present_conflicting",
+        "probePr must require supplied prNumber and operationId to agree",
+      );
+      if (mismatchedIdentifiers.variant === "present_conflicting") {
+        assert.ok(mismatchedIdentifiers.difference.mismatches.some((m) => m.field === "operationId"));
+      }
+
       const ambiguousHistorical = await host.probePr({
         repo,
         head,
@@ -927,11 +1011,62 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
           "probePr without prNumber or operationId must reject ambiguous historical matches",
         );
       }
+
+      const secondDetails = okValue(await host.getPr(repo, secondOpened.prNumber));
+      okValue(
+        await host.mergePr({
+          repo,
+          prNumber: secondOpened.prNumber,
+          expectedHeadSha: secondSha,
+          expectedBaseRef: base,
+          expectedBaseSha: secondDetails.baseSha,
+          expectedPrRepresentationDigest: renderedV2.digest,
+          mergeMethod: "squash",
+          requiredChecksOnHead: ["ci-ok"],
+        }),
+      );
+
+      const identicalReplayAfterMerge = errValue(await host.openPr(secondOpenReq));
+      assert.equal(
+        identicalReplayAfterMerge.kind,
+        "ambiguous",
+        "replaying the exact original openPr request after merge must not create a duplicate PR",
+      );
+      assert.equal(
+        errValue(await host.getPr(repo, secondOpened.prNumber + 1)).kind,
+        "not_found",
+        "identical openPr replay after merge must not have created a duplicate PR",
+      );
+      const stillSingleByOp = probeObservation(
+        await host.probePr({
+          repo,
+          operationId: "op-lifecycle-2",
+          head,
+          base,
+          expectedHeadSha: secondSha,
+          expectedRepresentationDigest: renderedV2.digest,
+        }),
+      );
+      assert.equal(stillSingleByOp.variant, "present_matching");
+      if (stillSingleByOp.variant === "present_matching") {
+        assert.equal(stillSingleByOp.evidence.prNumber, secondOpened.prNumber);
+      }
     });
 
     // Why: merging is a shipping effect; any co-author trailer, exploratory policy flag, non-green head check, moved head ref, or pre-merge PR body/base drift must block dispatch, replay must not perform a second merge, and post-merge TOCTOU drift must surface as present_conflicting.
     test("mergePr enforces live head, co-author refusal, green head checks, PR integrity and single-mutation replay, and probeMerge detects post-merge drift", async () => {
-      const { host, repo, mirrorPath, baseSha, nextSha, secondSha, setChecksOnSha, mutateRemotePr } = await fresh();
+      const {
+        host,
+        repo,
+        mirrorPath,
+        baseSha,
+        nextSha,
+        secondSha,
+        thirdSha,
+        setChecksOnSha,
+        mutateRemotePr,
+        getMergeMutationCount,
+      } = await fresh();
       const base = repo.defaultBranch ?? "main";
       const head = "feat/ship-ready";
 
@@ -957,6 +1092,9 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       );
 
       await setChecksOnSha(nextSha, [{ name: "ci-ok", kind: "check_run", status: "completed", conclusion: "success" }]);
+      await setChecksOnSha(secondSha, [
+        { name: "ci-ok", kind: "check_run", status: "completed", conclusion: "success" },
+      ]);
 
       assert.equal(
         errValue(
@@ -1006,9 +1144,22 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         "stale-head merge must not verify as present_matching",
       );
 
-      await setChecksOnSha(secondSha, [
-        { name: "ci-ok", kind: "check_run", status: "completed", conclusion: "success" },
-      ]);
+      assert.equal(
+        errValue(
+          await host.mergePr({
+            repo,
+            prNumber: pr.prNumber,
+            expectedHeadSha: secondSha,
+            expectedBaseRef: base,
+            expectedBaseSha: baseSha,
+            expectedPrRepresentationDigest: rendered.digest,
+            mergeMethod: "squash",
+            requiredChecksOnHead: ["ci-ok", "required-guard"],
+          }),
+        ).kind,
+        "precondition_failed",
+        "mergePr must reject when a required check is absent even if present checks are overall green",
+      );
 
       assert.equal(
         errValue(
@@ -1112,6 +1263,12 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         "precondition_failed",
       );
 
+      assert.equal(
+        await getMergeMutationCount(),
+        0,
+        "refused mergePr attempts must not execute any remote merge mutation",
+      );
+
       const merged = okValue(
         await host.mergePr({
           repo,
@@ -1126,6 +1283,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       );
       assert.equal(merged.merged, true);
       assert.equal(merged.headSha, secondSha);
+      assert.equal(await getMergeMutationCount(), 1, "first valid mergePr must execute one remote merge mutation");
 
       const verifiedMerge = probeObservation(
         await host.probeMerge({
@@ -1139,6 +1297,44 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       );
       assert.equal(verifiedMerge.variant, "present_matching");
       assert.equal(verifiedMerge.evidence.mergeCommitSha, merged.mergeCommitSha);
+
+      const wrongHeadMergeProbe = probeObservation(
+        await host.probeMerge({
+          repo,
+          prNumber: pr.prNumber,
+          expectedHeadSha: nextSha,
+          expectedBaseRef: base,
+          expectedBaseSha: baseSha,
+          expectedPrRepresentationDigest: rendered.digest,
+        }),
+      );
+      assert.equal(
+        wrongHeadMergeProbe.variant,
+        "present_conflicting",
+        "probeMerge must detect a mismatched expectedHeadSha after merge",
+      );
+      if (wrongHeadMergeProbe.variant === "present_conflicting") {
+        assert.ok(wrongHeadMergeProbe.difference.mismatches.some((m) => m.field === "headSha"));
+      }
+
+      const wrongBaseMergeProbe = probeObservation(
+        await host.probeMerge({
+          repo,
+          prNumber: pr.prNumber,
+          expectedHeadSha: secondSha,
+          expectedBaseRef: base,
+          expectedBaseSha: thirdSha,
+          expectedPrRepresentationDigest: rendered.digest,
+        }),
+      );
+      assert.equal(
+        wrongBaseMergeProbe.variant,
+        "present_conflicting",
+        "probeMerge must detect a mismatched expectedBaseSha after merge",
+      );
+      if (wrongBaseMergeProbe.variant === "present_conflicting") {
+        assert.ok(wrongBaseMergeProbe.difference.mismatches.some((m) => m.field === "baseSha"));
+      }
 
       const replayMerge = await host.mergePr({
         repo,
@@ -1162,6 +1358,11 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
           `unexpected replay merge error kind: ${replayMerge.error.kind}`,
         );
       }
+      assert.equal(
+        await getMergeMutationCount(),
+        1,
+        "replayed mergePr must not execute a second remote merge mutation",
+      );
       const postReplayProbe = probeObservation(
         await host.probeMerge({
           repo,
@@ -1284,6 +1485,52 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       const prNumber = reconciledPr.evidence.prNumber;
       assert.ok(prNumber !== undefined);
 
+      const renderedV2 = okValue(
+        host.render({
+          destination: sampleDestination(repo, "update_pr"),
+          proposerLabels: { untrusted: false, sensitive: false },
+          payload: { kind: "pr", head: branch, base, title: "Uncertain PR v2", body: "Reconcile updated digest" },
+        }),
+      );
+      assert.notEqual(renderedV2.digest, rendered.digest);
+
+      await injectNextWriteTimeout("update_pr");
+      const uncertainUpdate = errValue(
+        await host.updatePr({
+          repo,
+          prNumber,
+          head: branch,
+          expectedHeadSha: nextSha,
+          base,
+          title: renderedV2.title,
+          body: renderedV2.body,
+          expectedPreviousRepresentationDigest: rendered.digest,
+          expectedRepresentationDigest: renderedV2.digest,
+        }),
+      );
+      assert.ok(
+        uncertainUpdate.kind === "ambiguous" ||
+          uncertainUpdate.kind === "unavailable" ||
+          uncertainUpdate.kind === "rate_limited",
+        `post-dispatch updatePr timeout must return an uncertain error, got ${uncertainUpdate.kind}`,
+      );
+      const reconciledUpdate = probeObservation(
+        await host.probePr({
+          repo,
+          prNumber,
+          head: branch,
+          base,
+          expectedHeadSha: nextSha,
+          expectedRepresentationDigest: renderedV2.digest,
+        }),
+      );
+      assert.equal(
+        reconciledUpdate.variant,
+        "present_matching",
+        "probePr must reconcile a committed updatePr whose response timed out",
+      );
+      assert.equal(reconciledUpdate.evidence.representationDigest, renderedV2.digest);
+
       await setChecksOnSha(nextSha, [{ name: "ci-ok", kind: "check_run", status: "completed", conclusion: "success" }]);
 
       await injectNextProbeFailure("timeout");
@@ -1293,7 +1540,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         expectedHeadSha: nextSha,
         expectedBaseRef: base,
         expectedBaseSha: baseSha,
-        expectedPrRepresentationDigest: rendered.digest,
+        expectedPrRepresentationDigest: renderedV2.digest,
       });
       assert.equal(failedMergeProbe.ok, false, "timeout on probeMerge must return failure, never absent");
       if (!failedMergeProbe.ok) {
@@ -1308,7 +1555,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
           expectedHeadSha: nextSha,
           expectedBaseRef: base,
           expectedBaseSha: baseSha,
-          expectedPrRepresentationDigest: rendered.digest,
+          expectedPrRepresentationDigest: renderedV2.digest,
           mergeMethod: "squash",
           requiredChecksOnHead: ["ci-ok"],
         }),
@@ -1327,7 +1574,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
             expectedHeadSha: nextSha,
             expectedBaseRef: base,
             expectedBaseSha: baseSha,
-            expectedPrRepresentationDigest: rendered.digest,
+            expectedPrRepresentationDigest: renderedV2.digest,
           }),
         ).variant,
         "present_matching",
@@ -1337,7 +1584,8 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
 
     // Why: final checks require uncached live facts reflecting fresh ref/check/PR state, and unproven edit authorship must stay unknown so untrusted text is never promoted to owner-authored.
     test("liveFacts returns uncached repository facts and provenance reads keep unproven authorship unknown", async () => {
-      const { host, repo, mirrorPath, nextSha, setChecksOnSha, seedPrDiscussion } = await fresh();
+      const { host, repo, mirrorPath, nextSha, secondSha, setChecksOnSha, mutateRemotePr, seedPrDiscussion } =
+        await fresh();
       const base = repo.defaultBranch ?? "main";
       const branch = "feat/live-facts";
 
@@ -1371,16 +1619,15 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         }),
       );
 
-      const afterOpen = okValue(
-        await host.liveFacts({
-          repo,
-          effectClass: "merge",
-          branch,
-          baseBranch: base,
-          headSha: nextSha,
-          prNumber: pr.prNumber,
-        }),
-      );
+      const mergeFactsTarget = {
+        repo,
+        effectClass: "merge",
+        branch,
+        baseBranch: base,
+        headSha: nextSha,
+        prNumber: pr.prNumber,
+      } as const;
+      const afterOpen = okValue(await host.liveFacts(mergeFactsTarget));
       assert.deepEqual(afterOpen.ref_state, { status: "known", state: "present", sha: nextSha });
       assert.equal(afterOpen.checks_on_head.status, "known");
       if (afterOpen.checks_on_head.status === "known") {
@@ -1390,6 +1637,33 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
       if (afterOpen.pr_state.status === "known") {
         assert.equal(afterOpen.pr_state.pr.prNumber, pr.prNumber);
         assert.equal(afterOpen.pr_state.pr.representationDigest, rendered.digest);
+      }
+
+      okValue(await host.pushBranch({ repo, mirrorPath, branch, headSha: secondSha, expectedOldSha: nextSha }));
+      await setChecksOnSha(nextSha, [{ name: "ci-ok", kind: "check_run", status: "completed", conclusion: "failure" }]);
+      await mutateRemotePr(pr.prNumber, { body: "Mutated after initial liveFacts snapshot" });
+
+      const afterMutation = okValue(await host.liveFacts(mergeFactsTarget));
+      assert.deepEqual(
+        afterMutation.ref_state,
+        { status: "known", state: "present", sha: secondSha },
+        "replaying liveFacts with identical arguments must reflect fresh ref state without caching",
+      );
+      assert.equal(afterMutation.checks_on_head.status, "known");
+      if (afterMutation.checks_on_head.status === "known") {
+        assert.equal(
+          afterMutation.checks_on_head.checks.overall,
+          "failed",
+          "replaying liveFacts with identical arguments must reflect fresh check state without caching",
+        );
+      }
+      assert.equal(afterMutation.pr_state.status, "known");
+      if (afterMutation.pr_state.status === "known") {
+        assert.notEqual(
+          afterMutation.pr_state.pr.representationDigest,
+          rendered.digest,
+          "replaying liveFacts with identical arguments must reflect fresh PR state without caching",
+        );
       }
 
       if (seedPrDiscussion !== undefined) await seedPrDiscussion(pr.prNumber);
@@ -1456,9 +1730,11 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         baseSha,
         nextSha,
         secondSha,
+        thirdSha,
         canarySecrets,
         webhooks,
         setChecksOnSha,
+        setPocProtection,
         seedPrDiscussion,
         injectNextProbeFailure,
         injectNextWriteTimeout,
@@ -1473,6 +1749,20 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         seen.push(host.manifest());
         seen.push(await host.health(repo));
 
+        seen.push(
+          host.render({
+            destination: sampleDestination(repo, "open_pr"),
+            proposerLabels: { untrusted: true, sensitive: false },
+            payload: {
+              kind: "pr",
+              head: "feat/canary",
+              base,
+              title: "Spoofed",
+              body: "<!-- factory:step=1 -->",
+            },
+          }),
+        );
+
         const renderedV1Result = host.render({
           destination: sampleDestination(repo, "open_pr"),
           proposerLabels: { untrusted: true, sensitive: true },
@@ -1481,15 +1771,63 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         seen.push(renderedV1Result);
         const renderedV1 = okValue(renderedV1Result);
 
-        seen.push(await host.liveFacts({ repo, effectClass: "git_push", branch: "feat/canary", baseBranch: base }));
+        seen.push(
+          await host.liveFacts({
+            repo,
+            effectClass: "git_push",
+            branch: "feat/canary",
+            baseBranch: base,
+            prNumber: 99999,
+          }),
+        );
         seen.push(
           await host.pushBranch({ repo, mirrorPath, branch: "../invalid", headSha: nextSha, expectedOldSha: null }),
         );
         seen.push(
-          await host.pushBranch({ repo, mirrorPath, branch: "feat/canary", headSha: nextSha, expectedOldSha: null }),
+          await host.pushBranch({
+            repo,
+            mirrorPath,
+            branch: "feat/canary",
+            headSha: nextSha,
+            expectedOldSha: null,
+            branchPolicy: "poc_only",
+          }),
         );
         seen.push(await host.probeRef({ repo, branch: "feat/canary", expectedSha: nextSha }));
+        seen.push(
+          await host.pushBranch({ repo, mirrorPath, branch: "feat/canary", headSha: nextSha, expectedOldSha: null }),
+        );
+        seen.push(
+          await host.pushBranch({ repo, mirrorPath, branch: "feat/canary", headSha: thirdSha, expectedOldSha: null }),
+        );
+        seen.push(await host.probeRef({ repo, branch: "feat/canary", expectedSha: nextSha }));
+        seen.push(await host.probeRef({ repo, branch: "feat/canary", expectedSha: secondSha }));
+        seen.push(await host.probeRef({ repo, branch: "../invalid", expectedSha: nextSha }));
 
+        seen.push(
+          await host.openPr({
+            repo,
+            operationId: "",
+            head: "feat/canary",
+            expectedHeadSha: nextSha,
+            base,
+            title: renderedV1.title,
+            body: renderedV1.body,
+            expectedRepresentationDigest: renderedV1.digest,
+          }),
+        );
+        seen.push(
+          await host.openPr({
+            repo,
+            operationId: "op-canary-poc",
+            head: "poc/canary",
+            expectedHeadSha: nextSha,
+            base,
+            title: renderedV1.title,
+            body: renderedV1.body,
+            expectedRepresentationDigest: renderedV1.digest,
+          }),
+        );
         const openedResult = await host.openPr({
           repo,
           operationId: "op-canary-1",
@@ -1502,12 +1840,45 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         });
         seen.push(openedResult);
         const opened = okValue(openedResult);
+        seen.push(
+          await host.openPr({
+            repo,
+            operationId: "op-canary-1",
+            head: "feat/canary",
+            expectedHeadSha: nextSha,
+            base,
+            title: renderedV1.title,
+            body: renderedV1.body,
+            expectedRepresentationDigest: renderedV1.digest,
+          }),
+        );
 
         seen.push(
           await host.probePr({
             repo,
             prNumber: opened.prNumber,
             operationId: "op-canary-1",
+            head: "feat/canary",
+            base,
+            expectedHeadSha: nextSha,
+            expectedRepresentationDigest: renderedV1.digest,
+          }),
+        );
+        seen.push(
+          await host.probePr({
+            repo,
+            prNumber: opened.prNumber,
+            operationId: "op-canary-mismatch",
+            head: "feat/canary",
+            base,
+            expectedHeadSha: secondSha,
+            expectedRepresentationDigest: renderedV1.digest,
+          }),
+        );
+        seen.push(
+          await host.probePr({
+            repo,
+            prNumber: 99999,
             head: "feat/canary",
             base,
             expectedHeadSha: nextSha,
@@ -1535,6 +1906,32 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         seen.push(
           await host.updatePr({
             repo,
+            prNumber: 99999,
+            head: "feat/canary",
+            expectedHeadSha: secondSha,
+            base,
+            title: renderedV2.title,
+            body: renderedV2.body,
+            expectedPreviousRepresentationDigest: renderedV1.digest,
+            expectedRepresentationDigest: renderedV2.digest,
+          }),
+        );
+        seen.push(
+          await host.updatePr({
+            repo,
+            prNumber: opened.prNumber,
+            head: "feat/canary",
+            expectedHeadSha: secondSha,
+            base,
+            title: renderedV2.title,
+            body: renderedV2.body,
+            expectedPreviousRepresentationDigest: `sha256:${"0".repeat(64)}`,
+            expectedRepresentationDigest: renderedV2.digest,
+          }),
+        );
+        seen.push(
+          await host.updatePr({
+            repo,
             prNumber: opened.prNumber,
             head: "feat/canary",
             expectedHeadSha: secondSha,
@@ -1548,17 +1945,66 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
 
         if (seedPrDiscussion !== undefined) await seedPrDiscussion(opened.prNumber);
         seen.push(await host.getPr(repo, opened.prNumber));
+        seen.push(await host.getPr(repo, 99999));
         seen.push(await host.listPrReviews(repo, opened.prNumber));
+        seen.push(await host.listPrReviews(repo, 99999));
         seen.push(await host.listPrComments(repo, opened.prNumber));
+        seen.push(await host.listPrComments(repo, 99999));
 
         await setChecksOnSha(secondSha, [
           { name: "ci-ok", kind: "check_run", status: "completed", conclusion: "success" },
         ]);
         seen.push(await host.getChecks(repo, secondSha));
+        seen.push(await host.getChecks(repo, "not-a-valid-sha"));
+        seen.push(
+          await host.liveFacts({
+            repo,
+            effectClass: "merge",
+            branch: "feat/canary",
+            baseBranch: base,
+            headSha: secondSha,
+            prNumber: opened.prNumber,
+          }),
+        );
         seen.push(
           await host.mergePr({
             repo,
             prNumber: 99999,
+            expectedHeadSha: secondSha,
+            expectedBaseRef: base,
+            expectedBaseSha: baseSha,
+            expectedPrRepresentationDigest: renderedV2.digest,
+            mergeMethod: "squash",
+            requiredChecksOnHead: ["ci-ok"],
+          }),
+        );
+        seen.push(
+          await host.mergePr({
+            repo,
+            prNumber: opened.prNumber,
+            expectedHeadSha: secondSha,
+            expectedBaseRef: base,
+            expectedBaseSha: baseSha,
+            expectedPrRepresentationDigest: renderedV2.digest,
+            mergeMethod: "squash",
+            requiredChecksOnHead: ["ci-ok"],
+            commitMessage: "Bad\n\nCo-authored-by: Bot <bot@example.com>",
+          }),
+        );
+        seen.push(
+          await host.probeMerge({
+            repo,
+            prNumber: opened.prNumber,
+            expectedHeadSha: secondSha,
+            expectedBaseRef: base,
+            expectedBaseSha: baseSha,
+            expectedPrRepresentationDigest: renderedV2.digest,
+          }),
+        );
+        seen.push(
+          await host.mergePr({
+            repo,
+            prNumber: opened.prNumber,
             expectedHeadSha: secondSha,
             expectedBaseRef: base,
             expectedBaseSha: baseSha,
@@ -1589,27 +2035,155 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
             expectedPrRepresentationDigest: renderedV2.digest,
           }),
         );
-
-        await injectNextProbeFailure("timeout");
-        seen.push(await host.probeRef({ repo, branch: "feat/canary", expectedSha: secondSha }));
-
-        await injectNextWriteTimeout("push_branch");
         seen.push(
-          await host.pushBranch({
+          await host.probeMerge({
             repo,
-            mirrorPath,
-            branch: "feat/canary-timeout",
-            headSha: nextSha,
-            expectedOldSha: null,
+            prNumber: opened.prNumber,
+            expectedHeadSha: nextSha,
+            expectedBaseRef: base,
+            expectedBaseSha: thirdSha,
+            expectedPrRepresentationDigest: renderedV2.digest,
           }),
         );
 
+        for (const faultKind of ["timeout", "upstream_unavailable"] as const) {
+          await injectNextProbeFailure(faultKind);
+          const refProbeFailure = await host.probeRef({ repo, branch: "feat/canary", expectedSha: secondSha });
+          assert.equal(refProbeFailure.ok, false);
+          seen.push(refProbeFailure);
+
+          await injectNextProbeFailure(faultKind);
+          const prProbeFailure = await host.probePr({
+            repo,
+            prNumber: opened.prNumber,
+            operationId: "op-canary-1",
+            head: "feat/canary",
+            base,
+            expectedHeadSha: secondSha,
+            expectedRepresentationDigest: renderedV2.digest,
+          });
+          assert.equal(prProbeFailure.ok, false);
+          seen.push(prProbeFailure);
+
+          await injectNextProbeFailure(faultKind);
+          const mergeProbeFailure = await host.probeMerge({
+            repo,
+            prNumber: opened.prNumber,
+            expectedHeadSha: secondSha,
+            expectedBaseRef: base,
+            expectedBaseSha: baseSha,
+            expectedPrRepresentationDigest: renderedV2.digest,
+          });
+          assert.equal(mergeProbeFailure.ok, false);
+          seen.push(mergeProbeFailure);
+        }
+
+        const timeoutBranch = "feat/canary-timeout";
+        await injectNextWriteTimeout("push_branch");
+        const pushTimeout = await host.pushBranch({
+          repo,
+          mirrorPath,
+          branch: timeoutBranch,
+          headSha: nextSha,
+          expectedOldSha: null,
+        });
+        assert.equal(pushTimeout.ok, false);
+        seen.push(pushTimeout);
+
+        const timeoutRenderedV1 = okValue(
+          host.render({
+            destination: sampleDestination(repo, "open_pr"),
+            proposerLabels: { untrusted: false, sensitive: false },
+            payload: { kind: "pr", head: timeoutBranch, base, title: "Timeout canary v1", body: "Initial" },
+          }),
+        );
+        await injectNextWriteTimeout("open_pr");
+        const openTimeout = await host.openPr({
+          repo,
+          operationId: "op-canary-timeout-1",
+          head: timeoutBranch,
+          expectedHeadSha: nextSha,
+          base,
+          title: timeoutRenderedV1.title,
+          body: timeoutRenderedV1.body,
+          expectedRepresentationDigest: timeoutRenderedV1.digest,
+        });
+        assert.equal(openTimeout.ok, false);
+        seen.push(openTimeout);
+
+        const reconciledTimeoutPr = probeObservation(
+          await host.probePr({
+            repo,
+            operationId: "op-canary-timeout-1",
+            head: timeoutBranch,
+            base,
+            expectedHeadSha: nextSha,
+            expectedRepresentationDigest: timeoutRenderedV1.digest,
+          }),
+        );
+        seen.push(reconciledTimeoutPr);
+        const timeoutPrNumber = reconciledTimeoutPr.evidence.prNumber;
+        assert.ok(timeoutPrNumber !== undefined);
+
+        const timeoutRenderedV2 = okValue(
+          host.render({
+            destination: sampleDestination(repo, "update_pr"),
+            proposerLabels: { untrusted: false, sensitive: false },
+            payload: { kind: "pr", head: timeoutBranch, base, title: "Timeout canary v2", body: "Updated" },
+          }),
+        );
+        await injectNextWriteTimeout("update_pr");
+        const updateTimeout = await host.updatePr({
+          repo,
+          prNumber: timeoutPrNumber,
+          head: timeoutBranch,
+          expectedHeadSha: nextSha,
+          base,
+          title: timeoutRenderedV2.title,
+          body: timeoutRenderedV2.body,
+          expectedPreviousRepresentationDigest: timeoutRenderedV1.digest,
+          expectedRepresentationDigest: timeoutRenderedV2.digest,
+        });
+        assert.equal(updateTimeout.ok, false);
+        seen.push(updateTimeout);
+
+        const timeoutPrDetails = okValue(await host.getPr(repo, timeoutPrNumber));
+        await setChecksOnSha(nextSha, [
+          { name: "ci-ok", kind: "check_run", status: "completed", conclusion: "success" },
+        ]);
+        await injectNextWriteTimeout("merge_pr");
+        const mergeTimeout = await host.mergePr({
+          repo,
+          prNumber: timeoutPrNumber,
+          expectedHeadSha: nextSha,
+          expectedBaseRef: base,
+          expectedBaseSha: timeoutPrDetails.baseSha,
+          expectedPrRepresentationDigest: timeoutRenderedV2.digest,
+          mergeMethod: "squash",
+          requiredChecksOnHead: ["ci-ok"],
+        });
+        assert.equal(mergeTimeout.ok, false);
+        seen.push(mergeTimeout);
+
         seen.push(await host.verifyPocBranchProtection(repo, { defaultBranch: base }));
+        await setPocProtection({
+          requiredCheckOnDefaultBranch: null,
+          appCanBypass: true,
+          guardWorkflowOnDefaultBranch: false,
+        });
+        seen.push(await host.verifyPocBranchProtection(repo, { defaultBranch: base }));
+
         seen.push(await host.verifyWebhook(webhooks.validPush.input));
         seen.push(await host.verifyWebhook(webhooks.validIgnored.input));
-        if (webhooks.invalidDeliveries[0] !== undefined) {
-          seen.push(await host.verifyWebhook(webhooks.invalidDeliveries[0]));
+        for (const invalid of webhooks.invalidDeliveries) {
+          seen.push(await host.verifyWebhook(invalid));
         }
+        seen.push(
+          await host.verifyWebhook({
+            headers: webhooks.validPush.input.headers,
+            rawBody: tamperRawBody(webhooks.validPush.input.rawBody),
+          }),
+        );
       });
 
       assertNoLeak(output, leaks, "captured output");

@@ -1,1186 +1,166 @@
 // Black-box tests of the code-host port contract and conformance suite through its exported entries.
 
 import assert from "node:assert/strict";
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { execFile } from "node:child_process";
 import { describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import {
-  type CheckEntry,
-  type ChecksOverallStatus,
-  type ChecksSummary,
-  CODE_HOST_REACH_FACTS,
-  type CodeHost,
-  type CodeHostDestination,
-  type CodeHostEffectDeclaration,
-  type CodeHostResult,
-  type CodeHostWebhookEvent,
   GIT_BRANCH_NAME,
   GIT_OBJECT_ID,
   OPERATION_ID,
   POC_BRANCH_NAME,
-  type PrComment,
-  type ProbeFieldMismatch,
-  type PrReview,
-  type RenderedBody,
-  type RenderRequest,
-  type RevisionAuthorship,
   SHA256_DIGEST,
-  type Sha256Digest,
-  type StrippedConstructKind,
 } from "@acharapakha/factory-ports/code-host";
-import {
-  type ConformanceCodeHost,
-  type ConformanceProbeFaultKind,
-  type ConformanceWriteTimeoutTarget,
-  codeHostConformance,
-} from "@acharapakha/factory-ports/code-host/conformance";
+import { codeHostConformance } from "@acharapakha/factory-ports/code-host/conformance";
+import { type FaultyConnectorName, openReferenceCodeHost, SHA1, SHA256 } from "./code-host-harness.ts";
 
-const SHA1 = "0123456789abcdef0123456789abcdef01234567";
-const SHA256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-const NEXT_SHA256 = "1111111111111111111111111111111111111111111111111111111111111111";
-const SECOND_SHA256 = "2222222222222222222222222222222222222222222222222222222222222222";
+const execFileAsync = promisify(execFile);
+const FAULT_RUNNER_PATH = fileURLToPath(new URL("./code-host-fault-runner.ts", import.meta.url));
 
-const DESTINATION_KEYS = new Set([
-  "effectClass",
-  "connectorInstanceId",
-  "targetRef",
-  "audience",
-  "reach",
-  "shipping",
-  "triggersExecutor",
-  "factsRevision",
-  "checkedAt",
-]);
-
-const REQUIRED_DESTINATION_KEYS = [
-  "effectClass",
-  "targetRef",
-  "audience",
-  "reach",
-  "shipping",
-  "triggersExecutor",
-  "factsRevision",
-  "checkedAt",
-] as const;
-
-function prRepresentationDigest(pr: {
-  readonly head: string;
-  readonly base: string;
-  readonly title: string;
-  readonly body: string;
-}): Sha256Digest {
-  // RFC 8785 JCS key order for { head, base, title, body } is alphabetical by UTF-16 code units.
-  const canonical = JSON.stringify({ base: pr.base, body: pr.body, head: pr.head, title: pr.title });
-  return `sha256:${createHash("sha256").update(canonical, "utf8").digest("hex")}`;
+interface ConformanceRunSummary {
+  readonly exitCode: number;
+  readonly passedTests: readonly string[];
+  readonly failedTests: readonly string[];
+  readonly output: string;
 }
 
-function validDestination(dest: CodeHostDestination): boolean {
-  for (const key of Object.keys(dest)) {
-    if (!DESTINATION_KEYS.has(key)) return false;
+async function runConformanceAgainstFault(fault: FaultyConnectorName): Promise<ConformanceRunSummary> {
+  const childEnv: NodeJS.ProcessEnv = { ...process.env, CODE_HOST_FAULT: fault };
+  Reflect.deleteProperty(childEnv, "NODE_TEST_CONTEXT");
+  let stdout = "";
+  let stderr = "";
+  let exitCode = 0;
+  try {
+    const result = await execFileAsync(process.execPath, ["--test", "--test-reporter=tap", FAULT_RUNNER_PATH], {
+      env: childEnv,
+    });
+    stdout = result.stdout;
+    stderr = result.stderr;
+  } catch (error: unknown) {
+    const code = typeof error === "object" && error !== null ? Reflect.get(error, "code") : undefined;
+    const errStdout = typeof error === "object" && error !== null ? Reflect.get(error, "stdout") : undefined;
+    const errStderr = typeof error === "object" && error !== null ? Reflect.get(error, "stderr") : undefined;
+    exitCode = typeof code === "number" ? code : 1;
+    stdout = typeof errStdout === "string" ? errStdout : "";
+    stderr = typeof errStderr === "string" ? errStderr : "";
   }
-  for (const key of REQUIRED_DESTINATION_KEYS) {
-    if (Reflect.get(dest, key) === undefined) return false;
-  }
-  return (
-    typeof dest.effectClass === "string" &&
-    (dest.connectorInstanceId === undefined || typeof dest.connectorInstanceId === "string") &&
-    typeof dest.targetRef === "string" &&
-    typeof dest.audience === "string" &&
-    (dest.reach === "local" ||
-      dest.reach === "project_inert" ||
-      dest.reach === "project_active" ||
-      dest.reach === "outside") &&
-    typeof dest.shipping === "boolean" &&
-    (dest.triggersExecutor === "yes" || dest.triggersExecutor === "no" || dest.triggersExecutor === "unknown") &&
-    typeof dest.factsRevision === "string" &&
-    typeof dest.checkedAt === "string"
+  const passedTests = stdout
+    .split("\n")
+    .map((line) => /^\s*ok \d+ - (.+)$/.exec(line)?.[1]?.trim())
+    .filter((name): name is string => name !== undefined && !name.startsWith("code-host conformance:"));
+  const failedTests = stdout
+    .split("\n")
+    .map((line) => /^\s*not ok \d+ - (.+)$/.exec(line)?.[1]?.trim())
+    .filter((name): name is string => name !== undefined && !name.startsWith("code-host conformance:"));
+  assert.ok(
+    passedTests.length + failedTests.length >= 11,
+    `conformance runner did not execute all conformance cases (passed=${passedTests.length}, failed=${failedTests.length}):\n${stdout}\n${stderr}`,
   );
+  return { exitCode, passedTests, failedTests, output: `${stdout}\n${stderr}` };
 }
 
-function referenceRender(req: RenderRequest): CodeHostResult<RenderedBody> {
-  if (!validDestination(req.destination)) {
-    return { ok: false, error: { kind: "invalid_spec", field: "destination", reason: "invalid Destination shape" } };
-  }
-  if (typeof req.proposerLabels?.untrusted !== "boolean" || typeof req.proposerLabels?.sensitive !== "boolean") {
-    return {
-      ok: false,
-      error: { kind: "invalid_spec", field: "proposerLabels", reason: "proposerLabels booleans are mandatory" },
-    };
-  }
-  const normalize = (text: string): string =>
-    text
-      .replaceAll("\r\n", "\n")
-      .split("\n")
-      .map((line) => line.replace(/[ \t]+$/g, ""))
-      .join("\n");
+codeHostConformance("reference fake", () => openReferenceCodeHost());
 
-  const title = normalize(req.payload.title);
-  let body = normalize(req.payload.body);
-  if (/<!--\s*factory:/i.test(title) || /<!--\s*factory:/i.test(body)) {
-    return {
-      ok: false,
-      error: { kind: "policy_violation", rule: "spoofed_step_marker", reason: "caller factory markers are forbidden" },
-    };
-  }
-
-  const stripped = new Set<StrippedConstructKind>();
-  if (req.proposerLabels.untrusted && req.proposerLabels.sensitive) {
-    const withoutMdImages = body.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
-    if (withoutMdImages !== body) {
-      stripped.add("markdown_image");
-      body = withoutMdImages;
-    }
-    const withoutHtml = body.replace(/<\/?[a-zA-Z][^>]*>/g, "");
-    if (withoutHtml !== body) {
-      stripped.add("raw_html");
-      body = withoutHtml;
-    }
-    const withoutLinks = body.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/gi, "$1");
-    if (withoutLinks !== body) {
-      stripped.add("external_link");
-      body = withoutLinks;
-    }
-    const withoutAutolinks = body.replace(/https?:\/\/\S+/gi, "[external-url-removed]");
-    if (withoutAutolinks !== body) {
-      stripped.add("autolink");
-      body = withoutAutolinks;
-    }
-  }
-
-  const digest = prRepresentationDigest({ head: req.payload.head, base: req.payload.base, title, body });
-  return {
-    ok: true,
-    value: {
-      kind: "pr",
-      head: req.payload.head,
-      base: req.payload.base,
-      title,
-      body,
-      digest,
-      safe: true,
-      stripped: [...stripped],
-    },
-  };
-}
-
-const CANARY_TOKEN = "ghs_conformanceCanaryToken987654321";
-const CANARY_WEBHOOK_SECRET = "whsec_conformanceCanaryWebhookSecret12345";
-const CANARY_KEY_BYTES = Uint8Array.from([
-  0xca, 0xfe, 0xba, 0xbe, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc,
-]);
-
-function headerCaseInsensitive(
-  headers: Readonly<Record<string, string | readonly string[] | undefined>>,
-  target: string,
-): string | undefined {
-  const lower = target.toLowerCase();
-  for (const [key, val] of Object.entries(headers)) {
-    if (key.toLowerCase() === lower) {
-      return typeof val === "string" ? val : val?.[0];
-    }
-  }
-  return undefined;
-}
-
-function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function buildManifest(): readonly CodeHostEffectDeclaration[] {
-  const trigger = { probe: "workflow_triggers_for_ref", on_unknown: "project_active" } as const;
-  return [
+describe("code-host conformance rejects faulty connectors", { concurrency: true }, () => {
+  const cases: readonly {
+    readonly fault: FaultyConnectorName;
+    readonly expectedFailedTest: string;
+    readonly why: string;
+  }[] = [
     {
-      effectClass: "git_push",
-      reach_floor: "project_inert",
-      shipping: false,
-      caller_controlled: [],
-      live_facts: [...CODE_HOST_REACH_FACTS],
-      triggers_executor: { ...trigger },
-      probe: "ref_equals_sha",
-      absenceAuthoritativeAfter: "never",
-      tier: "T1",
+      fault: "merge-ignores-head-sha-when-both-green",
+      expectedFailedTest:
+        "mergePr enforces live head, co-author refusal, green head checks, PR integrity and single-mutation replay, and probeMerge detects post-merge drift",
+      why: "a connector checking that both requested and live heads are green while ignoring SHA equality must be rejected by merge conformance",
     },
     {
-      effectClass: "open_pr",
-      reach_floor: "project_inert",
-      shipping: false,
-      caller_controlled: [],
-      live_facts: [...CODE_HOST_REACH_FACTS],
-      triggers_executor: { ...trigger },
-      probe: "pr_exists_matching",
-      absenceAuthoritativeAfter: "never",
-      tier: "T1",
+      fault: "open-pr-allows-identical-replay-after-merge",
+      expectedFailedTest:
+        "openPr, updatePr and probePr bind rendered digests, previous revisions and operation IDs, and reject duplicate or ambiguous replays",
+      why: "a connector allowing an identical openPr replay after merge to create a duplicate PR must be rejected",
     },
     {
-      effectClass: "update_pr",
-      reach_floor: "project_inert",
-      shipping: false,
-      caller_controlled: [],
-      live_facts: [...CODE_HOST_REACH_FACTS],
-      triggers_executor: { ...trigger },
-      probe: "pr_matches_digest",
-      absenceAuthoritativeAfter: "never",
-      tier: "T1",
+      fault: "probe-pr-ignores-operation-id-with-pr-number",
+      expectedFailedTest:
+        "openPr, updatePr and probePr bind rendered digests, previous revisions and operation IDs, and reject duplicate or ambiguous replays",
+      why: "a connector that ignores operationId when prNumber is also supplied to probePr must be rejected",
     },
     {
-      effectClass: "merge",
-      reach_floor: "project_active",
-      shipping: true,
-      caller_controlled: [],
-      live_facts: [...CODE_HOST_REACH_FACTS],
-      triggers_executor: { ...trigger },
-      probe: "pr_merged_at_sha",
-      absenceAuthoritativeAfter: "never",
-      tier: "T2",
+      fault: "push-non-null-lease-checks-only-proposed-equals-leased",
+      expectedFailedTest:
+        "pushBranch and probeRef enforce atomic compare-and-swap leases, safe ref/SHA grammars, and non-authoritative absence",
+      why: "a connector that rejects non-null push leases only when proposed and leased SHAs are equal must be rejected",
+    },
+    {
+      fault: "merge-executes-twice-same-sha",
+      expectedFailedTest:
+        "mergePr enforces live head, co-author refusal, green head checks, PR integrity and single-mutation replay, and probeMerge detects post-merge drift",
+      why: "a connector that executes a remote merge mutation twice with the same commit SHA on replay must be rejected",
+    },
+    {
+      fault: "update-pr-timeout-returns-precondition-failed",
+      expectedFailedTest:
+        "probe failures surface explicitly and post-dispatch write timeouts return uncertain errors that reconcile via probes",
+      why: "a connector whose timed-out updatePr commits remotely but returns precondition_failed instead of an uncertain error must be rejected",
+    },
+    {
+      fault: "probe-pr-failure-leaks-secret",
+      expectedFailedTest: "no operation, probe or failure writes a configured secret to output or return values",
+      why: "a connector leaking a secret inside a failed probePr reason must be rejected",
+    },
+    {
+      fault: "update-pr-timeout-leaks-secret",
+      expectedFailedTest: "no operation, probe or failure writes a configured secret to output or return values",
+      why: "a connector leaking a secret inside a timed-out updatePr error must be rejected",
+    },
+    {
+      fault: "merge-ignores-required-checks-list",
+      expectedFailedTest:
+        "mergePr enforces live head, co-author refusal, green head checks, PR integrity and single-mutation replay, and probeMerge detects post-merge drift",
+      why: "a connector checking only overall green status while ignoring missing entries in requiredChecksOnHead must be rejected",
+    },
+    {
+      fault: "probe-pr-ignores-head-sha",
+      expectedFailedTest:
+        "openPr, updatePr and probePr bind rendered digests, previous revisions and operation IDs, and reject duplicate or ambiguous replays",
+      why: "a connector that ignores expectedHeadSha in probePr when representationDigest matches must be rejected",
+    },
+    {
+      fault: "probe-merge-ignores-head-and-base-sha",
+      expectedFailedTest:
+        "mergePr enforces live head, co-author refusal, green head checks, PR integrity and single-mutation replay, and probeMerge detects post-merge drift",
+      why: "a connector that ignores expectedHeadSha and expectedBaseSha in probeMerge after merge must be rejected",
+    },
+    {
+      fault: "live-facts-caches-by-target",
+      expectedFailedTest:
+        "liveFacts returns uncached repository facts and provenance reads keep unproven authorship unknown",
+      why: "a connector that caches liveFacts responses for identical target parameters must be rejected",
+    },
+    {
+      fault: "webhook-signature-mismatch-leaks-secret",
+      expectedFailedTest: "no operation, probe or failure writes a configured secret to output or return values",
+      why: "a connector leaking the webhook secret on a signature-mismatch failure must be rejected",
     },
   ];
-}
 
-const MERGED_SHA256 = "3333333333333333333333333333333333333333333333333333333333333333";
-
-interface StoredPr {
-  prNumber: number;
-  operationId: string;
-  state: "open" | "closed";
-  merged: boolean;
-  draft: boolean;
-  headRef: string;
-  headSha: string;
-  baseRef: string;
-  baseSha: string;
-  title: string;
-  body: string;
-  mergeCommitSha: string | null;
-  createdAtIso: string;
-  updatedAtIso: string;
-  mergedAtIso: string | null;
-}
-
-function summarizeChecks(headSha: string, entries: readonly CheckEntry[]): ChecksSummary {
-  if (entries.length === 0) return { headSha, overall: "none", entries: [] };
-  let overall: ChecksOverallStatus = "green";
-  for (const entry of entries) {
-    if (entry.status !== "completed" || entry.conclusion === "pending" || entry.conclusion === null) {
-      if (overall !== "failed") overall = "pending";
-    } else if (entry.conclusion !== "success" && entry.conclusion !== "neutral" && entry.conclusion !== "skipped") {
-      overall = "failed";
-    }
-  }
-  return { headSha, overall, entries: [...entries] };
-}
-
-async function openReferenceCodeHost(): Promise<ConformanceCodeHost> {
-  const repo = { owner: "acme", name: "widget", defaultBranch: "main" } as const;
-  const refs = new Map<string, string>([[repo.defaultBranch, SHA256]]);
-  const prs = new Map<number, StoredPr>();
-  const reviewsByPr = new Map<number, PrReview[]>();
-  const commentsByPr = new Map<number, PrComment[]>();
-  const checksBySha = new Map<string, readonly CheckEntry[]>();
-  let nextPrNumber = 1;
-  let nextProbeFault: ConformanceProbeFaultKind | null = null;
-  let nextWriteTimeout: ConformanceWriteTimeoutTarget | null = null;
-  let pocProtection: {
-    requiredCheckOnDefaultBranch: string | null;
-    appCanBypass: boolean;
-    guardWorkflowOnDefaultBranch: boolean;
-  } = {
-    requiredCheckOnDefaultBranch: "poc-merge-guard",
-    appCanBypass: false,
-    guardWorkflowOnDefaultBranch: true,
-  };
-
-  const takeProbeFault = (): ConformanceProbeFaultKind | null => {
-    const fault = nextProbeFault;
-    nextProbeFault = null;
-    return fault;
-  };
-
-  const takeWriteTimeout = (target: ConformanceWriteTimeoutTarget): boolean => {
-    if (nextWriteTimeout !== target) return false;
-    nextWriteTimeout = null;
-    return true;
-  };
-
-  const isProtectedBranch = (branch: string, extra?: readonly string[]): boolean =>
-    branch === repo.defaultBranch || (extra ?? []).includes(branch);
-
-  const digestOfPr = (pr: Pick<StoredPr, "headRef" | "baseRef" | "title" | "body">): Sha256Digest =>
-    prRepresentationDigest({ head: pr.headRef, base: pr.baseRef, title: pr.title, body: pr.body });
-
-  const unprovenAuthorship = (sourceObjectId: string, author: `${string}:user:${string}`): RevisionAuthorship => ({
-    status: "unknown",
-    connectorInstanceId: "code-host-main",
-    sourceObjectId,
-    reportedAuthorAccountId: author,
-    reason: "per_revision_authorship_unproven",
-  });
-
-  const host: CodeHost = {
-    capabilities: () => ({
-      port: "code-host",
-      connector: "connector-reference-fake",
-      authKind: "service_account",
-      supportsSha256Repos: true,
-      supportsBranchProtectionCheck: true,
-      supportsPerRevisionEditAuthorship: false,
-    }),
-    manifest: buildManifest,
-    health: async () => ({ status: "ok", appId: "1001", installationId: "2002" }),
-    render: referenceRender,
-    liveFacts: async (target) => {
-      const refSha = refs.get(target.branch);
-      const pr = target.prNumber !== undefined ? prs.get(target.prNumber) : undefined;
-      return {
-        ok: true,
-        value: {
-          checkedAtMs: Date.now(),
-          repo_visibility: {
-            status: "known",
-            visibility: "private",
-            ownerType: "Organization",
-            defaultBranch: repo.defaultBranch,
-          },
-          audience: { status: "known", members: [], teams: [], appInstallations: [] },
-          triggers_executor: { status: "known", triggeredJobs: [] },
-          integrations: { status: "known", webhooks: [], appInstallations: [] },
-          ref_state:
-            refSha !== undefined
-              ? { status: "known", state: "present", sha: refSha }
-              : { status: "known", state: "absent" },
-          branch_protection: {
-            status: "known",
-            branch: target.baseBranch ?? repo.defaultBranch,
-            protected: true,
-            requiredStatusChecks:
-              pocProtection.requiredCheckOnDefaultBranch !== null ? [pocProtection.requiredCheckOnDefaultBranch] : [],
-            strictRequiredStatusChecks: true,
-            requirePullRequest: true,
-            requireCodeOwnerReviews: true,
-            bypassActorIds: pocProtection.appCanBypass ? ["app:1001"] : [],
-          },
-          checks_on_head:
-            target.headSha !== undefined
-              ? {
-                  status: "known",
-                  checks: summarizeChecks(target.headSha, checksBySha.get(target.headSha) ?? []),
-                }
-              : { status: "not_applicable" },
-          pr_state:
-            target.prNumber === undefined
-              ? { status: "not_applicable" }
-              : pr === undefined
-                ? { status: "unknown", reason: "unverified_404" }
-                : {
-                    status: "known",
-                    pr: {
-                      prNumber: pr.prNumber,
-                      state: pr.state,
-                      merged: pr.merged,
-                      draft: pr.draft,
-                      headRef: pr.headRef,
-                      headSha: pr.headSha,
-                      baseRef: pr.baseRef,
-                      baseSha: pr.baseSha,
-                      title: pr.title,
-                      body: pr.body,
-                      representationDigest: digestOfPr(pr),
-                    },
-                  },
-        },
-      };
-    },
-    pushBranch: async (req) => {
-      if (!GIT_BRANCH_NAME.test(req.branch)) {
-        return { ok: false, error: { kind: "invalid_spec", field: "branch", reason: "invalid branch name" } };
-      }
-      if (!GIT_OBJECT_ID.test(req.headSha)) {
-        return { ok: false, error: { kind: "invalid_spec", field: "headSha", reason: "invalid object ID" } };
-      }
-      if (req.expectedOldSha !== null && !GIT_OBJECT_ID.test(req.expectedOldSha)) {
-        return { ok: false, error: { kind: "invalid_spec", field: "expectedOldSha", reason: "invalid object ID" } };
-      }
-      if ((req.workType === "poc" || req.branchPolicy === "poc_only") && !POC_BRANCH_NAME.test(req.branch)) {
-        return {
-          ok: false,
-          error: { kind: "policy_violation", rule: "poc_branch_required", reason: "exploratory push requires poc/*" },
-        };
-      }
-      const current = refs.get(req.branch) ?? null;
-      if (current !== req.expectedOldSha) {
-        return {
-          ok: false,
-          error: {
-            kind: "precondition_failed",
-            expected: req.expectedOldSha ?? "absent",
-            actual: current ?? "absent",
-            reason: "stale ref lease",
-          },
-        };
-      }
-      refs.set(req.branch, req.headSha);
-      for (const pr of prs.values()) {
-        if (pr.state === "open" && !pr.merged && pr.headRef === req.branch) {
-          pr.headSha = req.headSha;
-        }
-      }
-      if (takeWriteTimeout("push_branch")) {
-        return {
-          ok: false,
-          error: { kind: "ambiguous", operation: "git_push", reason: "response timed out after dispatch" },
-        };
-      }
-      return { ok: true, value: { branch: req.branch, headSha: req.headSha, previousSha: current } };
-    },
-    probeRef: async (req) => {
-      const fault = takeProbeFault();
-      if (fault !== null) {
-        return { ok: false, failure: { code: fault, retryable: true, reason: `injected probe failure: ${fault}` } };
-      }
-      if (!GIT_BRANCH_NAME.test(req.branch) || !GIT_OBJECT_ID.test(req.expectedSha)) {
-        return { ok: false, failure: { code: "invalid_spec", retryable: false, reason: "invalid ref or SHA" } };
-      }
-      const now = Date.now();
-      const actual = refs.get(req.branch) ?? null;
-      if (actual === null) {
-        return {
-          ok: true,
-          result: {
-            variant: "absent",
-            authoritative: false,
-            observedAt: now,
-            evidence: { probe: "ref_equals_sha", observedAtMs: now, branch: req.branch, headSha: null },
-          },
-        };
-      }
-      if (actual === req.expectedSha) {
-        return {
-          ok: true,
-          result: {
-            variant: "present_matching",
-            targetId: `refs/heads/${req.branch}`,
-            evidence: { probe: "ref_equals_sha", observedAtMs: now, branch: req.branch, headSha: actual },
-          },
-        };
-      }
-      return {
-        ok: true,
-        result: {
-          variant: "present_conflicting",
-          targetId: `refs/heads/${req.branch}`,
-          difference: {
-            summary: "remote branch SHA differs from expected",
-            mismatches: [{ field: "headSha", expected: req.expectedSha, actual }],
-          },
-          evidence: { probe: "ref_equals_sha", observedAtMs: now, branch: req.branch, headSha: actual },
-        },
-      };
-    },
-    openPr: async (req) => {
-      if (
-        (req.head.startsWith("poc/") || req.pocRefDetected === true || req.mergePolicy === "forbidden") &&
-        isProtectedBranch(req.base, req.protectedBranches)
-      ) {
-        return {
-          ok: false,
-          error: {
-            kind: "policy_violation",
-            rule: "poc_pr_to_protected_forbidden",
-            reason: "exploratory branches cannot open PRs into protected branches",
-          },
-        };
-      }
-      if (!OPERATION_ID.test(req.operationId)) {
-        return {
-          ok: false,
-          error: { kind: "invalid_spec", field: "operationId", reason: "invalid operationId" },
-        };
-      }
-      if (!SHA256_DIGEST.test(req.expectedRepresentationDigest)) {
-        return {
-          ok: false,
-          error: { kind: "invalid_spec", field: "expectedRepresentationDigest", reason: "invalid sha256 digest" },
-        };
-      }
-      const actualDigest = prRepresentationDigest({
-        head: req.head,
-        base: req.base,
-        title: req.title,
-        body: req.body,
-      });
-      if (actualDigest !== req.expectedRepresentationDigest) {
-        return {
-          ok: false,
-          error: {
-            kind: "precondition_failed",
-            expected: req.expectedRepresentationDigest,
-            actual: actualDigest,
-            reason: "PR representation digest mismatch",
-          },
-        };
-      }
-      const headSha = refs.get(req.head) ?? null;
-      if (headSha === null || headSha !== req.expectedHeadSha) {
-        return {
-          ok: false,
-          error: {
-            kind: "precondition_failed",
-            expected: req.expectedHeadSha,
-            actual: headSha ?? "absent",
-            reason: "head ref SHA mismatch",
-          },
-        };
-      }
-      const existingByOperation = [...prs.values()].find((p) => p.operationId === req.operationId);
-      const existingOpen = [...prs.values()].find(
-        (p) => p.state === "open" && p.headRef === req.head && p.baseRef === req.base,
+  for (const entry of cases) {
+    // Why: each faulty connector guards a specific conformance rule against regressions where broken implementations silently pass.
+    test(`rejects ${entry.fault}`, async () => {
+      const summary = await runConformanceAgainstFault(entry.fault);
+      assert.notEqual(
+        summary.exitCode,
+        0,
+        `${entry.why}; conformance unexpectedly passed all tests:\n${summary.output}`,
       );
-      if (existingByOperation !== undefined || existingOpen !== undefined) {
-        return {
-          ok: false,
-          error: { kind: "ambiguous", operation: "open_pr", reason: "pr_already_exists_reconcile" },
-        };
-      }
-      const baseSha = refs.get(req.base) ?? SHA256;
-      const prNumber = nextPrNumber++;
-      const nowIso = "2026-12-22T12:00:00.000Z";
-      const created: StoredPr = {
-        prNumber,
-        operationId: req.operationId,
-        state: "open",
-        merged: false,
-        draft: req.draft === true,
-        headRef: req.head,
-        headSha,
-        baseRef: req.base,
-        baseSha,
-        title: req.title,
-        body: req.body,
-        mergeCommitSha: null,
-        createdAtIso: nowIso,
-        updatedAtIso: nowIso,
-        mergedAtIso: null,
-      };
-      prs.set(prNumber, created);
-      if (takeWriteTimeout("open_pr")) {
-        return {
-          ok: false,
-          error: { kind: "ambiguous", operation: "open_pr", reason: "response timed out after dispatch" },
-        };
-      }
-      return {
-        ok: true,
-        value: {
-          prNumber,
-          url: `https://code.example/${repo.owner}/${repo.name}/pull/${prNumber}`,
-          state: "open",
-          head: created.headRef,
-          headSha: created.headSha,
-          base: created.baseRef,
-          baseSha: created.baseSha,
-          representationDigest: actualDigest,
-        },
-      };
-    },
-    updatePr: async (req) => {
-      if (
-        (req.head.startsWith("poc/") || req.pocRefDetected === true || req.mergePolicy === "forbidden") &&
-        isProtectedBranch(req.base, req.protectedBranches)
-      ) {
-        return {
-          ok: false,
-          error: {
-            kind: "policy_violation",
-            rule: "poc_pr_to_protected_forbidden",
-            reason: "exploratory branches cannot target protected branches",
-          },
-        };
-      }
-      if (!SHA256_DIGEST.test(req.expectedPreviousRepresentationDigest)) {
-        return {
-          ok: false,
-          error: {
-            kind: "invalid_spec",
-            field: "expectedPreviousRepresentationDigest",
-            reason: "invalid sha256 digest",
-          },
-        };
-      }
-      if (!SHA256_DIGEST.test(req.expectedRepresentationDigest)) {
-        return {
-          ok: false,
-          error: { kind: "invalid_spec", field: "expectedRepresentationDigest", reason: "invalid sha256 digest" },
-        };
-      }
-      const pr = prs.get(req.prNumber);
-      if (pr === undefined) {
-        return { ok: false, error: { kind: "not_found", resource: "pr", ref: String(req.prNumber) } };
-      }
-      if (pr.state !== "open" || pr.merged) {
-        return {
-          ok: false,
-          error: { kind: "precondition_failed", expected: "open", actual: pr.state, reason: "PR is not open" },
-        };
-      }
-      const currentDigest = digestOfPr(pr);
-      if (currentDigest !== req.expectedPreviousRepresentationDigest) {
-        return {
-          ok: false,
-          error: {
-            kind: "precondition_failed",
-            expected: req.expectedPreviousRepresentationDigest,
-            actual: currentDigest,
-            reason: "previous PR representation digest mismatch",
-          },
-        };
-      }
-      const headSha = refs.get(req.head) ?? pr.headSha;
-      if (headSha !== req.expectedHeadSha) {
-        return {
-          ok: false,
-          error: {
-            kind: "precondition_failed",
-            expected: req.expectedHeadSha,
-            actual: headSha,
-            reason: "head SHA mismatch",
-          },
-        };
-      }
-      const actualDigest = prRepresentationDigest({
-        head: req.head,
-        base: req.base,
-        title: req.title,
-        body: req.body,
-      });
-      if (actualDigest !== req.expectedRepresentationDigest) {
-        return {
-          ok: false,
-          error: {
-            kind: "precondition_failed",
-            expected: req.expectedRepresentationDigest,
-            actual: actualDigest,
-            reason: "PR representation digest mismatch",
-          },
-        };
-      }
-      pr.headRef = req.head;
-      pr.headSha = headSha;
-      pr.baseRef = req.base;
-      pr.title = req.title;
-      pr.body = req.body;
-      return {
-        ok: true,
-        value: {
-          prNumber: pr.prNumber,
-          url: `https://code.example/${repo.owner}/${repo.name}/pull/${pr.prNumber}`,
-          state: pr.state,
-          head: pr.headRef,
-          headSha: pr.headSha,
-          base: pr.baseRef,
-          baseSha: pr.baseSha,
-          representationDigest: actualDigest,
-        },
-      };
-    },
-    probePr: async (req) => {
-      const fault = takeProbeFault();
-      if (fault !== null) {
-        return { ok: false, failure: { code: fault, retryable: true, reason: `injected probe failure: ${fault}` } };
-      }
-      const now = Date.now();
-      let pr: StoredPr | undefined;
-      if (req.prNumber !== undefined) {
-        pr = prs.get(req.prNumber);
-      } else if (req.operationId !== undefined) {
-        const byOp = [...prs.values()].filter((p) => p.operationId === req.operationId);
-        if (byOp.length > 1) {
-          return {
-            ok: true,
-            result: {
-              variant: "present_conflicting",
-              targetId: `${repo.owner}/${repo.name}#${byOp[0]?.prNumber ?? 0}`,
-              difference: {
-                summary: "multiple PRs match operationId",
-                mismatches: [{ field: "operationId", expected: req.operationId, actual: `${byOp.length} matches` }],
-              },
-              evidence: { probe: "pr_exists_matching", observedAtMs: now },
-            },
-          };
-        }
-        pr = byOp[0];
-      } else {
-        const byRefs = [...prs.values()].filter((p) => p.headRef === req.head && p.baseRef === req.base);
-        if (byRefs.length > 1) {
-          const first = byRefs[0];
-          return {
-            ok: true,
-            result: {
-              variant: "present_conflicting",
-              targetId: `${repo.owner}/${repo.name}#${first?.prNumber ?? 0}`,
-              difference: {
-                summary: "multiple historical PRs match (head, base) without a unique operationId",
-                mismatches: [{ field: "operationId", expected: "unique_match", actual: `${byRefs.length} matches` }],
-              },
-              evidence: {
-                probe: "pr_exists_matching",
-                observedAtMs: now,
-                ...(first !== undefined ? { prNumber: first.prNumber } : {}),
-              },
-            },
-          };
-        }
-        pr = byRefs[0];
-      }
-      if (pr === undefined) {
-        return {
-          ok: true,
-          result: {
-            variant: "absent",
-            authoritative: false,
-            observedAt: now,
-            evidence: { probe: "pr_exists_matching", observedAtMs: now },
-          },
-        };
-      }
-      const actualDigest = digestOfPr(pr);
-      const mismatches: ProbeFieldMismatch[] = [];
-      if (pr.headSha !== req.expectedHeadSha) {
-        mismatches.push({ field: "headSha", expected: req.expectedHeadSha, actual: pr.headSha });
-      }
-      if (pr.baseRef !== req.base) {
-        mismatches.push({ field: "baseRef", expected: req.base, actual: pr.baseRef });
-      }
-      if (actualDigest !== req.expectedRepresentationDigest) {
-        mismatches.push({
-          field: "representationDigest",
-          expected: req.expectedRepresentationDigest,
-          actual: actualDigest,
-        });
-      }
-      const evidence = {
-        probe: req.prNumber !== undefined ? ("pr_matches_digest" as const) : ("pr_exists_matching" as const),
-        observedAtMs: now,
-        prNumber: pr.prNumber,
-        headSha: pr.headSha,
-        baseRef: pr.baseRef,
-        baseSha: pr.baseSha,
-        representationDigest: actualDigest,
-      };
-      const targetId = `${repo.owner}/${repo.name}#${pr.prNumber}`;
-      if (mismatches.length > 0) {
-        return {
-          ok: true,
-          result: {
-            variant: "present_conflicting",
-            targetId,
-            difference: { summary: "PR state differs from expected", mismatches },
-            evidence,
-          },
-        };
-      }
-      return { ok: true, result: { variant: "present_matching", targetId, evidence } };
-    },
-    mergePr: async (req) => {
-      if (/co-authored-by:/i.test(req.commitTitle ?? "") || /co-authored-by:/i.test(req.commitMessage ?? "")) {
-        return {
-          ok: false,
-          error: {
-            kind: "policy_violation",
-            rule: "co_author_trailer_forbidden",
-            reason: "co-author trailers refused",
-          },
-        };
-      }
-      if (req.pocRefDetected === true || req.mergePolicy === "forbidden") {
-        return {
-          ok: false,
-          error: { kind: "policy_violation", rule: "poc_merge_forbidden", reason: "exploratory branch merge refused" },
-        };
-      }
-      const pr = prs.get(req.prNumber);
-      if (pr === undefined) {
-        return { ok: false, error: { kind: "not_found", resource: "pr", ref: String(req.prNumber) } };
-      }
-      if (pr.headRef.startsWith("poc/")) {
-        return {
-          ok: false,
-          error: { kind: "policy_violation", rule: "poc_merge_forbidden", reason: "poc/* head merge refused" },
-        };
-      }
-      if (pr.state !== "open" || pr.draft || pr.merged) {
-        return {
-          ok: false,
-          error: { kind: "precondition_failed", expected: "open_non_draft", actual: pr.state },
-        };
-      }
-      const liveHeadSha = refs.get(pr.headRef) ?? pr.headSha;
-      if (liveHeadSha !== req.expectedHeadSha || pr.headSha !== req.expectedHeadSha) {
-        return {
-          ok: false,
-          error: { kind: "precondition_failed", expected: req.expectedHeadSha, actual: liveHeadSha },
-        };
-      }
-      const liveBaseSha = refs.get(pr.baseRef) ?? pr.baseSha;
-      if (pr.baseRef !== req.expectedBaseRef || liveBaseSha !== req.expectedBaseSha) {
-        return {
-          ok: false,
-          error: {
-            kind: "precondition_failed",
-            expected: `${req.expectedBaseRef}@${req.expectedBaseSha}`,
-            actual: `${pr.baseRef}@${liveBaseSha}`,
-            reason: "base_sha_moved",
-          },
-        };
-      }
-      const actualDigest = digestOfPr(pr);
-      if (actualDigest !== req.expectedPrRepresentationDigest) {
-        return {
-          ok: false,
-          error: {
-            kind: "precondition_failed",
-            expected: req.expectedPrRepresentationDigest,
-            actual: actualDigest,
-            reason: "pr_representation_changed",
-          },
-        };
-      }
-      const summary = summarizeChecks(req.expectedHeadSha, checksBySha.get(req.expectedHeadSha) ?? []);
-      const allRequiredGreen =
-        summary.overall === "green" &&
-        req.requiredChecksOnHead.every((required) =>
-          summary.entries.some(
-            (e) =>
-              e.name === required &&
-              e.status === "completed" &&
-              (e.conclusion === "success" || e.conclusion === "neutral" || e.conclusion === "skipped"),
-          ),
-        );
-      if (!allRequiredGreen) {
-        return {
-          ok: false,
-          error: {
-            kind: "precondition_failed",
-            expected: "green",
-            actual: summary.overall,
-            reason: "ci_not_green_on_head",
-          },
-        };
-      }
-      pr.merged = true;
-      pr.state = "closed";
-      pr.headSha = liveHeadSha;
-      pr.mergeCommitSha = MERGED_SHA256;
-      pr.mergedAtIso = "2026-12-22T12:05:00.000Z";
-      refs.set(pr.baseRef, MERGED_SHA256);
-      if (takeWriteTimeout("merge_pr")) {
-        return {
-          ok: false,
-          error: { kind: "ambiguous", operation: "merge", reason: "response timed out after dispatch" },
-        };
-      }
-      return {
-        ok: true,
-        value: {
-          prNumber: pr.prNumber,
-          merged: true,
-          mergeCommitSha: MERGED_SHA256,
-          headSha: pr.headSha,
-          baseRef: pr.baseRef,
-          representationDigest: actualDigest,
-        },
-      };
-    },
-    probeMerge: async (req) => {
-      const fault = takeProbeFault();
-      if (fault !== null) {
-        return { ok: false, failure: { code: fault, retryable: true, reason: `injected probe failure: ${fault}` } };
-      }
-      const now = Date.now();
-      const pr = prs.get(req.prNumber);
-      if (pr === undefined || (!pr.merged && pr.state === "open")) {
-        return {
-          ok: true,
-          result: {
-            variant: "absent",
-            authoritative: false,
-            observedAt: now,
-            evidence: { probe: "pr_merged_at_sha", observedAtMs: now, prNumber: req.prNumber, merged: false },
-          },
-        };
-      }
-      const actualDigest = digestOfPr(pr);
-      const mismatches: ProbeFieldMismatch[] = [];
-      if (!pr.merged) {
-        mismatches.push({ field: "merged", expected: "true", actual: "false" });
-      }
-      if (pr.headSha !== req.expectedHeadSha) {
-        mismatches.push({ field: "headSha", expected: req.expectedHeadSha, actual: pr.headSha });
-      }
-      if (pr.baseRef !== req.expectedBaseRef) {
-        mismatches.push({ field: "baseRef", expected: req.expectedBaseRef, actual: pr.baseRef });
-      }
-      if (req.expectedBaseSha !== undefined && pr.baseSha !== req.expectedBaseSha) {
-        mismatches.push({ field: "baseSha", expected: req.expectedBaseSha, actual: pr.baseSha });
-      }
-      if (actualDigest !== req.expectedPrRepresentationDigest) {
-        mismatches.push({
-          field: "representationDigest",
-          expected: req.expectedPrRepresentationDigest,
-          actual: actualDigest,
-        });
-      }
-      const evidence = {
-        probe: "pr_merged_at_sha" as const,
-        observedAtMs: now,
-        prNumber: pr.prNumber,
-        headSha: pr.headSha,
-        baseRef: pr.baseRef,
-        baseSha: pr.baseSha,
-        mergeCommitSha: pr.mergeCommitSha,
-        merged: pr.merged,
-        representationDigest: actualDigest,
-      };
-      const targetId = `${repo.owner}/${repo.name}#${pr.prNumber}`;
-      if (mismatches.length > 0) {
-        return {
-          ok: true,
-          result: {
-            variant: "present_conflicting",
-            targetId,
-            difference: { summary: "post-merge state differs from approved scope", mismatches },
-            evidence,
-          },
-        };
-      }
-      return { ok: true, result: { variant: "present_matching", targetId, evidence } };
-    },
-    getChecks: async (_repo, sha) => {
-      if (!GIT_OBJECT_ID.test(sha)) {
-        return { ok: false, error: { kind: "invalid_spec", field: "sha", reason: "invalid object ID" } };
-      }
-      return { ok: true, value: summarizeChecks(sha, checksBySha.get(sha) ?? []) };
-    },
-    getPr: async (_repo, prNumber) => {
-      const pr = prs.get(prNumber);
-      if (pr === undefined) {
-        return { ok: false, error: { kind: "not_found", resource: "pr", ref: String(prNumber) } };
-      }
-      return {
-        ok: true,
-        value: {
-          prNumber: pr.prNumber,
-          url: `https://code.example/${repo.owner}/${repo.name}/pull/${pr.prNumber}`,
-          state: pr.state,
-          merged: pr.merged,
-          draft: pr.draft,
-          headRef: pr.headRef,
-          headSha: pr.headSha,
-          baseRef: pr.baseRef,
-          baseSha: pr.baseSha,
-          title: pr.title,
-          body: pr.body,
-          authorId: "host:user:101",
-          createdAtIso: pr.createdAtIso,
-          updatedAtIso: pr.updatedAtIso,
-          mergedAtIso: pr.mergedAtIso,
-          authorship: unprovenAuthorship(`pr:${pr.prNumber}`, "host:user:101"),
-        },
-      };
-    },
-    listPrReviews: async (_repo, prNumber) => {
-      if (!prs.has(prNumber)) {
-        return { ok: false, error: { kind: "not_found", resource: "pr", ref: String(prNumber) } };
-      }
-      return { ok: true, value: [...(reviewsByPr.get(prNumber) ?? [])] };
-    },
-    listPrComments: async (_repo, prNumber) => {
-      if (!prs.has(prNumber)) {
-        return { ok: false, error: { kind: "not_found", resource: "pr", ref: String(prNumber) } };
-      }
-      return { ok: true, value: [...(commentsByPr.get(prNumber) ?? [])] };
-    },
-    verifyPocBranchProtection: async (_repo, policy) => {
-      const checkName = policy.pocGuardCheckName ?? "poc-merge-guard";
-      const missing: string[] = [];
-      if (pocProtection.requiredCheckOnDefaultBranch !== checkName) missing.push("missing_required_status_check");
-      if (pocProtection.appCanBypass) missing.push("app_can_bypass_protection");
-      if (!pocProtection.guardWorkflowOnDefaultBranch) missing.push("missing_guard_workflow");
-      if (missing.length > 0) {
-        return { ok: true, value: { status: "not_enforced", missingReasons: missing } };
-      }
-      return {
-        ok: true,
-        value: {
-          status: "enforced",
-          mechanism: "required_status_check",
-          checkName,
-          rulesetOrProtectionId: "ruleset-1",
-        },
-      };
-    },
-    verifyWebhook: async (input) => {
-      const signatureHeader = headerCaseInsensitive(input.headers, "x-host-signature");
-      const event = headerCaseInsensitive(input.headers, "x-host-event");
-      const deliveryId = headerCaseInsensitive(input.headers, "x-host-delivery") ?? "";
-      if (signatureHeader === undefined || event === undefined || !/^sha256=[0-9a-f]{64}$/.test(signatureHeader)) {
-        return { ok: false, error: { kind: "webhook_invalid", reason: "missing or malformed signature header" } };
-      }
-      const rawBytes =
-        typeof input.rawBody === "string" ? Buffer.from(input.rawBody, "utf8") : Buffer.from(input.rawBody);
-      const expected = createHmac("sha256", CANARY_WEBHOOK_SECRET).update(rawBytes).digest();
-      const provided = Buffer.from(signatureHeader.slice("sha256=".length), "hex");
-      if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
-        return { ok: false, error: { kind: "webhook_invalid", reason: "signature mismatch" } };
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(rawBytes.toString("utf8"));
-      } catch {
-        return { ok: false, error: { kind: "webhook_invalid", reason: "invalid JSON body" } };
-      }
-      if (!isPlainRecord(parsed)) {
-        return { ok: false, error: { kind: "webhook_invalid", reason: "webhook payload must be an object" } };
-      }
-      if (event === "push") {
-        const ref = typeof parsed.ref === "string" ? parsed.ref : "";
-        const beforeSha = typeof parsed.before === "string" ? parsed.before : null;
-        const afterSha = typeof parsed.after === "string" ? parsed.after : null;
-        const forced = parsed.forced === true;
-        const normalized: CodeHostWebhookEvent = {
-          kind: "push",
-          deliveryId,
-          repo,
-          ref,
-          beforeSha,
-          afterSha,
-          forced,
-        };
-        return { ok: true, value: normalized };
-      }
-      return { ok: true, value: { kind: "ignored", event, deliveryId } };
-    },
-  };
-  const signHostWebhook = (rawBody: Uint8Array | string): string => {
-    const bytes = typeof rawBody === "string" ? Buffer.from(rawBody, "utf8") : Buffer.from(rawBody);
-    return `sha256=${createHmac("sha256", CANARY_WEBHOOK_SECRET).update(bytes).digest("hex")}`;
-  };
-  const pushBody = JSON.stringify({
-    ref: `refs/heads/${repo.defaultBranch}`,
-    before: SHA256,
-    after: NEXT_SHA256,
-    forced: false,
-  });
-  const ignoredBody = JSON.stringify({ ok: true });
-
-  return {
-    host,
-    repo,
-    mirrorPath: "/virtual/mirror.git",
-    baseSha: SHA256,
-    nextSha: NEXT_SHA256,
-    secondSha: SECOND_SHA256,
-    canarySecrets: [CANARY_TOKEN, CANARY_WEBHOOK_SECRET, CANARY_KEY_BYTES],
-    webhooks: {
-      validPush: {
-        input: {
-          headers: {
-            "x-host-event": "push",
-            "x-host-delivery": "deliv-1",
-            "x-host-signature": signHostWebhook(pushBody),
-          },
-          rawBody: pushBody,
-        },
-        expectedDeliveryId: "deliv-1",
-        expectedRef: `refs/heads/${repo.defaultBranch}`,
-        expectedAfterSha: NEXT_SHA256,
-      },
-      validIgnored: {
-        input: {
-          headers: {
-            "X-Host-Event": "ping",
-            "X-Host-Delivery": "deliv-2",
-            "X-Host-Signature": signHostWebhook(ignoredBody),
-          },
-          rawBody: ignoredBody,
-        },
-        expectedEvent: "ping",
-        expectedDeliveryId: "deliv-2",
-      },
-      invalidDeliveries: [
-        { headers: { "x-host-event": "push", "x-host-delivery": "d-3" }, rawBody: pushBody },
-        {
-          headers: { "x-host-event": "push", "x-host-delivery": "d-4", "x-host-signature": "sha1=deadbeef" },
-          rawBody: pushBody,
-        },
-        {
-          headers: { "x-host-event": "push", "x-host-delivery": "d-5", "x-host-signature": "sha256=deadbeef" },
-          rawBody: pushBody,
-        },
-        {
-          headers: {
-            "x-host-event": "push",
-            "x-host-delivery": "d-6",
-            "x-host-signature": `sha256=${"0".repeat(64)}`,
-          },
-          rawBody: pushBody,
-        },
-      ],
-    },
-    setChecksOnSha: async (sha, entries) => {
-      checksBySha.set(sha, [...entries]);
-    },
-    mutateRemotePr: async (prNumber, patch) => {
-      const pr = prs.get(prNumber);
-      if (pr === undefined) return;
-      if (patch.title !== undefined) pr.title = patch.title;
-      if (patch.body !== undefined) pr.body = patch.body;
-      if (patch.headSha !== undefined) pr.headSha = patch.headSha;
-      if (patch.baseRef !== undefined) pr.baseRef = patch.baseRef;
-      if (patch.baseSha !== undefined) {
-        pr.baseSha = patch.baseSha;
-        refs.set(pr.baseRef, patch.baseSha);
-      }
-      if (patch.merged !== undefined) pr.merged = patch.merged;
-      if (patch.mergeCommitSha !== undefined) pr.mergeCommitSha = patch.mergeCommitSha;
-    },
-    setPocProtection: async (state) => {
-      pocProtection = { ...state };
-    },
-    injectNextProbeFailure: async (kind) => {
-      nextProbeFault = kind;
-    },
-    injectNextWriteTimeout: async (target) => {
-      nextWriteTimeout = target;
-    },
-    seedPrDiscussion: async (prNumber) => {
-      reviewsByPr.set(prNumber, [
-        {
-          reviewId: "rev-1",
-          prNumber,
-          state: "COMMENTED",
-          body: "Looks reasonable",
-          commitSha: NEXT_SHA256,
-          authorId: "host:user:202",
-          submittedAt: "2026-12-22T12:03:00.000Z",
-          authorship: unprovenAuthorship(`review:rev-1`, "host:user:202"),
-        },
-      ]);
-      commentsByPr.set(prNumber, [
-        {
-          commentId: "cmt-1",
-          prNumber,
-          kind: "issue_comment",
-          body: "Checking details",
-          authorId: "host:user:303",
-          createdAtIso: "2026-12-22T12:04:00.000Z",
-          updatedAtIso: "2026-12-22T12:04:00.000Z",
-          authorship: unprovenAuthorship(`comment:cmt-1`, "host:user:303"),
-        },
-      ]);
-    },
-    dispose: async () => {},
-  };
-}
-
-codeHostConformance("reference fake", openReferenceCodeHost);
+      assert.ok(
+        summary.failedTests.includes(entry.expectedFailedTest),
+        `expected "${entry.expectedFailedTest}" to fail, got ${JSON.stringify(summary.failedTests)}`,
+      );
+    });
+  }
+});
 
 describe("code-host grammars", () => {
   // Why: connectors and callers validate git object IDs before invoking git or REST APIs so both SHA-1 and SHA-256 repos work while malformed or flag-like strings fail closed.
