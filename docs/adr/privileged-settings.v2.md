@@ -49,11 +49,11 @@ The catalogue assigns `t3_citation` to the following keys. The generated contrac
 
 [Domain policy's `checkSettingsWrite`](../../packages/domain-policy/src/settings-write.ts) validates the command and context before checking the references. Missing required references make an otherwise well-formed command invalid (`invalid_command`). For a valid command the caller supplies the write digest and the stored records. The validator returns a list of violations.
 
-- **Step-up.** The stored challenge must be in a valid `verified` state. Its ID must match `stepUpProof` and its aggregate digest must equal `writeDigest`. A missing or mismatched proof gives `step_up_invalid`.
+- **Step-up.** The stored challenge must be in a valid `verified` state. Its ID must match `stepUpProof` and its aggregate digest must equal `writeDigest`. The time of the write must lie between the verification and the challenge's expiry (`issuedAt <= verifiedAt <= now < expiresAt`). A missing, mismatched or expired proof gives `step_up_invalid`.
 - **Grant.** The stored `PrivilegedGrant` must be active. Its `grantRef` must match `privilegedGrantRef` and its `writeDigest` must match the same write. Its `keys` must include every `t3_citation` key in the patch. One grant can cover multiple keys. It must have a nonempty `citationRef`, and every non-null delta in the patch must cite that reference. A missing or mismatched grant gives `grant_invalid`.
 - **Baseline.** A grant alone cannot loosen a widenable project value beyond the preset baseline. The write check requires a delta that covers that value from the supplied baseline. It also rechecks affected values when a stored delta changes or is removed.
 
-The caller supplies the digest, so changing a value invalidates the old grant only if the caller binds the digest to the changed write. The validator checks the citation reference without resolving its text. It has no actor, clock or probe input.
+The caller supplies the digest, so changing a value invalidates the old grant only if the caller binds the digest to the changed write. The validator checks the citation reference without resolving its text. The caller supplies the time of the write; without it every write that needs a step-up is refused. The validator has no actor or probe input.
 
 ### Admit a readable provider login separately
 
