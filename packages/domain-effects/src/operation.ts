@@ -62,8 +62,13 @@ export type OperationEvent =
   | { readonly type: "compensate_started"; readonly compensationKey: OperationKey }
   | { readonly type: "compensation_verified" };
 
-/** Whether a step is provably not applied: never dispatched, denied, or every attempt rejected before any mutation. */
+/**
+ * Whether a step is provably not applied: no attempt may have taken effect (or an authoritative absence said so),
+ * and it was never dispatched, was denied, or had every attempt rejected before any mutation.
+ */
 function notApplied(receipt: StepState): boolean {
+  // An attempt that may have taken effect keeps the step unresolved until an authoritative probe says otherwise.
+  if (receipt.applied === "unknown") return false;
   switch (receipt.tag) {
     case "proposed":
     case "authorized":
@@ -226,7 +231,7 @@ export function planOperation(intent: EffectIntent, prior: OperationPlan | null)
       ordered.push({
         stepKey: step.stepKey,
         dependsOn: [...step.dependsOn],
-        receipt: { tag: "proposed", stepKey: step.stepKey, attempts: 0 },
+        receipt: { tag: "proposed", stepKey: step.stepKey, attempts: 0, applied: "not_applied" },
       });
       placed.add(step.stepKey);
     }

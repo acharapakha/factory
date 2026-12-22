@@ -11,7 +11,16 @@ interface Core {
   readonly stepKey: StepKey;
   /** Dispatch attempts so far; counted at `dispatch_started` and never reset. */
   readonly attempts: number;
+  /**
+   * What the step's attempts may have done to the external system. It becomes `unknown` once a call succeeded
+   * or was ambiguous, and stays so through retries, owner decisions and cancels; only an authoritative absence
+   * sets it back to `not_applied`.
+   */
+  readonly applied: Applied;
 }
+
+/** Whether earlier attempts may have changed the external system. */
+export type Applied = "not_applied" | "unknown";
 interface Dispatched extends Core {
   /** When the last `dispatch_started` fact was committed. */
   readonly lastDispatchAt: Instant;
@@ -75,10 +84,11 @@ export type StepEvent =
   | { readonly type: "owner_retry"; readonly decisionRef: Id }
   | { readonly type: "owner_abandon"; readonly decisionRef: Id };
 
-const core = ({ stepKey, attempts }: Core): Core => ({ stepKey, attempts });
-const dispatched = ({ stepKey, attempts, lastDispatchAt }: Dispatched): Dispatched => ({
+const core = ({ stepKey, attempts, applied }: Core): Core => ({ stepKey, attempts, applied });
+const dispatched = ({ stepKey, attempts, applied, lastDispatchAt }: Dispatched): Dispatched => ({
   stepKey,
   attempts,
+  applied,
   lastDispatchAt,
 });
 const none: readonly EffectsEffect[] = [];
@@ -119,7 +129,7 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
   "authorized.dispatch_started.dispatching": (s, e) => {
     const attempts = s.attempts + 1;
     return {
-      state: { tag: "dispatching", stepKey: s.stepKey, attempts, lastDispatchAt: e.at },
+      state: { tag: "dispatching", stepKey: s.stepKey, attempts, applied: s.applied, lastDispatchAt: e.at },
       effects: [{ type: "call_connector", stepKey: s.stepKey, attempt: attempts }],
     };
   },
@@ -129,7 +139,7 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
     effects: [{ type: "release_authority", stepKey: s.stepKey }],
   }),
   "dispatching.call_succeeded.observed": (s) => ({
-    state: { tag: "observed", ...dispatched(s) },
+    state: { tag: "observed", ...dispatched(s), applied: "unknown" },
     effects: [{ type: "run_probe", stepKey: s.stepKey }],
   }),
   // Rejected before any mutation: the reserved invocation is given back, and a fresh final check is required.
@@ -142,7 +152,10 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
     effects: [{ type: "release_authority", stepKey: s.stepKey }],
   }),
   // No retry: only reconciliation can tell what happened.
-  "dispatching.call_ambiguous.uncertain": (s) => ({ state: { tag: "uncertain", ...dispatched(s) }, effects: none }),
+  "dispatching.call_ambiguous.uncertain": (s) => ({
+    state: { tag: "uncertain", ...dispatched(s), applied: "unknown" },
+    effects: none,
+  }),
   "uncertain.reconcile_started.reconciling": (s) => ({
     state: { tag: "reconciling", invocation: "reserved", missedProbes: 0, ...dispatched(s) },
     effects: [{ type: "run_probe", stepKey: s.stepKey }],
@@ -158,7 +171,7 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
   // Back to eligibility under the same step key. A reserved invocation is released; a consumed one stays
   // consumed, so the step needs new authority.
   "reconciling.probe_absent_authoritative.proposed": (s) => ({
-    state: { tag: "proposed", ...core(s) },
+    state: { tag: "proposed", ...core(s), applied: "not_applied" },
     effects: [
       s.invocation === "reserved"
         ? { type: "release_authority", stepKey: s.stepKey }
@@ -172,6 +185,7 @@ const build: Builders<StepState, StepEvent, EffectsEffect, EffectStepTransitionI
       cause: "absent_past_budget",
       invocation: s.invocation === "reserved" ? "released" : "consumed",
       ...core(s),
+      applied: "not_applied",
     },
     effects: s.invocation === "reserved" ? [{ type: "release_authority", stepKey: s.stepKey }] : none,
   }),

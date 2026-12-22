@@ -8,7 +8,7 @@ import {
 } from "@acharapakha/factory-domain-effects";
 import { HOUR, instant, MINUTE, step, T0 } from "./support.ts";
 
-const fresh: StepState = { tag: "proposed", stepKey: "push", attempts: 0 };
+const fresh: StepState = { tag: "proposed", stepKey: "push", attempts: 0, applied: "not_applied" };
 const failOnce = [
   { type: "final_check_allowed" },
   { type: "dispatch_started", at: T0 },
@@ -19,7 +19,7 @@ const failOnce = [
 // a fresh final check; the third must go to the owner, or a rejected call is retried forever.
 test("a definite failure retries within three attempts and goes to the owner on the third", () => {
   const second = step(fresh, [...failOnce, ...failOnce]);
-  assert.deepEqual(second.state, { tag: "proposed", stepKey: "push", attempts: 2 });
+  assert.deepEqual(second.state, { tag: "proposed", stepKey: "push", attempts: 2, applied: "not_applied" });
   // Each rejected call gives its reserved invocation back, or the retry's final check would find none left.
   assert.deepEqual(second.effects.at(-1), { type: "release_authority", stepKey: "push" });
   assert.equal(DEFAULT_BUDGET.dispatchAttempts, 3);
@@ -30,6 +30,7 @@ test("a definite failure retries within three attempts and goes to the owner on 
     attempts: 3,
     cause: "retry_budget_spent",
     invocation: "released",
+    applied: "not_applied",
   });
 });
 
@@ -66,6 +67,7 @@ test("reconciliation stops at two hours after the last dispatch", () => {
     attempts: 1,
     cause: "reconcile_budget_spent",
     invocation: "reserved",
+    applied: "unknown",
   });
 });
 
@@ -82,6 +84,7 @@ test("a conflicting target goes to the owner, who may adopt it", () => {
     decisionRef: "decision-1",
     stepKey: "push",
     attempts: 1,
+    applied: "unknown",
   });
   assert.deepEqual(run.effects.at(-1), { type: "record_completion", stepKey: "push", how: "owner_adopted" });
 });
@@ -100,6 +103,7 @@ const reconcilingAt = (attempts: number): StepState => ({
   tag: "reconciling",
   stepKey: "push",
   attempts,
+  applied: "unknown",
   lastDispatchAt: T0,
   invocation: "reserved",
   missedProbes: 0,

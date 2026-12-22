@@ -8,7 +8,7 @@ import {
   operationTransition,
   planOperation,
 } from "@acharapakha/factory-domain-effects";
-import { DIGEST, drive, OTHER_DIGEST, plan, shipped, T0 } from "./support.ts";
+import { DIGEST, drive, HOUR, instant, MINUTE, OTHER_DIGEST, plan, shipped, T0 } from "./support.ts";
 
 const release: EffectIntent = {
   operationKey: "item-1:release:1.2.0",
@@ -238,10 +238,41 @@ test("a cancel is accepted while the owner decides and no owner decision reopens
   assert.ok(ended.ok);
   assert.equal(ended.value.state.tag, "abandoned");
 
-  // Decide, then cancel.
+  // Decide, then cancel: "a" was observed, so it may have been applied and the cancel waits for the owner.
   const resumed = drive(waiting, [["a", { type: "owner_retry", decisionRef: "d-3" }]]).plan;
   assert.equal(resumed.tag, "in_progress");
   const cancelledLate = operationTransition(resumed, { type: "item_cancelled" });
-  assert.ok(cancelledLate.ok && cancelledLate.value.state.tag === "refused");
+  assert.ok(cancelledLate.ok && cancelledLate.value.state.tag === "needs_owner");
+  assert.equal(cancelledLate.value.state.waitingFor, "cancelled");
   assert.equal(nextStep(cancelledLate.value.state), "blocked");
+});
+
+// Why: an attempt that was ambiguous may have changed the external system. That stays true through reconcile
+// expiry, an owner retry and a cancel, so the cancel must end waiting for the owner with the step listed as
+// unresolved, never `refused` ("nothing was applied"); only an authoritative absence clears it.
+test("an ambiguous dispatch stays possibly applied through reconcile expiry, owner retry and cancel", () => {
+  const retried = drive(plan("op", [["a", []]]), [
+    ["a", { type: "final_check_allowed" }],
+    ["a", { type: "dispatch_started", at: T0 }],
+    ["a", { type: "call_ambiguous" }],
+    ["a", { type: "reconcile_started" }],
+    ["a", { type: "probe_absent_nonauth_or_unavailable", at: instant(T0 + 2 * HOUR) }],
+    ["a", { type: "owner_retry", decisionRef: "d-1" }],
+  ]).plan;
+  assert.equal(retried.tag, "in_progress");
+  const cancelled = operationTransition(retried, { type: "item_cancelled" });
+  assert.ok(cancelled.ok && cancelled.value.state.tag === "needs_owner");
+  assert.deepEqual(cancelled.value.state.partial, { applied: [], notApplied: [], unresolved: ["a"] });
+
+  // An authoritative absence is the one thing that settles it.
+  const settled = drive(plan("op", [["a", []]]), [
+    ["a", { type: "final_check_allowed" }],
+    ["a", { type: "dispatch_started", at: T0 }],
+    ["a", { type: "call_ambiguous" }],
+    ["a", { type: "reconcile_started" }],
+    ["a", { type: "probe_absent_authoritative", at: instant(T0 + MINUTE) }],
+  ]).plan;
+  const refused = operationTransition(settled, { type: "item_cancelled" });
+  assert.ok(refused.ok);
+  assert.equal(refused.value.state.tag, "refused");
 });

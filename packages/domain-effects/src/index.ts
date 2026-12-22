@@ -28,4 +28,11 @@ export {
   type ProbeOutcome,
   type ProbeTiming,
 } from "./probe.ts";
-export { type Invocation, type OwnerCause, type StepEvent, type StepState, stepTransition } from "./step.ts";
+export {
+  type Applied,
+  type Invocation,
+  type OwnerCause,
+  type StepEvent,
+  type StepState,
+  stepTransition,
+} from "./step.ts";
