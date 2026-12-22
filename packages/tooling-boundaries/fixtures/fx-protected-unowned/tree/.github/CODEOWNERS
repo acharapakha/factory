@@ -1,4 +1,4 @@
-# Fixture: every protected glob (C10) has an owner.
+# Fixture: the **/CHARTER.md line is missing, so C10 must fail.
 /packages/tooling-boundaries/** @fixture-owner
 /.dependency-cruiser.cjs @fixture-owner
 /biome.json @fixture-owner

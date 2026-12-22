@@ -56,6 +56,20 @@ test("C10 fails when an owner-less line follows a protected line", () => {
   });
 });
 
+// Why: a protected line kept in place but stripped of its owner protects nothing.
+test("C10 fails when a protected line names no owner", () => {
+  withClean((dir) => {
+    const path = join(dir, ".github/CODEOWNERS");
+    writeFileSync(path, readFileSync(path, "utf8").replace("/evals/** @fixture-owner", "/evals/**"));
+    const run = boundaries("check", "--only", "C10", "--root", dir);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(
+      run.stdout,
+      /^C10 protected-glob-unowned \.github\/CODEOWNERS: line 8 "\/evals\/\*\*" names no owner/m,
+    );
+  });
+});
+
 // Why: the ticket's second proof. Reviewers see every protected path a change touches,
 // and the generated rule diff, without reading the whole diff; other paths stay out.
 test("protected lists the changed protected paths and the generated diff, and nothing else", () => {
@@ -71,6 +85,8 @@ test("protected lists the changed protected paths and the generated diff, and no
 
     write(dir, "packages/domain-alpha/CHARTER.md", "changed\n");
     write(dir, "packages/domain-alpha/src/index.ts", "export {};\n");
+    // CODEOWNERS' ** crosses dot-folders, so the summary must too.
+    write(dir, ".agents/beta/CHARTER.md", "new\n");
     write(dir, "packages/tooling-boundaries/generated/units.json", '{"units":2}\n```\n');
     commitAll(dir, "change");
 
@@ -78,6 +94,7 @@ test("protected lists the changed protected paths and the generated diff, and no
     assert.equal(run.status, 0, run.stderr);
     assert.match(run.stdout, /^packages\/domain-alpha\/CHARTER\.md$/m);
     assert.match(run.stdout, /^packages\/tooling-boundaries\/generated\/units\.json$/m);
+    assert.match(run.stdout, /^\.agents\/beta\/CHARTER\.md$/m);
     assert.doesNotMatch(run.stdout, /src\/index\.ts/);
     assert.match(run.stdout, /^\+\{"units":2\}$/m);
     // The diff's own ``` must not close the fence around it.

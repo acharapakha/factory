@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { join, matchesGlob } from "node:path";
+import { join } from "node:path";
 import type { Finding } from "./checks.ts";
 
 /**
@@ -39,6 +39,16 @@ function parseCodeowners(text: string): OwnersLine[] {
   });
 }
 
+/**
+ * Whether a path falls under a protected glob, the way CODEOWNERS reads it: `**` also
+ * crosses dot-folders (node's `matchesGlob` does not). Only the shapes above are used.
+ */
+export function isProtected(path: string, glob: string): boolean {
+  if (glob.startsWith("**/")) return path === glob.slice(3) || path.endsWith(glob.slice(2));
+  if (glob.endsWith("/**")) return path.startsWith(glob.slice(0, -2));
+  return path === glob;
+}
+
 /** A CODEOWNERS pattern written for a glob: the glob itself, anchored at the root or not. */
 const isLineFor = (glob: string, pattern: string): boolean => pattern === glob || pattern === `/${glob}`;
 
@@ -57,7 +67,7 @@ export function checkProtectedOwners(root: string): Finding[] {
   for (const glob of PROTECTED_GLOBS) {
     const own = lines.filter((l) => isLineFor(glob, l.pattern)).at(-1);
     if (own === undefined) {
-      add(`protected glob ${glob} has no line. Add "/${glob} <owner>"`);
+      add(`protected glob ${glob} has no line. Add "${glob.startsWith("**/") ? glob : `/${glob}`} <owner>"`);
     } else if (own.owners.length === 0) {
       add(`line ${own.line} "${own.pattern}" names no owner for protected glob ${glob}. Add an owner`);
     } else {
@@ -93,7 +103,7 @@ export function protectedSummary(root: string, base: string): string {
   const changed = git(root, ["diff", "--name-only", "--no-renames", "-z", "--end-of-options", base, "HEAD", "--"])
     .split("\0")
     .filter((p) => p !== "");
-  const hits = changed.filter((p) => PROTECTED_GLOBS.some((glob) => matchesGlob(p, glob)));
+  const hits = changed.filter((p) => PROTECTED_GLOBS.some((glob) => isProtected(p, glob)));
   const lines = ["## Protected paths (C10)", ""];
   if (hits.length === 0) {
     lines.push("No protected paths changed.");
