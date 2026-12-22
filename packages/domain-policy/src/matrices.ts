@@ -97,7 +97,8 @@ export function decide(tier: Tier, c: ConfidentialityCell, i: IntegrityCell): De
   const floor = c.kind === "confidentiality_floor" || i.kind === "integrity_floor";
   let approval = TIER_APPROVAL[tier];
   if (floor || c.kind === "release_path") approval = stricter(approval, "action");
-  if (i.kind === "ship_policy") approval = stricter(approval, "owner");
+  // Shipping goes to the owner; a tainted change set is never handled more loosely than a clean one.
+  if (i.kind !== "per_tier") approval = stricter(approval, "owner");
   return {
     approval,
     untaintedApprover: floor,

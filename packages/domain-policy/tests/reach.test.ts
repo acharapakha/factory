@@ -81,8 +81,12 @@ test("checkDeclaration accepts a well-formed declaration and rejects a weaker on
     );
     const r = checkDeclaration(manifest);
     assert.equal(r.ok, false, weak);
-    if (!r.ok) assert.match(r.error[0] ?? "", /on_unknown/);
+    if (!r.ok) assert.match(r.error[0] ?? "", /on_unknown is weaker/);
   }
+  const wrongType: unknown = JSON.parse(JSON.stringify({ ...push, triggers_executor: { probe: "p", on_unknown: 3 } }));
+  const r = checkDeclaration(wrongType);
+  assert.equal(r.ok, false);
+  if (!r.ok) assert.doesNotMatch(r.error[0] ?? "", /weaker/, "a wrong type is not reported as weaker");
 });
 
 test("checkDeclaration rejects a declaration missing reach, shipping or caller_controlled", () => {
@@ -90,4 +94,20 @@ test("checkDeclaration rejects a declaration missing reach, shipping or caller_c
     const { [field]: _, ...rest } = byName("git_push");
     assert.equal(checkDeclaration(rest).ok, false, field);
   }
+});
+
+test("an adverse fact the declaration does not name still raises the reach", () => {
+  const bare: EffectDeclaration = { ...byName("tracker_status"), live_facts: [] };
+  const adverse: [Partial<LiveFacts>, string][] = [
+    [{ recipient_egress: true }, "outside"],
+    [{ recipient_egress: "unknown" }, "outside"],
+    [{ repo_visibility: "public" }, "outside"],
+    [{ audience: "wider" }, "outside"],
+    [{ audience: "unknown" }, "project_active"],
+    [{ triggers_executor: "unknown" }, "project_active"],
+    [{ integrations: [{ ...CONTAINED, probeCurrent: false }] }, "project_active"],
+  ];
+  for (const [facts, expected] of adverse)
+    assert.equal(reachOf(bare, { destination: "inside", ...facts }), expected, JSON.stringify(facts));
+  assert.equal(reachOf(bare, { destination: "inside" }), "project_inert");
 });

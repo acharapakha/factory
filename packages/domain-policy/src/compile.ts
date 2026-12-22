@@ -49,12 +49,15 @@ function plain(path: string): boolean {
   return path.split("/").every((s) => s !== "" && s !== "." && s !== "..");
 }
 
-/** Glob syntax beyond `*`, `**` and `?`: a rule using it cannot be matched as written. */
-const UNSUPPORTED = /[[\]{}!]/;
+/** Glob syntax beyond `*`, `**` and `?`, or edge whitespace: a rule using it cannot be matched as written. */
+const UNSUPPORTED = /[[\]{}!]|^\s|\s$/;
 
-/** `**` spans segments, `*` and `?` stay within one; case is ignored. Undefined for an unsupported rule. */
+/**
+ * `**` spans segments, `*` and `?` stay within one; case is ignored. Undefined for a rule that is not a plain
+ * relative glob (anchored, a directory form, empty segments, `..`) or uses unsupported syntax.
+ */
 function toRegExp(rule: string): RegExp | undefined {
-  if (UNSUPPORTED.test(rule)) return undefined;
+  if (!plain(rule) || UNSUPPORTED.test(rule)) return undefined;
   let src = "";
   for (let i = 0; i < rule.length; i++) {
     const ch = rule.charAt(i);
@@ -76,7 +79,7 @@ function toRegExp(rule: string): RegExp | undefined {
 
 /**
  * The protected paths among `paths`, with every rule each one hits, in path then rule order. Fails closed: a path
- * that is not plain is reported as a hit, and a rule with unsupported glob syntax covers every path.
+ * that is not plain is reported as a hit, and a rule that is not a plain glob or uses unsupported syntax covers every path.
  */
 export function matchProtected(paths: readonly string[], rules: readonly string[]): ProtectedHit[] {
   const compiled = rules.map((rule) => ({ rule, re: toRegExp(rule) }));

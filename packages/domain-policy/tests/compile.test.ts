@@ -103,3 +103,8 @@ test("a rule with glob syntax the matcher does not support protects every path",
   for (const rule of ["{a,b}/x", "[ab]/x", "!x"])
     assert.deepEqual(matchProtected(["README.md"], [rule]), [{ path: "README.md", rule }], rule);
 });
+
+test("a rule that is not a plain relative glob protects every path instead of none", () => {
+  for (const rule of ["/.github/**", "./.github/**", ".github/", "", " .github/**", ".github\\**", "a/../b"])
+    assert.deepEqual(matchProtected(["README.md"], [rule]), [{ path: "README.md", rule }], JSON.stringify(rule));
+});

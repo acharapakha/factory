@@ -97,7 +97,7 @@ test("decide takes the stricter of tier, ship policy and floors, and only a floo
         const floor = c.kind === "confidentiality_floor" || i.kind === "integrity_floor";
         assert.equal(d.untaintedApprover, floor, where);
         if (floor || c.kind === "release_path") assert.ok(at("action"), `${where}: a floor needs an approval`);
-        if (i.kind === "ship_policy") assert.ok(at("owner"), `${where}: shipping goes to the owner`);
+        if (i.kind !== "per_tier") assert.ok(at("owner"), `${where}: shipping goes to the owner, tainted or not`);
         assert.equal(d.destinationCheck, c.kind === "destination_check", where);
         assert.equal(d.releasePath, c.kind === "release_path", where);
         assert.equal(d.tainted, c.kind === "allow" && c.tainted, where);

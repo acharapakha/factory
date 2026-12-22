@@ -28,9 +28,9 @@ export interface TriggeredPath {
 }
 
 /**
- * The live facts read for one effect instance at dispatch. `destination` is always read. The others are read
- * when the declaration names them in `live_facts`; a named fact that is absent here is unknown, and so is any
- * fact name this domain does not know.
+ * The live facts read for one effect instance at dispatch. Every fact present is evaluated, named by the
+ * declaration or not, so leaving a name out of a manifest never lowers reach. A fact the declaration names in
+ * `live_facts` that is absent here is unknown, and so is any fact name this domain does not know.
  */
 export interface LiveFacts {
   /** Whether the destination's identity is verified to be a system in `project.boundary`. */
@@ -45,6 +45,8 @@ export interface LiveFacts {
   /** Whether the recipient context holds discretionary egress (a delivery into a context). */
   readonly recipient_egress?: Fact<boolean>;
 }
+
+const FACT_NAMES = ["repo_visibility", "audience", "triggers_executor", "integrations", "recipient_egress"] as const;
 
 /** Proven true: `unknown` and `false` both fail. */
 function proven(f: Fact<boolean>): boolean {
@@ -93,8 +95,10 @@ export function reachOf(decl: EffectDeclaration, live: LiveFacts): Reach {
   if (live.destination !== "inside") return "outside";
   // A weaker `on_unknown` cannot reach here through `checkDeclaration`; clamp it anyway.
   const onUnknown = widerReach(decl.triggers_executor.on_unknown, "project_active");
+  const present = FACT_NAMES.filter((name) => live[name] !== undefined);
   let reach: Reach = widerReach(decl.reach_floor, "local");
-  for (const name of decl.live_facts) reach = widerReach(reach, factReach(name, live, onUnknown) ?? "project_active");
+  for (const name of new Set([...decl.live_facts, ...present]))
+    reach = widerReach(reach, factReach(name, live, onUnknown) ?? "project_active");
   return reach;
 }
 
@@ -104,8 +108,11 @@ export function reachOf(decl: EffectDeclaration, live: LiveFacts): Reach {
  */
 export function checkDeclaration(input: unknown): Result<EffectDeclaration, readonly string[]> {
   if (!validateEffectDeclaration(input)) {
-    const problems = (validateEffectDeclaration.errors ?? []).map((e) => `${e.instancePath || "/"} ${e.message ?? ""}`);
-    const weak = (validateEffectDeclaration.errors ?? []).some((e) => e.instancePath.endsWith("/on_unknown"));
+    const errors = validateEffectDeclaration.errors ?? [];
+    const problems = errors.map((e) => `${e.instancePath || "/"} ${e.message ?? ""}`);
+    const at = (keyword: string) => errors.some((e) => e.instancePath.endsWith("/on_unknown") && e.keyword === keyword);
+    // A string outside the allowed values is a weaker value; a value of the wrong type is only malformed.
+    const weak = at("enum") && !at("type");
     return err(weak ? ["on_unknown is weaker than project_active", ...problems] : problems);
   }
   return ok(input);
