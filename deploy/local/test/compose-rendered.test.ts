@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 
-import { checkCompose, type RenderedCompose } from "./compose-contract.ts";
+import { checkCompose, type RenderedCompose } from "../check-compose.ts";
 
 function checkout(t: TestContext, settings = "", overlay = "") {
   const cwd = mkdtempSync(join(tmpdir(), "compose-"));
@@ -39,9 +39,38 @@ POSTGRES_PORT=15432`,
           "name: ignored\n",
         )
       : render(t);
-    checkCompose(doc, project, override);
+    checkCompose(doc);
+    assert.equal(doc.name, project);
+    const hostPorts = Object.values(doc.services).flatMap((service) => service.ports ?? []);
+    assert.deepEqual(
+      hostPorts.map((port) => Number(port.published)).sort((a, b) => a - b),
+      [4222, 4317, 4318, override ? 15432 : 5432, 7233, 8080, 16686].sort((a, b) => a - b),
+    );
   });
 }
+
+// The live check sees whatever ports the operator chose, so it must accept them and still
+// refuse a config whose isolation, storage or ingress limits drifted.
+test("the live check accepts free ports and names what drifted", (t) => {
+  const check = (overlay: string) => {
+    const config = render(t, "COMPOSE_FILE=compose.yaml:overlay.yaml\nPOSTGRES_PORT=0\n", overlay);
+    return spawnSync(process.execPath, [join(import.meta.dirname, "../check-compose.ts")], {
+      input: JSON.stringify(config),
+      encoding: "utf8",
+    });
+  };
+  assert.equal(check("services: {}").status, 0);
+  for (const [drift, reason] of [
+    ["services: { jaeger: { tmpfs: !override ['/tmp:size=4g'] } }", /jaeger.*tmpfs/],
+    ["services: { jaeger: { environment: { JAEGER_LISTEN_HOST: 0.0.0.0 } } }", /jaeger.*loopback/],
+    ["services: { temporal-ui: { ports: ['0.0.0.0:0:8080'] } }", /temporal-ui.*127\.0\.0\.1/],
+    ["services: { temporal: { networks: [data] } }", /temporal.*networks/],
+  ] as const) {
+    const result = check(drift);
+    assert.equal(result.status, 1, drift);
+    assert.match(result.stderr, reason, drift);
+  }
+});
 
 // A name in a later overlay can mask an empty assignment in the merged config.
 test("an explicitly empty project in .env is refused even with a named overlay", (t) => {

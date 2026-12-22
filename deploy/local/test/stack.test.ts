@@ -12,7 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 function stack(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "stack-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const file of ["stack.sh", "check.sh"]) {
+  for (const file of ["stack.sh", "check.sh", "check-compose.ts"]) {
     copyFileSync(join(import.meta.dirname, "..", file), join(dir, file));
   }
   const path = (file: string) => join(dir, file);
@@ -105,9 +105,18 @@ test("up rejects host networking even without published ports", (t) => {
   assert.ok(!has("running"));
 });
 
+// Healthy containers prove nothing if the stack was rendered without its limits.
+test("check refuses a drifted config before it looks at containers", (t) => {
+  const { run } = stack(t);
+  const result = run("check");
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /FAIL {2}compose_config/);
+});
+
 // A missing inspection must not give the stack a clean bill of health.
 test("check stops when it cannot inspect a live port binding", (t) => {
-  const { render, run } = stack(t);
+  const { render, run, put } = stack(t);
+  put("check-compose.ts"); // the contract has its own tests
   const names =
     "postgres temporal temporal-ui nats jaeger trace-gate postgres-bootstrap temporal-schema temporal-namespace nats-bootstrap";
   render(Object.fromEntries(names.split(" ").map((service) => [service, {}])));
