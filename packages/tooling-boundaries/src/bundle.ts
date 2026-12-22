@@ -310,6 +310,34 @@ const BUNDLER_KEYS = [
   "workflowInterceptorModules",
 ];
 
+/** The global objects a code builder may be reached through. */
+const GLOBAL_OBJECTS = ["globalThis", "global", "self", "window"];
+
+/**
+ * `eval` or `Function` when a callee reaches one: bare, through a global object
+ * (`globalThis.eval`, `self["Function"]`), or as the last of a sequence (`(0, eval)`).
+ */
+function codeBuilder(callee: unknown): "eval" | "Function" | undefined {
+  let node = unwrap(callee);
+  if (typeOf(node) === "SequenceExpression") {
+    const expressions = field(node, "expressions");
+    node = unwrap(Array.isArray(expressions) ? expressions.at(-1) : undefined);
+  }
+  let name = identifierName(node);
+  if (typeOf(node) === "MemberExpression") {
+    let object = unwrap(field(node, "object"));
+    while (
+      typeOf(object) === "MemberExpression" &&
+      GLOBAL_OBJECTS.includes(identifierName(field(object, "property")) ?? "")
+    )
+      object = unwrap(field(object, "object"));
+    const property = field(node, "property");
+    const key = typeOf(property) === "Computed" ? stringValue(field(property, "expression")) : identifierName(property);
+    name = GLOBAL_OBJECTS.includes(identifierName(object) ?? "") ? key : undefined;
+  }
+  return name === "eval" || name === "Function" ? name : undefined;
+}
+
 /** What a scanned file does that C7 forbids. */
 type Problem = "names" | "unanalysable";
 
@@ -360,7 +388,7 @@ function scan(body: readonly unknown[]): { problem: Problem; detail: string }[] 
         add("unanalysable", "builds bundler options with a computed key C7 cannot read");
     }
     if (type === "CallExpression" || type === "NewExpression") {
-      const callee = identifierName(unwrap(field(node, "callee")));
+      const callee = codeBuilder(field(node, "callee"));
       const args = field(node, "arguments");
       if (
         (callee === "Function" || callee === "eval") &&
