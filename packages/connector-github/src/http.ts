@@ -71,6 +71,7 @@ export interface Reply {
   readonly status: number;
   readonly body: unknown;
   readonly link: string | null;
+  readonly oauthScopes: string | null;
 }
 
 export function client(transport: HttpTransport, timeoutMs: number, now: () => number) {
@@ -119,7 +120,12 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
         return unavailable("Unexpected GitHub status", status);
       const payload: unknown = status === 204 ? null : await response.json();
       if (JSON.stringify(payload).includes(bearer)) return unavailable("Invalid GitHub response");
-      return ok({ status, body: payload, link: response.headers.get("link") });
+      return ok({
+        status,
+        body: payload,
+        link: response.headers.get("link"),
+        oauthScopes: response.headers.get("x-oauth-scopes"),
+      });
     } catch (error) {
       const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
       return unavailable(timedOut ? "GitHub request timed out" : "GitHub request or response failed");

@@ -34,13 +34,14 @@ export const malformed = () => unavailable("Invalid GitHub response", 200);
 export function readWith(open: OpenReadSession) {
   return async function read<T>(
     repo: CodeHostRepo,
-    run: (session: ReadSession) => Promise<CodeHostResult<T>>,
+    run: (session: ReadSession, repo: CodeHostRepo) => Promise<CodeHostResult<T>>,
   ): Promise<CodeHostResult<T>> {
-    if (!validTarget(repo)) return invalid("repo");
+    const target = { ...repo };
+    if (!validTarget(target)) return invalid("repo");
     return renewOnce(async () => {
-      const session = await open(repo);
+      const session = await open(target);
       if (!session.ok) return session;
-      const result = await run(session.value);
+      const result = await run(session.value, target);
       return session.value.invalidated() ? rejected[session.value.binding] : result;
     });
   };
@@ -104,10 +105,10 @@ export function provenance(
   connectorInstanceId: string,
 ): Pick<CodeHost, "getChecks" | "getPr" | "listPrComments" | "listPrReviews"> {
   const read = readWith(open);
-  async function paged<T>(repo: CodeHostRepo, run: (s: ReadSession) => Promise<CodeHostResult<T>>) {
-    return read(repo, async (s) => {
-      const visibility = await fetchRepoVisibility(s, repo.owner, repo.name);
-      return visibility.status === "known" ? run(s) : unavailable("Cannot verify repository");
+  async function paged<T>(repo: CodeHostRepo, run: (s: ReadSession, repo: CodeHostRepo) => Promise<CodeHostResult<T>>) {
+    return read(repo, async (s, target) => {
+      const visibility = await fetchRepoVisibility(s, target.owner, target.name);
+      return visibility.status === "known" ? run(s, target) : unavailable("Cannot verify repository");
     });
   }
   function identity(raw: Record<string, unknown>, kind: string) {
@@ -146,9 +147,9 @@ export function provenance(
   return {
     async getChecks(repo, headSha) {
       if (!sha(headSha)) return invalid("headSha");
-      return paged(repo, async (s) => {
+      return paged(repo, async (s, target) => {
         const result = await fetchChecksOnHead(s, {
-          repo,
+          repo: target,
           effectClass: "merge",
           headSha,
         });
@@ -156,9 +157,8 @@ export function provenance(
       });
     },
     async getPr(target, n) {
-      const repo = { ...target };
       if (!isPositiveInt(n)) return invalid("prNumber");
-      return read(repo, async (s) => {
+      return read(target, async (s, repo) => {
         const result = await readPr(s, repo, n);
         if (!result.ok) return result;
         const { pr, raw } = result.value;

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import type { CodeHostHealth, CodeHostRepo, CodeHostResult } from "@acharapakha/factory-ports/code-host";
 import { type Access, type PermissionSet, rejected, renewOnce } from "./access.ts";
@@ -41,6 +42,7 @@ const denied = () =>
     reason: "Grant the configured gh account and token the required repository access.",
   });
 const nameOf = ({ owner, name }: CodeHostRepo) => `${owner}/${name}`.toLowerCase();
+const tokenDigest = (value: string) => createHash("sha256").update(value).digest("hex");
 
 export function ghBase({ hostname, account, allowedRepos }: GhLogin) {
   if (
@@ -75,6 +77,7 @@ export function ghCredentials(
 ) {
   const allowed = new Set(base.ok ? allowedRepos.map(nameOf) : []);
   let cached: LoginToken | undefined;
+  let rejectedDigest: string | undefined;
   let timer: NodeJS.Timeout | undefined;
   let pending: Promise<CodeHostResult<LoginToken>> | undefined;
 
@@ -108,6 +111,8 @@ export function ghCredentials(
       if (signal.aborted || stdout.length > maxBuffer || !/^[A-Za-z0-9._-]+(?:\r?\n)?$/.test(stdout))
         return authFailed(rejected.gh.error.reason);
       const value = stdout.trimEnd();
+      if (tokenDigest(value) === rejectedDigest) return authFailed(rejected.gh.error.reason);
+      rejectedDigest = undefined;
       const token = { reveal: () => value, expires: now() + lifetime, verified: false };
       cached = token;
       timer = setTimeout(() => forget(token), lifetime);
@@ -148,6 +153,7 @@ export function ghCredentials(
       const response = await request(url, method, token.reveal(), body);
       if (!response.ok) {
         if (response.error.kind === "auth_failed") {
+          rejectedDigest = tokenDigest(token.reveal());
           forget(token);
           return rejected.gh;
         }
@@ -157,7 +163,11 @@ export function ghCredentials(
     };
     if (!token.verified || !repo) {
       const user = await send(`${base.value}/user`, "GET");
-      if (!user.ok) return user;
+      if (!user.ok) {
+        forget(token);
+        return user;
+      }
+      if (invalidated()) return rejected.gh;
       const identity = user.value.body;
       if (
         !record(identity) ||
@@ -177,7 +187,7 @@ export function ghCredentials(
       const response = await send(url, "GET");
       if (!response.ok)
         return response.error.kind === "unavailable" && response.error.statusCode === 404 ? denied() : response;
-      const { body } = response.value;
+      const { body, oauthScopes } = response.value;
       if (invalidated()) return rejected.gh;
       if (
         !entity(body, url, "") ||
@@ -187,6 +197,11 @@ export function ghCredentials(
         (permission !== "read" && body.permissions.push !== true)
       )
         return denied();
+      if (permission !== "read" && oauthScopes !== null) {
+        const scopes = oauthScopes.split(",").map((scope) => scope.trim());
+        if (!scopes.includes("repo") && !(body.visibility === "public" && scopes.includes("public_repo")))
+          return denied();
+      }
       // Repository roles do not prove hook, administration or workflow scopes.
       return ok(
         Object.freeze({
