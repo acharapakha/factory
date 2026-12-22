@@ -25,12 +25,14 @@ export type TaskState =
   /**
    * `runId` is the run a wait left, which the next start may reuse; null before the first run.
    * `linkedResume` is what a resumed linked item hands the next run; null on any other way in.
+   * `leaseDenial` tells the next run why a queued lease was denied. Other entries clear it.
    */
   | {
       readonly tag: "ready";
       readonly assignmentId: AssignmentId;
       readonly runId: RunId | null;
       readonly linkedResume: LinkedResume | null;
+      readonly leaseDenial: { readonly resourceRef: Id; readonly reasonCode: LeaseDeniedSignal["reasonCode"] } | null;
     }
   | ({ readonly tag: "running" } & WithRun)
   | ({ readonly tag: "waiting_capacity" } & WithRun)
@@ -112,7 +114,7 @@ function releaseVerification(
 
 /** Leaving a wait: back to ready, keeping the run for the next start. */
 const resume = (s: WithRun): Next<Extract<TaskState, { tag: "ready" }>, WorkEffect> => ({
-  state: { tag: "ready", assignmentId: s.assignmentId, runId: s.runId, linkedResume: null },
+  state: { tag: "ready", ...at(s), linkedResume: null, leaseDenial: null },
   effects: [],
 });
 
@@ -130,7 +132,7 @@ const at = (s: WithRun): WithRun => ({ assignmentId: s.assignmentId, runId: s.ru
 
 const build: { [K in TaskTransitionId]: Build<K> } = {
   "pending.deps_satisfied.ready": (s) => ({
-    state: { tag: "ready", assignmentId: s.assignmentId, runId: null, linkedResume: null },
+    state: { tag: "ready", assignmentId: s.assignmentId, runId: null, linkedResume: null, leaseDenial: null },
     effects: [],
   }),
   "ready.run_started.running": (s, e) => ({
@@ -158,7 +160,15 @@ const build: { [K in TaskTransitionId]: Build<K> } = {
   "running.no_credential.waiting_credential": (s) => wait({ tag: "waiting_credential", ...at(s) }),
   "waiting_capacity.slots_granted.ready": resume,
   "waiting_lease.lease_granted.ready": resume,
-  "waiting_lease.lease_denied.ready": resume,
+  "waiting_lease.lease_denied.ready": (s, e) => ({
+    state: {
+      tag: "ready",
+      ...at(s),
+      linkedResume: null,
+      leaseDenial: { resourceRef: s.resourceRef, reasonCode: e.reasonCode },
+    },
+    effects: [],
+  }),
   "waiting_answer.answer.ready": resume,
   "waiting_answer.no_answer.ready": resume,
   "waiting_approval.approved.ready": resume,
@@ -175,9 +185,9 @@ const build: { [K in TaskTransitionId]: Build<K> } = {
   "waiting_linked_item.linked_resumed.ready": (s, e) => ({
     state: {
       tag: "ready",
-      assignmentId: s.assignmentId,
-      runId: s.runId,
+      ...at(s),
       linkedResume: { criteriaRef: e.criteriaRef, inputRefs: e.inputRefs },
+      leaseDenial: null,
     },
     effects: [],
   }),

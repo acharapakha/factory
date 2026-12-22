@@ -51,6 +51,7 @@ export function selectNextGrant(
     !count(config.agingIntervalMs) ||
     config.agingIntervalMs === 0 ||
     !count(config.agingBoost) ||
+    config.agingBoost === 0 ||
     !count(config.headOfLineReserveMs)
   )
     return err("invalid_request");

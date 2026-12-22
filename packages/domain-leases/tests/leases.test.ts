@@ -27,6 +27,7 @@ const enter = {
 } as const;
 const reset = {
   type: "reset_started",
+  leaseGeneration: slot.leaseGeneration,
   resetAttemptId: "cb363fff-f217-4c62-9dbc-c62f8b20499f",
   resetClaimOwner: "worker-1",
   now: 300,
@@ -108,6 +109,7 @@ test("expires run leases and caps verification renewal", () => {
   );
   refuses(run, { type: "lease_expired", now: 299 });
   const hold = step(run, enter).state;
+  refuses(hold, { type: "renew_due", now: 50 });
   const renewed = step(hold, { type: "renew_due", now: 350 }).state;
   assert.ok(renewed.tag === "held_for_verification");
   assert.equal(renewed.expiresAt, 400);
@@ -143,11 +145,33 @@ test("extends an expired verification hold with a fresh generation", () => {
   refuses(pending, { ...extension, newHoldDeadline: 661 });
   refuses(pending, { ...extension, newHoldDeadline: 410 });
   refuses(step(hold, { type: "verification_done" }).state, extension);
+  assert.ok(pending.tag === "release_pending" && pending.releaseReason === "hold_deadline");
+  refuses({ ...pending, ttlMs: 0 }, extension);
+  refuses({ ...pending, previousHoldDeadline: -1 }, extension);
+});
+
+// Why: a backdated claim could already be expired when the hold ends.
+test("a reset cannot start before the expired hold's deadline", () => {
+  const hold = step(run, enter).state;
+  const pending = step(hold, { type: "hold_deadline", now: 400 }).state;
+  refuses(pending, { ...reset, now: 100, claimExpiresAt: 200 });
+  assert.equal(step(pending, { ...reset, now: 400 }).state.tag, "resetting");
+});
+
+// Why: a delayed expiry sweep can observe a time later than the deadline itself.
+test("a reset cannot predate the sweep that observed expiry", () => {
+  for (const held of [run, step(run, enter).state]) {
+    const expired = leases.expiryTransition(held, 450);
+    assert.ok(expired.ok && expired.value);
+    refuses(expired.value.state, { ...reset, now: 449 });
+    assert.equal(step(expired.value.state, { ...reset, now: 450 }).state.tag, "resetting");
+  }
 });
 
 // Why: a slot must keep its next waiter blocked until this exact attempt resets and revokes older access.
 test("fences reset completion and promotes a waiter only after verified reset", () => {
   const pending = step(run, { type: "holder_fenced" }).state;
+  refuses(pending, { ...reset, leaseGeneration: 6 });
   const claimed = step(pending, reset);
   assert.deepEqual(claimed.effects, [{ kind: "run_fenced_reset", ...slot, resetAttemptId: reset.resetAttemptId }]);
   refuses(claimed.state, reset);
@@ -162,6 +186,23 @@ test("fences reset completion and promotes a waiter only after verified reset", 
     { kind: "promote_next_waiter", resourceId: slot.resourceId },
   ]);
   refuses(available.state, verified);
+});
+
+// Why: a late success cannot free the slot and an unrelated failure cannot quarantine it.
+test("refuses expired reset verification and stale reset failures", () => {
+  const claimed = step(step(run, { type: "run_ended" }).state, reset).state;
+  refuses(claimed, { ...verified, now: reset.claimExpiresAt });
+  refuses(claimed, { ...verified, now: reset.claimExpiresAt + 1 });
+  const failed = {
+    type: "reset_failed",
+    reason: "reset_failed",
+    now: 400,
+    leaseGeneration: slot.leaseGeneration,
+    resetAttemptId: reset.resetAttemptId,
+  } as const;
+  refuses(claimed, { ...failed, leaseGeneration: 6 });
+  refuses(claimed, { ...failed, resetAttemptId: "849141f0-075d-42c5-8870-878709344aa0" });
+  assert.equal(step(claimed, failed).state.tag, "quarantined");
 });
 
 // Why: an ambiguous reset is quarantined and only a fresh, human-authorized reset can clear it.

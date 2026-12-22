@@ -10,6 +10,25 @@ function step(s: leases.ResourceState, e: leases.ResourceEvent) {
   return result.value;
 }
 
+// Why: late setup or health results must never put a retired resource back into service.
+test("a retired resource refuses every event", () => {
+  const state = { tag: "retired", resourceId } as const;
+  const events: readonly leases.ResourceEvent[] = [
+    { type: "setup_succeeded", executionSite: "control" },
+    { type: "setup_failed" },
+    { type: "health_failed" },
+    { type: "health_restored" },
+    { type: "retire_requested", activeLeaseCount: 0 },
+    { type: "last_lease_cleared", activeLeaseCount: 0 },
+  ];
+  for (const event of events) {
+    assert.deepEqual(leases.resourceTransition(state, event), {
+      ok: false,
+      error: { rejected: "invalid_transition", state, event },
+    });
+  }
+});
+
 // Why: only control-side setup lets a resource serve requests, and health recovery immediately reconsiders its waiters.
 test("checks setup location and promotes waiters on health recovery", () => {
   assert.equal(leases.resourceTransition(registering, { type: "setup_succeeded", executionSite: "host" }).ok, false);

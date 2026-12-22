@@ -46,11 +46,13 @@ interface WorkflowHolder extends Work {
 }
 
 type ReleaseReason = LeaseReleasePendingEvent["releaseReason"];
+type UntimedRelease = Exclude<ReleaseReason, "hold_deadline" | "lease_expired">;
 type FailureReason = LeaseQuarantinedEvent["failureReason"];
 type ForceReason = LeaseForceReleasedEvent["reason"];
 
 type PendingHold = {
   readonly releaseReason: "hold_deadline";
+  readonly expiryObservedAt: number;
   readonly holder: WorkflowHolder;
   readonly ttlMs: number;
   readonly previousHoldDeadline: number;
@@ -74,7 +76,8 @@ export type LeaseState = Slot &
       }
     | ({ readonly tag: "release_pending"; readonly itemId: ItemId } & (
         | PendingHold
-        | { readonly releaseReason: Exclude<ReleaseReason, "hold_deadline">; readonly verificationRef?: Id }
+        | { readonly releaseReason: "lease_expired"; readonly expiryObservedAt: number }
+        | { readonly releaseReason: UntimedRelease; readonly verificationRef?: Id }
       ))
     | ({ readonly tag: "resetting"; readonly startedAt: number } & Claim)
     | {
@@ -131,7 +134,7 @@ export type LeaseEvent =
       readonly newHoldDeadline: number;
       readonly leaseGeneration: number;
     } & OwnerProof)
-  | ({ readonly type: "reset_started"; readonly now: number } & Claim)
+  | ({ readonly type: "reset_started"; readonly now: number; readonly leaseGeneration: number } & Claim)
   | ({
       readonly type: "reset_verified";
       readonly accessRevoked: boolean;
@@ -195,6 +198,10 @@ function bounded(now: number, deadline: number, max: number): boolean {
   return time(now) && time(deadline) && positive(max) && deadline > now && deadline - now <= max;
 }
 
+function renewalExpiry(s: Extract<Held, { tag: "held_for_verification" }>, now: number): number {
+  return Math.min(now + s.ttlMs, s.holdDeadline);
+}
+
 function isOwner(e: OwnerProof): boolean {
   return (
     e.actor?.kind === "human" &&
@@ -252,10 +259,16 @@ const guards: Record<VerificationLeaseGuard, (s: LeaseState, e: LeaseEvent) => b
   now_at_or_after_expiry: (s, e) =>
     s.tag === "held_by_run" && e.type === "lease_expired" && time(e.now) && e.now >= s.expiresAt,
   before_hold_deadline: (s, e) =>
-    s.tag === "held_for_verification" && e.type === "renew_due" && time(e.now) && e.now < s.holdDeadline,
+    s.tag === "held_for_verification" &&
+    e.type === "renew_due" &&
+    time(e.now) &&
+    e.now < s.holdDeadline &&
+    renewalExpiry(s, e.now) >= s.expiresAt,
   owner_extension_for_expired_hold: (s, e) =>
     s.tag === "release_pending" &&
     s.releaseReason === "hold_deadline" &&
+    positive(s.ttlMs) &&
+    time(s.previousHoldDeadline) &&
     e.type === "extension_authorized" &&
     isOwner(e) &&
     e.now >= s.previousHoldDeadline &&
@@ -298,7 +311,7 @@ function releaseEffects(name: LeaseFact, fence: boolean): readonly LeaseEffect[]
 
 function release(
   s: Held,
-  releaseReason: Exclude<ReleaseReason, "hold_deadline">,
+  releaseReason: UntimedRelease,
   name: LeaseFact = "lease_release_pending",
   fence = false,
 ): Next<Pending, LeaseEffect> {
@@ -340,7 +353,10 @@ const build: { [K in VerificationLeaseTransitionId]: Build<K> } = {
     effects: [{ kind: "update_expiry", expiresAt: e.newExpiresAt }, fact("lease_renewed")],
   }),
   "held_by_run.holder_released.release_pending": (s) => release(s, "holder_released"),
-  "held_by_run.lease_expired.release_pending": (s) => release(s, "lease_expired", "lease_expired", true),
+  "held_by_run.lease_expired.release_pending": (s, e) => ({
+    state: { ...pending(s), releaseReason: "lease_expired", expiryObservedAt: e.now },
+    effects: releaseEffects("lease_expired", true),
+  }),
   "held_by_run.run_enters_wait.held_for_verification": (s, e) => {
     // The guard selects a declared hold, and the entry point validates its payload.
     if (!e.stageDeclaresHold) throw new Error("Missing declared verification hold");
@@ -362,13 +378,14 @@ const build: { [K in VerificationLeaseTransitionId]: Build<K> } = {
   "held_by_run.holder_fenced.release_pending": (s) => release(s, "holder_fenced", "lease_holder_fenced", true),
   "held_by_run.run_ended.release_pending": (s) => release(s, "run_ended"),
   "held_for_verification.renew_due.held_for_verification": (s, e) => {
-    const expiresAt = Math.min(e.now + s.ttlMs, s.holdDeadline);
+    const expiresAt = renewalExpiry(s, e.now);
     return { state: { ...s, expiresAt }, effects: [{ kind: "update_expiry", expiresAt }, fact("lease_renewed")] };
   },
-  "held_for_verification.hold_deadline.release_pending": (s) => ({
+  "held_for_verification.hold_deadline.release_pending": (s, e) => ({
     state: {
       ...pending(s),
       releaseReason: "hold_deadline",
+      expiryObservedAt: e.now,
       holder: s.holder,
       ttlMs: s.ttlMs,
       previousHoldDeadline: s.holdDeadline,
@@ -455,19 +472,18 @@ export const leaseTransition: Transition<LeaseState, LeaseEvent, LeaseEffect, In
       if (s.tag !== "held_for_verification" || !time(e.now) || e.now < s.holdDeadline) return reject(s, e);
       break;
     case "reset_started":
-      if (!validClaim(e)) return reject(s, e);
+      if (
+        s.tag !== "release_pending" ||
+        e.leaseGeneration !== s.leaseGeneration ||
+        !validClaim(e) ||
+        ((s.releaseReason === "lease_expired" || s.releaseReason === "hold_deadline") &&
+          (!time(s.expiryObservedAt) || e.now < s.expiryObservedAt)) ||
+        (s.releaseReason === "hold_deadline" && (!time(s.previousHoldDeadline) || e.now < s.previousHoldDeadline))
+      )
+        return reject(s, e);
       break;
     case "reset_failed":
       if (s.tag !== "resetting" || !sameReset(s, e) || !Object.hasOwn(failureReasons, e.reason)) return reject(s, e);
-      break;
-    case "extension_authorized":
-      if (
-        s.tag !== "release_pending" ||
-        s.releaseReason !== "hold_deadline" ||
-        !positive(s.ttlMs) ||
-        !time(s.previousHoldDeadline)
-      )
-        return reject(s, e);
       break;
   }
   return reduce(s, e);

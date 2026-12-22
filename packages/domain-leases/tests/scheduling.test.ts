@@ -37,6 +37,22 @@ test("uses capped aging, FIFO and queue sequence when granting", () => {
   assert.equal(freeSlots.get("a"), 2);
 });
 
+// Why: without aging, new high-priority requests can starve an older waiter indefinitely.
+test("refuses a policy that disables aging", () => {
+  const now = 10_000_000;
+  const waiters = [waiter("old", 1, ["a"]), waiter("new", 2, ["a"], 10, now)];
+  const freeSlots = new Map([["a", 1]]);
+  for (const config of [
+    { ...policy, agingIntervalMs: 0 },
+    { ...policy, agingBoost: 0 },
+  ]) {
+    assert.deepEqual(leases.selectNextGrant({ waiters, freeSlots }, now, config), {
+      ok: false,
+      error: "invalid_request",
+    });
+  }
+});
+
 // Why: a blocked bundle consumes zero slots but reserves its resources at the threshold so single requests cannot starve it.
 test("reserves a blocked bundle at the deadline and grants disjoint requests", () => {
   const waiters = [
@@ -58,5 +74,4 @@ test("reserves a blocked bundle at the deadline and grants disjoint requests", (
     value: waiters.slice(2),
   });
   assert.equal(leases.selectNextGrant({ waiters, freeSlots: new Map([["a", 1]]) }, 300_000, policy).ok, false);
-  assert.equal(leases.selectNextGrant({ waiters, freeSlots }, 300_000, { ...policy, agingIntervalMs: 0 }).ok, false);
 });
