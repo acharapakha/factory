@@ -13,64 +13,68 @@ knowledge_links: []
 
 # ADR-0005: One fence row per run, checked under a share lock, bumped by a blocking update
 
-Source: the factory architecture review — final designs for area A2 (§5.1) and area A8 (§2.8, §5.3), and the review verdict.
+Source: architecture review, 2026-12.
 
 ## Context
 
-A run is one execution of an assignment. A run can have several attempts: a worker crashes, a heartbeat is lost, a process is replaced. An old attempt may still be alive when a new one starts. If both can write, the factory gets two committed turns, a doubled message, or a lease used by the wrong holder.
+A run is one execution of an assignment and can have several attempts: a worker crashes, a heartbeat is lost, a process is replaced. An old attempt may still be alive when a new one starts. If both can write, the factory gets two committed turns, a doubled message, or a lease used by the wrong holder.
 
-The review found three different fence storages and four names for the same error across the area designs. It also found a race under Postgres READ COMMITTED: a checkpoint reads generation 5, a bump commits 6, a new attempt starts, and the old checkpoint still commits.
+The review found three fence storages, four names for one error, and a race under Postgres READ COMMITTED: a checkpoint reads generation 5, a bump commits 6, a new attempt starts, and the old checkpoint still commits.
 
 ## Decision
 
-- **One authoritative row per run:** `run_fences(project_id, run_id) → generation, current_attempt_id, reason, terminal`. The generation is monotonic: never decremented, never reset.
+- **One authoritative row per run:** `run_fences(project_id, run_id) → generation, current_attempt_id, reason, terminal`. The generation is monotonic: never decremented, never reset. The row's machine has two states, `live` and `terminal` (final).
 - **Bump.** `session.fenceAttempt.v1` (control plane) is one transaction:
-  - `UPDATE run_fences SET generation = generation + 1, … WHERE … AND NOT terminal RETURNING generation`. No caller computes the number.
-  - Insert the attempt row (only for a new attempt) and mint the run token for that generation.
-  - Only then does the process start.
-- **Bump reasons:** a new attempt; a revoke or stop (no new attempt); a successor run. A successor bump sets `terminal = true`, so the predecessor can never commit again.
+  - `UPDATE run_fences SET generation = generation + 1, current_attempt_id = …, reason = …, terminal = (reason = 'successor') WHERE … AND NOT terminal RETURNING generation`. No caller computes the number.
+  - For a new attempt only: insert the attempt row and mint its run token. Only then does the process start.
+- **Bump reasons:**
+  - a new attempt (recovery);
+  - an authorized stop (`stop.authorized`), no new attempt;
+  - `run.fenced{reason}` (`revoked`, `contained`, `binding_removed`), a bump that is not a recovery. The run treats it like a stop (`in_turn → stopping`, other non-final states `→ stopped`), but its addressee is dead, so its deliveries and asks are redirected by role. It ends `superseded` on `successor.started`;
+  - a successor run (`reason = successor`): the row becomes terminal and the predecessor can never commit again.
 - **Check.** `tx.assertFence(fence)` is the first statement of every fenced write:
   - `SELECT generation, current_attempt_id, terminal FROM run_fences WHERE … FOR SHARE`, held until commit.
   - A different generation, a different attempt, or a terminal row aborts with `attempt_superseded`.
-- **Why `FOR SHARE`.** The bump's `UPDATE` needs the row exclusively, so it waits for every open fenced write. A fenced write that starts after the bump waits for it and re-reads the new row. The race above cannot occur. Concurrent checkpoints of different turns do not block one another.
-- **Fenced writes:** the turn checkpoint (`session.commitTurn.v1`), message staging inserts, lease and reservation writes, and gateway evidence acceptance.
+- **Why `FOR SHARE`.** The bump's `UPDATE` needs the row exclusively, so it waits for every open fenced write; a fenced write that starts after the bump waits and re-reads the new row. The race cannot occur, and checkpoints of different turns do not block one another.
+- **Fenced writes:** the turn checkpoint (`session.commitTurn.v1`), turn reservation (`session.reserveTurn.v1`), message staging inserts, lease and reservation writes, and gateway evidence acceptance.
 - **What an old generation gets:**
 
-| Holder of an old generation       | Outcome                                                                |
-| --------------------------------- | ---------------------------------------------------------------------- |
-| Gateway call                      | `rejected: attempt_superseded`                                         |
-| Message staging                   | Insert aborts: `attempt_superseded`                                    |
-| Checkpoint                        | `session.commitTurn.v1` aborts                                         |
-| Lease renewal or use              | Refused                                                                |
-| Mailbox batch                     | Unbound; deliveries return to `pending`, re-presented as possibly seen |
-| Late `session.runTurn` completion | Dropped by the reducer, recorded as `late_completion`                  |
+| Holder of an old generation       | Outcome                                                                 |
+| --------------------------------- | ----------------------------------------------------------------------- |
+| Gateway call                      | `rejected: attempt_superseded`                                          |
+| Message staging                   | Insert aborts: `attempt_superseded`                                     |
+| Checkpoint                        | `session.commitTurn.v1` aborts                                          |
+| Lease renewal or use              | Refused; the lease follows its own machine                              |
+| Mailbox batch                     | Unbound; deliveries return to `pending`, re-presented as possibly seen  |
+| Late `session.runTurn` completion | Dropped by the reducer: the result carries its fence; `late_completion` |
 
-- **Successor runs.** Failover, redirect or revocation creates a new run. Its creation fences the predecessor with `reason = successor` in the same transaction that settles the predecessor's unfinished turn. A committed turn never moves. (Which reserved turn is moved and which is abandoned belongs to the planned ADR `turn-checkpoint`.)
-- **The fence is a condition on the write, never part of a key.** Identities stay logical and attempt-independent.
+- **Unfinished turns.** A turn interrupted by a bump keeps its `reserved` row until its continuation is known. After a recovery bump, the new attempt adopts it (native resume, or a `completed` journal it commits under its own fence). After a stop, a cancel or `run.fenced`, `session.abandonTurn.v1` moves it to `abandoned`, writing only `turns`; its staged rows can never be promoted, and the next turn reserves a new sequence.
+- **Successor runs** (failover, redirect, revocation, containment, binding removal) fence the predecessor with `reason = successor`. Its `reserved` turn moves to the successor only when recovery recorded a native-resume transfer; otherwise it is abandoned. A committed turn never moves.
+- **The fence is a condition on the write, never part of a key.**
 - **One error name everywhere:** `attempt_superseded`. It is an attempt outcome, not a terminal run state; the run continues under the newer generation.
 
 ## Alternatives considered
 
 - **A generation column on `runs`**, compared without a lock. Rejected: it is exposed to the READ COMMITTED race, and it scatters fence state across a row many writers touch.
 - **`FOR UPDATE` on the run row in every write.** Rejected: it serializes concurrent checkpoints of different turns for no safety gain. The share lock plus a blocking bump gives the same ordering guarantee.
-- **The fence inside idempotency keys.** Rejected: a retry from a new attempt would then look like a new request. Identities stay logical; the fence only guards the write.
+- **The fence inside idempotency keys.** Rejected: a retry from a new attempt would look like a new request.
 
 ## Consequences
 
 - Any write a run causes must go through `assertFence` inside its own transaction. A write path that skips it is a bug.
 - A bump can wait behind long checkpoints. Checkpoints stay short: one transaction, no external calls.
-- A stale attempt fails cleanly and visibly. It never acknowledges a delivery or publishes a message.
+- A checkpoint that cannot reach Postgres retries under the same logical turn (`commit.retry`): no new attempt, no bump. Only a lost turn leads to recovery.
 
 ## Seam or foundational
 
-Foundational. Every write path of a run, the turn checkpoint and the recovery design depend on it. Changing it needs a new ADR version.
+Foundational. Every write path of a run, the checkpoint and recovery depend on it.
 
 ## How it's enforced and tested
 
 - Attempt-fencing acceptance tests:
-  - attempt 2 starts while attempt 1 lives; attempt 1 then calls the gateway, checkpoints and renews a lease: all three get `attempt_superseded`;
-  - a late completion from generation n after n+1 committed is dropped, recorded as `late_completion`, and only one turn fact exists;
+  - attempt 2 starts while attempt 1 lives; attempt 1 then calls the gateway, checkpoints, renews a lease and stages a message: all get `attempt_superseded`, and no staged row exists;
+  - a late completion from generation n after n+1 committed is recorded as `late_completion`; one turn fact exists;
   - **the race:** a checkpoint holds `assertFence` while `fenceAttempt` runs, in both orders, under READ COMMITTED. Either the bump blocks until the checkpoint ends, or the checkpoint aborts. Never both;
-  - a superseded attempt stages a message: rejected, no staged row.
-- Isolation suite case: a fenced checkpoint racing recovery, run against real Postgres and Temporal in the `isolation` CI job.
-- The fence-row machine must pass `validate` and `simulate` with the other machine files before implementation.
+  - `run.fenced{revoked}` during a turn: the turn cannot commit, its row is `abandoned`, and the run ends `superseded` when its successor starts.
+- Isolation suite: a fenced checkpoint racing recovery, on real Postgres and Temporal in the `isolation` CI job.
+- The fence-row, run and logical-turn machine files pass `validate` and the scenario simulations; implementation keeps them passing.

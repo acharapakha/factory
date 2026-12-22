@@ -13,7 +13,7 @@ knowledge_links: []
 
 # ADR-0004: One `ports` package with seventeen ports; connectors chosen per project
 
-Source: the factory architecture review — final design for area A1 (§4.5, §5.1–5.2), area A6 (§10.4), and the review verdict.
+Source: architecture review, 2026-12.
 
 ## Context
 
@@ -47,7 +47,7 @@ The factory talks to trackers, code hosts, model CLIs, containers, secret stores
 
 That is nineteen connectors.
 
-**Effect ports carry two required operations**: `render(destination, body)` and `liveFacts(target)`. The broker uses them to render content for a destination and to check `reach` against live facts at dispatch (ADR-0013). Each effect port's conformance suite checks both.
+**Effect ports, and only they, carry two more required operations**: `render(destination, body)` and `liveFacts(target)`. The four effect ports are `work-source`, `code-host`, `comms` and `deployment`. The broker uses the operations to render content for a destination and to check `reach` against live facts at dispatch (ADR-0013). No other port or connector implements them.
 
 **Not ports:**
 
@@ -88,4 +88,4 @@ Each port is a seam: its default is the v1 connector above, and configuration sw
 ## How it's enforced and tested
 
 - Boundary checks (ADR-0002): no feature imports a connector; a connector imports only its own port; deep imports into `ports` fail; `ports` has empty runtime `dependencies`.
-- Every port has a conformance suite; each connector runs it. Effect-port suites check `render` and `liveFacts`.
+- Every port has a conformance suite; each connector runs its port's suite. Only the four effect-port suites also check `render` and `liveFacts`.

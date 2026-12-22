@@ -13,7 +13,7 @@ knowledge_links: []
 
 # ADR-0003: Workflows live in a `workflows/` entry point of their owning feature
 
-Source: the factory architecture review — final design for area A1 (§0, §2.1, §6, §8, §9) and the review verdict.
+Source: architecture review, 2026-12.
 
 ## Context
 

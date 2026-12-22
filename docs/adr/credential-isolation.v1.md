@@ -13,11 +13,11 @@ knowledge_links: []
 
 # ADR-0015: A provider adapter is enabled only after a negative credential-access probe passes; a readable-token exception is off by default and requirement-first
 
-Source: the factory architecture review — final design for areas A6 (§9.1–9.3) and A3 (§6.7), and the review verdict (§5, §6).
+Source: architecture review, 2026-12.
 
 ## Context
 
-Agents must never hold raw credentials. Subscription provider CLIs (`claude`, `codex`, `agy`) keep a login token on disk or in process memory, and an agent's generated code may be able to read it. Whether each CLI keeps the token away from its own tool processes is not known in advance. A provider's failure must never weaken another provider's isolation.
+Agents must never hold raw credentials. Subscription provider CLIs (`claude`, `codex`, `agy`) keep a login token on disk or in memory, and an agent's generated code may be able to read it. Whether each CLI keeps the token from its own tool processes is not known in advance.
 
 ## Decision
 
@@ -41,9 +41,11 @@ Agents must never hold raw credentials. Subscription provider CLIs (`claude`, `c
 | `readable_compensated` | `true`                      | Only under the exception below |
 | `failed`               | `true` or indeterminate     | Never                          |
 
-The probe record (`credential_isolation_evidence`: image digest, adapter version, config digest, vector results, time) is rerun on every promoted image. The scheduler refuses an adapter whose evidence does not match the session assembly. A credential the agent can read makes the context sensitive from turn 1.
+**Probe state** per (adapter, image digest, config digest): `unprobed → probing → isolated | readable_compensated | failed`. A promoted image, adapter version or material config change returns it to `unprobed`. The record (`credential_isolation_evidence`: digests, adapter version, vector results, time) must match the session assembly.
 
-**Surrounding identity and sandbox.** The sandbox holds no factory credential; the gateway is the only door out. A run token (scoped to project, item, assignment, run, attempt and generation, without policy) works only against the gateway and dies with its attempt. Trusted activity workers fetch connector credentials from the secret store inside the activity.
+**Schedulable** is one predicate, read by scheduling: provider health `healthy` (ADR-0007) **and** probe state `isolated`, or `readable_compensated` with the exception recorded. `unprobed`, `probing` and `failed` are never schedulable, whatever the health.
+
+**Surrounding identity.** The sandbox holds no factory credential; the gateway is the only door out. A run token (scoped to project, item, assignment, run, attempt and generation, without policy) works only against the gateway and dies with its attempt. Trusted activity workers fetch connector credentials inside the activity.
 
 **The token-in-sandbox exception** (default off; nothing in this ADR enables it):
 
@@ -57,8 +59,8 @@ A `failed` probe can never be lifted this way.
 
 ## Alternatives considered
 
-- **Owner-enabled exception first, with the same compensations, editing the requirement afterwards** (the majority's earlier position). Not adopted: it would enable a provider while claiming compliance with a requirement it breaks. The adopted order, requirement first, costs nothing while the default is off; the review records that adopting it removes the dissent.
-- **Trusting harness-level permission rules to hide the token.** Rejected: harness rules are a convenience layer, never the boundary; the probe tests actual reachability.
+- **Owner-enabled exception first, editing the requirement afterwards.** Not adopted: it would enable a provider while claiming compliance with a requirement it breaks. Requirement first costs nothing while the default is off.
+- **Trusting harness permission rules to hide the token.** Rejected: they are a convenience layer, never the boundary.
 - **Relaxing isolation for all providers when one cannot meet it.** Rejected: one provider's failure never relaxes another.
 
 ## Consequences
@@ -73,8 +75,12 @@ A `failed` probe can never be lifted this way.
 
 ## How it's enforced and tested
 
-- Acceptance: probe vectors 1–7 per adapter and image, rerun after config mutation and after resume; the result is `isolated` or the adapter stays disabled.
+- Acceptance: probe vectors 1–7 per adapter and image, rerun after config mutation and after resume. Then, by outcome and exception state:
+  - `isolated`: schedulable once healthy;
+  - `readable_compensated`, exception **disabled** (the default): the adapter stays `disabled` with `AUTH_ISOLATION_UNSUPPORTED` and is never scheduled;
+  - `readable_compensated`, exception **enabled** (requirement edited, owner decision, privileged grant, key set): schedulable only when all five preconditions hold at provisioning; a session with one missing is refused; each admitted session is sensitive from turn 1 and records the exception's ledger reference;
+  - `failed`: never schedulable, with the key set or not;
+  - a promoted image returns the probe to `unprobed`: nothing is admitted on that adapter until the probe finishes.
 - The scheduler checks probe evidence against the session assembly before every placement.
 - The settings tool rejects `auth.allow_token_in_sandbox.<provider>` without a recorded owner decision and privileged grant.
-- Harness-home isolation is tested by the isolation suite (ADR-0008, ADR-0018).
 - **UNVERIFIED:** that any CLI keeps its token away from its own tool processes; that an agent can or cannot mutate the native sandbox config mid-run; that a given provider's terms allow `proxy_injected`. Settled by the probe itself per CLI and image, and by reading the provider terms with owner confirmation.

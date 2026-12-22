@@ -13,11 +13,11 @@ knowledge_links: []
 
 # ADR-0010: Author JSON Schema 2020-12 directly; one declaration per shape, shared wire conventions
 
-Source: the factory architecture review — final design for area A5 (§2–3) and the review verdict.
+Source: architecture review, 2026-12.
 
 ## Context
 
-Clients (CLI, web, iOS), features, Temporal workers, MCP tools and connectors evolve independently. They need one testable account of what crosses each boundary. Without one, the same business shape gets copied into each transport description and drifts. Identity, labels, errors and scope must also mean the same thing on HTTP, MCP, events and internal activities.
+Clients, features, Temporal workers, MCP tools and connectors evolve independently and need one testable account of what crosses each boundary. Without one, each transport description copies the business shape and drifts. Identity, labels, errors and scope must mean the same on HTTP, MCP, events and internal activities.
 
 ## Decision
 
@@ -31,7 +31,7 @@ Clients (CLI, web, iOS), features, Temporal workers, MCP tools and connectors ev
 
 - Holds wire schemas; activity, child-workflow, signal and Update declarations; generated types; pure validators; historical readers; compatibility fixtures.
 - Depends only on `kernel` value types and approved pure schema primitives.
-- No network, persistence, Temporal client, connector, authority decision, routing or workflow execution. It describes a shape; the owning feature implements the behaviour.
+- No network, persistence, Temporal client, connector, authority decision, routing or workflow execution: it describes shapes; owning features implement behaviour.
 
 **Declaration metadata.** Every exported operation, tool, activity, child workflow, signal and Update declares, machine-readably: `id` (`family.operation.vN`), `kind`, execution location, owner, `callers`, input and output schema IDs, identity rule, authority and evidence. Public operations also declare actor kinds and scopes. A caller declaration grants no runtime authority.
 
@@ -47,8 +47,8 @@ Clients (CLI, web, iOS), features, Temporal workers, MCP tools and connectors ev
 
 ## Alternatives considered
 
-- **TypeSpec as the authoring language, emitting OpenAPI and JSON Schema, with hand-written AsyncAPI.** Rejected for v1: emitter coverage was unverified, AsyncAPI would still be hand-written (a drift risk), and it adds a toolchain the least-change rule does not justify. Kept as a later authoring connector, allowed only if it reproduces the same published artifacts and passes the same checks.
-- **Per-transport shapes** (each of HTTP, MCP and events describing its own payloads). Rejected: duplicated shapes drift, and labels or identity can be lost between copies.
+- **TypeSpec as the authoring language, with hand-written AsyncAPI.** Rejected for v1: emitter coverage was unverified, hand-written AsyncAPI would drift, and the extra toolchain is not justified. Kept as a later authoring connector (see the seam below).
+- **Per-transport shapes.** Rejected: duplicated shapes drift, and labels or identity get lost between copies.
 - **Caller-supplied actor, project or labels in payloads.** Rejected: an ordinary payload must not be able to claim authority or downgrade a label.
 
 ## Consequences
@@ -56,7 +56,6 @@ Clients (CLI, web, iOS), features, Temporal workers, MCP tools and connectors ev
 - One change to a schema updates every surface through generation; a stale generated artifact fails CI.
 - Each feature's public surface is fully described by declarations that the boundary checks can join with charters (ADR-0001, ADR-0002).
 - Schema authors must restrict themselves to constructs that survive every generator. The exact subset is set by a round-trip fixture (below).
-- Behaviour stays with features; `contracts` cannot grow logic.
 
 ## Seam or foundational
 
@@ -65,12 +64,12 @@ Clients (CLI, web, iOS), features, Temporal workers, MCP tools and connectors ev
 
 ## How it's enforced and tested
 
-The `contracts` CI job runs on every declaration, generator, reader, consumer or implementation change, with synthetic fixtures and no deployment credentials:
+The `contracts` CI job runs on every declaration, generator, reader, consumer or implementation change, with synthetic fixtures and no credentials:
 
 - **Schema validity:** every `$ref`, schema ID, OpenAPI operation and AsyncAPI message resolves; duplicate authoritative definitions fail.
 - **Generated-code freshness:** regenerate with pinned tooling; any diff fails.
 - **Call graph:** owner, execution location, `calls:`, `receives:` and literal references match declarations; duplicate names, dynamically built activity names and arbitrary payload dispatch fail (shared with ADR-0002).
 - **Client boundary:** CLI, web and iOS import only generated public SDKs and public schema exports.
-- **MCP catalogue and effect declarations:** every tool and effect class carries its schema, scope, identity, label and reach metadata.
+- **MCP catalogue and effect declarations:** every tool and effect class carries its schema, scope, identity, label and reach metadata; each tool also declares whether it is `outage_safe` when the policy store is unreachable.
 - Negative fixtures include label loss during conversion and a cross-project reference; each runs against its own check in isolation.
 - **UNVERIFIED:** that the chosen generators preserve tagged unions, nullable versus absent fields, references and closed inputs across OpenAPI, AsyncAPI, SDKs and validators. Settled by a shared schema fixture round-tripped through HTTP, MCP and events with real clients; if it fails, restrict the published schema subset or replace the generator.

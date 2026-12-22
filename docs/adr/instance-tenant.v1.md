@@ -13,7 +13,7 @@ knowledge_links: []
 
 # ADR-0019: Content with no project lives in the reserved tenant `_instance`; global tables are content-free
 
-Source: the factory architecture review — final design for area A8 (§3.7, §4.3), area A4 (§3.1) and the review verdict.
+Source: architecture review, 2026-12.
 
 ## Context
 
@@ -31,7 +31,7 @@ Some of this is content (verbatim text). Global tables have no project key and s
 
 Split machine-scope storage by whether it holds content.
 
-- **Global tables hold no content.** Only IDs, counts, digests, closed enums, refs and timestamps. In v1 these are `factory_ledger`, `outbox_machine`, `privileged_grants`, `command_receipts_machine`, `source_events` and `recovery_plans`.
+- **Global tables hold no content.** Only IDs, counts, digests, closed enums, refs and timestamps. Every global table is listed in a registry. The machine-scope facts among them are `factory_ledger`, `outbox_machine`, `privileged_grants`, `command_receipts_machine`, `source_events` and the release tables (manifests, pointers, promotions, revocations, `recovery_plans`).
   - `source_events` stores a digest of the source event key, not the key.
   - `privileged_grants` stores a digest of the value, not the value.
   - `command_receipts_machine` stores the normalized input digest, not the input.
@@ -43,13 +43,13 @@ Split machine-scope storage by whether it holds content.
   - machine-scope secret incidents, as a `secret-incident` item.
 - **Access.** Only principals with the owner grant on `_instance` can open it. No agent session token is issued for it in v1, and no agent role is bound to its items.
 - **User settings layer.** The `user` layer lives in Postgres under `_instance`, so a user-wide ceiling such as global parallelism is the same on every host. A local user file becomes an optional import through the same write command, with the same gates as any other write. Agents have no write path to it.
-- **Machine settings layer.** It stays a host file. On change, the host writes a new revision in `_instance` and updates the machine's layer revision and hash. Each run records the pair `(snapshot_revision, machine_layer_revision)` in its session assembly.
+- **Machine settings layer.** It stays a host file. On change, the host writes a new revision in `_instance` and updates the machine's layer revision and hash. Policy keys cannot be set in the machine layer, so a project's policy version is the same on every host. Each run records the pair `(snapshot_revision, machine_layer_revision)` in its session assembly.
 
 ## Alternatives considered
 
-- **New global tables for owner citations and the user layer.** Proposed by one panel member. Rejected: a verbatim citation and a settings value are content, and global tables must be content-free. Content in a global table would sit outside RLS, labels and quarantine.
+- **New global tables for owner citations and the user layer.** Rejected: a verbatim citation and a settings value are content. In a global table they would sit outside RLS, labels and quarantine.
 - **The user layer as a file on each host.** Rejected: two hosts with different files would disagree on user-wide ceilings. The file survives only as an import path.
-- **Keying settings snapshots per machine.** This was the fallback if policy keys could be machine-scoped. The settings design makes policy keys non-machine-settable instead, so snapshots stay keyed per project (planned ADR `settings-layers`).
+- **Machine-scoped policy.** Letting the machine layer set policy keys would make a project's policy differ per host. Instead every key declares whether a machine may set it, and no policy key may; only operational keys resolve per host (planned ADR `settings-layers`).
 
 ## Consequences
 

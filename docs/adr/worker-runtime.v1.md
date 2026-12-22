@@ -13,7 +13,7 @@ knowledge_links: []
 
 # ADR-0007: Every provider CLI sits behind one capability-declared `WorkerRuntime` port
 
-Source: the factory architecture review — final design for area A3 (§2.1, §2.5, §4.1–4.2) and the review verdict.
+Source: architecture review, 2026-12.
 
 ## Context
 
@@ -34,26 +34,37 @@ interface WorkerRuntime {
 ```
 
 - **Structured protocol only.** Each adapter speaks its CLI's structured stream (`stream-json`, `exec-jsonl` or ACP) and emits typed `RuntimeEvent`s (`session.started`, `tool.requested`, `usage`, `turn.completed`, `turn.limit`, `error{class}`, …). A terminal is never scraped.
-- **`probe()`** returns adapter and CLI versions, the image digest, a self-test result, the credential probe outcome (`isolated | readable_compensated | failed`) and the declared capabilities. The credential probe and quota polling are folded into this port; they are not separate ports.
+- **`probe()`** returns adapter and CLI versions, the image digest, a self-test result, the credential probe outcome (`isolated | readable_compensated | failed`) and the declared capabilities.
 - **Declared capabilities** (`RuntimeCapabilities`): transport, `nativeResume`, `nativeResumeBatchProof`, `nativeFork`, `nativeInteractiveAttach`, `harnessHomeRelocation`, `structuredOutput`, `usageReporting`, `interrupt`, `quotaPolling`. Every unverified capability defaults to its safe or disabled value until its test passes.
-- **`SessionSpec`** carries the fence (`runId`, `attemptId`, `generation`), the isolated workspace, the assignment's harness home, one gateway MCP endpoint (the run token is injected, never in workflow history), the model profile, the authority ceiling and the context labels.
-- **Turn sub-machine.** Inside the lifecycle's run states `in_turn` and `recovering`, a turn runs `binding_batch → presenting → executing → committing`. It hands back to the run machine's own state names — `idle`, `suspended`, `awaiting_input`, `awaiting_approval`, `attached`, `completed`, `failed` — through the boundary events `turn.reserved`, `turn.committed`, `turn.limit`, `turn.lost` and `delivery.refused`. A rate or quota limit is a normal result, never a failure count. Failover is a new successor run. Every wait releases the execution slot.
-- **Provider health machine** per provider and machine: `unverified → healthy | degraded_incompatible | disabled`; `healthy → rate_limited | down | degraded_behaviour | degraded_incompatible | disabled`; `down → recovering → healthy`. `disabled → healthy` only with a passing credential probe, or through the owner exception path when the probe result is `readable_compensated`. A `failed` probe is never lifted by a setting (see ADR-0015).
-- **Adapter traps are encoded in the adapter**, e.g. always close stdin for `codex exec`, never pass `--bare` to `claude`, treat any denied action or an empty success from `agy` as failure.
+- **`SessionSpec`** carries the fence (`runId`, `attemptId`, `generation`), the project and assignment, a `workspace`, the assignment's harness home, one gateway MCP endpoint (the run token is injected, never in workflow history), the compiled harness rules and skills directory, the model profile, the authority ceiling and the context labels. The workspace is a tagged variant:
+
+```ts
+type SessionWorkspace =
+  | { kind: "clone"; path: string } // the assignment's isolated clone, read-write
+  | { kind: "none" }; // a fresh web researcher for a released question
+```
+
+`none` is valid only for a researcher assignment created for a release receipt (ADR-0014); provisioning refuses `none` for any other assignment and `clone` for that one. Mount rules for both variants are in ADR-0008.
+
+- **Turn sub-machine.** Inside the run states `in_turn` and `recovering`, a turn runs `binding_batch → presenting → executing → committing`. It starts after the run's `admitting` state has reserved the turn (`turn.reserved`) and hands back through the run machine's own events: `turn.committed`, `turn.abandoned` (nothing presented), `turn.limit`, `turn.lost`, `delivery.refused`; `run.fenced{reason}` crosses inwards. A commit that cannot reach the database retries in `committing`. A rate or quota limit is a normal result, never a failure count. No wait or attached session holds an execution slot.
+- **Provider health machine** per provider and machine: `unverified`, `healthy`, `rate_limited`, `down`, `recovering`, `degraded_behaviour`, `degraded_incompatible`, `disabled`. `disabled → healthy` needs a passing credential probe, or the owner exception when the probe is `readable_compensated`; a `failed` probe is never lifted (ADR-0015).
+- **Schedulable is one predicate:** health `healthy` **and** a credential probe of `isolated`, or `readable_compensated` with the exception recorded. After an image promotion nothing is admitted until the probe finishes. It is part of `provider_eligible`, the guard on a recovery attempt and an explicit resume.
+- **Adapter traps live in the adapter**, e.g. always close stdin for `codex exec`; never pass `--bare` to `claude`.
 - **Adding a provider** is one new `connector-runtime-<x>` package and one registration line.
 
 ## Alternatives considered
 
 - **Driving CLIs through a scraped terminal.** Rejected: unstructured, fragile to CLI changes, and no reliable usage, limit or tool-call events.
-- **Separate ports for the quota probe and the credential probe.** Dropped: each provider answers both through its own CLI, so they belong to the runtime port (`probe()`, optional `pollQuota()`).
-- **A separate run lifecycle machine for the runtime area**, with its own state names (`ready`, `waiting_quota`, `done`, …). Rejected: there is one run machine, owned by the lifecycle design; the runtime area owns only the turn sub-machine and uses the run machine's names.
+- **Separate ports for the quota probe and the credential probe.** Dropped: each provider answers both through its own CLI, so they are `probe()` and `pollQuota()`.
+- **A mandatory workspace path for every session.** Rejected: a fresh web researcher must get no workspace; an empty directory would still be a mount.
+- **A separate run lifecycle machine for the runtime**, with its own state names (`ready`, `waiting_quota`, `done`, …). Rejected: there is one run machine; the runtime owns only the turn sub-machine and uses the run machine's names.
 - **In-place failover inside one run.** Rejected: one run has one provider, one assembly, one home and one probe result; failover is a new run with a successor link.
 
 ## Consequences
 
 - The core never branches on provider. Scheduling reads capabilities and health, not CLI names.
 - Capabilities that are not proven stay off. For example, without batch-marker proof a resumed session is always re-presented its batch with `possiblySeen: true`.
-- Each adapter must ship a self-test and the negative credential probe; CLI drift moves the provider to `degraded_incompatible` until a fixed adapter or pin is promoted.
+- CLI drift moves the provider to `degraded_incompatible` until a fixed adapter or pin is promoted.
 
 ## Seam or foundational
 
@@ -64,10 +75,5 @@ The port shape is foundational. Each adapter is a seam: chosen by provider bindi
 - Boundary checks (ADR-0002): only `session` host activities import `ports/worker-runtime`; workflows and agents cannot.
 - Each adapter runs its self-test on start and on CLI version change; a failure drives the health machine.
 - Contract tests per adapter against the port's typed events.
-- UNVERIFIED, each settled by a named platform spike, with a safe fallback:
-  - `agy` session load and fork preserve history (fallback: `nativeResume` and `nativeFork` off);
-  - resumed histories can be searched for the batch marker (fallback: `nativeResumeBatchProof` off);
-  - each CLI accepts a relocated per-assignment home with a shared login (see ADR-0008);
-  - each CLI can disable auto-update (fallback: read-only binary and egress block);
-  - limit events and exit codes per CLI (fallback: error classification, estimated measurement);
-  - the negative credential probe per CLI (see ADR-0015).
+- Provisioning tests: a `none` workspace for an ordinary assignment, and a `clone` for a released-question researcher, are both refused.
+- UNVERIFIED, each settled by a platform spike with a safe fallback: `agy` load and fork keep history (else `nativeResume`, `nativeFork` off); the batch marker is findable in resumed history (else `nativeResumeBatchProof` off); a relocated per-assignment home with a shared login (ADR-0008); auto-update can be disabled (else read-only binary and egress block); limit events and exit codes (else error classification, estimated usage); the credential probe (ADR-0015).
