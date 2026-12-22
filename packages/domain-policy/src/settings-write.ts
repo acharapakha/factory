@@ -175,6 +175,11 @@ const isGrant = (g: PrivilegedGrant | undefined): g is PrivilegedGrant =>
   [g.grantRef, g.writeDigest, g.citationRef].every(isText) &&
   strings(g.keys) !== undefined;
 
+/** The one check of stored values: what the catalogue accepts, without the `null` that only a patch may carry. */
+const isStoredValues = (values: unknown): boolean =>
+  validateSettingsPatch(values) &&
+  Object.values(values).every((v: unknown) => v !== null && !(isRecord(v) && Object.values(v).includes(null)));
+
 /** Why the write cannot be judged at all, or nothing when the command and the stored state are well formed. */
 function malformed(command: unknown, ctx: SettingsWriteContext): readonly SettingsWriteViolation[] {
   if (!validateSettingsWriteCommand(command)) {
@@ -185,7 +190,7 @@ function malformed(command: unknown, ctx: SettingsWriteContext): readonly Settin
   }
   const out: SettingsWriteViolation[] = [];
   for (const part of ["prior", "below", "baseline"] as const)
-    if (!validateSettingsPatch(ctx[part])) out.push({ rule: "invalid_context", part });
+    if (!isStoredValues(ctx[part])) out.push({ rule: "invalid_context", part });
   if (!isText(ctx.writeDigest)) out.push({ rule: "invalid_context", part: "writeDigest" });
   return out;
 }

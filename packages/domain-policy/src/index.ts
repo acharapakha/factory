@@ -34,13 +34,6 @@ export {
   type ProtectedHit,
 } from "./compile.ts";
 export {
-  type DeterministicConditionNumber,
-  deterministicEligible,
-  type Eligibility,
-  outageSafe,
-  type ValueSource,
-} from "./eligibility.ts";
-export {
   type AdapterRuntime,
   type AuthMode,
   authModeFor,
@@ -56,6 +49,13 @@ export {
   schedulable,
   type VectorOutcome,
 } from "./credentials.ts";
+export {
+  type DeterministicConditionNumber,
+  deterministicEligible,
+  type Eligibility,
+  outageSafe,
+  type ValueSource,
+} from "./eligibility.ts";
 export {
   type AccessGrants,
   type AuthorshipProof,
