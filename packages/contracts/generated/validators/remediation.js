@@ -99,10 +99,238 @@ const schema34 = {
   $id: "urn:factory:remediation:ScannerRuleId:1",
   title: "ScannerRuleId",
   $comment:
-    "lifecycle: draft. Lists the registered scanner rule names known to the factory scanner; extend deliberately when new scanner rules are registered.",
-  description: "A registered secret scanner rule identifier, never a secret value or free text.",
+    'lifecycle: draft. Lists the factory\'s own scanner rules, every default rule id of the pinned gitleaks release, and "other" as a fallback so a detection is never dropped over an unlisted name.',
+  description:
+    'A registered secret scanner rule identifier, never a secret value or free text. A producer maps a rule name that is not in the list to "other" and records the detection all the same.',
   type: "string",
-  enum: ["anthropic-oauth-token", "google-oauth-access-token", "google-oauth-refresh-token", "jwt"],
+  enum: [
+    "anthropic-oauth-token",
+    "google-oauth-access-token",
+    "google-oauth-refresh-token",
+    "1password-secret-key",
+    "1password-service-account-token",
+    "adafruit-api-key",
+    "adobe-client-id",
+    "adobe-client-secret",
+    "age-secret-key",
+    "airtable-api-key",
+    "airtable-personnal-access-token",
+    "algolia-api-key",
+    "alibaba-access-key-id",
+    "alibaba-secret-key",
+    "anthropic-admin-api-key",
+    "anthropic-api-key",
+    "artifactory-api-key",
+    "artifactory-reference-token",
+    "asana-client-id",
+    "asana-client-secret",
+    "atlassian-api-token",
+    "authress-service-client-access-key",
+    "aws-access-token",
+    "aws-amazon-bedrock-api-key-long-lived",
+    "aws-amazon-bedrock-api-key-short-lived",
+    "azure-ad-client-secret",
+    "beamer-api-token",
+    "bitbucket-client-id",
+    "bitbucket-client-secret",
+    "bittrex-access-key",
+    "bittrex-secret-key",
+    "cisco-meraki-api-key",
+    "clickhouse-cloud-api-secret-key",
+    "clojars-api-token",
+    "cloudflare-api-key",
+    "cloudflare-global-api-key",
+    "cloudflare-origin-ca-key",
+    "codecov-access-token",
+    "cohere-api-token",
+    "coinbase-access-token",
+    "confluent-access-token",
+    "confluent-secret-key",
+    "contentful-delivery-api-token",
+    "curl-auth-header",
+    "curl-auth-user",
+    "databricks-api-token",
+    "datadog-access-token",
+    "defined-networking-api-token",
+    "digitalocean-access-token",
+    "digitalocean-pat",
+    "digitalocean-refresh-token",
+    "discord-api-token",
+    "discord-client-id",
+    "discord-client-secret",
+    "doppler-api-token",
+    "droneci-access-token",
+    "dropbox-api-token",
+    "dropbox-long-lived-api-token",
+    "dropbox-short-lived-api-token",
+    "duffel-api-token",
+    "dynatrace-api-token",
+    "easypost-api-token",
+    "easypost-test-api-token",
+    "etsy-access-token",
+    "facebook-access-token",
+    "facebook-page-access-token",
+    "facebook-secret",
+    "fastly-api-token",
+    "finicity-api-token",
+    "finicity-client-secret",
+    "finnhub-access-token",
+    "flickr-access-token",
+    "flutterwave-encryption-key",
+    "flutterwave-public-key",
+    "flutterwave-secret-key",
+    "flyio-access-token",
+    "frameio-api-token",
+    "freemius-secret-key",
+    "freshbooks-access-token",
+    "gcp-api-key",
+    "generic-api-key",
+    "github-app-token",
+    "github-fine-grained-pat",
+    "github-oauth",
+    "github-pat",
+    "github-refresh-token",
+    "gitlab-cicd-job-token",
+    "gitlab-deploy-token",
+    "gitlab-feature-flag-client-token",
+    "gitlab-feed-token",
+    "gitlab-incoming-mail-token",
+    "gitlab-kubernetes-agent-token",
+    "gitlab-oauth-app-secret",
+    "gitlab-pat",
+    "gitlab-pat-routable",
+    "gitlab-ptt",
+    "gitlab-rrt",
+    "gitlab-runner-authentication-token",
+    "gitlab-runner-authentication-token-routable",
+    "gitlab-scim-token",
+    "gitlab-session-cookie",
+    "gitter-access-token",
+    "gocardless-api-token",
+    "grafana-api-key",
+    "grafana-cloud-api-token",
+    "grafana-service-account-token",
+    "harness-api-key",
+    "hashicorp-tf-api-token",
+    "hashicorp-tf-password",
+    "heroku-api-key",
+    "heroku-api-key-v2",
+    "hubspot-api-key",
+    "huggingface-access-token",
+    "huggingface-organization-api-token",
+    "infracost-api-token",
+    "intercom-api-key",
+    "intra42-client-secret",
+    "jfrog-api-key",
+    "jfrog-identity-token",
+    "jwt",
+    "jwt-base64",
+    "kraken-access-token",
+    "kubernetes-secret-yaml",
+    "kucoin-access-token",
+    "kucoin-secret-key",
+    "launchdarkly-access-token",
+    "linear-api-key",
+    "linear-client-secret",
+    "linkedin-client-id",
+    "linkedin-client-secret",
+    "lob-api-key",
+    "lob-pub-api-key",
+    "looker-client-id",
+    "looker-client-secret",
+    "mailchimp-api-key",
+    "mailgun-private-api-token",
+    "mailgun-pub-key",
+    "mailgun-signing-key",
+    "mapbox-api-token",
+    "mattermost-access-token",
+    "maxmind-license-key",
+    "messagebird-api-token",
+    "messagebird-client-id",
+    "microsoft-teams-webhook",
+    "netlify-access-token",
+    "new-relic-browser-api-token",
+    "new-relic-insert-key",
+    "new-relic-user-api-id",
+    "new-relic-user-api-key",
+    "notion-api-token",
+    "npm-access-token",
+    "nuget-config-password",
+    "nytimes-access-token",
+    "octopus-deploy-api-key",
+    "okta-access-token",
+    "openai-api-key",
+    "openshift-user-token",
+    "perplexity-api-key",
+    "pkcs12-file",
+    "plaid-api-token",
+    "plaid-client-id",
+    "plaid-secret-key",
+    "planetscale-api-token",
+    "planetscale-oauth-token",
+    "planetscale-password",
+    "postman-api-token",
+    "prefect-api-token",
+    "private-key",
+    "privateai-api-token",
+    "pulumi-api-token",
+    "pypi-upload-token",
+    "rapidapi-access-token",
+    "readme-api-token",
+    "rubygems-api-token",
+    "scalingo-api-token",
+    "sendbird-access-id",
+    "sendbird-access-token",
+    "sendgrid-api-token",
+    "sendinblue-api-token",
+    "sentry-access-token",
+    "sentry-org-token",
+    "sentry-user-token",
+    "settlemint-application-access-token",
+    "settlemint-personal-access-token",
+    "settlemint-service-access-token",
+    "shippo-api-token",
+    "shopify-access-token",
+    "shopify-custom-access-token",
+    "shopify-private-app-access-token",
+    "shopify-shared-secret",
+    "sidekiq-secret",
+    "sidekiq-sensitive-url",
+    "slack-app-token",
+    "slack-bot-token",
+    "slack-config-access-token",
+    "slack-config-refresh-token",
+    "slack-legacy-bot-token",
+    "slack-legacy-token",
+    "slack-legacy-workspace-token",
+    "slack-user-token",
+    "slack-webhook-url",
+    "snyk-api-token",
+    "sonar-api-token",
+    "sourcegraph-access-token",
+    "square-access-token",
+    "squarespace-access-token",
+    "stripe-access-token",
+    "sumologic-access-id",
+    "sumologic-access-token",
+    "telegram-bot-api-token",
+    "travisci-access-token",
+    "twilio-api-key",
+    "twitch-api-token",
+    "twitter-access-secret",
+    "twitter-access-token",
+    "twitter-api-key",
+    "twitter-api-secret",
+    "twitter-bearer-token",
+    "typeform-api-token",
+    "vault-batch-token",
+    "vault-service-token",
+    "yandex-access-token",
+    "yandex-api-key",
+    "yandex-aws-access-token",
+    "zendesk-secret-key",
+    "other",
+  ],
 };
 const pattern4 = new RegExp("^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$", "u");
 const pattern6 = new RegExp("^[a-z][a-z0-9_]{0,63}$", "u");
@@ -1277,14 +1505,15 @@ function validate20(
               }
               errors++;
             }
-            if (
-              !(
-                data3 === "anthropic-oauth-token" ||
-                data3 === "google-oauth-access-token" ||
-                data3 === "google-oauth-refresh-token" ||
-                data3 === "jwt"
-              )
-            ) {
+            let valid6;
+            valid6 = false;
+            for (const v0 of schema34.enum) {
+              if (func0(data3, v0)) {
+                valid6 = true;
+                break;
+              }
+            }
+            if (!valid6) {
               const err14 = {
                 instancePath: instancePath + "/ruleId",
                 schemaPath: "urn:factory:remediation:ScannerRuleId:1/enum",
@@ -3640,14 +3869,15 @@ function validate31(
     }
     errors++;
   }
-  if (
-    !(
-      data === "anthropic-oauth-token" ||
-      data === "google-oauth-access-token" ||
-      data === "google-oauth-refresh-token" ||
-      data === "jwt"
-    )
-  ) {
+  let valid0;
+  valid0 = false;
+  for (const v0 of schema34.enum) {
+    if (func0(data, v0)) {
+      valid0 = true;
+      break;
+    }
+  }
+  if (!valid0) {
     const err1 = {
       instancePath,
       schemaPath: "#/enum",
@@ -3810,14 +4040,15 @@ function validate32(
         }
         errors++;
       }
-      if (
-        !(
-          data1 === "anthropic-oauth-token" ||
-          data1 === "google-oauth-access-token" ||
-          data1 === "google-oauth-refresh-token" ||
-          data1 === "jwt"
-        )
-      ) {
+      let valid3;
+      valid3 = false;
+      for (const v0 of schema34.enum) {
+        if (func0(data1, v0)) {
+          valid3 = true;
+          break;
+        }
+      }
+      if (!valid3) {
         const err7 = {
           instancePath: instancePath + "/ruleId",
           schemaPath: "urn:factory:remediation:ScannerRuleId:1/enum",

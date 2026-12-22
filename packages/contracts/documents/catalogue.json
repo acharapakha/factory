@@ -1043,7 +1043,7 @@
       "family": "remediation",
       "name": "ScannerRuleId",
       "major": 1,
-      "digest": "sha256:f7e4c86c84e67a1e356c9eadb710a4149ff4bf0c70230aa50f4a88b00b3b717f"
+      "digest": "sha256:06387148332072e3b0fac3cde05881dbc6c9815e7392137821d05bb22a4232cc"
     },
     "urn:factory:remediation:SecretDetectedEvent:1": {
       "family": "remediation",

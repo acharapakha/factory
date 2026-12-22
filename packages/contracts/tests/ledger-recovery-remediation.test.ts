@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { parse as parseYaml } from "yaml";
 import {
   ActivityContractError,
   checkRules,
@@ -22,6 +23,7 @@ import {
   validateRecordSummaryResult,
   validateRemediationDisposition,
   validateRotationVerificationRequest,
+  validateScannerRuleId,
   validateSecretDetectedEvent,
   validateTombstoneRequest,
 } from "../src/index.ts";
@@ -113,6 +115,61 @@ function loadFactoryScannerRuleIds(): readonly string[] {
   return ids;
 }
 
+function loadPinnedGitleaksVersion(): string {
+  const path = resolve(PACKAGE, "..", "platform-scan", "src", "pin.ts");
+  const text = readFileSync(path, "utf8");
+  const version = /version:\s*"([^"]+)"/.exec(text)?.[1];
+  assert.ok(version !== undefined && version.length > 0, "GITLEAKS.version must exist in platform-scan/src/pin.ts");
+  return version;
+}
+
+function loadCommittedGitleaksDefaultRuleIds(): { readonly version: string; readonly ids: readonly string[] } {
+  const path = join(PACKAGE, "tests", "gitleaks-default-rules.txt");
+  const lines = readFileSync(path, "utf8").split(/\r?\n/);
+  const headerMatch = /^#\s*gitleaks-version:\s*(\S+)\s*$/.exec(lines[0] ?? "");
+  assert.ok(headerMatch?.[1] !== undefined, "gitleaks-default-rules.txt must start with `# gitleaks-version: <ver>`");
+  const ids = lines.map((line) => line.trim()).filter((line) => line.length > 0 && !line.startsWith("#"));
+  assert.ok(ids.length > 0, "gitleaks-default-rules.txt must not be empty");
+  return { version: headerMatch[1], ids };
+}
+
+function loadScannerRuleIdSchemaEnum(): readonly string[] {
+  const path = join(PACKAGE, "schemas", "remediation", "ScannerRuleId.schema.yaml");
+  const parsed: unknown = parseYaml(readFileSync(path, "utf8"));
+  assert.ok(typeof parsed === "object" && parsed !== null && "enum" in parsed && Array.isArray(parsed.enum));
+  assert.ok(parsed.enum.every((entry): entry is string => typeof entry === "string"));
+  return parsed.enum;
+}
+
+// Why: platform-scan loads both FACTORY_RULE_IDS and every default rule of the pinned gitleaks release.
+// ScannerRuleId must stay in sync with both sources (plus "other" last) so a real detection is never
+// dropped over a rule name, and bumping the pinned gitleaks version must fail this test until the
+// committed default-rule list and schema are renewed together.
+test("ScannerRuleId matches factory rules, pinned gitleaks default rules, and trailing other fallback", () => {
+  const pinnedVersion = loadPinnedGitleaksVersion();
+  const committed = loadCommittedGitleaksDefaultRuleIds();
+  assert.equal(
+    committed.version,
+    pinnedVersion,
+    `gitleaks-default-rules.txt is for ${committed.version}, but platform-scan pins ${pinnedVersion}`,
+  );
+
+  const factoryIds = loadFactoryScannerRuleIds();
+  const expected = [...factoryIds, ...committed.ids, "other"];
+  assert.equal(new Set(expected).size, expected.length, "ScannerRuleId entries must be unique");
+
+  const actual = loadScannerRuleIdSchemaEnum();
+  assert.deepEqual(actual, expected);
+
+  for (const ruleId of actual) {
+    assert.equal(validateScannerRuleId(ruleId), true, ruleId);
+  }
+  assert.equal(validateScannerRuleId(LOWERCASE_ANTHROPIC_TOKEN_SHAPE), false);
+  assert.equal(validateScannerRuleId(GOOGLE_TOKEN_SHAPE), false);
+  assert.equal(validateScannerRuleId("unknown-rule"), false);
+  assert.equal(validateScannerRuleId("RuleWithCaps"), false);
+});
+
 // Constructed at runtime so no token-shaped literal sits in the repository.
 const LOWERCASE_ANTHROPIC_TOKEN_SHAPE = `${["sk", "ant", "oat01"].join("-")}-${"a".repeat(20)}`;
 const GOOGLE_TOKEN_SHAPE = `${["ya29"].join("")}.${"a".repeat(20)}`;
@@ -144,7 +201,7 @@ test("QuarantineRequest validates versioned targets, registered scanner ruleId, 
     causation: CAUSATION,
   };
 
-  for (const ruleId of [...loadFactoryScannerRuleIds(), "jwt"]) {
+  for (const ruleId of [...loadFactoryScannerRuleIds(), "jwt", "github-pat", "other"]) {
     assert.equal(validateQuarantineRequest({ ...detectTargets, ruleId }), true, ruleId);
   }
   assert.deepEqual(checkRules(detectTargets), []);
@@ -371,7 +428,7 @@ test("RemediationDisposition enforces state compatibility derived from secret_re
 // Why: owner leak notification consumes factory.remediation.secret_detected.v1 with no secret content
 // and only a registered scanner ruleId so token-shaped strings can never be emitted as rule names.
 test("SecretDetectedEvent accepts registered scanner ruleIds, rejects token-shaped values, and is published in catalogue.json", () => {
-  for (const ruleId of [...loadFactoryScannerRuleIds(), "jwt"]) {
+  for (const ruleId of [...loadFactoryScannerRuleIds(), "jwt", "github-pat", "other"]) {
     assert.equal(validateSecretDetectedEvent({ detectionId: "det-1", ruleId, targetCount: 2 }), true, ruleId);
   }
   assert.equal(
