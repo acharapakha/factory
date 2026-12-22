@@ -18,6 +18,7 @@ function post(url: string, authorization = `Bearer ${token}`, data = list) {
 
 async function refused(response: Response, status: number, code: string) {
   assert.equal(response.status, status);
+  assert.equal(response.headers.get("cache-control"), "no-store");
   const raw = await response.text();
   assert.equal(decodeProblemCore(JSON.parse(raw))?.code, code);
   assert.doesNotMatch(raw, /tools|pipeline_read|private/);
@@ -118,4 +119,61 @@ test("loss of admission blocks dispatch without exposing the cause", async (t) =
   );
   await refused(response, 503, "POLICY_STORE_UNAVAILABLE");
   assert.equal(read.mock.callCount(), 0);
+});
+
+const call = JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "pipeline_read" } });
+
+// Why: version diagnostics must reveal nothing until the credential passes live admission.
+test("old and unknown versions authenticate before negotiation", async (t) => {
+  const url = await listen(t);
+  for (const version of ["v0", "v2"]) {
+    const target = url.replace("v1", version);
+    await refused(await fetch(target), 401, "unauthenticated");
+    await refused(await post(target, `Bearer ${superseded}`), 409, "attempt_superseded");
+  }
+});
+
+// Why: the transport supplies cache directives of its own for successful event streams.
+test("successful discovery and tool replies both forbid storage", async (t) => {
+  const url = await listen(t);
+  for (const response of [await post(url), await post(url, undefined, call)]) {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    await response.text();
+  }
+});
+
+// Why: bad binding data must never authorize a read or a discovery receipt for a different attempt.
+test("admission requires a project, item and valid fence for this assembly", async (t) => {
+  const current = run();
+  const opts = options();
+  const discovered = t.mock.fn();
+  const read = t.mock.fn(opts.handlers.pipeline_read);
+  for (const patch of [
+    { assembly: { ...current.assembly, projectId: undefined } },
+    { assembly: { ...current.assembly, itemId: "" } },
+    { fence: { ...current.fence, generation: -1 } },
+    { fence: { ...current.fence, runId: "other" } },
+    { fence: { ...current.fence, attemptId: "other" } },
+  ]) {
+    const invalid = Object.assign(run(), patch);
+    const url = await listen(t, { ...options(invalid), discovered, handlers: { pipeline_read: read } });
+    await refused(await post(url, undefined, call), 404, "access_denied");
+    await refused(await post(url), 404, "access_denied");
+  }
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal(discovered.mock.callCount(), 0);
+});
+
+// Why: a name-only invocation cannot select between two assembled versions.
+test("a tool with two assembled versions cannot be called", async (t) => {
+  const current = run(["pipeline_read"]);
+  const [component] = current.assembly.resolvedComponents;
+  assert.ok(component);
+  current.assembly.resolvedComponents.push({ ...component, version: "2.0.0" });
+  const opts = options(current);
+  const tool = opts.catalogue.find((entry) => entry.name === "pipeline_read");
+  assert.ok(tool);
+  opts.catalogue.push({ ...tool, version: "2.0.0" });
+  await refused(await post(await listen(t, opts), undefined, call), 404, "unknown_tool");
 });

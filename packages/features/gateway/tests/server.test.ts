@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { validateProblem, validateProjectId, validateToolOutput } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
-import { briefing, claim, connect, names, options, run, token } from "./fixture.ts";
+import { briefing, claim, connect, entry, listen, names, options, run, token } from "./fixture.ts";
 
 // Why: the host must discover and call exactly the installed tools through the standard HTTP transport.
 test("the MCP client lists and calls every tool with validated, scanned results", async (t) => {
@@ -184,3 +184,33 @@ test("handler failures carry only a problem code and safe metadata", async (t) =
     assert.ok(!JSON.stringify(result).includes("private"));
   }
 });
+
+// Why: even a tool without a handler could be enabled later, so check the entire catalogue before binding.
+test("unregistered input or output schemas prevent startup", async (t) => {
+  for (const field of ["inputSchemaId", "outputSchemaId"]) {
+    const opts = options();
+    opts.catalogue.push({ ...entry("other"), [field]: "urn:factory:tools:GetWorkContextInput:2" });
+    await assert.rejects(listen(t, opts), /unknown schema/i);
+  }
+});
+
+// Why: looking up a tool by name alone could validate the call under another version's contract.
+for (const field of ["inputSchemaId", "outputSchemaId"] as const) {
+  test(`the pinned catalogue version controls ${field}`, async (t) => {
+    const current = run(["pipeline_read"]);
+    const pinned = { ...entry("pipeline_read"), version: "2.0.0", [field]: entry("get_work_context")[field] };
+    for (const component of current.assembly.resolvedComponents) component.version = pinned.version;
+    current.assembly.toolSchemaRefs = [pinned.inputSchemaId, pinned.outputSchemaId];
+    const opts = options(current);
+    const read = t.mock.fn(opts.handlers.pipeline_read);
+    const client = await connect(t, {
+      ...opts,
+      catalogue: [...opts.catalogue, pinned],
+      handlers: { pipeline_read: read },
+    });
+    const result = await client.callTool({ name: "pipeline_read", arguments: {} });
+    assert.ok(validateProblem(result.structuredContent));
+    assert.equal(result.structuredContent.code, field === "inputSchemaId" ? "invalid_request" : "quarantined");
+    assert.equal(read.mock.callCount(), field === "inputSchemaId" ? 0 : 1);
+  });
+}

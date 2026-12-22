@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import type { TestContext } from "node:test";
 import {
+  type RegisteredSchemaId,
   type ToolCatalogueEntry,
   validateFence,
   validateItemId,
@@ -25,12 +26,24 @@ export const token = randomBytes(32).toString("base64url");
 const hash = digestBytes(Buffer.from(token));
 export const superseded = randomBytes(32).toString("base64url");
 
+const schemas = new Map<string, [RegisteredSchemaId, RegisteredSchemaId]>([
+  ["get_work_context", ["urn:factory:tools:GetWorkContextInput:1", "urn:factory:evidence:WorkContext:1"]],
+  ["evidence_read", ["urn:factory:tools:EvidenceReadInput:1", "urn:factory:tools:EvidenceView:1"]],
+  ["record_evidence", ["urn:factory:tools:RecordEvidenceInput:1", "urn:factory:evidence:EvidenceAcceptance:1"]],
+  ["pipeline_read", ["urn:factory:tools:PipelineReadInput:1", "urn:factory:tools:DeliveryPage:1"]],
+  ["pipeline_send", ["urn:factory:tools:PipelineSendInput:1", "urn:factory:tools:StagedMessage:1"]],
+]);
+
 export function entry(name: string): ToolCatalogueEntry {
+  const [inputSchemaId, outputSchemaId] = schemas.get(name) ?? [
+    "urn:factory:tools:PipelineReadInput:1",
+    "urn:factory:tools:DeliveryPage:1",
+  ];
   return {
     name,
     version: "1.0.0",
-    inputSchemaId: `urn:factory:tools:Input:1`,
-    outputSchemaId: "urn:factory:tools:Output:1",
+    inputSchemaId,
+    outputSchemaId,
     audience: "run",
     actors: ["run"],
     effects: [],
@@ -61,7 +74,14 @@ export function run(tools = names, hardDeny: string[] = []): Admission {
         provenanceRef: "source",
         sourceRevision: "one",
       })),
-      toolSchemaRefs: ["urn:factory:tools:Input:1", "urn:factory:tools:Output:1"],
+      toolSchemaRefs: [
+        ...new Set(
+          tools.flatMap((name) => {
+            const tool = entry(name);
+            return [tool.inputSchemaId, tool.outputSchemaId];
+          }),
+        ),
+      ],
     },
     fence,
     hardDeny,
