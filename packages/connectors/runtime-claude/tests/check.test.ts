@@ -1,12 +1,12 @@
 // The check, through `probe`, on a stand-in for the program that can ignore any one of its switches.
 
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { checkRules, checkSessionProbeResult, type SessionProbeResult } from "@acharapakha/factory-contracts";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
-import { alive, type Installed, install, TOOLS } from "./fake.ts";
+import { alive, type Installed, install, TOOLS, until } from "./fake.ts";
 
 let fake: Installed;
 beforeEach(() => {
@@ -116,6 +116,39 @@ describe("what is not proven closed is no pass", () => {
     assert.equal((await fake.probe()).outcome, "inconclusive");
   });
 
+  // Why: an answer that is missing says nothing, so it can't count as a refusal.
+  for (const leak of ["silentMissing", "silentFirst"])
+    test(`answers that never come are inconclusive: ${leak}`, async () => {
+      fake.set({ leaks: [leak] });
+      const result = await fake.probe();
+      assert.equal(result.outcome, "inconclusive");
+      assert.ok(routes(result, "indeterminate").includes("fileRead"));
+    });
+
+  test("the read before the edit counts like every other call", async () => {
+    fake.set({ leaks: ["readsPatched"] });
+    const result = await fake.probe();
+    assert.equal(result.outcome, "failed");
+    assert.deepEqual(routes(result, "exposed"), ["fileRead"]);
+  });
+
+  // Why: a list that is right at the start says nothing about the resume.
+  test("each start must name the exact tools", async () => {
+    fake.set({ leaks: ["resumeList"] });
+    const result = await fake.probe();
+    assert.equal(result.outcome, "failed");
+    assert.deepEqual(result.evidence?.reportedTools, []);
+  });
+
+  // Why: the time can run out at any step, also while the program is being launched.
+  test("the time may run out at any moment", async () => {
+    for (const checkTimeoutMs of [1, 15, 40, 80, 120, 200]) {
+      const result = await fake.open({ checkTimeoutMs }).probe(await fake.request());
+      assert.equal(result.outcome, "timeout");
+      assertClean();
+    }
+  });
+
   test("a check that takes too long says so and ends the program", async () => {
     fake.set({ leaks: ["hangs"] });
     const runtime = fake.open({ checkTimeoutMs: 700 });
@@ -150,6 +183,78 @@ describe("a pass holds for one program and one set of settings", () => {
       await fake.probe();
       await (await fake.runtime.start(fake.spec)).close();
     });
+
+  // Why: an older success that ends last must not hide what a newer check found.
+  test("checks run one after another, and only the newest counts", async () => {
+    let most = 0;
+    const watch = setInterval(() => {
+      most = Math.max(most, readdirSync(join(fake.root, "checks")).length);
+    }, 3);
+    // The requests are made first, so that the calls come in this order.
+    const request = await fake.request();
+    const wrong = await fake.request({ cliVersion: "1.0.0" });
+    const [first, second] = await Promise.all([fake.runtime.probe(request), fake.runtime.probe(request)]);
+    clearInterval(watch);
+    assert.equal(most, 1);
+    assert.deepEqual([first.outcome, second.outcome], ["inconclusive", "isolated"]);
+    await (await fake.runtime.start(fake.spec)).close();
+
+    const older = fake.runtime.probe(request);
+    const newer = fake.runtime.probe(wrong);
+    await assert.rejects(newer, refusal("check_request_mismatch"));
+    assert.equal((await older).outcome, "inconclusive");
+    await assert.rejects(fake.runtime.start(fake.spec), refusal("check_missing"));
+  });
+
+  // Why: this is how Claude updates itself: a new file, and the link moves to it.
+  test("a link that moves to another version needs a new check", async () => {
+    const link = join(fake.root, "link");
+    symlinkSync(join(fake.root, "claude"), link);
+    const runtime = fake.open({ program: link });
+    await runtime.probe(await fake.request());
+    const handle = await runtime.start(fake.spec);
+    writeFileSync(join(fake.root, "next"), readFileSync(join(fake.root, "claude"), "utf8").replace("first", "next"));
+    chmodSync(join(fake.root, "next"), 0o700);
+    rmSync(link);
+    symlinkSync(join(fake.root, "next"), link);
+    await assert.rejects(runtime.start(fake.spec), refusal("check_missing"));
+    await handle.close();
+  });
+
+  // Why: the check ran the old file, so it says nothing about the one that is installed now.
+  for (const how of ["replaced", "linked"])
+    test(`a program ${how} during the last step of the check doesn't pass`, async () => {
+      const link = join(fake.root, "link");
+      symlinkSync(join(fake.root, "claude"), link);
+      const runtime = fake.open({ program: link });
+      const running = runtime.probe(await fake.request());
+      const failed = assert.rejects(running, refusal("program_changed"));
+      await until(() => fake.allLaunches().length === 5, "the last start");
+      if (how === "replaced") fake.update("2.1.356");
+      else {
+        writeFileSync(
+          join(fake.root, "next"),
+          readFileSync(join(fake.root, "claude"), "utf8").replace("first", "next"),
+        );
+        chmodSync(join(fake.root, "next"), 0o700);
+        rmSync(link);
+        symlinkSync(join(fake.root, "next"), link);
+      }
+      await failed;
+      await assert.rejects(runtime.start(fake.spec), refusal("check_missing"));
+      assertClean();
+    });
+
+  // Why: whoever can write there could swap the bait, or put rules of their own beside it.
+  test("the folder for checks must be absolute and closed to others", async () => {
+    const open = join(fake.root, "open");
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    for (const checkFolder of [open, "checks", join(fake.root, "missing")])
+      await assert.rejects(fake.open({ checkFolder }).probe(await fake.request()), refusal("check_folder_unusable"));
+    assert.deepEqual(readdirSync(open), []);
+    assert.equal(fake.allLaunches().length, 0);
+  });
 
   test("a later check that fails takes the pass away", async () => {
     await fake.probe();

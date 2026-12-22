@@ -18,8 +18,8 @@ import {
   type ClaudeSessionTag,
   claudeSessionStep,
 } from "./machines/claude_session.generated.ts";
-import { launch, type Running } from "./process.ts";
-import type { Program } from "./program.ts";
+import { launch, type Running, settles } from "./process.ts";
+import { confirmProgram, type Program } from "./program.ts";
 import {
   createRunFolder,
   type Environment,
@@ -32,8 +32,12 @@ import {
   sessionEnvironment,
 } from "./settings.ts";
 
-/** How long the program may take to exit once its output has ended. */
+/** How long the program may take to exit after its result. */
 const EXIT_MS = 5_000;
+/** How long everything before the start may take, the run token included. */
+const PREPARE_MS = 60_000;
+/** Longest turn. Hosts set shorter deadlines; this one ends a turn that nobody watches. */
+const TURN_MS = 24 * 60 * 60 * 1000;
 
 export interface SessionPlan {
   readonly native: NativeSession;
@@ -42,7 +46,13 @@ export interface SessionPlan {
   readonly runDir: string;
   /** Gives the program to start, or refuses when it isn't the one that was checked. */
   program(): Promise<Program>;
-  content(): Promise<FolderContent>;
+  /** Refuses when the pass for this program was taken back in the meantime. Runs directly before the start. */
+  stillChecked?(): void;
+  content(signal: AbortSignal): Promise<FolderContent>;
+  /** The session exists from here on, opened by this program. */
+  onStarted?(program: Program): void;
+  /** The program answered a call of a tool it must not have. The check no longer holds. */
+  onHostTool?(): void;
   /** Changes that only the check makes. */
   readonly check?: {
     prepare(folder: RunFolder): Promise<void>;
@@ -88,7 +98,8 @@ function verdict(result: Result): Event {
   if (result.status === 429) return { type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" };
   if (result.status !== undefined && result.status >= 500) return failure("transient", "provider_unavailable");
   if (result.failed || result.subtype !== "success") return failure("transient", "turn_failed");
-  if (result.stopReason !== "end_turn") return failure("fatal", "stop_reason_unsupported");
+  if (result.stopReason !== "end_turn" || result.terminalReason !== "completed")
+    return failure("fatal", "stop_reason_unsupported");
   return { type: "turn.completed", stopReason: "end" };
 }
 
@@ -112,13 +123,19 @@ function presentation<V extends RuntimeValues>(input: TurnInput<V>): string {
   return `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
 }
 
-type Stop = InterruptReason | "closed";
+type Stop = InterruptReason | "closed" | "turn_time";
 
 class Turn {
   #state: ClaudeSessionTag = CLAUDE_SESSION_INITIAL;
   #running: Running | undefined;
   #folder: RunFolder | undefined;
   #stopped: Stop | undefined;
+  #nothingLeft: Promise<void> | undefined;
+  /** Calls of tools that aren't in the list, by ID, until the program has refused them. */
+  readonly #foreign = new Map<string, string>();
+  readonly #preparing = new AbortController();
+  /** Starts with the result: whether the program then ended by itself. If not, it is stopped. */
+  #ending: Promise<boolean> | undefined;
   readonly #plan: SessionPlan;
   /** Settles when the turn has left no process and no folder. */
   readonly #cleaned = Promise.withResolvers<void>();
@@ -140,6 +157,7 @@ class Turn {
     const unused = this.#state === "prepared";
     if (this.#step("stop")) {
       this.#stopped ??= reason;
+      this.#preparing.abort();
       if (unused) this.#cleaned.resolve();
       // The reader may have paused, so this doesn't wait for it to get to the end.
       if (this.#running !== undefined) return this.#leaveNothing(this.#running);
@@ -147,9 +165,35 @@ class Turn {
     return this.#cleaned.promise;
   }
 
-  async #leaveNothing(running: Running): Promise<void> {
-    await running.stop();
-    if (this.#folder !== undefined) await removeRunFolder(this.#folder.root);
+  /** Runs once, so that it can't remove the folder of a later run in the same place. */
+  #leaveNothing(running: Running | undefined): Promise<void> {
+    this.#nothingLeft ??= (async () => {
+      const folder = this.#folder;
+      const left: unknown[] = [];
+      // One step that fails doesn't keep the next from its work.
+      for (const step of [() => running?.stop(), () => folder && removeRunFolder(folder)])
+        try {
+          await step();
+        } catch (error) {
+          left.push(error);
+        }
+      if (left.length > 1) throw new RuntimeFault("fatal", "run_left_behind");
+      if (left.length > 0) throw left[0];
+    })();
+    return this.#nothingLeft;
+  }
+
+  /** Waits for `work`, but not longer than the host or the time limit allows. A late answer is dropped. */
+  async #within<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+    const gone = Promise.withResolvers<never>();
+    const abort = () => gone.reject(new OutputProblem("transient", "preparation_ended"));
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+    try {
+      return await Promise.race([work, gone.promise]);
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
   }
 
   async *run(input: string | RuntimeFault): AsyncGenerator<Event> {
@@ -159,35 +203,43 @@ class Turn {
     }
     // What stays when the reader leaves early.
     let last = failure("transient", "reader_left");
+    const late = setTimeout(() => void this.stop("turn_time").catch(() => {}), TURN_MS).unref();
     try {
       if (input instanceof RuntimeFault) throw input;
-      const program = await this.#plan.program();
-      this.#folder = await createRunFolder(this.#plan.runDir, await this.#plan.content());
-      await this.#plan.check?.prepare(this.#folder);
-      last = yield* this.#read(await this.#launch(program, this.#folder, input), program);
+      const { program, running } = await this.#start(input);
+      last = yield* this.#read(running, program);
     } catch (error) {
       this.#step("violation");
       last = this.#failed(error);
     } finally {
+      clearTimeout(late);
       last = await this.#clean(last);
     }
     yield last;
   }
 
-  async #launch(program: Program, folder: RunFolder, input: string): Promise<Running> {
-    const { check, profile, native } = this.#plan;
-    if (this.#state !== "launching") throw new OutputProblem("transient", "launch_cancelled");
+  async #start(input: string): Promise<{ readonly program: Program; readonly running: Running }> {
+    const { check, profile, native, runDir } = this.#plan;
+    const signal = AbortSignal.any([this.#preparing.signal, AbortSignal.timeout(PREPARE_MS)]);
+    const program = await this.#within(this.#plan.program(), signal);
+    const content = await this.#within(this.#plan.content(signal), signal);
+    const folder = await createRunFolder(runDir, content);
+    this.#folder = folder;
+    await check?.prepare(folder);
     const closed = sessionEnvironment(process.env, folder.tmp);
-    this.#running = await launch({
+    await this.#within(confirmProgram(program, signal), signal);
+    this.#plan.stillChecked?.();
+    const running = await launch({
       path: program.path,
       args: [...programArguments(profile, folder, native), ...(check?.extraArguments ?? [])],
       env: check?.environment(closed) ?? closed,
       cwd: folder.cwd,
       input,
     });
+    this.#running = running;
     // A stop that came during the launch: `#clean` ends the program.
     if (!this.#step("launched")) throw new OutputProblem("transient", "launch_cancelled");
-    return this.#running;
+    return { program, running };
   }
 
   /** The turn's events. Returns how the turn ended by its output alone. */
@@ -196,12 +248,13 @@ class Turn {
     const seen = new Set<string>();
     let result: Result | undefined;
     for await (const line of readLines(running.output)) {
-      for (const frame of readFrames(line)) {
+      for (const frame of readFrames(line, this.#plan.native.id)) {
         if (this.#state === "stopping") continue;
         if (frame.kind === "init") {
           this.#plan.check?.onTools(frame.tools);
           checkInit(frame, this.#plan, program);
           if (!this.#step("initialized")) throw new OutputProblem("adapter_incompatible", "second_start");
+          this.#plan.onStarted?.(program);
           yield { type: "session.started", nativeSessionId: frame.sessionId, cliVersion: frame.version };
           continue;
         }
@@ -215,20 +268,28 @@ class Turn {
             if (seen.has(frame.id)) throw new OutputProblem("adapter_incompatible", "call_repeated");
             seen.add(frame.id);
             open.set(frame.id, frame.tool);
+            if (!this.#plan.tools.includes(frame.tool)) this.#foreign.set(frame.id, frame.tool);
             yield { type: "tool.requested", tool: frame.tool, callId: frame.id };
             break;
           case "answer": {
             const tool = open.get(frame.id);
             if (tool === undefined) throw new OutputProblem("adapter_incompatible", "answer_without_call");
             open.delete(frame.id);
+            if (this.#foreign.has(frame.id)) {
+              if (frame.absentTool !== tool) throw new OutputProblem("adapter_incompatible", "host_tool_answered");
+              this.#foreign.delete(frame.id);
+            }
             const status = frame.denied ? "denied" : frame.failed ? "error" : "ok";
             yield { type: "tool.completed", tool, callId: frame.id, status };
             break;
           }
           case "result":
-            if (frame.sessionId !== this.#plan.native.id) throw new OutputProblem("fatal", "session_mismatch");
             result = frame;
             this.#step("result");
+            this.#ending = settles(running.ended, EXIT_MS).then(async (byItself) => {
+              if (!byItself) await running.stop().catch(() => {});
+              return byItself;
+            });
             // A turn that failed before the provider counted reports zeros, which are no measurement.
             if (!frame.failed || frame.usage.outputTokens) yield { type: "usage", ...frame.usage, quality: "exact" };
             break;
@@ -247,24 +308,29 @@ class Turn {
 
   /** Ends the program and removes the folder. The exit has the last word on success. */
   async #clean(end: Event): Promise<Event> {
+    // Also when the turn ended before the answer came: nothing then shows that the call was refused.
+    if (this.#foreign.size > 0) this.#plan.onHostTool?.();
     let last = end;
+    const running = this.#running;
     try {
-      const running = this.#running;
-      if (running === undefined) {
-        this.#step("refused");
-        if (this.#folder !== undefined) await removeRunFolder(this.#folder.root);
-      } else {
-        const wait = end.type === "turn.completed" && this.#state === "settling" ? EXIT_MS : 0;
-        const late = setTimeout(() => void running.stop().catch(() => {}), wait);
-        const code = await running.ended.finally(() => clearTimeout(late));
-        this.#step("exited", code === 0 && end.type === "turn.completed");
+      if (running === undefined) this.#step("refused");
+      else {
+        // An exit that had to be forced is no success, whatever its code is.
+        const byItself = end.type === "turn.completed" && this.#state === "settling" && (await this.#ending) === true;
+        if (!byItself) await running.stop();
+        this.#step("exited", byItself && (await running.ended) === 0);
         if (end.type === "turn.completed" && this.#state !== "completed") last = failure("transient", "exit_mismatch");
-        await this.#leaveNothing(running);
       }
-      this.#cleaned.resolve();
     } catch {
-      this.#cleaned.reject(new RuntimeFault("fatal", "run_left_behind"));
-      return failure("fatal", "run_left_behind");
+      // `#leaveNothing` meets the same failure and reports it.
+    }
+    try {
+      await this.#leaveNothing(running);
+      this.#cleaned.resolve();
+    } catch (error) {
+      const left = error instanceof RuntimeFault ? error : new RuntimeFault("fatal", "run_left_behind");
+      this.#cleaned.reject(left);
+      return failure("fatal", left.reason);
     }
     // The program ends an interrupted turn with exit code 0. It is still an interrupted turn.
     if (this.#stopped === undefined || (last.type === "error" && last.errorClass !== "transient")) return last;

@@ -2,7 +2,7 @@
 // folder. Nothing outside this file adds an argument or a variable to a session.
 
 import { constants } from "node:fs";
-import { lstat, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import type { Digest } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
@@ -96,16 +96,26 @@ export function programArguments(
 
 export const isSessionId = (id: unknown): id is string => typeof id === "string" && UUID.test(id);
 
-/** Refuses settings that could not have been meant, or that would read as a switch. */
-export function checkSettings(profile: SessionProfile, tools: readonly string[]): void {
+/** The start settings of one runtime. Only `fixSettings` makes them, so what was checked is what starts. */
+export interface Settings {
+  readonly profile: SessionProfile;
+  readonly tools: readonly string[];
+  /** What a passed check is bound to: every start setting that is not chosen per run. */
+  readonly digest: Digest;
+}
+
+/** Copies the settings first, then refuses what could not have been meant or would read as a switch. */
+export function fixSettings(given: SessionProfile, names: readonly string[]): Settings {
+  const profile = Object.freeze({ model: String(given.model), effort: String(given.effort) });
+  const tools = Object.freeze(names.map(String));
   if (!MODEL.test(profile.model)) throw new RuntimeFault("fatal", "model_invalid");
   if (!EFFORTS.includes(profile.effort)) throw new RuntimeFault("fatal", "effort_invalid");
   if (tools.length === 0 || new Set(tools).size !== tools.length || !tools.every((tool) => TOOL.test(tool)))
     throw new RuntimeFault("fatal", "tools_invalid");
+  return Object.freeze({ profile, tools, digest: settingsDigest(profile, tools) });
 }
 
-/** What a passed check is bound to: every start setting that is not chosen per run. */
-export function settingsDigest(profile: SessionProfile, tools: readonly string[]): Digest {
+function settingsDigest(profile: SessionProfile, tools: readonly string[]): Digest {
   const session = (mode: NativeSession["mode"]) =>
     sessionArguments(profile, { servers: "<servers>", rules: "<rules>" }, { mode, id: "<id>" });
   return digest({
@@ -119,13 +129,13 @@ export function settingsDigest(profile: SessionProfile, tools: readonly string[]
   });
 }
 
-/** A tool server gets the run token, so plain HTTP is only for this machine. */
+/** A tool server gets the run token, so it must be on this machine. A name could lead elsewhere. */
 function serverUrl(text: string): string {
   const url = URL.parse(text);
-  const local = url?.hostname === "127.0.0.1" || url?.hostname === "[::1]" || url?.hostname === "localhost";
   if (
     url === null ||
-    !(url.protocol === "https:" || (url.protocol === "http:" && local)) ||
+    !(url.protocol === "https:" || url.protocol === "http:") ||
+    !(url.hostname === "127.0.0.1" || url.hostname === "[::1]") ||
     url.username !== "" ||
     url.password !== "" ||
     text.includes("$")
@@ -153,6 +163,15 @@ export interface FolderContent {
   readonly extraServers?: Readonly<Record<string, { readonly command: string; readonly args: readonly string[] }>>;
 }
 
+/** The real path of a folder that belongs to this user and is closed to others, who could otherwise swap what is in it. */
+export async function privateFolder(path: string): Promise<string> {
+  if (!isAbsolute(path)) throw new Error("not absolute");
+  const real = await realpath(path);
+  const { uid, mode } = await lstat(real);
+  if (uid !== process.getuid?.() || (mode & 0o022) !== 0) throw new Error("open to others");
+  return real;
+}
+
 /**
  * Creates the folder. It must not exist: what is in it was then put there by this turn. The folder above it must
  * belong to this user and be closed to others, or somebody else could swap it.
@@ -163,10 +182,7 @@ export async function createRunFolder(path: string, content: FolderContent): Pro
   if (!isAbsolute(path)) throw new RuntimeFault("fatal", "run_folder_invalid");
   let root: string;
   try {
-    const parent = await realpath(dirname(path));
-    const above = await lstat(parent);
-    if (above.uid !== process.getuid?.() || (above.mode & 0o022) !== 0) throw new Error("open to others");
-    root = join(parent, basename(path));
+    root = join(await privateFolder(dirname(path)), basename(path));
     await mkdir(root, { mode: 0o700 });
   } catch {
     throw new RuntimeFault("fatal", "run_folder_unusable");
@@ -192,11 +208,17 @@ export async function createRunFolder(path: string, content: FolderContent): Pro
     await writeFile(folder.rules, content.rules, { mode: 0o600, flag });
     return folder;
   } catch {
-    await removeRunFolder(root);
+    await removeRunFolder(folder);
     throw new RuntimeFault("fatal", "run_folder_unusable");
   }
 }
 
-export async function removeRunFolder(root: string): Promise<void> {
-  await rm(root, { recursive: true, force: true, maxRetries: 3 });
+/** The token goes first and by itself, so nothing else in the folder can keep it there. */
+export async function removeRunFolder(folder: RunFolder): Promise<void> {
+  await unlink(folder.servers).catch(() => {});
+  try {
+    await rm(folder.root, { recursive: true, force: true, maxRetries: 3 });
+  } catch {
+    throw new RuntimeFault("fatal", "run_folder_left_behind");
+  }
 }

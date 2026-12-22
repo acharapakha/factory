@@ -10,6 +10,7 @@ import type { Environment } from "./settings.ts";
 const GRACE_MS = 1_000;
 /** How long killed processes get to disappear. */
 const GONE_MS = 5_000;
+const WATCH_MS = 100;
 
 export interface Running {
   /** Standard output. Standard error is dropped unread: it can hold account details. */
@@ -39,10 +40,28 @@ function signalGroup(id: number, signal: NodeJS.Signals | 0): boolean {
   }
 }
 
+/** Names Node copies into every child from its own environment. Named here as unset, they stay behind. */
+const NOT_PASSED_ON = { NODE_V8_COVERAGE: undefined, NODE_OPTIONS: undefined };
+
+/** Whether `work` settles in time. Its own failure is left to whoever awaits it. */
+export async function settles(work: Promise<unknown>, ms: number): Promise<boolean> {
+  const timer = new AbortController();
+  const late = delay(ms, false, { signal: timer.signal }).catch(() => false);
+  const done = work.then(
+    () => true,
+    () => true,
+  );
+  try {
+    return await Promise.race([done, late]);
+  } finally {
+    timer.abort();
+  }
+}
+
 export async function launch(command: Command): Promise<Running> {
   const child = spawn(command.path, command.args, {
     cwd: command.cwd,
-    env: command.env,
+    env: { ...NOT_PASSED_ON, ...command.env },
     stdio: ["pipe", "pipe", "ignore"],
     detached: true,
   });
@@ -53,6 +72,7 @@ export async function launch(command: Command): Promise<Running> {
   }
   const id = child.pid;
   if (id === undefined) throw new RuntimeFault("fatal", "launch_failed");
+  const { stdout } = child;
 
   let over = false;
   const ended = (async (): Promise<number | null> => {
@@ -74,23 +94,52 @@ export async function launch(command: Command): Promise<Running> {
 
   let stopping: Promise<void> | undefined;
   const stop = async (): Promise<void> => {
-    if (!over) signalGroup(id, "SIGINT");
-    const grace = new AbortController();
-    const kill = delay(GRACE_MS, undefined, { signal: grace.signal }).then(
-      () => {
-        if (!over) signalGroup(id, "SIGKILL");
-      },
-      () => {},
-    );
     try {
+      if (!over) signalGroup(id, "SIGINT");
+      if (!(await settles(ended, GRACE_MS))) {
+        if (!over) signalGroup(id, "SIGKILL");
+        if (!(await settles(ended, 2 * GONE_MS))) throw new RuntimeFault("fatal", "process_left_behind");
+      }
       await ended;
     } finally {
-      grace.abort();
-      await kill;
+      // Nobody wants the rest, and a process that left the group could hold the pipe open.
+      stdout.destroy();
     }
   };
+
+  // Once the program is gone, a reader that keeps waiting can only wait for a process outside the group.
+  let reading = true;
+  let held = false;
+  const watch = async () => {
+    await ended.catch(() => {});
+    for (let quiet = 0; quiet < GONE_MS && !stdout.destroyed && !stdout.readableEnded; ) {
+      await delay(WATCH_MS, undefined, { ref: false });
+      quiet = reading ? quiet + WATCH_MS : 0;
+    }
+    if (stdout.destroyed || stdout.readableEnded) return;
+    held = true;
+    stdout.destroy();
+  };
+  void watch();
+
+  /** Ends when the pipe closes or the program is stopped, also while a stranger holds the pipe. */
+  async function* output(): AsyncGenerator<Uint8Array> {
+    try {
+      for await (const chunk of stdout) {
+        reading = false;
+        yield chunk;
+        reading = true;
+      }
+      if (held) throw new RuntimeFault("fatal", "process_left_behind");
+    } catch (error) {
+      if (held) throw new RuntimeFault("fatal", "process_left_behind");
+      if (stopping === undefined) throw error;
+    } finally {
+      stdout.destroy();
+    }
+  }
   return {
-    output: child.stdout,
+    output: output(),
     ended,
     stop: () => {
       stopping ??= stop();
