@@ -23,6 +23,7 @@ Test support for the run lifecycle: arming one fault point of `platform-fault-ho
   - `aFence`, `aLogicalTurn`, `aTurnCommit` (each `(overrides?) => value`): a default value with the named fields replaced; it throws unless the contract's generated validator and every cross-field rule accept the result, so a built ID is branded by the validator, never by a cast.
   - `aHookSpec`, `aLeaseStatus`, and `aResourceStatus` build and validate default hook, held lease, and active resource values with optional overrides.
   - `FakeResourceProvider` keeps test targets and live handles in memory. A test registers project targets, probes a live handle with `use()`, and can lose the reply to revocation or reset on either side of the effect.
+  - `FakeClientAuth(login, now)` binds a synthetic login to a request. Pass `undefined` for a missing login, `revoked: true` on a revoked record or `"unavailable"` for a store outage. The fake validates the stored client principal, uses millisecond expiry and reports a throwing or non-finite clock as `unavailable`.
 
 ## State
 

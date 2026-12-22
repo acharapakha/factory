@@ -1,0 +1,92 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { type ClientPrincipal, validateClientPrincipal } from "@acharapakha/factory-contracts";
+import * as sdk from "@acharapakha/factory-contracts/sdk";
+
+const human = {
+  kind: "client",
+  actor: { instanceId: "instance-1", actorId: "person-1", kind: "human" },
+  principalScopeId: "person-scope",
+  sessionId: "session-1",
+  accountId: "account-1",
+  clientId: "client-1",
+  origin: "human",
+  channel: "cli",
+  verifiedOwnerChannel: true,
+} as const satisfies ClientPrincipal;
+
+const run = {
+  kind: "run",
+  actor: { instanceId: "instance-1", actorId: "run-1", kind: "run" },
+  principalScopeId: "run-scope",
+} as const;
+
+// Why: a relay cannot attest the owner's authorship, even for a human actor.
+// @ts-expect-error a verified owner channel requires an actor with no relay
+const relayedOwner: ClientPrincipal = { ...human, actor: { ...human.actor, via: "relay-1" } };
+test("refuses relayed owner authorship", () => {
+  assert.equal(validateClientPrincipal(relayedOwner), false);
+});
+
+// Why: verified authorship is available to server handlers through the internal entry.
+test("accepts a verified human client principal with separate account and client IDs", () => {
+  assert.equal(validateClientPrincipal(human), true);
+  assert.equal(Object.hasOwn(sdk, "validateClientPrincipal"), false);
+});
+
+// Why: the gateway binds run identity separately.
+test("refuses a run principal", () => {
+  assert.equal(validateClientPrincipal(run), false);
+});
+
+// Why: a client can be authenticated before owner authorship has been verified.
+test("accepts a human session without a verified owner channel", () => {
+  const { channel: _, ...session } = human;
+  assert.equal(validateClientPrincipal({ ...session, verifiedOwnerChannel: false }), true);
+});
+
+const invalidPrincipals = [
+  [
+    "an unverified owner channel",
+    "only verified authorship can name an owner channel",
+    { ...human, verifiedOwnerChannel: false },
+  ],
+  ["missing owner channel", "verification must identify the channel", { ...human, channel: undefined }],
+  ["unknown owner channel", "only supported channels can attest owner authorship", { ...human, channel: "other" }],
+  ["run-origin owner authorship", "an intermediary cannot turn a run into an owner", { ...human, origin: "run" }],
+  [
+    "connector-origin owner authorship",
+    "a connector origin cannot attest it is the owner",
+    { ...human, origin: "connector" },
+  ],
+  [
+    "a connector actor claiming verified owner authorship",
+    "only a human actor can attest owner authorship",
+    { ...human, actor: { ...human.actor, kind: "connector" } },
+  ],
+  [
+    "delegated owner authorship",
+    "delegation preserves the originating principal",
+    { ...human, actor: { ...human.actor, onBehalfOf: "another-person" } },
+  ],
+  [
+    "a run actor in a client principal",
+    "the client port cannot authenticate a run identity",
+    { ...human, actor: run.actor },
+  ],
+  ["an invalid account ID", "account binding requires an opaque ID", { ...human, accountId: "" }],
+  ["an invalid client ID", "client binding requires an opaque ID", { ...human, clientId: "" }],
+  ["an invalid stable scope", "command receipts need a valid authenticated key", { ...human, principalScopeId: "" }],
+  ["extra principal fields", "authentication returns a closed identity shape", { ...human, permission: "owner" }],
+  [
+    "extra actor fields",
+    "actor references carry only established provenance fields",
+    { ...human, actor: { ...human.actor, extra: "metadata" } },
+  ],
+] satisfies readonly (readonly [string, string, unknown])[];
+
+for (const [name, why, value] of invalidPrincipals) {
+  test(`refuses ${name} (${why})`, () => {
+    assert.equal(validateClientPrincipal(value), false);
+  });
+}
