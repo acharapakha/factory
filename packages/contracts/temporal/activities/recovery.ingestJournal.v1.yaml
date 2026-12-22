@@ -1,0 +1,19 @@
+id: recovery.ingestJournal.v1
+kind: activity
+execution: control
+owner: recovery
+callers:
+  - recovery.ReconcileWorkflow
+  - session.RunWorkflow
+input: urn:factory:session:JournalRef:1
+output: urn:factory:recovery:IngestionDisposition:1
+identity: none
+authority: workflowControl
+evidence:
+  - JournalIngested
+failures:
+  - invalid_request
+  - IDEMPOTENCY_CONFLICT
+  - transcript_expired
+lifecycle: draft
+version: 1.0.0

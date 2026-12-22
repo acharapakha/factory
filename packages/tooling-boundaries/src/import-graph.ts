@@ -77,6 +77,12 @@ function throughExports(unit: Unit, edge: Edge): boolean {
   });
 }
 
+/** Whether a connector's import of the ports unit names the port it implements, or an entry under it. */
+function ownPort(connector: CharterFrontMatter, ports: Unit, edge: Edge): boolean {
+  const own = `${ports.manifest.name}/${(connector.implements_port ?? "").replace(/^ports\//, "")}`;
+  return edge.specifier === own || edge.specifier.startsWith(`${own}/`);
+}
+
 /** Test code anywhere in a unit: a tests folder or a test file. */
 const TEST = /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[cm]?[jt]sx?$/;
 
@@ -192,6 +198,7 @@ const FIX: Partial<Record<Rule, string>> = {
     "Import another unit only by its package name and an exported entry, after declaring it in the charter and package.json",
   "ports-no-runtime":
     "Ports code, and every file its entries reach, imports at run time only kernel and ports. Use import type, or move the code out of ports",
+  "connector-own-port-only": "A connector imports only the port it implements (implements_port)",
   "no-circular": "Break the cycle: move the shared part into one of the files, or make one import type-only",
 };
 
@@ -340,6 +347,11 @@ export function checkGraph({ units, charters, edges, typeEdges, reported }: Grap
     const rule = verdict(position, to, pkg);
     if (rule !== undefined) {
       flag(rule, edge, `imports ${edge.to}. ${FIX[rule] ?? ""}`);
+      continue;
+    }
+    // By the subpath it names, not the file: one file may be the target of two ports' entries.
+    if (from.charter.kind === "connector" && to?.charter.kind === "ports" && !ownPort(from.charter, to.unit, edge)) {
+      flag("connector-own-port-only", edge, `imports "${edge.specifier}". ${FIX["connector-own-port-only"]}`);
       continue;
     }
     // Into another unit: by its package name and an exported subpath, landing on the file

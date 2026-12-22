@@ -1,0 +1,20 @@
+id: pipeline.ownerCommand.v1
+kind: update
+owner: pipeline
+callers:
+  - pipeline.dispatcher
+receivers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:pipeline:OwnerCommand:1
+output: urn:factory:pipeline:OwnerCommandDisposition:1
+identity: commandId
+authority: authenticatedDispatcher
+evidence:
+  - OwnerCommandApplied
+failures:
+  - invalid_request
+  - IDEMPOTENCY_CONFLICT
+  - stale_revision
+  - access_denied
+lifecycle: draft
+version: 1.0.0

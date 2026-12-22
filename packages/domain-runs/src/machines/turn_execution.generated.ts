@@ -50,6 +50,8 @@ export const TURN_EXECUTION_EVENTS = [
   "attempt_replaced",
   "provider_down",
   "commit_retry",
+  "journal_limit",
+  "recovery_exhausted",
 ] as const;
 export const TURN_EXECUTION_GUARDS = [
   "objective_waiting",
@@ -58,6 +60,7 @@ export const TURN_EXECUTION_GUARDS = [
   "approval_required",
   "journal_completed",
   "adopted_staged_or_rehydrated",
+  "journal_matches",
 ] as const;
 
 export type TurnExecutionTag = (typeof TURN_EXECUTION_STATES)[number];
@@ -105,7 +108,9 @@ export type TurnExecutionTransitionId =
   | "limit_hit.run_fenced.stopping_handoff"
   | "recovering_handoff.cmd_authorized_stop.stopping_handoff"
   | "recovering_handoff.cmd_cancel.stopping_handoff"
-  | "recovering_handoff.run_fenced.stopping_handoff";
+  | "recovering_handoff.run_fenced.stopping_handoff"
+  | "recovering_handoff.journal_limit.limit_hit"
+  | "recovering_handoff.recovery_exhausted.failover_handoff";
 
 export const TURN_EXECUTION_INITIAL = "binding_batch" satisfies TurnExecutionTag;
 
@@ -257,6 +262,13 @@ export function turnExecutionStep(
       }
       if (type === "run_fenced") {
         return { id: "recovering_handoff.run_fenced.stopping_handoff", to: "stopping_handoff" };
+      }
+      if (type === "journal_limit") {
+        if (guard("journal_matches")) return { id: "recovering_handoff.journal_limit.limit_hit", to: "limit_hit" };
+        return null;
+      }
+      if (type === "recovery_exhausted") {
+        return { id: "recovering_handoff.recovery_exhausted.failover_handoff", to: "failover_handoff" };
       }
       return null;
     default:
