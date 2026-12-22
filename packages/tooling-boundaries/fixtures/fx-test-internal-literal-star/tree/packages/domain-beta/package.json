@@ -1,7 +1,0 @@
-{
-  "name": "@fixture/domain-beta",
-  "private": true,
-  "exports": {
-    ".": { "types": "./src/index.ts", "default": "./src/*.ts" }
-  }
-}

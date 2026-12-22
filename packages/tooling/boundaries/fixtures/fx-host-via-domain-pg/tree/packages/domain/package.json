@@ -1,0 +1,16 @@
+{
+  "name": "@fixture/domain",
+  "private": true,
+  "exports": {
+    "./delta": "./delta/src/index.ts",
+    "./gamma": "./gamma/src/index.ts",
+    "./alpha": "./alpha/src/index.ts"
+  },
+  "dependencies": {
+    "@fixture/contracts": "workspace:*",
+    "pg": "^8.0.0"
+  },
+  "devDependencies": {
+    "@fixture/testkit": "workspace:*"
+  }
+}

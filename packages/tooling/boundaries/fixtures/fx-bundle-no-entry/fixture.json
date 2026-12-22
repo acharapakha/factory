@@ -1,0 +1,5 @@
+{
+  "check": "C7",
+  "rule": "zone-without-entry",
+  "remove": ["packages/features/flow/src/workflows/index.ts"]
+}

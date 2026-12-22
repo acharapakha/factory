@@ -1,0 +1,5 @@
+{
+  "check": "C8",
+  "rule": "app-no-main",
+  "remove": ["apps/api/src/main.ts"]
+}

@@ -1,0 +1,10 @@
+{
+  "name": "@fixture/testkit",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@fixture/contracts": "workspace:*"
+  }
+}

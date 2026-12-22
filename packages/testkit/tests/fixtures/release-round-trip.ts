@@ -40,7 +40,7 @@ import {
   type RuntimeChoice,
   resolveRuntime,
   type SelectionEvent,
-} from "@acharapakha/factory-domain-releases";
+} from "@acharapakha/factory-domain/releases";
 import type { Overrides } from "../../src/index.ts";
 
 type Validator<T> = ((data: unknown) => data is T) & {

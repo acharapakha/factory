@@ -1,0 +1,190 @@
+// The item machine: one unit of work from admission to outcome. Machine file:
+// machines/item.machine.json; the transition table is generated from it.
+
+import type { Id, LinkedOutcome } from "@acharapakha/factory-contracts";
+import {
+  type AssignmentId,
+  type Builders,
+  type InvalidTransition,
+  type ItemId,
+  machine,
+  type Step,
+  type Transition,
+} from "@acharapakha/factory-contracts/kernel";
+import type { WorkEffect } from "./effects.ts";
+import { type ItemGuard, type ItemTransitionId, itemStep } from "./machines/item.generated.ts";
+
+/** The work type an item runs, with the outputs its completion predicate requires. */
+export interface WorkTypeRef {
+  readonly id: Id;
+  /** Each must have committed evidence before the item may be delivered. */
+  readonly requiredOutputs: readonly string[];
+}
+
+/** Fields of every state before an outcome: the item and the linked items waiting on it. */
+interface Open {
+  readonly itemId: ItemId;
+  readonly waiters: readonly ItemId[];
+}
+
+/** Fields of every state once the type is fixed. */
+interface Typed extends Open {
+  readonly workType: WorkTypeRef;
+}
+
+export type ItemState =
+  | ({ readonly tag: "received" } & Open)
+  | ({ readonly tag: "triaging" } & Open)
+  | ({ readonly tag: "awaiting_type"; readonly proposed: WorkTypeRef } & Open)
+  | ({ readonly tag: "ready" } & Typed)
+  | ({ readonly tag: "running" } & Typed)
+  | ({ readonly tag: "paused"; readonly by: "human" | "checkin_stop" } & Typed)
+  /** Status shows it as parked with MIGRATION_REQUIRED; only a completed migration leaves it. */
+  | ({ readonly tag: "parked_migration" } & Typed)
+  /** Status shows it as parked with runtime_revoked; only an available runtime leaves it. */
+  | ({ readonly tag: "parked_runtime" } & Typed)
+  | { readonly tag: "delivered"; readonly itemId: ItemId; readonly workType: WorkTypeRef }
+  | { readonly tag: "failed"; readonly itemId: ItemId; readonly reasonRef: Id }
+  | { readonly tag: "closed"; readonly itemId: ItemId }
+  | { readonly tag: "cancelled"; readonly itemId: ItemId };
+
+export type ItemEvent =
+  | { readonly type: "triage_started" }
+  | {
+      readonly type: "type_proposed";
+      readonly workType: WorkTypeRef;
+      readonly confidence: number;
+      readonly confidenceThreshold: number;
+    }
+  | { readonly type: "type_confirmed"; readonly workType: WorkTypeRef }
+  | { readonly type: "pipeline_started" }
+  | { readonly type: "human_pause" }
+  | { readonly type: "checkin_stop" }
+  | { readonly type: "human_resume" }
+  | {
+      readonly type: "pipeline_completed";
+      /** Outputs whose evidence is committed. */
+      readonly committedOutputs: readonly string[];
+      /** The delivered outcome's disposition for each waiter it names. */
+      readonly dispositions: LinkedOutcome["waitingItems"];
+    }
+  | { readonly type: "pipeline_stopped"; readonly reasonRef: Id }
+  | { readonly type: "observe_window_elapsed" }
+  | { readonly type: "human_cancel"; readonly openTasks: readonly AssignmentId[] }
+  | { readonly type: "migration_required" }
+  | { readonly type: "runtime_unavailable" }
+  | { readonly type: "migration_completed" }
+  | { readonly type: "runtime_available" };
+
+const guards: Record<ItemGuard, (s: ItemState, e: ItemEvent) => boolean> = {
+  confident: (_, e) => e.type === "type_proposed" && e.confidence >= e.confidenceThreshold,
+  outcomes_complete: (s, e) =>
+    e.type === "pipeline_completed" &&
+    s.tag === "running" &&
+    s.workType.requiredOutputs.every((output) => e.committedOutputs.includes(output)),
+};
+
+const typed = (s: Typed): Typed => ({ itemId: s.itemId, waiters: s.waiters, workType: s.workType });
+
+/** Every waiter is told the item ended without resolving its wait. */
+function unresolved(s: Open): WorkEffect[] {
+  return s.waiters.map((waiter) => ({
+    kind: "signal_waiter",
+    waiter,
+    source: s.itemId,
+    signal: "linked_ended_unresolved",
+  }));
+}
+
+/** Each waiter gets what the delivery names for it; one it does not name ends unresolved. */
+function delivered(s: Open, dispositions: LinkedOutcome["waitingItems"]): WorkEffect[] {
+  return s.waiters.map((waiter): WorkEffect => {
+    const named = dispositions.find((d) => d.itemId === waiter)?.disposition;
+    if (named?.variant === "resume")
+      return {
+        kind: "signal_waiter",
+        waiter,
+        source: s.itemId,
+        signal: "linked_resumed",
+        criteriaRef: named.criteriaRef,
+        inputRefs: named.inputRefs,
+      };
+    if (named?.variant === "superseded_by")
+      return {
+        kind: "signal_waiter",
+        waiter,
+        source: s.itemId,
+        signal: "linked_superseded",
+        supersededBy: named.itemIds,
+      };
+    return { kind: "signal_waiter", waiter, source: s.itemId, signal: "linked_ended_unresolved" };
+  });
+}
+
+/** Cancel reaches every child: each open task (and through it its run and human step), and every approval. */
+function cancel(s: Open, e: Extract<ItemEvent, { type: "human_cancel" }>) {
+  const effects: WorkEffect[] = [
+    ...e.openTasks.map((assignmentId): WorkEffect => ({ kind: "cancel_task", assignmentId })),
+    { kind: "void_approvals", itemId: s.itemId, reason: "item_cancelled" },
+    ...unresolved(s),
+  ];
+  return { state: { tag: "cancelled", itemId: s.itemId }, effects } as const;
+}
+
+const toRunning = (s: Typed): Step<Extract<ItemState, { tag: "running" }>, WorkEffect> => ({
+  state: { tag: "running", ...typed(s) },
+  effects: [],
+});
+
+const build: Builders<ItemState, ItemEvent, WorkEffect, ItemTransitionId> = {
+  "received.triage_started.triaging": (s) => ({
+    state: { tag: "triaging", itemId: s.itemId, waiters: s.waiters },
+    effects: [],
+  }),
+  "triaging.type_proposed.ready": (s, e) => ({
+    state: { tag: "ready", itemId: s.itemId, waiters: s.waiters, workType: e.workType },
+    effects: [],
+  }),
+  "triaging.type_proposed.awaiting_type": (s, e) => ({
+    state: { tag: "awaiting_type", itemId: s.itemId, waiters: s.waiters, proposed: e.workType },
+    effects: [],
+  }),
+  "awaiting_type.type_confirmed.ready": (s, e) => ({
+    state: { tag: "ready", itemId: s.itemId, waiters: s.waiters, workType: e.workType },
+    effects: [],
+  }),
+  "ready.pipeline_started.running": toRunning,
+  "running.human_pause.paused": (s) => ({ state: { tag: "paused", ...typed(s), by: "human" }, effects: [] }),
+  "running.checkin_stop.paused": (s) => ({ state: { tag: "paused", ...typed(s), by: "checkin_stop" }, effects: [] }),
+  "paused.human_resume.running": toRunning,
+  "running.pipeline_completed.delivered": (s, e) => ({
+    state: { tag: "delivered", itemId: s.itemId, workType: s.workType },
+    effects: [...delivered(s, e.dispositions), { kind: "start_observe_window", itemId: s.itemId }],
+  }),
+  "running.pipeline_stopped.failed": (s, e) => ({
+    state: { tag: "failed", itemId: s.itemId, reasonRef: e.reasonRef },
+    effects: unresolved(s),
+  }),
+  "delivered.observe_window_elapsed.closed": (s) => ({ state: { tag: "closed", itemId: s.itemId }, effects: [] }),
+  "received.human_cancel.cancelled": cancel,
+  "triaging.human_cancel.cancelled": cancel,
+  "awaiting_type.human_cancel.cancelled": cancel,
+  "ready.human_cancel.cancelled": cancel,
+  "running.human_cancel.cancelled": cancel,
+  "paused.human_cancel.cancelled": cancel,
+  "running.migration_required.parked_migration": (s) => ({
+    state: { tag: "parked_migration", ...typed(s) },
+    effects: [],
+  }),
+  "running.runtime_unavailable.parked_runtime": (s) => ({ state: { tag: "parked_runtime", ...typed(s) }, effects: [] }),
+  "parked_migration.migration_completed.running": toRunning,
+  "parked_runtime.runtime_available.running": toRunning,
+  "parked_migration.human_cancel.cancelled": cancel,
+  "parked_runtime.human_cancel.cancelled": cancel,
+};
+
+export const itemTransition: Transition<ItemState, ItemEvent, WorkEffect, InvalidTransition> = machine(
+  itemStep,
+  guards,
+  build,
+);

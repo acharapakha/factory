@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { localStepUp, memoryStepUpStore } from "../packages/connector-stepup-local/src/index.ts";
-import { issueChallenge, stepUpTransition } from "../packages/domain-policy/src/index.ts";
+import { localStepUp, memoryStepUpStore } from "../packages/connectors/stepup-local/src/index.ts";
+import { issueChallenge, stepUpTransition } from "../packages/domain/policy/src/index.ts";
 
 const at = 59_000 as Parameters<typeof issueChallenge>[0]["issuedAt"];
 const aggregateDigest = "sha256:approval";

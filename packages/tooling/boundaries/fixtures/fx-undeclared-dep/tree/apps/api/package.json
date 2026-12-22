@@ -1,0 +1,8 @@
+{
+  "name": "@fixture/api",
+  "private": true,
+  "dependencies": {
+    "@fixture/contracts": "workspace:*",
+    "@fixture/domain": "workspace:*"
+  }
+}

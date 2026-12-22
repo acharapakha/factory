@@ -5,10 +5,10 @@ import { stringify } from "yaml";
 import type { Finding } from "./checks.ts";
 
 const machines = [
-  ["ItemStatus", "domain-work", "item"],
-  ["StageStatus", "domain-work", "stage_traversal"],
-  ["TaskStatus", "domain-work", "task"],
-  ["RunPhase", "domain-runs", "run"],
+  ["ItemStatus", "domain/work", "item"],
+  ["StageStatus", "domain/work", "stage_traversal"],
+  ["TaskStatus", "domain/work", "task"],
+  ["RunPhase", "domain/runs", "run"],
 ] as const;
 
 /** Materialize ordinary schemas so the profile, standalone generator and published documents all see identical enums. */

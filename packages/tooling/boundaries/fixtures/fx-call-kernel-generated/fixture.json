@@ -1,0 +1,4 @@
+{
+  "check": "C5",
+  "rule": "dynamic-call-name"
+}

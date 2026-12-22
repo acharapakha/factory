@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { FAULT_POINTS } from "@acharapakha/factory-platform-fault-hook";
+import { FAULT_POINTS } from "@acharapakha/factory-platform/fault-hook";
 
 const scenario = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "scenario.ts");
 const run = promisify(execFile);

@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -36,17 +36,12 @@ const MAPPED_MACHINES = [
 function findMachineSource(filename: string): string {
   const local = join(PACKAGE, "machines", filename);
   if (existsSync(local)) return local;
-  for (const pkg of readdirSync(PACKAGES).sort()) {
-    const direct = join(PACKAGES, pkg, "machines", filename);
-    if (existsSync(direct)) return direct;
-    const nested = join(PACKAGES, pkg, "machines");
-    if (!existsSync(nested)) continue;
-    for (const entry of readdirSync(nested).sort()) {
-      const candidate = join(nested, entry, filename);
-      if (existsSync(candidate)) return candidate;
-    }
-  }
-  throw new Error(`machine source not found: ${filename}`);
+  const [found] = globSync(
+    [`*/machines/${filename}`, `*/*/machines/${filename}`, `tooling/sim/machines/*/${filename}`],
+    { cwd: PACKAGES },
+  ).sort();
+  if (found === undefined) throw new Error(`machine source not found: ${filename}`);
+  return join(PACKAGES, found);
 }
 
 function findingsOf(args: readonly string[]): {

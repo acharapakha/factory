@@ -19,7 +19,7 @@ The catalogue precedes the features. Requiring every implementation with the fir
 
 ## Decision
 
-Keep [v2](boundary-enforcement.v2.md) with one change to C6. Run it from the start and allow a missing charter declaration only for an exact unit, side and contract ID in the protected `packages/tooling-boundaries/pending.yaml`. The pull request that fulfils an obligation removes its entry.
+Keep [v2](boundary-enforcement.v2.md) with one change to C6. Run it from the start and allow a missing charter declaration only for an exact unit, side and contract ID in the protected `packages/tooling/boundaries/pending.yaml`. The pull request that fulfils an obligation removes its entry.
 
 ## Consequences and enforcement
 

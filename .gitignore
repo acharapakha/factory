@@ -72,7 +72,7 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 # Fixture trees hold build output on purpose: check C7 scans dist/.
-!packages/tooling-boundaries/fixtures/**/dist/
+!packages/tooling/boundaries/fixtures/**/dist/
 
 # --- Expo / React Native / iOS ---
 .expo/

@@ -1,0 +1,23 @@
+{
+  "name": "@fixture/features",
+  "private": true,
+  "exports": {
+    "./relay/workflows": "./relay/src/workflows/index.ts",
+    "./relay/activities/host": "./relay/src/activities/host/index.ts",
+    "./flow/workflows": "./flow/src/workflows/index.ts",
+    "./pipeline/workflows": "./pipeline/src/workflows/index.ts",
+    "./pipeline/activities": "./pipeline/src/activities/index.ts",
+    "./pipeline/activities/host": "./pipeline/src/activities/host/index.ts",
+    "./pipeline/api": "./pipeline/src/api/index.ts",
+    "./session/activities": "./session/src/activities/index.ts"
+  },
+  "dependencies": {
+    "@fixture/contracts": "workspace:*",
+    "@fixture/domain": "workspace:*",
+    "@fixture/platform-db": "workspace:*",
+    "@temporalio/workflow": "^1.28.0"
+  },
+  "optionalDependencies": {
+    "@fixture/contracts": "npm:left-pad@^1.3.0"
+  }
+}

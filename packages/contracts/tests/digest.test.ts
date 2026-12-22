@@ -25,7 +25,7 @@ import {
   packContentDigest,
   sortSet,
 } from "@acharapakha/factory-contracts/digest";
-import type { Instant } from "@acharapakha/factory-kernel";
+import type { Instant } from "@acharapakha/factory-contracts/kernel";
 
 const FIXTURES = resolve(import.meta.dirname, "..", "fixtures", "digest");
 

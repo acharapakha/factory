@@ -225,7 +225,8 @@ function validate(root: string, dirs: readonly string[], mode: PackCheckMode) {
 }
 
 export function packsCheck(root: string): Finding[] {
-  const dirs = existsSync(join(root, "schemas/packs")) ? packDirs(dirname(resolve(root))) : [];
+  const packs = join(dirname(resolve(root)), "packs");
+  const dirs = existsSync(join(root, "schemas/packs")) && existsSync(packs) ? packDirs(packs) : [];
   return validate(root, dirs, "authoring").findings;
 }
 

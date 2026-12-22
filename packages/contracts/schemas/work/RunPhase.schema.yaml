@@ -1,4 +1,4 @@
-# Generated from domain-runs/machines/run.machine.json by contracts generate.
+# Generated from domain/runs/machines/run.machine.json by contracts generate.
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:work:RunPhase:1
 title: RunPhase

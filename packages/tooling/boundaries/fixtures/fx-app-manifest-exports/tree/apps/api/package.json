@@ -1,0 +1,10 @@
+{
+  "name": "@fixture/api",
+  "private": true,
+  "exports": {
+    ".": "./src/main.ts"
+  },
+  "dependencies": {
+    "@fixture/domain": "workspace:*"
+  }
+}

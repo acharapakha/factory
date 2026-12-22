@@ -55,6 +55,6 @@ Foundational. Agent context rehydration, post-delivery audit queries, and presen
 
 ## How it's enforced and tested
 
-- `packages/domain-ledger/tests/briefing.test.ts` tests `selectBriefing` and `assembleBriefing` across `summary`, `decisions`, and `full` depths, all four budget-shrinking steps in order, survival of owner-confirmed decisions and protected items past the smallest `16 KiB` budget, `lead` vs non-lead summary selection and `entriesSince`, label isolation of omitted entries, and fail-closed rejection of invalid quotes, out-of-scope `_instance` citations, cross-project references, instance mismatches, and dropped labels.
+- `packages/domain/ledger/tests/briefing.test.ts` tests `selectBriefing` and `assembleBriefing` across `summary`, `decisions`, and `full` depths, all four budget-shrinking steps in order, survival of owner-confirmed decisions and protected items past the smallest `16 KiB` budget, `lead` vs non-lead summary selection and `entriesSince`, label isolation of omitted entries, and fail-closed rejection of invalid quotes, out-of-scope `_instance` citations, cross-project references, instance mismatches, and dropped labels.
 - Every assembled briefing passes `validateWorkContext` and `checkRules` from `@acharapakha/factory-contracts`.
 - `pnpm run boundaries` enforces `domain-ledger` purity and confirms it imports no other domain.

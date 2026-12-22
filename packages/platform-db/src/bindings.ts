@@ -1,5 +1,5 @@
 import { type ActorRef, validateProjectId } from "@acharapakha/factory-contracts";
-import { err, ok, type ProjectId, type Result } from "@acharapakha/factory-kernel";
+import { err, ok, type ProjectId, type Result } from "@acharapakha/factory-contracts/kernel";
 import { instanceProject } from "./directory.ts";
 import {
   type Authority,

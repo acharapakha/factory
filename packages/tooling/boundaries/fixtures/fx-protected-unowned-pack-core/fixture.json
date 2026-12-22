@@ -1,0 +1,4 @@
+{
+  "check": "C10",
+  "rule": "protected-glob-unowned"
+}

@@ -1,0 +1,7 @@
+{
+  "name": "@fixture/connectors",
+  "private": true,
+  "exports": {
+    "./linear": "./linear/src/index.ts"
+  }
+}

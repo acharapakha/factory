@@ -11,8 +11,7 @@
     "start": "node src/main.ts"
   },
   "dependencies": {
-    "@acharapakha/factory-connector-client-auth-file": "workspace:*",
-    "@acharapakha/factory-connector-secrets-file": "workspace:*",
+    "@acharapakha/factory-connectors": "workspace:*",
     "@acharapakha/factory-contracts": "workspace:*",
     "@acharapakha/factory-ports": "workspace:*"
   }

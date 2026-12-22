@@ -23,9 +23,9 @@ High-risk approvals (ADR-0029) and privileged settings writes (ADR-0009, ADR-002
 
 **Port.** Confirmation sits behind the [`step-up` port](../../packages/ports/src/step-up/index.ts) (ADR-0004): `challenge(approvalId, aggregateDigest)` opens a digest-bound challenge and `verify(challengeId, code, expectedDigest)` returns a `StepUpRef` (`totp` with `timeStep`, or `recovery`) or `StepUpError`. On a pending challenge with attempts remaining, wrong digests, replayed credentials and wrong codes return `invalid_code` (the fifth failure returns `locked`; a closed challenge returns `challenge_closed`).
 
-**Authority and domain state.** The connector is the only authority for attempts, spent codes, lockout and the lock notice. [`domain-policy`](../../packages/domain-policy/src/step-up.ts) owns [`step_up_challenge`](../../packages/domain-policy/machines/step_up_challenge.machine.json), which records the connector's committed outcome, binds the method-tagged proof (`totp` or `recovery`) to its `approvalId` and `aggregateDigest`, and rejects codes in any final state as `challenge_closed`.
+**Authority and domain state.** The connector is the only authority for attempts, spent codes, lockout and the lock notice. [`domain-policy`](../../packages/domain/policy/src/step-up.ts) owns [`step_up_challenge`](../../packages/domain/policy/machines/step_up_challenge.machine.json), which records the connector's committed outcome, binds the method-tagged proof (`totp` or `recovery`) to its `approvalId` and `aggregateDigest`, and rejects codes in any final state as `challenge_closed`.
 
-**v1 headless connector.** [`connector-stepup-local`](../../packages/connector-stepup-local/src/index.ts) verifies one-time codes locally with no local user presence:
+**v1 headless connector.** [`connector-stepup-local`](../../packages/connectors/stepup-local/src/index.ts) verifies one-time codes locally with no local user presence:
 
 - **TOTP (RFC 6238):** six ASCII digits, HMAC-SHA-1, 30-second step, checking previous, current and next steps using `timingSafeEqual` per comparison. Ambiguous multi-step matches fail. Each matched step is spent across all challenges for that owner.
 - **Recovery codes:** non-6-digit answers are SHA-256 hashed and checked against stored lower-case hex hashes using `timingSafeEqual` per comparison; each hash is single-use.
@@ -49,6 +49,6 @@ High-risk approvals (ADR-0029) and privileged settings writes (ADR-0009, ADR-002
 
 ## How it's enforced and tested
 
-- [Port conformance](../../packages/ports/src/step-up/conformance.ts) and [conformance tests](../../packages/connector-stepup-local/tests/conformance.test.ts) check digest binding, racing calls, shared failure budgets, expiry, lockout and defective connectors.
-- [Connector tests](../../packages/connector-stepup-local/tests/step-up.test.ts) cover the six RFC 6238 SHA-1 vectors, ±1 step window, cross-connector replay, single-use recovery hashes, clock anomalies, commit-failure rollback and secret-free output.
-- [Domain machine tests](../../packages/domain-policy/tests/step-up.test.ts) and [settings-write tests](../../packages/domain-policy/tests/settings-write.test.ts) cover current `step_up_challenge` transitions and write proof binding.
+- [Port conformance](../../packages/ports/src/step-up/conformance.ts) and [conformance tests](../../packages/connectors/stepup-local/tests/conformance.test.ts) check digest binding, racing calls, shared failure budgets, expiry, lockout and defective connectors.
+- [Connector tests](../../packages/connectors/stepup-local/tests/step-up.test.ts) cover the six RFC 6238 SHA-1 vectors, ±1 step window, cross-connector replay, single-use recovery hashes, clock anomalies, commit-failure rollback and secret-free output.
+- [Domain machine tests](../../packages/domain/policy/tests/step-up.test.ts) and [settings-write tests](../../packages/domain/policy/tests/settings-write.test.ts) cover current `step_up_challenge` transitions and write proof binding.

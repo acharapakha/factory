@@ -1,0 +1,305 @@
+import { isUtf8 } from "node:buffer";
+import { mkdir, rm } from "node:fs/promises";
+import { isAbsolute, posix, win32 } from "node:path";
+import { type ChangeSummary, type Digest, type Labels, validateContract } from "@acharapakha/factory-contracts";
+import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
+import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
+import { matchProtected } from "@acharapakha/factory-domain/policy";
+import { EXACT_LIMITS, type Scanner } from "@acharapakha/factory-platform/scan";
+import { GIT_BRANCH_NAME, POC_BRANCH_NAME } from "@acharapakha/factory-ports/code-host";
+import { mirror, objectId, ScanOverflow } from "./git.ts";
+import { type ScanHost, type ScanReason, scan, withhold } from "./scan.ts";
+
+type PushReason = ScanReason | "secret_detected";
+
+export interface PushHost extends ScanHost<PushReason> {
+  readonly scanner: Scanner;
+  /** Private, labelled storage bound to this run and diff reference. */
+  stage(summary: ChangeSummary, bytes: Uint8Array): Promise<void>;
+}
+
+export interface PocRecord {
+  readonly commits: readonly string[];
+  readonly patchIds: readonly (string | null)[];
+  readonly branchPatchId: string | null;
+}
+
+export interface PushInput {
+  readonly runPath: string;
+  readonly mirrorPath: string;
+  readonly repository: string;
+  readonly baseRevision: string;
+  readonly headRevision: string;
+  readonly sourceBranch: string;
+  readonly branch: string;
+  readonly labels: Labels;
+  readonly diffRef: string;
+  readonly protectedPaths: readonly string[];
+  readonly maskedPaths: readonly string[];
+  readonly contractTests: readonly string[];
+  /** Exact test paths with recorded amendments for this item and revision. */
+  readonly amendedTests: readonly string[];
+  readonly poc: readonly PocRecord[];
+}
+
+type Verdict = { readonly headRevision: string; readonly digest: Digest };
+type CheckedPush = {
+  readonly diffDigest: Digest;
+  readonly verdicts: Readonly<Record<"fetch" | "scan" | "paths" | "poc", Verdict>>;
+  readonly poc?: PocRecord;
+};
+type PushError = {
+  readonly kind:
+    | PushReason
+    | "quarantine_failed"
+    | "containment_failed"
+    | "untrusted_fetch"
+    | "masked_path"
+    | "protected_path"
+    | "contract_unamended"
+    | "poc_branch"
+    | "poc_ancestry"
+    | "poc_patch"
+    | "stage_failed";
+};
+
+function valid(input: PushInput) {
+  const { baseRevision, headRevision, branch, sourceBranch, poc } = input;
+  const length = headRevision.length;
+  const sha = (id: unknown) => objectId(id, length);
+  const patch = (id: unknown) => id === null || sha(id);
+  return (
+    sha(baseRevision) &&
+    sha(headRevision) &&
+    isAbsolute(input.runPath) &&
+    isAbsolute(input.mirrorPath) &&
+    typeof branch === "string" &&
+    GIT_BRANCH_NAME.test(branch) &&
+    typeof sourceBranch === "string" &&
+    GIT_BRANCH_NAME.test(sourceBranch) &&
+    input.protectedPaths.length > 0 &&
+    [input.protectedPaths, input.maskedPaths, input.contractTests, input.amendedTests].every(
+      (list) => Array.isArray(list) && list.every((rule) => typeof rule === "string" && rule.length > 0),
+    ) &&
+    Array.isArray(poc) &&
+    poc.every(
+      (record: PocRecord) =>
+        Array.isArray(record.commits) &&
+        record.commits.length > 0 &&
+        record.commits.every(sha) &&
+        Array.isArray(record.patchIds) &&
+        record.patchIds.length === record.commits.length &&
+        record.patchIds.every(patch) &&
+        patch(record.branchPatchId),
+    )
+  );
+}
+
+function unsafeTarget(bytes: Buffer, links: readonly { path: string }[]) {
+  if (!bytes.length || bytes.length > 4096 || bytes.includes(0) || !isUtf8(bytes)) return true;
+  const target = bytes.toString("utf8");
+  if (win32.isAbsolute(target) || target.includes("\\")) return true;
+  // Going up from a named directory is lexically safe but can leave the repo when that name is a link.
+  const segments = target.split("/");
+  const named = segments.findIndex((segment) => segment !== "" && segment !== "." && segment !== "..");
+  if (named !== -1 && segments.includes("..", named)) return true;
+  return links.some(({ path }) => {
+    const resolved = posix.join(posix.dirname(path), target);
+    return resolved === ".." || resolved.startsWith("../");
+  });
+}
+
+async function collect(input: PushInput, add: (bytes: Buffer) => void) {
+  const { baseRevision, headRevision } = input;
+  const git = mirror(input.mirrorPath, headRevision.length);
+  const commits = await git.fetch(input.runPath, baseRevision, headRevision);
+  const combined = await git.changes(baseRevision, headRevision);
+  // Include intermediate versions and raw blob bytes, even when the final diff is empty or binary.
+  const paths = new Set(combined.files.map((file) => file.path));
+  const blobs = new Set(combined.blobs);
+  const links = [...combined.symlinks];
+  const patches: Buffer[] = [];
+  const names = new Set<string>();
+  add(combined.patch);
+  for (const { id, parent } of commits) {
+    const change = parent === baseRevision && id === headRevision ? combined : await git.changes(parent, id);
+    patches.push(change.patch);
+    if (change !== combined) {
+      add(change.patch);
+      for (const link of change.symlinks) links.push(link);
+    }
+    add(await git.read("commit", id));
+    // Scan tree names once, including unchanged entries. Only changes are subject to path policy.
+    const fresh = (await git.treeNames(id)).filter((path) => !names.has(path));
+    add(Buffer.from(fresh.join("\n")));
+    for (const path of fresh) names.add(path);
+    for (const { path } of change.files) paths.add(path);
+    for (const blob of change.blobs) blobs.add(blob);
+  }
+  // Deleted paths may only exist in the base.
+  const changed = [...paths];
+  add(Buffer.from(changed.filter((path) => !names.has(path)).join("\n")));
+  const byBlob = Map.groupBy(links, (link) => link.blob);
+  let unsafeLink = false;
+  for (const blob of blobs) {
+    const bytes = await git.read("blob", blob);
+    add(bytes);
+    const uses = byBlob.get(blob);
+    if (uses && unsafeTarget(bytes, uses)) unsafeLink = true;
+  }
+  const symlinks = [...new Set(links.map((link) => link.path))];
+  return { git, commits, combined, patches, changed, symlinks, unsafeLink };
+}
+
+type Collected = Awaited<ReturnType<typeof collect>>;
+
+async function scanPush(host: PushHost, parts: Buffer[], bytes: Buffer): Promise<PushReason | undefined> {
+  try {
+    for (const part of parts) {
+      const result = await host.scanner.scan(part);
+      if (result.ok !== true || !Array.isArray(result.value)) return "scan_failed";
+      if (result.value.length) return "secret_detected";
+    }
+  } catch {
+    return "scan_failed";
+  }
+  return scan(host, bytes);
+}
+
+function checkPaths(input: PushInput, { changed, symlinks, unsafeLink }: Collected): Result<Digest, PushError> {
+  const { protectedPaths, maskedPaths, contractTests, amendedTests } = input;
+  function redirects(rules: readonly string[]) {
+    if (!symlinks.length) return false;
+    // A link may end at a segment boundary or anywhere inside a recursive wildcard.
+    for (const rule of rules) {
+      const glob = rule.normalize("NFKC");
+      for (const match of glob.matchAll(/\/|\*\*/g)) {
+        const prefix = glob.slice(0, match.index + (match[0] === "**" ? 2 : 0));
+        if (prefix !== "**" && matchProtected(symlinks, [prefix]).length) return true;
+      }
+    }
+    return false;
+  }
+  const masks = maskedPaths.map((root) => `${root}/**`);
+  if (matchProtected(changed, masks).length || redirects(masks)) return err({ kind: "masked_path" });
+  if (unsafeLink || matchProtected(changed, protectedPaths).length || redirects(protectedPaths))
+    return err({ kind: "protected_path" });
+  const tests = matchProtected(changed, contractTests);
+  if (
+    matchProtected(symlinks, contractTests).length ||
+    redirects(contractTests) ||
+    tests.some((hit) => !("rule" in hit) || !amendedTests.includes(hit.path))
+  )
+    return err({ kind: "contract_unamended" });
+
+  return ok(digest({ changed, symlinks, protectedPaths, maskedPaths, contractTests, amendedTests }));
+}
+
+async function checkPoc(
+  input: PushInput,
+  { git, commits, patches, combined }: Collected,
+): Promise<Result<PocRecord, PushError>> {
+  const { headRevision, branch, sourceBranch } = input;
+  const exploratory = POC_BRANCH_NAME.test(branch);
+  if (!exploratory && (sourceBranch.startsWith("poc/") || branch.startsWith("poc/")))
+    return err({ kind: "poc_branch" });
+  const patchIds: (string | null)[] = [];
+  for (const patch of patches) patchIds.push(await git.patchId(patch));
+  const record: PocRecord = {
+    commits: commits.map((c) => c.id),
+    patchIds,
+    branchPatchId: patches[0] === combined.patch ? (patchIds[0] ?? null) : await git.patchId(combined.patch),
+  };
+  if (!exploratory && input.poc.length) {
+    const ancestors = await git.ancestry(headRevision);
+    const known = new Set<string>();
+    for (const previous of input.poc) {
+      if (previous.commits.some((id) => ancestors.has(id))) return err({ kind: "poc_ancestry" });
+      for (const patch of [...previous.patchIds, previous.branchPatchId]) if (patch) known.add(patch);
+    }
+    if ([...patchIds, record.branchPatchId].some((id) => id && known.has(id))) return err({ kind: "poc_patch" });
+  }
+  return ok(record);
+}
+
+async function inspect(host: PushHost, input: PushInput): Promise<Result<CheckedPush, PushError>> {
+  const { baseRevision, headRevision, repository, branch, sourceBranch, labels, diffRef } = input;
+  const parts: Buffer[] = [];
+  let size = 0;
+  let collected: Collected | undefined;
+  try {
+    collected = await collect(input, (part) => {
+      if (!part.length) return;
+      size += part.length + 1;
+      if (size > EXACT_LIMITS.maxInputBytes) throw new ScanOverflow(part);
+      parts.push(part);
+    });
+  } catch (error) {
+    if (!(error instanceof ScanOverflow)) throw error;
+    parts.push(error.prefix);
+    size = EXACT_LIMITS.maxInputBytes;
+  }
+  const newline = Buffer.of(10);
+  const bytes = Buffer.concat(
+    parts.flatMap((part) => [part, newline]),
+    size,
+  );
+  if (!collected) return withhold(host, bytes, "scan_failed");
+  const { combined, commits } = collected;
+  const diffDigest = digestBytes(combined.patch);
+  const summary: ChangeSummary = {
+    repository,
+    baseRevision,
+    headRevision,
+    labels,
+    diffRef,
+    diffDigest,
+    truncated: false,
+    commitCount: commits.length,
+    files: combined.files,
+  };
+  if (!validateContract("urn:factory:ship:ChangeSummary:1", summary).ok) return err({ kind: "untrusted_fetch" });
+
+  const failure = await scanPush(host, parts, bytes);
+  if (failure) return withhold(host, bytes, failure);
+  const paths = checkPaths(input, collected);
+  if (!paths.ok) return paths;
+  const poc = await checkPoc(input, collected);
+  if (!poc.ok) return poc;
+  const record = poc.value;
+  const scope = { repository, baseRevision, headRevision, branch, sourceBranch, diffDigest };
+  const verdict = (step: string, evidence: Digest): Verdict => ({
+    headRevision,
+    digest: digest({ ...scope, step, evidence }),
+  });
+  const verdicts = {
+    fetch: verdict("fetch", digest(record.commits)),
+    scan: verdict("scan", digestBytes(bytes)),
+    paths: verdict("paths", paths.value),
+    poc: verdict("poc", digest({ record: { ...record }, previous: input.poc.map((p) => ({ ...p })) })),
+  };
+  try {
+    await host.stage(summary, combined.patch);
+  } catch {
+    return err({ kind: "stage_failed" });
+  }
+  return ok({ diffDigest, verdicts, ...(POC_BRANCH_NAME.test(branch) && { poc: record }) });
+}
+
+/** Check a frozen assignment clone. Only a successful check hands the private mirror to its caller. */
+export async function checkPush(host: PushHost, request: PushInput): Promise<Result<CheckedPush, PushError>> {
+  let cleanup: string | undefined;
+  try {
+    const input = structuredClone(request);
+    if (!valid(input)) return err({ kind: "untrusted_fetch" });
+    await mkdir(input.mirrorPath, { mode: 0o700 });
+    cleanup = input.mirrorPath;
+    const result = await inspect(host, input);
+    if (result.ok) cleanup = undefined;
+    return result;
+  } catch {
+    return err({ kind: "untrusted_fetch" });
+  } finally {
+    if (cleanup) await rm(cleanup, { recursive: true, force: true }).catch(() => {});
+  }
+}

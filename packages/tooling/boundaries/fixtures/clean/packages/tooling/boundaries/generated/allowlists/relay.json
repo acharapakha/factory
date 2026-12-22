@@ -1,0 +1,16 @@
+{
+  "generatedBy": "boundaries generate, from the feature's CHARTER.md (check C7). Do not edit: run boundaries generate",
+  "feature": "packages/features/relay",
+  "workspace": [
+    "packages/domain/gamma/",
+    "packages/features/relay/src/workflows/"
+  ],
+  "packages": [
+    "@temporalio/common",
+    "@temporalio/workflow",
+    "long",
+    "ms",
+    "nexus-rpc"
+  ],
+  "files": []
+}

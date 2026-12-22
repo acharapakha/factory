@@ -19,8 +19,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
-import { deviceLogins } from "@acharapakha/factory-connector-client-auth-file";
-import { fileSecretStore } from "@acharapakha/factory-connector-secrets-file";
+import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
+import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 
 const cwd = new URL("../", import.meta.url);
 

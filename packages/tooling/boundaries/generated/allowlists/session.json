@@ -1,0 +1,23 @@
+{
+  "generatedBy": "boundaries generate, from the feature's CHARTER.md (check C7). Do not edit: run boundaries generate",
+  "feature": "packages/features/session",
+  "workspace": [
+    "packages/contracts/",
+    "packages/contracts/kernel/",
+    "packages/domain/runs/",
+    "packages/features/session/src/workflows/"
+  ],
+  "packages": [
+    "@temporalio/common",
+    "@temporalio/workflow",
+    "long",
+    "ms",
+    "nexus-rpc"
+  ],
+  "files": [
+    "ajv/dist/runtime/equal.js",
+    "ajv/dist/runtime/ucs2length.js",
+    "canonicalize/lib/canonicalize.js",
+    "fast-deep-equal/index.js"
+  ]
+}

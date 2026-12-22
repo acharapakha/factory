@@ -1,5 +1,14 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "noEmit": true },
-  "include": ["src/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts", "fixtures/**/*.ts"]
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": [
+    "src/**/*.ts",
+    "scripts/**/*.ts",
+    "tests/**/*.ts",
+    "fixtures/**/*.ts",
+    "kernel/src/**/*.ts",
+    "kernel/tests/**/*.ts"
+  ]
 }

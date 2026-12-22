@@ -1,4 +1,4 @@
-import { fileSecretStore } from "@acharapakha/factory-connector-secrets-file";
+import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { migrationPlan } from "@acharapakha/factory-platform-db/migrate";
 
 try {

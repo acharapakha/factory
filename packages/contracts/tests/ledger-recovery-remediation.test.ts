@@ -106,20 +106,20 @@ test("IngestRequest accepts project-wide and per-run scopes and is bound to reco
 });
 
 function loadFactoryScannerRuleIds(): readonly string[] {
-  const path = resolve(PACKAGE, "..", "platform-scan", "src", "rules.ts");
+  const path = resolve(PACKAGE, "..", "platform", "scan", "src", "rules.ts");
   const text = readFileSync(path, "utf8");
   const block = /export const FACTORY_RULE_IDS = \[([\s\S]*?)\] as const;/.exec(text)?.[1];
-  assert.ok(block !== undefined, "FACTORY_RULE_IDS array must exist in platform-scan/src/rules.ts");
+  assert.ok(block !== undefined, "FACTORY_RULE_IDS array must exist in platform/scan/src/rules.ts");
   const ids = [...block.matchAll(/"([^"]+)"/g)].map((m) => m[1] ?? "");
   assert.ok(ids.length > 0, "FACTORY_RULE_IDS must not be empty");
   return ids;
 }
 
 function loadPinnedGitleaksVersion(): string {
-  const path = resolve(PACKAGE, "..", "platform-scan", "src", "pin.ts");
+  const path = resolve(PACKAGE, "..", "platform", "scan", "src", "pin.ts");
   const text = readFileSync(path, "utf8");
   const version = /version:\s*"([^"]+)"/.exec(text)?.[1];
-  assert.ok(version !== undefined && version.length > 0, "GITLEAKS.version must exist in platform-scan/src/pin.ts");
+  assert.ok(version !== undefined && version.length > 0, "GITLEAKS.version must exist in platform/scan/src/pin.ts");
   return version;
 }
 
@@ -479,7 +479,7 @@ interface StateMachineSpec {
 }
 
 function loadRemediationMachine(): StateMachineSpec {
-  const path = resolve(PACKAGE, "..", "domain-ledger", "machines", "secret_remediation.machine.json");
+  const path = resolve(PACKAGE, "..", "domain", "ledger", "machines", "secret_remediation.machine.json");
   return JSON.parse(readFileSync(path, "utf8")) as StateMachineSpec;
 }
 

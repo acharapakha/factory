@@ -21,7 +21,7 @@ The factory drives several coding-agent CLIs (`claude`, `codex`, `agy`, more lat
 
 ## Decision
 
-- **One port, `ports/worker-runtime`**, implemented by one connector package per provider (`connector-runtime-claude`, `-codex`, `-agy`). It is called only by the `session` feature's host activities on the runner — never by workflows, never by agents.
+- **One port, `ports/worker-runtime`**, implemented by one connector per provider (`connector-runtime-claude`, `-codex`, `-agy`). It is called only by the `session` feature's host activities on the runner — never by workflows, never by agents.
 
 ```ts
 interface WorkerRuntime {
@@ -50,7 +50,7 @@ type SessionWorkspace =
 - **Provider health machine** per provider and machine: `unverified`, `healthy`, `rate_limited`, `down`, `recovering`, `degraded_behaviour`, `degraded_incompatible`, `disabled`. `disabled → healthy` needs a passing credential probe, or the owner exception when the probe is `readable_compensated`; a `failed` probe is never lifted (ADR-0015).
 - **Schedulable is one predicate:** health `healthy` **and** a credential probe of `isolated`, or `readable_compensated` with the exception recorded. After an image promotion nothing is admitted until the probe finishes. It is part of `provider_eligible`, the guard on a recovery attempt and an explicit resume.
 - **Adapter traps live in the adapter**, e.g. always close stdin for `codex exec`; never pass `--bare` to `claude`.
-- **Adding a provider** is one new `connector-runtime-<x>` package and one registration line.
+- **Adding a provider** is one new `connector-runtime-<x>` unit and one registration line.
 
 ## Alternatives considered
 

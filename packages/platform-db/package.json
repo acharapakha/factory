@@ -18,7 +18,6 @@
   },
   "dependencies": {
     "@acharapakha/factory-contracts": "workspace:*",
-    "@acharapakha/factory-kernel": "workspace:*",
     "pg": "8.23.1",
     "yaml": "2.9.1"
   }

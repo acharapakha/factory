@@ -1,0 +1,40 @@
+{
+  "name": "@acharapakha/factory-platform",
+  "version": "0.0.0",
+  "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "description": "The platform modules except the database, one folder each.",
+  "exports": {
+    "./agents-layout": "./agents-layout/src/index.ts",
+    "./bus": "./bus/src/index.ts",
+    "./bus/provision": "./bus/src/provision.ts",
+    "./fault-hook": "./fault-hook/src/index.ts",
+    "./otel": "./otel/src/index.ts",
+    "./scan": "./scan/src/index.ts",
+    "./scan/engine": "./scan/src/engine.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node scan/scripts/fetch-gitleaks.ts && node --test '*/tests/**/*.test.ts'"
+  },
+  "dependencies": {
+    "@acharapakha/factory-contracts": "workspace:*",
+    "@nats-io/jwt": "0.1.0",
+    "@nats-io/transport-node": "3.5.0",
+    "@opentelemetry/api": "1.9.1",
+    "@opentelemetry/api-logs": "0.223.3",
+    "@opentelemetry/core": "2.12.2",
+    "@opentelemetry/exporter-logs-otlp-http": "0.223.3",
+    "@opentelemetry/exporter-metrics-otlp-http": "0.223.3",
+    "@opentelemetry/exporter-trace-otlp-http": "0.223.3",
+    "@opentelemetry/resources": "2.12.2",
+    "@opentelemetry/sdk-logs": "0.223.3",
+    "@opentelemetry/sdk-metrics": "2.12.2",
+    "@opentelemetry/sdk-trace-node": "2.12.2",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@acharapakha/factory-testkit": "workspace:*"
+  }
+}

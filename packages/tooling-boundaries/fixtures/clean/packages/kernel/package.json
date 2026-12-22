@@ -1,7 +1,0 @@
-{
-  "name": "@fixture/kernel",
-  "private": true,
-  "exports": {
-    ".": "./src/index.ts"
-  }
-}

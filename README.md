@@ -57,7 +57,7 @@ The defaults need no setup. Once it is up: Temporal UI at <http://localhost:8080
 
 **Check on your own machine** with `pnpm stack:up && pnpm stack:check` before relying on the stack, and again after a Docker or OrbStack upgrade. CI covers Linux only.
 
-**Secrets:** `deploy/local/.runtime/` holds only the generated NATS provisioning credentials. The file-based secret store needs a root of its own outside the checkout, owned by the service's user with mode `0700` ([its charter](packages/connector-secrets-file/CHARTER.md)).
+**Secrets:** `deploy/local/.runtime/` holds only the generated NATS provisioning credentials. The file-based secret store needs a root of its own outside the checkout, owned by the service's user with mode `0700` ([its charter](packages/connectors/secrets-file/CHARTER.md)).
 
 Skills and the tools they call live in [acharapakha/skills](https://github.com/acharapakha/skills).
 

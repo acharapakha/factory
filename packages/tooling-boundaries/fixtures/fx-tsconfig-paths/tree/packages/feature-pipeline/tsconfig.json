@@ -1,9 +1,0 @@
-{
-  "compilerOptions": {
-    "noEmit": true,
-    "paths": {
-      "@fixture/kernel": ["../platform-db/src/index.ts"]
-    }
-  },
-  "include": ["src/**/*.ts"]
-}

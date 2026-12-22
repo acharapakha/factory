@@ -1,0 +1,14 @@
+{
+  "name": "@fixture/contracts",
+  "private": true,
+  "sourceOnlyFixture": true,
+  "exports": {
+    "./kernel": {
+      "types": "./kernel/src/index.ts",
+      "import": "./kernel/src/runtime.ts"
+    }
+  },
+  "dependencies": {
+    "pg": "^8.0.0"
+  }
+}

@@ -15,8 +15,8 @@
   },
   "dependencies": {
     "@acharapakha/factory-contracts": "workspace:*",
-    "@acharapakha/factory-domain-releases": "workspace:*",
-    "@acharapakha/factory-platform-fault-hook": "workspace:*",
+    "@acharapakha/factory-domain": "workspace:*",
+    "@acharapakha/factory-platform": "workspace:*",
     "@acharapakha/factory-ports": "workspace:*"
   }
 }

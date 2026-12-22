@@ -19,7 +19,7 @@ function run(args: readonly string[]) {
 function copyOfPackage(): string {
   const dir = mkdtempSync(join(tmpdir(), "contracts-"));
   cpSync(join(PACKAGE, "package.json"), join(dir, "package.json"));
-  cpSync(join(PACKAGE, "src"), join(dir, "src"), { recursive: true });
+  for (const folder of ["src", "kernel/src"]) cpSync(join(PACKAGE, folder), join(dir, folder), { recursive: true });
   return dir;
 }
 

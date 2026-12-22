@@ -42,7 +42,7 @@ import {
   type Targets,
   under,
   unmaskedTree,
-} from "../../packages/connector-container-docker/tests/sandbox-profile.ts";
+} from "../../packages/connectors/container-docker/tests/sandbox-profile.ts";
 
 const validateProfile = new Ajv2020({ allErrors: true, strict: true, ownProperties: true }).compile<Profile>(
   JSON.parse(readFileSync(join(imagesDir, "sandbox-base", "profile.schema.json"), "utf8")),

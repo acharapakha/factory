@@ -1,4 +1,4 @@
-# Generated from domain-work/machines/stage_traversal.machine.json by contracts generate.
+# Generated from domain/work/machines/stage_traversal.machine.json by contracts generate.
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:work:StageStatus:1
 title: StageStatus
