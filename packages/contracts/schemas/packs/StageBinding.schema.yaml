@@ -1,0 +1,57 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:packs:StageBinding:1
+title: StageBinding
+description: Execution roles, checks and permitted effects for one stage of a work definition.
+type: object
+additionalProperties: false
+required:
+  - stageId
+  - primaryRole
+  - allowedDetourRoles
+  - parallelism
+  - gates
+  - hostedCiPolicy
+  - skills
+  - tools
+  - permittedEffectClasses
+properties:
+  stageId: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  primaryRole: { type: string, enum: [lead, researcher, architect, validator, communicator] }
+  allowedDetourRoles:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { type: string, enum: [lead, researcher, architect, validator, communicator] }
+  parallelism: { type: string, enum: [single, fan_out] }
+  gates:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items:
+      type: string
+      enum: [intake_readiness, local_checks, hosted_ci, validator, quorum, check_in, ship_gate, human_checkpoint]
+  hostedCiPolicy: { type: string, enum: [none, untainted_or_restricted_runner, after_ship_approval] }
+  skills:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }
+  tools:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  permittedEffectClasses:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  checkInTriggers:
+    type: object
+    additionalProperties: false
+    required: [everyTurns, everyMinutes, sameFailureRepeats, spendPercent]
+    properties:
+      everyTurns: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      everyMinutes: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      sameFailureRepeats: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      spendPercent: { type: integer, minimum: 1, maximum: 9007199254740991 }

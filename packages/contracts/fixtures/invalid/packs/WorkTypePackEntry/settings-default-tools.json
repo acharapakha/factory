@@ -1,0 +1,78 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "schemaVersion": 1,
+    "description": "Review a change.",
+    "definition": {
+      "schemaVersion": 1,
+      "typeId": "review",
+      "version": "1.0.0",
+      "initialStage": "review",
+      "stages": [
+        {
+          "stageId": "review"
+        }
+      ],
+      "edges": [
+        {
+          "edgeId": "finish",
+          "from": "review",
+          "onOutcome": "passed",
+          "to": {
+            "variant": "terminate",
+            "outcomeId": "done"
+          }
+        }
+      ],
+      "requiredOutputs": [],
+      "humanCheckpoints": [],
+      "permittedEffectClasses": [],
+      "completionPredicates": [],
+      "terminationOutcomes": [
+        {
+          "outcomeId": "done",
+          "successful": true
+        }
+      ],
+      "linkedAdmissionRules": [],
+      "lineageRules": {
+        "maximumDepth": 0
+      },
+      "limits": {
+        "maxTransitions": 1
+      }
+    },
+    "verificationLevel": "full",
+    "humanInteraction": "gated",
+    "mergePolicy": "forbidden",
+    "defaultBudget": {
+      "softTokenBudget": 10,
+      "warnPercent": [50, 100, 200],
+      "maxDurationMs": 1000
+    },
+    "workTypeSkills": [],
+    "workTypeTools": [],
+    "stageBindings": [
+      {
+        "stageId": "review",
+        "primaryRole": "validator",
+        "allowedDetourRoles": [],
+        "parallelism": "single",
+        "gates": ["validator"],
+        "hostedCiPolicy": "none",
+        "skills": [],
+        "tools": [],
+        "permittedEffectClasses": [],
+        "checkInTriggers": {
+          "everyTurns": 2,
+          "everyMinutes": 3,
+          "sameFailureRepeats": 2,
+          "spendPercent": 100
+        }
+      }
+    ],
+    "settingsDefaults": {
+      "session.tools": ["lease_force_release"]
+    }
+  }
+}
