@@ -23,6 +23,7 @@ const VERSIONS = "urn:factory:bootstrap:VersionsResponse:1";
 const PROBLEM = "urn:factory:common:Problem:1";
 const CORE = "urn:factory:bootstrap:BootstrapProblem:1";
 const SDK = `${DOCUMENTS}/sdk.ts`;
+const OPERATIONS = `${DOCUMENTS}/operations.ts`;
 
 // Mirrors operations.schema.json. A write's input is the payload without its command envelope.
 export interface Operation {
@@ -342,6 +343,18 @@ function build(root: string, report: (line: string) => void = () => {}) {
     } else documents.set(file, formatJson(doc, file));
   }
   documents.set(SDK, formatText(renderSdk(served, schemas), SDK));
+  const operations = served
+    .map(({ operationId, method, path, scope, status }) => ({ operationId, method, path, scope, status }))
+    .sort((a, b) => (a.operationId < b.operationId ? -1 : 1));
+  documents.set(
+    OPERATIONS,
+    formatText(
+      `// Generated from http/operations.yaml. Do not edit.
+export const operations = ${JSON.stringify(operations)} as const;
+export type HttpOperation = (typeof operations)[number];`,
+      OPERATIONS,
+    ),
+  );
   return { findings, documents };
 }
 

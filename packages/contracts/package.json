@@ -9,7 +9,8 @@
     ".": "./src/index.ts",
     "./temporal": "./src/temporal.ts",
     "./sdk": "./src/sdk.ts",
-    "./digest": "./src/digest.ts"
+    "./digest": "./src/digest.ts",
+    "./operations": "./src/operations.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
