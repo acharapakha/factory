@@ -72,8 +72,16 @@ const OWNER_KINDS: ReadonlySet<string> = new Set(["owner_channel", "owner_verifi
 
 function untrustedAtIngest(p: Provenance, trust: TrustSources, cfg: TaintConfig): boolean {
   if (OWNER_KINDS.has(p.sourceKind)) {
-    const proven = p.authorshipProofRef !== undefined && p.producer.kind === "human";
-    return !(proven && trust.includes(p.producer.actorId));
+    // Proof is per revision of one object, from the account itself: a relayed producer proves nothing.
+    const { producer } = p;
+    const proven =
+      p.authorshipProofRef !== undefined &&
+      p.sourceObjectId !== undefined &&
+      p.sourceRevision !== undefined &&
+      producer.kind === "human" &&
+      producer.via === undefined &&
+      producer.onBehalfOf === undefined;
+    return !(proven && trust.includes(producer.actorId));
   }
   if (p.sourceKind === "dependency") return cfg.pinnedDependencies !== "trusted";
   // Factory-written content carries the labels of the context that wrote it, already in `p.labels`.
@@ -120,35 +128,51 @@ export function capabilitiesToRevoke(ctx: ContextFacts): readonly CapabilityId[]
 }
 
 /**
- * A release counts only for the exact copy at its exact destination and audience. When the destination's facts
- * were checked (`factsRevision`, `checkedAt`) does not change where it is; every other field must match.
+ * The destination fields a release is bound to: every field except when its facts were checked (`factsRevision`,
+ * `checkedAt`), which does not change where it is.
  */
+const BOUND = [
+  "effectClass",
+  "connectorInstanceId",
+  "targetRef",
+  "audience",
+  "reach",
+  "shipping",
+  "triggersExecutor",
+] as const satisfies readonly (keyof Destination)[];
+/** A field added to `Destination` fails typecheck here until it is bound above or named as unbound. */
+type Unlisted = Exclude<keyof Destination, (typeof BOUND)[number] | "factsRevision" | "checkedAt">;
+const everyFieldDecided: [Unlisted] extends [never] ? true : never = true;
+
+/** A release counts only for the exact copy at its exact destination and audience. */
 function releaseHonoured(released: ReleasedCopy): boolean {
   const { receipt, payloadDigest, destination: at } = released;
   const bound = receipt.destination;
   return (
+    everyFieldDecided &&
     receipt.payloadDigest === payloadDigest &&
     receipt.audience === bound.audience &&
-    bound.audience === at.audience &&
-    bound.targetRef === at.targetRef &&
-    bound.effectClass === at.effectClass &&
-    bound.connectorInstanceId === at.connectorInstanceId &&
-    bound.reach === at.reach &&
-    bound.shipping === at.shipping &&
-    bound.triggersExecutor === at.triggersExecutor
+    BOUND.every((field) => bound[field] === at[field])
   );
 }
 
 /**
  * The one check every path from stored content to a context goes through. It computes the recipient's labels
  * after the read and, if they would be U and S while it holds discretionary egress, strips that egress. A released
- * copy at its exact destination and audience does not make the recipient S; it never clears U. The enforcer
+ * copy at its exact destination and audience does not make the recipient S; it never clears U. `content` is the
+ * labels of the copy being delivered; `access` is any sensitive grant the read itself resolves (a restricted
+ * artifact reference). The enforcer
  * revokes, then commits `after.labels`, then returns the content; if either step fails it refuses the read.
  */
-export function presentationCheck(recipient: ContextFacts, content: Labels, released?: ReleasedCopy): Presentation {
+export function presentationCheck(
+  recipient: ContextFacts,
+  content: Labels,
+  released?: ReleasedCopy,
+  access: AccessGrants = { sensitive: [] },
+): Presentation {
   const received =
     released !== undefined && releaseHonoured(released) ? { ...content, sensitive: false, sSources: [] } : content;
-  const after = contextAfterReceive(recipient, received, { sensitive: [] });
+  const after = contextAfterReceive(recipient, received, access);
   const revoke = capabilitiesToRevoke(after);
   if (revoke.length === 0) return { kind: "present", after };
   return { kind: "strip", revoke, after: { ...after, discretionaryEgress: [] } };

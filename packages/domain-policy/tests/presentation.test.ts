@@ -26,46 +26,61 @@ const breaksI1 = (c: ContextFacts): boolean =>
 
 const withoutS = (l: Labels): Labels => ({ ...l, sensitive: false, sSources: [] });
 
-function check(recipient: ContextFacts, content: Labels, release: ReleaseCase | undefined): Presentation {
-  if (release === undefined) return presentationCheck(recipient, content);
-  return presentationCheck(recipient, content, { receipt: RECEIPT, ...RELEASE_CASES[release] });
+const GRANTS: readonly (readonly string[])[] = [[], ["grant-9"]];
+
+function check(
+  recipient: ContextFacts,
+  content: Labels,
+  release: ReleaseCase | undefined,
+  grants: readonly string[],
+): Presentation {
+  const released = release === undefined ? undefined : { receipt: RECEIPT, ...RELEASE_CASES[release] };
+  return presentationCheck(recipient, content, released, { sensitive: grants });
 }
 
-test("presentationCheck is exhaustive over labels × egress × released-match, and never breaks I1", () => {
+test("presentationCheck is exhaustive over labels × egress × released-match × access, and never breaks I1", () => {
   let cases = 0;
   for (const before of ALL_LABELS)
     for (const content of ALL_LABELS)
       for (const egress of EGRESS)
-        for (const release of RELEASES) {
-          cases++;
-          const at = JSON.stringify({ before, content, egress, release });
-          const recipient: ContextFacts = { labels: before, discretionaryEgress: egress };
-          const result = check(recipient, content, release);
-          const honoured = release !== undefined && HONOURED.has(release);
-          const received = honoured ? withoutS(content) : content;
+        for (const release of RELEASES)
+          for (const grants of GRANTS) {
+            cases++;
+            const at = JSON.stringify({ before, content, egress, release, grants });
+            const recipient: ContextFacts = { labels: before, discretionaryEgress: egress };
+            const result = check(recipient, content, release, grants);
+            const honoured = release !== undefined && HONOURED.has(release);
+            const granted: Labels = {
+              untrusted: false,
+              sensitive: grants.length > 0,
+              uSources: [],
+              sSources: [...grants],
+            };
+            const received = joinLabels(honoured ? withoutS(content) : content, granted);
 
-          // L3: the recipient joins what it received; a release removes only S, and only at its destination.
-          assert.deepEqual(result.after.labels, joinLabels(before, received), at);
-          assert.ok(covers(result.after.labels, before), `lowered the recipient: ${at}`);
-          assert.equal(
-            result.after.labels.untrusted,
-            before.untrusted || content.untrusted,
-            `U is never released: ${at}`,
-          );
-          assert.ok(!breaksI1(result.after), `I1 broken: ${at}`);
+            // L3: the recipient joins what it received and any sensitive access the read resolves; a release removes
+            // only the copy's S, and only at its destination.
+            assert.deepEqual(result.after.labels, joinLabels(before, received), at);
+            assert.ok(covers(result.after.labels, before), `lowered the recipient: ${at}`);
+            assert.equal(
+              result.after.labels.untrusted,
+              before.untrusted || content.untrusted,
+              `U is never released: ${at}`,
+            );
+            assert.ok(!breaksI1(result.after), `I1 broken: ${at}`);
 
-          const needsRevoke = result.after.labels.untrusted && result.after.labels.sensitive && egress.length > 0;
-          if (needsRevoke) {
-            assert.equal(result.kind, "strip", at);
-            assert.ok(result.kind === "strip");
-            assert.deepEqual(result.revoke, egress, `revokes every discretionary capability: ${at}`);
-            assert.deepEqual(result.after.discretionaryEgress, [], at);
-          } else {
-            assert.equal(result.kind, "present", `no needless revocation: ${at}`);
-            assert.deepEqual(result.after.discretionaryEgress, egress, at);
+            const needsRevoke = result.after.labels.untrusted && result.after.labels.sensitive && egress.length > 0;
+            if (needsRevoke) {
+              assert.equal(result.kind, "strip", at);
+              assert.ok(result.kind === "strip");
+              assert.deepEqual(result.revoke, egress, `revokes every discretionary capability: ${at}`);
+              assert.deepEqual(result.after.discretionaryEgress, [], at);
+            } else {
+              assert.equal(result.kind, "present", `no needless revocation: ${at}`);
+              assert.deepEqual(result.after.discretionaryEgress, egress, at);
+            }
           }
-        }
-  assert.equal(cases, 16 * 16 * EGRESS.length * RELEASES.length);
+  assert.equal(cases, 16 * 16 * EGRESS.length * RELEASES.length * GRANTS.length);
 });
 
 test("S content reaching a U researcher with egress: egress is revoked first, unless it is the released copy", () => {
@@ -99,4 +114,16 @@ test("a released copy still carries U, and a researcher sensitive by access lose
   const result = presentationCheck(misprovisioned, US, { receipt: RECEIPT, ...RELEASE_CASES.exact });
   assert.equal(result.kind, "strip");
   assert.deepEqual(result.after.labels, US);
+});
+
+test("a sensitive grant the read resolves makes the recipient S, even for a released copy", () => {
+  const researcher: ContextFacts = { labels: U, discretionaryEgress: ["web_fetch"] };
+  const result = presentationCheck(
+    researcher,
+    U,
+    { receipt: RECEIPT, ...RELEASE_CASES.exact },
+    { sensitive: ["art-1"] },
+  );
+  assert.equal(result.kind, "strip");
+  assert.deepEqual(result.after.labels.sSources, ["art-1"]);
 });

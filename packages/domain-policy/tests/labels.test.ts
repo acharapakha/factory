@@ -66,16 +66,20 @@ const TRUST = ["acct-owner"];
 
 test("labelOnIngest: only an owner-authored revision with proof from a trusted account is not untrusted", () => {
   for (const sourceKind of ["owner_channel", "owner_verified_tracker"]) {
-    const proven = provenance({ sourceKind, authorshipProofRef: "proof-1" });
-    assert.equal(labelOnIngest(proven, TRUST, STRICT).untrusted, false, `${sourceKind} with proof`);
+    const revision = { sourceKind, authorshipProofRef: "proof-1", sourceObjectId: "issue-1", sourceRevision: "rev-1" };
+    const owner = { instanceId: "inst-1", actorId: "acct-owner", kind: "human" } as const;
+    assert.equal(labelOnIngest(provenance(revision), TRUST, STRICT).untrusted, false, `${sourceKind} with proof`);
+    const { authorshipProofRef: _p, ...noProof } = revision;
+    const { sourceObjectId: _o, ...noObject } = revision;
+    const { sourceRevision: _r, ...noRevision } = revision;
     const refused = {
-      "no proof": provenance({ sourceKind }),
-      "account not trusted": provenance({ sourceKind, authorshipProofRef: "proof-1" }),
-      "not a human": provenance({
-        sourceKind,
-        authorshipProofRef: "proof-1",
-        producer: { instanceId: "inst-1", actorId: "acct-owner", kind: "connector" },
-      }),
+      "no proof": provenance(noProof),
+      "no source object": provenance(noObject),
+      "no source revision": provenance(noRevision),
+      "account not trusted": provenance(revision),
+      "not a human": provenance({ ...revision, producer: { ...owner, kind: "connector" } }),
+      "relayed via another actor": provenance({ ...revision, producer: { ...owner, via: "bot-1" } }),
+      "on behalf of another actor": provenance({ ...revision, producer: { ...owner, onBehalfOf: "acct-other" } }),
     };
     for (const [why, p] of Object.entries(refused)) {
       const trust = why === "account not trusted" ? ["acct-other"] : TRUST;
@@ -122,7 +126,14 @@ test("labelOnIngest never lowers the labels the provenance already carries", () 
   const lenient: TaintConfig = { pinnedDependencies: "trusted", publicSources: ["conn-1"] };
   for (const sourceKind of kinds)
     for (const labels of ALL_LABELS) {
-      const p = provenance({ sourceKind, labels, authorshipProofRef: "proof-1", connectorInstanceId: "conn-1" });
+      const p = provenance({
+        sourceKind,
+        labels,
+        authorshipProofRef: "proof-1",
+        sourceObjectId: "issue-1",
+        sourceRevision: "rev-1",
+        connectorInstanceId: "conn-1",
+      });
       assert.ok(covers(labelOnIngest(p, TRUST, lenient), labels), `${sourceKind} lowered ${JSON.stringify(labels)}`);
     }
 });

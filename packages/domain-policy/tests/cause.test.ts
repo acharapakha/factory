@@ -1,3 +1,4 @@
+// causeOf classifies why an item is untrusted for the taint-cost measurement: one class per single kind, else mixed.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { causeOf, type UntrustedCause } from "../src/index.ts";
