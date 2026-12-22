@@ -6,7 +6,7 @@ description: >-
   verification hold deadline and non-secret access handle reference.
 type: object
 additionalProperties: false
-required: [leaseId, resourceIds, leaseGeneration, state, updatedAt]
+required: [leaseId, resourceIds, leaseGeneration, state, queueDepth, updatedAt]
 properties:
   leaseId: { $ref: "urn:factory:common:Id:1" }
   resourceIds:

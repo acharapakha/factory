@@ -56,6 +56,8 @@ export const RULES = [
   "tool-privileged",
   "lease-wait-cycle-denial",
   "lease-generation-advances",
+  "lease-release-input",
+  "lease-release-outcomes-disjoint",
   "correction-chain",
   ...WORK_RULES,
 ] as const;
@@ -732,6 +734,110 @@ function leaseGenerationAdvances(node: Readonly<Record<string, unknown>>, path: 
   return out;
 }
 
+/**
+ * A lease release activity input names what each reason releases, pairs leaseId with leaseGeneration
+ * (both or neither), requires verificationRef on verification_done and declared verification holds,
+ * and allows stageDeclaresHold/holdMaxMs only on run_enters_wait.
+ */
+function leaseReleaseInput(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (typeof node.reason !== "string" || typeof node.stageDeclaresHold !== "boolean") return [];
+  const out: RuleViolation[] = [];
+  const fail = (what: string): void => {
+    out.push({ rule: "lease-release-input", path, what });
+  };
+
+  const hasRun = typeof node.runId === "string";
+  const hasAssignment = typeof node.assignmentId === "string";
+  const hasLeaseId = typeof node.leaseId === "string";
+  const hasLeaseGeneration = typeof node.leaseGeneration === "number";
+  const hasVerificationRef = typeof node.verificationRef === "string";
+
+  if (hasLeaseId !== hasLeaseGeneration) {
+    fail("targeted lease release must carry leaseId and leaseGeneration together (both or neither)");
+  }
+
+  if (node.stageDeclaresHold) {
+    if (node.reason !== "run_enters_wait") {
+      fail(`stageDeclaresHold may be true only for run_enters_wait, not ${node.reason}`);
+    }
+    if (!hasVerificationRef) {
+      fail("stageDeclaresHold true requires verificationRef");
+    }
+    if (!hasRun || !hasAssignment) {
+      fail("stageDeclaresHold true requires both runId and assignmentId");
+    }
+  } else if (node.holdMaxMs !== undefined) {
+    fail("holdMaxMs is allowed only when stageDeclaresHold is true");
+  }
+
+  switch (node.reason) {
+    case "run_enters_wait":
+      if (!hasRun && !hasAssignment) {
+        fail("run_enters_wait must carry runId or assignmentId");
+      }
+      break;
+    case "holder_fenced":
+    case "run_ended":
+      if (!hasRun) {
+        fail(`${node.reason} must carry runId`);
+      }
+      break;
+    case "verification_done":
+      if (!hasVerificationRef) {
+        fail("verification_done must carry verificationRef");
+      }
+      break;
+    case "holder_released":
+      if (!hasLeaseId || !hasLeaseGeneration) {
+        fail("holder_released must carry both leaseId and leaseGeneration");
+      }
+      break;
+    case "task_cancelled":
+      if (!hasAssignment) {
+        fail("task_cancelled must carry assignmentId");
+      }
+      break;
+    default:
+      break;
+  }
+
+  return out;
+}
+
+/** The three mutually exclusive lease outcome lists on a LeaseReleaseDisposition. */
+const LEASE_RELEASE_OUTCOME_LISTS = [
+  "releasedLeaseIds",
+  "alreadyReleasedLeaseIds",
+  "heldForVerificationLeaseIds",
+] as const;
+
+/**
+ * A single lease may appear in at most one outcome list of a LeaseReleaseDisposition
+ * (releasedLeaseIds, alreadyReleasedLeaseIds, heldForVerificationLeaseIds).
+ */
+function leaseReleaseOutcomesDisjoint(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!LEASE_RELEASE_OUTCOME_LISTS.every((k) => Array.isArray(node[k]))) return [];
+  const out: RuleViolation[] = [];
+  const seen = new Map<string, string>();
+  for (const listName of LEASE_RELEASE_OUTCOME_LISTS) {
+    const list = node[listName] as readonly unknown[];
+    list.forEach((entry, i) => {
+      if (typeof entry !== "string") return;
+      const earlier = seen.get(entry);
+      if (earlier !== undefined && earlier !== listName) {
+        out.push({
+          rule: "lease-release-outcomes-disjoint",
+          path: `${path}/${listName}/${i}`,
+          what: `lease ${entry} appears in both ${earlier} and ${listName}`,
+        });
+      } else if (earlier === undefined) {
+        seen.set(entry, listName);
+      }
+    });
+  }
+  return out;
+}
+
 /** Within one run, the later fence has a higher generation; generations of different runs have no order. */
 function fenceAdvances(
   earlier: Readonly<Record<string, unknown>>,
@@ -1316,6 +1422,8 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...toolPrivileged(node, path),
       ...leaseWaitCycleDenial(node, path),
       ...leaseGenerationAdvances(node, path),
+      ...leaseReleaseInput(node, path),
+      ...leaseReleaseOutcomesDisjoint(node, path),
       ...workRules(node, path, context.meter),
     ]) {
       out.push(violation);

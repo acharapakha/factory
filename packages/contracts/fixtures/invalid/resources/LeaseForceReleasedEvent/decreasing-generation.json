@@ -1,0 +1,11 @@
+{
+  "rejectedBy": "lease-generation-advances",
+  "value": {
+    "leaseId": "lease-1",
+    "resourceIds": ["res-1"],
+    "previousGeneration": 7,
+    "leaseGeneration": 6,
+    "resetAttemptId": "550e8400-e29b-41d4-a716-446655440000",
+    "reason": "verified staging environment cleaned manually"
+  }
+}

@@ -28,6 +28,7 @@ import {
   validateLeaseQueuedEvent,
   validateLeaseQueuePositionInput,
   validateLeaseReleaseActivityInput,
+  validateLeaseReleaseDisposition,
   validateLeaseReleaseInput,
   validateLeaseReleasePendingEvent,
   validateLeaseRenewedEvent,
@@ -303,20 +304,23 @@ test("wait_cycle requires itemId and denialEvidenceId in LeaseDeniedSignal and L
 });
 
 // Why: resource registration admits only control-side registered hooks with bounded args/attributes
-// and forbids raw command keys.
-test("HookSpec and ResourceRegisterInput restrict hooks to control side, bound maps and reject raw commands", () => {
+// and excludes authority keys; provider-specific argument validation belongs to the registering side,
+// not a wire-schema key denylist.
+test("HookSpec and ResourceRegisterInput restrict hooks to control side, exclude authority keys and bound maps", () => {
   const validHook = readValidFixture("resources", "HookSpec") as Record<string, unknown>;
   assert.equal(validateHookSpec(validHook), true);
 
   assert.equal(validateHookSpec({ ...validHook, executionSite: "host" }), false, "host executionSite must be rejected");
-
-  for (const forbiddenKey of ["command", "cmd", "shell", "script", "hookCmd", "exec", "entrypoint"]) {
-    assert.equal(
-      validateHookSpec({ ...validHook, args: { [forbiddenKey]: "sh -c whoami" } }),
-      false,
-      `raw command arg key ${forbiddenKey} must be rejected`,
-    );
-  }
+  assert.equal(
+    validateHookSpec({ ...validHook, args: { projectId: "proj-1" } }),
+    false,
+    "authority key in HookSpec.args must be rejected",
+  );
+  assert.equal(
+    validateHookSpec({ ...validHook, args: { command: "reset-db" } }),
+    true,
+    "non-authority arg names stay allowed at the wire layer; the registering side validates against the provider definition",
+  );
 
   const tooManyArgs = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`arg_${i}`, "ok"]));
   assert.equal(
@@ -358,6 +362,11 @@ test("reset verification and force-release enforce strict generation advance and
     "reset with enforcedMinGeneration equal to leaseGeneration must be rejected",
   );
   assert.equal(
+    accepted(validateLeaseResetVerifiedEvent, { ...resetBase, leaseGeneration: 7, enforcedMinGeneration: 6 }),
+    false,
+    "reset with enforcedMinGeneration less than leaseGeneration (7 to 6) must be rejected",
+  );
+  assert.equal(
     accepted(validateLeaseResetVerifiedEvent, { ...resetBase, accessRevoked: false }),
     false,
     "reset with accessRevoked false must be rejected",
@@ -376,14 +385,35 @@ test("reset verification and force-release enforce strict generation advance and
     false,
     "force-release with leaseGeneration equal to previousGeneration must be rejected",
   );
+  assert.equal(
+    accepted(validateLeaseForceReleasedEvent, { ...forceBase, previousGeneration: 7, leaseGeneration: 6 }),
+    false,
+    "force-release with leaseGeneration less than previousGeneration (7 to 6) must be rejected",
+  );
 });
 
-// Why: lease listings report nonnegative queue depth alongside lease state and holder metadata.
-test("LeaseStatus accepts nonnegative queueDepth and rejects negative values", () => {
+// Why: lease listings require nonnegative queue depth alongside lease state and holder metadata.
+test("LeaseStatus and LeasePage require nonnegative queueDepth and reject omission or negative values", () => {
   const statusBase = readValidFixture("tools", "LeaseStatus") as Record<string, unknown>;
   assert.equal(validateLeaseStatus({ ...statusBase, queueDepth: 0 }), true);
   assert.equal(validateLeaseStatus({ ...statusBase, queueDepth: 3 }), true);
   assert.equal(validateLeaseStatus({ ...statusBase, queueDepth: -1 }), false);
+  const { queueDepth: _omitStatus, ...statusWithoutQueueDepth } = statusBase;
+  assert.equal(validateLeaseStatus(statusWithoutQueueDepth), false, "LeaseStatus omitting queueDepth must be rejected");
+
+  const pageBase = readValidFixture("tools", "LeasePage") as { readonly items: readonly Record<string, unknown>[] };
+  assert.equal(validateLeasePage(pageBase), true, "valid LeasePage fixture must pass");
+  const [firstItem] = pageBase.items;
+  assert.ok(
+    firstItem !== undefined && Object.hasOwn(firstItem, "queueDepth"),
+    "LeasePage fixture must include queueDepth",
+  );
+  const { queueDepth: _omitItem, ...itemWithoutQueueDepth } = firstItem;
+  assert.equal(
+    validateLeasePage({ items: [itemWithoutQueueDepth] }),
+    false,
+    "LeasePage listing item omitting queueDepth must be rejected",
+  );
 });
 
 // Why: every resource and lease lifecycle transition emits a typed fact event; all 19 must be
@@ -408,90 +438,73 @@ test("all 19 resource and lease fact events are published and reject wrong value
   const eventCases: readonly {
     readonly shape: string;
     readonly validate: (input: unknown) => boolean;
-    readonly mutate: (valid: Record<string, unknown>) => Record<string, unknown>;
+    readonly patch: Readonly<Record<string, unknown>>;
   }[] = [
-    {
-      shape: "ResourceRegisteredEvent",
-      validate: validateResourceRegisteredEvent,
-      mutate: (v) => ({ ...v, capacity: 0 }),
-    },
+    { shape: "ResourceRegisteredEvent", validate: validateResourceRegisteredEvent, patch: { capacity: 0 } },
     {
       shape: "ResourceRegistrationFailedEvent",
       validate: validateResourceRegistrationFailedEvent,
-      mutate: (v) => ({ ...v, reason: "" }),
+      patch: { reasonCode: "BAD CODE" },
     },
     {
       shape: "ResourceHealthChangedEvent",
       validate: validateResourceHealthChangedEvent,
-      mutate: (v) => ({ ...v, toStatus: "retired" }),
+      patch: { status: "retired" },
     },
-    {
-      shape: "ResourceDrainingEvent",
-      validate: validateResourceDrainingEvent,
-      mutate: (v) => ({ ...v, activeLeaseCount: 0 }),
-    },
-    { shape: "ResourceRetiredEvent", validate: validateResourceRetiredEvent, mutate: (v) => ({ ...v, reason: "" }) },
-    { shape: "LeaseQueuedEvent", validate: validateLeaseQueuedEvent, mutate: (v) => ({ ...v, position: 0 }) },
-    {
-      shape: "LeaseDeniedEvent",
-      validate: validateLeaseDeniedEvent,
-      mutate: (v) => ({ ...v, reasonCode: "BAD CODE" }),
-    },
+    { shape: "ResourceDrainingEvent", validate: validateResourceDrainingEvent, patch: { activeLeaseCount: 0 } },
+    { shape: "ResourceRetiredEvent", validate: validateResourceRetiredEvent, patch: { reason: "" } },
+    { shape: "LeaseQueuedEvent", validate: validateLeaseQueuedEvent, patch: { position: 0 } },
+    { shape: "LeaseDeniedEvent", validate: validateLeaseDeniedEvent, patch: { reasonCode: "BAD CODE" } },
     {
       shape: "LeaseQueueCancelledEvent",
       validate: validateLeaseQueueCancelledEvent,
-      mutate: (v) => ({ ...v, reason: "unknown" }),
+      patch: { reasonCode: "BAD CODE" },
     },
-    { shape: "LeaseGrantedEvent", validate: validateLeaseGrantedEvent, mutate: (v) => ({ ...v, leaseGeneration: 0 }) },
-    { shape: "LeaseRenewedEvent", validate: validateLeaseRenewedEvent, mutate: (v) => ({ ...v, leaseGeneration: 0 }) },
-    { shape: "LeaseExpiredEvent", validate: validateLeaseExpiredEvent, mutate: (v) => ({ ...v, leaseGeneration: 0 }) },
-    {
-      shape: "LeaseHolderFencedEvent",
-      validate: validateLeaseHolderFencedEvent,
-      mutate: (v) => ({ ...v, leaseGeneration: 0 }),
-    },
+    { shape: "LeaseGrantedEvent", validate: validateLeaseGrantedEvent, patch: { leaseGeneration: 0 } },
+    { shape: "LeaseRenewedEvent", validate: validateLeaseRenewedEvent, patch: { leaseGeneration: 0 } },
+    { shape: "LeaseExpiredEvent", validate: validateLeaseExpiredEvent, patch: { leaseGeneration: 0 } },
+    { shape: "LeaseHolderFencedEvent", validate: validateLeaseHolderFencedEvent, patch: { leaseGeneration: 0 } },
     {
       shape: "LeaseReleasePendingEvent",
       validate: validateLeaseReleasePendingEvent,
-      mutate: (v) => ({ ...v, releaseReason: "unknown" }),
+      patch: { releaseReason: "unknown" },
     },
     {
       shape: "LeaseVerificationHoldStartedEvent",
       validate: validateLeaseVerificationHoldStartedEvent,
-      mutate: (v) => ({ ...v, leaseGeneration: 0 }),
+      patch: { leaseGeneration: 0 },
     },
     {
       shape: "LeaseVerificationHoldExtendedEvent",
       validate: validateLeaseVerificationHoldExtendedEvent,
-      mutate: (v) => ({ ...v, leaseGeneration: 0 }),
+      patch: { leaseGeneration: 0 },
     },
     {
       shape: "LeaseVerificationHoldExpiredEvent",
       validate: validateLeaseVerificationHoldExpiredEvent,
-      mutate: (v) => ({ ...v, leaseGeneration: 0 }),
+      patch: { leaseGeneration: 0 },
     },
     {
       shape: "LeaseResetVerifiedEvent",
       validate: validateLeaseResetVerifiedEvent,
-      mutate: (v) => ({ ...v, leaseGeneration: 7, enforcedMinGeneration: 7 }),
+      patch: { leaseGeneration: 7, enforcedMinGeneration: 6 },
     },
-    {
-      shape: "LeaseQuarantinedEvent",
-      validate: validateLeaseQuarantinedEvent,
-      mutate: (v) => ({ ...v, failureReason: "" }),
-    },
+    { shape: "LeaseQuarantinedEvent", validate: validateLeaseQuarantinedEvent, patch: { failureReason: "" } },
     {
       shape: "LeaseForceReleasedEvent",
       validate: validateLeaseForceReleasedEvent,
-      mutate: (v) => ({ ...v, previousGeneration: 7, leaseGeneration: 7 }),
+      patch: { previousGeneration: 7, leaseGeneration: 6 },
     },
   ];
 
   assert.equal(eventCases.length, 19);
-  for (const { shape, validate, mutate } of eventCases) {
+  for (const { shape, validate, patch } of eventCases) {
     const valid = readValidFixture("resources", shape) as Record<string, unknown>;
     assert.equal(accepted(validate, valid), true, `${shape} valid fixture must pass`);
-    assert.equal(accepted(validate, mutate(valid)), false, `${shape} invalid mutation must fail`);
+    for (const key of Object.keys(patch)) {
+      assert.ok(Object.hasOwn(valid, key), `${shape} valid fixture must have field ${key} before mutating it`);
+    }
+    assert.equal(accepted(validate, { ...valid, ...patch }), false, `${shape} invalid mutation must fail`);
   }
 });
 
@@ -634,8 +647,129 @@ test("Temporal declarations reconcile lease activities and signals with WorkItem
   assert.ok("pipeline.leaseDenied.v1" in signals);
 });
 
+// Why: lease.release.v1 must name what each reason releases, pair leaseId with leaseGeneration,
+// require verificationRef for verification_done and verification holds, and keep stageDeclaresHold required.
+test("LeaseReleaseActivityInput enforces reason-specific selectors, leaseId/leaseGeneration pairing and hold flags", () => {
+  const validInputs: readonly [string, Record<string, unknown>][] = [
+    ["run_enters_wait by runId", { runId: "run-1", reason: "run_enters_wait", stageDeclaresHold: false }],
+    [
+      "run_enters_wait by assignmentId",
+      { assignmentId: "asgn-1", reason: "run_enters_wait", stageDeclaresHold: false },
+    ],
+    [
+      "run_enters_wait with verification hold",
+      {
+        runId: "run-1",
+        assignmentId: "asgn-1",
+        reason: "run_enters_wait",
+        stageDeclaresHold: true,
+        verificationRef: "step-1",
+        holdMaxMs: 14400000,
+      },
+    ],
+    ["holder_fenced by runId", { runId: "run-1", reason: "holder_fenced", stageDeclaresHold: false }],
+    [
+      "run_ended with targeted lease pair",
+      { runId: "run-1", leaseId: "lease-1", leaseGeneration: 2, reason: "run_ended", stageDeclaresHold: false },
+    ],
+    [
+      "verification_done with verificationRef",
+      { verificationRef: "step-1", reason: "verification_done", stageDeclaresHold: false },
+    ],
+    [
+      "holder_released with leaseId and leaseGeneration",
+      { leaseId: "lease-1", leaseGeneration: 1, reason: "holder_released", stageDeclaresHold: false },
+    ],
+    ["task_cancelled by assignmentId", { assignmentId: "asgn-1", reason: "task_cancelled", stageDeclaresHold: false }],
+  ];
+  for (const [label, input] of validInputs) {
+    assert.equal(accepted(validateLeaseReleaseActivityInput, input), true, `${label} must be accepted`);
+  }
+
+  const invalidInputs: readonly [string, Record<string, unknown>][] = [
+    ["untargeted verification_done", { reason: "verification_done", stageDeclaresHold: false }],
+    ["verification_done missing stageDeclaresHold", { verificationRef: "step-1", reason: "verification_done" }],
+    [
+      "holder_released missing leaseGeneration",
+      { leaseId: "lease-1", reason: "holder_released", stageDeclaresHold: false },
+    ],
+    ["holder_released missing leaseId", { leaseGeneration: 1, reason: "holder_released", stageDeclaresHold: false }],
+    ["untargeted holder_released", { reason: "holder_released", stageDeclaresHold: false }],
+    ["untargeted run_enters_wait", { reason: "run_enters_wait", stageDeclaresHold: false }],
+    [
+      "verification hold missing verificationRef",
+      { runId: "run-1", assignmentId: "asgn-1", reason: "run_enters_wait", stageDeclaresHold: true },
+    ],
+    [
+      "verification hold missing runId",
+      { assignmentId: "asgn-1", verificationRef: "step-1", reason: "run_enters_wait", stageDeclaresHold: true },
+    ],
+    [
+      "verification hold missing assignmentId",
+      { runId: "run-1", verificationRef: "step-1", reason: "run_enters_wait", stageDeclaresHold: true },
+    ],
+    [
+      "stageDeclaresHold true on verification_done",
+      { verificationRef: "step-1", reason: "verification_done", stageDeclaresHold: true },
+    ],
+    [
+      "holdMaxMs without stageDeclaresHold",
+      { runId: "run-1", reason: "run_enters_wait", stageDeclaresHold: false, holdMaxMs: 1000 },
+    ],
+    ["untargeted holder_fenced", { reason: "holder_fenced", stageDeclaresHold: false }],
+    [
+      "holder_fenced with only assignmentId",
+      { assignmentId: "asgn-1", reason: "holder_fenced", stageDeclaresHold: false },
+    ],
+    ["untargeted run_ended", { reason: "run_ended", stageDeclaresHold: false }],
+    ["untargeted task_cancelled", { reason: "task_cancelled", stageDeclaresHold: false }],
+    [
+      "run_ended with leaseId but no leaseGeneration",
+      { runId: "run-1", leaseId: "lease-1", reason: "run_ended", stageDeclaresHold: false },
+    ],
+    [
+      "run_ended with leaseGeneration but no leaseId",
+      { runId: "run-1", leaseGeneration: 2, reason: "run_ended", stageDeclaresHold: false },
+    ],
+  ];
+  for (const [label, input] of invalidInputs) {
+    assert.equal(accepted(validateLeaseReleaseActivityInput, input), false, `${label} must be rejected`);
+  }
+});
+
+// Why: a single lease cannot appear in more than one outcome set of LeaseReleaseDisposition
+// (released, already released, held for verification), or the workflow sees contradictory outcomes.
+test("LeaseReleaseDisposition rejects a lease appearing in two outcome lists", () => {
+  const disjoint = {
+    releasedLeaseIds: ["lease-1"],
+    alreadyReleasedLeaseIds: ["lease-2"],
+    heldForVerificationLeaseIds: ["lease-3"],
+    cancelledRequestIds: ["req-1"],
+    quarantinedResourceIds: [],
+  };
+  assert.equal(accepted(validateLeaseReleaseDisposition, disjoint), true, "disjoint lease outcomes must be accepted");
+
+  const overlaps: readonly [string, Record<string, unknown>][] = [
+    [
+      "released and heldForVerification",
+      { ...disjoint, releasedLeaseIds: ["lease-1"], heldForVerificationLeaseIds: ["lease-1"] },
+    ],
+    [
+      "released and alreadyReleased",
+      { ...disjoint, releasedLeaseIds: ["lease-1"], alreadyReleasedLeaseIds: ["lease-1"] },
+    ],
+    [
+      "alreadyReleased and heldForVerification",
+      { ...disjoint, alreadyReleasedLeaseIds: ["lease-2"], heldForVerificationLeaseIds: ["lease-2"] },
+    ],
+  ];
+  for (const [label, disposition] of overlaps) {
+    assert.equal(accepted(validateLeaseReleaseDisposition, disposition), false, `${label} overlap must be rejected`);
+  }
+});
+
 // Why: implementActivity validates lease.release.v1 I/O against the finalized activity input and
-// disposition schemas so malformed release requests or results fail closed at the boundary.
+// disposition schemas and cross-field rules so malformed release requests or results fail closed at the boundary.
 test("implementActivity enforces finalized lease.release.v1 input and disposition shapes", async () => {
   const wrapped = implementActivity("lease.release.v1", async () => ({
     releasedLeaseIds: ["lease-1"],
@@ -666,5 +800,25 @@ test("implementActivity enforces finalized lease.release.v1 input and dispositio
   await assert.rejects(
     () => invokeRaw({ reason: "unknown_reason", stageDeclaresHold: false }),
     (err: unknown) => err instanceof ActivityContractError && err.code === "invalid_request",
+  );
+  await assert.rejects(
+    () => invokeRaw({ reason: "verification_done", stageDeclaresHold: false }),
+    (err: unknown) => err instanceof ActivityContractError && err.code === "invalid_request",
+  );
+  await assert.rejects(
+    () => invokeRaw({ leaseId: "lease-1", reason: "holder_released", stageDeclaresHold: false }),
+    (err: unknown) => err instanceof ActivityContractError && err.code === "invalid_request",
+  );
+
+  const contradictory = implementActivity("lease.release.v1", async () => ({
+    releasedLeaseIds: ["lease-1"],
+    alreadyReleasedLeaseIds: [],
+    heldForVerificationLeaseIds: ["lease-1"],
+    cancelledRequestIds: [],
+    quarantinedResourceIds: [],
+  }));
+  await assert.rejects(
+    () => contradictory.run(rawInput),
+    (err: unknown) => err instanceof ActivityContractError && err.code === "contract_violation",
   );
 });

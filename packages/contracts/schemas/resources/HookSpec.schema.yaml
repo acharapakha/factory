@@ -3,8 +3,8 @@ $id: urn:factory:resources:HookSpec:1
 title: HookSpec
 description: >-
   Reference to a provider-registered control-side resource lifecycle hook with declared reach, project-bound
-  target reference and bounded non-secret string arguments decided by the registered hook definition.
-  Arbitrary shell commands are not permitted.
+  target reference and bounded non-secret string arguments. The registering side validates arguments against
+  the provider's definition for hookId; arbitrary shell commands are not permitted.
 type: object
 additionalProperties: false
 required: [hookId, executionSite, targetRef, declaredReach, triggersExecutor, shipping]
@@ -18,12 +18,12 @@ properties:
   args:
     type: object
     description: >-
-      Bounded non-secret arguments validated against the registered hook definition named by hookId;
-      authority and raw command field names are excluded.
+      Bounded non-secret arguments; the registering side validates keys and values against the provider's
+      definition for hookId. Authority field names are excluded.
     maxProperties: 32
     x-factory-map:
       {
-        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals|command|cmd|shell|script|hookCmd|exec|entrypoint)$)[a-z][a-z0-9_.-]{0,63}$",
+        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[a-z][a-z0-9_.-]{0,63}$",
       }
     additionalProperties: { type: string, maxLength: 512 }
   timeoutMs: { type: integer, minimum: 1, maximum: 9007199254740991 }

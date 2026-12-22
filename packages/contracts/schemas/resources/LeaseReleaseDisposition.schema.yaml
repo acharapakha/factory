@@ -2,8 +2,8 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:resources:LeaseReleaseDisposition:1
 title: LeaseReleaseDisposition
 description: >-
-  Result of lease.release.v1: the sets of leases released, already released, transferred into verification
-  holds, queued requests cancelled and resources quarantined during release.
+  Result of lease.release.v1: pairwise-disjoint sets of leases released, already released and transferred
+  into verification holds, plus queued requests cancelled and resources quarantined during release.
 type: object
 additionalProperties: false
 required:

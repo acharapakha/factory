@@ -1,0 +1,7 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "verificationRef": "step-1",
+    "reason": "verification_done"
+  }
+}

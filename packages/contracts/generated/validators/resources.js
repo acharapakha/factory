@@ -16,7 +16,7 @@ const schema31 = {
   $id: "urn:factory:resources:HookSpec:1",
   title: "HookSpec",
   description:
-    "Reference to a provider-registered control-side resource lifecycle hook with declared reach, project-bound target reference and bounded non-secret string arguments decided by the registered hook definition. Arbitrary shell commands are not permitted.",
+    "Reference to a provider-registered control-side resource lifecycle hook with declared reach, project-bound target reference and bounded non-secret string arguments. The registering side validates arguments against the provider's definition for hookId; arbitrary shell commands are not permitted.",
   type: "object",
   additionalProperties: false,
   required: ["hookId", "executionSite", "targetRef", "declaredReach", "triggersExecutor", "shipping"],
@@ -30,14 +30,14 @@ const schema31 = {
     args: {
       type: "object",
       description:
-        "Bounded non-secret arguments validated against the registered hook definition named by hookId; authority and raw command field names are excluded.",
+        "Bounded non-secret arguments; the registering side validates keys and values against the provider's definition for hookId. Authority field names are excluded.",
       maxProperties: 32,
       "x-factory-map": {
-        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals|command|cmd|shell|script|hookCmd|exec|entrypoint)$)[a-z][a-z0-9_.-]{0,63}$",
+        key: "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[a-z][a-z0-9_.-]{0,63}$",
       },
       additionalProperties: false,
       patternProperties: {
-        "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals|command|cmd|shell|script|hookCmd|exec|entrypoint)$)[a-z][a-z0-9_.-]{0,63}$":
+        "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[a-z][a-z0-9_.-]{0,63}$":
           { type: "string", maxLength: 512 },
       },
     },
@@ -56,7 +56,7 @@ const schema32 = {
 const pattern4 = new RegExp("^[a-z][a-z0-9._-]{0,63}$", "u");
 const pattern5 = new RegExp("^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$", "u");
 const pattern6 = new RegExp(
-  "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals|command|cmd|shell|script|hookCmd|exec|entrypoint)$)[a-z][a-z0-9_.-]{0,63}$",
+  "^(?!(?:actor|actorRef|projectId|generation|fence|labels|approvalRef|approvalId|approvals)$)[a-z][a-z0-9_.-]{0,63}$",
   "u",
 );
 const func1 = req0.default;
@@ -404,7 +404,7 @@ function validate20(
                 const err19 = {
                   instancePath: instancePath + "/args/" + key2.replace(/~/g, "~0").replace(/\//g, "~1"),
                   schemaPath:
-                    "#/properties/args/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals%7Ccommand%7Ccmd%7Cshell%7Cscript%7ChookCmd%7Cexec%7Centrypoint)%24)%5Ba-z%5D%5Ba-z0-9_.-%5D%7B0%2C63%7D%24/maxLength",
+                    "#/properties/args/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)%5Ba-z%5D%5Ba-z0-9_.-%5D%7B0%2C63%7D%24/maxLength",
                   keyword: "maxLength",
                   params: { limit: 512 },
                   message: "must NOT have more than 512 characters",
@@ -420,7 +420,7 @@ function validate20(
               const err20 = {
                 instancePath: instancePath + "/args/" + key2.replace(/~/g, "~0").replace(/\//g, "~1"),
                 schemaPath:
-                  "#/properties/args/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals%7Ccommand%7Ccmd%7Cshell%7Cscript%7ChookCmd%7Cexec%7Centrypoint)%24)%5Ba-z%5D%5Ba-z0-9_.-%5D%7B0%2C63%7D%24/type",
+                  "#/properties/args/patternProperties/%5E(%3F!(%3F%3Aactor%7CactorRef%7CprojectId%7Cgeneration%7Cfence%7Clabels%7CapprovalRef%7CapprovalId%7Capprovals)%24)%5Ba-z%5D%5Ba-z0-9_.-%5D%7B0%2C63%7D%24/type",
                 keyword: "type",
                 params: { type: "string" },
                 message: "must be string",
@@ -5087,7 +5087,7 @@ const schema89 = {
   $id: "urn:factory:resources:LeaseReleaseActivityInput:1",
   title: "LeaseReleaseActivityInput",
   description:
-    "Input to lease.release.v1: release or transfer leases held by a run, assignment, leaseId or verification reference, executing access revocation and control-side reset when released.",
+    "Input to lease.release.v1: release or transfer leases for a reason-specific target (runId/assignmentId for run_enters_wait, runId for holder_fenced and run_ended, leaseId with leaseGeneration for holder_released, verificationRef for verification_done, assignmentId for task_cancelled). Any targeted release carries leaseId and leaseGeneration together; stageDeclaresHold is required and may be true only for run_enters_wait with runId, assignmentId and verificationRef. Executes access revocation and control-side reset when released.",
   type: "object",
   additionalProperties: false,
   required: ["reason", "stageDeclaresHold"],
@@ -5498,7 +5498,7 @@ const schema94 = {
   $id: "urn:factory:resources:LeaseReleaseDisposition:1",
   title: "LeaseReleaseDisposition",
   description:
-    "Result of lease.release.v1: the sets of leases released, already released, transferred into verification holds, queued requests cancelled and resources quarantined during release.",
+    "Result of lease.release.v1: pairwise-disjoint sets of leases released, already released and transferred into verification holds, plus queued requests cancelled and resources quarantined during release.",
   type: "object",
   additionalProperties: false,
   required: [

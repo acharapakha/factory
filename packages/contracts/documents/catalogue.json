@@ -1025,7 +1025,7 @@
       "family": "resources",
       "name": "HookSpec",
       "major": 1,
-      "digest": "sha256:ae69d2722a01d6b7340cdea799b51144e20c055d5cb0aa7203bcf1e6ae7563de"
+      "digest": "sha256:28bb8226e1b89a0acd20fc5314f0468e4f8d85ac72a61dbd8e3bb9dcb8ad9b2f"
     },
     "urn:factory:resources:LeaseDeniedEvent:1": {
       "family": "resources",
@@ -1091,13 +1091,13 @@
       "family": "resources",
       "name": "LeaseReleaseActivityInput",
       "major": 1,
-      "digest": "sha256:e29e46a742b5a2fb7b60aa6ce86a975c6eaae6e2cb44f1003753e76b7363a4ec"
+      "digest": "sha256:e60829f6967926feb113cce92668fdf547084d26378b3f57119571723dab8a8f"
     },
     "urn:factory:resources:LeaseReleaseDisposition:1": {
       "family": "resources",
       "name": "LeaseReleaseDisposition",
       "major": 1,
-      "digest": "sha256:00dac2739b6084d9a685f84d54acd0efbb0ccae380914f60ccc724f5dc76c967"
+      "digest": "sha256:0f13f3dafbbd9312585cc25a0cb866ae340f88a25fa58fde5c5df2bb87be8bd5"
     },
     "urn:factory:resources:LeaseReleasePendingEvent:1": {
       "family": "resources",
@@ -1607,7 +1607,7 @@
       "family": "tools",
       "name": "LeaseStatus",
       "major": 1,
-      "digest": "sha256:8ed3da64930e81a3a554f5135e44654b38fdb6e65c64568e73b47444d200305d"
+      "digest": "sha256:111bde243b4324b9d7f06321db4b70ea58b4c76e55f3502c44c0093b64d00f7f"
     },
     "urn:factory:tools:ProposalReceipt:1": {
       "family": "tools",
@@ -2083,10 +2083,10 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:resources:LeaseReleaseActivityInput:1",
-      "inputDigest": "sha256:e29e46a742b5a2fb7b60aa6ce86a975c6eaae6e2cb44f1003753e76b7363a4ec",
+      "inputDigest": "sha256:e60829f6967926feb113cce92668fdf547084d26378b3f57119571723dab8a8f",
       "output": ["urn:factory:resources:LeaseReleaseDisposition:1"],
       "outputDigests": {
-        "urn:factory:resources:LeaseReleaseDisposition:1": "sha256:00dac2739b6084d9a685f84d54acd0efbb0ccae380914f60ccc724f5dc76c967"
+        "urn:factory:resources:LeaseReleaseDisposition:1": "sha256:0f13f3dafbbd9312585cc25a0cb866ae340f88a25fa58fde5c5df2bb87be8bd5"
       },
       "identity": "none",
       "authority": "workflowControl",
@@ -3551,7 +3551,7 @@
       "inputSchemaId": "urn:factory:tools:LeaseForceReleaseInput:1",
       "inputDigest": "sha256:78d5b43601a98e7a639abe8c89a356da8e6847dded75549d3a76787daa3f8b68",
       "outputSchemaId": "urn:factory:tools:LeaseStatus:1",
-      "outputDigest": "sha256:8ed3da64930e81a3a554f5135e44654b38fdb6e65c64568e73b47444d200305d",
+      "outputDigest": "sha256:111bde243b4324b9d7f06321db4b70ea58b4c76e55f3502c44c0093b64d00f7f",
       "outageSafe": false
     },
     {
@@ -3581,7 +3581,7 @@
       "inputSchemaId": "urn:factory:tools:LeaseReleaseInput:1",
       "inputDigest": "sha256:6c4f6189680cefec4cbccc953ed1683b92e688b8a1a0586367a44b881da327f1",
       "outputSchemaId": "urn:factory:tools:LeaseStatus:1",
-      "outputDigest": "sha256:8ed3da64930e81a3a554f5135e44654b38fdb6e65c64568e73b47444d200305d",
+      "outputDigest": "sha256:111bde243b4324b9d7f06321db4b70ea58b4c76e55f3502c44c0093b64d00f7f",
       "outageSafe": false
     },
     {
@@ -3591,7 +3591,7 @@
       "inputSchemaId": "urn:factory:tools:LeaseRenewInput:1",
       "inputDigest": "sha256:6401d0b24699bc9a33055c19f50efff2121f4495ac7ed22bab0806ec54d6b899",
       "outputSchemaId": "urn:factory:tools:LeaseStatus:1",
-      "outputDigest": "sha256:8ed3da64930e81a3a554f5135e44654b38fdb6e65c64568e73b47444d200305d",
+      "outputDigest": "sha256:111bde243b4324b9d7f06321db4b70ea58b4c76e55f3502c44c0093b64d00f7f",
       "outageSafe": false
     },
     {
@@ -3644,6 +3644,8 @@
     "intake-source-bound",
     "keys-distinct",
     "lease-generation-advances",
+    "lease-release-input",
+    "lease-release-outcomes-disjoint",
     "lease-wait-cycle-denial",
     "lineage-grant-bound",
     "link-not-self",

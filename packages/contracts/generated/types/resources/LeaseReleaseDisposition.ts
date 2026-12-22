@@ -1,7 +1,7 @@
 import type { Id } from "../common/Id.ts";
 
 /**
- * Result of lease.release.v1: the sets of leases released, already released, transferred into verification holds, queued requests cancelled and resources quarantined during release.
+ * Result of lease.release.v1: pairwise-disjoint sets of leases released, already released and transferred into verification holds, plus queued requests cancelled and resources quarantined during release.
  */
 export interface LeaseReleaseDisposition {
   releasedLeaseIds: Id[];
