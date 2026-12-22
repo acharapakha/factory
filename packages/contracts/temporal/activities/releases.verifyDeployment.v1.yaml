@@ -1,0 +1,16 @@
+id: releases.verifyDeployment.v1
+kind: activity
+execution: control
+owner: promotion
+callers:
+  - promotion.PromotionWorkflow
+input: urn:factory:releases:VerifyDeploymentRequest:1
+output: urn:factory:releases:DeploymentVerification:1
+identity: operationKey
+authority: workflowControl
+evidence:
+  - DeploymentVerified
+failures:
+  - invalid_request
+lifecycle: draft
+version: 1.0.0
