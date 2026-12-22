@@ -4,10 +4,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import asyncapiSchema from "@asyncapi/specs/schemas/3.0.0.json" with { type: "json" };
 import { Ajv } from "ajv";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
@@ -65,9 +65,7 @@ test("the committed AsyncAPI document validates against @asyncapi/specs 3.0.0", 
     validateFormats: false,
     meta: false,
     validateSchema: false,
-  }).compile(
-    JSON.parse(readFileSync(createRequire(import.meta.url).resolve("@asyncapi/specs/schemas/3.0.0.json"), "utf8")),
-  );
+  }).compile(asyncapiSchema);
   const document: unknown = JSON.parse(readFileSync(join(PACKAGE, DOCUMENT), "utf8"));
   assert.equal(validate(document), true, JSON.stringify(validate.errors?.slice(0, 3)));
 });

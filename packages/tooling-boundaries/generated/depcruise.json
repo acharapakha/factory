@@ -143,7 +143,7 @@
           "^packages/kernel/",
           "^packages/ports/",
           "^(\\.|/)",
-          "^(@acharapakha/factory-connector-secrets-file|@acharapakha/factory-contracts|@acharapakha/factory-kernel|@acharapakha/factory-ports|@acharapakha/factory-tooling-boundaries)(/|$)"
+          "^(@acharapakha/factory-connector-secrets-file|@acharapakha/factory-contracts|@acharapakha/factory-kernel|@acharapakha/factory-ports|@acharapakha/factory-tooling-boundaries|@acharapakha/factory-tooling-sim)(/|$)"
         ],
         "dependencyTypesNot": [
           "type-only"
@@ -304,6 +304,22 @@
         "path": "^packages/tooling-boundaries/src/",
         "pathNot": [
           "^packages/tooling-boundaries/src/index\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "tests-through-entry-points:tooling-sim",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^packages/tooling-sim/(|.*/)(tests?|__tests__)/",
+          "^packages/tooling-sim/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
+      },
+      "to": {
+        "path": "^packages/tooling-sim/src/",
+        "pathNot": [
+          "^packages/tooling-sim/src/index\\.ts$"
         ]
       }
     },
