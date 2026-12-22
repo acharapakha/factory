@@ -25,7 +25,8 @@ export interface Envelope {
   };
   owner?: ProjectId;
   literal?: { "x-factory-open": true; enum: ["a"]; $ref: "urn:factory:common:Instant:1" };
-  body?: Content<Instant>;
+  body?: Content<Instant, "urn:factory:common:Instant:1">;
+  bodies?: Content<Instant, "urn:factory:common:Instant:1">[];
   bodyDigest?: Digest;
   turn?: TurnSeq;
   /**

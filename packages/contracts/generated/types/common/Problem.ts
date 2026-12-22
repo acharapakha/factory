@@ -22,7 +22,7 @@ export interface Problem {
   code: ProblemCode;
   retryable: boolean;
   correlationId: Id;
-  message?: Content<Text>;
+  message?: Content<Text, "urn:factory:common:Text:1">;
   currentRevision?: Id;
   retryAfterMs?: number;
   /**

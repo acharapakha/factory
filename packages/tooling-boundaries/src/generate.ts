@@ -12,6 +12,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
 import { validCharters } from "./charter.ts";
 import { depcruiseConfig } from "./imports.ts";
+import { renderPurity } from "./purity.ts";
 import type { Unit } from "./workspace.ts";
 
 /** Where every generated file lives, from the workspace root. Nothing else is written there. */
@@ -44,6 +45,7 @@ export function render(root: string, units: readonly Unit[]): ReadonlyMap<string
   return new Map([
     [`${GENERATED_DIR}/units.json`, `${JSON.stringify(document, null, 2)}\n`],
     [`${GENERATED_DIR}/depcruise.json`, `${JSON.stringify(depcruise, null, 2)}\n`],
+    ...renderPurity(),
   ]);
 }
 

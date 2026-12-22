@@ -76,6 +76,36 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
     "fx-workflow-imports-own-activities",
     "fx-api-imports-temporal",
     "fx-cowrite-type-elsewhere",
+    "fx-domain-date-now",
+    "fx-domain-math-random",
+    "fx-domain-math-computed",
+    "fx-domain-math-alias",
+    "fx-domain-math-destructure",
+    "fx-domain-math-optional",
+    "fx-domain-math-paren",
+    "fx-domain-global-object",
+    "fx-domain-constructor",
+    "fx-domain-shadow-global",
+    "fx-domain-node-import",
+    "fx-domain-type-import",
+    "fx-domain-dynamic-import",
+    "fx-domain-alias-import",
+    "fx-domain-generated-dir",
+    "fx-domain-suppressed",
+    "fx-domain-unanalysable",
+    "fx-domain-math-valueof",
+    "fx-domain-computed-key",
+    "fx-domain-data-import",
+    "fx-domain-import-type",
+    "fx-domain-module-require",
+    "fx-domain-intl",
+    "fx-domain-to-locale",
+    "fx-workflow-process",
+    "fx-workflow-fetch",
+    "fx-workflow-global-object",
+    "fx-workflow-client-import",
+    "fx-workflow-dynamic-import",
+    "fx-purity-not-wired",
   ]) {
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));
@@ -111,7 +141,7 @@ test("check prints one line per finding and the same finding as JSON, and exits 
     );
     assert.match(
       text.stdout,
-      /^boundaries failed: C1 passed \(8 units\), C2 failed, C3 passed \(8 units\), C9 failed, C10 passed \(8 units\)$/m,
+      /^boundaries failed: C1 passed \(8 units\), C2 failed, C3 passed \(8 units\), C4 passed \(8 units\), C9 failed, C10 passed \(8 units\)$/m,
     );
 
     const json = boundaries("check", "--only", "C9", "--json", "--root", dir);
@@ -145,7 +175,7 @@ test("a check with no workspace to read is unavailable and fails", () => {
     assert.match(run.stdout, /^C1 unavailable: no pnpm-workspace\.yaml in /m);
     assert.match(
       run.stdout,
-      /^boundaries failed: C1 unavailable, C2 unavailable, C3 unavailable, C9 unavailable, C10 unavailable$/m,
+      /^boundaries failed: C1 unavailable, C2 unavailable, C3 unavailable, C4 unavailable, C9 unavailable, C10 unavailable$/m,
     );
   } finally {
     rmSync(empty, { recursive: true, force: true });
@@ -294,4 +324,46 @@ test("generate refuses a generated folder that points outside the workspace", ()
   } finally {
     rmSync(outside, { recursive: true, force: true });
   }
+});
+
+// Why: C4 is the purity gate; its finding names the zone rule, the file and what to use
+// instead, so an agent can fix the call without reading the checker.
+test("C4 reports a clock read in a domain with its rule, file and the fix", () => {
+  withCopy(join(FIXTURES, "clean"), (dir) => {
+    writeFileSync(join(dir, "packages/domain-alpha/src/index.ts"), "export const at = (): number =>\n  Date.now();\n");
+    const run = boundaries("check", "--only", "C4", "--root", dir);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(
+      run.stdout,
+      /^C4 domain-global packages\/domain-alpha\/src\/index\.ts: uses the global Date\. Take the time through Clock$/m,
+    );
+  });
+});
+
+// Why: extending the purity config is not enough; a later override or include that turns
+// the rules off for a zone must fail C4, or the lint job would pass impure code silently.
+test("C4 fails as not wired when biome.json switches a purity rule off for a zone", () => {
+  withCopy(join(FIXTURES, "clean"), (dir) => {
+    const config = join(dir, "biome.json");
+    const parsed: unknown = JSON.parse(readFileSync(config, "utf8"));
+    assert.ok(typeof parsed === "object" && parsed !== null);
+    writeFileSync(
+      config,
+      JSON.stringify({
+        ...parsed,
+        overrides: [
+          {
+            includes: ["packages/domain-*/src/**"],
+            linter: { rules: { style: { noRestrictedGlobals: "off" } } },
+          },
+        ],
+      }),
+    );
+    const run = boundaries("check", "--only", "C4", "--root", dir);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(
+      run.stdout,
+      /^C4 purity-not-wired biome\.json: the purity rules do not apply: unflagged domain-global \(packages\/domain-canary\/src\/canary\.ts:2\)\. /m,
+    );
+  });
 });

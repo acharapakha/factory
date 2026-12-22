@@ -1,6 +1,7 @@
 {
   "value": {
     "note": {
+      "schemaId": "urn:factory:common:Text:1",
       "value": {
         "variant": "inline",
         "data": "hello"

@@ -1,0 +1,157 @@
+{
+  "overrides": [
+    {
+      "includes": [
+        "packages/domain-*/src/**"
+      ],
+      "plugins": [
+        "./packages/tooling-boundaries/generated/no-math-random.grit"
+      ],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noNodejsModules": "error"
+          },
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "process": "No process: take configuration as input",
+                  "fetch": "No I/O here: do it in an activity, through a port",
+                  "XMLHttpRequest": "No I/O here: do it in an activity, through a port",
+                  "WebSocket": "No I/O here: do it in an activity, through a port",
+                  "require": "Use an import",
+                  "module": "Use an import or export: zones are ES modules",
+                  "exports": "Use an export: zones are ES modules",
+                  "Buffer": "Use Uint8Array",
+                  "crypto": "No crypto: take randomness through Random, other crypto through a port",
+                  "performance": "No performance clock: take the time through Clock",
+                  "setInterval": "No timers or scheduling here",
+                  "setImmediate": "No timers or scheduling here",
+                  "queueMicrotask": "No timers or scheduling here",
+                  "globalThis": "No dynamic code or global object access",
+                  "global": "No dynamic code or global object access",
+                  "self": "No dynamic code or global object access",
+                  "window": "No dynamic code or global object access",
+                  "eval": "No dynamic code or global object access",
+                  "Function": "No dynamic code or global object access",
+                  "WeakRef": "Not deterministic: depends on garbage collection",
+                  "FinalizationRegistry": "Not deterministic: depends on garbage collection",
+                  "SharedArrayBuffer": "No shared memory",
+                  "Atomics": "No shared memory",
+                  "setTimeout": "No timers or scheduling here",
+                  "console": "No logging: return what happened as data",
+                  "Date": "Take the time through Clock",
+                  "Temporal": "Take the time through Clock",
+                  "Intl": "No Intl: it reads the clock and the host locale. Format in the app, or take a formatter through a port"
+                }
+              }
+            },
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "@temporalio/**"
+                    ],
+                    "message": "domain: no Temporal SDK. Workflows live in features"
+                  },
+                  {
+                    "group": [
+                      "pg",
+                      "pg/**",
+                      "kysely",
+                      "kysely/**",
+                      "nats",
+                      "nats/**",
+                      "@opentelemetry/**"
+                    ],
+                    "message": "domain: no I/O package. Reach I/O through a port, from an activity"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "packages/feature-*/src/workflows/**"
+      ],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noNodejsModules": "error"
+          },
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "process": "No process: take configuration as workflow input",
+                  "fetch": "No I/O in a workflow: call an activity",
+                  "XMLHttpRequest": "No I/O in a workflow: call an activity",
+                  "WebSocket": "No I/O in a workflow: call an activity",
+                  "require": "Use an import",
+                  "module": "Use an import or export: zones are ES modules",
+                  "exports": "Use an export: zones are ES modules",
+                  "Buffer": "Use Uint8Array",
+                  "crypto": "No crypto: take randomness through Random, other crypto through a port",
+                  "performance": "No performance clock: take the time through Clock",
+                  "setInterval": "No timers or scheduling here",
+                  "setImmediate": "No timers or scheduling here",
+                  "queueMicrotask": "No timers or scheduling here",
+                  "globalThis": "No dynamic code or global object access",
+                  "global": "No dynamic code or global object access",
+                  "self": "No dynamic code or global object access",
+                  "window": "No dynamic code or global object access",
+                  "eval": "No dynamic code or global object access",
+                  "Function": "No dynamic code or global object access",
+                  "WeakRef": "Not deterministic: depends on garbage collection",
+                  "FinalizationRegistry": "Not deterministic: depends on garbage collection",
+                  "SharedArrayBuffer": "No shared memory",
+                  "Atomics": "No shared memory",
+                  "setTimeout": "Use sleep from @temporalio/workflow",
+                  "console": "Use log from @temporalio/workflow"
+                }
+              }
+            },
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "@temporalio/activity",
+                      "@temporalio/activity/**",
+                      "@temporalio/client",
+                      "@temporalio/client/**",
+                      "@temporalio/worker",
+                      "@temporalio/worker/**"
+                    ],
+                    "message": "workflow: only @temporalio/workflow. Activity, client and worker SDKs run outside the sandbox"
+                  },
+                  {
+                    "group": [
+                      "pg",
+                      "pg/**",
+                      "kysely",
+                      "kysely/**",
+                      "nats",
+                      "nats/**",
+                      "@opentelemetry/**"
+                    ],
+                    "message": "workflow: no I/O package. Call an activity"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

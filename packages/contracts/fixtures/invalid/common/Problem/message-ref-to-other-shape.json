@@ -7,6 +7,7 @@
     "retryable": false,
     "correlationId": "corr-10",
     "message": {
+      "schemaId": "urn:factory:common:Text:1",
       "value": {
         "variant": "ref",
         "ref": {

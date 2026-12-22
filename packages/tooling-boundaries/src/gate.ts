@@ -2,6 +2,7 @@ import { type CheckId, checkCharters, checkDevOnlyDependencies, type Finding } f
 import { checkImports } from "./imports.ts";
 import { checkParity } from "./parity.ts";
 import { checkProtectedOwners } from "./protected.ts";
+import { checkPurity } from "./purity.ts";
 import { discover, type Unit } from "./workspace.ts";
 
 export type CheckOutcome =
@@ -21,6 +22,7 @@ const RUN: Record<CheckId, (root: string, units: readonly Unit[]) => readonly Fi
     C1: checkCharters,
     C2: checkParity,
     C3: checkImports,
+    C4: checkPurity,
     C9: checkDevOnlyDependencies,
     C10: checkProtectedOwners,
   };

@@ -33,6 +33,10 @@ properties:
     $comment: Literal data that looks like schema keywords stays as written.
     const: { x-factory-open: true, enum: [a], $ref: "urn:factory:common:Instant:1" }
   body: { x-factory-generic: { of: Content, arg: "urn:factory:common:Instant:1" }, description: A generic. }
+  bodies:
+    $comment: Generic instances inside an array.
+    type: array
+    items: { x-factory-generic: { of: Content, arg: "urn:factory:common:Instant:1" } }
   bodyDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
   turn: { $ref: "urn:factory:common:TurnSeq:1" }
   attempts:
