@@ -32,6 +32,7 @@ export const RULES = [
   "message-body-kind",
   "message-labels-retained",
   "ask-deadline",
+  "check-in-reference-limit",
   "delivery-state",
   "adoption-keeps-request",
   "adoption-from-staged",
@@ -1878,10 +1879,15 @@ function messageIdentity(node: Readonly<Record<string, unknown>>, path: string):
   return [];
 }
 
-/** An inline message body is tagged with the message's kind. */
-function messageBodyKind(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
-  if (!isMessage(node) || !isRecord(node.body)) return [];
-  const data = inlineData(node.body);
+/** An inline message body or a send input is tagged with the message's kind. */
+function messageBodyKind(
+  node: Readonly<Record<string, unknown>>,
+  path: string,
+  schemaId: string | undefined,
+): RuleViolation[] {
+  const sendInput = path === "" && schemaId === "urn:factory:tools:PipelineSendInput:1";
+  if ((!sendInput && !isMessage(node)) || !isRecord(node.body)) return [];
+  const data = sendInput ? node.body : inlineData(node.body);
   if (data === undefined || data.variant === node.kind) return [];
   return [
     {
@@ -1916,16 +1922,43 @@ function messageLabels(node: Readonly<Record<string, unknown>>, path: string): R
   return out;
 }
 
-/** A question to an agent has an absolute ask deadline (human waits use reminders); only a question has one. */
-function askDeadline(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
-  if (!isMessage(node)) return [];
+/** Published agent questions have a deadline. An ask input can request a deadline only for an agent. */
+function askDeadline(
+  node: Readonly<Record<string, unknown>>,
+  path: string,
+  schemaId: string | undefined,
+): RuleViolation[] {
   const violation = (what: string): RuleViolation[] => [{ rule: "ask-deadline", path, what }];
+  if (path === "" && schemaId === "urn:factory:tools:PipelineAskInput:1") {
+    return isRecord(node.to) && node.to.variant === "human" && node.deadlineMs !== undefined
+      ? violation("a question to a human has a deadlineMs")
+      : [];
+  }
+  if (!isMessage(node)) return [];
   const deadline = node.ask_deadline !== undefined;
   if (node.kind !== "question") {
     return deadline ? violation(`a ${String(node.kind)} message has an ask_deadline`) : [];
   }
   if (node.address !== "human" && !deadline) {
     return violation(`a question to a ${String(node.address)} has no ask_deadline`);
+  }
+  return [];
+}
+
+/** A check-in summary and its evidence share one reference limit. */
+function checkInReferenceLimit(
+  node: Readonly<Record<string, unknown>>,
+  path: string,
+  schemaId: string | undefined,
+): RuleViolation[] {
+  if (
+    path === "" &&
+    schemaId === "urn:factory:tools:CheckInInput:1" &&
+    node.summaryRef !== undefined &&
+    Array.isArray(node.evidenceRefs) &&
+    node.evidenceRefs.length >= 32
+  ) {
+    return [{ rule: "check-in-reference-limit", path, what: "a check-in may carry at most 32 references in total" }];
   }
   return [];
 }
@@ -2650,9 +2683,10 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...stagedFence(node, path),
       ...stagedInTurn(node, path),
       ...messageIdentity(node, path),
-      ...messageBodyKind(node, path),
+      ...messageBodyKind(node, path, context.schemaId),
       ...messageLabels(node, path),
-      ...askDeadline(node, path),
+      ...askDeadline(node, path, context.schemaId),
+      ...checkInReferenceLimit(node, path, context.schemaId),
       ...deliveryState(node, path),
       ...supersedesOther(node, path),
       ...receiptDisposition(node, path),

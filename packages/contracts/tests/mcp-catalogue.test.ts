@@ -6,6 +6,8 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { validateToolInput } from "@acharapakha/factory-contracts";
+import catalogue from "../documents/mcp-catalogue.v1.json" with { type: "json" };
 
 const PACKAGE = resolve(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "scripts", "cli.ts");
@@ -64,6 +66,75 @@ function withTools(from: string, to: string, edit?: (dir: string) => void): Retu
 
 const RECORD_EVIDENCE = "  - name: record_evidence\n";
 
+// Why: the summary also costs a reference lookup, so it counts toward the check-in limit.
+test("check-in counts the summary toward the reference limit", () => {
+  const evidenceRefs = Array.from({ length: 32 }, (_, i) => ({ kind: "artifact", id: `evidence-${i}` }));
+  const report = { schemaVersion: 1, triggerId: "trigger-1", evidenceRefs };
+  const summaryRef = { kind: "artifact", id: "summary-1" };
+  assert.equal(validateToolInput("check_in", report).ok, true);
+  assert.equal(validateToolInput("check_in", { ...report, summaryRef, evidenceRefs: evidenceRefs.slice(1) }).ok, true);
+  assert.equal(validateToolInput("check_in", { ...report, summaryRef }).ok, false);
+});
+
+// Why: discovery must include every supported run tool while leaving unfinished tools out and
+// preserving the published lease and resource tools.
+test("the catalogue publishes the run tools and the existing lease and resource tools", () => {
+  const runTools = [
+    "check_in",
+    "evidence_read",
+    "get_work_context",
+    "pipeline_ask",
+    "pipeline_read",
+    "pipeline_send",
+    "propose_deploy",
+    "propose_git_push",
+    "propose_open_pr",
+    "record_evidence",
+    "request_approval",
+    "request_human_step",
+    "usage_get",
+  ];
+  assert.deepEqual(
+    catalogue.tools
+      .filter((tool) => tool.audience === "run")
+      .map((tool) => tool.name)
+      .sort(),
+    [...runTools, "lease_acquire", "lease_list", "lease_queue_position", "lease_release", "lease_renew"].sort(),
+  );
+  assert.deepEqual(
+    catalogue.tools
+      .filter((tool) => tool.audience !== "run")
+      .map((tool) => tool.name)
+      .sort(),
+    ["lease_force_release", "resource_register", "resource_retire"],
+  );
+  assert.deepEqual(
+    catalogue.tools.filter((tool) => tool.outageSafe).map((tool) => tool.name),
+    ["record_evidence"],
+  );
+});
+
+// Why: callers need to distinguish failed staging and paging from authorization or policy-store failures.
+test("messaging and check-in advertise their wire failure codes", () => {
+  const common = [
+    "invalid_request",
+    "access_denied",
+    "attempt_superseded",
+    "stale_revision",
+    "quarantined",
+    "POLICY_STORE_UNAVAILABLE",
+  ];
+  const tools = new Map(catalogue.tools.map((tool) => [tool.name, tool]));
+  for (const [name, failures] of [
+    ["pipeline_send", ["IDEMPOTENCY_CONFLICT", "unroutable"]],
+    ["pipeline_ask", ["IDEMPOTENCY_CONFLICT", "unroutable"]],
+    ["pipeline_read", ["cursor_expired"]],
+    ["check_in", ["IDEMPOTENCY_CONFLICT"]],
+  ] as const) {
+    assert.deepEqual(tools.get(name)?.failures.toSorted(), [...common, ...failures].sort(), name);
+  }
+});
+
 // Why: only the evidence journal may run while the policy store is down; a second outage-safe tool, under
 // another name or as a second record_evidence entry, would be admitted without a live policy check.
 test("a second outage-safe tool fails the tools check", () => {
@@ -110,10 +181,13 @@ test("serving a tool whose shapes are not authored fails the tools check", () =>
   assert.deepEqual(r.found, ["unknown-schema mcp/tools.yaml"]);
 });
 
-// Why: the host supplies project, labels, actor, fence and approvals; an input that accepts them lets the
-// caller choose its own authority (check_in's draft CheckInReport refs carry projectId and labels).
+// Why: the host supplies project and labels. Accidentally exposing the stored report schema as the
+// check-in input would let the caller supply both through its references.
 test("serving a tool whose input holds an authority field fails the tools check", () => {
-  const r = withTools("  - name: check_in\n    pending: true\n", "  - name: check_in\n");
+  const r = withTools(
+    "    inputSchemaId: urn:factory:tools:CheckInInput:1\n",
+    "    inputSchemaId: urn:factory:tools:CheckInReport:1\n",
+  );
   assert.equal(r.code, 1);
   assert.deepEqual(r.found, ["input-authority mcp/tools.yaml"]);
 });

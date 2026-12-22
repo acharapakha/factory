@@ -1,0 +1,13 @@
+{
+  "value": {
+    "schemaVersion": 1,
+    "triggerId": "trigger-1",
+    "onTrack": true,
+    "evidenceRefs": [
+      {
+        "kind": "artifact",
+        "id": "art-1"
+      }
+    ]
+  }
+}

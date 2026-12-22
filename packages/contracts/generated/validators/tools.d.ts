@@ -1,6 +1,8 @@
 import type { ErrorObject } from "ajv";
 import type { AssessmentOutcome } from "../types/tools/AssessmentOutcome.ts";
+import type { CheckInInput } from "../types/tools/CheckInInput.ts";
 import type { CheckInReport } from "../types/tools/CheckInReport.ts";
+import type { DeliveryPage } from "../types/tools/DeliveryPage.ts";
 import type { EvidenceReadInput } from "../types/tools/EvidenceReadInput.ts";
 import type { EvidenceView } from "../types/tools/EvidenceView.ts";
 import type { GetWorkContextInput } from "../types/tools/GetWorkContextInput.ts";
@@ -15,19 +17,29 @@ import type { LeaseReleaseInput } from "../types/tools/LeaseReleaseInput.ts";
 import type { LeaseRenewInput } from "../types/tools/LeaseRenewInput.ts";
 import type { LeaseRequest } from "../types/tools/LeaseRequest.ts";
 import type { LeaseStatus } from "../types/tools/LeaseStatus.ts";
+import type { PipelineAskInput } from "../types/tools/PipelineAskInput.ts";
+import type { PipelineReadInput } from "../types/tools/PipelineReadInput.ts";
+import type { PipelineSendInput } from "../types/tools/PipelineSendInput.ts";
 import type { ProposalReceipt } from "../types/tools/ProposalReceipt.ts";
+import type { ProposeDeployInput } from "../types/tools/ProposeDeployInput.ts";
+import type { ProposeGitPushInput } from "../types/tools/ProposeGitPushInput.ts";
+import type { ProposeOpenPrInput } from "../types/tools/ProposeOpenPrInput.ts";
 import type { QueuePosition } from "../types/tools/QueuePosition.ts";
 import type { RecordEvidenceBasis } from "../types/tools/RecordEvidenceBasis.ts";
 import type { RecordEvidenceInput } from "../types/tools/RecordEvidenceInput.ts";
 import type { RecordEvidenceItem } from "../types/tools/RecordEvidenceItem.ts";
+import type { RequestApprovalInput } from "../types/tools/RequestApprovalInput.ts";
 import type { RequestHumanStepInput } from "../types/tools/RequestHumanStepInput.ts";
 import type { RequestHumanStepResult } from "../types/tools/RequestHumanStepResult.ts";
 import type { ResourceRef } from "../types/tools/ResourceRef.ts";
 import type { ResourceRegisterInput } from "../types/tools/ResourceRegisterInput.ts";
 import type { ResourceRetireInput } from "../types/tools/ResourceRetireInput.ts";
 import type { ResourceStatus } from "../types/tools/ResourceStatus.ts";
+import type { StagedMessage } from "../types/tools/StagedMessage.ts";
+import type { StagedQuestion } from "../types/tools/StagedQuestion.ts";
 import type { StagedReportReceipt } from "../types/tools/StagedReportReceipt.ts";
 import type { ToolCatalogueEntry } from "../types/tools/ToolCatalogueEntry.ts";
+import type { UsageGetInput } from "../types/tools/UsageGetInput.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
 interface Validator<T> {
@@ -36,7 +48,9 @@ interface Validator<T> {
 }
 
 export declare const validateAssessmentOutcome: Validator<AssessmentOutcome>;
+export declare const validateCheckInInput: Validator<CheckInInput>;
 export declare const validateCheckInReport: Validator<CheckInReport>;
+export declare const validateDeliveryPage: Validator<DeliveryPage>;
 export declare const validateEvidenceReadInput: Validator<EvidenceReadInput>;
 export declare const validateEvidenceView: Validator<EvidenceView>;
 export declare const validateGetWorkContextInput: Validator<GetWorkContextInput>;
@@ -51,16 +65,26 @@ export declare const validateLeaseReleaseInput: Validator<LeaseReleaseInput>;
 export declare const validateLeaseRenewInput: Validator<LeaseRenewInput>;
 export declare const validateLeaseRequest: Validator<LeaseRequest>;
 export declare const validateLeaseStatus: Validator<LeaseStatus>;
+export declare const validatePipelineAskInput: Validator<PipelineAskInput>;
+export declare const validatePipelineReadInput: Validator<PipelineReadInput>;
+export declare const validatePipelineSendInput: Validator<PipelineSendInput>;
 export declare const validateProposalReceipt: Validator<ProposalReceipt>;
+export declare const validateProposeDeployInput: Validator<ProposeDeployInput>;
+export declare const validateProposeGitPushInput: Validator<ProposeGitPushInput>;
+export declare const validateProposeOpenPrInput: Validator<ProposeOpenPrInput>;
 export declare const validateQueuePosition: Validator<QueuePosition>;
 export declare const validateRecordEvidenceBasis: Validator<RecordEvidenceBasis>;
 export declare const validateRecordEvidenceInput: Validator<RecordEvidenceInput>;
 export declare const validateRecordEvidenceItem: Validator<RecordEvidenceItem>;
+export declare const validateRequestApprovalInput: Validator<RequestApprovalInput>;
 export declare const validateRequestHumanStepInput: Validator<RequestHumanStepInput>;
 export declare const validateRequestHumanStepResult: Validator<RequestHumanStepResult>;
 export declare const validateResourceRef: Validator<ResourceRef>;
 export declare const validateResourceRegisterInput: Validator<ResourceRegisterInput>;
 export declare const validateResourceRetireInput: Validator<ResourceRetireInput>;
 export declare const validateResourceStatus: Validator<ResourceStatus>;
+export declare const validateStagedMessage: Validator<StagedMessage>;
+export declare const validateStagedQuestion: Validator<StagedQuestion>;
 export declare const validateStagedReportReceipt: Validator<StagedReportReceipt>;
 export declare const validateToolCatalogueEntry: Validator<ToolCatalogueEntry>;
+export declare const validateUsageGetInput: Validator<UsageGetInput>;

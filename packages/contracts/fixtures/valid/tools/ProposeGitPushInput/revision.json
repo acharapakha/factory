@@ -1,0 +1,10 @@
+{
+  "value": {
+    "commandId": "cmd-1",
+    "revisionRef": {
+      "kind": "revision",
+      "id": "rev-1"
+    },
+    "branch": "topic/example"
+  }
+}

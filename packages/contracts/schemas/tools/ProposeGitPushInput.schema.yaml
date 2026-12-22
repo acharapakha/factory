@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:ProposeGitPushInput:1
+title: ProposeGitPushInput
+description: Propose pushing a stored revision to a branch.
+type: object
+additionalProperties: false
+required: [commandId, revisionRef, branch]
+properties:
+  commandId: { $ref: "urn:factory:common:CommandId:1" }
+  revisionRef: { $ref: "urn:factory:common:InputRef:1" }
+  branch: { type: string, pattern: "\\S" }

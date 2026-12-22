@@ -305,7 +305,9 @@ export type { GateReasonCode } from "./types/ship/GateReasonCode.ts";
 export type { GateVerdict } from "./types/ship/GateVerdict.ts";
 export type { RecordAcceptedInput } from "./types/ship/RecordAcceptedInput.ts";
 export type { AssessmentOutcome } from "./types/tools/AssessmentOutcome.ts";
+export type { CheckInInput } from "./types/tools/CheckInInput.ts";
 export type { CheckInReport } from "./types/tools/CheckInReport.ts";
+export type { DeliveryPage } from "./types/tools/DeliveryPage.ts";
 export type { EvidenceReadInput } from "./types/tools/EvidenceReadInput.ts";
 export type { EvidenceView } from "./types/tools/EvidenceView.ts";
 export type { GetWorkContextInput } from "./types/tools/GetWorkContextInput.ts";
@@ -320,19 +322,29 @@ export type { LeaseReleaseInput } from "./types/tools/LeaseReleaseInput.ts";
 export type { LeaseRenewInput } from "./types/tools/LeaseRenewInput.ts";
 export type { LeaseRequest } from "./types/tools/LeaseRequest.ts";
 export type { LeaseStatus } from "./types/tools/LeaseStatus.ts";
+export type { PipelineAskInput } from "./types/tools/PipelineAskInput.ts";
+export type { PipelineReadInput } from "./types/tools/PipelineReadInput.ts";
+export type { PipelineSendInput } from "./types/tools/PipelineSendInput.ts";
 export type { ProposalReceipt } from "./types/tools/ProposalReceipt.ts";
+export type { ProposeDeployInput } from "./types/tools/ProposeDeployInput.ts";
+export type { ProposeGitPushInput } from "./types/tools/ProposeGitPushInput.ts";
+export type { ProposeOpenPrInput } from "./types/tools/ProposeOpenPrInput.ts";
 export type { QueuePosition } from "./types/tools/QueuePosition.ts";
 export type { RecordEvidenceBasis } from "./types/tools/RecordEvidenceBasis.ts";
 export type { RecordEvidenceInput } from "./types/tools/RecordEvidenceInput.ts";
 export type { RecordEvidenceItem } from "./types/tools/RecordEvidenceItem.ts";
+export type { RequestApprovalInput } from "./types/tools/RequestApprovalInput.ts";
 export type { RequestHumanStepInput } from "./types/tools/RequestHumanStepInput.ts";
 export type { RequestHumanStepResult } from "./types/tools/RequestHumanStepResult.ts";
 export type { ResourceRef } from "./types/tools/ResourceRef.ts";
 export type { ResourceRegisterInput } from "./types/tools/ResourceRegisterInput.ts";
 export type { ResourceRetireInput } from "./types/tools/ResourceRetireInput.ts";
 export type { ResourceStatus } from "./types/tools/ResourceStatus.ts";
+export type { StagedMessage } from "./types/tools/StagedMessage.ts";
+export type { StagedQuestion } from "./types/tools/StagedQuestion.ts";
 export type { StagedReportReceipt } from "./types/tools/StagedReportReceipt.ts";
 export type { ToolCatalogueEntry } from "./types/tools/ToolCatalogueEntry.ts";
+export type { UsageGetInput } from "./types/tools/UsageGetInput.ts";
 export type { MeasurementQuality } from "./types/usage/MeasurementQuality.ts";
 export type { ObservationDisposition } from "./types/usage/ObservationDisposition.ts";
 export type { QuotaObservation } from "./types/usage/QuotaObservation.ts";
@@ -700,7 +712,9 @@ export {
 } from "./validators/ship.js";
 export {
   validateAssessmentOutcome,
+  validateCheckInInput,
   validateCheckInReport,
+  validateDeliveryPage,
   validateEvidenceReadInput,
   validateEvidenceView,
   validateGetWorkContextInput,
@@ -715,19 +729,29 @@ export {
   validateLeaseRenewInput,
   validateLeaseRequest,
   validateLeaseStatus,
+  validatePipelineAskInput,
+  validatePipelineReadInput,
+  validatePipelineSendInput,
   validateProposalReceipt,
+  validateProposeDeployInput,
+  validateProposeGitPushInput,
+  validateProposeOpenPrInput,
   validateQueuePosition,
   validateRecordEvidenceBasis,
   validateRecordEvidenceInput,
   validateRecordEvidenceItem,
+  validateRequestApprovalInput,
   validateRequestHumanStepInput,
   validateRequestHumanStepResult,
   validateResourceRef,
   validateResourceRegisterInput,
   validateResourceRetireInput,
   validateResourceStatus,
+  validateStagedMessage,
+  validateStagedQuestion,
   validateStagedReportReceipt,
   validateToolCatalogueEntry,
+  validateUsageGetInput,
 } from "./validators/tools.js";
 export {
   validateMeasurementQuality,
