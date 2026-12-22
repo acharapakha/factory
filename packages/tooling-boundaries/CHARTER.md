@@ -60,7 +60,7 @@ Reads every `CHARTER.md` and the contract declarations, generates the committed 
       - installed packages;
       - Node built-ins.
     - `connector-own-port-only`: a connector imports only the ports entries of its `implements_port`.
-    - `ports-no-runtime`: ports code imports at run time only kernel and ports, and never a conformance suite. Suites are dev-only code and exempt themselves.
+    - `ports-no-runtime`: ports code imports at run time only kernel and ports, and never a conformance suite. Suites are dev-only code and exempt themselves. Beyond `src/`, every file the unit's runtime entries reach, wherever it sits in the unit, imports at run time only kernel and the unit's own files.
     - `import-matrix`: the matrix cells no rule above covers:
       - kernel and pack import nothing;
       - contracts imports kernel;
@@ -88,7 +88,7 @@ Reads every `CHARTER.md` and the contract declarations, generates the committed 
         - a member of `process`, `module`, `require` or `globalThis` read by a computed key;
         - importing `node:module`.
 
-        Tooling and testkit units, and every unit's `scripts/`, are exempt. The aim is to stop careless code; deliberately obfuscated code is out of scope;
+        Tooling and testkit units are exempt, and so is a unit's `scripts/` folder until production code (neither a test nor a script) imports a file from it. The aim is to stop careless code; deliberately obfuscated code is out of scope;
       - `compilerOptions.paths` in a unit's effective `tsconfig.json`;
       - a feature zone entry whose `exports` target is outside its zone folder (`./src/<zone>/`).
     - `tests-through-entry-points`: a unit's test code reaches its `src/` only through the files its `exports` name. Test code is `tests/`, `test/`, `__tests__/`, `*.test.*` and `*.spec.*`.

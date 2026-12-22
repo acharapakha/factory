@@ -190,6 +190,8 @@ const FIX: Partial<Record<Rule, string>> = {
   "api-zone-no-temporal": "An api zone, and every file of its feature it reaches, never drives Temporal",
   "entry-points-only":
     "Import another unit only by its package name and an exported entry, after declaring it in the charter and package.json",
+  "ports-no-runtime":
+    "Ports code, and every file its entries reach, imports at run time only kernel and ports. Use import type, or move the code out of ports",
   "no-circular": "Break the cycle: move the shared part into one of the files, or make one import type-only",
 };
 
@@ -293,8 +295,57 @@ export function checkGraph({ units, charters, edges, reported }: GraphContext): 
     }
   }
 
+  // Ports: every file the unit's runtime entries reach, wherever it sits in the unit, imports
+  // at run time only kernel and the unit's own files. Conformance suites are dev-only.
+  const conformance = /(^|\/)conformance(\/|\.ts$)/;
+  for (const { unit, charter } of charted) {
+    if (charter.kind !== "ports") continue;
+    const own = (path: string): boolean => path.startsWith(`${unit.dir}/`);
+    const queue = Object.entries(unit.manifest.exportTargets ?? {})
+      .filter(([key]) => !conformance.test(key))
+      .flatMap(([, targets]) => targets.map((target) => `${unit.dir}/${target.replace(/^\.\//, "")}`));
+    const seen = new Set<string>();
+    while (queue.length > 0) {
+      const file = queue.pop() ?? "";
+      if (seen.has(file)) continue;
+      seen.add(file);
+      for (const edge of fresh) {
+        if (edge.from !== file || edge.unresolved || erased(edge)) continue;
+        if (own(edge.to) && !conformance.test(edge.to.slice(unit.dir.length))) queue.push(edge.to);
+        else if (unitOf(edge.to)?.charter.kind !== "kernel" && !reported.has(key(edge)))
+          flag("ports-no-runtime", edge, `imports ${edge.to} at run time. ${FIX["ports-no-runtime"]}`);
+      }
+    }
+  }
+
   findings.push(...runtimeCycles(edges, (path) => unitOf(path) !== undefined));
   return findings;
+}
+
+/**
+ * The files production code imports: everything reachable over non-erased edges from the
+ * files that are neither scripts nor tests. A script only tests import stays a build-time tool.
+ */
+export function runtimeImported(edges: readonly Edge[]): Set<string> {
+  const script = /^(packages|apps)\/[^/]+\/scripts\//;
+  const reached = new Set<string>();
+  // Production code only: tests and scripts are dev-time callers.
+  const inUnit = (path: string): string => path.replace(/^(packages|apps)\/[^/]+\//, "");
+  const queue = edges
+    .filter((edge) => !script.test(edge.from) && !TEST.test(inUnit(edge.from)))
+    .map((edge) => edge.from);
+  const seen = new Set<string>();
+  while (queue.length > 0) {
+    const file = queue.pop() ?? "";
+    if (seen.has(file)) continue;
+    seen.add(file);
+    for (const edge of edges) {
+      if (edge.from !== file || edge.unresolved || edge.core || erased(edge)) continue;
+      reached.add(edge.to);
+      queue.push(edge.to);
+    }
+  }
+  return reached;
 }
 
 /** Cycles of runtime imports only: an erased step breaks a cycle, a mixed cycle hides no runtime one. */

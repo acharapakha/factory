@@ -9,7 +9,7 @@ import {
 } from "dependency-cruiser";
 import { type CharterFrontMatter, validCharters } from "./charter.ts";
 import { type Finding, RULES } from "./checks.ts";
-import { checkGraph, edgesOf } from "./import-graph.ts";
+import { checkGraph, edgesOf, runtimeImported } from "./import-graph.ts";
 import { checkSources } from "./import-sources.ts";
 import type { Unit } from "./workspace.ts";
 
@@ -395,7 +395,11 @@ export async function checkImports(root: string, units: readonly Unit[]): Promis
   const reported = new Set([...violations.values()].map((v) => `${v.from}\0${v.to}`));
   const graph = checkGraph({ units, charters, edges: edgesOf(output), reported });
   const files = output.modules.map((module) => module.source);
-  return [...imports, ...graph, ...checkSources({ root, units, charters, files })];
+  return [
+    ...imports,
+    ...graph,
+    ...checkSources({ root, units, charters, files, imported: runtimeImported(edgesOf(output)) }),
+  ];
 }
 
 function isCruiseResult(value: unknown): value is ICruiseResult {

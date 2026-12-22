@@ -153,10 +153,12 @@ interface SourceContext {
   readonly charters: ReadonlyMap<string, CharterFrontMatter>;
   /** Every cruised file, by path from the root. */
   readonly files: readonly string[];
+  /** Files that runtime code imports, directly or not: a script among them is checked like source. */
+  readonly imported: ReadonlySet<string>;
 }
 
 /** C3's source-level findings. Starts the TypeScript compiler process once and closes it. */
-export function checkSources({ root, units, charters, files }: SourceContext): Finding[] {
+export function checkSources({ root, units, charters, files, imported }: SourceContext): Finding[] {
   const findings: Finding[] = [];
   const add = (rule: Finding["rule"], file: string, detail: string): void => {
     findings.push({ check: "C3", rule, file, detail });
@@ -194,7 +196,11 @@ export function checkSources({ root, units, charters, files }: SourceContext): F
         }
       if (kind === undefined || LOADING_KINDS.has(kind)) continue;
       const own = files.filter(
-        (file) => file.startsWith(`${unit.dir}/`) && !file.startsWith(`${unit.dir}/scripts/`) && CODE.test(file),
+        (file) =>
+          file.startsWith(`${unit.dir}/`) &&
+          CODE.test(file) &&
+          // A build script loads what it likes, until runtime code imports it.
+          (!file.startsWith(`${unit.dir}/scripts/`) || imported.has(file)),
       );
       for (const file of own) {
         const seen = new Set<string>();
