@@ -18,6 +18,19 @@ export {
   type UntrustedCause,
 } from "./labels.ts";
 export {
+  type ApprovalLevel,
+  type ConfidentialityCell,
+  confidentialityCell,
+  type Decision,
+  decide,
+  type EffectShape,
+  type IntegrityCell,
+  integrityCell,
+  type Tier,
+  type TierHandling,
+  tierHandling,
+} from "./matrices.ts";
+export {
   checkDeclaration,
   type Fact,
   type LiveFacts,
