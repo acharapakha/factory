@@ -253,8 +253,9 @@ const SHIP_STEPS = {
     target_moved: "finding",
     operation_stopped: "escalated",
     all_steps_verified: "recording",
+    wait_exhausted: "escalated",
   },
-  awaiting_ci: { wait_ended: "dispatching", wait_exhausted: "escalated" },
+  awaiting_ci: { wait_ended: "dispatching" },
   reassessing: { ci_failed: "finding", target_moved: "finding", denial_stands: "escalated" },
   recording: { acceptance_stored: "shipped", acceptance_missing: "escalated" },
 } as const satisfies Partial<Record<ShipPhase, Readonly<Record<string, ShipStep>>>>;
@@ -340,17 +341,32 @@ export function resolveApproval(current: Approval | null, resolved: PipelineAppr
 }
 
 /**
- * What a dispatch's reported receipt means for the step; empty when nothing was sent. A receipt never proves
- * the effect, so even `verified` leads to a probe, and anything unclear, or no answer (null), is ambiguous.
+ * What a dispatch's reported receipt means for the step; empty for an answer that does not say the step was sent or
+ * refused. A receipt never proves the effect, so even `verified` leads to a probe.
  */
-export function dispatchEvents(receipt: ReceiptState | null, at: Instant): readonly StepEvent[] {
-  if (receipt === "proposed") return [];
-  if (receipt === "denied") return [{ type: "final_check_denied" }];
+export function dispatchEvents(receipt: ReceiptState, at: Instant): readonly StepEvent[] {
   const sent: readonly StepEvent[] = [{ type: "final_check_allowed" }, { type: "dispatch_started", at }];
-  return receipt === "observed" || receipt === "verified"
-    ? [...sent, { type: "call_succeeded" }]
-    : [...sent, { type: "call_ambiguous" }, { type: "reconcile_started" }];
+  switch (receipt) {
+    case "denied":
+      return [{ type: "final_check_denied" }];
+    case "observed":
+    case "verified":
+      return [...sent, { type: "call_succeeded" }];
+    case "dispatching":
+    case "uncertain":
+    case "reconciling":
+      return [...sent, { type: "call_ambiguous" }, { type: "reconcile_started" }];
+    default:
+      return [];
+  }
 }
+
+/** The step of a dispatch that was never answered: it may have been sent, and nothing says so. */
+export const unanswered = (at: Instant): readonly StepEvent[] => [
+  { type: "final_check_allowed" },
+  { type: "dispatch_started", at },
+  { type: "call_ambiguous" },
+];
 
 // Routing
 
@@ -386,7 +402,7 @@ export function nextStage(
       const successful = def.definition.terminationOutcomes.some((o) => o.outcomeId === outcomeId && o.successful);
       if (!successful) {
         // What was found says more than the name of the end it led to.
-        const found = exit.result === "finding" ? exit.reason : undefined;
+        const found = "reason" in exit ? exit.reason : undefined;
         return { to: "stopped", reason: found ?? outcomeId, counters: counted };
       }
       // Only a stage that passed its assessment delivers, and a ship stage passes only as `shipped`.

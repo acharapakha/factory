@@ -185,9 +185,13 @@ describe("the ship gate", () => {
   // Why: the plan comes from outside at every pass. One that cannot be carried out must not reach the owner.
   test("a plan that cannot be carried out is refused", () => {
     const { proposal } = plan;
-    const [push, merge] = proposal.steps;
+    const [push, , merge] = proposal.steps;
     assert.ok(push && merge);
-    const problem = (change: Partial<ShipPlan["proposal"]>, mergeStepId = "merge", permitted = ["git_push", "merge"]) =>
+    const problem = (
+      change: Partial<ShipPlan["proposal"]>,
+      mergeStepId = "merge",
+      permitted = ["git_push", "open_pr", "merge"],
+    ) =>
       decisions.shipPlanProblem(valid({ ...workType("ship"), permittedEffectClasses: permitted }), {
         proposal: { ...proposal, ...change },
         mergeStepId,
@@ -195,8 +199,8 @@ describe("the ship gate", () => {
     assert.equal(problem({}), null);
     assert.equal(problem({ steps: [push, { ...merge, dependsOn: ["none"] }] }), "ship_plan_unknown_dependency");
     assert.equal(problem({}, "none"), "ship_plan_without_merge_step");
-    assert.equal(problem({}, "merge", ["merge"]), "ship_plan_effect_not_permitted");
-    assert.equal(problem({}, "merge", ["git_push"]), "ship_plan_effect_not_permitted");
+    assert.equal(problem({}, "merge", ["open_pr", "merge"]), "ship_plan_effect_not_permitted");
+    assert.equal(problem({}, "merge", ["git_push", "open_pr"]), "ship_plan_effect_not_permitted");
   });
 
   // Why: an approval of less than the whole operation would let a step run without authority.
@@ -207,8 +211,8 @@ describe("the ship gate", () => {
       reasons: ["one_way_door"],
       approvalScope: approvalScope("appr-1", stepIds),
     });
-    assert.equal(decisions.gateDecision(verdict("prepare", "merge"), plan.proposal).next, "ask");
-    assert.equal(decisions.gateDecision(verdict("merge"), plan.proposal).next, "leave");
+    assert.equal(decisions.gateDecision(verdict("push", "pr", "merge"), plan.proposal).next, "ask");
+    assert.equal(decisions.gateDecision(verdict("push", "merge"), plan.proposal).next, "leave");
   });
 
   // Why: a late or foreign answer must never turn into an approval, and a denial must stay one.
@@ -230,8 +234,8 @@ describe("the ship gate", () => {
     assert.equal(last("verified"), "call_succeeded");
     assert.equal(last("denied"), "final_check_denied");
     assert.equal(last("proposed"), undefined);
-    assert.equal(last("needs_owner"), "reconcile_started");
-    assert.equal(last(null), "reconcile_started");
+    assert.equal(last("uncertain"), "reconcile_started");
+    assert.equal(last("needs_owner"), undefined);
   });
 });
 

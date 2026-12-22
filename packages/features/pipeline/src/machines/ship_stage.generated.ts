@@ -67,7 +67,7 @@ export type ShipStageTransitionId =
   | "dispatching.operation_stopped.escalated"
   | "dispatching.all_steps_verified.recording"
   | "awaiting_ci.wait_ended.dispatching"
-  | "awaiting_ci.wait_exhausted.escalated"
+  | "dispatching.wait_exhausted.escalated"
   | "reassessing.ci_failed.finding"
   | "reassessing.target_moved.finding"
   | "reassessing.denial_stands.escalated"
@@ -154,13 +154,13 @@ export function shipStageStep(
       if (type === "all_steps_verified") {
         return { id: "dispatching.all_steps_verified.recording", to: "recording" };
       }
+      if (type === "wait_exhausted") {
+        return { id: "dispatching.wait_exhausted.escalated", to: "escalated" };
+      }
       return null;
     case "awaiting_ci":
       if (type === "wait_ended") {
         return { id: "awaiting_ci.wait_ended.dispatching", to: "dispatching" };
-      }
-      if (type === "wait_exhausted") {
-        return { id: "awaiting_ci.wait_exhausted.escalated", to: "escalated" };
       }
       return null;
     case "reassessing":

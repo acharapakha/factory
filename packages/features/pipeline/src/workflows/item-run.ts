@@ -151,6 +151,17 @@ export class ItemRun {
     return call;
   }
 
+  /** `during` for what must be known before the item closes: a cancel is carried out meanwhile and does not leave. */
+  async finish<T>(call: Promise<T>): Promise<T> {
+    let settled = false;
+    const mark = () => {
+      settled = true;
+    };
+    call.then(mark, mark);
+    await this.settle(() => settled);
+    return call;
+  }
+
   /** Passes when the item runs; called before anything new starts, so a pause or cancel takes hold there. */
   running(): Promise<void> {
     return this.waitUntil(() => this.state.item.tag === "running");

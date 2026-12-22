@@ -32,13 +32,20 @@ import {
   type WorkItemSnapshot,
   type WorkItemStart,
 } from "../src/workflows/index.ts";
-import { checkHistories, childStarts, contractChecked, type Fakes, type Sent, sentSignals } from "./contract-checks.ts";
+import {
+  checkHistories,
+  childStarts,
+  continuedInput,
+  contractChecked,
+  type Fakes,
+  type Sent,
+  sentSignals,
+} from "./contract-checks.ts";
 
 export const PROJECT = "proj-1" as ProjectId;
 export const DIGEST: Digest = `sha256:${"a".repeat(64)}`;
 export const OTHER_DIGEST: Digest = `sha256:${"b".repeat(64)}`;
 export const AT = "2026-12-22T12:00:00.000Z";
-const REVISION = "0123456789abcdef0123456789abcdef01234567";
 const LABELS = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
 
 export const task = (taskId: string, profileId = "default", dependsOn: readonly string[] = []): TaskPlan => ({
@@ -50,16 +57,26 @@ export const task = (taskId: string, profileId = "default", dependsOn: readonly 
 });
 export const stage = (...tasks: TaskPlan[]): StagePlan => ({ gates: [], tasks });
 
+/** The steps of a ship operation, each approved by a digest of its own. */
+export const STEP_DIGESTS: Readonly<Record<string, Digest>> = {
+  push: `sha256:${"c".repeat(64)}`,
+  pr: `sha256:${"d".repeat(64)}`,
+  merge: `sha256:${"e".repeat(64)}`,
+};
+const STEPS = Object.keys(STEP_DIGESTS);
+/** What the step of this name changes. */
+export const targetOf = (stepId: string) => `tgt-${stepId}`;
+
 const shipStep = (stepId: string, effectClass: string, dependsOn: string[]): EffectProposal["steps"][number] => ({
   stepId,
   dependsOn,
-  targetRef: "tgt-1",
+  targetRef: targetOf(stepId),
   expectedTargetState: "merged",
   inputDigest: DIGEST,
   destination: {
     effectClass,
     connectorInstanceId: "ci-1",
-    targetRef: "tgt-1",
+    targetRef: targetOf(stepId),
     audience: "aud-1",
     reach: "outside",
     shipping: true,
@@ -71,7 +88,7 @@ const shipStep = (stepId: string, effectClass: string, dependsOn: string[]): Eff
   actionContract: "act-1",
   completionContract: "done-1",
 });
-/** The gate's plan for one head: the operation key follows from the head alone. */
+/** The gate's plan for `head`, a commit number and, after a dot, the base it was planned on: the key is of both. */
 export const shipPlan = (
   { projectId, itemId, traversalId }: Pick<StageRequest, "projectId" | "itemId" | "traversalId">,
   head = "1",
@@ -83,17 +100,16 @@ export const shipPlan = (
     effectClass: "merge",
     inputDigest: DIGEST,
     onPartial: "complete_forward",
-    steps: [shipStep("prepare", "git_push", []), shipStep("merge", "merge", ["prepare"])],
+    steps: [shipStep("push", "git_push", []), shipStep("pr", "open_pr", ["push"]), shipStep("merge", "merge", ["pr"])],
   },
   mergeStepId: "merge",
 });
 export const SHIP: StagePlan = { gates: ["ship_gate"], tasks: [] };
 
-export function approvalScope(
-  approvalId: string,
-  stepIds = ["prepare", "merge"],
-  operationKey = "op-key-1",
-): ApprovalScope {
+/** The commit an operation key is of. */
+const revisionOf = (operationKey: string) => (/^op-key-(\d)/.exec(operationKey)?.[1] ?? "9").repeat(40);
+
+export function approvalScope(approvalId: string, stepIds = STEPS, operationKey = "op-key-1"): ApprovalScope {
   return {
     approvalId,
     kind: "gate",
@@ -110,14 +126,14 @@ export function approvalScope(
       targetRef: { system: "vcs", object: "example-org/example-repo#42", revision: "0".repeat(40) },
       audience: DIGEST,
       finalRepresentationDigest: DIGEST,
-      artifactRevision: REVISION,
+      artifactRevision: revisionOf(operationKey),
       evidenceDigest: DIGEST,
       conditions: [
         { variant: "base_precondition", parameters: { base: "0".repeat(40) } },
-        { variant: "ci_green", parameters: { head: REVISION } },
+        { variant: "ci_green", parameters: { head: revisionOf(operationKey) } },
       ],
       maximumInvocations: 1,
-      stepScopeDigest: DIGEST,
+      stepScopeDigest: STEP_DIGESTS[stepId] ?? OTHER_DIGEST,
     })),
     scopeDigest: DIGEST,
   };
@@ -173,7 +189,7 @@ export function workType(...stageIds: string[]): WorkDefinition {
     ],
     requiredOutputs: [],
     humanCheckpoints: [],
-    permittedEffectClasses: ["git_push", "merge"],
+    permittedEffectClasses: ["git_push", "open_pr", "merge"],
     completionPredicates: [],
     terminationOutcomes: [{ outcomeId: "delivered", successful: true }],
     linkedAdmissionRules: [],
@@ -283,13 +299,17 @@ function healthy(): Fakes {
       const { approvalId, scopeDigest } = request.approvalScope;
       return { approvalId, scopeDigest, state: "pending" };
     },
-    "effect.dispatch.v1": async ({ operationId, stepId }) => ({
+    "effect.dispatch.v1": async ({ operationId, stepId, approval }) => ({
       operationId,
       stepId,
-      receiptState: "observed",
+      receiptState: approval?.stepScopeDigest === STEP_DIGESTS[stepId] ? "observed" : "denied",
       observationRefs: [],
     }),
-    "effect.probe.v1": async () => ({ variant: "present_matching", targetRef: "tgt-1", evidenceRef: "ev-probe" }),
+    "effect.probe.v1": async ({ stepId }) => ({
+      variant: "present_matching",
+      targetRef: targetOf(stepId),
+      evidenceRef: "ev-probe",
+    }),
     "effect.reconcile.v1": async ({ operationId, stepId }) => ({
       operationId,
       stepId,
@@ -385,7 +405,7 @@ export class Lab {
         signal: "pipeline.intakeReceived.v1",
         signalArgs: [intakeSignal()],
       });
-      const item = new Item(this.env, itemId, calls);
+      const item = new Item(this.env, itemId, calls, handle.signaledRunId);
       await script(item);
       await checkHistories(this.env.client.workflow, this.#bundle, handle.workflowId, handle.signaledRunId);
     });
@@ -400,10 +420,12 @@ interface Call {
 export class Item {
   readonly itemId: ItemId;
   readonly calls: readonly Call[];
+  readonly firstRunId: string;
   readonly #env: TestWorkflowEnvironment;
   readonly #handle;
 
-  constructor(env: TestWorkflowEnvironment, itemId: ItemId, calls: readonly Call[]) {
+  constructor(env: TestWorkflowEnvironment, itemId: ItemId, calls: readonly Call[], firstRunId: string) {
+    this.firstRunId = firstRunId;
     this.#env = env;
     this.itemId = itemId;
     this.calls = calls;
@@ -442,7 +464,7 @@ export class Item {
     return this.#handle.signal(name, payload);
   }
 
-  sleep(duration: "2 days" | "3 hours" | "1 minute"): Promise<void> {
+  sleep(duration: "2 days" | "3 hours" | "10 minutes" | "1 minute"): Promise<void> {
     return this.#env.sleep(duration);
   }
 
@@ -517,6 +539,20 @@ export class Item {
   async child(workflowId: string): Promise<string> {
     const { status } = await this.#env.client.workflow.getHandle(workflowId).describe();
     return status.name;
+  }
+
+  /** The server's time, which it skips forward. */
+  now(): Promise<number> {
+    return this.#env.currentTimeMs();
+  }
+
+  /** Runs the item's first continue-as-new once more, with its state changed by `change`. */
+  async continueAgain(change: (state: Record<string, unknown>) => void): Promise<WorkItemResult> {
+    const { client } = this.#env;
+    const { workflowId } = this.#handle;
+    const input = continuedInput(await client.workflow.getHandle(workflowId, this.firstRunId).fetchHistory());
+    change(input.state);
+    return client.workflow.execute("WorkItemWorkflow", { workflowId, taskQueue: this.itemId, args: [input] });
   }
 
   result(): Promise<WorkItemResult> {

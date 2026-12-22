@@ -136,7 +136,7 @@
       "to": "dispatching"
     },
     {
-      "from": "awaiting_ci",
+      "from": "dispatching",
       "event": "wait_exhausted",
       "to": "escalated"
     },

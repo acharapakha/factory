@@ -16,7 +16,7 @@ import type {
   StageBinding,
   WorkDefinition,
 } from "@acharapakha/factory-contracts";
-import type { AssignmentId, ItemId, ProjectId, RunId } from "@acharapakha/factory-contracts/kernel";
+import type { AssignmentId, Instant, ItemId, ProjectId, RunId } from "@acharapakha/factory-contracts/kernel";
 import type { OperationPlan } from "@acharapakha/factory-domain/effects";
 import type {
   EdgeCounters,
@@ -127,6 +127,8 @@ export interface WorkItemState extends ItemConfig {
   approval: Approval | null;
   /** Where the ship stage is; null before the item's first one. */
   shipPhase: ShipPhase | null;
+  /** While the merge waits for CI: when that wait ends for good. */
+  ciWaitUntil: Instant | null;
   /** The effect operation of the current ship stage. */
   operation: OperationPlan | null;
   /** Every approval ever asked for. None is asked for or accepted a second time, whatever became of it. */
