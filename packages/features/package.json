@@ -16,7 +16,8 @@
     "./recovery/activities": "./recovery/src/activities/index.ts",
     "./resources/activities": "./resources/src/activities/index.ts",
     "./session/activities/host": "./session/src/activities/host/index.ts",
-    "./session/workflows": "./session/src/workflows/index.ts"
+    "./session/workflows": "./session/src/workflows/index.ts",
+    "./ship/activities": "./ship/src/activities/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
