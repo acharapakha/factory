@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:GateReasonCode:1
+title: GateReasonCode
+description: Reason a ship or deployment gate failed before requesting approval.
+type: string
+enum:
+  - inputs_unbound
+  - unsupported_gate_kind
+  - merge_forbidden
+  - ci_failed
+  - head_moved
+  - validation_failed
+  - contract_unamended
+  - out_of_scope

@@ -2,7 +2,7 @@ import { checkApps } from "./apps.ts";
 import { checkBundles } from "./bundle.ts";
 import { checkCalls } from "./calls.ts";
 import { type CheckId, checkCharters, checkDevOnlyDependencies, type Finding } from "./checks.ts";
-import { checkContracts } from "./contracts.ts";
+import { type Conformance, checkContracts } from "./contracts.ts";
 import { checkImports } from "./imports.ts";
 import { checkParity } from "./parity.ts";
 import { checkProtectedOwners } from "./protected.ts";
@@ -17,23 +17,25 @@ export type CheckOutcome =
 
 /** A finished gate run: passed only when every check ran and found nothing. */
 export interface GateRun {
+  readonly conformance?: Conformance;
   readonly state: "passed" | "failed";
   readonly outcomes: readonly CheckOutcome[];
 }
 
-const RUN: Record<CheckId, (root: string, units: readonly Unit[]) => readonly Finding[] | Promise<readonly Finding[]>> =
-  {
-    C1: checkCharters,
-    C2: checkParity,
-    C3: checkImports,
-    C4: checkPurity,
-    C6: checkContracts,
-    C5: checkCalls,
-    C7: checkBundles,
-    C8: checkApps,
-    C9: checkDevOnlyDependencies,
-    C10: checkProtectedOwners,
-  };
+const RUN: Record<
+  Exclude<CheckId, "C6">,
+  (root: string, units: readonly Unit[]) => readonly Finding[] | Promise<readonly Finding[]>
+> = {
+  C1: checkCharters,
+  C2: checkParity,
+  C3: checkImports,
+  C4: checkPurity,
+  C5: checkCalls,
+  C7: checkBundles,
+  C8: checkApps,
+  C9: checkDevOnlyDependencies,
+  C10: checkProtectedOwners,
+};
 
 /** Runs the given checks over the workspace at `root`. Every check runs, so one run lists every finding. */
 export async function runGate(root: string, checks: readonly CheckId[]): Promise<GateRun> {
@@ -48,6 +50,7 @@ export async function runGate(root: string, checks: readonly CheckId[]): Promise
     reason = `cannot read the workspace: ${error instanceof Error ? error.message : String(error)}`;
   }
 
+  let conformance: Conformance | undefined;
   const outcomes: CheckOutcome[] = [];
   for (const check of checks) {
     if (reason !== undefined) {
@@ -55,7 +58,10 @@ export async function runGate(root: string, checks: readonly CheckId[]): Promise
       continue;
     }
     try {
-      const findings = await RUN[check](root, units);
+      let findings: readonly Finding[];
+      if (check === "C6") {
+        ({ findings, conformance } = checkContracts(root, units));
+      } else findings = await RUN[check](root, units);
       outcomes.push(
         findings.length === 0 ? { kind: "passed", check, units: units.length } : { kind: "failed", check, findings },
       );
@@ -63,7 +69,11 @@ export async function runGate(root: string, checks: readonly CheckId[]): Promise
       outcomes.push({ kind: "unavailable", check, reason: error instanceof Error ? error.message : String(error) });
     }
   }
-  return { state: outcomes.every((o) => o.kind === "passed") ? "passed" : "failed", outcomes };
+  return {
+    state: outcomes.every((o) => o.kind === "passed") ? "passed" : "failed",
+    outcomes,
+    ...(conformance === undefined ? {} : { conformance }),
+  };
 }
 
 /** One line per finding (`<check> <rule> <file>: <detail>`), per unavailable check, then the verdict. */
@@ -75,6 +85,12 @@ export function formatRun(run: GateRun): string {
     } else if (outcome.kind === "unavailable") {
       lines.push(`${outcome.check} unavailable: ${outcome.reason}`);
     }
+  }
+  if (run.conformance) {
+    for (const { name, rules } of run.conformance.features)
+      lines.push(`C6 ${name} ${rules.length === 0 ? "passed" : `failed: ${rules.join(", ")}`}`);
+    lines.push(`C6 pending obligations: ${run.conformance.pendingObligations.length}`);
+    if (run.conformance.pending.length) lines.push(`C6 pending: ${run.conformance.pending.join(", ")}`);
   }
   const summary = run.outcomes.map((o) =>
     o.kind === "passed" ? `${o.check} passed (${o.units} units)` : `${o.check} ${o.kind}`,

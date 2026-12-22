@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:HumanReportRequest:1
+title: HumanReportRequest
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Request body for POST /v1/projects/{projectId}/human-steps/{id}/reports: the assignee's typed report
+  with optional pasted output and a scoped commandId.
+type: object
+additionalProperties: false
+required: [commandId, outcome, text]
+properties:
+  commandId: { $ref: "urn:factory:common:CommandId:1" }
+  outcome: { type: string, enum: [done, failed, unsure] }
+  text: { type: string, minLength: 1, maxLength: 8192 }
+  output: { type: string, minLength: 1, maxLength: 65536 }

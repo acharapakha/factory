@@ -8,7 +8,8 @@ import { EVENTS_DOCUMENTS, eventsCheck } from "./events.ts";
 import { fixtures } from "./fixtures.ts";
 import { frozen } from "./frozen.ts";
 import { freshness, settingsCheck } from "./generate.ts";
-import { packsCheck } from "./packs.ts";
+import { HTTP_DOCUMENTS, httpCheck } from "./http.ts";
+import { PACK_DOCUMENTS, packsCheck } from "./packs.ts";
 import { profile } from "./profile.ts";
 import { TEMPORAL_DOCUMENTS, temporalCheck } from "./temporal.ts";
 import { TOOLS_DOCUMENTS, toolsCheck } from "./tools.ts";
@@ -29,7 +30,7 @@ export function formatFinding(f: Finding): string {
   return `${f.check} ${f.rule} ${f.file}: ${f.what}. ${f.fix}`;
 }
 
-type Check = (root: string) => readonly Finding[] | Promise<readonly Finding[]>;
+type Check = (root: string, report?: (line: string) => void) => readonly Finding[] | Promise<readonly Finding[]>;
 
 function readManifest(root: string): { readonly exports?: unknown } {
   const path = join(root, "package.json");
@@ -64,7 +65,13 @@ const layout: Check = (root) => {
 };
 
 /** The catalogues documents/ is built from. */
-export const DOCUMENT_SOURCES: readonly DocumentSource[] = [EVENTS_DOCUMENTS, TOOLS_DOCUMENTS, TEMPORAL_DOCUMENTS];
+export const DOCUMENT_SOURCES: readonly DocumentSource[] = [
+  EVENTS_DOCUMENTS,
+  TOOLS_DOCUMENTS,
+  HTTP_DOCUMENTS,
+  TEMPORAL_DOCUMENTS,
+  PACK_DOCUMENTS,
+];
 
 /** Registered checks, in run order. Later tickets add digest vectors and the rest. */
 export const CHECKS: ReadonlyMap<string, Check> = new Map<string, Check>([
@@ -76,15 +83,20 @@ export const CHECKS: ReadonlyMap<string, Check> = new Map<string, Check>([
   ["frozen", frozen],
   ["events", eventsCheck],
   ["tools", toolsCheck],
+  ["http", httpCheck],
   ["packs", packsCheck],
   ["temporal", temporalCheck],
 ]);
 
 /** Runs the named check, or every check, in order. The caller rejects unknown names first. */
-export async function runChecks(root: string, only: string | undefined): Promise<readonly Finding[]> {
+export async function runChecks(
+  root: string,
+  only: string | undefined,
+  report?: (line: string) => void,
+): Promise<readonly Finding[]> {
   const findings: Finding[] = [];
   for (const [name, check] of CHECKS) {
-    if (only === undefined || name === only) findings.push(...(await check(root)));
+    if (only === undefined || name === only) findings.push(...(await check(root, report)));
   }
   return findings;
 }

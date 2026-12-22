@@ -63,11 +63,12 @@ export interface Pack {
 interface Catalogue {
   readonly tools: ReadonlyMap<string, { readonly entry: ToolCatalogueEntry; readonly pending: boolean }>;
   readonly setting: (name: string, value: unknown, group?: "policy" | "work") => boolean;
+  readonly settingDefault: (name: string) => unknown;
 }
 type Report = (rule: string, path: string, what: string, fix: string) => void;
 
 /** Check the decimal spelling too. A fraction can round to a safe integer in binary64. */
-export function checkPackNumber(value: number, source: string | undefined, offset: number | undefined, report: Report) {
+export function checkPackNumber(value: number, source: string | undefined, line: number, report: Report) {
   const [mantissa = "", exponent = "0"] = (source ?? "").split(/[eE]/);
   const fraction = mantissa.split(".")[1] ?? "";
   const digits = mantissa.replace(".", "");
@@ -79,7 +80,7 @@ export function checkPackNumber(value: number, source: string | undefined, offse
     report(
       "pack-no-floats",
       "/",
-      `number at offset ${offset ?? 0} is not a safe integer`,
+      `number at line ${line} is not a safe integer`,
       "Write a whole number in the safe range",
     );
   }
@@ -99,42 +100,89 @@ function sameMembers(actual: readonly string[], expected: readonly string[]) {
   return names.size === actual.length && names.size === expected.length && expected.every((name) => names.has(name));
 }
 
-function checkPreset(preset: PolicyPreset, catalogue: Catalogue, report: Report) {
+// The catalogue supplies the supervised defaults. Enum order is not a strictness
+// order. Only the documented tighter preset values may differ from those defaults.
+type PresetSettings = PolicyPreset["policyValues"] & PolicyPreset["workSettingValues"];
+const OBSERVE = {
+  "ci.tainted_mode": "deny",
+  "research.sensitive_web": "deny",
+  "project.attach.interactive_allowed": false,
+} satisfies Partial<PresetSettings>;
+const RESTRICTED = {
+  ...OBSERVE,
+  "policy.research.mode": "code_only",
+  "project.intake.untrusted_comments": "ignore",
+} satisfies Partial<PresetSettings>;
+
+const tighter = new Map(Object.entries(RESTRICTED));
+
+// Only effects with a known baseline. A tool's effects list alone supplies no
+// tier, so it cannot authorize an override.
+type Tier = PolicyPreset["tierOverrides"][string];
+const EFFECT_TIERS = new Map<string, Tier>([
+  ["git_push", "T1"],
+  ["open_pr", "T1"],
+  ["update_pr", "T1"],
+  ["merge", "T3"],
+  ["deploy", "T3"],
+  ["plan_publication", "T1"],
+  ["artifact_publish", "T2"],
+  ["tracker_update", "T1"],
+  ["release", "T3"],
+  ["tombstone", "T3"],
+]);
+
+function checkPreset(preset: PolicyPreset, supervised: PolicyPreset | undefined, catalogue: Catalogue, report: Report) {
+  const { presetId, extraHardDeny, widenRelativeToSupervised: widen } = preset;
+  const floor = (path: string, what: string) =>
+    report("pack-preset-floors", path, what, "Restore the preset protection");
+  const requiredSettings = presetId === "restricted" ? RESTRICTED : presetId === "observe" ? OBSERVE : {};
+  const baseline = new Map(
+    Object.entries({ ...supervised?.policyValues, ...supervised?.workSettingValues, ...requiredSettings }),
+  );
   for (const group of ["policy", "work"] as const) {
     const field = group === "policy" ? "policyValues" : "workSettingValues";
     for (const [name, value] of Object.entries(preset[field])) {
-      if (!catalogue.setting(name, value, group))
+      const path = `/${field}/${name}`;
+      if (!catalogue.setting(name, value, group)) {
         report(
           "pack-preset-keys",
-          `/${field}/${name}`,
+          path,
           `invalid project ${group} setting`,
           "Use the group, layer and type in settings/keys.yaml",
         );
+        continue;
+      }
+      if (widen) continue;
+      if (value !== tighter.get(name) && (value !== catalogue.settingDefault(name) || value !== baseline.get(name)))
+        floor(path, "setting exceeds the preset ceiling");
     }
   }
-  const { presetId, policyValues, extraHardDeny } = preset;
-  const floor = (path: string, what: string) =>
-    report("pack-preset-floors", path, what, "Restore the preset protection");
-  if (policyValues["secrets.on_detect"] !== "quarantine")
-    floor("/policyValues/secrets.on_detect", "secrets must be quarantined");
-  if (!preset.widenRelativeToSupervised && policyValues["project.ship_gate.policy"] === "two_way_auto")
-    floor("/policyValues/project.ship_gate.policy", "automatic shipping widens policy");
+  // The widening flag applies to settings only. Omitting a raised tier would
+  // revert that effect to its original declaration.
+  const prior = supervised?.tierOverrides ?? {};
+  for (const effect of new Set([...Object.keys(prior), ...Object.keys(preset.tierOverrides)])) {
+    const base = EFFECT_TIERS.get(effect);
+    const tier = preset.tierOverrides[effect] ?? base;
+    if (!base || !tier || tier < base || tier < (prior[effect] ?? base))
+      floor(`/tierOverrides/${effect}`, "unknown effect tier or lowered protection");
+  }
   if (presetId !== "observe" && presetId !== "restricted") return;
   if (!preset.denyAllExternalWrites) floor("/denyAllExternalWrites", "external writes must be denied");
-  const required = EXTERNAL_WRITE_EFFECT_CLASSES.map((effect) => `effect:${effect}`);
+  const denials = EXTERNAL_WRITE_EFFECT_CLASSES.map((effect) => `effect:${effect}`);
   for (const { entry } of catalogue.tools.values()) {
     if (
       entry.name.startsWith("propose_") &&
       EXTERNAL_WRITE_EFFECT_CLASSES.some((effect) => entry.effects.includes(effect))
     )
-      required.push(`tool:${entry.name}`);
+      denials.push(`tool:${entry.name}`);
   }
   if (presetId === "restricted") {
-    required.push("decide:hosted", "egress:discretionary");
+    denials.push("decide:hosted", "egress:discretionary");
     if (preset.egressProfile !== "code_host_and_registries_only")
       floor("/egressProfile", "restricted egress is required");
   }
-  for (const deny of required) if (!extraHardDeny.includes(deny)) floor("/extraHardDeny", `missing ${deny}`);
+  for (const deny of denials) if (!extraHardDeny.includes(deny)) floor("/extraHardDeny", `missing ${deny}`);
 }
 
 /** Run only after every document in the bundle passed its schema and graph rules. */
@@ -146,14 +194,24 @@ export function checkPackRules(
 ): string[] {
   const core = packs.find((p) => p.folder === "pack-core" && p.manifest.kind === "core");
   const roles = new Map<string, RoleDefinition>();
-  const presets: string[] = [];
+  const presets: PolicyPreset[] = [];
   let defaults: CommonPackDefaults | undefined;
   for (const { value } of core?.files ?? []) {
     if ("roleId" in value) roles.set(value.roleId, value);
-    if ("presetId" in value) presets.push(value.presetId);
+    if ("presetId" in value) presets.push(value);
     if ("commonTools" in value) defaults = value;
   }
+  const supervised = presets.find((p) => p.presetId === "supervised");
   const floor = new Set(defaults?.hardDenyFloor);
+  const checkEffects = (effects: readonly string[], path: string, report: Report, readOnly = false) => {
+    if (effects.some((effect) => readOnly || floor.has(`effect:${effect}`)))
+      report(
+        "pack-tool-permissions",
+        `${path}/permittedEffectClasses`,
+        readOnly ? "read-only roles cannot permit effects" : "effect denied by the hard-deny floor",
+        "Remove the disallowed effects",
+      );
+  };
   const common = defaults?.commonTools ?? [];
   const pending = new Set<string>();
   const types = new Set(
@@ -199,7 +257,10 @@ export function checkPackRules(
         !defaults ||
         roles.size !== 5 ||
         manifest.contents.roles?.length !== roles.size ||
-        !sameMembers(presets, ["observe", "restricted", "supervised", "standard"])
+        !sameMembers(
+          presets.map((p) => p.presetId),
+          ["observe", "restricted", "supervised", "standard"],
+        )
       )
         header(
           "pack-core-complete",
@@ -218,11 +279,19 @@ export function checkPackRules(
     for (const { path, value } of files) {
       const report = at(folder, path);
       if ("commonTools" in value) {
+        if (presets.some((p) => p.presetId === value.defaultPolicyPreset && p.widenRelativeToSupervised))
+          report(
+            "pack-preset-floors",
+            "/defaultPolicyPreset",
+            "the default preset widens supervised",
+            "Choose supervised or a stricter preset",
+          );
         for (const deny of MANDATORY_HARD_DENY_FLOOR)
           if (!floor.has(deny))
             report("pack-floor-complete", "/hardDenyFloor", `missing ${deny}`, "Restore the mandatory denial");
         checkTools(value.commonTools, "/commonTools", report);
       } else if ("roleId" in value) {
+        checkEffects(value.permittedEffectClasses, "", report, value.writeAccess === "none");
         checkTools(value.tools, "/tools", report);
         const bad = exceeds([...common, ...value.tools], value, value.permittedEffectClasses);
         if (bad)
@@ -232,7 +301,7 @@ export function checkPackRules(
             `${bad} exceeds role permissions`,
             "Remove the tool from role or common defaults",
           );
-      } else if ("presetId" in value) checkPreset(value, catalogue, report);
+      } else if ("presetId" in value) checkPreset(value, supervised, catalogue, report);
       else checkEntry(value, report);
     }
   }
@@ -240,6 +309,7 @@ export function checkPackRules(
 
   function checkEntry(entry: WorkTypePackEntry, report: Report) {
     const { definition, stageBindings, mergePolicy } = entry;
+    checkEffects(definition.permittedEffectClasses, "/definition", report);
     if (
       !sameMembers(
         stageBindings.map((b) => b.stageId),
@@ -255,7 +325,7 @@ export function checkPackRules(
     if (
       (mergePolicy === "forbidden" &&
         definition.permittedEffectClasses.some((effect) => ["merge", "deploy", "release"].includes(effect))) ||
-      (mergePolicy === "ship_gate" && !stageBindings.some((b) => b.gates.includes("ship_gate")))
+      (mergePolicy !== "forbidden" && !stageBindings.some((b) => b.gates.includes("ship_gate")))
     )
       report(
         "pack-merge-effects",
@@ -297,6 +367,7 @@ export function checkPackRules(
     for (const [i, stage] of stageBindings.entries()) {
       const path = `/stageBindings/${i}`;
       const effects = stage.permittedEffectClasses;
+      checkEffects(effects, path, report);
       if ((effects.includes("merge") || effects.includes("deploy")) && !stage.gates.includes("ship_gate"))
         report(
           "pack-merge-effects",
@@ -333,8 +404,8 @@ export function checkPackRules(
         if (
           role &&
           (exceeds([...common, ...role.tools], role, role.permittedEffectClasses) ||
-            (role.writeAccess !== "none" &&
-              (effects.length === 0 || role.permittedEffectClasses.some((effect) => !effects.includes(effect)))))
+            (role.writeAccess !== "none" && effects.length === 0) ||
+            role.permittedEffectClasses.some((effect) => role.writeAccess === "none" || !effects.includes(effect)))
         )
           report(
             "pack-detour-roles",

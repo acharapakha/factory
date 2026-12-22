@@ -1,0 +1,23 @@
+{
+  "name": "@acharapakha/factory-connector-github",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Authenticates a GitHub App installation, checks repository access and verifies webhook deliveries.",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test 'tests/**/*.test.ts'"
+  },
+  "dependencies": {
+    "@acharapakha/factory-contracts": "workspace:*",
+    "@acharapakha/factory-ports": "workspace:*",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "marked": "18.4.4"
+  }
+}

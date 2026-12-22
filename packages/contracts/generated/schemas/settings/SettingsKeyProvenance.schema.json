@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:factory:settings:SettingsKeyProvenance:1",
+  "title": "SettingsKeyProvenance",
+  "description": "Where one resolved settings value came from.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["layer", "revision", "mergeRule", "widenGate"],
+  "properties": {
+    "layer": {
+      "$ref": "urn:factory:settings:SettingsLayer:1"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "mergeRule": {
+      "type": "string",
+      "enum": ["override", "min", "restrict", "union_deny", "set_union_minus_deny"]
+    },
+    "widenGate": {
+      "type": "string",
+      "enum": ["none", "t3", "t3_citation"]
+    },
+    "presetOrigin": {
+      "$ref": "urn:factory:common:Id:1"
+    },
+    "grantRef": {
+      "$ref": "urn:factory:common:Id:1"
+    }
+  }
+}

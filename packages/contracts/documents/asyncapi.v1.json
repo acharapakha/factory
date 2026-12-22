@@ -17,6 +17,160 @@
         }
       }
     },
+    "fact.resource.registered.v1": {
+      "address": "project.{projectId}.resource.registered.v1",
+      "description": "Internal fact subject of factory.resource.registered.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": {
+        "factory.resource.registered.v1": { "$ref": "#/components/messages/factory.resource.registered.v1" }
+      }
+    },
+    "fact.resource.registration_failed.v1": {
+      "address": "project.{projectId}.resource.registration_failed.v1",
+      "description": "Internal fact subject of factory.resource.registration_failed.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": {
+        "factory.resource.registration_failed.v1": {
+          "$ref": "#/components/messages/factory.resource.registration_failed.v1"
+        }
+      }
+    },
+    "fact.resource.health_changed.v1": {
+      "address": "project.{projectId}.resource.health_changed.v1",
+      "description": "Internal fact subject of factory.resource.health_changed.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": {
+        "factory.resource.health_changed.v1": { "$ref": "#/components/messages/factory.resource.health_changed.v1" }
+      }
+    },
+    "fact.resource.draining.v1": {
+      "address": "project.{projectId}.resource.draining.v1",
+      "description": "Internal fact subject of factory.resource.draining.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": { "factory.resource.draining.v1": { "$ref": "#/components/messages/factory.resource.draining.v1" } }
+    },
+    "fact.resource.retired.v1": {
+      "address": "project.{projectId}.resource.retired.v1",
+      "description": "Internal fact subject of factory.resource.retired.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": { "factory.resource.retired.v1": { "$ref": "#/components/messages/factory.resource.retired.v1" } }
+    },
+    "fact.lease.queued.v1": {
+      "address": "project.{projectId}.lease.queued.v1",
+      "description": "Internal fact subject of factory.lease.queued.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": { "factory.lease.queued.v1": { "$ref": "#/components/messages/factory.lease.queued.v1" } }
+    },
+    "fact.lease.denied.v1": {
+      "address": "project.{projectId}.lease.denied.v1",
+      "description": "Internal fact subject of factory.lease.denied.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": { "factory.lease.denied.v1": { "$ref": "#/components/messages/factory.lease.denied.v1" } }
+    },
+    "fact.lease.queue_cancelled.v1": {
+      "address": "project.{projectId}.lease.queue_cancelled.v1",
+      "description": "Internal fact subject of factory.lease.queue_cancelled.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": {
+        "factory.lease.queue_cancelled.v1": { "$ref": "#/components/messages/factory.lease.queue_cancelled.v1" }
+      }
+    },
+    "fact.lease.granted.v1": {
+      "address": "project.{projectId}.lease.granted.v1",
+      "description": "Internal fact subject of factory.lease.granted.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": { "factory.lease.granted.v1": { "$ref": "#/components/messages/factory.lease.granted.v1" } }
+    },
+    "fact.lease.renewed.v1": {
+      "address": "project.{projectId}.lease.renewed.v1",
+      "description": "Internal fact subject of factory.lease.renewed.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": { "factory.lease.renewed.v1": { "$ref": "#/components/messages/factory.lease.renewed.v1" } }
+    },
+    "fact.lease.expired.v1": {
+      "address": "project.{projectId}.lease.expired.v1",
+      "description": "Internal fact subject of factory.lease.expired.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": { "factory.lease.expired.v1": { "$ref": "#/components/messages/factory.lease.expired.v1" } }
+    },
+    "fact.lease.holder_fenced.v1": {
+      "address": "project.{projectId}.lease.holder_fenced.v1",
+      "description": "Internal fact subject of factory.lease.holder_fenced.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": {
+        "factory.lease.holder_fenced.v1": { "$ref": "#/components/messages/factory.lease.holder_fenced.v1" }
+      }
+    },
+    "fact.lease.release_pending.v1": {
+      "address": "project.{projectId}.lease.release_pending.v1",
+      "description": "Internal fact subject of factory.lease.release_pending.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": {
+        "factory.lease.release_pending.v1": { "$ref": "#/components/messages/factory.lease.release_pending.v1" }
+      }
+    },
+    "fact.lease.verification_hold_started.v1": {
+      "address": "project.{projectId}.lease.verification_hold_started.v1",
+      "description": "Internal fact subject of factory.lease.verification_hold_started.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": {
+        "factory.lease.verification_hold_started.v1": {
+          "$ref": "#/components/messages/factory.lease.verification_hold_started.v1"
+        }
+      }
+    },
+    "fact.lease.verification_hold_extended.v1": {
+      "address": "project.{projectId}.lease.verification_hold_extended.v1",
+      "description": "Internal fact subject of factory.lease.verification_hold_extended.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": {
+        "factory.lease.verification_hold_extended.v1": {
+          "$ref": "#/components/messages/factory.lease.verification_hold_extended.v1"
+        }
+      }
+    },
+    "fact.lease.verification_hold_expired.v1": {
+      "address": "project.{projectId}.lease.verification_hold_expired.v1",
+      "description": "Internal fact subject of factory.lease.verification_hold_expired.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": {
+        "factory.lease.verification_hold_expired.v1": {
+          "$ref": "#/components/messages/factory.lease.verification_hold_expired.v1"
+        }
+      }
+    },
+    "fact.lease.reset_verified.v1": {
+      "address": "project.{projectId}.lease.reset_verified.v1",
+      "description": "Internal fact subject of factory.lease.reset_verified.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": {
+        "factory.lease.reset_verified.v1": { "$ref": "#/components/messages/factory.lease.reset_verified.v1" }
+      }
+    },
+    "fact.lease.quarantined.v1": {
+      "address": "project.{projectId}.lease.quarantined.v1",
+      "description": "Internal fact subject of factory.lease.quarantined.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": { "factory.lease.quarantined.v1": { "$ref": "#/components/messages/factory.lease.quarantined.v1" } }
+    },
+    "fact.lease.force_released.v1": {
+      "address": "project.{projectId}.lease.force_released.v1",
+      "description": "Internal fact subject of factory.lease.force_released.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": {
+        "factory.lease.force_released.v1": { "$ref": "#/components/messages/factory.lease.force_released.v1" }
+      }
+    },
+    "fact.remediation.secret_detected.v1": {
+      "address": "project.{projectId}.remediation.secret_detected.v1",
+      "description": "Internal fact subject of factory.remediation.secret_detected.v1, read with the project's own credentials.",
+      "parameters": { "projectId": { "description": "The project the facts belong to." } },
+      "messages": {
+        "factory.remediation.secret_detected.v1": {
+          "$ref": "#/components/messages/factory.remediation.secret_detected.v1"
+        }
+      }
+    },
     "projectEvents": {
       "address": "/v1/projects/{projectId}/events",
       "description": "The public server-sent event stream of a project's committed facts, after authorization. Each event's id: field is its StreamCursor; a client resumes with Last-Event-ID, and an expired cursor is answered with cursor_expired and a fresh StreamSnapshot.",
@@ -24,6 +178,36 @@
       "messages": {
         "factory.settings.snapshot_activated.v1": {
           "$ref": "#/components/messages/factory.settings.snapshot_activated.v1"
+        },
+        "factory.resource.registered.v1": { "$ref": "#/components/messages/factory.resource.registered.v1" },
+        "factory.resource.registration_failed.v1": {
+          "$ref": "#/components/messages/factory.resource.registration_failed.v1"
+        },
+        "factory.resource.health_changed.v1": { "$ref": "#/components/messages/factory.resource.health_changed.v1" },
+        "factory.resource.draining.v1": { "$ref": "#/components/messages/factory.resource.draining.v1" },
+        "factory.resource.retired.v1": { "$ref": "#/components/messages/factory.resource.retired.v1" },
+        "factory.lease.queued.v1": { "$ref": "#/components/messages/factory.lease.queued.v1" },
+        "factory.lease.denied.v1": { "$ref": "#/components/messages/factory.lease.denied.v1" },
+        "factory.lease.queue_cancelled.v1": { "$ref": "#/components/messages/factory.lease.queue_cancelled.v1" },
+        "factory.lease.granted.v1": { "$ref": "#/components/messages/factory.lease.granted.v1" },
+        "factory.lease.renewed.v1": { "$ref": "#/components/messages/factory.lease.renewed.v1" },
+        "factory.lease.expired.v1": { "$ref": "#/components/messages/factory.lease.expired.v1" },
+        "factory.lease.holder_fenced.v1": { "$ref": "#/components/messages/factory.lease.holder_fenced.v1" },
+        "factory.lease.release_pending.v1": { "$ref": "#/components/messages/factory.lease.release_pending.v1" },
+        "factory.lease.verification_hold_started.v1": {
+          "$ref": "#/components/messages/factory.lease.verification_hold_started.v1"
+        },
+        "factory.lease.verification_hold_extended.v1": {
+          "$ref": "#/components/messages/factory.lease.verification_hold_extended.v1"
+        },
+        "factory.lease.verification_hold_expired.v1": {
+          "$ref": "#/components/messages/factory.lease.verification_hold_expired.v1"
+        },
+        "factory.lease.reset_verified.v1": { "$ref": "#/components/messages/factory.lease.reset_verified.v1" },
+        "factory.lease.quarantined.v1": { "$ref": "#/components/messages/factory.lease.quarantined.v1" },
+        "factory.lease.force_released.v1": { "$ref": "#/components/messages/factory.lease.force_released.v1" },
+        "factory.remediation.secret_detected.v1": {
+          "$ref": "#/components/messages/factory.remediation.secret_detected.v1"
         }
       }
     },
@@ -46,11 +230,169 @@
         { "$ref": "#/channels/fact.settings.snapshot_activated.v1/messages/factory.settings.snapshot_activated.v1" }
       ]
     },
+    "publish.factory.resource.registered.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.resource.registered.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.resource.registered.v1" },
+      "messages": [{ "$ref": "#/channels/fact.resource.registered.v1/messages/factory.resource.registered.v1" }]
+    },
+    "publish.factory.resource.registration_failed.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.resource.registration_failed.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.resource.registration_failed.v1" },
+      "messages": [
+        { "$ref": "#/channels/fact.resource.registration_failed.v1/messages/factory.resource.registration_failed.v1" }
+      ]
+    },
+    "publish.factory.resource.health_changed.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.resource.health_changed.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.resource.health_changed.v1" },
+      "messages": [{ "$ref": "#/channels/fact.resource.health_changed.v1/messages/factory.resource.health_changed.v1" }]
+    },
+    "publish.factory.resource.draining.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.resource.draining.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.resource.draining.v1" },
+      "messages": [{ "$ref": "#/channels/fact.resource.draining.v1/messages/factory.resource.draining.v1" }]
+    },
+    "publish.factory.resource.retired.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.resource.retired.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.resource.retired.v1" },
+      "messages": [{ "$ref": "#/channels/fact.resource.retired.v1/messages/factory.resource.retired.v1" }]
+    },
+    "publish.factory.lease.queued.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.lease.queued.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.lease.queued.v1" },
+      "messages": [{ "$ref": "#/channels/fact.lease.queued.v1/messages/factory.lease.queued.v1" }]
+    },
+    "publish.factory.lease.denied.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.lease.denied.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.lease.denied.v1" },
+      "messages": [{ "$ref": "#/channels/fact.lease.denied.v1/messages/factory.lease.denied.v1" }]
+    },
+    "publish.factory.lease.queue_cancelled.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.lease.queue_cancelled.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.lease.queue_cancelled.v1" },
+      "messages": [{ "$ref": "#/channels/fact.lease.queue_cancelled.v1/messages/factory.lease.queue_cancelled.v1" }]
+    },
+    "publish.factory.lease.granted.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.lease.granted.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.lease.granted.v1" },
+      "messages": [{ "$ref": "#/channels/fact.lease.granted.v1/messages/factory.lease.granted.v1" }]
+    },
+    "publish.factory.lease.renewed.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.lease.renewed.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.lease.renewed.v1" },
+      "messages": [{ "$ref": "#/channels/fact.lease.renewed.v1/messages/factory.lease.renewed.v1" }]
+    },
+    "publish.factory.lease.expired.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.lease.expired.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.lease.expired.v1" },
+      "messages": [{ "$ref": "#/channels/fact.lease.expired.v1/messages/factory.lease.expired.v1" }]
+    },
+    "publish.factory.lease.holder_fenced.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.lease.holder_fenced.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.lease.holder_fenced.v1" },
+      "messages": [{ "$ref": "#/channels/fact.lease.holder_fenced.v1/messages/factory.lease.holder_fenced.v1" }]
+    },
+    "publish.factory.lease.release_pending.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.lease.release_pending.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.lease.release_pending.v1" },
+      "messages": [{ "$ref": "#/channels/fact.lease.release_pending.v1/messages/factory.lease.release_pending.v1" }]
+    },
+    "publish.factory.lease.verification_hold_started.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.lease.verification_hold_started.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.lease.verification_hold_started.v1" },
+      "messages": [
+        {
+          "$ref": "#/channels/fact.lease.verification_hold_started.v1/messages/factory.lease.verification_hold_started.v1"
+        }
+      ]
+    },
+    "publish.factory.lease.verification_hold_extended.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.lease.verification_hold_extended.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.lease.verification_hold_extended.v1" },
+      "messages": [
+        {
+          "$ref": "#/channels/fact.lease.verification_hold_extended.v1/messages/factory.lease.verification_hold_extended.v1"
+        }
+      ]
+    },
+    "publish.factory.lease.verification_hold_expired.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.lease.verification_hold_expired.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.lease.verification_hold_expired.v1" },
+      "messages": [
+        {
+          "$ref": "#/channels/fact.lease.verification_hold_expired.v1/messages/factory.lease.verification_hold_expired.v1"
+        }
+      ]
+    },
+    "publish.factory.lease.reset_verified.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.lease.reset_verified.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.lease.reset_verified.v1" },
+      "messages": [{ "$ref": "#/channels/fact.lease.reset_verified.v1/messages/factory.lease.reset_verified.v1" }]
+    },
+    "publish.factory.lease.quarantined.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.lease.quarantined.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.lease.quarantined.v1" },
+      "messages": [{ "$ref": "#/channels/fact.lease.quarantined.v1/messages/factory.lease.quarantined.v1" }]
+    },
+    "publish.factory.lease.force_released.v1": {
+      "action": "send",
+      "summary": "resources publishes each committed factory.lease.force_released.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.lease.force_released.v1" },
+      "messages": [{ "$ref": "#/channels/fact.lease.force_released.v1/messages/factory.lease.force_released.v1" }]
+    },
+    "publish.factory.remediation.secret_detected.v1": {
+      "action": "send",
+      "summary": "remediation publishes each committed factory.remediation.secret_detected.v1 fact through the outbox.",
+      "channel": { "$ref": "#/channels/fact.remediation.secret_detected.v1" },
+      "messages": [
+        { "$ref": "#/channels/fact.remediation.secret_detected.v1/messages/factory.remediation.secret_detected.v1" }
+      ]
+    },
     "streamProjectEvents": {
       "action": "send",
       "summary": "The API streams each permitted fact to a subscribed client.",
       "channel": { "$ref": "#/channels/projectEvents" },
-      "messages": [{ "$ref": "#/channels/projectEvents/messages/factory.settings.snapshot_activated.v1" }]
+      "messages": [
+        { "$ref": "#/channels/projectEvents/messages/factory.settings.snapshot_activated.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.resource.registered.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.resource.registration_failed.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.resource.health_changed.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.resource.draining.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.resource.retired.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.lease.queued.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.lease.denied.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.lease.queue_cancelled.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.lease.granted.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.lease.renewed.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.lease.expired.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.lease.holder_fenced.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.lease.release_pending.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.lease.verification_hold_started.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.lease.verification_hold_extended.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.lease.verification_hold_expired.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.lease.reset_verified.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.lease.quarantined.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.lease.force_released.v1" },
+        { "$ref": "#/channels/projectEvents/messages/factory.remediation.secret_detected.v1" }
+      ]
     },
     "wake": {
       "action": "send",
@@ -76,6 +418,16 @@
             "onBehalfOf": { "$ref": "#/components/schemas/Id_v1/schema" },
             "via": { "$ref": "#/components/schemas/Id_v1/schema" }
           }
+        }
+      },
+      "AssignmentId_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "AssignmentId",
+          "description": "An assignment of a work item to an agent (kernel AssignmentId).",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+          "x-factory-brand": "AssignmentId"
         }
       },
       "Causation_v1": {
@@ -176,6 +528,16 @@
           "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
         }
       },
+      "ItemId_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "ItemId",
+          "description": "A work item (kernel ItemId).",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+          "x-factory-brand": "ItemId"
+        }
+      },
       "Labels_v1": {
         "schemaFormat": "application/schema+json;version=draft-07",
         "schema": {
@@ -214,6 +576,16 @@
           "x-factory-brand": "ProjectId"
         }
       },
+      "RunId_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "RunId",
+          "description": "One run of an assignment (kernel RunId).",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
+          "x-factory-brand": "RunId"
+        }
+      },
       "Aggregate_v1": {
         "schemaFormat": "application/schema+json;version=draft-07",
         "schema": {
@@ -241,6 +613,714 @@
             "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
             "topic": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}$" },
             "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" }
+          }
+        }
+      },
+      "ScannerRuleId_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "ScannerRuleId",
+          "$comment": "lifecycle: draft. Lists the factory's own scanner rules, every default rule id of the pinned gitleaks release, and \"other\" as a fallback so a detection is never dropped over an unlisted name.",
+          "description": "A registered secret scanner rule identifier, never a secret value or free text. A producer maps a rule name that is not in the list to \"other\" and records the detection all the same.",
+          "type": "string",
+          "enum": [
+            "anthropic-oauth-token",
+            "google-oauth-access-token",
+            "google-oauth-refresh-token",
+            "1password-secret-key",
+            "1password-service-account-token",
+            "adafruit-api-key",
+            "adobe-client-id",
+            "adobe-client-secret",
+            "age-secret-key",
+            "airtable-api-key",
+            "airtable-personnal-access-token",
+            "algolia-api-key",
+            "alibaba-access-key-id",
+            "alibaba-secret-key",
+            "anthropic-admin-api-key",
+            "anthropic-api-key",
+            "artifactory-api-key",
+            "artifactory-reference-token",
+            "asana-client-id",
+            "asana-client-secret",
+            "atlassian-api-token",
+            "authress-service-client-access-key",
+            "aws-access-token",
+            "aws-amazon-bedrock-api-key-long-lived",
+            "aws-amazon-bedrock-api-key-short-lived",
+            "azure-ad-client-secret",
+            "beamer-api-token",
+            "bitbucket-client-id",
+            "bitbucket-client-secret",
+            "bittrex-access-key",
+            "bittrex-secret-key",
+            "cisco-meraki-api-key",
+            "clickhouse-cloud-api-secret-key",
+            "clojars-api-token",
+            "cloudflare-api-key",
+            "cloudflare-global-api-key",
+            "cloudflare-origin-ca-key",
+            "codecov-access-token",
+            "cohere-api-token",
+            "coinbase-access-token",
+            "confluent-access-token",
+            "confluent-secret-key",
+            "contentful-delivery-api-token",
+            "curl-auth-header",
+            "curl-auth-user",
+            "databricks-api-token",
+            "datadog-access-token",
+            "defined-networking-api-token",
+            "digitalocean-access-token",
+            "digitalocean-pat",
+            "digitalocean-refresh-token",
+            "discord-api-token",
+            "discord-client-id",
+            "discord-client-secret",
+            "doppler-api-token",
+            "droneci-access-token",
+            "dropbox-api-token",
+            "dropbox-long-lived-api-token",
+            "dropbox-short-lived-api-token",
+            "duffel-api-token",
+            "dynatrace-api-token",
+            "easypost-api-token",
+            "easypost-test-api-token",
+            "etsy-access-token",
+            "facebook-access-token",
+            "facebook-page-access-token",
+            "facebook-secret",
+            "fastly-api-token",
+            "finicity-api-token",
+            "finicity-client-secret",
+            "finnhub-access-token",
+            "flickr-access-token",
+            "flutterwave-encryption-key",
+            "flutterwave-public-key",
+            "flutterwave-secret-key",
+            "flyio-access-token",
+            "frameio-api-token",
+            "freemius-secret-key",
+            "freshbooks-access-token",
+            "gcp-api-key",
+            "generic-api-key",
+            "github-app-token",
+            "github-fine-grained-pat",
+            "github-oauth",
+            "github-pat",
+            "github-refresh-token",
+            "gitlab-cicd-job-token",
+            "gitlab-deploy-token",
+            "gitlab-feature-flag-client-token",
+            "gitlab-feed-token",
+            "gitlab-incoming-mail-token",
+            "gitlab-kubernetes-agent-token",
+            "gitlab-oauth-app-secret",
+            "gitlab-pat",
+            "gitlab-pat-routable",
+            "gitlab-ptt",
+            "gitlab-rrt",
+            "gitlab-runner-authentication-token",
+            "gitlab-runner-authentication-token-routable",
+            "gitlab-scim-token",
+            "gitlab-session-cookie",
+            "gitter-access-token",
+            "gocardless-api-token",
+            "grafana-api-key",
+            "grafana-cloud-api-token",
+            "grafana-service-account-token",
+            "harness-api-key",
+            "hashicorp-tf-api-token",
+            "hashicorp-tf-password",
+            "heroku-api-key",
+            "heroku-api-key-v2",
+            "hubspot-api-key",
+            "huggingface-access-token",
+            "huggingface-organization-api-token",
+            "infracost-api-token",
+            "intercom-api-key",
+            "intra42-client-secret",
+            "jfrog-api-key",
+            "jfrog-identity-token",
+            "jwt",
+            "jwt-base64",
+            "kraken-access-token",
+            "kubernetes-secret-yaml",
+            "kucoin-access-token",
+            "kucoin-secret-key",
+            "launchdarkly-access-token",
+            "linear-api-key",
+            "linear-client-secret",
+            "linkedin-client-id",
+            "linkedin-client-secret",
+            "lob-api-key",
+            "lob-pub-api-key",
+            "looker-client-id",
+            "looker-client-secret",
+            "mailchimp-api-key",
+            "mailgun-private-api-token",
+            "mailgun-pub-key",
+            "mailgun-signing-key",
+            "mapbox-api-token",
+            "mattermost-access-token",
+            "maxmind-license-key",
+            "messagebird-api-token",
+            "messagebird-client-id",
+            "microsoft-teams-webhook",
+            "netlify-access-token",
+            "new-relic-browser-api-token",
+            "new-relic-insert-key",
+            "new-relic-user-api-id",
+            "new-relic-user-api-key",
+            "notion-api-token",
+            "npm-access-token",
+            "nuget-config-password",
+            "nytimes-access-token",
+            "octopus-deploy-api-key",
+            "okta-access-token",
+            "openai-api-key",
+            "openshift-user-token",
+            "perplexity-api-key",
+            "pkcs12-file",
+            "plaid-api-token",
+            "plaid-client-id",
+            "plaid-secret-key",
+            "planetscale-api-token",
+            "planetscale-oauth-token",
+            "planetscale-password",
+            "postman-api-token",
+            "prefect-api-token",
+            "private-key",
+            "privateai-api-token",
+            "pulumi-api-token",
+            "pypi-upload-token",
+            "rapidapi-access-token",
+            "readme-api-token",
+            "rubygems-api-token",
+            "scalingo-api-token",
+            "sendbird-access-id",
+            "sendbird-access-token",
+            "sendgrid-api-token",
+            "sendinblue-api-token",
+            "sentry-access-token",
+            "sentry-org-token",
+            "sentry-user-token",
+            "settlemint-application-access-token",
+            "settlemint-personal-access-token",
+            "settlemint-service-access-token",
+            "shippo-api-token",
+            "shopify-access-token",
+            "shopify-custom-access-token",
+            "shopify-private-app-access-token",
+            "shopify-shared-secret",
+            "sidekiq-secret",
+            "sidekiq-sensitive-url",
+            "slack-app-token",
+            "slack-bot-token",
+            "slack-config-access-token",
+            "slack-config-refresh-token",
+            "slack-legacy-bot-token",
+            "slack-legacy-token",
+            "slack-legacy-workspace-token",
+            "slack-user-token",
+            "slack-webhook-url",
+            "snyk-api-token",
+            "sonar-api-token",
+            "sourcegraph-access-token",
+            "square-access-token",
+            "squarespace-access-token",
+            "stripe-access-token",
+            "sumologic-access-id",
+            "sumologic-access-token",
+            "telegram-bot-api-token",
+            "travisci-access-token",
+            "twilio-api-key",
+            "twitch-api-token",
+            "twitter-access-secret",
+            "twitter-access-token",
+            "twitter-api-key",
+            "twitter-api-secret",
+            "twitter-bearer-token",
+            "typeform-api-token",
+            "vault-batch-token",
+            "vault-service-token",
+            "yandex-access-token",
+            "yandex-api-key",
+            "yandex-aws-access-token",
+            "zendesk-secret-key",
+            "other"
+          ]
+        }
+      },
+      "SecretDetectedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "SecretDetectedEvent",
+          "description": "The payload of the remediation.secret_detected.v1 event: identifies a secret detection, its rule, and the number of marked targets, with no secret or record content.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["detectionId", "ruleId", "targetCount"],
+          "properties": {
+            "detectionId": { "type": "string", "format": "uuid" },
+            "ruleId": { "$ref": "#/components/schemas/ScannerRuleId_v1/schema" },
+            "targetCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+          }
+        }
+      },
+      "LeaseDeniedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "LeaseDeniedEvent",
+          "description": "Payload of factory.lease.denied.v1: a lease request was denied due to resource state, wait mode, policy authorization or wait-cycle detection.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requestId", "resourceIds", "itemId", "assignmentId", "runId", "reasonCode"],
+          "properties": {
+            "requestId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "resourceIds": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "$ref": "#/components/schemas/Id_v1/schema" }
+            },
+            "itemId": { "$ref": "#/components/schemas/ItemId_v1/schema" },
+            "assignmentId": { "$ref": "#/components/schemas/AssignmentId_v1/schema" },
+            "runId": { "$ref": "#/components/schemas/RunId_v1/schema" },
+            "reasonCode": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+          }
+        }
+      },
+      "LeaseExpiredEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "LeaseExpiredEvent",
+          "description": "Payload of factory.lease.expired.v1: a run-held lease reached its expiry without renewal and entered release_pending for revocation and reset.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["leaseId", "resourceIds", "leaseGeneration", "expiredAt"],
+          "properties": {
+            "leaseId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "resourceIds": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "$ref": "#/components/schemas/Id_v1/schema" }
+            },
+            "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "holderRunId": { "$ref": "#/components/schemas/RunId_v1/schema" },
+            "expiredAt": { "$ref": "#/components/schemas/Instant_v1/schema" }
+          }
+        }
+      },
+      "LeaseForceReleasedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "LeaseForceReleasedEvent",
+          "description": "Payload of factory.lease.force_released.v1: an authenticated human owner initiated a fenced reset from quarantined with a bumped generation and fresh resetAttemptId.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["leaseId", "resourceIds", "previousGeneration", "leaseGeneration", "resetAttemptId"],
+          "properties": {
+            "leaseId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "resourceIds": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "$ref": "#/components/schemas/Id_v1/schema" }
+            },
+            "previousGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "resetAttemptId": { "type": "string", "format": "uuid" }
+          }
+        }
+      },
+      "LeaseGrantedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "LeaseGrantedEvent",
+          "description": "Payload of factory.lease.granted.v1: a lease was granted across its requested resources.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "leaseId",
+            "requestId",
+            "resourceIds",
+            "leaseGeneration",
+            "itemId",
+            "assignmentId",
+            "runId",
+            "expiresAt"
+          ],
+          "properties": {
+            "leaseId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "requestId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "resourceIds": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "$ref": "#/components/schemas/Id_v1/schema" }
+            },
+            "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "itemId": { "$ref": "#/components/schemas/ItemId_v1/schema" },
+            "assignmentId": { "$ref": "#/components/schemas/AssignmentId_v1/schema" },
+            "runId": { "$ref": "#/components/schemas/RunId_v1/schema" },
+            "accessHandleRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "expiresAt": { "$ref": "#/components/schemas/Instant_v1/schema" }
+          }
+        }
+      },
+      "LeaseHolderFencedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "LeaseHolderFencedEvent",
+          "description": "Payload of factory.lease.holder_fenced.v1: a lease's holding run attempt was superseded or terminated, moving the lease into release_pending for revocation and reset.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["leaseId", "resourceIds", "leaseGeneration", "holderRunId"],
+          "properties": {
+            "leaseId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "resourceIds": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "$ref": "#/components/schemas/Id_v1/schema" }
+            },
+            "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "holderRunId": { "$ref": "#/components/schemas/RunId_v1/schema" }
+          }
+        }
+      },
+      "LeaseQuarantinedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "LeaseQuarantinedEvent",
+          "description": "Payload of factory.lease.quarantined.v1: a lease slot moved fail-closed to quarantined after revocation failure, reset failure, authorization denial or ambiguous reset claim expiry.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["leaseId", "resourceIds", "leaseGeneration", "failureReason", "quarantinedAt"],
+          "properties": {
+            "leaseId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "resourceIds": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "$ref": "#/components/schemas/Id_v1/schema" }
+            },
+            "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "failureReason": {
+              "type": "string",
+              "enum": [
+                "revocation_failed",
+                "reset_failed",
+                "reset_claim_expired_ambiguous",
+                "hook_authorization_denied"
+              ]
+            },
+            "quarantinedAt": { "$ref": "#/components/schemas/Instant_v1/schema" }
+          }
+        }
+      },
+      "LeaseQueueCancelledEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "LeaseQueueCancelledEvent",
+          "description": "Payload of factory.lease.queue_cancelled.v1: a queued lease request was removed because its claimant run ended, was fenced or cancelled.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requestId", "resourceIds", "itemId", "assignmentId", "runId", "reasonCode"],
+          "properties": {
+            "requestId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "resourceIds": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "$ref": "#/components/schemas/Id_v1/schema" }
+            },
+            "itemId": { "$ref": "#/components/schemas/ItemId_v1/schema" },
+            "assignmentId": { "$ref": "#/components/schemas/AssignmentId_v1/schema" },
+            "runId": { "$ref": "#/components/schemas/RunId_v1/schema" },
+            "reasonCode": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+          }
+        }
+      },
+      "LeaseQueuedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "LeaseQueuedEvent",
+          "description": "Payload of factory.lease.queued.v1: a lease request was enqueued waiting for resource slots.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requestId", "resourceIds", "itemId", "assignmentId", "runId", "priority", "position"],
+          "properties": {
+            "requestId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "resourceIds": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "$ref": "#/components/schemas/Id_v1/schema" }
+            },
+            "itemId": { "$ref": "#/components/schemas/ItemId_v1/schema" },
+            "assignmentId": { "$ref": "#/components/schemas/AssignmentId_v1/schema" },
+            "runId": { "$ref": "#/components/schemas/RunId_v1/schema" },
+            "priority": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "position": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+          }
+        }
+      },
+      "LeaseReleasePendingEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "LeaseReleasePendingEvent",
+          "description": "Payload of factory.lease.release_pending.v1: a lease left its held state and awaits access revocation and fenced reset before its slot becomes available.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["leaseId", "resourceIds", "leaseGeneration", "releaseReason"],
+          "properties": {
+            "leaseId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "resourceIds": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "$ref": "#/components/schemas/Id_v1/schema" }
+            },
+            "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "releaseReason": {
+              "type": "string",
+              "enum": [
+                "run_enters_wait",
+                "holder_fenced",
+                "run_ended",
+                "holder_released",
+                "lease_expired",
+                "hold_deadline",
+                "verification_done"
+              ]
+            }
+          }
+        }
+      },
+      "LeaseRenewedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "LeaseRenewedEvent",
+          "description": "Payload of factory.lease.renewed.v1: a run heartbeat or verification hold renewal extended a lease expiry.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["leaseId", "resourceIds", "leaseGeneration", "holderKind", "expiresAt"],
+          "properties": {
+            "leaseId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "resourceIds": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "$ref": "#/components/schemas/Id_v1/schema" }
+            },
+            "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "holderKind": { "type": "string", "enum": ["run", "workflow"] },
+            "heartbeatId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "expiresAt": { "$ref": "#/components/schemas/Instant_v1/schema" }
+          }
+        }
+      },
+      "LeaseResetVerifiedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "LeaseResetVerifiedEvent",
+          "description": "Payload of factory.lease.reset_verified.v1: access revocation and reset succeeded under matching leaseGeneration and resetAttemptId, making the slot available.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "leaseId",
+            "resourceIds",
+            "leaseGeneration",
+            "resetAttemptId",
+            "accessRevoked",
+            "enforcedMinGeneration",
+            "verifiedAt"
+          ],
+          "properties": {
+            "leaseId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "resourceIds": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "$ref": "#/components/schemas/Id_v1/schema" }
+            },
+            "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "resetAttemptId": { "type": "string", "format": "uuid" },
+            "accessRevoked": { "type": "boolean", "const": true },
+            "enforcedMinGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "summaryDigest": { "$ref": "#/components/schemas/Digest_v1/schema", "x-factory-digest": "canonical" },
+            "verifiedAt": { "$ref": "#/components/schemas/Instant_v1/schema" }
+          }
+        }
+      },
+      "LeaseVerificationHoldExpiredEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "LeaseVerificationHoldExpiredEvent",
+          "description": "Payload of factory.lease.verification_hold_expired.v1: a workflow verification hold reached its deadline and entered release_pending for revocation and reset.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["leaseId", "resourceIds", "leaseGeneration", "verificationRef", "expiredAt"],
+          "properties": {
+            "leaseId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "resourceIds": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "$ref": "#/components/schemas/Id_v1/schema" }
+            },
+            "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "verificationRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "expiredAt": { "$ref": "#/components/schemas/Instant_v1/schema" }
+          }
+        }
+      },
+      "LeaseVerificationHoldExtendedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "LeaseVerificationHoldExtendedEvent",
+          "description": "Payload of factory.lease.verification_hold_extended.v1: an authenticated human owner extended an expired verification hold from release_pending with a bounded new holdDeadline.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["leaseId", "resourceIds", "leaseGeneration", "verificationRef", "newHoldDeadline"],
+          "properties": {
+            "leaseId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "resourceIds": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "$ref": "#/components/schemas/Id_v1/schema" }
+            },
+            "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "verificationRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "newHoldDeadline": { "$ref": "#/components/schemas/Instant_v1/schema" }
+          }
+        }
+      },
+      "LeaseVerificationHoldStartedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "LeaseVerificationHoldStartedEvent",
+          "description": "Payload of factory.lease.verification_hold_started.v1: a run-held lease transferred to a workflow verification hold bounded by holdDeadline.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "leaseId",
+            "resourceIds",
+            "leaseGeneration",
+            "itemId",
+            "assignmentId",
+            "verificationRef",
+            "holdDeadline"
+          ],
+          "properties": {
+            "leaseId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "resourceIds": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "x-factory-set": true,
+              "items": { "$ref": "#/components/schemas/Id_v1/schema" }
+            },
+            "leaseGeneration": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "itemId": { "$ref": "#/components/schemas/ItemId_v1/schema" },
+            "assignmentId": { "$ref": "#/components/schemas/AssignmentId_v1/schema" },
+            "verificationRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "holdDeadline": { "$ref": "#/components/schemas/Instant_v1/schema" }
+          }
+        }
+      },
+      "ResourceDrainingEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "ResourceDrainingEvent",
+          "description": "Payload of factory.resource.draining.v1: retirement was requested on a resource with active leases; queued waiters were drained and new acquires are refused.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["resourceId", "activeLeaseCount", "drainedRequestCount"],
+          "properties": {
+            "resourceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "activeLeaseCount": { "type": "integer", "minimum": 1, "maximum": 10000 },
+            "drainedRequestCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+          }
+        }
+      },
+      "ResourceHealthChangedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "ResourceHealthChangedEvent",
+          "description": "Payload of factory.resource.health_changed.v1: a resource transitioned between active and unhealthy following a health probe.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["resourceId", "previousStatus", "status"],
+          "properties": {
+            "resourceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "previousStatus": { "type": "string", "enum": ["active", "unhealthy"] },
+            "status": { "type": "string", "enum": ["active", "unhealthy"] },
+            "reasonCode": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+          }
+        }
+      },
+      "ResourceRegisteredEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "ResourceRegisteredEvent",
+          "description": "Payload of factory.resource.registered.v1: a project resource completed setup and is active.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["resourceId", "name", "kind", "capacity", "providerConnector"],
+          "properties": {
+            "resourceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "name": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$" },
+            "kind": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$" },
+            "capacity": { "type": "integer", "minimum": 1, "maximum": 10000 },
+            "providerConnector": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" }
+          }
+        }
+      },
+      "ResourceRegistrationFailedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "ResourceRegistrationFailedEvent",
+          "description": "Payload of factory.resource.registration_failed.v1: resource registration failed setup or hook authorization.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["resourceId", "name", "kind", "reasonCode"],
+          "properties": {
+            "resourceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "name": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$" },
+            "kind": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$" },
+            "reasonCode": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }
+          }
+        }
+      },
+      "ResourceRetiredEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "ResourceRetiredEvent",
+          "description": "Payload of factory.resource.retired.v1: a resource cleared its last lease and is retired.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["resourceId", "drainedRequestCount"],
+          "properties": {
+            "resourceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "drainedRequestCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
           }
         }
       },
@@ -495,6 +1575,1066 @@
             "data": { "$ref": "#/components/schemas/SettingsSnapshotActivatedEvent_v1/schema" }
           }
         }
+      },
+      "FactEventOfResourceRegisteredEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfResourceRegisteredEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:ResourceRegisteredEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/ResourceRegisteredEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfResourceRegistrationFailedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfResourceRegistrationFailedEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:ResourceRegistrationFailedEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/ResourceRegistrationFailedEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfResourceHealthChangedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfResourceHealthChangedEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:ResourceHealthChangedEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/ResourceHealthChangedEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfResourceDrainingEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfResourceDrainingEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:ResourceDrainingEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/ResourceDrainingEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfResourceRetiredEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfResourceRetiredEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:ResourceRetiredEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/ResourceRetiredEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfLeaseQueuedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfLeaseQueuedEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:LeaseQueuedEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/LeaseQueuedEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfLeaseDeniedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfLeaseDeniedEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:LeaseDeniedEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/LeaseDeniedEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfLeaseQueueCancelledEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfLeaseQueueCancelledEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:LeaseQueueCancelledEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/LeaseQueueCancelledEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfLeaseGrantedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfLeaseGrantedEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:LeaseGrantedEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/LeaseGrantedEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfLeaseRenewedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfLeaseRenewedEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:LeaseRenewedEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/LeaseRenewedEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfLeaseExpiredEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfLeaseExpiredEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:LeaseExpiredEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/LeaseExpiredEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfLeaseHolderFencedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfLeaseHolderFencedEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:LeaseHolderFencedEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/LeaseHolderFencedEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfLeaseReleasePendingEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfLeaseReleasePendingEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:LeaseReleasePendingEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/LeaseReleasePendingEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfLeaseVerificationHoldStartedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfLeaseVerificationHoldStartedEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:LeaseVerificationHoldStartedEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/LeaseVerificationHoldStartedEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfLeaseVerificationHoldExtendedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfLeaseVerificationHoldExtendedEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:LeaseVerificationHoldExtendedEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/LeaseVerificationHoldExtendedEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfLeaseVerificationHoldExpiredEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfLeaseVerificationHoldExpiredEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:LeaseVerificationHoldExpiredEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/LeaseVerificationHoldExpiredEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfLeaseResetVerifiedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfLeaseResetVerifiedEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:LeaseResetVerifiedEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/LeaseResetVerifiedEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfLeaseQuarantinedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfLeaseQuarantinedEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:LeaseQuarantinedEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/LeaseQuarantinedEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfLeaseForceReleasedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfLeaseForceReleasedEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:resources:LeaseForceReleasedEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/LeaseForceReleasedEvent_v1/schema" }
+          }
+        }
+      },
+      "FactEventOfSecretDetectedEvent_v1": {
+        "schemaFormat": "application/schema+json;version=draft-07",
+        "schema": {
+          "title": "FactEventOfSecretDetectedEvent",
+          "description": "A published representation of one committed project fact. A template: x-factory-generic { of: FactEvent, arg: <data schema> }. The envelope's labels cover every label set anywhere in data (rule event-labels-retained); correlationId is the causation's (rule event-correlation); type, schemaId and schemaVersion name one major (rule event-version-consistent). A translated event keeps its identity, original schema metadata and causation.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "eventId",
+            "instanceId",
+            "projectId",
+            "type",
+            "schemaId",
+            "schemaVersion",
+            "aggregate",
+            "causation",
+            "correlationId",
+            "actor",
+            "producer",
+            "servingBuild",
+            "observedAt",
+            "committedAt",
+            "labels",
+            "provenanceRef",
+            "data"
+          ],
+          "properties": {
+            "eventId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "instanceId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "projectId": { "$ref": "#/components/schemas/ProjectId_v1/schema" },
+            "type": {
+              "type": "string",
+              "pattern": "^factory\\.[a-z][a-z0-9_]{0,63}\\.[a-z][a-z0-9_]{0,63}\\.v[1-9][0-9]{0,8}$"
+            },
+            "schemaId": { "const": "urn:factory:remediation:SecretDetectedEvent:1" },
+            "schemaVersion": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+            },
+            "aggregate": { "$ref": "#/components/schemas/Aggregate_v1/schema" },
+            "causation": { "$ref": "#/components/schemas/Causation_v1/schema" },
+            "correlationId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "actor": { "$ref": "#/components/schemas/ActorRef_v1/schema" },
+            "producer": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "servingBuild": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "observedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "committedAt": { "$ref": "#/components/schemas/Instant_v1/schema" },
+            "labels": { "$ref": "#/components/schemas/Labels_v1/schema" },
+            "provenanceRef": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "data": { "$ref": "#/components/schemas/SecretDetectedEvent_v1/schema" }
+          }
+        }
       }
     },
     "messages": {
@@ -507,6 +2647,206 @@
         "x-factory-aggregate": "settings",
         "x-factory-producer": "settings",
         "x-factory-consumers": ["pipeline", "session", "gateway", "proxy", "scheduling"]
+      },
+      "factory.resource.registered.v1": {
+        "name": "factory.resource.registered.v1",
+        "summary": "A project resource completed setup and became active.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfResourceRegisteredEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "resource",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["pipeline", "human-desk", "recovery"]
+      },
+      "factory.resource.registration_failed.v1": {
+        "name": "factory.resource.registration_failed.v1",
+        "summary": "Resource registration failed setup or hook authorization.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfResourceRegistrationFailedEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "resource",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["human-desk", "recovery"]
+      },
+      "factory.resource.health_changed.v1": {
+        "name": "factory.resource.health_changed.v1",
+        "summary": "A project resource transitioned between active and unhealthy.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfResourceHealthChangedEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "resource",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["pipeline", "human-desk", "recovery"]
+      },
+      "factory.resource.draining.v1": {
+        "name": "factory.resource.draining.v1",
+        "summary": "Retirement was requested on a resource with active leases and queued waiters were drained.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfResourceDrainingEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "resource",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["pipeline", "human-desk", "recovery"]
+      },
+      "factory.resource.retired.v1": {
+        "name": "factory.resource.retired.v1",
+        "summary": "A project resource cleared its last lease and retired.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfResourceRetiredEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "resource",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["pipeline", "human-desk", "recovery"]
+      },
+      "factory.lease.queued.v1": {
+        "name": "factory.lease.queued.v1",
+        "summary": "A lease request was enqueued waiting for project resource slots.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfLeaseQueuedEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "lease",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["pipeline", "human-desk", "recovery"]
+      },
+      "factory.lease.denied.v1": {
+        "name": "factory.lease.denied.v1",
+        "summary": "A lease request was denied due to resource state, wait mode, policy or wait-cycle detection.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfLeaseDeniedEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "lease",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["pipeline", "human-desk", "recovery"]
+      },
+      "factory.lease.queue_cancelled.v1": {
+        "name": "factory.lease.queue_cancelled.v1",
+        "summary": "A queued lease request was cancelled after its claimant ended or was fenced.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfLeaseQueueCancelledEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "lease",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["pipeline", "recovery"]
+      },
+      "factory.lease.granted.v1": {
+        "name": "factory.lease.granted.v1",
+        "summary": "A lease was granted across its requested project resources.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfLeaseGrantedEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "lease",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["pipeline", "human-desk", "recovery"]
+      },
+      "factory.lease.renewed.v1": {
+        "name": "factory.lease.renewed.v1",
+        "summary": "A lease expiry was extended by a run heartbeat or verification hold renewal.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfLeaseRenewedEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "lease",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["recovery"]
+      },
+      "factory.lease.expired.v1": {
+        "name": "factory.lease.expired.v1",
+        "summary": "A run-held lease expired without renewal and entered release_pending.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfLeaseExpiredEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "lease",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["pipeline", "human-desk", "recovery"]
+      },
+      "factory.lease.holder_fenced.v1": {
+        "name": "factory.lease.holder_fenced.v1",
+        "summary": "A lease holder attempt was superseded or terminated and the lease entered release_pending.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfLeaseHolderFencedEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "lease",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["pipeline", "recovery"]
+      },
+      "factory.lease.release_pending.v1": {
+        "name": "factory.lease.release_pending.v1",
+        "summary": "A lease left its held state and awaits access revocation and fenced reset.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfLeaseReleasePendingEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "lease",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["pipeline", "recovery"]
+      },
+      "factory.lease.verification_hold_started.v1": {
+        "name": "factory.lease.verification_hold_started.v1",
+        "summary": "A run-held lease transferred into a bounded workflow verification hold.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfLeaseVerificationHoldStartedEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "lease",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["pipeline", "human-desk", "recovery"]
+      },
+      "factory.lease.verification_hold_extended.v1": {
+        "name": "factory.lease.verification_hold_extended.v1",
+        "summary": "An authenticated human owner extended an expired verification hold.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfLeaseVerificationHoldExtendedEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "lease",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["pipeline", "human-desk", "recovery"]
+      },
+      "factory.lease.verification_hold_expired.v1": {
+        "name": "factory.lease.verification_hold_expired.v1",
+        "summary": "A workflow verification hold reached its deadline and entered release_pending.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfLeaseVerificationHoldExpiredEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "lease",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["pipeline", "human-desk", "recovery"]
+      },
+      "factory.lease.reset_verified.v1": {
+        "name": "factory.lease.reset_verified.v1",
+        "summary": "Access revocation and fenced reset verified, making the resource slot available.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfLeaseResetVerifiedEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "lease",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["pipeline", "recovery"]
+      },
+      "factory.lease.quarantined.v1": {
+        "name": "factory.lease.quarantined.v1",
+        "summary": "A resource slot moved fail-closed to quarantined after revocation, reset or authorization failure.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfLeaseQuarantinedEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "lease",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["pipeline", "human-desk", "recovery"]
+      },
+      "factory.lease.force_released.v1": {
+        "name": "factory.lease.force_released.v1",
+        "summary": "An authenticated human owner started a fenced reset from quarantined with a bumped generation.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfLeaseForceReleasedEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "lease",
+        "x-factory-producer": "resources",
+        "x-factory-consumers": ["pipeline", "human-desk", "recovery"]
+      },
+      "factory.remediation.secret_detected.v1": {
+        "name": "factory.remediation.secret_detected.v1",
+        "summary": "A secret detection quarantined targets and awaits owner notification.",
+        "contentType": "application/json",
+        "payload": { "$ref": "#/components/schemas/FactEventOfSecretDetectedEvent_v1" },
+        "x-factory-version": "1.0.0",
+        "x-factory-aggregate": "remediation",
+        "x-factory-producer": "remediation",
+        "x-factory-consumers": ["human-desk"]
       },
       "WakeMessage": {
         "name": "WakeMessage",

@@ -1,0 +1,18 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:StepObservationRef:1
+title: StepObservationRef
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Reference to a stored external-system observation for a human step, carrying its step identity,
+  observation evidence ID, outcome and observation time. Structurally distinct from StepReportRef;
+  only a stored "met" observation belonging to the step may close it as done.
+type: object
+additionalProperties: false
+required: [kind, stepId, evidenceRef, result, observedAt]
+properties:
+  kind: { const: observation }
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  evidenceRef: { $ref: "urn:factory:common:Id:1" }
+  result: { type: string, enum: [met, unmet, not_found] }
+  observedAt: { $ref: "urn:factory:common:Instant:1" }

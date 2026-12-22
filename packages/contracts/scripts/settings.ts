@@ -229,7 +229,7 @@ export function packSettings(root: string, ajv: Ajv2020) {
   const byName = new Map(keys.map((k) => [k.name, k]));
   if (byName.size !== keys.length) throw new Error("duplicate settings key");
   const validators = new Map<string, ValidateFunction>();
-  return (name: string, value: unknown, group?: "policy" | "work"): boolean => {
+  const setting = (name: string, value: unknown, group?: "policy" | "work"): boolean => {
     const key = byName.get(name);
     if (!key || key.entry.pending) return false;
     const layer = group === undefined ? "work_type" : "project";
@@ -240,6 +240,7 @@ export function packSettings(root: string, ajv: Ajv2020) {
     validators.set(name, validate);
     return validate(value);
   };
+  return { setting, settingDefault: (name: string) => byName.get(name)?.default };
 }
 
 /** The JSON Schema of a value of the type (published form). */
@@ -1000,6 +1001,8 @@ export function loadSettings(root: string, published: readonly Authored[]): Sett
     }
   }
   if (out.length > 0) return { ...EMPTY, findings: out };
+  for (const { name, schema } of authored)
+    files.set(`schemas/settings/${name}.schema.json`, `${JSON.stringify(schema, null, 2)}\n`);
   return { schemas: authored, files, findings: [] };
 }
 

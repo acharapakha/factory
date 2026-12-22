@@ -1,5 +1,6 @@
 {
   "name": "@fixture/contracts",
+  "sourceOnlyFixture": true,
   "private": true,
   "exports": {
     ".": "./src/index.ts",

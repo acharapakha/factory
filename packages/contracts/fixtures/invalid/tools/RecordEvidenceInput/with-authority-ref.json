@@ -1,0 +1,20 @@
+{
+  "value": {
+    "variant": "claim",
+    "statement": "Unit suite passed.",
+    "basis": {
+      "variant": "reported"
+    },
+    "evidence": [
+      {
+        "variant": "object",
+        "ref": {
+          "projectId": "proj-1",
+          "kind": "artifact",
+          "id": "art-1"
+        }
+      }
+    ]
+  },
+  "rejectedBy": "schema"
+}

@@ -15,8 +15,17 @@ export {
 } from "./activity.ts";
 export { default as formats } from "./formats.ts";
 export type { Command, Content, FactEvent, MachineCommand, MachineFactEvent } from "./generics.ts";
+export {
+  HUMAN_STEP_RECIPES,
+  type HumanStepCapability,
+  type HumanStepRecipeMeta,
+  type HumanStepRecipeName,
+  type SetupGuide,
+} from "./human-desk.ts";
 export { decodeProblemCore, HTTP_STATUS, type KnownProblemCode, problemType } from "./problems.ts";
 export {
+  checkAcceptedRevisionLabels,
+  checkGateVerdict,
   checkRules,
   checkStagedAdoption,
   checkUsageCorrections,
@@ -28,6 +37,15 @@ export {
   type RuleViolation,
 } from "./rules.ts";
 export { settingsApplyPoint } from "./settings.ts";
+export { checkSignal, SignalContractError } from "./signal.ts";
+export {
+  type ContractValidationResult,
+  type RegisteredSchemaId,
+  type ServedToolName,
+  validateContract,
+  validateToolInput,
+  validateToolOutput,
+} from "./validate.ts";
 
 /** Convert a canonical wire instant to whole UTC milliseconds. */
 export function epochMilliseconds(value: string): number | undefined {

@@ -1,0 +1,14 @@
+{
+  "value": {
+    "workflowId": "hs/hs-1",
+    "effectSeq": 0,
+    "stepId": "hs-1",
+    "scope": { "projectId": "proj-1" },
+    "outcome": {
+      "variant": "cancelled",
+      "stepId": "hs-1",
+      "reason": "owner_cancelled"
+    }
+  },
+  "rejectedBy": "schema"
+}

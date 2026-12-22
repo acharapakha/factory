@@ -1,0 +1,17 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:HumanStepList:1
+title: HumanStepList
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Paged response of GET /v1/projects/{projectId}/human-steps: open or filtered human steps ordered
+  with blocking steps first, then oldest, with an opaque cursor when more pages follow.
+type: object
+additionalProperties: false
+required: [items]
+properties:
+  items:
+    type: array
+    maxItems: 200
+    items: { $ref: "urn:factory:human-desk:HumanStepSummary:1" }
+  nextCursor: { type: string, pattern: "^[A-Za-z0-9_-]{1,512}$" }

@@ -1,0 +1,21 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:resources:LeaseQueueCancelledEvent:1
+title: LeaseQueueCancelledEvent
+description: >-
+  Payload of factory.lease.queue_cancelled.v1: a queued lease request was removed because its claimant run
+  ended, was fenced or cancelled.
+type: object
+additionalProperties: false
+required: [requestId, resourceIds, itemId, assignmentId, runId, reasonCode]
+properties:
+  requestId: { $ref: "urn:factory:common:Id:1" }
+  resourceIds:
+    type: array
+    minItems: 1
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  reasonCode: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }

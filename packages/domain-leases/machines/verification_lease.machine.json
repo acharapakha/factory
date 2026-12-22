@@ -1,0 +1,107 @@
+{
+  "description": "Verification lease",
+  "initial": "held_by_run",
+  "states": ["held_by_run", "held_for_verification", "release_pending", "resetting", "available", "quarantined"],
+  "final": ["available"],
+  "events": [
+    "run_enters_wait",
+    "renew_due",
+    "hold_deadline",
+    "verification_done",
+    "extension_authorized",
+    "reset_started",
+    "reset_verified",
+    "reset_failed",
+    "holder_fenced",
+    "run_ended",
+    "force_release",
+    "lease_renewed",
+    "holder_released",
+    "lease_expired"
+  ],
+  "transitions": [
+    {
+      "from": "held_by_run",
+      "event": "run_enters_wait",
+      "to": "held_for_verification",
+      "guard": "stage_declares_hold"
+    },
+    {
+      "from": "held_by_run",
+      "event": "run_enters_wait",
+      "to": "release_pending"
+    },
+    {
+      "from": "held_for_verification",
+      "event": "renew_due",
+      "to": "held_for_verification",
+      "guard": "before_hold_deadline"
+    },
+    {
+      "from": "held_for_verification",
+      "event": "hold_deadline",
+      "to": "release_pending"
+    },
+    {
+      "from": "held_for_verification",
+      "event": "verification_done",
+      "to": "release_pending"
+    },
+    {
+      "from": "release_pending",
+      "event": "extension_authorized",
+      "to": "held_for_verification",
+      "guard": "owner_extension_for_expired_hold"
+    },
+    {
+      "from": "release_pending",
+      "event": "reset_started",
+      "to": "resetting"
+    },
+    {
+      "from": "resetting",
+      "event": "reset_verified",
+      "to": "available",
+      "guard": "reset_attempt_and_revocation_verified"
+    },
+    {
+      "from": "resetting",
+      "event": "reset_failed",
+      "to": "quarantined"
+    },
+    {
+      "from": "held_by_run",
+      "event": "holder_fenced",
+      "to": "release_pending"
+    },
+    {
+      "from": "held_by_run",
+      "event": "run_ended",
+      "to": "release_pending"
+    },
+    {
+      "from": "quarantined",
+      "event": "force_release",
+      "to": "resetting",
+      "guard": "actor_is_human_owner"
+    },
+    {
+      "event": "lease_renewed",
+      "to": "held_by_run",
+      "guard": "lease_gen_matches_and_not_expired",
+      "from": "held_by_run"
+    },
+    {
+      "event": "holder_released",
+      "to": "release_pending",
+      "guard": "lease_gen_matches",
+      "from": "held_by_run"
+    },
+    {
+      "event": "lease_expired",
+      "to": "release_pending",
+      "guard": "now_at_or_after_expiry",
+      "from": "held_by_run"
+    }
+  ]
+}

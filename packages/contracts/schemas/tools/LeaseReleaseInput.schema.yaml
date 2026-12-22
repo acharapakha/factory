@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:LeaseReleaseInput:1
+title: LeaseReleaseInput
+description: >-
+  Input to the lease_release MCP tool: release a held lease at its current leaseGeneration, revoking holder
+  access and scheduling a control-side reset.
+type: object
+additionalProperties: false
+required: [leaseId, leaseGeneration]
+properties:
+  leaseId: { $ref: "urn:factory:common:Id:1" }
+  leaseGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  reason: { type: string, minLength: 1, maxLength: 256 }

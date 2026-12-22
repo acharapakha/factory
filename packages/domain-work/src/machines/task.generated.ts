@@ -34,6 +34,7 @@ export const TASK_EVENTS = [
   "no_credential",
   "slots_granted",
   "lease_granted",
+  "lease_denied",
   "answer",
   "no_answer",
   "approved",
@@ -69,6 +70,7 @@ export type TaskTransitionId =
   | "running.no_credential.waiting_credential"
   | "waiting_capacity.slots_granted.ready"
   | "waiting_lease.lease_granted.ready"
+  | "waiting_lease.lease_denied.ready"
   | "waiting_answer.answer.ready"
   | "waiting_answer.no_answer.ready"
   | "waiting_approval.approved.ready"
@@ -182,6 +184,9 @@ export function taskStep(
     case "waiting_lease":
       if (type === "lease_granted") {
         return { id: "waiting_lease.lease_granted.ready", to: "ready" };
+      }
+      if (type === "lease_denied") {
+        return { id: "waiting_lease.lease_denied.ready", to: "ready" };
       }
       if (type === "task_cancelled") {
         return { id: "waiting_lease.task_cancelled.cancelled", to: "cancelled" };

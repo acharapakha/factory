@@ -1,0 +1,32 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "revisionRef": "rev-1",
+    "target": {
+      "system": "vcs",
+      "object": "example-org/example-repo:main"
+    },
+    "revisionDigest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+    "integrityDecisionRef": "appr-1",
+    "approver": {
+      "instanceId": "inst-1",
+      "actorId": "owner-1",
+      "kind": "human"
+    },
+    "policyRevision": "pol-3",
+    "evidenceRefs": ["ev-1"],
+    "changeSetLabels": {
+      "untrusted": false,
+      "sensitive": false,
+      "uSources": [],
+      "sSources": []
+    },
+    "parents": ["rev-0"],
+    "snapshotLabels": {
+      "untrusted": false,
+      "sensitive": false,
+      "uSources": [],
+      "sSources": []
+    }
+  }
+}
