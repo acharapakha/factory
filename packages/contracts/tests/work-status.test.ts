@@ -8,11 +8,14 @@ import waiting from "../fixtures/valid/work/WorkStatus/waiting.json" with { type
 import { checkRules, validateContract } from "../src/index.ts";
 
 const schemaId = "urn:factory:work:WorkStatus:1";
+const evidenceBodySchemaId = "urn:factory:evidence:EvidenceBody:1";
 const valid = (value: unknown) => validateContract(schemaId, value).ok;
 const snapshot = waiting.value;
 const { tasks, openSteers, spend } = snapshot;
 const task = tasks.items[0];
+const steer = openSteers.items[0];
 assert.ok(task);
+assert.ok(steer);
 
 test("future machine states decode and free text is rejected", () => {
   assert.ok(
@@ -40,6 +43,50 @@ test("work status rules only apply to the root of their own contract", () => {
   assert.deepEqual(checkRules(duplicate), []);
   assert.deepEqual(checkRules(duplicate, { schemaId: "urn:factory:evidence:WorkContext:1" }), []);
   assert.deepEqual(checkRules({ nested: duplicate }, { schemaId }), []);
+});
+
+function snapshotFact(value: unknown) {
+  return {
+    variant: "fact",
+    factType: "work_status_snapshot",
+    statement: "Snapshot recorded.",
+    subjectId: snapshot.itemId,
+    evidence: [],
+    data: { schemaId, value },
+  };
+}
+
+test("a fact enforces work status rules at the payload path", () => {
+  const fact = snapshotFact({ ...snapshot, tasks: { ...tasks, omitted: 1 } });
+  const result = validateContract(evidenceBodySchemaId, fact, { projectId: snapshot.projectId });
+  assert.deepEqual(result.schemaErrors, []);
+  assert.deepEqual(
+    result.violations.map(({ rule, path }) => [rule, path]),
+    [["work-status", "/data/value/tasks/omitted"]],
+  );
+});
+
+test("a fact payload is checked against the outer project", () => {
+  const fact = snapshotFact(snapshot);
+  assert.ok(validateContract(evidenceBodySchemaId, fact, { projectId: snapshot.projectId }).ok);
+  const result = validateContract(evidenceBodySchemaId, fact, { projectId: "other-project" });
+  assert.deepEqual(
+    result.violations.map(({ rule, path }) => [rule, path]),
+    [["ref-in-project", "/data/value"]],
+  );
+});
+
+test("an open steer cannot be newer than reviewedThrough", () => {
+  assert.ok(!valid({ ...snapshot, openSteers: { ...openSteers, reviewedThrough: steer.sequence - 1 } }));
+});
+
+test("distinct open steers cannot share a sequence", () => {
+  const items = [steer, { ...steer, messageId: "msg-2" }];
+  assert.ok(!valid({ ...snapshot, openSteers: { ...openSteers, items } }));
+});
+
+test("an unknown item status cannot carry a revision", () => {
+  assert.ok(!valid({ ...snapshot, status: "unknown" }));
 });
 
 test("a snapshot carries command revision, steer sequence, and machine reasons", () => {
@@ -111,7 +158,6 @@ test("unknown sections carry no counts and known sections require bounded rows a
     valid({
       projectId: "proj-1",
       itemId: "item-1",
-      revision: "rev-1",
       status: "unknown",
       tasks: unknown,
       openSteers: unknown,

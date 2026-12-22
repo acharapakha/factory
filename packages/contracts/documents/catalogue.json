@@ -2321,7 +2321,7 @@
       "family": "work",
       "name": "WorkStatus",
       "major": 1,
-      "digest": "sha256:db10c7bf13536c19cce3403e1af390b4e95c764c679b45729c8eabdcea883a9f"
+      "digest": "sha256:1b8d9649f1bd9aa499287b3d5540126fb82c7a9497805aeb110c974f3d1877cd"
     }
   },
   "declarations": [
@@ -4836,7 +4836,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkStatus:1",
-      "outputDigest": "sha256:db10c7bf13536c19cce3403e1af390b4e95c764c679b45729c8eabdcea883a9f"
+      "outputDigest": "sha256:1b8d9649f1bd9aa499287b3d5540126fb82c7a9497805aeb110c974f3d1877cd"
     },
     {
       "operationId": "HumanReport",

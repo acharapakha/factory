@@ -200,18 +200,14 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
     const decision = o.operationId === "SubmitApprovalDecision";
     if (decision) checks.push('call?.stepUp !== undefined && body.payload.decision !== "approve"');
     params.push(decision ? "call?:ApprovalDecisionOptions" : "call?:CallOptions");
-    const transportOptions = decision
-      ? ",{stepUp:call?.stepUp}"
-      : o.operationId === "GetEntryEvidence"
-        ? ",undefined,{attachment:true}"
-        : o.outputSchemaId === "urn:factory:work:WorkStatus:1"
-          ? `${hasBody ? "" : ",undefined"},{schemaId:${JSON.stringify(o.outputSchemaId)}}`
-          : "";
-    const matches = bindings.length ? `,result=>${bindings.join("&&")}` : transportOptions ? ",undefined" : "";
+    const transportOptions = [`schemaId:${JSON.stringify(o.outputSchemaId)}`];
+    if (decision) transportOptions.push("stepUp:call?.stepUp");
+    if (o.operationId === "GetEntryEvidence") transportOptions.push("attachment:true");
+    const matches = bindings.length ? `result=>${bindings.join("&&")}` : "undefined";
     return `async ${name}(${params.join(",")}) {
       ${checks.length ? `if(${checks.join("||")}) throw new TypeError("Invalid request");` : ""}
       ${setup}
-      return request(${url},"${o.method}",${o.status},validate${output},call${matches}${hasBody ? ",body" : ""}${transportOptions});
+      return request(${url},"${o.method}",${o.status},validate${output},call,${matches},${hasBody ? "body" : "undefined"},{${transportOptions.join(",")}});
     }`;
   });
   return `// Generated from http/operations.yaml. Do not edit.

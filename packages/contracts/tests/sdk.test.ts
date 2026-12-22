@@ -5,6 +5,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import waiting from "../fixtures/valid/work/WorkStatus/waiting.json" with { type: "json" };
+import { catalogueOperations } from "../scripts/http.ts";
+import { loadSchemas } from "../scripts/schemas.ts";
+import { renderSdk } from "../scripts/sdk.ts";
 import * as sdk from "../src/sdk.ts";
 
 function fixture(name: string) {
@@ -26,6 +29,26 @@ function replies(t: TestContext, ...responses: Response[]) {
   });
   return requests;
 }
+
+test("the generator passes every operation's response schema with its transport options", () => {
+  const root = join(import.meta.dirname, "..");
+  const { schemas, findings } = loadSchemas(root);
+  assert.deepEqual(findings, []);
+  const operations = catalogueOperations(root, new Map());
+  assert.ok(operations.length > 0);
+  const source = renderSdk(operations, schemas);
+  const missing = operations.flatMap(({ operationId, outputSchemaId }) => {
+    const name = operationId.charAt(0).toLowerCase() + operationId.slice(1);
+    const request = new RegExp(`async ${name}\\([^\\n]*\\n(?:[^\\n]*\\n)*?\\s*return request\\(([^\\n]*)`).exec(
+      source,
+    )?.[1];
+    const required = [`schemaId:${JSON.stringify(outputSchemaId)}`];
+    if (operationId === "GetEntryEvidence") required.push("attachment:true");
+    if (operationId === "SubmitApprovalDecision") required.push("stepUp:call?.stepUp");
+    return required.every((option) => request?.includes(option)) ? [] : [operationId];
+  });
+  assert.deepEqual(missing, []);
+});
 
 // Why: a cached response for a different item or project must never populate the current summary.
 test("the work status client binds the result to the requested project and item", async (t) => {

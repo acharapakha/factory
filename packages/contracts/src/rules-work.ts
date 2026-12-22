@@ -904,18 +904,45 @@ function packPresetWidening(node: Node, path: string): Violation[] {
 }
 
 /** A status describes a single item, with one row per assignment and steer and only measured spend. */
-function workStatus({ tasks, openSteers, spend }: Node): Violation[] {
+function workStatus({ status, revision, tasks, openSteers, spend }: Node, path: string): Violation[] {
   const out: Violation[] = [];
+  if (typeof status === "string" && (status === "unknown") === (revision !== undefined)) {
+    out.push({
+      rule: "work-status",
+      path: `${path}/revision`,
+      what: "revision is required exactly when status is known",
+    });
+  }
   for (const [section, list, key] of [
     ["tasks", tasks, "assignmentId"],
     ["openSteers", openSteers, "messageId"],
   ] as const) {
     if (!isRecord(list) || list.variant !== "known" || !Array.isArray(list.items)) continue;
     if (list.items.length !== 200 && list.omitted !== 0) {
-      out.push({ rule: "work-status", path: `/${section}/omitted`, what: "only a full list can omit visible rows" });
+      out.push({
+        rule: "work-status",
+        path: `${path}/${section}/omitted`,
+        what: "only a full list can omit visible rows",
+      });
     }
     if (repeats(records(list.items).flatMap((row) => str(row[key]) ?? [])).length) {
-      out.push({ rule: "work-status", path: `/${section}/items`, what: `duplicate ${key}` });
+      out.push({ rule: "work-status", path: `${path}/${section}/items`, what: `duplicate ${key}` });
+    }
+  }
+  if (isRecord(openSteers) && openSteers.variant === "known" && Array.isArray(openSteers.items)) {
+    const { reviewedThrough } = openSteers;
+    const sequences = new Set<number>();
+    for (const [index, row] of openSteers.items.entries()) {
+      if (!isRecord(row) || typeof row.sequence !== "number") continue;
+      const { sequence } = row;
+      const sequencePath = `${path}/openSteers/items/${index}/sequence`;
+      if (typeof reviewedThrough === "number" && sequence > reviewedThrough) {
+        out.push({ rule: "work-status", path: sequencePath, what: "sequence exceeds reviewedThrough" });
+      }
+      if (sequences.has(sequence)) {
+        out.push({ rule: "work-status", path: sequencePath, what: "duplicate steer sequence" });
+      }
+      sequences.add(sequence);
     }
   }
   if (
@@ -923,7 +950,7 @@ function workStatus({ tasks, openSteers, spend }: Node): Violation[] {
     spend.variant === "known" &&
     records(spend.totalsByCurrency).some((row) => row.measurementQuality !== "measured")
   ) {
-    out.push({ rule: "work-status", path: "/spend", what: "every cost must be measured" });
+    out.push({ rule: "work-status", path: `${path}/spend`, what: "every cost must be measured" });
   }
   return out;
 }
@@ -945,7 +972,7 @@ export function workRules(
     ...compatibilityEvidence(node, path),
     ...intakeSourceBound(node, path),
     ...intakeDisposition(node, path),
-    ...(path === "" && schemaId === "urn:factory:work:WorkStatus:1" ? workStatus(node) : []),
+    ...(schemaId === "urn:factory:work:WorkStatus:1" ? workStatus(node, path) : []),
     ...workDefinition(node, path, meter),
     ...linkNotSelf(node, path),
     ...linkedOutcome(node, path),

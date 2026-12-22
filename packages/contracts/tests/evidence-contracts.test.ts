@@ -557,6 +557,24 @@ test("transcript-expiry requires expiredAt when and only when transcript status 
   );
 });
 
+test("a fact enforces root rules of its registered payload schema even inside another fact", () => {
+  const fact = {
+    variant: "fact",
+    statement: "Evidence read recorded.",
+    factType: "evidence_read",
+    subjectId: "item-1",
+    evidence: [],
+    data: { schemaId: "urn:factory:tools:EvidenceReadInput:1", value: {} },
+  };
+  const schemaId = "urn:factory:evidence:EvidenceBody:1";
+  const result = contracts.validateContract(schemaId, { ...fact, data: { schemaId, value: fact } });
+  assert.deepEqual(result.schemaErrors, []);
+  assert.deepEqual(
+    result.violations.map(({ rule, path }) => [rule, path]),
+    [["evidence-read-mode", "/data/value/data/value"]],
+  );
+});
+
 // Why: machine facts carry typed records; data.value must conform to the registered schema named by data.schemaId,
 // unknown schema IDs must be refused, and the 64 KiB cap must count UTF-8 bytes rather than UTF-16 code units.
 test("fact-data validates machine fact payloads against registered schemas, refuses unknown names, and enforces 64 KiB UTF-8", () => {
