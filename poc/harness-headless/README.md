@@ -17,10 +17,10 @@ Throwaway proof of concept (work type PoC). It lives on a `poc/*` branch and nev
 
 ## How each CLI gets the server for one session only
 
-| CLI | Session-scoped MCP | Approval in headless mode |
-|---|---|---|
-| claude | `--mcp-config '<json>' --strict-mcp-config` | `--permission-mode dontAsk --allowedTools mcp__channel__post_message` |
-| codex | `-c mcp_servers.channel.command=...` (and `.args`, `.env`) | `-c mcp_servers.channel.default_tools_approval_mode="approve"`; without it, exec cancels the call |
-| agy | not possible with `agy -p` (`--settings` rejects `mcpServers`); use `agy acp`, where `session/new` takes `mcpServers` | the ACP client answers `session/request_permission` |
+| CLI    | Session-scoped MCP                                                                                                    | Approval in headless mode                                                                         |
+| ------ | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| claude | `--mcp-config '<json>' --strict-mcp-config`                                                                           | `--permission-mode dontAsk --allowedTools mcp__channel__post_message`                             |
+| codex  | `-c mcp_servers.channel.command=...` (and `.args`, `.env`)                                                            | `-c mcp_servers.channel.default_tools_approval_mode="approve"`; without it, exec cancels the call |
+| agy    | not possible with `agy -p` (`--settings` rejects `mcpServers`); use `agy acp`, where `session/new` takes `mcpServers` | the ACP client answers `session/request_permission`                                               |
 
 Findings, commands and outputs are in the private findings note.
