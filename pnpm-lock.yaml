@@ -233,7 +233,11 @@ importers:
 
   packages/ports: {}
 
-  packages/testkit: {}
+  packages/testkit:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
 
   packages/tooling-boundaries:
     dependencies:

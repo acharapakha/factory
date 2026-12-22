@@ -2,7 +2,7 @@
 kind: testkit
 name: testkit
 purpose: "Test support: named fault points for crash fixtures and builders for lifecycle values."
-imports: []
+imports: [contracts]
 external: []
 ---
 
