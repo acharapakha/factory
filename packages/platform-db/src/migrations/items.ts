@@ -1,0 +1,50 @@
+import type { Expansion } from "../schema.ts";
+import { id, key, scoped } from "./scoped.ts";
+
+const item = key("item_id");
+export const items: Expansion = {
+  tables: {
+    items_projection: scoped(
+      "pipeline",
+      {
+        item_id: id,
+        work_type: id,
+        status: id,
+        depth: "integer",
+        cohort: "jsonb",
+        manifest_id: id,
+        route: "jsonb",
+        revision: "bigint",
+        fact_ref: id,
+      },
+      ["item_id"],
+      { nullable: ["manifest_id", "work_type"] },
+      ["status", "work_type", "cohort", "manifest_id", "route", "revision", "fact_ref"],
+    ),
+    item_links: scoped(
+      "pipeline",
+      { from_item: id, to_item: id, kind: id, cause: id },
+      ["from_item", "to_item", "kind"],
+      {
+        foreignKeys: ["from_item", "to_item"].map((field) => ({
+          table: "items_projection",
+          columns: key(field),
+          target: item,
+        })),
+      },
+    ),
+    edge_counter_projection: scoped(
+      "pipeline",
+      { item_id: id, edge_id: id, taken: "bigint", cap: "bigint", revision: "bigint" },
+      ["item_id", "edge_id"],
+      { nullable: ["cap"], references: { items_projection: item } },
+      ["taken", "cap", "revision"],
+    ),
+    stage_outputs: scoped(
+      "pipeline",
+      { item_id: id, traversal_id: id, output_id: id, output_ref: id, head_revision: id },
+      ["item_id", "traversal_id", "output_id"],
+      { nullable: ["head_revision"], references: { items_projection: item, artifacts: key("output_ref") } },
+    ),
+  },
+};

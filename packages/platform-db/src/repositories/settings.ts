@@ -1,0 +1,283 @@
+import * as C from "@acharapakha/factory-contracts";
+import { digest, digestBytes, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import type { ProjectContext } from "../bindings.ts";
+import { instanceProject } from "../directory.ts";
+import * as sql from "../statements/settings.ts";
+import type { Tx } from "../transaction.ts";
+import { recordActivityWith, repository } from "./activity.ts";
+
+const validators = {
+  machine: C.validateSettingsPatchForMachine,
+  user: C.validateSettingsPatchForUser,
+  project: C.validateSettingsPatchForProject,
+  work_type: C.validateSettingsPatchForWorkType,
+  role: C.validateSettingsPatchForRole,
+  stage: C.validateSettingsPatchForStage,
+  session: C.validateSettingsPatchForSession,
+} satisfies Record<C.WritableSettingsLayer, (v: unknown) => boolean>;
+type Layer = C.WritableSettingsLayer;
+interface Identity {
+  workflowId: string;
+  effectSeq: number;
+}
+interface Source {
+  layer: Layer;
+  subjectId: string;
+}
+export interface SettingsLayerRevision extends Source {
+  values: Partial<C.SettingsValues>;
+  revision: number;
+  hash: C.Digest;
+}
+const bytes = (hash: C.Digest) => Buffer.from(hash.slice(7), "hex");
+const machineKey = (id: string) => bytes(digestBytes(Buffer.from(id)));
+
+function checkLayer(layer: Layer, values: unknown): asserts values is Partial<C.SettingsValues> {
+  if (
+    !Object.hasOwn(validators, layer) ||
+    !validators[layer](values) ||
+    !values ||
+    typeof values !== "object" ||
+    Object.values(values).some(
+      (value) => value === null || (typeof value === "object" && Object.values(value).includes(null)),
+    )
+  )
+    throw new Error("Invalid settings layer");
+}
+
+async function latest(
+  tx: Tx,
+  project: string,
+  { layer, subjectId }: Source,
+): Promise<SettingsLayerRevision | undefined> {
+  if (
+    !C.validateId(subjectId) ||
+    !Object.hasOwn(validators, layer) ||
+    (layer === "machine" || layer === "user") !== (project === instanceProject)
+  )
+    throw new Error("Invalid settings scope");
+  const [row] =
+    layer === "machine"
+      ? await tx.query(sql.latestMachine, subjectId)
+      : await tx.query(sql.latestLayer, layer, subjectId);
+  if (!row) return;
+  const { values, hash, revision } = row;
+  checkLayer(layer, values);
+  if (!C.validateDigest(hash) || digest(values as JsonValue) !== hash) throw new Error("Invalid layer hash");
+  return { layer, subjectId, values, revision, hash };
+}
+export function readSettingsLayer(ctx: ProjectContext, source: Source) {
+  return repository(ctx).run((tx) => latest(tx, ctx.projectId, source));
+}
+const activity = recordActivityWith((tx, project) => ({
+  latest: (source: Source) => latest(tx, project, source),
+  lock: async (machine?: string) => {
+    await tx.query(sql.lockSettings, `settings:${project}`);
+    if (machine) await tx.query(sql.lockSettings, `machine:${machine}`);
+  },
+  append: async (
+    change: Source & { values: Partial<C.SettingsValues>; effectiveFrom: string },
+    revision: number,
+    writer: C.ActorRef,
+  ) => {
+    const { layer, subjectId, values, effectiveFrom } = change;
+    const args = [
+      revision,
+      bytes(digest(values as JsonValue)),
+      JSON.stringify(values),
+      JSON.stringify(writer),
+      effectiveFrom,
+    ] as const;
+    if (layer === "machine") await tx.query(sql.insertMachine, project, subjectId, machineKey(subjectId), ...args);
+    else await tx.query(sql.insertLayer, project, layer, subjectId, ...args);
+  },
+  pointer: async (machine: string) => (await tx.query(sql.machinePointer, machineKey(machine)))[0],
+  save: async (
+    machine: string,
+    resolved: Pick<C.SettingsSnapshot, "values" | "provenance">,
+    refs: C.Ref[],
+    resolvedAt: string,
+  ) => {
+    const { values, provenance } = resolved;
+    if (!C.validateSettingsValues(values) || !C.validateSettingsProvenance(provenance))
+      throw new Error("Invalid resolved settings");
+    const policy = Object.fromEntries(
+      Object.entries(C.settingsKeyMeta)
+        .filter(([, meta]) => !meta.machineSettable)
+        .map(([k]) => [k, values[k as C.SettingsKey]]),
+    );
+    const policyHash = digest(policy as JsonValue);
+    const [last] = await tx.query(sql.lastPolicy);
+    let policyVersion = last?.version ?? 0;
+    if (last?.hash !== policyHash)
+      await tx.query(
+        sql.insertPolicy,
+        project,
+        ++policyVersion,
+        bytes(policyHash),
+        JSON.stringify(refs),
+        JSON.stringify(policy),
+      );
+    const [previous] = await tx.query(sql.lastSnapshot, machine);
+    const revision = (previous?.revision ?? 0) + 1;
+    const snapshotHash = digest(values as unknown as JsonValue);
+    const snapshot = {
+      projectId: project,
+      machineId: machine,
+      revision,
+      policyVersion,
+      policyHash,
+      snapshotHash,
+      values,
+      provenance,
+      resolvedAt,
+    };
+    if (!C.validateSettingsSnapshot(snapshot)) throw new Error("Invalid settings snapshot");
+    const id = digest({ project, machine, revision });
+    await tx.query(
+      sql.insertSnapshot,
+      project,
+      machine,
+      revision,
+      id,
+      policyVersion,
+      bytes(policyHash),
+      bytes(snapshotHash),
+      JSON.stringify(refs),
+      JSON.stringify(snapshot),
+    );
+    return { id, snapshot };
+  },
+}));
+
+export async function recordSettingsLayer(
+  ctx: ProjectContext,
+  identity: Identity,
+  request: Source & { expectedRevision: number; values: Partial<C.SettingsValues>; effectiveFrom: string },
+) {
+  const change = structuredClone(request);
+  const { actor } = repository(ctx);
+  checkLayer(change.layer, change.values);
+  if (!C.validateInstant(change.effectiveFrom)) throw new Error("Invalid layer time");
+  const result = await activity(
+    ctx,
+    { ...identity, operation: "settings.layer", input: { change, actor } as unknown as JsonValue },
+    async ({ area }) => {
+      await area.lock(change.layer === "machine" ? change.subjectId : undefined);
+      const previous = await area.latest(change);
+      const revision = previous?.revision ?? 0;
+      if (revision !== change.expectedRevision) throw new Error("STALE_SETTINGS_LAYER");
+      await area.append(change, revision + 1, actor);
+      return { result: revision + 1 };
+    },
+  );
+  if (typeof result !== "number" || !Number.isSafeInteger(result)) throw new Error("Invalid layer revision");
+  return result;
+}
+
+type Local = Exclude<Layer, "machine" | "user">;
+export type SnapshotLayers = { [L in Layer]?: { revision: number; values: C.SettingsPatchFor<L> } };
+export interface SnapshotPlacement extends Identity {
+  machineId: string;
+  resolvedAt: string;
+  provenanceRef: string;
+  labels: C.Labels;
+  subjects?: Partial<Record<Local, string>>;
+  machine?: SettingsLayerRevision;
+  user?: SettingsLayerRevision;
+}
+
+export async function recordSnapshot(
+  ctx: ProjectContext,
+  placement: SnapshotPlacement,
+  request: C.SettingsSnapshotRequest,
+  resolve: (layers: SnapshotLayers) => Pick<C.SettingsSnapshot, "values" | "provenance">,
+): Promise<C.SettingsSnapshotResult> {
+  const { workflowId, effectSeq, machineId, resolvedAt, labels, provenanceRef, subjects, machine, user } =
+    structuredClone(placement);
+  const input = structuredClone(request);
+  const projectId = ctx.projectId;
+  if (
+    !C.validateSettingsSnapshotRequest(input) ||
+    input.scope.projectId !== projectId ||
+    !C.validateId(machineId) ||
+    (input.machineId ?? machineId) !== machineId
+  )
+    throw new Error("Invalid snapshot placement");
+  if (input.packRef || input.expectedSnapshotRef) throw new Error("Snapshot pins unsupported");
+  const result = await activity(
+    ctx,
+    {
+      workflowId,
+      effectSeq,
+      operation: "settings.snapshot.v1",
+      input: { request: input, machineId } as unknown as JsonValue,
+    },
+    async ({ area }) => {
+      await area.lock(machineId);
+      const pointer = await area.pointer(machineId);
+      if (
+        pointer?.revision !== machine?.revision ||
+        pointer?.hash !== machine?.hash ||
+        (machine && (machine.subjectId !== machineId || machine.layer !== "machine")) ||
+        (user && user.layer !== "user")
+      )
+        throw new Error("STALE_SHARED_LAYER");
+      const layers: SnapshotLayers = {};
+      const refs: C.Ref[] = [];
+      const add = (row?: SettingsLayerRevision) => {
+        if (!row) return;
+        const { layer, revision, subjectId, values, hash } = row;
+        checkLayer(layer, values);
+        if (hash !== digest(values as JsonValue)) throw new Error("Invalid layer hash");
+        Object.assign(layers, { [layer]: { revision, values } });
+        refs.push({
+          projectId,
+          kind: `settings_${layer}`,
+          id: subjectId,
+          revision: String(revision),
+          digest: hash,
+          schemaId: "urn:factory:settings:SettingsPatch:1",
+          labels,
+          provenanceRef,
+        });
+      };
+      add(machine);
+      add(user);
+      for (const [layer, subjectId] of Object.entries({ project: projectId, ...subjects })) {
+        if (layer === "machine" || layer === "user") throw new Error("Invalid local layer");
+        add(await area.latest({ layer: layer as Local, subjectId }));
+      }
+      const { id, snapshot } = await area.save(machineId, resolve(layers), refs, resolvedAt);
+      const { revision, snapshotHash, policyVersion, values, provenance } = snapshot;
+      const output = {
+        snapshotRef: {
+          projectId,
+          kind: "settings_snapshot",
+          id,
+          revision: String(revision),
+          digest: snapshotHash,
+          schemaId: "urn:factory:settings:SettingsSnapshot:1",
+          labels,
+          provenanceRef,
+        },
+        snapshotHash,
+        policyVersion,
+        values,
+        provenance,
+        layerRevisionRefs: refs,
+        effectiveScope: { projectId, machineId },
+      };
+      if (!C.validateSettingsSnapshotResult(output) || C.checkRules(output, { projectId }).length)
+        throw new Error("Invalid snapshot result");
+      return { result: output as unknown as JsonValue };
+    },
+  );
+  if (
+    !C.validateSettingsSnapshotResult(result) ||
+    result.effectiveScope.projectId !== projectId ||
+    result.effectiveScope.machineId !== machineId
+  )
+    throw new Error("Invalid saved snapshot");
+  return result;
+}

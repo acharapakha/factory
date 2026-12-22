@@ -4,6 +4,8 @@ name: human-desk
 purpose: Coordinate human-only steps, and decide desk conversations and what an interpretation may claim.
 owner: core
 imports: []
+tables:
+  owns: [citations]
 external:
   - name: "@temporalio/workflow"
     verdict: direct
@@ -18,7 +20,7 @@ external:
     reason: test worker and history replay
 entries: ["./activities", "./workflows"]
 activities:
-  imports: [contracts, domain-ledger, kernel]
+  imports: [contracts, domain-ledger, kernel, platform-db]
 workflow:
   imports: [kernel, contracts, domain-handover]
   types: [HumanStepWorkflow]
@@ -43,7 +45,7 @@ workflow:
 **Human steps.** One workflow coordinates every assignment waiting for the same human action, so shared steps
 stay open until verification succeeds or the step is cancelled.
 
-**Desk conversations.** The desk decides how an admitted interpretation proceeds and what can be recovered from authorized facts.
+**Desk conversations.** The desk captures citations with the ledger domain and verifies their channel against the authenticated session at storage. It decides how an admitted interpretation proceeds and what can be recovered from authorized facts.
 
 ## Boundary
 

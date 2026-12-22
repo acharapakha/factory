@@ -5,9 +5,17 @@ import { once } from "node:events";
 import { createServer, connect as dial } from "node:net";
 import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
-import type { ActorRef } from "@acharapakha/factory-contracts";
-import { digest } from "@acharapakha/factory-contracts/digest";
-import { aProjectPair } from "@acharapakha/factory-testkit";
+import {
+  type ActorRef,
+  type Citation,
+  type ItemLink,
+  type SettingsSnapshotResult,
+  type TransitionRecordRequest,
+  validateItemId,
+  validateTransitionRecordRequest,
+} from "@acharapakha/factory-contracts";
+import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
+import { aProjectPair, resolveTestSettings } from "@acharapakha/factory-testkit";
 import { Client, DatabaseError } from "pg";
 // These three files are private. The boundary check admits them for this proof file alone.
 import { openAdmin } from "../src/admin.ts";
@@ -16,11 +24,22 @@ import {
   type Artifact,
   acceptCommand,
   type LedgerEntry,
+  listCitations,
   listPositions,
   openRepositories,
+  type ProjectContext,
+  readItem,
   readiness,
   readLedger,
+  readSettingsLayer,
+  readStageOutputs,
   recordActivity,
+  recordCitation,
+  recordItemTransition,
+  recordSettingsLayer,
+  recordSnapshot,
+  type SettingsLayerRevision,
+  type SnapshotPlacement,
 } from "../src/index.ts";
 import { type Expansion, migrationPlan } from "../src/migrate.ts";
 import { authorities, declareForLiveProofOnly, recordAudit } from "../src/statements.ts";
@@ -1622,4 +1641,402 @@ test("each content guard independently rejects its counterexample", async (t) =>
       else await assert.rejects(probe(app), { code: "P0001", message: guard.error });
       assert.equal(await probe(admin), "inserted");
     });
+});
+
+const now = observation.provenance.observedAt;
+const identity = (workflowId: string, effectSeq = 1) => ({ workflowId, effectSeq });
+
+// Concurrent hosts must agree on policy without sharing an operational revision sequence.
+test("machine revisions and pointers commit together and policy stays project scoped", async (t) => {
+  const { db, owner } = await repositories(t);
+  const who = actor("settings-owner");
+  await enrol(owner, who, [
+    [instance, "owner"],
+    [p1, "owner"],
+    [p2, "owner"],
+  ]);
+  const reserved = await db.resolveScope(who, "_instance");
+  assert.ok(reserved.ok);
+  const shared = reserved.value;
+  const source = { layer: "machine", subjectId: "east" } as const;
+  const change = {
+    ...source,
+    expectedRevision: 0,
+    effectiveFrom: now,
+    values: { "machine.parallelism.max_sessions": 5 },
+  };
+  const write = () => recordSettingsLayer(shared, identity("east"), change);
+  await assert.rejects(
+    recordSettingsLayer(shared, identity("bad"), { ...change, values: { "policy.preset": "supervised" } }),
+    /Invalid settings layer/,
+  );
+  assert.equal(await readSettingsLayer(shared, source), undefined);
+  // Abort after the pointer has been written, at the end of the transaction.
+  await owner.query(
+    "create function public.interrupt_pointer() returns trigger language plpgsql as $$begin raise exception 'abort'; end;$$; create trigger interrupt_pointer after insert on public.machines for each row execute function public.interrupt_pointer()",
+  );
+  try {
+    await assert.rejects(write(), code("rejected"));
+    assert.equal(await readSettingsLayer(shared, source), undefined);
+    assert.equal((await owner.query("select from public.machines")).rowCount, 0);
+  } finally {
+    await owner.query("drop function public.interrupt_pointer() cascade");
+  }
+  assert.equal(await write(), 1);
+  assert.equal(await write(), 1);
+  await assert.rejects(recordSettingsLayer(shared, identity("east", 2), change), /STALE_SETTINGS_LAYER/);
+  await recordSettingsLayer(shared, identity("west"), {
+    ...change,
+    subjectId: "west",
+    values: { "machine.parallelism.max_sessions": 7 },
+  });
+  const east = await readSettingsLayer(shared, source);
+  const west = await readSettingsLayer(shared, { ...source, subjectId: "west" });
+  assert.ok(east && west);
+  for (const projectId of [p1, p2]) {
+    const scope = await db.resolveScope(who, projectId);
+    assert.ok(scope.ok);
+    const ctx = scope.value;
+    await assert.rejects(recordSettingsLayer(ctx, identity("machine"), change), /Invalid settings scope/);
+    const limit = projectId === p1 ? 3 : 4;
+    const local = {
+      layer: "project",
+      subjectId: projectId,
+      effectiveFrom: now,
+      expectedRevision: 0,
+      values: { "project.parallelism.max_sessions": limit },
+    } as const;
+    await recordSettingsLayer(ctx, identity("local"), local);
+    const bind = (machine: SettingsLayerRevision, seq = 1): SnapshotPlacement => ({
+      ...identity(`snapshot-${machine.subjectId}`, seq),
+      machineId: machine.subjectId,
+      resolvedAt: now,
+      labels: clear,
+      provenanceRef: "settings",
+      machine,
+    });
+    const request = { scope: { projectId }, applyPoint: "next_stage" } as const;
+    const save = (placement: SnapshotPlacement): Promise<SettingsSnapshotResult> =>
+      recordSnapshot(ctx, placement, request, resolveTestSettings);
+    const [a, b]: [SettingsSnapshotResult, SettingsSnapshotResult] = await Promise.all([
+      save(bind(east)),
+      save(bind(west)),
+    ]);
+    assert.equal(a.policyVersion, 1);
+    assert.equal(b.policyVersion, a.policyVersion);
+    assert.equal(a.snapshotRef.revision, "1");
+    assert.equal(b.snapshotRef.revision, "1");
+    assert.notEqual(a.snapshotHash, b.snapshotHash);
+    assert.equal(a.values["project.parallelism.max_sessions"], limit);
+    assert.equal(a.values["machine.parallelism.max_sessions"], 5);
+    assert.equal(b.values["machine.parallelism.max_sessions"], 7);
+    const revisions: SettingsSnapshotResult[] = await Promise.all([save(bind(east, 2)), save(bind(east, 3))]);
+    assert.deepEqual(revisions.map((r) => r.snapshotRef.revision).sort(), ["2", "3"]);
+    await recordSettingsLayer(ctx, identity("local", 2), {
+      ...local,
+      expectedRevision: 1,
+      values: { "ci.tainted_mode": "deny" },
+    });
+    assert.equal((await save(bind(west, 2))).policyVersion, 2);
+    assert.deepEqual(await recordSnapshot(ctx, bind(east), request, () => assert.fail("resolved replay")), a);
+    await assert.rejects(save(bind({ ...east, revision: 99 }, 4)), /STALE_SHARED_LAYER/);
+    await owner.query(`set app.project_id='${projectId}'`);
+    assert.equal(
+      (await owner.query("select distinct policy_hash from public.settings_snapshots where policy_version=1")).rowCount,
+      1,
+    );
+  }
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  for (const table of ["settings_layers", "machine_layers", "policy_revisions", "settings_snapshots", "machines"]) {
+    await assert.rejects(app.query(`delete from public.${table}`), { code: "42501" });
+    await assert.rejects(
+      app.query(`update public.${table} set ${table === "machines" ? "layer_revision=1" : "project_id=null"}`),
+      { code: "42501" },
+    );
+  }
+});
+
+// Rebuild using the same paged reader available to a service. Never consult a projection during replay.
+async function rebuild(ctx: ProjectContext) {
+  const items = new Map<string, NonNullable<Awaited<ReturnType<typeof readItem>>>>();
+  let after = 0;
+  for (;;) {
+    const rows = await readLedger(ctx, after, 2);
+    if (!rows.length) return items;
+    for (const { body, eventId, position } of rows) {
+      after = position;
+      if (body.variant !== "fact" || body.factType !== "item.transition") continue;
+      const request = body.data?.value;
+      assert.ok(validateTransitionRecordRequest(request));
+      const delta = JSON.parse(body.statement) as Parameters<typeof recordItemTransition>[2];
+      const previous = items.get(request.itemId);
+      const links = [...(previous?.links ?? []), ...(delta.links ?? [])];
+      const parent = links.find((l) => l.kind === "spawned");
+      const depth = parent ? Number(items.get(parent.sourceItemId)?.depth) + 1 : 0;
+      const revision = (previous?.revision ?? 0) + 1;
+      const route = previous?.route ?? [];
+      if (delta.enter) {
+        const cut = route.findIndex((r) => r.stageId === delta.enter?.stageId);
+        if (cut !== -1) route.length = cut;
+        route.push(delta.enter);
+      }
+      const edges = previous?.edges ?? [];
+      if (delta.edge) {
+        const edge = edges.find((e) => e.edgeId === delta.edge?.edgeId);
+        if (edge) {
+          edge.count++;
+          edge.revision = revision;
+          edge.cap = delta.edge.cap ?? null;
+        } else edges.push({ edgeId: delta.edge.edgeId, cap: delta.edge.cap ?? null, count: 1, revision });
+      }
+      items.set(request.itemId, {
+        status: request.toState,
+        workType: delta.workType ?? previous?.workType ?? null,
+        cohort: delta.cohort ?? previous?.cohort ?? { variant: "stable" },
+        manifestId: delta.manifestId ?? previous?.manifestId ?? null,
+        route,
+        depth,
+        revision,
+        factRef: eventId,
+        edges,
+        links,
+      });
+    }
+  }
+}
+
+// Rework must invalidate old evidence, and a rejected write must leave the ledger and every projection unchanged.
+test("item facts rebuild the route, lineage and edge counts within each project", async (t) => {
+  const { db } = await repositories(t);
+  for (const projectId of [p1, p2]) {
+    const scope = await db.resolveScope(worker, projectId);
+    assert.ok(scope.ok);
+    const ctx = scope.value;
+    const itemId = "task";
+    const parent = "origin";
+    assert.ok(validateItemId(itemId) && validateItemId(parent));
+    const fact = (eventId: string) => ({ ...observation, eventId });
+    const start = {
+      projectId,
+      itemId,
+      ...identity("wi/task"),
+      fromState: "received",
+      toState: "triaging",
+      causation: observation.causation,
+    } as const;
+    await recordItemTransition(
+      ctx,
+      { ...start, itemId: parent, workflowId: "wi/origin" },
+      { expectedRevision: 0 },
+      fact("origin-start"),
+    );
+    const link = (kind: ItemLink["kind"]): ItemLink => ({
+      projectId,
+      sourceItemId: parent,
+      targetItemId: itemId,
+      kind,
+      evidenceRef: "origin-start",
+    });
+    await assert.rejects(
+      recordItemTransition(ctx, start, { expectedRevision: 0, links: [link("relates")] }, fact("begin-item")),
+      /Invalid item link/,
+    );
+    await recordItemTransition(
+      ctx,
+      start,
+      { expectedRevision: 0, links: [link(projectId === p1 ? "spawned" : "blocks")] },
+      fact("begin-item"),
+    );
+    assert.equal((await readItem(ctx, itemId))?.depth, projectId === p1 ? 1 : 0);
+    await recordItemTransition(
+      ctx,
+      { ...start, effectSeq: 2, fromState: "triaging", toState: "ready" },
+      { expectedRevision: 1, workType: "ticket" },
+      fact("ready-item"),
+    );
+    const firstPass = { stageId: "build", traversalId: "build1" };
+    await recordItemTransition(
+      ctx,
+      { ...start, effectSeq: 3, fromState: "ready", toState: "running" },
+      { expectedRevision: 2, enter: firstPass },
+      fact("running-item"),
+    );
+    const outputRef = projectId === p1 ? "localA" : "localB";
+    await recordActivity(ctx, { ...identity("produce"), operation: "produce", input: {} }, async (ops) => ({
+      result: true,
+      artifacts: [{ ...artifact, artifactId: outputRef, labelCursor: await ops.labelCursor() }],
+    }));
+    const stageEvidence = {
+      projectId,
+      itemId,
+      ...firstPass,
+      assessmentRef: "assessment",
+      outputs: [{ outputId: "code", outputRef }],
+      checkpoints: [],
+    };
+    const pass: TransitionRecordRequest = {
+      ...start,
+      effectSeq: 4,
+      fromState: "running",
+      toState: "running",
+      stageEvidence,
+    };
+    const change = { expectedRevision: 3, edge: { edgeId: "repeat", cap: 2 }, headRevision: "head" };
+    await assert.rejects(
+      recordItemTransition(ctx, pass, { ...change, expectedRevision: 2 }, fact("pass")),
+      /STALE_ITEM/,
+    );
+    const missingArtifact = {
+      ...stageEvidence,
+      outputs: [{ outputId: "code", outputRef: projectId === p2 ? "localA" : "missing" }],
+    };
+    await assert.rejects(
+      recordItemTransition(ctx, { ...pass, stageEvidence: missingArtifact }, change, fact("pass")),
+      code("rejected"),
+    );
+    assert.deepEqual(await readStageOutputs(ctx, itemId), []);
+    const save = () => recordItemTransition(ctx, pass, change, fact("pass"));
+    const receipt = await save();
+    assert.deepEqual(await save(), receipt);
+    const changed = { ...stageEvidence, outputs: [{ outputId: "code", outputRef: "proof" }] };
+    await assert.rejects(
+      recordItemTransition(ctx, { ...pass, stageEvidence: changed }, change, fact("pass")),
+      /IDEMPOTENCY_CONFLICT/,
+    );
+    await assert.rejects(
+      recordItemTransition(
+        ctx,
+        { ...pass, effectSeq: 5, stageEvidence: changed },
+        { ...change, expectedRevision: 4 },
+        fact("overwrite"),
+      ),
+      /IDEMPOTENCY_CONFLICT/,
+    );
+    assert.deepEqual(await readStageOutputs(ctx, itemId), [
+      { outputId: "code", outputRef, traversalId: "build1", headRevision: "head" },
+    ]);
+    const rework = { ...start, fromState: "running", toState: "running", effectSeq: 5 } as const;
+    const next = { expectedRevision: 4, edge: change.edge, enter: { ...firstPass, traversalId: "build2" } };
+    const before = await listPositions(ctx);
+    await assert.rejects(recordItemTransition(ctx, rework, next, fact("pass")), /IDEMPOTENCY_CONFLICT/);
+    assert.deepEqual(await listPositions(ctx), before);
+    assert.equal((await readItem(ctx, itemId))?.revision, 4);
+    await recordItemTransition(ctx, rework, next, fact("rework"));
+    assert.deepEqual(await readStageOutputs(ctx, itemId), []);
+    await assert.rejects(
+      recordItemTransition(ctx, { ...pass, effectSeq: 6 }, { expectedRevision: 5 }, fact("late")),
+      /STALE_TRAVERSAL/,
+    );
+    await assert.rejects(
+      recordItemTransition(ctx, { ...rework, effectSeq: 6 }, { expectedRevision: 5, edge: change.edge }, fact("extra")),
+      /EDGE_CAP_EXCEEDED/,
+    );
+    await assert.rejects(
+      recordItemTransition(ctx, { ...rework, effectSeq: 6 }, { expectedRevision: 5, enter: firstPass }, fact("reuse")),
+      /Invalid traversal/,
+    );
+    await assert.rejects(
+      recordItemTransition(
+        ctx,
+        { ...rework, effectSeq: 6 },
+        { expectedRevision: 5, edge: { edgeId: "repeat" } },
+        fact("extra"),
+      ),
+      /Missing edge cap/,
+    );
+    const rebuilt = await rebuild(ctx);
+    assert.equal(rebuilt.size, 2);
+    for (const [id, item] of rebuilt) assert.deepEqual(await readItem(ctx, id), item);
+  }
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await app.query(`set app.project_id='${p1}'`);
+  await assert.rejects(app.query("update public.stage_outputs set output_ref='proof'"), { code: "42501" });
+  await assert.rejects(app.query("delete from public.stage_outputs"), { code: "42501" });
+  assert.deepEqual((await app.query("select output_ref from public.stage_outputs")).rows, [{ output_ref: "localA" }]);
+});
+
+// A human actor alone cannot prove a channel. Identical item and citation keys must never widen a listing.
+test("owner citations require the authenticated channel and list only local rows", async (t) => {
+  const { db, owner } = await repositories(t);
+  const human = { instanceId: "local", actorId: "author", kind: "human" } as const;
+  await enrol(owner, human, [
+    [p1, "owner"],
+    [p2, "owner"],
+  ]);
+  const client = {
+    kind: "client",
+    actor: human,
+    origin: "human",
+    verifiedOwnerChannel: true,
+    channel: "cli",
+    principalScopeId: "author",
+    accountId: "account",
+    sessionId: "session",
+    clientId: "cli",
+  } as const;
+  const itemId = "task";
+  assert.ok(validateItemId(itemId));
+  for (const projectId of [p1, p2]) {
+    const scope = await db.resolveScope(client, projectId);
+    const unverified = await db.resolveScope(human, projectId);
+    const service = await db.resolveScope(worker, projectId);
+    assert.ok(scope.ok && unverified.ok && service.ok);
+    const text = projectId === p1 ? "First\r\nline" : "Second";
+    const citation: Citation = {
+      citationId: "owner",
+      projectId,
+      itemId,
+      kind: "owner_verbatim",
+      channel: "cli",
+      text,
+      textDigest: digestBytes(Buffer.from(text)),
+      actor: human,
+      receivedAt: now,
+      labels: clear,
+      provenanceRef: "original",
+    };
+    const source = {
+      ...observation.provenance,
+      provenanceId: "original",
+      sourceKind: "owner",
+      producer: human,
+      labels: clear,
+    };
+    const write = (ctx: ProjectContext, c = citation) => recordCitation(ctx, identity("cite"), c, source);
+    await assert.rejects(
+      write(scope.value, { ...citation, projectId: projectId === p1 ? p2 : p1 }),
+      /Invalid citation authority/,
+    );
+    await assert.rejects(write(unverified.value), /Invalid citation authority/);
+    await assert.rejects(write(service.value, { ...citation, actor: worker }), /Invalid citation authority/);
+    await assert.rejects(write(scope.value, { ...citation, channel: "web" }), /Invalid citation authority/);
+    await assert.rejects(write(scope.value, { ...citation, kind: "quoted_third_party" }), /Invalid citation evidence/);
+    await assert.rejects(write(scope.value, { ...citation, text: "changed" }), /Invalid citation evidence/);
+    assert.equal(await write(scope.value), "owner");
+    assert.equal(await write(scope.value), "owner");
+    await assert.rejects(
+      recordCitation(
+        scope.value,
+        identity("cite", 2),
+        { ...citation, text: "changed", textDigest: digestBytes(Buffer.from("changed")) },
+        source,
+      ),
+      /IDEMPOTENCY_CONFLICT/,
+    );
+    if (projectId === p2)
+      await recordCitation(scope.value, identity("cite", 3), { ...citation, citationId: "second" }, source);
+  }
+  for (const project of [p1, p2]) {
+    const scope = await db.resolveScope(client, project);
+    assert.ok(scope.ok);
+    const rows = await listCitations(scope.value, itemId);
+    assert.equal(rows.length, project === p1 ? 1 : 2);
+    assert.ok(rows.every((c) => c.projectId === project && c.text === (project === p1 ? "First\r\nline" : "Second")));
+    assert.deepEqual(await listCitations(scope.value, "missing"), []);
+  }
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  await assert.rejects(app.query("select count(*) from public.citations"), { code: "42501" });
 });

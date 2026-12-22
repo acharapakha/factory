@@ -87,3 +87,9 @@ co_writes:
 ## State
 
 The machine definitions live in `machines/` and their generated tables live in `src/machines/`. The database stores ordered checksums, phase, reader range and status in `schema_migrations`. Copies checkpoint each scoped batch in `migration_progress` when needed. A session advisory lock serializes changes.
+
+### Settings, work and citations
+
+- `recordSettingsLayer(context, identity, change)` stores a complete, validated layer after comparing its expected revision. Read the current revision with `readSettingsLayer(context, { layer, subjectId })`. Only the instance scope holds user and machine layers. A deferred trigger publishes the machine pointer. The settings feature calls `recordSnapshot(context, placement, request, resolve)` with its domain resolver and previously authorized shared layers. A missing or stale machine revision refuses publication. Project policy versions are shared across machines.
+- `recordItemTransition(context, request, change, fact, intents?)` receives the workflow's accepted transition, expected item revision, incoming links, edge taken and traversal entered. Stage evidence belongs to the traversal being left. Re-entering a stage replaces its route suffix. The fact carries the transition request in its registered data and the canonical projection change in its statement. `readItem(context, itemId)` includes incoming links and edge counts. `readStageOutputs(context, itemId)` returns the latest visible artifact per output on that route.
+- `recordCitation(context, identity, citation, provenance)` checks the authenticated actor and the verified channel retained at scope resolution. It appends the citation and its evidence node together. `listCitations(context, itemId)` reads through a scoped view.

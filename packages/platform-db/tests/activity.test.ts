@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
-import { digest } from "@acharapakha/factory-contracts/digest";
+import { validateItemId, validateSettingsSnapshot } from "@acharapakha/factory-contracts";
+import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
+import { resolveTestSettings } from "@acharapakha/factory-testkit";
 import { Pool } from "pg";
-import { openRepositories, recordActivity } from "../src/index.ts";
+import {
+  openRepositories,
+  recordActivity,
+  recordCitation,
+  recordItemTransition,
+  recordSettingsLayer,
+  recordSnapshot,
+} from "../src/index.ts";
 
 const projectId = "10000000-0000-4000-8000-000000000001";
 const worker = { kind: "service", actorId: "worker", instanceId: "local" } as const;
@@ -139,4 +148,162 @@ test("NUL in a request, result or key is named before sending the value", async 
       /INVALID_NUL/,
     );
   assert.ok(sent.every((q) => q.includes("activity_results") && !q.startsWith("update")));
+});
+
+// A stored array must reach jsonb as JSON, and the snapshot must contain exactly what the domain resolved.
+test("settings preserve domain values and bind policy and operational hashes separately", async (t) => {
+  const saved: unknown[] = [];
+  const ctx = await session(t, (sql, params) => {
+    if (sql.includes("from public.activity_results")) return [];
+    if (sql.includes("public.activity_results")) return [{}];
+    if (sql.startsWith("insert into public.settings_snapshots")) saved.push(...params);
+    return [];
+  });
+  const placement = {
+    workflowId: "resolve",
+    effectSeq: 1,
+    machineId: "host",
+    resolvedAt: "2026-01-01T00:00:00.000Z",
+    labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
+    provenanceRef: "origin",
+  };
+  const request = { scope: { projectId: ctx.projectId }, applyPoint: "next_stage" } as const;
+  const output = await recordSnapshot(ctx, placement, request, resolveTestSettings);
+  const expected = resolveTestSettings({});
+  assert.deepEqual(output.values, expected.values);
+  assert.deepEqual(output.provenance, expected.provenance);
+  const raw = saved.at(-1);
+  assert.equal(typeof raw, "string");
+  const snapshot: unknown = JSON.parse(String(raw));
+  assert.ok(validateSettingsSnapshot(snapshot));
+  assert.deepEqual(saved.slice(5, 8), [
+    Buffer.from(snapshot.policyHash.slice(7), "hex"),
+    Buffer.from(snapshot.snapshotHash.slice(7), "hex"),
+    "[]",
+  ]);
+  assert.notEqual(snapshot.snapshotHash, snapshot.policyHash);
+  await assert.rejects(
+    recordSnapshot(ctx, placement, { ...request, expectedSnapshotRef: output.snapshotRef }, resolveTestSettings),
+    /pins unsupported/,
+  );
+});
+
+// A machine patch can smuggle an unrelated policy key even when its operational keys are valid.
+test("policy and malformed layer values fail before claiming an activity", async (t) => {
+  const ctx = await session(t, () => assert.fail("invalid layer reached the database"));
+  for (const values of [
+    { "machine.parallelism.max_sessions": 5, "policy.preset": "supervised" as const },
+    { "machine.parallelism.max_sessions": -1 },
+  ]) {
+    await assert.rejects(
+      recordSettingsLayer(
+        ctx,
+        { workflowId: "layer", effectSeq: 1 },
+        { layer: "machine", subjectId: "host", values, expectedRevision: 0, effectiveFrom: "2026-01-01T00:00:00.000Z" },
+      ),
+      /Invalid settings layer/,
+    );
+  }
+});
+
+// A caller cannot turn a service into an owner by supplying an owner channel in the body.
+test("only authenticated authors can append citations and exact bytes determine the text digest", async (t) => {
+  const ctx = await session(t, (sql) => {
+    if (sql.includes("from public.activity_results")) return [];
+    if (sql.includes("lock_labels")) return [{ cursor_id: "0" }];
+    if (sql.includes("append_content")) return [{ outcome: "inserted" }];
+    if (sql.includes("append_citation")) return [{ saved: true }];
+    if (sql.includes("activity_results")) return [{}];
+    throw new Error("unexpected query");
+  });
+  const labels = { untrusted: true, uSources: ["source"], sensitive: false, sSources: [] };
+  const receivedAt = "2026-01-01T00:00:00.000Z";
+  const provenance = {
+    producer: worker,
+    labels,
+    observedAt: receivedAt,
+    sourceKind: "unknown",
+    provenanceId: "source",
+    parentRefs: [],
+  };
+  const id = { workflowId: "quotes", effectSeq: 1 };
+  const text = "line\r\n";
+  const citation = {
+    citationId: "quote",
+    kind: "quoted_third_party" as const,
+    channel: "cli",
+    projectId,
+    actor: worker,
+    text,
+    textDigest: digestBytes(Buffer.from(text)),
+    labels,
+    provenanceRef: "source",
+    receivedAt,
+  };
+  await assert.rejects(
+    recordCitation(ctx, id, { ...citation, kind: "owner_verbatim" }, provenance),
+    /Invalid citation authority/,
+  );
+  await assert.rejects(
+    recordCitation(ctx, id, { ...citation, text: "line\n" }, provenance),
+    /Invalid citation evidence/,
+  );
+  assert.equal(await recordCitation(ctx, id, citation, provenance), "quote");
+});
+
+// Projection replay depends on both the registered transition request and the decision that accompanied it.
+test("the transition fact preserves its scoped request and projection change", async (t) => {
+  let stored: unknown;
+  const ctx = await session(t, (sql, args) => {
+    if (sql.includes("from public.activity_results") || sql.includes("from public.items_projection")) return [];
+    if (sql.includes("lock_labels")) return [{ cursor_id: "0" }];
+    if (sql.includes("append_content")) {
+      stored = (JSON.parse(String(args[0])) as { body: unknown }).body;
+      return [{ outcome: "inserted" }];
+    }
+    if (sql.includes("aggregate_revisions")) return [{ revision: "1" }];
+    if (sql.includes("feed_heads")) return [{ position: "1" }];
+    if (sql.includes("activity_results")) return [{}];
+    if (sql.includes("items_projection") || sql.includes("fact_feed")) return [];
+    throw new Error("unexpected query");
+  });
+  const itemId = "one";
+  assert.ok(validateItemId(itemId));
+  const labels = { untrusted: true, uSources: ["source"], sensitive: false, sSources: [] };
+  const observedAt = "2026-01-01T00:00:00.000Z";
+  const causation = { variant: "root", correlationId: "source" } as const;
+  const fact = {
+    eventId: "intake",
+    contexts: [{ kind: "item", id: itemId }] as const,
+    labels,
+    causation,
+    servingBuild: "worker",
+    provenance: { producer: worker, labels, observedAt, sourceKind: "unknown", provenanceId: "source", parentRefs: [] },
+  };
+  const request = {
+    workflowId: "wi/one",
+    effectSeq: 1,
+    projectId: ctx.projectId,
+    itemId,
+    fromState: "received",
+    toState: "triaging",
+    causation,
+  } as const;
+  await assert.rejects(
+    recordItemTransition(ctx, { ...request, workflowId: "wi/two" }, { expectedRevision: 0 }, fact),
+    /Invalid item transition/,
+  );
+  assert.deepEqual(await recordItemTransition(ctx, request, { expectedRevision: 0 }, fact), {
+    itemId,
+    revision: 1,
+    recordedAt: observedAt,
+  });
+  assert.deepEqual(stored, {
+    variant: "fact",
+    factType: "item.transition",
+    subjectId: itemId,
+    statement: '{"expectedRevision":0}',
+    data: { schemaId: "urn:factory:pipeline:TransitionRecordRequest:1", value: request },
+    evidence: [],
+  });
 });

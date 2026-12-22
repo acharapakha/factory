@@ -23,6 +23,7 @@ import { type Artifact, appendEntries, type LedgerEntry, labelCursor, raise } fr
 import { enqueueIntent, type Intent } from "./outbox.ts";
 
 interface Repository {
+  ownerChannel: string | undefined;
   actor: ActorRef;
   principalScopeId: string | undefined;
   run<T>(write: (tx: Tx) => Promise<T>): Promise<T>;
@@ -48,6 +49,7 @@ export function openRepositories(options: Options) {
       if (scope.ok) {
         const context = scope.value;
         issued.set(context, {
+          ownerChannel: client?.verifiedOwnerChannel ? client.channel : undefined,
           actor,
           principalScopeId: client?.principalScopeId,
           run: (fn) => store.withProjectTx(context, fn),

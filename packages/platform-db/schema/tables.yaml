@@ -73,3 +73,13 @@ tables:
   artifacts: { owner: platform, scope: tenant }
   ledger_entries: { owner: platform, scope: tenant }
   fact_feed: { owner: platform, scope: tenant }
+  settings_layers: { owner: settings, scope: tenant }
+  machine_layers: { owner: settings, scope: installation }
+  machines: { owner: settings, scope: global }
+  policy_revisions: { owner: settings, scope: tenant }
+  settings_snapshots: { owner: settings, scope: tenant }
+  items_projection: { owner: pipeline, scope: tenant }
+  item_links: { owner: pipeline, scope: tenant }
+  edge_counter_projection: { owner: pipeline, scope: tenant }
+  stage_outputs: { owner: pipeline, scope: tenant }
+  citations: { owner: human-desk, scope: tenant }
