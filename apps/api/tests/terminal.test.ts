@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { type IncomingMessage, request } from "node:http";
+import { type TestContext, test } from "node:test";
+import { createClient } from "@acharapakha/factory-contracts/sdk";
+
+async function open(t: TestContext, routes: string) {
+  const child = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      `
+    import { startHttp } from "./src/bindings/http.ts";
+    import { sessions } from "./tests/fixtures/client-sessions.ts";
+    const { clientAuth } = sessions();
+    const proofs = [];
+    const capture = (_principal, _input, _params, stepUp) => { proofs.push(stepUp ?? null); return {}; };
+    const server = await startHttp({
+      host: "127.0.0.1", port: 0, clientAuth,
+      visibleProjects: ({ principalScopeId }) =>
+        principalScopeId === "alice" ? [{ projectId: "proj-1", name: "one" }] : [],
+    }, [${routes}]);
+    process.send("http://127.0.0.1:" + server.address().port);
+    process.on("message", (message) => { if (message === "proofs") process.send(proofs); });
+  `,
+    ],
+    {
+      cwd: new URL("../", import.meta.url),
+      env: {},
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    },
+  );
+  const closed = once(child, "close");
+  t.after(async () => {
+    child.kill();
+    await closed;
+  });
+  const [baseUrl]: unknown[] = await Promise.race([once(child, "message"), closed]);
+  assert.ok(typeof baseUrl === "string");
+  return {
+    baseUrl,
+    async proofs() {
+      const reply = once(child, "message");
+      child.send("proofs");
+      const [result]: unknown[] = await Promise.race([reply, closed]);
+      return result;
+    },
+  };
+}
+
+// Discovery names bound operations and filters projects using the authenticated principal on each read.
+test("capabilities describe registration and hide inaccessible projects", async (t) => {
+  const { baseUrl } = await open(t, '["GetWorkStatus", capture], ["GetMachineCommand", capture]');
+  const client = (token: string, projectId = "proj-1") => createClient({ baseUrl, token, projectId });
+  const alice = client("synthetic-alice");
+  assert.deepEqual((await alice.getCapabilities()).authorizedChoices, ["proj-1"]);
+  assert.deepEqual((await alice.getCapabilities()).operations, ["GetCapabilities", "GetMachineCommand", "GetVersions"]);
+  assert.deepEqual((await alice.getProjectCapabilities()).operations, ["GetProjectCapabilities", "GetWorkStatus"]);
+  assert.deepEqual((await client("synthetic-bob").getCapabilities()).authorizedChoices, []);
+  const problems = [];
+  for (const [token, project] of [
+    ["synthetic-bob", "proj-1"],
+    ["synthetic-alice", "missing"],
+  ] as const) {
+    const response = await fetch(`${baseUrl}/v1/projects/${project}/capabilities`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(response.status, 404);
+    const value: unknown = await response.json();
+    assert.ok(typeof value === "object" && value !== null && "correlationId" in value);
+    const { correlationId, ...problem } = value;
+    assert.equal(typeof correlationId, "string");
+    problems.push(problem);
+  }
+  assert.deepEqual(problems[0], problems[1]);
+});
+
+// Use raw header lines so Node cannot coalesce duplicates before the request reaches the server.
+test("only a single full proof on a step-up operation reaches its handler", async (t) => {
+  const path = "/v1/projects/proj-1/approvals/appr-1";
+  const { baseUrl, proofs } = await open(t, '["SubmitApprovalDecision", capture], ["GetApproval", capture]');
+  const body = JSON.stringify({
+    commandId: "cmd-1",
+    schemaId: "urn:factory:security:SubmitApprovalDecision:1",
+    payload: { expectedDigest: `sha256:${"a".repeat(64)}`, decision: "approve" },
+  });
+  const challenge = ["Factory-Challenge-Id", "challenge-1"];
+  const proof = ["Factory-Step-Up", "proof-canary"];
+  async function send(headers: string[], post = true) {
+    const call = request(baseUrl + path + (post ? "/responses" : ""), {
+      method: post ? "POST" : "GET",
+      headers: [
+        "Host",
+        "localhost",
+        "Authorization",
+        "Bearer synthetic-alice",
+        ...headers,
+        ...(post ? ["Content-Type", "application/json", "Content-Length", String(Buffer.byteLength(body))] : []),
+      ],
+    });
+    call.end(post ? body : undefined);
+    const [response] = (await once(call, "response")) as [IncomingMessage];
+    let output = "";
+    for await (const chunk of response) output += String(chunk);
+    assert.doesNotMatch(output, /proof-canary|challenge-1/);
+    return response.statusCode;
+  }
+  assert.equal(await send([]), 202);
+  assert.equal(await send([...challenge, ...proof]), 202);
+  for (const headers of [
+    challenge,
+    proof,
+    [...challenge, ...challenge, ...proof],
+    [...challenge, ...proof, ...proof],
+  ]) {
+    assert.equal(await send(headers), 400);
+  }
+  assert.equal(await send([...challenge, ...proof], false), 400);
+  assert.deepEqual(await proofs(), [null, { challengeId: "challenge-1", proof: "proof-canary" }]);
+});

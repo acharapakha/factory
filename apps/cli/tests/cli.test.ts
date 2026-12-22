@@ -102,7 +102,18 @@ test("no token is taken from the command line, and no verb can declare an option
   const passed = factory(["say", "--token", "private-canary"]);
   assert.equal(passed.status, 2);
   assert.doesNotMatch(`${passed.stdout}${passed.stderr}`, /private-canary/);
-  for (const name of ["api-token", "api-key", "apikey", "private-key", "key", "password", "passwd", "passphrase"]) {
+  for (const name of [
+    "api-token",
+    "api-key",
+    "apikey",
+    "private-key",
+    "key",
+    "password",
+    "passwd",
+    "passphrase",
+    "code",
+    "otp",
+  ]) {
     const declared = factory(["--help"], `option:${name}`);
     assert.equal(declared.status, 1, name);
     assert.match(declared.stderr, new RegExp(`never taken from the command line: --${name}\n`));

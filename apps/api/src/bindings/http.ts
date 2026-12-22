@@ -12,10 +12,16 @@ import {
 } from "@acharapakha/factory-contracts";
 import { type HttpOperation, operations } from "@acharapakha/factory-contracts/operations";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
-import { readInput } from "./http-input.ts";
+import { capabilityBindings, type VisibleProjects } from "./capabilities.ts";
+import { readInput, readStepUp, type StepUp } from "./http-input.ts";
 
-type Handler = (principal: ClientPrincipal, input: unknown, params: Readonly<Record<string, string>>) => unknown;
-type Binding = readonly [operationId: string, handler: Handler];
+type Handler = (
+  principal: ClientPrincipal,
+  input: unknown,
+  params: Readonly<Record<string, string>>,
+  stepUp?: StepUp,
+) => unknown;
+export type Binding = readonly [operationId: string, handler: Handler];
 
 type BindClientAuth = (credential: string, signal: AbortSignal) => ClientAuth<ClientPrincipal>;
 type LoginFailure = "unauthenticated" | "login_unavailable";
@@ -147,7 +153,7 @@ export function createRouteMatcher<Route extends { readonly method: string; read
   };
 }
 
-function register(bindings: readonly Binding[]) {
+function register(bindings: readonly Binding[], visibleProjects: VisibleProjects) {
   const byId = new Map<string, HttpOperation>(operations.map((operation) => [operation.operationId, operation]));
   const families = new Set<string>();
   const versions = (): VersionsResponse => ({
@@ -158,21 +164,25 @@ function register(bindings: readonly Binding[]) {
   });
   const registered = new Set(["GetVersions"]);
   const routes = new Set<string>();
-  const protectedRoutes = bindings.map(([name, handler]) => {
-    if (registered.has(name)) throw new Error("Duplicate HTTP operation");
-    const operation = byId.get(name);
-    if (!operation || typeof handler !== "function") throw new Error("Unknown or invalid HTTP operation");
-    const path = operation.path.split("/");
-    const route = [operation.method, ...path.map((part) => (part.startsWith("{") ? "{}" : part))].join("/");
-    if (routes.has(route)) throw new Error("Duplicate HTTP route");
-    routes.add(route);
-    registered.add(name);
-    families.add(operation.scope === "instance" ? "instance" : "public");
-    const parameters = path
-      .slice(1)
-      .flatMap((part, index) => (part.startsWith("{") ? [{ name: part.slice(1, -1), index }] : []));
-    return { ...operation, handler, parameters };
-  });
+  const inventory: HttpOperation[] = operations.filter(({ operationId }) => operationId === "GetVersions");
+  const protectedRoutes = [...capabilityBindings(visibleProjects, versions, inventory), ...bindings].map(
+    ([name, handler]) => {
+      if (registered.has(name)) throw new Error("Duplicate HTTP operation");
+      const operation = byId.get(name);
+      if (!operation || typeof handler !== "function") throw new Error("Unknown or invalid HTTP operation");
+      const path = operation.path.split("/");
+      const route = [operation.method, ...path.map((part) => (part.startsWith("{") ? "{}" : part))].join("/");
+      if (routes.has(route)) throw new Error("Duplicate HTTP route");
+      routes.add(route);
+      registered.add(name);
+      inventory.push(operation);
+      families.add(operation.scope === "instance" ? "instance" : "public");
+      const parameters = path
+        .slice(1)
+        .flatMap((part, index) => (part.startsWith("{") ? [{ name: part.slice(1, -1), index }] : []));
+      return { ...operation, handler, parameters };
+    },
+  );
   return { versions, match: segmentMatcher(protectedRoutes) };
 }
 
@@ -189,6 +199,7 @@ export async function startHttp(
     loginTimeout = 1_000,
     bodyTimeout = 5_000,
     clientAuth,
+    visibleProjects = () => [],
   }: {
     readonly host: string;
     readonly port: number;
@@ -196,10 +207,11 @@ export async function startHttp(
     readonly loginTimeout?: number;
     readonly bodyTimeout?: number;
     readonly clientAuth?: BindClientAuth;
+    readonly visibleProjects?: VisibleProjects;
   },
   bindings: readonly Binding[],
 ) {
-  const { match, versions } = register(bindings);
+  const { match, versions } = register(bindings, visibleProjects);
   const server = createServer({
     headersTimeout,
     requestTimeout: 10_000,
@@ -213,7 +225,13 @@ export async function startHttp(
     const query = separator < 0 ? undefined : url.slice(separator + 1);
     if (request.method === "GET" && path === "/versions") {
       const { expect, "transfer-encoding": transferEncoding, "content-length": length } = request.headers;
-      if (query !== undefined || expect !== undefined || transferEncoding !== undefined || !/^0*$/.test(length ?? "")) {
+      if (
+        query !== undefined ||
+        expect !== undefined ||
+        transferEncoding !== undefined ||
+        !/^0*$/.test(length ?? "") ||
+        !readStepUp(request, "GetVersions")
+      ) {
         return problem(request, response, "invalid_request");
       }
       return sendJson(response, 200, versions());
@@ -232,10 +250,14 @@ export async function startHttp(
     const params = Object.fromEntries(route.parameters.map(({ name, index }) => [name, segments[index] ?? ""]));
     if (!Object.values(params).every(validateId)) return problem(request, response, "invalid_request");
 
+    const security = readStepUp(request, route.operationId);
+    if (!security) return problem(request, response, "invalid_request");
     const input = await readInput(route, params, query, request, response, bodyTimeout);
     if (response.destroyed) return;
     if (!input) return problem(request, response, "invalid_request");
-    const result = await route.handler(principal, input.value, params);
+    const result = security.stepUp
+      ? await route.handler(principal, input.value, params, security.stepUp)
+      : await route.handler(principal, input.value, params);
     if (result === undefined) return problem(request, response, "access_denied");
     sendJson(response, route.status, result);
   }

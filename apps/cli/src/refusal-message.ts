@@ -28,6 +28,15 @@ const MESSAGES = new Map<string, string>([
   ["operation_unavailable", "This operation is unavailable in the selected project."],
   ["receipt_store_unavailable", "The local receipt store is unavailable."],
   ["receipt_mismatch", "The receipt does not match the stored command."],
+  ["intake_contract_unavailable", "The SubmitIntake input contract is unavailable. Starting a ticket is disabled."],
+  ["approval_closed", "This approval request is closed."],
+  ["approval_unavailable", "The decision is unavailable. Review the current request and its evidence."],
+  ["approval_cancelled", "Approval cancelled."],
+  ["approval_code_refused", "The code was refused. Run factory approve again with a fresh code and a new command ID."],
+  [
+    "approval_challenge_unavailable",
+    "The approval challenge is unavailable. Ask the operator to configure a one-time approval code for your login, then try again.",
+  ],
   ["request_failed", "The API request failed."],
 ]);
 

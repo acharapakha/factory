@@ -1,0 +1,148 @@
+import { readFileSync } from "node:fs";
+import type { ClientPrincipal } from "@acharapakha/factory-contracts";
+import type { createClient } from "@acharapakha/factory-contracts/sdk";
+import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
+import { principal } from "./client-sessions.ts";
+
+type Client = ReturnType<typeof createClient>;
+type Approval = Awaited<ReturnType<Client["getApproval"]>>;
+const readFixture = (path: string): unknown =>
+  JSON.parse(
+    readFileSync(new URL(`../../../../packages/contracts/fixtures/valid/${path}.json`, import.meta.url), "utf8"),
+  );
+
+export function terminalFixture(scenario: string) {
+  const fixtures = readFixture("human-desk/ApprovalView/replacement") as { value: Approval };
+  const approval = fixtures.value;
+  const { scope } = approval;
+  const action = {
+    operationId: "SubmitApprovalDecision",
+    targetId: scope.approvalId,
+    expectedDigest: scope.scopeDigest,
+    stepUpRequired: true,
+  } as const;
+  const pending: Approval = { ...approval, state: "pending", actions: [action], title: "Changes\x1b[2J\nReview" };
+  delete pending.voidCause;
+  delete pending.successorApprovalId;
+  const writes: { operationName: string; payload: object; stepUp: unknown }[] = [];
+  let applied = 0;
+  let changed = false;
+  const receipts = new Map<string, object>();
+  type Binding = readonly [
+    string,
+    (caller: ClientPrincipal, input: unknown, params: Readonly<Record<string, string>>, proof?: unknown) => unknown,
+  ];
+  function write(operationName: string, decide: (proof: unknown) => string | undefined = () => undefined): Binding {
+    return [
+      operationName,
+      (_principal, input, _params, stepUp) => {
+        const { commandId, schemaId, payload } = input as { commandId: string; schemaId: string; payload: object };
+        writes.push({ operationName, payload, stepUp });
+        const stored = receipts.get(commandId);
+        if (stored) return stored;
+        const code = decide(stepUp);
+        const receipt = {
+          projectId: "proj-1",
+          commandId,
+          originalSchemaId: schemaId,
+          operationName,
+          instanceId: "instance-1",
+          principalScopeId: "alice",
+          actor: { instanceId: "instance-1", actorId: "alice", kind: "human" },
+          normalizedInputDigest: `sha256:${"a".repeat(64)}`,
+          servingBuild: "build-1",
+          causation: { variant: "request", requestId: "req-1", correlationId: "corr-1" },
+          disposition: code ? "declined" : "applied",
+          acceptedAt: "2026-01-02T03:04:05.000Z",
+          ...(code
+            ? { decline: { code, recovery: { variant: "none" } } }
+            : {
+                resultingRef: {
+                  projectId: "proj-1",
+                  kind: "approval",
+                  id: "appr-1",
+                  schemaId,
+                  labels: approval.labels,
+                  provenanceRef: "prov-1",
+                },
+              }),
+        };
+        receipts.set(commandId, receipt);
+        return receipt;
+      },
+    ];
+  }
+  const options = {
+    host: "127.0.0.1",
+    port: 0,
+    clientAuth: (credential: string): ClientAuth<ClientPrincipal> => ({
+      async authenticate() {
+        return credential === "synthetic-alice"
+          ? { ok: true, value: principal("alice") }
+          : { ok: false, error: "unauthenticated" };
+      },
+    }),
+    visibleProjects: () => [{ projectId: approval.projectId, name: "one" }],
+  };
+  const bindings: Binding[] = [
+    [
+      "GetWorkStatus",
+      () => {
+        const { value } = readFixture("work/WorkStatus/waiting") as { value: object };
+        return scenario === "unknown"
+          ? { ...value, stage: undefined, tasks: { variant: "unknown" }, spend: { variant: "unknown" } }
+          : value;
+      },
+    ],
+    [
+      "GetApproval",
+      () => {
+        switch (scenario) {
+          case "empty":
+            return;
+          case "voided":
+            return approval;
+          case "revoked":
+            return { ...approval, voidCause: "revoked" };
+          case "approved":
+            return { ...pending, state: "approved", actions: [], withdrawal: { eligible: true, startedSteps: [] } };
+          case "started":
+            return {
+              ...pending,
+              state: "approved",
+              actions: [],
+              withdrawal: { eligible: false, reason: "already_started", startedSteps: ["push"] },
+            };
+          case "unreadable":
+            return { ...pending, actions: [] };
+          default:
+            return changed ? approval : pending;
+        }
+      },
+    ],
+    ["GetCommand", (_principal, _input, params) => receipts.get(params.commandId ?? "")],
+    [
+      "GetApprovalChallenge",
+      () => ({
+        projectId: "proj-1",
+        approvalId: "appr-1",
+        challengeId: "challenge-private",
+        method: "totp",
+        expiresAt: "2099-01-02T03:04:05.000Z",
+        state: "issued",
+      }),
+    ],
+    write("IssueApprovalChallenge", () => (scenario === "setup" ? "access_denied" : undefined)),
+    write("SubmitApprovalDecision", (stepUp) => {
+      if (scenario === "stale") {
+        changed = true;
+        return "stale_revision";
+      }
+      if (scenario === "wrong") return "invalid_request";
+      if (stepUp && JSON.stringify(stepUp) !== JSON.stringify({ challengeId: "challenge-private", proof: "937581" }))
+        return "invalid_request";
+      applied++;
+    }),
+  ];
+  return { options, bindings: scenario === "unbound" ? [] : bindings, observed: () => ({ writes, applied }) };
+}

@@ -6,7 +6,11 @@ import { refusalMessage } from "./refusal-message.ts";
 export { commandVerb, createCommands, environmentBinding } from "./commands.ts";
 
 export interface Io {
-  readonly input: Readable & { readonly isTTY?: boolean };
+  readonly input: Readable & {
+    readonly isTTY?: boolean;
+    readonly isRaw?: boolean;
+    setRawMode?(enabled: boolean): void;
+  };
   readonly out: Writable;
   readonly err: Writable;
 }
@@ -44,6 +48,9 @@ export interface Verb {
      * Without a terminal the command ends as wrong usage, reading nothing.
      */
     ask(question: string): Promise<string>;
+    requireHiddenInput(): void;
+    askHidden(question: string): Promise<string>;
+    show(lines: readonly string[]): void;
   }): Promise<Outcome>;
 }
 
@@ -61,9 +68,10 @@ const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/;
 
 /** Option names that would put a credential on the command line, where other processes and shell history see it. */
 const CREDENTIAL =
-  /token|bearer|secret|password|passwd|passphrase|pwd|credential|(api|access|private|auth)[-_]?key|^key$/i;
+  /token|bearer|secret|password|passwd|passphrase|pwd|credential|(api|access|private|auth)[-_]?key|^(key|code|otp)$/i;
 
 class NoTerminal extends Error {}
+class InputCancelled extends Error {}
 
 /** Shows every control and bidirectional code instead of sending it; a block of text keeps its newlines and tabs. */
 function escaped(text: string, block: boolean): string {
@@ -86,6 +94,30 @@ async function ask(io: Io, question: string): Promise<string> {
   } finally {
     // A terminal never ends its input: left open, the command would not exit.
     lines.close();
+  }
+}
+
+function requireHiddenInput(input: Io["input"]): void {
+  if (!input.isTTY || !input.setRawMode) throw new NoTerminal();
+}
+
+async function askHidden(io: Io, question: string): Promise<string> {
+  const { input, err } = io;
+  requireHiddenInput(input);
+  const wasRaw = input.isRaw === true;
+  // readline disables terminal echo and edits the line without an output stream or history.
+  const lines = createInterface({ input, terminal: true, historySize: 0 });
+  const cancel = () => lines.close();
+  lines.on("SIGINT", cancel).on("SIGTSTP", cancel);
+  process.on("SIGINT", cancel).on("SIGTERM", cancel);
+  try {
+    writeLine(err, question);
+    for await (const line of lines) return line;
+    throw new InputCancelled();
+  } finally {
+    lines.close();
+    if (wasRaw) input.setRawMode?.(true);
+    process.off("SIGINT", cancel).off("SIGTERM", cancel);
   }
 }
 
@@ -167,6 +199,11 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
           options: values,
           project,
           ask: (question) => ask(io, question),
+          requireHiddenInput: () => requireHiddenInput(io.input),
+          askHidden: (question) => askHidden(io, question),
+          show: (lines) => {
+            for (const line of lines) writeLine(io.err, line);
+          },
         });
         switch (outcome.status) {
           case "ok":
@@ -223,9 +260,9 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
         return EXIT[outcome.status];
       } catch (error) {
         // Neither the message nor the stack is printed: they may carry private text.
-        return error instanceof NoTerminal
-          ? fail("usage", "this needs an answer typed at a terminal")
-          : fail("refused", "the command failed");
+        if (error instanceof NoTerminal) return fail("usage", "this needs an answer typed at a terminal");
+        if (error instanceof InputCancelled) return fail("usage", "terminal input cancelled");
+        return fail("refused", "the command failed");
       }
     },
   };
