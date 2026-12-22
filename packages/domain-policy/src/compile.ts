@@ -81,7 +81,7 @@ type Token =
   | { readonly kind: "any" }
   | { readonly kind: "star" }
   | { readonly kind: "qmark" }
-  | { readonly kind: "lit"; readonly ch: string };
+  | { readonly kind: "lit"; readonly chars: readonly string[] };
 
 interface CompiledRule {
   readonly tokens: readonly Token[];
@@ -98,28 +98,35 @@ function compileRule(written: string): CompiledRule | undefined {
   if (folded === undefined || UNSUPPORTED.test(written) || UNSUPPORTED.test(folded)) return undefined;
   const chars = [...folded];
   const tokens: Token[] = [];
+  let literal: string[] = [];
+  const push = (token: Token): void => {
+    if (literal.length > 0) tokens.push({ kind: "lit", chars: literal });
+    literal = [];
+    tokens.push(token);
+  };
   let hasQmark = false;
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i];
     if (ch === undefined) continue;
     if (ch === "*" && chars[i + 1] === "*" && chars[i + 2] === "/") {
-      tokens.push({ kind: "any_dirs" });
+      push({ kind: "any_dirs" });
       i += 2;
     } else if (ch === "/" && chars[i + 1] === "*" && chars[i + 2] === "*" && i + 3 === chars.length) {
-      tokens.push({ kind: "trailing_any" });
+      push({ kind: "trailing_any" });
       i += 2;
     } else if (ch === "*" && chars[i + 1] === "*") {
-      tokens.push({ kind: "any" });
+      push({ kind: "any" });
       i += 1;
     } else if (ch === "*") {
-      tokens.push({ kind: "star" });
+      push({ kind: "star" });
     } else if (ch === "?") {
-      tokens.push({ kind: "qmark" });
+      push({ kind: "qmark" });
       hasQmark = true;
     } else {
-      tokens.push({ kind: "lit", ch });
+      literal.push(ch);
     }
   }
+  if (literal.length > 0) tokens.push({ kind: "lit", chars: literal });
   return { tokens, hasQmark };
 }
 
@@ -202,9 +209,11 @@ function matchTokens(tokens: readonly Token[], chars: readonly string[], spans: 
         }
         break;
       case "lit":
-        for (let j = 0; j < n; j++) if (reach[j] === 1 && chars[j] === tok.ch) next[j + 1] = 1;
+        for (let j = 0; j + tok.chars.length <= n; j++)
+          if (reach[j] === 1 && tok.chars.every((ch, k) => chars[j + k] === ch)) next[j + tok.chars.length] = 1;
         break;
     }
+    if (!next.includes(1)) return false;
     reach = next;
   }
   return reach[n] === 1;
