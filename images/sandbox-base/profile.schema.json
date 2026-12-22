@@ -1,0 +1,373 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sandbox container profile",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "user",
+    "readOnlyRootFilesystem",
+    "tmpfs",
+    "capDrop",
+    "noNewPrivileges",
+    "seccomp",
+    "limits",
+    "network",
+    "hostname",
+    "entrypoint",
+    "providerLaunch",
+    "nativeLoginTargets",
+    "dockerClient",
+    "configRewrite",
+    "environment",
+    "mounts",
+    "runtimeMounts",
+    "exceptions"
+  ],
+  "properties": {
+    "$comment": { "type": "string" },
+    "version": { "const": 1 },
+    "user": { "const": "10001:10001" },
+    "readOnlyRootFilesystem": { "const": true },
+    "tmpfs": { "const": [{ "target": "/tmp", "options": "rw,nosuid,nodev,size=1g" }] },
+    "capDrop": { "const": ["ALL"] },
+    "noNewPrivileges": { "const": true },
+    "seccomp": { "const": "seccomp.json" },
+    "limits": { "const": { "pids": 1024, "memory": "4g", "cpus": 2, "shm": "64m" } },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "name", "create", "dns"],
+      "properties": {
+        "$comment": { "type": "string" },
+        "mode": { "const": "per-run-internal" },
+        "name": { "const": "sandbox-run-{runId}" },
+        "create": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["internal", "driverOpts"],
+          "properties": {
+            "internal": { "const": true },
+            "driverOpts": {
+              "const": {
+                "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
+                "com.docker.network.bridge.gateway_mode_ipv6": "isolated"
+              }
+            }
+          }
+        },
+        "dns": { "const": "no-upstream" }
+      }
+    },
+    "hostname": { "const": "sandbox" },
+    "entrypoint": { "const": "/usr/local/bin/sandbox-entry" },
+    "providerLaunch": {
+      "const": { "sandbox-claude": "/usr/local/bin/claude", "sandbox-codex": "/usr/local/bin/codex" }
+    },
+    "nativeLoginTargets": {
+      "$comment": "Relative to the mounted harness home for native_isolated and token_in_sandbox_exception only. Provisioning copies only verified login files per run, never whole directories.",
+      "const": {
+        "sandbox-codex": { "file": ".codex/auth.json" },
+        "sandbox-agy": { "directories": [".gemini/antigravity-cli", ".config/antigravity"] }
+      }
+    },
+    "dockerClient": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["config"],
+      "properties": { "$comment": { "type": "string" }, "config": { "const": {} } }
+    },
+    "configRewrite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["templates", "files", "immutable"],
+      "properties": {
+        "$comment": { "type": "string" },
+        "templates": { "const": "/etc/factory/harness" },
+        "files": {
+          "const": {
+            "sandbox-agy": [".gemini/config/mcp_config.json", ".gemini/antigravity-cli/settings.json"],
+            "sandbox-claude": [".claude/settings.json"],
+            "sandbox-codex": [".codex/config.toml"],
+            "sandbox-base": []
+          }
+        },
+        "immutable": {
+          "const": {
+            "sandbox-agy": [],
+            "sandbox-base": [],
+            "sandbox-claude": [
+              "/etc/claude-code/managed-mcp.json",
+              "/etc/claude-code/managed-settings.json",
+              "/usr/local/bin/claude"
+            ],
+            "sandbox-codex": ["/usr/local/bin/codex"]
+          }
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "run", "credentials", "runtime"],
+      "properties": {
+        "$comment": { "type": "string" },
+        "image": {
+          "const": {
+            "sandbox-base": {
+              "HOME": "/home/sandbox",
+              "LANG": "C.UTF-8",
+              "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+              "NODE_VERSION": "*"
+            },
+            "sandbox-agy": { "AGY_CLI_DISABLE_AUTO_UPDATE": "true" },
+            "sandbox-claude": { "DISABLE_AUTOUPDATER": "1" },
+            "sandbox-codex": {}
+          }
+        },
+        "run": {
+          "const": {
+            "HTTPS_PROXY": "http://{runToken}@{proxyIp}:8080",
+            "HTTP_PROXY": "http://{runToken}@{proxyIp}:8080",
+            "NO_PROXY": "",
+            "NODE_EXTRA_CA_CERTS": "/etc/factory/ca/bundle.pem",
+            "SSL_CERT_FILE": "/etc/factory/ca/bundle.pem",
+            "CODEX_CA_CERTIFICATE": "/etc/factory/ca/bundle.pem",
+            "FACTORY_GATEWAY_URL": "{gatewayUrl}",
+            "FACTORY_RUN_TOKEN": "{runToken}"
+          }
+        },
+        "credentials": {
+          "const": {
+            "native_isolated": { "sandbox-base": [], "sandbox-agy": [], "sandbox-claude": [], "sandbox-codex": [] },
+            "token_in_sandbox_exception": {
+              "sandbox-base": [],
+              "sandbox-agy": [],
+              "sandbox-claude": ["CLAUDE_CODE_OAUTH_TOKEN"],
+              "sandbox-codex": []
+            },
+            "proxy_injected": {
+              "sandbox-base": [],
+              "sandbox-agy": [],
+              "sandbox-claude": ["CLAUDE_CODE_OAUTH_TOKEN"],
+              "sandbox-codex": ["CODEX_API_KEY"]
+            }
+          }
+        },
+        "runtime": { "const": { "HOSTNAME": "sandbox" } }
+      }
+    },
+    "mounts": {
+      "const": [
+        { "source": "{runsRoot}/runs/{runId}/workspace", "target": "/workspace", "readOnly": false },
+        { "source": "{harnessHomeRoot}/{provider}/{assignmentId}", "target": "/home/sandbox", "readOnly": false },
+        { "source": "{caBundle}", "target": "/etc/factory/ca/bundle.pem", "readOnly": true }
+      ]
+    },
+    "runtimeMounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["targets", "kernel", "masked", "readOnly"],
+      "properties": {
+        "$comment": { "type": "string" },
+        "targets": { "const": ["/etc/hostname", "/etc/hosts", "/etc/resolv.conf"] },
+        "kernel": {
+          "const": {
+            "/proc": "proc",
+            "/dev": "tmpfs",
+            "/dev/pts": "devpts",
+            "/dev/mqueue": "mqueue",
+            "/dev/shm": "tmpfs",
+            "/sys": "sysfs",
+            "/sys/fs/cgroup": "cgroup2"
+          }
+        },
+        "masked": {
+          "const": [
+            "/proc/acpi",
+            "/proc/asound",
+            "/proc/interrupts",
+            "/proc/kcore",
+            "/proc/keys",
+            "/proc/latency_stats",
+            "/proc/sched_debug",
+            "/proc/scsi",
+            "/proc/timer_list",
+            "/proc/timer_stats",
+            "/sys/devices/virtual/powercap",
+            "/sys/firmware"
+          ]
+        },
+        "readOnly": { "const": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"] }
+      }
+    },
+    "exceptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sandbox-agy"],
+      "properties": {
+        "$comment": { "type": "string" },
+        "sandbox-agy": {
+          "type": "array",
+          "minItems": 15,
+          "items": false,
+          "prefixItems": [
+            {
+              "type": "object",
+              "$ref": "#/$defs/allow",
+              "properties": {
+                "seccompAllow": {
+                  "const": {
+                    "names": ["clone"],
+                    "args": [{ "index": 0, "value": 2122448896, "valueTwo": 872546304, "op": "SCMP_CMP_MASKED_EQ" }]
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "$ref": "#/$defs/allow",
+              "properties": {
+                "seccompAllow": {
+                  "const": {
+                    "names": ["clone"],
+                    "args": [{ "index": 0, "value": 2122448896, "valueTwo": 1946288128, "op": "SCMP_CMP_MASKED_EQ" }]
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["seccompNarrow", "reason"],
+              "properties": {
+                "seccompNarrow": {
+                  "const": {
+                    "names": ["clone"],
+                    "from": [{ "index": 0, "value": 2114060288, "op": "SCMP_CMP_MASKED_EQ" }],
+                    "to": [{ "index": 0, "value": 2122448896, "op": "SCMP_CMP_MASKED_EQ" }]
+                  }
+                },
+                "reason": { "$ref": "#/$defs/reason" }
+              }
+            },
+            {
+              "type": "object",
+              "$ref": "#/$defs/allow",
+              "properties": {
+                "seccompAllow": {
+                  "const": { "names": ["mount"], "args": [{ "index": 3, "value": 278528, "op": "SCMP_CMP_EQ" }] }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "$ref": "#/$defs/allow",
+              "properties": {
+                "seccompAllow": {
+                  "const": { "names": ["mount"], "args": [{ "index": 3, "value": 0, "op": "SCMP_CMP_EQ" }] }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "$ref": "#/$defs/allow",
+              "properties": {
+                "seccompAllow": {
+                  "const": { "names": ["mount"], "args": [{ "index": 3, "value": 14, "op": "SCMP_CMP_EQ" }] }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "$ref": "#/$defs/allow",
+              "properties": {
+                "seccompAllow": {
+                  "const": { "names": ["mount"], "args": [{ "index": 3, "value": 282624, "op": "SCMP_CMP_EQ" }] }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "$ref": "#/$defs/allow",
+              "properties": {
+                "seccompAllow": {
+                  "const": { "names": ["mount"], "args": [{ "index": 3, "value": 6, "op": "SCMP_CMP_EQ" }] }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "$ref": "#/$defs/allow",
+              "properties": {
+                "seccompAllow": {
+                  "const": { "names": ["mount"], "args": [{ "index": 3, "value": 4129, "op": "SCMP_CMP_EQ" }] }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "$ref": "#/$defs/allow",
+              "properties": {
+                "seccompAllow": {
+                  "const": {
+                    "names": ["mount_setattr"],
+                    "args": [
+                      { "index": 0, "value": 4294967295, "valueTwo": 4294967196, "op": "SCMP_CMP_MASKED_EQ" },
+                      { "index": 2, "value": 33024, "op": "SCMP_CMP_EQ" },
+                      { "index": 4, "value": 32, "op": "SCMP_CMP_EQ" }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "$ref": "#/$defs/allow",
+              "properties": { "seccompAllow": { "const": { "names": ["pivot_root"] } } }
+            },
+            {
+              "type": "object",
+              "$ref": "#/$defs/allow",
+              "properties": {
+                "seccompAllow": {
+                  "const": { "names": ["sethostname"], "args": [{ "index": 1, "value": 7, "op": "SCMP_CMP_EQ" }] }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "$ref": "#/$defs/allow",
+              "properties": {
+                "seccompAllow": {
+                  "const": { "names": ["umount2"], "args": [{ "index": 1, "value": 2, "op": "SCMP_CMP_EQ" }] }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["appArmor", "reason"],
+              "properties": { "appArmor": { "const": "sandbox-agy" }, "reason": { "$ref": "#/$defs/reason" } }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["unmaskPaths", "reason"],
+              "properties": { "unmaskPaths": { "const": "/proc" }, "reason": { "$ref": "#/$defs/reason" } }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "$defs": {
+    "reason": { "type": "string", "pattern": "\\S" },
+    "allow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seccompAllow", "reason"],
+      "properties": { "seccompAllow": true, "reason": { "$ref": "#/$defs/reason" } }
+    }
+  }
+}

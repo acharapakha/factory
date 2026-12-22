@@ -1,7 +1,6 @@
 {
   "value": {
-    "leaseId": "lease-1",
-    "state": "unknown"
+    "releasedLeaseIds": ["lease-1"]
   },
   "rejectedBy": "schema"
 }

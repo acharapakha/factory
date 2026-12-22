@@ -66,6 +66,22 @@ export function validateContract(
   return { ok: true, schemaErrors: [], violations: [] };
 }
 
+/** Temporal declarations use the first matching schema. A rule failure on that shape is final. */
+export function contractErrors(
+  schemaIds: readonly [RegisteredSchemaId, ...RegisteredSchemaId[]],
+  value: unknown,
+  context?: Omit<RuleContext, "schemaId">,
+): readonly string[] {
+  const errors: string[] = [];
+  for (const schemaId of schemaIds) {
+    const result = validateContract(schemaId, value, context);
+    if (result.ok) return [];
+    if (result.schemaErrors.length === 0) return result.violations.map((v) => `${v.rule}: ${v.what}`);
+    errors.push(...result.schemaErrors);
+  }
+  return errors;
+}
+
 /** Validates an input payload for a served MCP tool against its declared input schema and cross-field rules. */
 export function validateToolInput(
   toolName: string,

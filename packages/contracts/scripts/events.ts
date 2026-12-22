@@ -139,7 +139,7 @@ function intoWrappers(schema: JsonObject): JsonObject {
 }
 
 /** The published schemas reachable from `ids` through `$ref`. */
-function closure(published: readonly Authored[], ids: readonly string[]): Authored[] {
+export function closure(published: readonly Authored[], ids: readonly string[]): Authored[] {
   const byId = new Map(published.map((s) => [String(s.schema.$id), s]));
   const reached = new Set<string>();
   const visit = (id: string): void => {

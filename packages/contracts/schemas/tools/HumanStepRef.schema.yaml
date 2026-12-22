@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:HumanStepRef:1
+title: HumanStepRef
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Reference to a human step returned when requesting or joining a step.
+type: object
+additionalProperties: false
+required: [stepId, state]
+properties:
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  state:
+    type: string
+    enum: [preparing, with_human, reported, verifying, done, cancelled]

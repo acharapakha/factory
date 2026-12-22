@@ -7,9 +7,11 @@ import { parseArgs } from "node:util";
 import { CHECKS, DOCUMENT_SOURCES, type Finding, formatFinding, runChecks } from "./checks.ts";
 import { writeDocuments } from "./documents.ts";
 import { writeGenerated } from "./generate.ts";
+import { checkPack } from "./packs.ts";
 
 const USAGE = `Usage: contracts <command> [options]
 
+  check-pack [--mode authoring|activate] <dir>  Validate a pack (default: authoring)
   generate  Rewrite generated/ from schemas/ (types, validators), formatted with Biome, and
             documents/ from the catalogues
             [--root <dir>]     package to generate (default: this package)
@@ -30,6 +32,7 @@ async function main(argv: readonly string[]): Promise<void> {
       return parseArgs({
         args: [...argv],
         options: {
+          mode: { type: "string" },
           only: { type: "string" },
           json: { type: "boolean", default: false },
           root: { type: "string", default: resolve(import.meta.dirname, "..") },
@@ -47,6 +50,28 @@ async function main(argv: readonly string[]): Promise<void> {
     process.stdout.write(USAGE);
     return;
   }
+  if (command === "check-pack") {
+    const [dir] = extra;
+    const mode = values.mode ?? "authoring";
+    if (
+      !dir ||
+      extra.length !== 1 ||
+      values.only !== undefined ||
+      values.json ||
+      (mode !== "authoring" && mode !== "activate")
+    )
+      fail("expected check-pack [--mode authoring|activate] <dir>");
+    try {
+      const { summary, findings } = checkPack(values.root, dir, mode);
+      if (summary) process.stdout.write(`${summary}\n`);
+      for (const f of findings) process.stdout.write(`${formatFinding(f)}\n`);
+      process.exitCode = findings.length ? 1 : 0;
+    } catch (e) {
+      fail(e instanceof Error ? e.message : String(e));
+    }
+    return;
+  }
+  if (values.mode !== undefined) fail("--mode requires check-pack");
   if (command !== "check" && command !== "generate") fail(`unknown command "${command}"\n${USAGE}`);
   if (extra.length > 0) fail(`unexpected argument "${extra.join(" ")}"`);
   if (command === "generate") {
@@ -67,7 +92,9 @@ async function main(argv: readonly string[]): Promise<void> {
 
   let findings: readonly Finding[];
   try {
-    findings = await runChecks(values.root, values.only);
+    findings = await runChecks(values.root, values.only, (line) =>
+      (values.json ? process.stderr : process.stdout).write(`${line}\n`),
+    );
   } catch (e) {
     fail(e instanceof Error ? e.message : String(e));
   }

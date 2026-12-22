@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:OpenStepRequest:1
+title: OpenStepRequest
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Input to humanDesk.openStep.v1: build and store the step's instructions and resolve its schedules.
+type: object
+additionalProperties: false
+required: [stepId, scope]
+properties:
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  scope: { $ref: "urn:factory:common:Scope:1" }

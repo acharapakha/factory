@@ -191,6 +191,9 @@ importers:
       '@types/node':
         specifier: ^26.6.12
         version: 26.6.12
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
       turbo:
         specifier: ^2.11.17
         version: 2.11.17
@@ -198,7 +201,51 @@ importers:
         specifier: ^7.1.2
         version: 7.1.2
 
+  packages/connector-attach-tmux:
+    dependencies:
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+    devDependencies:
+      '@xterm/headless':
+        specifier: 6.0.0
+        version: 6.0.0
+
+  packages/connector-container-docker:
+    dependencies:
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+
+  packages/connector-github:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
+    devDependencies:
+      marked:
+        specifier: 18.4.4
+        version: 18.4.4
+
+  packages/connector-linear:
+    dependencies:
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+
   packages/connector-secrets-file:
+    dependencies:
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+
+  packages/connector-stepup-local:
     dependencies:
       '@acharapakha/factory-ports':
         specifier: workspace:*
@@ -219,6 +266,9 @@ importers:
       '@asyncapi/specs':
         specifier: 6.11.1
         version: 6.11.1
+      '@readme/openapi-schemas':
+        specifier: 5.0.0
+        version: 5.0.0
       acorn:
         specifier: 8.19.2
         version: 8.19.2
@@ -253,7 +303,7 @@ importers:
         specifier: workspace:*
         version: link:../kernel
 
-  packages/domain-ledger:
+  packages/domain-leases:
     dependencies:
       '@acharapakha/factory-contracts':
         specifier: workspace:*
@@ -773,6 +823,10 @@ packages:
   '@protobufjs/utf8@1.1.2':
     resolution: {integrity: sha512-b1UQwcEZ4yCnMCD8DAL1VlbvBJE9/IX4FTIp7BG1xYpf29SLazLSrqUkj4w7Y5y7cCVP6E5tcqqcI0xemPkHug==}
 
+  '@readme/openapi-schemas@5.0.0':
+    resolution: {integrity: sha512-6Ow9rLabv8I8PUJcO/elcRgihux34HpfuJGhPneuHkv2WSoarkqnSRTmnr0K0igkeDcOcpPS2CM3tZnGIIE2tA==}
+    engines: {node: '>=22'}
+
   '@swc/core-darwin-arm64@1.16.32':
     resolution: {integrity: sha512-9KXC4ynhUASF2ZNGiALlGm52bcpSc/Fi9AVBdCDE75gHkxnE2n7pJkzLJ9MQb7AX3tNhobUtirfw93/lQOQtYA==}
     engines: {node: '>=10'}
@@ -1132,6 +1186,9 @@ packages:
   '@webassemblyjs/wast-printer@1.14.1':
     resolution: {integrity: sha512-kPSSXE6De1XOR820C90RIo2ogvZG+c3KiHzqUoO/F34Y2shGzesfqv7o57xrxovZJH/MetF5UjroJ/R/3isoiw==}
 
+  '@xterm/headless@6.0.0':
+    resolution: {integrity: sha512-5Yj1QINYCyzrZtf8OFIHi47iQtI+0qYFPHmouEfG8dHNxbZ9Tb9YGSuLcsEwj9Z+OL75GJqPyJbyoFer80a2Hw==}
+
   '@xtuc/ieee754@1.2.0':
     resolution: {integrity: sha512-DX8nKgqcGwsc0eJSqYt5lwP4DH5FlHnmuWWBRy7X0NcaGR0ZtuyeESgMwTYVEtxmsNGY+qit4QYT/MIYTOTPeA==}
 
@@ -1395,6 +1452,11 @@ packages:
 
   long@5.3.2:
     resolution: {integrity: sha512-mNAgZ1GmyNhD7AuqnTG3/VQ26o760+ZYBPKjPvugO8+nLbYfX6TVpJPseBvopbdY+qpZ/lKUnmEc1LeZYS3QAA==}
+
+  marked@18.4.4:
+    resolution: {integrity: sha512-ckL5Z3LCJOwBqkBvc8CyXeLTQEuudO3UPs7aqAt//ffRQX8vsX/T5aIHmyl4ppMXUwQbZCRzGCQVtlYRgPbGkA==}
+    engines: {node: '>= 20'}
+    hasBin: true
 
   memfs@4.80.1:
     resolution: {integrity: sha512-TpBOB/np/5Uw1c9Z+NHhrbVVrnvfGyUMM0imlMaMB8pe3glseKeHDPFViNsg59tnoeAI6ubHCs3tWdzqBq3YdQ==}
@@ -2105,6 +2167,10 @@ snapshots:
 
   '@protobufjs/utf8@1.1.2': {}
 
+  '@readme/openapi-schemas@5.0.0':
+    dependencies:
+      '@types/json-schema': 7.0.15
+
   '@swc/core-darwin-arm64@1.16.32':
     optional: true
 
@@ -2428,6 +2494,8 @@ snapshots:
       '@webassemblyjs/ast': 1.14.1
       '@xtuc/long': 4.2.2
 
+  '@xterm/headless@6.0.0': {}
+
   '@xtuc/ieee754@1.2.0': {}
 
   '@xtuc/long@4.2.2': {}
@@ -2649,6 +2717,8 @@ snapshots:
   lodash@4.18.1: {}
 
   long@5.3.2: {}
+
+  marked@18.4.4: {}
 
   memfs@4.80.1:
     dependencies:

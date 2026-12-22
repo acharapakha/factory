@@ -1,0 +1,23 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:RecordStepRequest:1
+title: RecordStepRequest
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Input to humanDesk.recordStep.v1: commit the final fact, update the step row and waiters, and enqueue
+  one closing signal per waiter in one transaction. Identity is (workflowId, effectSeq). workflowId,
+  stepId and outcome.stepId must identify the same step (rule record-step-bound). For a done outcome,
+  recordStep must resolve verificationEvidenceRef against stored observations of the same project and
+  step and refuse with UNVERIFIED_CLOSING_EVIDENCE when it is missing or refers to a report.
+type: object
+additionalProperties: false
+required: [workflowId, effectSeq, stepId, scope, outcome]
+properties:
+  workflowId: { type: string, pattern: "^hs/[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" }
+  effectSeq:
+    type: integer
+    minimum: 1
+    maximum: 9007199254740991
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  scope: { $ref: "urn:factory:common:Scope:1" }
+  outcome: { $ref: "urn:factory:human-desk:VerifiedHumanOutcome:1" }

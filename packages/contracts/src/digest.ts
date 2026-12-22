@@ -2,6 +2,8 @@
 // workflow and domain code, which may import ".", cannot reach node:crypto through it.
 
 import { createHash } from "node:crypto";
+import { PACK_SETS } from "../documents/pack-sets.ts";
+import type { PackManifest, WorkTypePackEntry } from "../generated/index.ts";
 import type { CommandReceiptKey } from "../generated/types/commands/CommandReceiptKey.ts";
 import type { AssignmentId } from "../generated/types/common/AssignmentId.ts";
 import type { AttemptId } from "../generated/types/common/AttemptId.ts";
@@ -11,18 +13,29 @@ import type { Instant } from "../generated/types/common/Instant.ts";
 import type { Labels } from "../generated/types/common/Labels.ts";
 import type { ProjectId } from "../generated/types/common/ProjectId.ts";
 import type { TurnSeq } from "../generated/types/common/TurnSeq.ts";
+import type { ApprovalScope } from "../generated/types/security/ApprovalScope.ts";
 import type { ApprovalStepScope } from "../generated/types/security/ApprovalStepScope.ts";
 import type { StepTarget } from "../generated/types/security/StepTarget.ts";
 import type { RecordEvidenceInput } from "../generated/types/tools/RecordEvidenceInput.ts";
 import { validateCommandReceiptKey } from "../generated/validators/commands.js";
-import { validateAttemptId, validateId, validateInstant, validateLogicalTurn } from "../generated/validators/common.js";
-import { validateApprovalStepScope } from "../generated/validators/security.js";
-import { canonicalJson, type JsonValue, plainJson } from "./canonical.ts";
+import {
+  validateAttemptId,
+  validateDigest,
+  validateId,
+  validateInstant,
+  validateLogicalTurn,
+} from "../generated/validators/common.js";
+import { validatePackManifest, validateWorkTypePackEntry } from "../generated/validators/packs.js";
+import { validateApprovalScope, validateApprovalStepScope } from "../generated/validators/security.js";
+import { canonicalJson, type JsonValue, plainJson, sortSet } from "./canonical.ts";
+import { checkRules } from "./rules.ts";
+import { declaredFiles, type PackFile } from "./rules-pack.ts";
 import { validateContract } from "./validate.ts";
 
 export type { CommandReceiptKey } from "../generated/types/commands/CommandReceiptKey.ts";
 /** `sha256:` and 64 lowercase hex digits (the common Digest schema). */
 export type { Digest } from "../generated/types/common/Digest.ts";
+export type { ApprovalScope } from "../generated/types/security/ApprovalScope.ts";
 export type { ApprovalStepScope } from "../generated/types/security/ApprovalStepScope.ts";
 export type { DeterministicCondition } from "../generated/types/security/DeterministicCondition.ts";
 export type { StepTarget } from "../generated/types/security/StepTarget.ts";
@@ -109,8 +122,164 @@ export function stepScopeDigest(entry: Omit<ApprovalStepScope, "stepScopeDigest"
 
 /** Whether a stored entry's `stepScopeDigest` equals the digest recomputed from the entry. */
 export function verifyStepScopeDigest(entry: ApprovalStepScope): boolean {
+  return verifyStepSnapshot(entry);
+}
+
+function verifyStepSnapshot(entry: unknown): boolean {
   const { stepScopeDigest: stored, ...rest } = checked(entry, true);
   return digest(rest) === stored;
+}
+
+// --- approvalScopeDigest: the one implementation of the aggregate approval-scope digest rule ----
+//
+// scopeDigest = sha256(JCS({ kind, actionKind?, actorRef, policyRevision, expiresAt?,
+// evidenceDigest, steps })), where `steps` is the ordered array of ApprovalStepScope entries (each
+// including its verified stepScopeDigest) and absent optional fields are omitted, never null.
+// Envelope metadata (approvalId, approverEligibilityRef, riskTier, evidenceRefs) is excluded.
+
+/** A value that does not match the ApprovalScope schema or rules; `issues` lists each mismatch. */
+export class InvalidApprovalScope extends Error {
+  readonly issues: readonly string[];
+  constructor(issues: readonly string[]) {
+    super(`invalid ApprovalScope: ${issues.join("; ")}`);
+    this.name = "InvalidApprovalScope";
+    this.issues = issues;
+  }
+}
+
+function checkedScope(value: unknown, stored: boolean): { readonly [key: string]: JsonValue } {
+  let snapshot: JsonValue;
+  try {
+    snapshot = plainJson(value);
+  } catch (e) {
+    throw new InvalidApprovalScope([e instanceof Error ? e.message : String(e)]);
+  }
+  if (!isJsonObject(snapshot)) throw new InvalidApprovalScope(["/ must be object"]);
+  if (!stored && Object.hasOwn(snapshot, "scopeDigest")) {
+    throw new InvalidApprovalScope(["/ must NOT have additional properties: scopeDigest"]);
+  }
+  const candidate = stored ? snapshot : { ...snapshot, scopeDigest: NO_DIGEST };
+  if (!validateApprovalScope(candidate)) {
+    throw new InvalidApprovalScope(
+      (validateApprovalScope.errors ?? []).map((e) => {
+        const extra: unknown = e.params.additionalProperty;
+        const text = `${e.instancePath || "/"} ${e.message ?? "is invalid"}`;
+        return typeof extra === "string" ? `${text}: ${extra}` : text;
+      }),
+    );
+  }
+  const violations = checkRules(candidate);
+  if (violations.length > 0) {
+    throw new InvalidApprovalScope(violations.map((v) => `${v.path || "/"} ${v.rule}: ${v.what}`));
+  }
+  return snapshot;
+}
+
+/** The exact subset of ApprovalScope fields covered by scopeDigest, omitting absent optionals. */
+function scopeDigestPayload(snapshot: { readonly [key: string]: JsonValue }): { readonly [key: string]: JsonValue } {
+  const payload: Record<string, JsonValue> = {
+    kind: snapshot.kind ?? null,
+    actorRef: snapshot.actorRef ?? null,
+    policyRevision: snapshot.policyRevision ?? null,
+    evidenceDigest: snapshot.evidenceDigest ?? null,
+    steps: snapshot.steps ?? null,
+  };
+  if (Object.hasOwn(snapshot, "actionKind") && snapshot.actionKind !== undefined) {
+    payload.actionKind = snapshot.actionKind;
+  }
+  if (Object.hasOwn(snapshot, "expiresAt") && snapshot.expiresAt !== undefined) {
+    payload.expiresAt = snapshot.expiresAt;
+  }
+  return payload;
+}
+
+/**
+ * The aggregate scopeDigest of an ApprovalScope. Throws `InvalidApprovalScope` if the scope is
+ * invalid, breaks cross-field rules, or contains a step whose stepScopeDigest does not verify.
+ */
+export function approvalScopeDigest(scope: Omit<ApprovalScope, "scopeDigest">): Digest {
+  const snapshot = checkedScope(scope, false);
+  const steps = Array.isArray(snapshot.steps) ? snapshot.steps : [];
+  for (let i = 0; i < steps.length; i += 1) {
+    let ok = false;
+    try {
+      ok = verifyStepSnapshot(steps[i]);
+    } catch (e) {
+      throw new InvalidApprovalScope([`/steps/${i} ${e instanceof Error ? e.message : String(e)}`]);
+    }
+    if (!ok) {
+      throw new InvalidApprovalScope([`/steps/${i}/stepScopeDigest does not match the step entry`]);
+    }
+  }
+  return digest(scopeDigestPayload(snapshot));
+}
+
+/**
+ * Whether a stored ApprovalScope's `scopeDigest` equals the recomputed aggregate digest and every
+ * step's `stepScopeDigest` verifies. Throws `InvalidApprovalScope` if the stored scope is malformed.
+ */
+export function verifyApprovalScopeDigest(scope: ApprovalScope): boolean {
+  const snapshot = checkedScope(scope, true);
+  const steps = Array.isArray(snapshot.steps) ? snapshot.steps : [];
+  for (const step of steps) {
+    try {
+      if (!verifyStepSnapshot(step)) return false;
+    } catch (e) {
+      throw new InvalidApprovalScope([e instanceof Error ? e.message : String(e)]);
+    }
+  }
+  return digest(scopeDigestPayload(snapshot)) === snapshot.scopeDigest;
+}
+
+const SCOPE_DIGEST_FIELDS = [
+  "kind",
+  "actionKind",
+  "actorRef",
+  "policyRevision",
+  "expiresAt",
+  "evidenceDigest",
+  "steps",
+  "scopeDigest",
+] as const satisfies readonly (keyof ApprovalScope)[];
+
+const SCOPE_METADATA_FIELDS = [
+  "approvalId",
+  "approverEligibilityRef",
+  "riskTier",
+  "evidenceRefs",
+] as const satisfies readonly (keyof ApprovalScope)[];
+
+/** Compile-time guard: every field of ApprovalScope is covered either by scopeDigest or by metadata verification. */
+type UnaccountedScopeField = Exclude<
+  keyof ApprovalScope,
+  (typeof SCOPE_DIGEST_FIELDS)[number] | (typeof SCOPE_METADATA_FIELDS)[number]
+>;
+const _everyApprovalScopeFieldAccountedFor: [UnaccountedScopeField] extends [never] ? true : never = true;
+
+function sameStringSet(a: unknown, b: unknown): boolean {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  const sa = sortSet(a.filter((x): x is string => typeof x === "string"));
+  const sb = sortSet(b.filter((x): x is string => typeof x === "string"));
+  return sa.length === a.length && sb.length === b.length && sa.every((v, i) => v === sb[i]);
+}
+
+/**
+ * Compares a presented ApprovalScope with the stored ApprovalScope in every field that scopeDigest
+ * deliberately excludes (`approvalId`, `approverEligibilityRef`, `riskTier`, and `evidenceRefs` as
+ * a set). Throws `InvalidApprovalScope` if either scope fails schema or cross-field rules.
+ * Consumers verifying a presented approval against a stored one must call both
+ * `verifyApprovalScopeDigest` (and match `scopeDigest`) and `verifyApprovalScopeMetadata`.
+ */
+export function verifyApprovalScopeMetadata(presented: ApprovalScope, stored: ApprovalScope): boolean {
+  const p = checkedScope(presented, true);
+  const s = checkedScope(stored, true);
+  return (
+    _everyApprovalScopeFieldAccountedFor &&
+    p.approvalId === s.approvalId &&
+    p.approverEligibilityRef === s.approverEligibilityRef &&
+    p.riskTier === s.riskTier &&
+    sameStringSet(p.evidenceRefs, s.evidenceRefs)
+  );
 }
 
 /**
@@ -316,4 +485,56 @@ export function evidenceKey(call: EvidenceKeyInput): EvidenceKey {
     evidenceId,
     digest: digest({ evidenceId, schemaId: RECORD_EVIDENCE_SCHEMA, body }),
   };
+}
+
+function normalizePack(value: JsonValue, field = ""): JsonValue {
+  if (Array.isArray(value)) {
+    const items = value.map((item: JsonValue) => normalizePack(item));
+    return PACK_SETS.has(field) ? sortSet(items) : items;
+  }
+  if (!isJsonObject(value)) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, normalizePack(child, key)]));
+}
+
+/** Parsed authoring content, independent of comments and file enumeration order. Archive pins use digestBytes. */
+export function packContentDigest(manifest: PackManifest, files: readonly PackFile[]): Digest {
+  const header = plainJson(manifest);
+  if (!validatePackManifest(header)) throw new TypeError("invalid PackManifest");
+  const declared = declaredFiles(header);
+  const remaining = new Map(declared.map(({ path, validate }) => [path, validate]));
+  const snapshot = plainJson(files);
+  if (!Array.isArray(snapshot) || remaining.size !== declared.length || remaining.has("pack.yaml"))
+    throw new TypeError("invalid pack file list");
+  const sorted = snapshot.map((item: JsonValue) => {
+    if (
+      !isJsonObject(item) ||
+      typeof item.path !== "string" ||
+      Object.keys(item).length !== 2 ||
+      !remaining.get(item.path)?.(item.value)
+    )
+      throw new TypeError("invalid or unexpected pack file");
+    remaining.delete(item.path);
+    return { path: item.path, value: item.value };
+  });
+  if (remaining.size > 0) throw new TypeError("missing pack file");
+  sorted.sort((a, b) => (a.path < b.path ? -1 : 1));
+  return digest(normalizePack({ manifest: header, files: sorted }));
+}
+
+/** Admission hashes the resolved entry together with the exact two archive identities. */
+export function effectiveWorkDefinitionDigest(input: {
+  readonly packArchiveDigest: Digest;
+  readonly corePackArchiveDigest: Digest;
+  readonly effectiveEntry: WorkTypePackEntry;
+}): Digest {
+  const snapshot = plainJson(input);
+  if (
+    !isJsonObject(snapshot) ||
+    Object.keys(snapshot).length !== 3 ||
+    !validateDigest(snapshot.packArchiveDigest) ||
+    !validateDigest(snapshot.corePackArchiveDigest) ||
+    !validateWorkTypePackEntry(snapshot.effectiveEntry)
+  )
+    throw new TypeError("invalid effective work definition or archive digest");
+  return digest(normalizePack(snapshot));
 }

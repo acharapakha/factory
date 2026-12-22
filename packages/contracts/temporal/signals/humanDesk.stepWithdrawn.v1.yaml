@@ -1,0 +1,15 @@
+id: humanDesk.stepWithdrawn.v1
+kind: signal
+owner: human-desk
+callers:
+  - pipeline.WorkItemWorkflow
+receivers:
+  - humanDesk.HumanStepWorkflow
+input: urn:factory:human-desk:HumanStepWithdrawnSignal:1
+identity: stepKey
+authority: workflowControl
+evidence:
+  - HumanStepWithdrawn
+failures: []
+lifecycle: draft
+version: 1.0.0

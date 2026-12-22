@@ -101,8 +101,9 @@ export function fixtures(root: string): readonly Finding[] {
           );
           continue;
         }
-        const validate = ajv.getSchema(String(schema.schema.$id));
-        if (validate === undefined) throw new Error(`Ajv lost ${String(schema.schema.$id)}`);
+        const schemaId = String(schema.schema.$id);
+        const validate = ajv.getSchema(schemaId);
+        if (validate === undefined) throw new Error(`Ajv lost ${schemaId}`);
         for (const file of entries(join(base, family, name))) {
           const rel = `${dir}/${file}`;
           const fixture = file.endsWith(".json")
@@ -112,14 +113,13 @@ export function fixtures(root: string): readonly Finding[] {
             out.push(finding("malformed", rel, fixture, 'Write { "value": …, "projectId"?: …, "rejectedBy"?: … }'));
             continue;
           }
+          const ruleContext = {
+            ...(fixture.projectId === undefined ? {} : { projectId: fixture.projectId }),
+            schemaId,
+          };
           const rejected = [
             ...(validate(fixture.value) ? [] : ["schema"]),
-            ...new Set(
-              checkRules(fixture.value, {
-                ...(fixture.projectId === undefined ? {} : { projectId: fixture.projectId }),
-                schemaId: String(schema.schema.$id),
-              }).map((v) => v.rule),
-            ),
+            ...new Set(checkRules(fixture.value, ruleContext).map((v) => v.rule)),
           ];
           const schemaError = validate.errors?.[0];
           const why =

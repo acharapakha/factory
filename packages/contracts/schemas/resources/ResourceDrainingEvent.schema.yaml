@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:resources:ResourceDrainingEvent:1
+title: ResourceDrainingEvent
+description: >-
+  Payload of factory.resource.draining.v1: retirement was requested on a resource with active leases; queued
+  waiters were drained and new acquires are refused.
+type: object
+additionalProperties: false
+required: [resourceId, activeLeaseCount, drainedRequestCount]
+properties:
+  resourceId: { $ref: "urn:factory:common:Id:1" }
+  activeLeaseCount: { type: integer, minimum: 1, maximum: 10000 }
+  drainedRequestCount: { type: integer, minimum: 0, maximum: 9007199254740991 }

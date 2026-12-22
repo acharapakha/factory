@@ -1,0 +1,23 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:RequestHumanStepResult:1
+title: RequestHumanStepResult
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Result of the request_human_step MCP tool: either an opened or joined human step reference, or a
+  typed refusal (unsupported_step, invalid_parameters, secret_detected or declined_by_owner).
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, step]
+    properties:
+      variant: { const: opened }
+      step: { $ref: "urn:factory:tools:HumanStepRef:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, refusal]
+    properties:
+      variant: { const: refused }
+      refusal: { $ref: "urn:factory:human-desk:HumanStepRefusal:1" }

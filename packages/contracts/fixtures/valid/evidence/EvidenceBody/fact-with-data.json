@@ -9,7 +9,7 @@
       "schemaId": "urn:factory:ship:GateVerdict:1",
       "value": {
         "variant": "passed",
-        "findingRefs": []
+        "assessmentRef": "assess-1"
       }
     },
     "evidence": []

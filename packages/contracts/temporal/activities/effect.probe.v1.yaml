@@ -4,7 +4,6 @@ execution: control
 owner: broker
 callers:
   - pipeline.WorkItemWorkflow
-  - humanDesk.HumanStepWorkflow
   - promotion.PromotionWorkflow
   - recovery.ReconcileWorkflow
 input: urn:factory:effects:StepProbeRequest:1
