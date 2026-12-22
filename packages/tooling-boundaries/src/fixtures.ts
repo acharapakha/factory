@@ -187,6 +187,63 @@ function refuseSymlinks(path: string): void {
 
 const rulesOf = (findings: readonly { rule: string }[]): string => [...new Set(findings.map((f) => f.rule))].join(", ");
 
+/** Materializes one fixture tree and evaluates its requested modes in a single gate run. */
+export async function runFixture(
+  dir: string,
+  fixture: Fixture,
+  modes: readonly FixtureMode[],
+): Promise<FixtureResult[]> {
+  const wantIsolated = modes.includes("isolated");
+  const wantCombined = modes.includes("combined");
+  if (fixture.rule === undefined && !wantIsolated) return [];
+  if (!wantIsolated && !wantCombined) return [];
+
+  const root = mkdtempSync(join(tmpdir(), `boundaries-${fixture.name}-`));
+  try {
+    materialize(dir, fixture, root);
+    if (fixture.rule === undefined) {
+      const outcome = (await runGate(root, [fixture.check])).outcomes[0];
+      const got =
+        outcome?.kind === "failed" ? `failed with ${rulesOf(outcome.findings)}` : (outcome?.kind ?? "no outcome");
+      const ok = outcome?.kind === "passed";
+      return [{ name: fixture.name, mode: "isolated", ok, detail: `${fixture.check} alone: ${got}` }];
+    }
+    // Each check in runGate is read-only and independent, so one gate run proves both the
+    // fixture's own check alone (isolated) and the whole gate (combined) without running
+    // the fixture's own check twice over the same tree.
+    const checks = wantCombined
+      ? CHECK_RUN.includes(fixture.check)
+        ? CHECK_RUN
+        : [...CHECK_RUN, fixture.check]
+      : [fixture.check];
+    const run = await runGate(root, checks);
+    const out: FixtureResult[] = [];
+    if (wantIsolated) {
+      const outcome = run.outcomes.find((o) => o.check === fixture.check);
+      const ok =
+        outcome?.kind === "failed" &&
+        outcome.findings.every((f) => f.rule === fixture.rule) &&
+        outcome.findings.length > 0;
+      const got =
+        outcome?.kind === "failed" ? `failed with ${rulesOf(outcome.findings)}` : (outcome?.kind ?? "no outcome");
+      out.push({ name: fixture.name, mode: "isolated", ok, detail: `${fixture.check} alone: ${got}` });
+    }
+    if (wantCombined) {
+      const findings = run.outcomes.flatMap((o) => (o.kind === "failed" ? o.findings : []));
+      const ok = run.state === "failed" && findings.some((f) => f.rule === fixture.rule);
+      out.push({
+        name: fixture.name,
+        mode: "combined",
+        ok,
+        detail: `whole gate: ${run.state}${findings.length > 0 ? ` with ${rulesOf(findings)}` : ""}`,
+      });
+    }
+    return out;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 /**
  * Proves the checks bite (C11, for the checks that exist). The clean tree passes every
  * check. Each `fx-*` fixture fails its own check alone with only its rule (isolated) and
@@ -217,46 +274,7 @@ export async function runFixtures(dir: string, modes: readonly FixtureMode[]): P
     .sort()
     .map((name) => readFixture(dir, name));
 
-  for (const fixture of fixtures) {
-    const root = mkdtempSync(join(tmpdir(), `boundaries-${fixture.name}-`));
-    try {
-      materialize(dir, fixture, root);
-      if (fixture.rule === undefined) {
-        if (!modes.includes("isolated")) continue;
-        const outcome = (await runGate(root, [fixture.check])).outcomes[0];
-        const got =
-          outcome?.kind === "failed" ? `failed with ${rulesOf(outcome.findings)}` : (outcome?.kind ?? "no outcome");
-        const ok = outcome?.kind === "passed";
-        results.push({ name: fixture.name, mode: "isolated", ok, detail: `${fixture.check} alone: ${got}` });
-        continue;
-      }
-      if (modes.includes("isolated")) {
-        const outcome = (await runGate(root, [fixture.check])).outcomes[0];
-        const ok =
-          outcome?.kind === "failed" &&
-          outcome.findings.every((f) => f.rule === fixture.rule) &&
-          outcome.findings.length > 0;
-        const got =
-          outcome?.kind === "failed" ? `failed with ${rulesOf(outcome.findings)}` : (outcome?.kind ?? "no outcome");
-        results.push({ name: fixture.name, mode: "isolated", ok, detail: `${fixture.check} alone: ${got}` });
-      }
-      if (modes.includes("combined")) {
-        // The gate as `check` runs it, plus the fixture's own check when that runs apart (C7):
-        // bundling every fixture tree would prove nothing more and cost a bundle per fixture.
-        const run = await runGate(root, CHECK_RUN.includes(fixture.check) ? CHECK_RUN : [...CHECK_RUN, fixture.check]);
-        const findings = run.outcomes.flatMap((o) => (o.kind === "failed" ? o.findings : []));
-        const ok = run.state === "failed" && findings.some((f) => f.rule === fixture.rule);
-        results.push({
-          name: fixture.name,
-          mode: "combined",
-          ok,
-          detail: `whole gate: ${run.state}${findings.length > 0 ? ` with ${rulesOf(findings)}` : ""}`,
-        });
-      }
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }
+  for (const fixture of fixtures) results.push(...(await runFixture(dir, fixture, modes)));
 
   const proved = new Set(fixtures.flatMap((f) => (f.rule === undefined ? [] : [`${f.check} ${f.rule}`])));
   for (const check of CHECKS) {
