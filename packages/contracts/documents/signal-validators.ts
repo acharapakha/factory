@@ -35,6 +35,8 @@ export const SIGNAL_VALIDATORS: Readonly<Record<SignalName, SignalValidator>> = 
   "pipeline.snapshotActivated.v1": (v, ctx) =>
     contractErrors(["urn:factory:settings:SettingsSnapshotActivatedEvent:1"], v, ctx),
   "pipeline.spawnRequested.v1": (v, ctx) => contractErrors(["urn:factory:pipeline:SpawnRequestedSignal:1"], v, ctx),
+  "pipeline.successorRequested.v1": (v, ctx) =>
+    contractErrors(["urn:factory:pipeline:SuccessorRequestedSignal:1"], v, ctx),
   "pipeline.validatorRequested.v1": (v, ctx) =>
     contractErrors(["urn:factory:check-in:ValidatorRequestedSignal:1"], v, ctx),
   "releases.approvalResolved.v1": (v, ctx) => contractErrors(["urn:factory:releases:ApprovalResolved:1"], v, ctx),
@@ -49,4 +51,5 @@ export const SIGNAL_VALIDATORS: Readonly<Record<SignalName, SignalValidator>> = 
   "session.snapshotActivated.v1": (v, ctx) =>
     contractErrors(["urn:factory:settings:SettingsSnapshotActivatedEvent:1"], v, ctx),
   "session.spawnResolved.v1": (v, ctx) => contractErrors(["urn:factory:session:SpawnResolvedSignal:1"], v, ctx),
+  "session.successorStarted.v1": (v, ctx) => contractErrors(["urn:factory:session:SuccessorStartedSignal:1"], v, ctx),
 };

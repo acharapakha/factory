@@ -98,6 +98,7 @@ export const RULES = [
   "run-transition-bound",
   "run-transition-source",
   "run-start-bound",
+  "successor-run-bound",
   "slot-grant",
   "turn-adoption",
   "turn-journal",
@@ -2890,6 +2891,35 @@ function runTransitionBound(node: Readonly<Record<string, unknown>>, path: strin
   return [{ rule: "run-transition-bound", path: `${path}/workflowId`, what: "workflowId must name this run" }];
 }
 
+/** A confirmation and the outcome that records it name a different successor run. */
+function successorRunBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { runId, successorRunId } = node;
+  if (typeof successorRunId === "string" && successorRunId !== runId) return [];
+  return [
+    {
+      rule: "successor-run-bound",
+      path: `${path}/successorRunId`,
+      what: "successorRunId must name a different run",
+    },
+  ];
+}
+
+/** A superseded run outcome carries a successor ID only once the successor has started. */
+function runOutcomeSuccessorBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (node.variant !== "superseded" || typeof node.runId !== "string") return [];
+  if (node.cause === "successor_started") return successorRunBound(node, path);
+  if (node.cause === "failover_decided" && node.successorRunId !== undefined) {
+    return [
+      {
+        rule: "successor-run-bound",
+        path: `${path}/successorRunId`,
+        what: "omit successorRunId for failover_decided",
+      },
+    ];
+  }
+  return [];
+}
+
 /** A journal can supply a checkpoint only for its own sealed turn and original attempt. */
 function journalRules(node: Readonly<Record<string, unknown>>): RuleViolation[] {
   if (node.variant !== "found") return [];
@@ -2914,6 +2944,8 @@ function journalRules(node: Readonly<Record<string, unknown>>): RuleViolation[] 
 
 function sessionRules(node: Readonly<Record<string, unknown>>, schemaId: string | undefined): RuleViolation[] {
   switch (schemaId) {
+    case "urn:factory:session:SuccessorStartedSignal:1":
+      return successorRunBound(node, "");
     case "urn:factory:session:RunTransitionRequest:1":
       if ([node.causation, node.commandKey, node.causeRef].filter((source) => source !== undefined).length !== 1)
         return [
@@ -3102,6 +3134,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...summaryRunBound(node, path),
       ...runTransitionBound(node, path),
       ...probeRules(node, path),
+      ...runOutcomeSuccessorBound(node, path),
       ...workRules(node, path, context.meter),
     ]) {
       out.push(violation);

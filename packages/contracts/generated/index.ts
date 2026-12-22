@@ -202,6 +202,7 @@ export type { SpawnRequestedSignal } from "./types/pipeline/SpawnRequestedSignal
 export type { StageAssessment } from "./types/pipeline/StageAssessment.ts";
 export type { StageEvidence } from "./types/pipeline/StageEvidence.ts";
 export type { StageRequest } from "./types/pipeline/StageRequest.ts";
+export type { SuccessorRequestedSignal } from "./types/pipeline/SuccessorRequestedSignal.ts";
 export type { TransitionRecordReceipt } from "./types/pipeline/TransitionRecordReceipt.ts";
 export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordRequest.ts";
 export type { CreateProjectRequest } from "./types/projects/CreateProjectRequest.ts";
@@ -344,6 +345,7 @@ export type { RunTransitionRequest } from "./types/session/RunTransitionRequest.
 export type { SessionProbeRequest } from "./types/session/SessionProbeRequest.ts";
 export type { SessionProbeResult } from "./types/session/SessionProbeResult.ts";
 export type { SpawnResolvedSignal } from "./types/session/SpawnResolvedSignal.ts";
+export type { SuccessorStartedSignal } from "./types/session/SuccessorStartedSignal.ts";
 export type { TeardownRequest } from "./types/session/TeardownRequest.ts";
 export type { TeardownResult } from "./types/session/TeardownResult.ts";
 export type { TurnAbandonDisposition } from "./types/session/TurnAbandonDisposition.ts";
@@ -675,6 +677,7 @@ export {
   validateStageAssessment,
   validateStageEvidence,
   validateStageRequest,
+  validateSuccessorRequestedSignal,
   validateTransitionRecordReceipt,
   validateTransitionRecordRequest,
 } from "./validators/pipeline.js";
@@ -832,6 +835,7 @@ export {
   validateSessionProbeRequest,
   validateSessionProbeResult,
   validateSpawnResolvedSignal,
+  validateSuccessorStartedSignal,
   validateTeardownRequest,
   validateTeardownResult,
   validateTurnAbandonDisposition,

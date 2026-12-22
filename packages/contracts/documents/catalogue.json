@@ -1225,6 +1225,12 @@
       "major": 1,
       "digest": "sha256:77f9b79a44f30a867574e1558c3021fe4aa661faf222ecd232f180397e101d3e"
     },
+    "urn:factory:pipeline:SuccessorRequestedSignal:1": {
+      "family": "pipeline",
+      "name": "SuccessorRequestedSignal",
+      "major": 1,
+      "digest": "sha256:7c7ed4f4d72f5ba453199adbc124734059249e6f5e0dcbbd03af34fe07fa6b24"
+    },
     "urn:factory:pipeline:TransitionRecordReceipt:1": {
       "family": "pipeline",
       "name": "TransitionRecordReceipt",
@@ -2039,7 +2045,7 @@
       "family": "session",
       "name": "RunOutcome",
       "major": 1,
-      "digest": "sha256:b9f659498f76e44bdb8861004010f7420770c5767dfe2ce64c05e7db38a6f598"
+      "digest": "sha256:71d3dfcca533c52bab4f3c9af4132c7c1dcedf7a803f7023243369d2c35f8ec1"
     },
     "urn:factory:session:RunStart:1": {
       "family": "session",
@@ -2077,6 +2083,12 @@
       "major": 1,
       "digest": "sha256:f357d347944e869da520495fa51e1ab7ac940a230b688194f10133ad16a9fbbd"
     },
+    "urn:factory:session:SuccessorStartedSignal:1": {
+      "family": "session",
+      "name": "SuccessorStartedSignal",
+      "major": 1,
+      "digest": "sha256:8c41a6dc3cc3191ffde56b7766aee089e3336421d69c225ed8cf37be903c17b8"
+    },
     "urn:factory:session:TeardownRequest:1": {
       "family": "session",
       "name": "TeardownRequest",
@@ -2093,7 +2105,7 @@
       "family": "session",
       "name": "TurnAbandonDisposition",
       "major": 1,
-      "digest": "sha256:aac0ad577f31ba2d429b31881300044b5e712b739f14cd1f64b80142dbf00038"
+      "digest": "sha256:1a6f1fbb22af6b700879fa4e59f24ea4040b1811122b2ff96fa2c3111f0eb052"
     },
     "urn:factory:session:TurnAbandonEvent:1": {
       "family": "session",
@@ -3740,6 +3752,23 @@
       "version": "1.0.0"
     },
     {
+      "id": "pipeline.successorRequested.v1",
+      "kind": "signal",
+      "owner": "pipeline",
+      "callers": ["session.RunWorkflow"],
+      "receivers": ["pipeline.WorkItemWorkflow"],
+      "input": "urn:factory:pipeline:SuccessorRequestedSignal:1",
+      "inputDigest": "sha256:7c7ed4f4d72f5ba453199adbc124734059249e6f5e0dcbbd03af34fe07fa6b24",
+      "output": [],
+      "outputDigests": {},
+      "identity": "commandKey",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "pipeline.validatorRequested.v1",
       "kind": "signal",
       "owner": "pipeline",
@@ -4439,7 +4468,7 @@
       "inputDigest": "sha256:5a3db04d6c7537c4cc2b7146fde68f852e73214c8d45843fb7a6031e212586f5",
       "output": ["urn:factory:session:RunOutcome:1"],
       "outputDigests": {
-        "urn:factory:session:RunOutcome:1": "sha256:b9f659498f76e44bdb8861004010f7420770c5767dfe2ce64c05e7db38a6f598"
+        "urn:factory:session:RunOutcome:1": "sha256:71d3dfcca533c52bab4f3c9af4132c7c1dcedf7a803f7023243369d2c35f8ec1"
       },
       "identity": "none",
       "authority": "workflowControl",
@@ -4459,7 +4488,7 @@
       "inputDigest": "sha256:37c7d49671b9fde56f3e2f30e356181c571fcfb22ef6d093faa8f9e02d80cd08",
       "output": ["urn:factory:session:TurnAbandonDisposition:1"],
       "outputDigests": {
-        "urn:factory:session:TurnAbandonDisposition:1": "sha256:aac0ad577f31ba2d429b31881300044b5e712b739f14cd1f64b80142dbf00038"
+        "urn:factory:session:TurnAbandonDisposition:1": "sha256:1a6f1fbb22af6b700879fa4e59f24ea4040b1811122b2ff96fa2c3111f0eb052"
       },
       "identity": "logicalTurn",
       "authority": "workflowControl",
@@ -4835,6 +4864,23 @@
       "receivers": ["session.RunWorkflow"],
       "input": "urn:factory:session:SpawnResolvedSignal:1",
       "inputDigest": "sha256:f357d347944e869da520495fa51e1ab7ac940a230b688194f10133ad16a9fbbd",
+      "output": [],
+      "outputDigests": {},
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "session.successorStarted.v1",
+      "kind": "signal",
+      "owner": "session",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": ["session.RunWorkflow"],
+      "input": "urn:factory:session:SuccessorStartedSignal:1",
+      "inputDigest": "sha256:8c41a6dc3cc3191ffde56b7766aee089e3336421d69c225ed8cf37be903c17b8",
       "output": [],
       "outputDigests": {},
       "identity": "none",
@@ -6389,6 +6435,7 @@
     "step-notice-observation",
     "step-target-bound",
     "steps-distinct",
+    "successor-run-bound",
     "summary-run-bound",
     "tool-audience",
     "tool-outage-safe",
