@@ -6,6 +6,7 @@ import type {
   CodeHostRepo,
   CodeHostResult,
 } from "@acharapakha/factory-ports/code-host";
+import { gatherLiveFacts, type ReadSession } from "./facts.ts";
 import { gitOperations } from "./git.ts";
 import { type GitExec, gitRunner } from "./git-runner.ts";
 import {
@@ -22,6 +23,7 @@ import {
   unavailable,
   validRepo,
 } from "./http.ts";
+import { renderPr } from "./render.ts";
 import { verifyWebhook } from "./webhook.ts";
 
 export type { GitExec } from "./git-runner.ts";
@@ -74,7 +76,10 @@ interface Scope {
 }
 
 interface GitHubCodeHost
-  extends Pick<CodeHost, "capabilities" | "health" | "verifyWebhook" | "pushBranch" | "probeRef"> {
+  extends Pick<
+    CodeHost,
+    "capabilities" | "health" | "render" | "liveFacts" | "verifyWebhook" | "pushBranch" | "probeRef"
+  > {
   checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
   dispose(): Promise<void>;
 }
@@ -316,6 +321,38 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
     return { status: "ok", appId, appSlug: body.app_slug, installationId, grantedPermissions: access.value };
   }
 
+  async function openReadSession(repo: CodeHostRepo): Promise<CodeHostResult<ReadSession>> {
+    if (!base.ok) return base;
+    if (!validRepo(repo.owner, repo.name)) return invalid("repo");
+    const fullName = `${repo.owner}/${repo.name}`.toLowerCase();
+    const scope: Scope = { key: `${fullName}:read`, fullName, name: repo.name, permissionSet: "read" };
+    const initial = await acquire(scope);
+    if (!initial.ok) return initial;
+    const entry = initial.value;
+    const invalidated = () => disposed || entry.state === "invalidated";
+    async function get(url: string): Promise<CodeHostResult<Reply>> {
+      if (invalidated()) return authFailed("Installation token invalidated");
+      const result = await request(url, "GET", entry.token.reveal());
+      if (!result.ok && result.error.kind === "auth_failed" && !invalidated()) await revoke(entry);
+      return result;
+    }
+    const repoUrl = `${base.value}/repos/${repo.owner}/${repo.name}`;
+    const orgUrl = `${base.value}/orgs/${repo.owner}`;
+    const aliases = new Map<string, string>();
+    return ok({
+      baseUrl: base.value,
+      repoUrl,
+      setPaginationIds(repoId, orgId) {
+        if (repoId !== undefined) aliases.set(repoUrl, `${base.value}/repositories/${repoId}`);
+        if (orgId !== undefined) aliases.set(orgUrl, `${base.value}/organizations/${orgId}`);
+      },
+      invalidated,
+      hasPermission: (name) => Object.hasOwn(entry.grantedPermissions, name),
+      get,
+      getPages: (url) => pages(url, maxPages, get, aliases),
+    });
+  }
+
   async function dispose() {
     disposed = true;
     const pending: Promise<unknown>[] = [runner.dispose()];
@@ -338,6 +375,8 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
     }),
     ...gitOperations(verifiedToken, runner, base, now),
     health,
+    render: renderPr,
+    liveFacts: (target) => gatherLiveFacts(openReadSession, now, target),
     checkAccess,
     dispose,
     verifyWebhook: (input) => verifyWebhook(auth, input),
