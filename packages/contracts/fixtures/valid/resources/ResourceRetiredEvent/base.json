@@ -1,7 +1,6 @@
 {
   "value": {
     "resourceId": "res-1",
-    "drainedRequestCount": 0,
-    "reason": "decommissioned"
+    "drainedRequestCount": 0
   }
 }

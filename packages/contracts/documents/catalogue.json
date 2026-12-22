@@ -1055,7 +1055,7 @@
       "family": "resources",
       "name": "LeaseForceReleasedEvent",
       "major": 1,
-      "digest": "sha256:a681818df7fb9ca5625f20aadd80dd58f4d3cd871f9ebf0405b7ece13ed82c43"
+      "digest": "sha256:2efa907906528e744b327cc882a6b6d342eef0b634949dca6f35f8aed89e156a"
     },
     "urn:factory:resources:LeaseGrantedEvent:1": {
       "family": "resources",
@@ -1151,7 +1151,7 @@
       "family": "resources",
       "name": "ResourceDrainingEvent",
       "major": 1,
-      "digest": "sha256:335faa3d7f76e032663f8e633d7384af53dbecb2bda9623345b190731f37a428"
+      "digest": "sha256:3e676f61c6b8275809a18729944e08ed513f6b5bae81068e621b24821423abe7"
     },
     "urn:factory:resources:ResourceHealthChangedEvent:1": {
       "family": "resources",
@@ -1175,7 +1175,7 @@
       "family": "resources",
       "name": "ResourceRetiredEvent",
       "major": 1,
-      "digest": "sha256:f62019c39ec7bd8d14c4bc44dcea6f8971f00073126809cf175d81fe2893e7e9"
+      "digest": "sha256:7178fee6d04435df9f936dd9ea5462dae9167082d13fac24e1387c8a5d332f37"
     },
     "urn:factory:scheduling:AdmissionRequest:1": {
       "family": "scheduling",
@@ -3380,7 +3380,7 @@
       "type": "factory.lease.force_released.v1",
       "version": "1.0.0",
       "data": "urn:factory:resources:LeaseForceReleasedEvent:1",
-      "dataDigest": "sha256:a681818df7fb9ca5625f20aadd80dd58f4d3cd871f9ebf0405b7ece13ed82c43",
+      "dataDigest": "sha256:2efa907906528e744b327cc882a6b6d342eef0b634949dca6f35f8aed89e156a",
       "aggregate": "lease",
       "producer": "resources",
       "consumers": ["pipeline", "human-desk", "recovery"]
@@ -3488,7 +3488,7 @@
       "type": "factory.resource.draining.v1",
       "version": "1.0.0",
       "data": "urn:factory:resources:ResourceDrainingEvent:1",
-      "dataDigest": "sha256:335faa3d7f76e032663f8e633d7384af53dbecb2bda9623345b190731f37a428",
+      "dataDigest": "sha256:3e676f61c6b8275809a18729944e08ed513f6b5bae81068e621b24821423abe7",
       "aggregate": "resource",
       "producer": "resources",
       "consumers": ["pipeline", "human-desk", "recovery"]
@@ -3524,7 +3524,7 @@
       "type": "factory.resource.retired.v1",
       "version": "1.0.0",
       "data": "urn:factory:resources:ResourceRetiredEvent:1",
-      "dataDigest": "sha256:f62019c39ec7bd8d14c4bc44dcea6f8971f00073126809cf175d81fe2893e7e9",
+      "dataDigest": "sha256:7178fee6d04435df9f936dd9ea5462dae9167082d13fac24e1387c8a5d332f37",
       "aggregate": "resource",
       "producer": "resources",
       "consumers": ["pipeline", "human-desk", "recovery"]

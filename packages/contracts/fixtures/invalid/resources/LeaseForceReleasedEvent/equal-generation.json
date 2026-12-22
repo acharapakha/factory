@@ -5,7 +5,6 @@
     "resourceIds": ["res-1"],
     "previousGeneration": 7,
     "leaseGeneration": 7,
-    "resetAttemptId": "550e8400-e29b-41d4-a716-446655440000",
-    "reason": "owner_verified_clean"
+    "resetAttemptId": "550e8400-e29b-41d4-a716-446655440000"
   }
 }

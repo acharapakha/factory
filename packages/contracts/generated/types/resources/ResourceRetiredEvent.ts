@@ -6,5 +6,4 @@ import type { Id } from "../common/Id.ts";
 export interface ResourceRetiredEvent {
   resourceId: Id;
   drainedRequestCount: number;
-  reason: "decommissioned" | "replaced" | "maintenance" | "policy_revoked";
 }
