@@ -173,6 +173,7 @@ export interface CodeHostLiveFactsTarget {
 
 export type CodeHostUnknownFactReason =
   | "app_installations_unenumerable"
+  | "ancestry_unverified"
   | "base_workflows_unverified"
   | "pushed_workflows_unverified"
   | "dynamic_runs_on"
@@ -324,6 +325,16 @@ export interface LivePrState {
 export type PrStateFact =
   { readonly status: "known"; readonly pr: LivePrState } | { readonly status: "not_applicable" } | CodeHostUnknownFact;
 
+export type HeadIncludesBaseFact =
+  | {
+      readonly status: "known";
+      readonly headSha: GitObjectId;
+      readonly baseBranch: string;
+      readonly baseSha: GitObjectId;
+      readonly includesBase: boolean;
+    }
+  | CodeHostUnknownFact;
+
 export interface CodeHostLiveFacts {
   readonly checkedAtMs: number;
   readonly repo_visibility: RepoVisibilityFact;
@@ -334,6 +345,7 @@ export interface CodeHostLiveFacts {
   readonly branch_protection: BranchProtectionFact;
   readonly checks_on_head: ChecksOnHeadFact;
   readonly pr_state: PrStateFact;
+  readonly headIncludesBase: HeadIncludesBaseFact;
 }
 
 export type BranchPushPolicy = "standard" | "poc_only";

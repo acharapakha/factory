@@ -320,7 +320,17 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
     async function withToken<T>(run: (entry: Token) => Promise<CodeHostResult<T>>): Promise<CodeHostResult<T>> {
       for (let attempt = 0; attempt < 2; attempt++) {
         const active = attempt === 0 && current.state === "active" ? ok(current) : await acquire(scope);
-        if (!active.ok) return active;
+        if (!active.ok) {
+          if (active.error.kind === "rate_limited") return active;
+          if (
+            active.error.kind === "unavailable" &&
+            active.error.statusCode === null &&
+            active.error.reason === "GitHub request timed out"
+          ) {
+            return active;
+          }
+          return authFailed("Installation token renewal failed");
+        }
         current = active.value;
         const result = await run(current);
         if (!result.ok && result.error.kind === "auth_failed") {

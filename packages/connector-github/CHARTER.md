@@ -7,6 +7,12 @@ implements_port: code-host
 imports: [contracts, ports/code-host]
 external:
   - { name: yaml, verdict: direct, reason: "YAML 1.2 parser for GitHub Actions workflow trigger analysis" }
+  - {
+      name: marked,
+      dev: true,
+      verdict: direct,
+      reason: "GFM parser for verifying untrusted-and-sensitive plain-text render output in tests",
+    }
 ---
 
 # connector-github (module)

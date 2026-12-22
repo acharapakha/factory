@@ -11,8 +11,10 @@ export interface WorkflowAnalysisInput {
   readonly effectClass: CodeHostEffectClass;
   readonly branch: string;
   readonly baseBranch: string;
+  readonly openPrBaseBranches?: readonly string[];
   readonly pushedFiles: readonly WorkflowFileSnapshot[];
   readonly baseFiles: readonly WorkflowFileSnapshot[];
+  readonly extraBaseFiles?: ReadonlyMap<string, readonly WorkflowFileSnapshot[]>;
 }
 
 export type WorkflowAnalysisOutcome =
@@ -20,16 +22,34 @@ export type WorkflowAnalysisOutcome =
   | { readonly status: "unknown"; readonly reason: CodeHostUnknownFactReason };
 
 const WORKFLOW_FILE = /^\.github\/workflows\/[^/\\]+\.ya?ml$/i;
+const SAFE_GLOB_PATTERN = /^[A-Za-z0-9._/*?-]+$/;
+const ALLOWED_EVENT_FILTER_KEYS = new Set(["branches", "branches-ignore"]);
 
 interface EventTarget {
   readonly event: string;
   readonly refBranch: string;
 }
 
-function relevantEvents(effectClass: CodeHostEffectClass, branch: string, baseBranch: string): readonly EventTarget[] {
+function relevantEvents(
+  effectClass: CodeHostEffectClass,
+  branch: string,
+  baseBranch: string,
+  openPrBaseBranches: readonly string[] = [],
+): readonly EventTarget[] {
   switch (effectClass) {
-    case "git_push":
-      return [{ event: "push", refBranch: branch }];
+    case "git_push": {
+      const targets: EventTarget[] = [{ event: "push", refBranch: branch }];
+      const seen = new Set<string>();
+      for (const openBase of openPrBaseBranches) {
+        if (seen.has(openBase)) continue;
+        seen.add(openBase);
+        targets.push(
+          { event: "pull_request", refBranch: openBase },
+          { event: "pull_request_target", refBranch: openBase },
+        );
+      }
+      return targets;
+    }
     case "open_pr":
     case "update_pr":
       return [
@@ -45,46 +65,70 @@ function relevantEvents(effectClass: CodeHostEffectClass, branch: string, baseBr
   }
 }
 
-function globToRegex(pattern: string): RegExp {
+/**
+ * Compiles only the subset of GitHub Actions branch glob patterns whose semantics can be decided
+ * exactly: ASCII branch characters, `*`, `?`, and whole-segment `**`. Everything else returns null
+ * so the caller fails closed to unknown.
+ */
+function compileExactGlob(pattern: string): RegExp | null {
+  if (pattern.length === 0 || !SAFE_GLOB_PATTERN.test(pattern) || pattern.includes("***")) {
+    return null;
+  }
+  const segments = pattern.split("/");
+  for (const seg of segments) {
+    if (seg.includes("**") && seg !== "**") return null;
+  }
+
   let out = "^";
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i] ?? "";
-    if (ch === "*" && pattern[i + 1] === "*") {
-      out += ".*";
-      i++;
-    } else if (ch === "*") {
-      out += "[^/]*";
-    } else if (ch === "?") {
-      out += "[^/]";
-    } else {
-      out += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i] ?? "";
+    const isLast = i === segments.length - 1;
+    if (seg === "**") {
+      out += isLast ? ".*" : "(?:.*/)?";
+      continue;
     }
+    let part = "";
+    for (const ch of seg) {
+      if (ch === "*") part += "[^/]*";
+      else if (ch === "?") part += "[^/]";
+      else if (ch === "." || ch === "-") part += `\\${ch}`;
+      else part += ch;
+    }
+    out += part;
+    if (!isLast) out += "/";
   }
   out += "$";
   return new RegExp(out);
 }
 
-function matchesBranchFilters(branch: string, patterns: readonly string[]): boolean {
+function matchesBranchFilters(
+  branch: string,
+  patterns: readonly string[],
+  allowNegation: boolean,
+): boolean | "unknown" {
+  if (patterns.length === 0) return "unknown";
   let matched = false;
-  for (const raw of patterns) {
-    if (raw.startsWith("!")) {
-      if (globToRegex(raw.slice(1)).test(branch)) matched = false;
-    } else if (globToRegex(raw).test(branch)) {
-      matched = true;
-    }
+  for (let i = 0; i < patterns.length; i++) {
+    const raw = patterns[i] ?? "";
+    const negated = raw.startsWith("!");
+    if (negated && (!allowNegation || i === 0)) return "unknown";
+    const re = compileExactGlob(negated ? raw.slice(1) : raw);
+    if (re === null) return "unknown";
+    if (re.test(branch)) matched = !negated;
   }
   return matched;
 }
 
 function stringList(value: unknown): readonly string[] | "invalid" {
   if (typeof value === "string") {
-    if (value.includes("${{")) return "invalid";
+    if (value.length === 0 || value.includes("${{")) return "invalid";
     return [value];
   }
   if (Array.isArray(value)) {
+    if (value.length === 0) return "invalid";
     const items: string[] = [];
     for (const item of value) {
-      if (typeof item !== "string" || item.includes("${{")) return "invalid";
+      if (typeof item !== "string" || item.length === 0 || item.includes("${{")) return "invalid";
       items.push(item);
     }
     return items;
@@ -92,23 +136,31 @@ function stringList(value: unknown): readonly string[] | "invalid" {
   return "invalid";
 }
 
-function eventMatchesConfig(config: unknown, branch: string): boolean | "parse_error" {
+function eventMatchesConfig(config: unknown, branch: string): boolean | "unknown" {
   if (config === null || config === undefined) return true;
-  if (!record(config)) return "parse_error";
-  if (config.branches !== undefined) {
-    const list = stringList(config.branches);
-    if (list === "invalid") return "parse_error";
-    if (!matchesBranchFilters(branch, list)) return false;
+  if (!record(config)) return "unknown";
+  for (const key of Object.keys(config)) {
+    if (!ALLOWED_EVENT_FILTER_KEYS.has(key)) return "unknown";
   }
-  if (config["branches-ignore"] !== undefined) {
+  const hasBranches = config.branches !== undefined;
+  const hasBranchesIgnore = config["branches-ignore"] !== undefined;
+  if (hasBranches && hasBranchesIgnore) return "unknown";
+
+  if (hasBranches) {
+    const list = stringList(config.branches);
+    if (list === "invalid") return "unknown";
+    return matchesBranchFilters(branch, list, true);
+  }
+  if (hasBranchesIgnore) {
     const list = stringList(config["branches-ignore"]);
-    if (list === "invalid") return "parse_error";
-    if (matchesBranchFilters(branch, list)) return false;
+    if (list === "invalid") return "unknown";
+    const ignored = matchesBranchFilters(branch, list, false);
+    return ignored === "unknown" ? "unknown" : !ignored;
   }
   return true;
 }
 
-function matchingTriggerEvents(onField: unknown, targets: readonly EventTarget[]): readonly string[] | "parse_error" {
+function matchingTriggerEvents(onField: unknown, targets: readonly EventTarget[]): readonly string[] | "unknown" {
   const matched: string[] = [];
   if (typeof onField === "string") {
     for (const t of targets) {
@@ -118,7 +170,7 @@ function matchingTriggerEvents(onField: unknown, targets: readonly EventTarget[]
   }
   if (Array.isArray(onField)) {
     for (const entry of onField) {
-      if (typeof entry !== "string") return "parse_error";
+      if (typeof entry !== "string") return "unknown";
     }
     for (const t of targets) {
       if (onField.includes(t.event) && !matched.includes(t.event)) matched.push(t.event);
@@ -128,13 +180,13 @@ function matchingTriggerEvents(onField: unknown, targets: readonly EventTarget[]
   if (record(onField)) {
     for (const t of targets) {
       if (!Object.hasOwn(onField, t.event)) continue;
-      const ok = eventMatchesConfig(onField[t.event], t.refBranch);
-      if (ok === "parse_error") return "parse_error";
-      if (ok && !matched.includes(t.event)) matched.push(t.event);
+      const decision = eventMatchesConfig(onField[t.event], t.refBranch);
+      if (decision === "unknown") return "unknown";
+      if (decision && !matched.includes(t.event)) matched.push(t.event);
     }
     return matched;
   }
-  return "parse_error";
+  return "unknown";
 }
 
 function extractRunsOn(value: unknown): readonly string[] | "dynamic_runs_on" | "workflow_parse_error" {
@@ -172,6 +224,18 @@ function extractRunsOn(value: unknown): readonly string[] | "dynamic_runs_on" | 
   return "workflow_parse_error";
 }
 
+function parseWorkflowYaml(content: string): Record<string, unknown> | null {
+  try {
+    const doc = parseDocument(content, { strict: true });
+    if (doc.errors.length > 0) return null;
+    const root: unknown = doc.toJS({ maxAliasCount: 50 });
+    if (!record(root) || !Object.hasOwn(root, "on")) return null;
+    return root;
+  } catch {
+    return null;
+  }
+}
+
 function analyzeWorkflowSet(
   source: "pushed" | "base",
   files: readonly WorkflowFileSnapshot[],
@@ -180,13 +244,11 @@ function analyzeWorkflowSet(
 ): CodeHostUnknownFactReason | null {
   for (const file of files) {
     if (!WORKFLOW_FILE.test(file.path)) continue;
-    const doc = parseDocument(file.content, { strict: true });
-    if (doc.errors.length > 0) return "workflow_parse_error";
-    const root: unknown = doc.toJS();
-    if (!record(root) || !Object.hasOwn(root, "on")) return "workflow_parse_error";
+    const root = parseWorkflowYaml(file.content);
+    if (root === null) return "workflow_parse_error";
 
     const events = matchingTriggerEvents(root.on, targets);
-    if (events === "parse_error") return "workflow_parse_error";
+    if (events === "unknown") return "workflow_parse_error";
     if (events.length === 0) continue;
 
     if (!record(root.jobs)) return "workflow_parse_error";
@@ -212,9 +274,9 @@ function analyzeWorkflowSet(
   return null;
 }
 
-/** Evaluates workflow triggers across both pushed and base workflow snapshots, failing closed on any ambiguity. */
+/** Evaluates workflow triggers across pushed and base workflow snapshots, failing closed on any undecidable pattern or error. */
 export function analyzeWorkflowTriggers(input: WorkflowAnalysisInput): WorkflowAnalysisOutcome {
-  const targets = relevantEvents(input.effectClass, input.branch, input.baseBranch);
+  const targets = relevantEvents(input.effectClass, input.branch, input.baseBranch, input.openPrBaseBranches);
   const triggeredJobs: TriggeredWorkflowJob[] = [];
 
   const pushedErr = analyzeWorkflowSet("pushed", input.pushedFiles, targets, triggeredJobs);
@@ -222,6 +284,17 @@ export function analyzeWorkflowTriggers(input: WorkflowAnalysisInput): WorkflowA
 
   const baseErr = analyzeWorkflowSet("base", input.baseFiles, targets, triggeredJobs);
   if (baseErr !== null) return { status: "unknown", reason: baseErr };
+
+  if (input.extraBaseFiles !== undefined) {
+    for (const [openBase, files] of input.extraBaseFiles) {
+      const extraTargets: EventTarget[] = [
+        { event: "pull_request", refBranch: openBase },
+        { event: "pull_request_target", refBranch: openBase },
+      ];
+      const extraErr = analyzeWorkflowSet("base", files, extraTargets, triggeredJobs);
+      if (extraErr !== null) return { status: "unknown", reason: extraErr };
+    }
+  }
 
   return { status: "known", triggeredJobs };
 }

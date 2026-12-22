@@ -10,6 +10,7 @@ import {
   type ProposerLabels,
   SHA256_DIGEST,
 } from "@acharapakha/factory-ports/code-host";
+import { marked, type Token } from "marked";
 
 const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const pem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
@@ -29,7 +30,7 @@ function destination(overrides: Partial<CodeHostDestination> = {}): CodeHostDest
   return {
     effectClass: "open_pr",
     connectorInstanceId: "code-host-main",
-    targetRef: "octo/widget",
+    targetRef: "repo:octo:widget",
     audience: "aud-project-1",
     reach: "project_inert",
     shipping: false,
@@ -48,6 +49,54 @@ function okValue<T>(result: CodeHostResult<T>): T {
 function errValue<T>(result: CodeHostResult<T>): CodeHostError {
   if (result.ok) assert.fail("expected failure, got success");
   return result.error;
+}
+
+function collectTokenTypes(tokens: readonly Token[], out: string[] = []): string[] {
+  for (const token of tokens) {
+    out.push(token.type);
+    if ("tokens" in token && Array.isArray(token.tokens)) {
+      collectTokenTypes(token.tokens, out);
+    }
+    if ("items" in token && Array.isArray(token.items)) {
+      for (const item of token.items) {
+        if ("tokens" in item && Array.isArray(item.tokens)) collectTokenTypes(item.tokens, out);
+      }
+    }
+    if (token.type === "table") {
+      for (const cell of token.header) collectTokenTypes(cell.tokens, out);
+      for (const row of token.rows) {
+        for (const cell of row) collectTokenTypes(cell.tokens, out);
+      }
+    }
+  }
+  return out;
+}
+
+function extractRenderedText(html: string): string {
+  const withoutSafeWrappers = html.replace(/<\/?(?:p|pre|code|br)\s*\/?>/gi, "\n");
+  assert.equal(/<\/?[A-Za-z]/.test(withoutSafeWrappers), false, `unexpected HTML tag survived GFM parse: ${html}`);
+  return withoutSafeWrappers
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&#39;", "'")
+    .replaceAll("&amp;", "&");
+}
+
+function assertPlainTextInGfm(markdown: string, label: string): string {
+  const tokens = marked.lexer(markdown, { gfm: true });
+  const types = collectTokenTypes(tokens);
+  for (const forbidden of ["image", "link", "html", "def"]) {
+    assert.equal(types.includes(forbidden), false, `${label}: GFM token "${forbidden}" survived in ${markdown}`);
+  }
+  const html = marked.parse(markdown, { gfm: true, async: false });
+  const text = extractRenderedText(html);
+  assert.equal(/(?:^|[^A-Za-z0-9_])@[A-Za-z0-9]/.test(text), false, `${label}: active mention survived in ${text}`);
+  assert.equal(/(?:^|[^A-Za-z0-9_])#\d+/.test(text), false, `${label}: active issue ref survived in ${text}`);
+  assert.equal(/\bGH-\d+/i.test(text), false, `${label}: active GH issue ref survived in ${text}`);
+  assert.equal(/\b(?:https?|ftp):\/\//i.test(text), false, `${label}: active bare URL survived in ${text}`);
+  assert.equal(/\bwww\.[A-Za-z0-9]/i.test(text), false, `${label}: active www autolink survived in ${text}`);
+  return text;
 }
 
 describe("connector-github render", () => {
@@ -109,7 +158,7 @@ describe("connector-github render", () => {
     assert.notEqual(changedBase.digest, first.digest);
   });
 
-  // Why: missing trust labels or extra fields on Destination must fail closed so sanitization is never silently skipped.
+  // Why: missing trust labels, Destination.targetRef contract Id violations, or extra Destination fields must fail closed so sanitization is never silently skipped.
   test("rejects missing or malformed proposerLabels, strict Destination violations, and invalid PR payloads", () => {
     const host = createHost();
     const validPayload = { kind: "pr" as const, head: "feat/a", base: "main", title: "Title", body: "Body" };
@@ -148,6 +197,26 @@ describe("connector-github render", () => {
         }),
       ).kind,
       "invalid_spec",
+    );
+
+    assert.equal(
+      errValue(
+        host.render({
+          destination: destination({ targetRef: "octo/widget" }),
+          proposerLabels: { untrusted: false, sensitive: false },
+          payload: validPayload,
+        }),
+      ).kind,
+      "invalid_spec",
+      "Destination.targetRef must follow common/Id and reject slashes",
+    );
+
+    okValue(
+      host.render({
+        destination: destination({ targetRef: "a..b" }),
+        proposerLabels: { untrusted: false, sensitive: false },
+        payload: validPayload,
+      }),
     );
 
     const badInstant = destination({ checkedAt: "not-an-instant" });
@@ -222,64 +291,134 @@ describe("connector-github render", () => {
     }
   });
 
-  // Why: untrusted-and-sensitive PR text must strip remote images, reference images, raw HTML, external links and autolinks so GitHub rendering cannot trigger remote fetches.
-  test("strips remote images, reference images, raw HTML, external links and autolinks when untrusted and sensitive", () => {
+  // Why: untrusted-and-sensitive PR text must be escaped to plain text so no GFM image, link, HTML, mention, issue ref or bare URL can survive even under escaped or mixed attacks.
+  test("renders untrusted and sensitive attacks as plain text verified by a real GFM parser", () => {
     const host = createHost();
-    const cases: readonly {
+    const attacks: readonly {
       readonly name: string;
-      readonly body: string;
-      readonly expectedStripped: string;
-      readonly forbidden: readonly string[];
-      readonly preserved?: string;
+      readonly input: string;
+      readonly visible?: string;
+      readonly singleLine?: boolean;
     }[] = [
       {
-        name: "inline markdown image",
-        body: "Before ![beacon](https://leak.example/a.png) after",
-        expectedStripped: "markdown_image",
-        forbidden: ["leak.example", "!["],
-        preserved: "Before",
+        name: "mixed HTML and escaped punctuation image",
+        input: "![x]<b>(https\\://leak.example/img)",
+        visible: "x",
+        singleLine: true,
+      },
+      {
+        name: "inline markdown image becomes visible text",
+        input: "Before ![beacon](https://leak.example/a.png) after",
+        visible: "beacon",
+        singleLine: true,
       },
       {
         name: "reference-style image and definition",
-        body: "See ![pixel][px]\n\n[px]: https://leak.example/p.gif",
-        expectedStripped: "reference_image",
-        forbidden: ["leak.example", "[px]:"],
+        input: "See ![pixel][px]\n\n[px]: https://leak.example/p.gif",
+        visible: "pixel",
       },
       {
         name: "raw HTML media and active tags",
-        body: 'Hi <img src="https://leak.example/x.png"><picture><source srcset="https://leak.example/y.webp"></picture><svg><script>alert(1)</script></svg><iframe src="https://leak.example/f"></iframe>',
-        expectedStripped: "raw_html",
-        forbidden: ["leak.example", "<img", "<picture", "<svg", "<script", "<iframe"],
+        input:
+          'Hi <img src="https://leak.example/x.png"><picture><source srcset="https://leak.example/y.webp"></picture><svg><script>alert(1)</script></svg><iframe src="https://leak.example/f"></iframe>',
+        visible: "Hi",
+        singleLine: true,
       },
       {
-        name: "markdown external link preserves text without URL",
-        body: "Read [the guide](https://leak.example/track?q=1) now.",
-        expectedStripped: "external_link",
-        forbidden: ["leak.example", "https://"],
-        preserved: "the guide",
+        name: "unclosed and entity-obfuscated HTML",
+        input:
+          "Unclosed <img src=https://leak.example/u and &#x3c;img src=x&#x3e; and &lt;script&gt;alert(1)&lt;/script&gt;",
+        visible: "Unclosed",
+        singleLine: true,
       },
       {
-        name: "angle-bracket and bare URL autolinks",
-        body: "Visit <https://leak.example/a> or https://leak.example/b and www.leak.example/c",
-        expectedStripped: "autolink",
-        forbidden: ["leak.example"],
+        name: "markdown inline, angle and reference links",
+        input:
+          "Read [the guide](https://leak.example/track?q=1) and [a](<https://leak.example/a b>) and [ref][r]\n\n[r]: https://leak.example/r",
+        visible: "the guide",
+      },
+      {
+        name: "javascript and data URI links and images",
+        input: "[click](javascript:alert(1)) and ![pic](data:image/svg+xml,<svg/>)",
+        visible: "click",
+        singleLine: true,
+      },
+      {
+        name: "angle-bracket, bare URL, www and email autolinks",
+        input:
+          "Visit <https://leak.example/a> or https://leak.example/b and http://leak.example/c and www.leak.example/d and user@leak.example",
+        visible: "Visit",
+        singleLine: true,
+      },
+      {
+        name: "HTML-split team mention and direct mentions",
+        input: "Ping @acme/<b>core and @alice and \\@bob and &#64;carol",
+        visible: "core",
+        singleLine: true,
+      },
+      {
+        name: "issue and commit references",
+        input: "Closes #123 and acme/widget#45 and GH-678 and gh-9 and acme/widget@abcdef1",
+        visible: "Closes",
+        singleLine: true,
+      },
+      {
+        name: "backslash-escaped prefix before image and link",
+        input: "\\\\![esc](https://leak.example/esc.png) and \\\\[lnk](https://leak.example/lnk)",
+        visible: "esc",
+        singleLine: true,
+      },
+      {
+        name: "HTML-split scheme and www autolink",
+        input: "https<span>://</span>leak.example/split and www<b>.</b>leak.example/split",
+        visible: "split",
+        singleLine: true,
+      },
+      {
+        name: "indented code line with image, mention and ref",
+        input: "Intro\n\n    ![ind](https://leak.example/ind) @alice #42",
+        visible: "Intro",
+      },
+      {
+        name: "GFM tables, task lists, strikethrough and fenced code blocks",
+        input:
+          "- [x] done\n| a | b |\n| - | - |\n| 1 | 2 |\n~~old~~\n```\n![fenced](https://leak.example/f) @alice #1\n```",
+        visible: "done",
       },
     ];
 
-    for (const c of cases) {
+    for (const attack of attacks) {
       const rendered = okValue(
         host.render({
           destination: destination(),
           proposerLabels: { untrusted: true, sensitive: true },
-          payload: { kind: "pr", head: "feat/x", base: "main", title: "Fix", body: c.body },
+          payload: {
+            kind: "pr",
+            head: "feat/x",
+            base: "main",
+            title: attack.singleLine ? attack.input : "Fix",
+            body: attack.input,
+          },
         }),
       );
-      assert.equal(rendered.safe, true, `${c.name}: expected clean strip with safe=true`);
-      assert.ok(rendered.stripped.includes(c.expectedStripped as never), `${c.name}: missing ${c.expectedStripped}`);
-      for (const forbidden of c.forbidden) {
-        assert.equal(rendered.body.includes(forbidden), false, `${c.name}: ${forbidden} survived in ${rendered.body}`);
+      assert.equal(rendered.safe, true, `${attack.name}: plain-text escape must be safe`);
+      assert.ok(rendered.stripped.length > 0, `${attack.name}: expected non-empty stripped list`);
+      assert.equal(
+        rendered.body.includes("leak.example"),
+        false,
+        `${attack.name}: raw domain survived in ${rendered.body}`,
+      );
+      assert.equal(rendered.body.includes("<img"), false, `${attack.name}: raw <img survived in ${rendered.body}`);
+      const visibleBody = assertPlainTextInGfm(rendered.body, `${attack.name} (body)`);
+      if (attack.visible) {
+        assert.ok(
+          visibleBody.includes(attack.visible),
+          `${attack.name}: expected visible text "${attack.visible}" in ${visibleBody}`,
+        );
       }
-      if (c.preserved) assert.ok(rendered.body.includes(c.preserved), `${c.name}: lost ${c.preserved}`);
+      if (attack.singleLine) {
+        assertPlainTextInGfm(rendered.title, `${attack.name} (title)`);
+      }
       assert.equal(
         rendered.digest,
         contractsDigest({ head: "feat/x", base: "main", title: rendered.title, body: rendered.body }),
@@ -306,27 +445,6 @@ describe("connector-github render", () => {
       assert.equal(rendered.body, body);
       assert.equal(rendered.safe, true);
       assert.deepEqual(rendered.stripped, []);
-    }
-  });
-
-  // Why: obfuscated or unparseable raw HTML/entities in untrusted-and-sensitive text must fail closed by escaping to plain text with safe=false so the broker forces human review.
-  test("escapes obfuscated or malformed HTML/entities to plain text with safe=false for untrusted and sensitive input", () => {
-    const host = createHost();
-    for (const obfuscated of [
-      "Unclosed <img src=https://leak.example/unclosed",
-      "Entity obfuscated &#x3c;img src=x&#x3e;",
-      "Named entity &lt;script&gt;alert(1)&lt;/script&gt;",
-    ]) {
-      const rendered = okValue(
-        host.render({
-          destination: destination(),
-          proposerLabels: { untrusted: true, sensitive: true },
-          payload: { kind: "pr", head: "feat/x", base: "main", title: "Fix", body: obfuscated },
-        }),
-      );
-      assert.equal(rendered.safe, false, `expected safe=false for: ${obfuscated}`);
-      assert.equal(rendered.body.includes("<img"), false);
-      assert.equal(rendered.body.includes("leak.example"), false);
     }
   });
 });

@@ -67,6 +67,7 @@ export const FAULTY_CONNECTOR_NAMES = [
   "probe-pr-ignores-head-sha",
   "probe-merge-ignores-head-and-base-sha",
   "live-facts-caches-by-target",
+  "head-includes-base-ignores-moved-base",
   "webhook-signature-mismatch-leaks-secret",
 ] as const;
 
@@ -112,6 +113,8 @@ function prRepresentationDigest(pr: {
   return `sha256:${createHash("sha256").update(canonical, "utf8").digest("hex")}`;
 }
 
+const WIRE_ID = /^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/;
+
 function validDestination(dest: CodeHostDestination): boolean {
   for (const key of Object.keys(dest)) {
     if (!DESTINATION_KEYS.has(key)) return false;
@@ -121,9 +124,12 @@ function validDestination(dest: CodeHostDestination): boolean {
   }
   return (
     typeof dest.effectClass === "string" &&
-    (dest.connectorInstanceId === undefined || typeof dest.connectorInstanceId === "string") &&
+    (dest.connectorInstanceId === undefined ||
+      (typeof dest.connectorInstanceId === "string" && WIRE_ID.test(dest.connectorInstanceId))) &&
     typeof dest.targetRef === "string" &&
+    WIRE_ID.test(dest.targetRef) &&
     typeof dest.audience === "string" &&
+    WIRE_ID.test(dest.audience) &&
     (dest.reach === "local" ||
       dest.reach === "project_inert" ||
       dest.reach === "project_active" ||
@@ -131,6 +137,7 @@ function validDestination(dest: CodeHostDestination): boolean {
     typeof dest.shipping === "boolean" &&
     (dest.triggersExecutor === "yes" || dest.triggersExecutor === "no" || dest.triggersExecutor === "unknown") &&
     typeof dest.factsRevision === "string" &&
+    WIRE_ID.test(dest.factsRevision) &&
     typeof dest.checkedAt === "string"
   );
 }
@@ -325,6 +332,25 @@ function checksGreenFor(
 export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promise<ConformanceCodeHost> {
   const repo = { owner: "acme", name: "widget", defaultBranch: "main" } as const;
   const refs = new Map<string, string>([[repo.defaultBranch, SHA256]]);
+  const pushedCommits = new Set<string>([SHA256]);
+  const commitParents = new Map<string, readonly string[]>([
+    [SHA256, []],
+    [NEXT_SHA256, [SHA256]],
+    [SECOND_SHA256, [SHA256]],
+    [THIRD_SHA256, [SHA256]],
+  ]);
+  const isAncestor = (ancestor: string, descendant: string): boolean => {
+    const seen = new Set<string>();
+    const stack = [descendant];
+    while (stack.length > 0) {
+      const current = stack.pop();
+      if (current === undefined || seen.has(current)) continue;
+      if (current === ancestor) return true;
+      seen.add(current);
+      for (const parent of commitParents.get(current) ?? []) stack.push(parent);
+    }
+    return false;
+  };
   const prs = new Map<number, StoredPr>();
   const reviewsByPr = new Map<number, PrReview[]>();
   const commentsByPr = new Map<number, PrComment[]>();
@@ -390,7 +416,24 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
         if (cached !== undefined) return { ok: true, value: cached };
       }
       const refSha = refs.get(target.branch);
+      const baseBranch = target.baseBranch ?? repo.defaultBranch;
+      const liveBaseSha = refs.get(baseBranch);
+      const candidateHeadSha = target.headSha ?? refSha;
       const pr = target.prNumber !== undefined ? prs.get(target.prNumber) : undefined;
+      const headIncludesBase: CodeHostLiveFacts["headIncludesBase"] =
+        candidateHeadSha !== undefined &&
+        liveBaseSha !== undefined &&
+        pushedCommits.has(candidateHeadSha) &&
+        pushedCommits.has(liveBaseSha)
+          ? {
+              status: "known",
+              headSha: candidateHeadSha,
+              baseBranch,
+              baseSha: liveBaseSha,
+              includesBase:
+                fault === "head-includes-base-ignores-moved-base" ? true : isAncestor(liveBaseSha, candidateHeadSha),
+            }
+          : { status: "unknown", reason: "ancestry_unverified" };
       const value: CodeHostLiveFacts = {
         checkedAtMs: Date.now(),
         repo_visibility: {
@@ -445,6 +488,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
                     representationDigest: digestOfPr(pr),
                   },
                 },
+        headIncludesBase,
       };
       if (fault === "live-facts-caches-by-target") {
         liveFactsCache.set(cacheKey, value);
@@ -488,6 +532,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
       }
       if (fault === "push-races-on-shared-lease") await Promise.resolve();
       refs.set(req.branch, req.headSha);
+      pushedCommits.add(req.headSha);
       for (const pr of prs.values()) {
         if (pr.state === "open" && !pr.merged && pr.headRef === req.branch) {
           pr.headSha = req.headSha;

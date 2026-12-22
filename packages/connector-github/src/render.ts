@@ -15,7 +15,6 @@ import { fail, invalid, ok, record } from "./http.ts";
 
 const EFFECT_CLASS = /^[a-z][a-z0-9_]{0,63}$/;
 const WIRE_ID = /^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/;
-const TARGET_REF = /^[A-Za-z0-9][A-Za-z0-9._:/~-]{0,127}$/;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const REACH_VALUES = new Set(["local", "project_inert", "project_active", "outside"]);
 const TRIGGER_VALUES = new Set(["yes", "no", "unknown"]);
@@ -34,15 +33,37 @@ const LABEL_KEYS = new Set(["untrusted", "sensitive"]);
 const PAYLOAD_KEYS = new Set(["kind", "head", "base", "title", "body"]);
 
 const SPOOFED_MARKER = /<!--\s*factory\s*:/i;
+const ASCII_PUNCTUATION = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
 
-/** Computes the canonical SHA-256 digest over a PR's `{ head, base, title, body }` representation. */
+/** Normalizes PR title and body line endings and trailing line whitespace identically for render and read-back. */
+export function normalizePrText(pr: { readonly title: string; readonly body: string }): {
+  readonly title: string;
+  readonly body: string;
+} {
+  return {
+    title: pr.title.replace(/[ \t]+$/, ""),
+    body: pr.body
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .map((line) => line.replace(/[ \t]+$/, ""))
+      .join("\n"),
+  };
+}
+
+/** Computes the canonical SHA-256 digest over a normalized PR `{ head, base, title, body }` representation. */
 export function prRepresentationDigest(pr: {
   readonly head: string;
   readonly base: string;
   readonly title: string;
   readonly body: string;
 }): Sha256Digest {
-  const computed = contractsDigest({ head: pr.head, base: pr.base, title: pr.title, body: pr.body });
+  const normalized = normalizePrText(pr);
+  const computed = contractsDigest({
+    head: pr.head,
+    base: pr.base,
+    title: normalized.title,
+    body: normalized.body,
+  });
   if (!SHA256_DIGEST.test(computed)) throw new Error("Unexpected digest format");
   return `sha256:${computed.slice(7)}`;
 }
@@ -59,9 +80,7 @@ function validateDestinationShape(value: unknown): value is CodeHostDestination 
   ) {
     return false;
   }
-  if (typeof value.targetRef !== "string" || !TARGET_REF.test(value.targetRef) || value.targetRef.includes("..")) {
-    return false;
-  }
+  if (typeof value.targetRef !== "string" || !WIRE_ID.test(value.targetRef)) return false;
   if (typeof value.audience !== "string" || !WIRE_ID.test(value.audience)) return false;
   if (typeof value.reach !== "string" || !REACH_VALUES.has(value.reach)) return false;
   if (typeof value.shipping !== "boolean") return false;
@@ -96,123 +115,57 @@ function validatePayload(value: unknown): value is PrRenderPayload {
   return true;
 }
 
-function normalizeBody(text: string): string {
-  return text
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
-    .map((line) => line.replace(/[ \t]+$/, ""))
-    .join("\n");
-}
-
-function normalizeTitle(text: string): string {
-  return text.replace(/[ \t]+$/, "");
-}
-
-function sanitizeUntrustedSensitive(
-  input: string,
-  stripped: Set<StrippedConstructKind>,
-): { readonly text: string; readonly safe: boolean } {
-  let text = input;
-
-  // 1. Collect reference definitions `[id]: url ...` so image and link references can be stripped cleanly.
-  const refDefLine =
-    /^[ \t]{0,3}\[([^\]]+)\]:[ \t]*(<[^>\n]+>|[^\s]+)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?[ \t]*$/gm;
-  const refDefs = new Map<string, string>();
-  for (const match of text.matchAll(refDefLine)) {
-    const id = match[1]?.trim().toLowerCase();
-    const url = match[2];
-    if (id && url) refDefs.set(id, url);
-  }
-
-  // 2. Strip reference-style Markdown images `![alt][id]` and `![alt][]`.
-  const imageRefIds = new Set<string>();
-  text = text.replace(/!\[([^\]]*)\]\[([^\]]*)\]/g, (_m, alt: string, rawId: string) => {
-    const id = (rawId || alt).trim().toLowerCase();
-    if (id) imageRefIds.add(id);
-    stripped.add("reference_image");
-    return "";
-  });
-
-  // 3. Strip inline Markdown images `![alt](url "optional title")`.
-  text = text.replace(/!\[[^\]]*\]\(\s*(?:<[^>\n]*>|[^()\n]*(?:\([^()\n]*\)[^()\n]*)*)\s*\)/g, () => {
-    stripped.add("markdown_image");
-    return "";
-  });
-
-  // 4. Strip raw HTML tags, comments, declarations and processing instructions.
-  text = text.replace(
-    /<!--[\s\S]*?-->|<![A-Za-z][^>]*>|<\?[\s\S]*?\?>|<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?\/?>/g,
-    () => {
+/**
+ * Escapes every character with meaning in GitHub-flavoured Markdown or HTML so untrusted-and-sensitive
+ * text renders strictly as visible plain text, and breaks mentions, issue references and bare URLs.
+ */
+function escapePlainTextForGitHub(input: string, stripped: Set<StrippedConstructKind>): string {
+  let out = "";
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i] ?? "";
+    const next = input[i + 1] ?? "";
+    if (ch === "&") {
+      out += "&amp;";
       stripped.add("raw_html");
-      return "";
-    },
-  );
-
-  // 5. Strip Markdown inline external links `[text](url)` -> `text`.
-  text = text.replace(
-    /\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?\s*\)/g,
-    (full, label: string, angled: string | undefined, bare: string | undefined) => {
-      const target = (angled ?? bare ?? "").trim();
-      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target)) {
-        stripped.add("external_link");
-        return label;
-      }
-      return full;
-    },
-  );
-
-  // 6. Strip reference-style links `[text][id]` whose definition exists, and strip reference definitions.
-  if (refDefs.size > 0) {
-    text = text.replace(/\[([^\]]+)\]\[([^\]]*)\]/g, (full, label: string, rawId: string) => {
-      const id = (rawId || label).trim().toLowerCase();
-      if (refDefs.has(id)) {
-        stripped.add("external_link");
-        return label;
-      }
-      return full;
-    });
-
-    text = text.replace(refDefLine, (_m, rawId: string) => {
-      const id = rawId.trim().toLowerCase();
-      if (imageRefIds.has(id)) stripped.add("reference_image");
-      else stripped.add("external_link");
-      return "";
-    });
+    } else if (ch === "<") {
+      out += "&lt;";
+      stripped.add("raw_html");
+    } else if (ch === ">") {
+      out += "&gt;";
+      stripped.add("raw_html");
+    } else if (ch === "@") {
+      out += next !== "" && !/\s/.test(next) ? "\\@ " : "\\@";
+      stripped.add("autolink");
+    } else if (ch === "#") {
+      out += next !== "" && !/\s/.test(next) ? "\\# " : "\\#";
+      stripped.add("autolink");
+    } else if (ch === ":" && input.startsWith("//", i + 1)) {
+      out += "\\: ";
+      stripped.add("autolink");
+    } else if (
+      ch === "." &&
+      i >= 3 &&
+      input.slice(i - 3, i).toLowerCase() === "www" &&
+      next !== "" &&
+      !/\s/.test(next)
+    ) {
+      out += "\\. ";
+      stripped.add("autolink");
+    } else if (ch === "-" && i >= 2 && input.slice(i - 2, i).toLowerCase() === "gh" && next >= "0" && next <= "9") {
+      out += "\\- ";
+      stripped.add("autolink");
+    } else if (ASCII_PUNCTUATION.test(ch)) {
+      out += `\\${ch}`;
+      if (ch === "!") stripped.add("markdown_image");
+      else if (ch === "[" || ch === "]") stripped.add("external_link");
+    } else {
+      out += ch;
+    }
   }
-
-  // 7. Strip angle-bracket autolinks and bare URLs (including GFM www. autolinks).
-  text = text.replace(/<(?:https?|ftp|mailto):[^>\s]+>/gi, () => {
-    stripped.add("autolink");
-    return "";
-  });
-  text = text.replace(/\b(?:https?|ftp):\/\/[^\s<>()]+/gi, () => {
-    stripped.add("autolink");
-    return "";
-  });
-  text = text.replace(/\bwww\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:\/[^\s<>()]*)?/gi, () => {
-    stripped.add("autolink");
-    return "";
-  });
-
-  // 8. Fail closed on remaining unclosed/malformed HTML, entity obfuscation, or dangerous schemes.
-  const suspicious =
-    /<[A-Za-z!?/]/.test(text) ||
-    /&(?:#\d{1,7}|#x[0-9a-f]{1,6}|lt|gt|quot|apos|colon|sol|lpar|rpar);/i.test(text) ||
-    /(?:javascript|vbscript|data):/i.test(text);
-
-  if (!suspicious) return { text, safe: true };
-
-  // Escape ambiguous markup/entities to plain text and mark safe: false so human review is forced.
-  stripped.add("raw_html");
-  const escaped = text
-    .replace(/&(?:#\d{1,7}|#x[0-9a-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,15});/g, " ")
-    .replaceAll("<", "[")
-    .replaceAll(">", "]")
-    .replace(/(?:javascript|vbscript|data):/gi, "");
-  return { text: escaped, safe: false };
+  return out;
 }
 
-/** Validates, normalizes, optionally sanitizes, and digests a PR render request. */
+/** Validates, normalizes, escapes untrusted-and-sensitive content to plain text, and digests a PR render request. */
 export function renderPr(req: RenderRequest): CodeHostResult<RenderedBody> {
   if (!record(req)) return invalid("request");
   if (!validateDestinationShape(req.destination)) return invalid("destination");
@@ -221,8 +174,7 @@ export function renderPr(req: RenderRequest): CodeHostResult<RenderedBody> {
 
   const head = req.payload.head;
   const base = req.payload.base;
-  let title = normalizeTitle(req.payload.title);
-  let body = normalizeBody(req.payload.body);
+  let { title, body } = normalizePrText(req.payload);
 
   if (SPOOFED_MARKER.test(title) || SPOOFED_MARKER.test(body)) {
     return fail({
@@ -236,11 +188,13 @@ export function renderPr(req: RenderRequest): CodeHostResult<RenderedBody> {
   const stripped = new Set<StrippedConstructKind>();
 
   if (req.proposerLabels.untrusted && req.proposerLabels.sensitive) {
-    const cleanTitle = sanitizeUntrustedSensitive(title, stripped);
-    const cleanBody = sanitizeUntrustedSensitive(body, stripped);
-    title = normalizeTitle(cleanTitle.text);
-    body = normalizeBody(cleanBody.text);
-    safe = cleanTitle.safe && cleanBody.safe && title.trim().length > 0;
+    const escaped = normalizePrText({
+      title: escapePlainTextForGitHub(title, stripped),
+      body: escapePlainTextForGitHub(body, stripped),
+    });
+    title = escaped.title;
+    body = escaped.body;
+    safe = title.trim().length > 0;
   }
 
   const digest = prRepresentationDigest({ head, base, title, body });
