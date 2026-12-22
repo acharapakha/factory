@@ -67,6 +67,7 @@ export interface StandingFollowUpInput {
 
 /** Follow-up record in ledger order after folding through `entry_standing`. */
 export interface EvaluatedFollowUp {
+  readonly machineScope?: boolean;
   readonly entryId: Id;
   readonly relation: "confirms" | "refutes" | "replaces";
   readonly authority: Authority;
@@ -343,7 +344,8 @@ export function standing(
 
   const seenPositions = new Set<number>();
   const seenIds = new Set<Id>();
-  for (const f of followUps) {
+  const ordered = followUps.filter((f) => f.producer.instanceId === target.producer.instanceId);
+  for (const f of ordered) {
     if (!isValidPosition(f.position)) {
       return err({ rule: "invalid_position", message: `follow-up ${f.entryId} has an invalid ledger position` });
     }
@@ -363,7 +365,7 @@ export function standing(
     seenIds.add(f.entryId);
   }
 
-  const ordered = [...followUps].sort((a, b) => a.position - b.position);
+  ordered.sort((a, b) => a.position - b.position);
 
   const born = entryStandingTransition({ tag: ENTRY_STANDING_INITIAL }, { type: birthEvent });
   if (!born.ok || born.value.state.tag === "unrecorded") {
@@ -413,6 +415,7 @@ export function standing(
     const checkId = validFollowUpCheckId(f, authority, target.entryId, target.projectId);
 
     evaluated.push({
+      ...(f.machineScope && f.kind === "decision" ? { machineScope: true } : {}),
       entryId: f.entryId,
       relation: f.relation,
       authority,

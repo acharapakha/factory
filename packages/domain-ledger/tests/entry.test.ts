@@ -276,6 +276,7 @@ test("entry enforces citation_not_owner including _instance for machine-scope de
     { citations: [INSTANCE_OWNER_CITATION] },
   );
   assert.ok(machineScopeDecision.ok);
+  assert.equal(machineScopeDecision.value.machineScope, true);
 
   const otherHumanCitation = entry(
     {

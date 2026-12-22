@@ -1,5 +1,5 @@
 ---
-id: ADR-0034
+id: ADR-0035
 feature: evidence-entries
 version: 1
 status: accepted
@@ -11,7 +11,7 @@ related: [ADR-0001, ADR-0010, ADR-0012, ADR-0018, ADR-0019, ADR-0032]
 knowledge_links: []
 ---
 
-# ADR-0034: Append-only ledger entries with derived standing, verbatim citations, and owner-protected confirmations
+# ADR-0035: Append-only ledger entries with derived standing, verbatim citations, and owner-protected confirmations
 
 Source: ledger design, 2026-12.
 

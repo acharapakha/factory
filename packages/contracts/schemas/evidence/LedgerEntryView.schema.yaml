@@ -23,6 +23,9 @@ properties:
   producer: { $ref: "urn:factory:common:ActorRef:1" }
   observedAt: { $ref: "urn:factory:common:Instant:1" }
   committedAt: { $ref: "urn:factory:common:Instant:1" }
+  machineScope:
+    description: True only for a machine-scope decision. Absent means project scope.
+    type: boolean
   standing: { $ref: "urn:factory:evidence:EntryStanding:1" }
   disputed: { type: boolean }
   followUps:
@@ -35,6 +38,9 @@ properties:
         entryId: { $ref: "urn:factory:common:Id:1" }
         relation: { type: string, enum: [confirms, refutes, replaces] }
         authority: { type: string, enum: [owner, trusted, agent] }
+        machineScope:
+          description: True only when the follow-up itself is a machine-scope decision.
+          type: boolean
         effective: { type: boolean }
         disputed: { type: boolean }
         producer: { $ref: "urn:factory:common:ActorRef:1" }

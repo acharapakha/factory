@@ -13,11 +13,12 @@ import {
   type EvidenceBody,
   type EvidenceView,
   type LedgerEntryView,
-  validateEvidenceView,
   validateLedgerEntryView,
+  validateToolOutput,
 } from "@acharapakha/factory-contracts";
 import {
   type Authority,
+  entry,
   type ResolvedCheck,
   type StandingEntryInput,
   type StandingFollowUpInput,
@@ -124,6 +125,7 @@ function toLedgerEntryView(target: StandingEntryInput, folded: StandingResult): 
       provenanceRef: "prov-entry-1",
     },
     body: target.body,
+    ...(target.machineScope ? { machineScope: true } : {}),
     producer: target.producer,
     observedAt: NOW,
     committedAt: NOW,
@@ -152,6 +154,44 @@ function toCheckFactView(check: ResolvedCheck): LedgerEntryView {
     followUps: [],
     labels: CLEAN_LABELS,
   };
+}
+
+const standings: readonly EntryStanding[] = [
+  "unverified",
+  "reported",
+  "verified",
+  "user_confirmed",
+  "pending",
+  "accepted",
+  "rejected",
+  "refuted",
+  "superseded",
+];
+
+// No single-field exceptions here. Even when an off-page follow-up's basis is hidden,
+// changing its effect alone would contradict the standing or the aggregate dispute flag.
+function assertContradictions(page: EvidenceView, label: string): void {
+  const result = validateToolOutput("evidence_read", page, { projectId: PROJECT_ID });
+  assert.ok(result.ok, `${label}: ${JSON.stringify(result)}`);
+  for (const [index, view] of page.entries.entries()) {
+    function refuse(changed: LedgerEntryView, field: string): void {
+      const entries = page.entries.with(index, changed);
+      assert.ok(
+        checkRules({ ...page, entries }, { projectId: PROJECT_ID }).some((v) => v.rule === "entry-standing"),
+        `${label}: ${changed.ref.id} accepted ${field}`,
+      );
+    }
+    for (const standing of standings) {
+      if (standing !== view.standing) refuse({ ...view, standing }, `standing=${standing}`);
+    }
+    refuse({ ...view, disputed: !view.disputed }, "flipped entry dispute");
+    for (const [i, followUp] of view.followUps.entries()) {
+      for (const field of ["effective", "disputed"] as const) {
+        const flipped = { ...followUp, [field]: !followUp[field] };
+        refuse({ ...view, followUps: view.followUps.with(i, flipped) }, `flipped ${field}`);
+      }
+    }
+  }
 }
 
 // Why: proves the full relation x authority x basis x standing x check-validity matrix in one
@@ -509,14 +549,74 @@ test("standing full matrix (relation x authority x basis x standing x check vali
           pageEntries.push(toCheckFactView(followUp.check));
         }
         const page: EvidenceView = { entries: pageEntries, citations: pageCitations };
-        assert.equal(validateEvidenceView(page), true, `${label}: EvidenceView schema`);
-        assert.deepEqual(checkRules(page, { projectId: PROJECT_ID }), [], `${label}: EvidenceView checkRules`);
-
+        assertContradictions(page, label);
+        // Coordinated edits can preserve the aggregate flag while hiding a mandatory transition.
+        if (view.standing === "refuted" && evaluated.checkId !== undefined) {
+          const forged = {
+            ...view,
+            standing: t.standing,
+            disputed: true,
+            followUps: [{ ...evaluated, disputed: true }],
+          };
+          assert.ok(
+            checkRules({ ...page, entries: pageEntries.with(0, forged) }).some((v) => v.rule === "entry-standing"),
+            label,
+          );
+        }
         checked += 1;
       }
     }
   }
   assert.equal(checked, TARGETS.length * RELATIONS.length * PROFILES.length);
+});
+
+test("a trusted failed target check cannot be presented as a dispute on a verified claim", () => {
+  const target = targetEntry("verified");
+  assert.ok(target.check);
+  const check = makeCheck({ outcome: "failed", subjectId: target.entryId });
+  const correction: StandingEntryInput = {
+    entryId: "ev-correction",
+    projectId: PROJECT_ID,
+    producer: SERVICE_ACTOR,
+    check,
+    body: {
+      variant: "correction",
+      statement: "Build failed.",
+      reason: "Check failed.",
+      follows: { relation: "refutes", entryId: target.entryId },
+      basis: { variant: "verified", checkId: check.entryId },
+      evidence: [],
+    },
+  };
+  const result = standing(target, [
+    {
+      entryId: correction.entryId,
+      producer: correction.producer,
+      position: 2,
+      observedAt: LATER,
+      kind: "correction",
+      relation: "refutes",
+      basis: { variant: "verified", checkId: check.entryId },
+      check,
+    },
+  ]);
+  const source = standing(correction);
+  assert.ok(result.ok && source.ok);
+  assert.equal(result.value.standing, "refuted");
+  const view = toLedgerEntryView(target, result.value);
+  const evidence = [toCheckFactView(target.check), toCheckFactView(check), toLedgerEntryView(correction, source.value)];
+  const page = { entries: [view, ...evidence], citations: [] };
+  assertContradictions(page, "verified correction");
+  const forged = {
+    ...view,
+    standing: "verified",
+    disputed: true,
+    followUps: view.followUps.map((f) => ({ ...f, disputed: true })),
+  };
+  assert.ok(checkRules({ entries: [forged, ...evidence], citations: [] }).some((v) => v.rule === "entry-standing"));
+  // Dropping the check from the trail cannot hide the correction's visible verified basis.
+  const hidden = { ...forged, followUps: forged.followUps.map(({ checkId: _checkId, ...f }) => f) };
+  assert.ok(checkRules({ entries: [hidden, ...evidence], citations: [] }).some((v) => v.rule === "entry-standing"));
 });
 
 // Why: once the owner confirms an agent's claim, the entry's standing is user_confirmed and
@@ -568,6 +668,10 @@ test("an agent claim confirmed by the owner is protected against later non-owner
   );
   const view = toLedgerEntryView(target, res.value);
   assert.deepEqual(checkRules(view, { projectId: PROJECT_ID }), []);
+  assertContradictions(
+    { entries: [view, toCheckFactView(failedCheck)], citations: [OWNER_CITATION] },
+    "owner protection",
+  );
 });
 
 // Why: ledger position decides the fold order regardless of input array order, so two racing
@@ -608,6 +712,7 @@ test("standing sorts follow-ups by ledger position and marks the losing racing c
   );
   const view = toLedgerEntryView(target, res.value);
   assert.deepEqual(checkRules(view, { projectId: PROJECT_ID }), []);
+  assertContradictions({ entries: [view, toCheckFactView(failedCheck)], citations: [] }, "racing corrections");
 });
 
 // Why: an owner citation counts only for the same person (actorId) and factory instance (instanceId)
@@ -632,6 +737,7 @@ test("standing requires matching actorId and instanceId on owner citations for b
     assert.equal(birthRes.ok, false);
     assert.equal(birthRes.error.rule, "invalid_birth_citation");
 
+    const local = imposter.instanceId === OWNER_ACTOR.instanceId;
     const supersedeConfirmed = standing(targetEntry("user_confirmed", "owner"), [
       {
         entryId: "ev-f-imp",
@@ -646,8 +752,8 @@ test("standing requires matching actorId and instanceId on owner citations for b
     ]);
     assert.ok(supersedeConfirmed.ok);
     assert.equal(supersedeConfirmed.value.standing, "user_confirmed");
-    assert.equal(supersedeConfirmed.value.disputed, true);
-    assert.equal(supersedeConfirmed.value.followUps[0]?.authority, "agent");
+    assert.equal(supersedeConfirmed.value.disputed, local);
+    assert.equal(supersedeConfirmed.value.followUps[0]?.authority, local ? "agent" : undefined);
 
     const supersedeUnverified = standing(targetEntry("unverified", "agent"), [
       {
@@ -663,7 +769,54 @@ test("standing requires matching actorId and instanceId on owner citations for b
     ]);
     assert.ok(supersedeUnverified.ok);
     assert.equal(supersedeUnverified.value.standing, "unverified");
-    assert.equal(supersedeUnverified.value.disputed, true);
+    assert.equal(supersedeUnverified.value.disputed, local);
+  }
+});
+
+const foreignCitation = { ...OWNER_CITATION, citationId: "cit-foreign-instance", actor: OTHER_INSTANCE_OWNER_ACTOR };
+
+test("entry refuses a replacement from another instance even with its own owner citation", () => {
+  const target = targetEntry("user_confirmed");
+  const result = entry(
+    {
+      producer: OTHER_INSTANCE_OWNER_ACTOR,
+      projectId: PROJECT_ID,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "correction",
+        statement: "Replace the decision.",
+        reason: "New requirements.",
+        follows: { entryId: target.entryId, relation: "replaces" },
+        basis: { variant: "owner", citationId: foreignCitation.citationId },
+        evidence: [],
+      },
+    },
+    { citations: [foreignCitation], target: { entry: target, followUps: [] } },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.error.rule, "target_not_resolved");
+});
+
+test("standing ignores foreign replacements and keeps a single-instance trail", () => {
+  const target = targetEntry("user_confirmed");
+  for (const citation of [foreignCitation, OWNER_CITATION]) {
+    const result = standing(target, [
+      {
+        entryId: "ev-f-foreign",
+        position: 2,
+        observedAt: LATER,
+        relation: "replaces",
+        kind: "correction",
+        producer: OTHER_INSTANCE_OWNER_ACTOR,
+        basis: { variant: "owner", citationId: citation.citationId },
+        citation,
+      },
+    ]);
+    assert.ok(result.ok);
+    assert.equal(result.value.standing, "user_confirmed");
+    assert.deepEqual(result.value.followUps, []);
+    const view = toLedgerEntryView(target, result.value);
+    assertContradictions({ entries: [view], citations: [OWNER_CITATION] }, "foreign replacement");
   }
 });
 
@@ -693,6 +846,25 @@ test("standing validates follow-up kind and machineScope independently of target
     checkRules(toLedgerEntryView(projectClaim, machineScopeConfirm.value), { projectId: PROJECT_ID }),
     [],
   );
+
+  const confirmed = toLedgerEntryView(projectClaim, machineScopeConfirm.value);
+  const page = { citations: [INSTANCE_OWNER_CITATION], entries: [confirmed] };
+  assertContradictions(page, "machine-scope confirmation");
+  assert.deepEqual(checkRules(page), []); // citations precede entries in document order
+  assert.ok(checkRules({ entries: [], citations: page.citations }).some((v) => v.rule === "ref-in-project"));
+  const [confirmation] = confirmed.followUps;
+  assert.ok(confirmation);
+  assert.equal(confirmation.machineScope, true);
+  const unscoped = { ...confirmed, followUps: [{ ...confirmation, machineScope: false }] };
+  for (const invalid of [
+    { ...page, entries: [unscoped] },
+    { ...page, entries: [{ ...unscoped, machineScope: true }] },
+    { ...page, citations: [...page.citations, { ...INSTANCE_OWNER_CITATION, citationId: "unused" }] },
+    { ...page, citations: [{ ...INSTANCE_OWNER_CITATION, projectId: OTHER_PROJECT_ID }] },
+    { ...page, citations: [] },
+  ]) {
+    assert.ok(checkRules(invalid, { projectId: PROJECT_ID }).length > 0);
+  }
 
   // A machine-scope claim (not a decision) citing _instance must not qualify as owner authority.
   const machineScopeClaimConfirm = standing(projectClaim, [
@@ -729,6 +901,17 @@ test("standing validates follow-up kind and machineScope independently of target
       evidence: [{ variant: "citation", citationId: INSTANCE_OWNER_CITATION.citationId }],
     },
   };
+  const birth = standing(machineScopeTarget);
+  assert.ok(birth.ok);
+  const decision = toLedgerEntryView(machineScopeTarget, birth.value);
+  const birthPage = { ...page, entries: [decision] };
+  assertContradictions(birthPage, "machine-scope birth");
+  // One decision cannot lend its scope to a different reference to the same citation.
+  assert.ok(
+    checkRules({ ...page, entries: [decision, { ...unscoped, ref: { ...unscoped.ref, id: "ev-other" } }] }).length > 0,
+  );
+  assert.ok(checkRules({ ...page, entries: [{ ...decision, machineScope: false }] }).length > 0);
+
   const projectScopedCorrection = standing(machineScopeTarget, [
     {
       entryId: "ev-f-ps-corr",
@@ -859,4 +1042,5 @@ test("facts have no standing and pass contracts checkRules", () => {
   const view = toLedgerEntryView(factTarget, factRes.value);
   assert.equal(validateLedgerEntryView(view), true);
   assert.deepEqual(checkRules(view, { projectId: PROJECT_ID }), []);
+  assertContradictions({ entries: [view], citations: [] }, "fact");
 });

@@ -63,6 +63,7 @@ export interface EntryResolved {
 
 /** Validated entry ready to append, carrying its derived initial standing. */
 export interface AcceptedEntry {
+  readonly machineScope?: boolean;
   readonly projectId: string;
   readonly producer: ActorRef;
   readonly body: EvidenceBody;
@@ -256,11 +257,16 @@ export function entry(input: EntryInput, resolved: EntryResolved): Result<Accept
   const follows = "follows" in body ? body.follows : undefined;
   if (follows !== undefined) {
     const target = resolved.target;
-    if (target === undefined || target.entry.entryId !== follows.entryId || target.entry.projectId !== projectId) {
+    if (
+      target === undefined ||
+      target.entry.entryId !== follows.entryId ||
+      target.entry.projectId !== projectId ||
+      target.entry.producer.instanceId !== producer.instanceId
+    ) {
       return err({
         rule: "target_not_resolved",
         targetEntryId: follows.entryId,
-        message: `follows target ${follows.entryId} did not resolve in project ${projectId}`,
+        message: `follows target ${follows.entryId} did not resolve in project ${projectId} and the producer’s instance`,
       });
     }
     const folded = standing(target.entry, target.followUps);
@@ -300,6 +306,7 @@ export function entry(input: EntryInput, resolved: EntryResolved): Result<Accept
   }
 
   return ok({
+    ...(input.machineScope && body.variant === "decision" ? { machineScope: true } : {}),
     projectId,
     producer,
     body,

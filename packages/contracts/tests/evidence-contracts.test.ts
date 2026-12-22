@@ -1692,17 +1692,36 @@ test("entry-standing derives standing in ledger order across all orders of confi
   }
 
   for (const seq of sequences) {
-    const followUps = seq.map((op, i) => makeFollowUp(op, i + 1));
+    const followUps = seq.map((op, i) => {
+      const before = expectedStanding(seq.slice(0, i));
+      const after = expectedStanding(seq.slice(0, i + 1));
+      const disputed = before === "user_confirmed" && op === "refute";
+      return { ...makeFollowUp(op, i + 1), effective: before !== after || disputed, disputed };
+    });
+    const disputed = followUps.some((f) => f.disputed);
     const want = expectedStanding(seq);
     assert.deepEqual(
-      contracts.checkRules({ ...baseClaim, standing: want, followUps }),
+      contracts.checkRules({ ...baseClaim, standing: want, disputed, followUps }),
       [],
       `sequence [${seq.join(", ")}] should accept derived standing ${want}`,
     );
+    for (const [i, f] of followUps.entries()) {
+      for (const field of ["effective", "disputed"] as const) {
+        const flipped = followUps.with(i, { ...f, [field]: !f[field] });
+        assert.ok(
+          contracts
+            .checkRules({ ...baseClaim, standing: want, disputed, followUps: flipped })
+            .some((v) => v.rule === "entry-standing"),
+          `sequence [${seq.join(", ")}] must reject flipped ${field} at ${i}`,
+        );
+      }
+    }
     for (const other of ALL_STANDINGS) {
       if (other === want) continue;
       assert.ok(
-        contracts.checkRules({ ...baseClaim, standing: other, followUps }).some((v) => v.rule === "entry-standing"),
+        contracts
+          .checkRules({ ...baseClaim, standing: other, disputed, followUps })
+          .some((v) => v.rule === "entry-standing"),
         `sequence [${seq.join(", ")}] must reject standing ${other} (expected ${want})`,
       );
     }

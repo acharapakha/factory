@@ -15,12 +15,20 @@ export interface LedgerEntryView {
   producer: ActorRef;
   observedAt: Instant;
   committedAt: Instant;
+  /**
+   * True only for a machine-scope decision. Absent means project scope.
+   */
+  machineScope?: boolean;
   standing?: EntryStanding;
   disputed: boolean;
   followUps: {
     entryId: Id;
     relation: "confirms" | "refutes" | "replaces";
     authority: "owner" | "trusted" | "agent";
+    /**
+     * True only when the follow-up itself is a machine-scope decision.
+     */
+    machineScope?: boolean;
     effective: boolean;
     disputed?: boolean;
     producer: ActorRef;

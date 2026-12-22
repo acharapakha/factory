@@ -768,70 +768,61 @@ function deriveStanding(
   const targetIsAgent = !isHumanOwner(producer) && !isTrustedMachine(producer);
 
   for (const f of followUps) {
-    if (FINAL_STANDINGS.has(state)) break;
-    if (!isRecord(f) || f.effective !== true || f.disputed === true) continue;
-    const { relation, authority } = f;
+    if (!isRecord(f)) return undefined;
+    if (FINAL_STANDINGS.has(state)) {
+      if (f.effective || f.disputed) return undefined;
+      continue;
+    }
+    const before: RecordedStanding = state;
+    const { relation, authority, checkId } = f;
+    const source = typeof f.entryId === "string" ? lookup.entriesById?.get(f.entryId) : undefined;
+    if (isRecord(source?.body) && isRecord(source.body.basis) && source.body.basis.variant === "verified") {
+      if (authority !== "trusted" || checkId !== source.body.basis.checkId) return undefined;
+    }
+    let dispute = false;
     if (authority === "owner") {
-      if (
-        !isHumanOwner(f.producer) ||
-        !isRecord(f.producer) ||
-        typeof f.citationId !== "string" ||
-        !isValidOwnerCitation(f.citationId, lookup.citationsById, f.producer)
-      ) {
-        continue;
-      }
       if (relation === "confirms") {
         if (state === "pending") state = "accepted";
-        else if (state === "unverified" || state === "reported" || state === "verified") state = "user_confirmed";
+        else if (state !== "user_confirmed") state = "user_confirmed";
       } else if (relation === "refutes") {
         state = state === "pending" ? "rejected" : "refuted";
       } else if (relation === "replaces") {
         state = "superseded";
       }
-    } else if (authority === "trusted") {
-      if (!isRecord(f.producer) || !isTrustedMachine(f.producer)) continue;
-      if (relation === "confirms") {
-        if (typeof f.checkId === "string") {
-          if (
-            isValidCheckFact(f.checkId, targetId, "passed", lookup.entriesById) &&
-            (state === "unverified" || state === "reported")
-          ) {
-            state = "verified";
-          }
-        } else if (state === "unverified") {
-          state = "reported";
-        }
-      } else if (relation === "refutes") {
-        if (
-          typeof f.checkId === "string" &&
-          isValidCheckFact(f.checkId, targetId, "failed", lookup.entriesById) &&
-          (state === "unverified" || state === "reported" || state === "verified")
-        ) {
-          state = "refuted";
-        }
-      } else if (relation === "replaces") {
-        if (state === "verified") {
-          if (typeof f.checkId === "string" && isValidCheckFact(f.checkId, undefined, "passed", lookup.entriesById)) {
-            state = "superseded";
-          }
-        } else if (state !== "user_confirmed") {
-          if (
-            f.checkId === undefined ||
-            (typeof f.checkId === "string" && isValidCheckFact(f.checkId, undefined, "passed", lookup.entriesById))
-          ) {
-            state = "superseded";
-          }
-        }
+    } else if (relation === "confirms") {
+      if (typeof checkId === "string") {
+        if (authority !== "trusted" || !isValidCheckFact(checkId, targetId, "passed", lookup.entriesById))
+          return undefined;
+        if (state === "unverified" || state === "reported") state = "verified";
+      } else if (state === "unverified" && f.effective) {
+        // With no check the trail alone cannot distinguish reported from unverified evidence.
+        state = "reported";
       }
-    } else if (authority === "agent") {
-      if (relation === "confirms") {
-        if (state === "unverified") state = "reported";
-      } else if (relation === "replaces") {
-        if (targetIsAgent && (state === "unverified" || state === "reported" || state === "pending")) {
-          state = "superseded";
-        }
+    } else if (relation === "refutes") {
+      if (typeof checkId === "string") {
+        if (authority !== "trusted" || !isValidCheckFact(checkId, targetId, "failed", lookup.entriesById))
+          return undefined;
+        if (state === "user_confirmed") dispute = true;
+        else if (state !== "pending") state = "refuted";
+      } else {
+        dispute = true;
       }
+    } else if (relation === "replaces") {
+      if (typeof checkId === "string") {
+        if (authority !== "trusted" || !isValidCheckFact(checkId, undefined, "passed", lookup.entriesById))
+          return undefined;
+        dispute = state === "user_confirmed";
+      } else {
+        // The trail omits the replacement's basis rank. It can only win within these bounds.
+        dispute =
+          state === "user_confirmed" ||
+          state === "verified" ||
+          (authority === "agent" && !targetIsAgent) ||
+          f.disputed === true;
+      }
+      if (!dispute) state = "superseded";
     }
+    if ((f.disputed === true) !== dispute || f.effective !== (dispute || state !== before)) return undefined;
   }
   return state;
 }
@@ -842,24 +833,37 @@ function deriveStanding(
  * birth basis and effective follow-ups in ledger order; owner citations must be owner_verbatim by a human;
  * and `confirmedBy` on briefings must name a human confirmer.
  */
-function entryStanding(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+function entryStanding(
+  node: Readonly<Record<string, unknown>>,
+  path: string,
+  instanceCitations: Set<string>,
+): RuleViolation[] {
   const out: RuleViolation[] = [];
   if (isLedgerEntryView(node) && isRecord(node.body) && isRecord(node.producer) && Array.isArray(node.followUps)) {
     const { body, standing, followUps } = node;
     const variant = body.variant;
-    if (variant === "fact" && standing !== undefined) {
-      out.push({ rule: "entry-standing", path, what: "a fact entry has no standing" });
+    if (node.machineScope === true && variant !== "decision") {
+      out.push({ rule: "entry-standing", path, what: "only a decision may have machine scope" });
+    }
+    if (variant === "fact" && (standing !== undefined || followUps.length > 0)) {
+      out.push({ rule: "entry-standing", path, what: "a fact entry has no standing or follow-ups" });
     } else if (variant !== "fact" && standing === undefined) {
       out.push({ rule: "entry-standing", path, what: `a ${String(variant)} entry has no standing` });
     } else if (variant !== "fact" && bodyOriginViolations(node.producer, body, path, undefined).length === 0) {
       const derived = deriveStanding(node);
-      if (derived !== undefined && standing !== derived) {
+      if (standing !== derived) {
         out.push({
           rule: "entry-standing",
           path,
-          what: `standing ${String(standing)} does not match derived standing ${derived}`,
+          what:
+            derived === undefined
+              ? "inconsistent standing basis or follow-up flags"
+              : `standing ${String(standing)} does not match derived standing ${derived}`,
         });
       }
+    }
+    if (node.disputed !== followUps.some((f: unknown) => isRecord(f) && f.disputed === true)) {
+      out.push({ rule: "entry-standing", path, what: "the dispute flag must match the follow-up trail" });
     }
     followUps.forEach((f: unknown, i) => {
       if (!isRecord(f)) return;
@@ -876,39 +880,14 @@ function entryStanding(node: Readonly<Record<string, unknown>>, path: string): R
           what: "a trusted follow-up requires a direct trusted machine producer",
         });
       }
-      if (f.disputed === true) {
-        if (f.effective !== true) {
-          out.push({
-            rule: "entry-standing",
-            path: `${path}/followUps/${i}`,
-            what: "an ineffective follow-up cannot flag a dispute",
-          });
-        }
-        if (node.disputed !== true) {
-          out.push({
-            rule: "entry-standing",
-            path: `${path}/followUps/${i}`,
-            what: "a disputed follow-up requires the entry to be marked disputed",
-          });
-        }
-        if (f.authority === "owner") {
-          out.push({
-            rule: "entry-standing",
-            path: `${path}/followUps/${i}`,
-            what: "an owner follow-up never flags a dispute",
-          });
-        }
-        if (f.relation === "confirms") {
-          out.push({
-            rule: "entry-standing",
-            path: `${path}/followUps/${i}`,
-            what: "a confirming follow-up never flags a dispute",
-          });
-        }
-      }
     });
   }
   if (Array.isArray(node.entries) && Array.isArray(node.citations)) {
+    // Every use of an instance citation must have its own decision scope, even when IDs overlap.
+    const scoped = new Map<string, boolean>();
+    const cite = (id: unknown, allowed: boolean): void => {
+      if (typeof id === "string") scoped.set(id, allowed && scoped.get(id) !== false);
+    };
     const citationsById = new Map<string, Readonly<Record<string, unknown>>>();
     for (const c of node.citations) {
       if (isRecord(c) && typeof c.citationId === "string") citationsById.set(c.citationId, c);
@@ -920,9 +899,17 @@ function entryStanding(node: Readonly<Record<string, unknown>>, path: string): R
     node.entries.forEach((entry: unknown, i) => {
       if (!isRecord(entry) || !isLedgerEntryView(entry) || !isRecord(entry.body) || !isRecord(entry.producer)) return;
       const where = `${path}/entries/${i}`;
+      const machineDecision = entry.machineScope === true && entry.body.variant === "decision";
+      if (entry.body.variant === "interpretation") cite(entry.body.citationId, false);
+      if (Array.isArray(entry.body.evidence)) {
+        for (const item of entry.body.evidence) {
+          if (isRecord(item) && item.variant === "citation") cite(item.citationId, machineDecision);
+        }
+      }
       let badRef = false;
       if (isRecord(entry.body.basis) && entry.body.basis.variant === "owner") {
         const cid = entry.body.basis.citationId;
+        cite(cid, machineDecision);
         const cited = typeof cid === "string" ? citationsById.get(cid) : undefined;
         if (cited === undefined) {
           badRef = true;
@@ -942,7 +929,16 @@ function entryStanding(node: Readonly<Record<string, unknown>>, path: string): R
       }
       if (Array.isArray(entry.followUps)) {
         entry.followUps.forEach((f: unknown, j) => {
-          if (!isRecord(f) || f.authority !== "owner" || typeof f.citationId !== "string") return;
+          if (!isRecord(f) || typeof f.citationId !== "string") return;
+          const source = typeof f.entryId === "string" ? entriesById.get(f.entryId) : undefined;
+          cite(
+            f.citationId,
+            f.authority === "owner" &&
+              f.machineScope === true &&
+              (source === undefined ||
+                (source.machineScope === true && isRecord(source.body) && source.body.variant === "decision")),
+          );
+          if (f.authority !== "owner") return;
           const cited = citationsById.get(f.citationId);
           if (f.effective === true && cited === undefined) {
             badRef = true;
@@ -976,6 +972,19 @@ function entryStanding(node: Readonly<Record<string, unknown>>, path: string): R
             what: `standing ${String(entry.standing)} does not match derived standing ${String(resolved)} against page references`,
           });
         }
+      }
+    });
+    node.citations.forEach((c: unknown, i) => {
+      if (!isRecord(c) || c.projectId !== "_instance") return;
+      const where = `${path}/citations/${i}`;
+      // Check these paths here so _instance never sets the inferred project of the page.
+      instanceCitations.add(where);
+      if (typeof c.citationId !== "string" || !scoped.get(c.citationId)) {
+        out.push({
+          rule: "ref-in-project",
+          path: where,
+          what: "an instance citation requires a machine-scope decision for every use",
+        });
       }
     });
   }
@@ -1961,6 +1970,7 @@ function pointer(key: string): string {
  */
 export function checkRules(value: unknown, context: RuleContext = {}): RuleViolation[] {
   const out: RuleViolation[] = [];
+  const instanceCitations = new Set<string>();
   const visit = (node: unknown, path: string): void => {
     if (Array.isArray(node)) {
       node.forEach((child, i) => {
@@ -2001,7 +2011,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...observationOrigin(node, path),
       ...contextLabels(node, path),
       ...contextItem(node, path),
-      ...entryStanding(node, path),
+      ...entryStanding(node, path, instanceCitations),
       ...transcriptExpiry(node, path),
       ...evidenceReadMode(node, path, context.schemaId),
       ...factData(node, path),
@@ -2023,7 +2033,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
     for (const [key, child] of Object.entries(node)) visit(child, `${path}/${pointer(key)}`);
   };
   visit(value, "");
-  const ids = projectIds(value);
+  const ids = projectIds(value).filter(([path]) => !instanceCitations.has(path));
   const [first] = ids;
   const project = context.projectId ?? first?.[1];
   const source = context.projectId !== undefined ? "the context" : `${first?.[0] || "the root"}`;
