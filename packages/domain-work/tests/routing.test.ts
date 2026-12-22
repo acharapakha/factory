@@ -119,7 +119,8 @@ test("several candidates go to the chooser, whose answer must be one of them", (
     candidates: [edge("fix"), edge("redesign")],
   });
   const chosen = decided({ ...at("review", "failed"), chosenEdgeId: "redesign" });
-  assert.equal(chosen.decision === "take" && chosen.chosenBy, "chooser");
+  assert.ok(chosen.decision === "take");
+  assert.equal(chosen.chosenBy, "chooser");
   assert.deepEqual(route({ ...at("review", "failed"), chosenEdgeId: "ship" }), {
     ok: false,
     error: { rejected: "not_a_candidate", edgeId: "ship" },
@@ -138,6 +139,24 @@ test("an edge at its cap takes its on-cap edge instead", () => {
     capped: ["fix"],
     counters: { fix: 3, "review-escalate": 1 },
   });
+});
+
+// Why: step 3; an on-cap edge can itself be at its cap; the chain is followed to the first edge below
+// its cap, and every capped edge on the way is recorded.
+test("an on-cap chain is followed past each capped edge", () => {
+  const chained: WorkDefinition = {
+    ...def,
+    edges: def.edges.map((e) => (e.edgeId === "review-escalate" ? { ...e, cap: 1, onCap: "redesign" } : e)),
+  };
+  const next = decided({
+    ...at("review", "failed", { fix: 3, "review-escalate": 1 }),
+    def: chained,
+    chosenEdgeId: "fix",
+  });
+  assert.ok(next.decision === "take");
+  assert.equal(next.edge.edgeId, "redesign");
+  assert.deepEqual(next.capped, ["fix", "review-escalate"]);
+  assert.deepEqual(next.counters, { fix: 3, "review-escalate": 1, redesign: 1 });
 });
 
 // Why: step 4; an owner extension raises the cap for this item without resetting the count, so the
@@ -196,10 +215,23 @@ test("a laddered ask counts its edge at step 1 only", () => {
   assert.ok(first.ok && first.value.decision === "take");
   assert.equal(first.value.counted, true);
   assert.deepEqual(first.value.counters, { "spawn-bug": 1 });
-  const third = spawnOnAsk(spawnAt(3, first.value.counters));
+  const third = spawnOnAsk({ ...spawnAt(3, first.value.counters), firstStep: first.value });
   assert.ok(third.ok && third.value.decision === "take");
   assert.equal(third.value.counted, false);
   assert.equal(third.value.edge.edgeId, "spawn-bug");
   assert.deepEqual(third.value.counters, { "spawn-bug": 1 });
   assert.deepEqual(third.value.intent, { requestIdentity: ask, ladderStep: 3 });
+});
+
+// Why: a cap is never skipped silently; when step 1 of a laddered ask met the cap, step 3 follows it to
+// the on-cap edge instead of spawning on the capped edge.
+test("a later ladder step follows step 1 onto the on-cap edge", () => {
+  const first = spawnOnAsk(spawnAt(1, { "spawn-bug": 2 }));
+  assert.ok(first.ok);
+  assert.equal(first.value.edge.edgeId, "build-escalate");
+  const third = spawnOnAsk({ ...spawnAt(3, first.value.counters), firstStep: first.value });
+  assert.ok(third.ok);
+  assert.equal(third.value.edge.edgeId, "build-escalate");
+  assert.equal(third.value.counted, false);
+  assert.deepEqual(third.value.counters, { "spawn-bug": 2, "build-escalate": 1 });
 });

@@ -96,6 +96,8 @@ export interface SpawnInput {
   readonly intent: SpawnIntent;
   readonly counters: EdgeCounters;
   readonly extensions: readonly EdgeExtension[];
+  /** Past step 1 of a laddered ask: the step-1 decision, whose edge the later step takes uncounted. */
+  readonly firstStep?: SpawnTaken;
 }
 
 /** A spawn on an ask, bound to its edge; `counted` is false for a later step of a laddered ask. */
@@ -112,22 +114,19 @@ export interface NoEdgeForSpawn {
 
 /**
  * Binds a spawn on an ask to the stage's edge for its target and counts it like any route. The two
- * spawns of a laddered ask (steps 1 and 3) are distinct intents, and the edge is counted once, at step 1.
+ * spawns of a laddered ask (steps 1 and 3) are distinct intents, and the edge is counted once, at step 1:
+ * the later step takes the edge step 1 took (its on-cap edge, if step 1 met the cap) without counting.
+ * Counting each intent once on a replay is the caller's: spawn intents are unique by their key.
  */
 export function spawnOnAsk(input: SpawnInput): Result<SpawnTaken, NoEdgeForSpawn> {
   const bound = input.def.edges.find((e) => e.from === input.stageId && sameTarget(e.to, input.target));
   if (bound === undefined) return err({ rejected: "no_edge_for_spawn" });
   if (input.intent.ladderStep > 1) {
-    return ok({
-      decision: "take",
-      from: input.stageId,
-      edge: bound,
-      chosenBy: "only_edge",
-      capped: [],
-      counters: input.counters,
-      intent: input.intent,
-      counted: false,
-    });
+    const first = input.firstStep;
+    if (first === undefined) {
+      throw new Error(`ladder step ${input.intent.ladderStep} needs the step-1 decision of its ask`);
+    }
+    return ok({ ...first, counters: input.counters, intent: input.intent, counted: false });
   }
   return ok({ decision: "take", ...take(input, bound, "only_edge"), intent: input.intent, counted: true });
 }
@@ -140,7 +139,8 @@ function sameTarget(to: WorkEdge["to"], target: SpawnTarget): boolean {
 
 /**
  * Counts `edge`, or, when that would take it past its cap (raised by extensions), follows its on-cap
- * chain to the first edge below its cap and counts that one. A capped edge keeps its count.
+ * chain to the first edge below its cap and counts that one. A capped edge keeps its count, so an
+ * owner extension of N buys exactly N more traversals; `capped` records the hit.
  */
 function take(
   input: {
