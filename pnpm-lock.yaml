@@ -311,6 +311,9 @@ importers:
       '@acharapakha/factory-ports':
         specifier: workspace:*
         version: link:../ports
+      '@temporalio/activity':
+        specifier: ^1.28.0
+        version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)
       '@temporalio/workflow':
         specifier: ^1.28.0
         version: 1.28.0(long@5.3.2)(protobufjs@8.8.1)

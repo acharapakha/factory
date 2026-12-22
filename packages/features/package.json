@@ -6,9 +6,14 @@
   "type": "module",
   "description": "Every feature, one folder each, with its workflow, control, host and API parts.",
   "exports": {
+    "./accounting/activities": "./accounting/src/activities/index.ts",
+    "./check-in/activities": "./check-in/src/activities/index.ts",
+    "./context/activities": "./context/src/activities/index.ts",
     "./human-desk/activities": "./human-desk/src/activities/index.ts",
     "./human-desk/workflows": "./human-desk/src/workflows/index.ts",
     "./pipeline/workflows": "./pipeline/src/workflows/index.ts",
+    "./recovery/activities": "./recovery/src/activities/index.ts",
+    "./resources/activities": "./resources/src/activities/index.ts",
     "./session/activities/host": "./session/src/activities/host/index.ts",
     "./session/workflows": "./session/src/workflows/index.ts"
   },
@@ -21,6 +26,7 @@
     "@acharapakha/factory-domain": "workspace:*",
     "@acharapakha/factory-platform": "workspace:*",
     "@acharapakha/factory-ports": "workspace:*",
+    "@temporalio/activity": "^1.28.0",
     "@temporalio/workflow": "^1.28.0"
   },
   "devDependencies": {
