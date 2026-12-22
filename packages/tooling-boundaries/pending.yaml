@@ -218,6 +218,7 @@ session:
     - session.fenceAttempt.v1
     - session.mailboxReady.v1
     - session.pollQuota.v1
+    - session.probe.v1
     - session.provision.v1
     - session.readJournal.v1
     - session.recordAssembly.v1
@@ -243,6 +244,7 @@ session:
     - session.commitTurn.v1
     - session.fenceAttempt.v1
     - session.pollQuota.v1
+    - session.probe.v1
     - session.provision.v1
     - session.readJournal.v1
     - session.recordAssembly.v1

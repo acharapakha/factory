@@ -1,0 +1,9 @@
+{
+  "value": {
+    "requestId": "probe-req-3",
+    "projectId": "proj-1",
+    "profileId": "profile-claude-default",
+    "probeGeneration": 3,
+    "outcome": "failed"
+  }
+}

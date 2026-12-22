@@ -1,0 +1,34 @@
+{
+  "rejectedBy": "probe-outcome-consistent",
+  "value": {
+    "requestId": "probe-req-1",
+    "projectId": "proj-1",
+    "profileId": "profile-claude-default",
+    "probeGeneration": 1,
+    "outcome": "isolated",
+    "evidence": {
+      "evidenceId": "ev-probe-1",
+      "projectId": "proj-1",
+      "profileId": "profile-claude-default",
+      "provider": "claude",
+      "adapterVersion": "1.4.0",
+      "cliVersion": "2.1.3",
+      "imageDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "configDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "authMode": "native",
+      "layer": "L2",
+      "probeGeneration": 1,
+      "at": "2026-12-22T12:00:00.000Z",
+      "vectorResults": [
+        { "vector": 1, "outcome": "pass" },
+        { "vector": 2, "outcome": "pass" },
+        { "vector": 3, "outcome": "indeterminate" },
+        { "vector": 4, "outcome": "pass" },
+        { "vector": 5, "outcome": "pass" },
+        { "vector": 6, "outcome": "pass" },
+        { "vector": 7, "outcome": "pass" }
+      ],
+      "findings": [{ "vector": 3, "reason": "vector_timeout" }]
+    }
+  }
+}

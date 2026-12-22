@@ -1561,6 +1561,12 @@
       "major": 1,
       "digest": "sha256:7b2797a67cd90c91f133ea8c3715bd0d7261f1c5c631905caeb56863c7608485"
     },
+    "urn:factory:session:CredentialIsolationEvidence:1": {
+      "family": "session",
+      "name": "CredentialIsolationEvidence",
+      "major": 1,
+      "digest": "sha256:93d12a7dddc47ac9f834d4cf0aea13781b87688a76ac022573dc7ee707fd2376"
+    },
     "urn:factory:session:FenceReason:1": {
       "family": "session",
       "name": "FenceReason",
@@ -1626,6 +1632,18 @@
       "name": "RunStopSignal",
       "major": 1,
       "digest": "sha256:41782953a10324ee1fcbee9a4ced89c5251957ad5fd64dbbd11f6d51ecb3d9da"
+    },
+    "urn:factory:session:SessionProbeRequest:1": {
+      "family": "session",
+      "name": "SessionProbeRequest",
+      "major": 1,
+      "digest": "sha256:315deb4d30bdb41f8160f7cb254ad6b961febdc3a07002886cb29004cf4cfb00"
+    },
+    "urn:factory:session:SessionProbeResult:1": {
+      "family": "session",
+      "name": "SessionProbeResult",
+      "major": 1,
+      "digest": "sha256:4a51ff72e586fe7139b49f8d4248372bd206462e252d5fc957f0827636f0ad30"
     },
     "urn:factory:session:TurnAbandonDisposition:1": {
       "family": "session",
@@ -3621,6 +3639,26 @@
       "version": "1.0.0"
     },
     {
+      "id": "session.probe.v1",
+      "kind": "activity",
+      "execution": "host",
+      "owner": "session",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:session:SessionProbeRequest:1",
+      "inputDigest": "sha256:315deb4d30bdb41f8160f7cb254ad6b961febdc3a07002886cb29004cf4cfb00",
+      "output": ["urn:factory:session:SessionProbeResult:1"],
+      "outputDigests": {
+        "urn:factory:session:SessionProbeResult:1": "sha256:4a51ff72e586fe7139b49f8d4248372bd206462e252d5fc957f0827636f0ad30"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["CredentialIsolationEvidence"],
+      "failures": ["invalid_request", "IDEMPOTENCY_CONFLICT", "runtime_revoked", "AUTH_ISOLATION_UNSUPPORTED"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "session.provision.v1",
       "kind": "activity",
       "execution": "host",
@@ -3874,7 +3912,6 @@
     "pipeline.projectStatus",
     "recovery.rebuildProjection",
     "releases.selfTest",
-    "session.probe",
     "usage.recordSpend"
   ],
   "events": [
@@ -4537,6 +4574,10 @@
     "pack-preset-widening",
     "partial-disposition",
     "plan-graph",
+    "probe-evidence-bound",
+    "probe-findings-consistent",
+    "probe-outcome-consistent",
+    "probe-vectors-complete",
     "problem-consistent",
     "proposal-approval",
     "publication-mapping-bound",

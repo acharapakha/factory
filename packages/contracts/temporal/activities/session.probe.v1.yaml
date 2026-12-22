@@ -1,0 +1,19 @@
+id: session.probe.v1
+kind: activity
+execution: host
+owner: session
+callers:
+  - session.RunWorkflow
+input: urn:factory:session:SessionProbeRequest:1
+output: urn:factory:session:SessionProbeResult:1
+identity: requestIdentity
+authority: workflowControl
+evidence:
+  - CredentialIsolationEvidence
+failures:
+  - invalid_request
+  - IDEMPOTENCY_CONFLICT
+  - runtime_revoked
+  - AUTH_ISOLATION_UNSUPPORTED
+lifecycle: draft
+version: 1.0.0

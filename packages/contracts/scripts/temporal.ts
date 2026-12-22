@@ -41,7 +41,6 @@ const PENDING = [
   "pipeline.projectStatus",
   "recovery.rebuildProjection",
   "releases.selfTest",
-  "session.probe",
   "usage.recordSpend",
 ];
 

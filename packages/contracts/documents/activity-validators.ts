@@ -236,6 +236,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:session:QuotaPollRequest:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:usage:QuotaObservation:1"], v),
   },
+  "session.probe.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:session:SessionProbeRequest:1"], v),
+    validateOutput: (v) => contractErrors(["urn:factory:session:SessionProbeResult:1"], v),
+  },
   "session.provision.v1": {
     validateInput: (v) => contractErrors(["urn:factory:session:AssemblyReceipt:1"], v),
     validateOutput: (v) => contractErrors(["urn:factory:session:ProvisionDisposition:1"], v),
