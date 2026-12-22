@@ -1,5 +1,5 @@
 import type { AssignmentId, Delivery, Id, Message, RequestIdentity } from "@acharapakha/factory-contracts";
-import { checkRules, validateId, validateMessage } from "@acharapakha/factory-contracts";
+import { checkRules, epochMilliseconds, validateId, validateMessage } from "@acharapakha/factory-contracts";
 import type { Result } from "@acharapakha/factory-kernel";
 import { err, ok } from "@acharapakha/factory-kernel";
 import type { AddressInput } from "./addressing.ts";
@@ -10,13 +10,17 @@ import { spawnKey } from "./checkpoint.ts";
 import { deliveryTransition } from "./delivery.ts";
 import { sameTurn } from "./machine.ts";
 
-export interface PublicationInput extends Pick<AddressInput, "address" | "humanAuthorized" | "reply" | "replyText"> {
+export interface PublicationInput extends Pick<AddressInput, "address" | "humanAuthorized" | "reply"> {
   /** Labelled content and sender resolved under current authority by the interpreter. */
   readonly message: Omit<Message, "sequence" | "resolvedAssignmentIds" | "correlationId" | "replyTo">;
+  /** Text resolved by the interpreter for an answer carried by reference. Inline answers supply their own text. */
+  readonly replyText?: string;
   readonly admittedAssignments: readonly AssignmentId[];
   readonly recipients: readonly { readonly assignmentId: AssignmentId; readonly deliveryId: Id }[];
   readonly wait?: {
-    readonly target: AskTarget;
+    readonly target:
+      | { readonly variant: "agent"; readonly assignmentId?: AssignmentId }
+      | { readonly variant: "human"; readonly respondentId: Id };
     readonly spawn?: { readonly stageId: Id; readonly ladderStep: 0 | 1 | 2 | 3 };
     readonly lostRecipient?: Extract<
       AskEvent,
@@ -95,7 +99,13 @@ export function publicationMutations(
     messages.add(message.messageId);
     questionSeen ||= wait !== undefined;
 
-    const audience = resolveAddress({ ...input, ...routing, kind: message.kind });
+    const body = message.body?.value;
+    const audience = resolveAddress({
+      ...input,
+      ...routing,
+      kind: message.kind,
+      ...(body?.variant === "inline" && body.data?.variant === "answer" ? { replyText: body.data.text } : {}),
+    });
     if (!audience.ok) return audience;
     const posted: Message = {
       ...message,
@@ -155,16 +165,17 @@ export function publicationMutations(
       result.push(unrouted ? { ...base, refusal: "no_eligible_recipient" } : base);
       continue;
     }
-    const target = wait.target;
-    if (
-      address.variant === "human"
-        ? target.variant !== "human" || !validateId(target.respondentId)
-        : target.variant !== "agent" ||
-          !Number.isSafeInteger(target.deadline) ||
-          target.deadline <= 0 ||
-          (!unrouted && target.assignmentId !== audience.value[0])
-    )
-      return err("invalid_request");
+    let target: AskTarget;
+    if (address.variant === "human") {
+      if (wait.target.variant !== "human" || !validateId(wait.target.respondentId)) return err("invalid_request");
+      target = wait.target;
+    } else {
+      if (wait.target.variant !== "agent" || posted.ask_deadline === undefined) return err("invalid_request");
+      const deadline = epochMilliseconds(posted.ask_deadline);
+      if (deadline === undefined || deadline <= 0 || (!unrouted && wait.target.assignmentId !== audience.value[0]))
+        return err("invalid_request");
+      target = { ...wait.target, deadline };
+    }
     const ask: AskState = {
       tag: "open",
       projectId: posted.projectId,
@@ -178,6 +189,13 @@ export function publicationMutations(
       if (
         !unrouted ||
         address.variant !== "role" ||
+        routing.admittedAssignments.length !== 0 ||
+        input.roster.some(
+          (entry) =>
+            entry.projectId === posted.projectId &&
+            entry.pipelineId === posted.pipelineId &&
+            entry.role === address.role,
+        ) ||
         target.variant !== "agent" ||
         target.assignmentId !== undefined ||
         !validateId(stageId) ||
@@ -194,11 +212,19 @@ export function publicationMutations(
       if (!wait.lostRecipient) return err("unroutable");
       const resolved = askTransition(ask, wait.lostRecipient);
       if (!resolved.ok) return err("invalid_request");
+      const { state, effects } = resolved.value;
+      if (
+        state.tag === "held" &&
+        (target.variant !== "agent" ||
+          target.assignmentId === undefined ||
+          !routing.admittedAssignments.includes(target.assignmentId))
+      )
+        return err("invalid_request");
       result.push({
         ...base,
-        ask: resolved.value.state,
-        refusal: "no_eligible_recipient",
-        wakeAssignments: [input.senderAssignmentId],
+        ask: state,
+        ...(state.tag === "held" ? {} : { refusal: "no_eligible_recipient" }),
+        wakeAssignments: effects.some((effect) => effect.kind === "wake_asker") ? [input.senderAssignmentId] : [],
       });
     } else {
       if (wait.lostRecipient) return err("invalid_request");

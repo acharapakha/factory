@@ -295,33 +295,34 @@ test("spawn keys distinguish project and ladder step without using a run ID", ()
   );
 });
 
+const identity = request.requestIdentity;
+const message = {
+  ...scope,
+  identity: { variant: "turn", requestIdentity: identity },
+  messageId: "message",
+  from: { instanceId: "instance", actorId: run, kind: "run" },
+  address: "role",
+  targetRef: "researcher",
+  kind: "status",
+  body: {
+    schemaId: "urn:factory:messaging:TypedMessageBody:1",
+    value: { variant: "inline", data: { variant: "status", text: "Working" } },
+    labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
+    provenanceRef: "provenance",
+    disclosureScopeRef: "scope",
+  },
+  artifactRefs: [],
+  createdAt: "2026-01-01T00:00:00.000Z",
+} satisfies channel.PublicationInput["message"];
+const proposal = {
+  message,
+  address: { variant: "role", role: message.targetRef },
+  admittedAssignments: [recipient],
+  recipients: [{ assignmentId: recipient, deliveryId: "delivery" }],
+} satisfies channel.PublicationInput;
+
 test("publication preserves slot order and never adds newly eligible recipients", () => {
-  const identity = request.requestIdentity;
-  const message = {
-    ...scope,
-    identity: { variant: "turn", requestIdentity: identity },
-    messageId: "message",
-    from: { instanceId: "instance", actorId: run, kind: "run" },
-    address: "role",
-    targetRef: "researcher",
-    kind: "status",
-    body: {
-      schemaId: "urn:factory:messaging:TypedMessageBody:1",
-      value: { variant: "inline", data: { variant: "status", text: "Working" } },
-      labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
-      provenanceRef: "provenance",
-      disclosureScopeRef: "scope",
-    },
-    artifactRefs: [],
-    createdAt: "2026-01-01T00:00:00.000Z",
-  } satisfies channel.PublicationInput["message"];
   const second = { ...identity, publicationSlot: 2 };
-  const proposal = {
-    message,
-    address: { variant: "role", role: "researcher" },
-    admittedAssignments: [recipient],
-    recipients: [{ assignmentId: recipient, deliveryId: "delivery" }],
-  } satisfies channel.PublicationInput;
   const result = channel.publicationMutations({
     ...scope,
     senderAssignmentId: turn.assignmentId,
@@ -350,3 +351,147 @@ test("publication preserves slot order and never adds newly eligible recipients"
     ],
   );
 });
+
+const options = ["yes", "no"];
+const ask_deadline = "2026-01-01T00:30:00.000Z";
+const deadline = Date.parse(ask_deadline);
+const target = { variant: "agent", assignmentId: recipient } as const;
+const question = {
+  ...proposal,
+  message: {
+    ...message,
+    kind: "question",
+    ask_deadline,
+    body: {
+      ...message.body,
+      value: { variant: "inline", data: { variant: "question", text: "Continue?", options } },
+    },
+  },
+  wait: { target },
+} satisfies channel.PublicationInput;
+const { targetRef, ...untargeted } = message;
+const human = {
+  ...question,
+  address: { variant: "human" },
+  humanAuthorized: true,
+  message: { ...untargeted, address: "human", kind: "question", body: question.message.body },
+  admittedAssignments: [],
+  recipients: [],
+  wait: { target: { variant: "human", respondentId: "owner" } },
+} satisfies channel.PublicationInput;
+const hold = { type: "addressee_dead_or_stopped", lifecycleRef: "stop", now: Date.parse(message.createdAt) } as const;
+const missing = {
+  ...question,
+  admittedAssignments: [],
+  recipients: [],
+  wait: { target: { variant: "agent" } },
+} satisfies channel.PublicationInput;
+const spawn = { stageId: "stage", ladderStep: 0 } as const;
+const spawning = { ...missing, wait: { ...missing.wait, spawn } };
+const answer = (text: string) =>
+  ({
+    ...proposal,
+    message: {
+      ...message,
+      kind: "answer",
+      body: { ...message.body, value: { variant: "inline", data: { variant: "answer", text } } },
+    },
+    reply: {
+      ...scope,
+      visible: true,
+      messageId: "parent",
+      correlationId: "thread",
+      kind: "question",
+      senderAssignmentId: recipient,
+      eligibleRespondents: [turn.assignmentId],
+      options,
+    },
+  }) satisfies channel.PublicationInput;
+
+const posted = { ...question.message, sequence: 5, correlationId: "message", resolvedAssignmentIds: [] };
+const open = {
+  ...scope,
+  askId: "message",
+  correlationId: "message",
+  tag: "open",
+  target: { ...target, deadline },
+} as const;
+const pending = {
+  projectId: scope.projectId,
+  messageId: "message",
+  deliveryId: "delivery",
+  recipientAssignmentId: recipient,
+  resolvedRunId: run,
+  successorChain: [],
+  possibly_seen: false,
+  state: "pending",
+} satisfies Delivery;
+const empty = { message: posted, deliveries: [], wakeAssignments: [] };
+const routed = { deliveries: [pending], wakeAssignments: [recipient] };
+const delivered = { ...routed, message: { ...posted, resolvedAssignmentIds: [recipient] }, ask: open };
+const invalid = { ok: false, error: "invalid_request" } as const;
+const success = (mutation: channel.PublicationMutation) => ({ ok: true, value: [mutation] }) as const;
+const inactive = roster.map((entry) => ({ ...entry, eligible: false }));
+const foreign = roster.filter((entry) => entry.projectId !== scope.projectId);
+const staleTarget = { ...target, deadline: 1 };
+const heldQuestion = { ...question, wait: { target, lostRecipient: hold } };
+const bounce = { type: "addressee_dead", noticeMessageId: "notice" } as const;
+const bounced = { ...question, wait: { target, lostRecipient: bounce } };
+const yes = answer("yes");
+const humanResult = success({
+  ...empty,
+  message: { ...human.message, sequence: 5, correlationId: "message", resolvedAssignmentIds: [] },
+  ask: { ...open, target: human.wait.target },
+});
+const heldResult = success({ ...empty, ask: { ...open, tag: "held", resolutionRef: "stop" } });
+const bouncedResult = success({
+  ...empty,
+  ask: { ...open, tag: "bounced", resolutionRef: "notice" },
+  refusal: "no_eligible_recipient",
+  wakeAssignments: [turn.assignmentId],
+});
+const spawnedResult = success({
+  ...empty,
+  ask: { ...open, target: { variant: "agent", deadline } },
+  spawn: { ...spawn, targetRole: targetRef, key: '["project","sender",1,1,0]' },
+});
+const answerResult = success({
+  ...routed,
+  message: {
+    ...yes.message,
+    sequence: 5,
+    resolvedAssignmentIds: [recipient],
+    correlationId: "thread",
+    replyTo: "parent",
+  },
+});
+
+for (const [name, publication, members, expected] of [
+  ["agent question", question, roster, success(delivered)],
+  ["agent deadline comes from the message", { ...question, wait: { target: staleTarget } }, roster, success(delivered)],
+  ["human question", human, roster, humanResult],
+  ["held question", heldQuestion, inactive, heldResult],
+  ["hold without assignment", { ...question, wait: { ...missing.wait, lostRecipient: hold } }, inactive, invalid],
+  ["hold outside admission", { ...heldQuestion, admittedAssignments: [assignmentId("other")] }, inactive, invalid],
+  ["bounced question", bounced, inactive, bouncedResult],
+  ["missing role without spawn", missing, foreign, { ok: false, error: "unroutable" }],
+  ["missing role with spawn", spawning, foreign, spawnedResult],
+  ["spawn for existing role", spawning, roster, invalid],
+  ["spawn for ineligible role", spawning, inactive, invalid],
+  ["spawn after admission", { ...spawning, admittedAssignments: [recipient] }, foreign, invalid],
+  ["answer from offered options", yes, roster, answerResult],
+  ["answer outside offered options", { ...answer("invalid"), replyText: "yes" }, roster, invalid],
+] as const) {
+  test(`publication: ${name}`, () => {
+    const input = {
+      ...scope,
+      senderAssignmentId: turn.assignmentId,
+      latestSequence: 4,
+      promoted: [identity],
+      roster: members,
+      publications: [publication],
+    };
+    assert.deepEqual(channel.publicationMutations(input), expected);
+    assert.deepEqual(channel.publicationMutations(input), expected, "retry");
+  });
+}
