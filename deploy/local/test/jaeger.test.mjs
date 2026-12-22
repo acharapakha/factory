@@ -24,7 +24,6 @@ const baseEnv = {
   TEMPORAL_PORT: "0",
   TEMPORAL_UI_PORT: "0",
   NATS_PORT: "0",
-  NATS_MONITOR_PORT: "0",
   OTLP_GRPC_PORT: "0",
   OTLP_HTTP_PORT: "0",
   JAEGER_UI_PORT: "0",
@@ -359,13 +358,18 @@ try {
   const otlpGrpc = addr("jaeger", 4317);
   jaegerUi = addr("jaeger", 16686);
 
-  // Verify direct Jaeger receivers (14317, 14318) are unreachable from a peer container on the same network.
-  const netName = docker([
+  // Verify direct Jaeger receivers (14317, 14318) are unreachable from a peer container on the internal telemetry network.
+  const jaegerNets = docker([
     "inspect",
     "-f",
-    "{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}",
+    "{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}",
     compose(["ps", "-q", "jaeger"]),
-  ]);
+  ])
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const netName = `${project}_telemetry`;
+  assert.ok(jaegerNets.includes(netName), `expected jaeger on ${netName}, got ${jaegerNets.join(",")}`);
   const directCheck = docker([
     "run",
     "--rm",
