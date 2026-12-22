@@ -38,5 +38,4 @@ address="$(docker port "$anonymous" 4222/tcp)"
 NATS_ANONYMOUS_PORT="${address##*:}"
 address="$("${compose[@]}" port nats 4222)"
 export NATS_PORT="${address##*:}"
-# One process: Node drops some reports of a test file that runs in a process of its own.
-node --test --test-isolation=none --test-reporter=./scripts/isolation-reporter.ts packages/platform-db/tests/postgres.ts packages/platform/bus/tests/nats.ts
+node --test --test-reporter=./scripts/isolation-reporter.ts packages/platform-db/tests/postgres.ts packages/platform/bus/tests/nats.ts
