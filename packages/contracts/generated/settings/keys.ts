@@ -75,6 +75,8 @@ export type WidenablePolicyKey = PolicyWidenDelta["targetKey"];
 export interface SettingsKeyMeta {
   readonly merge: "override" | "min" | "restrict" | "union_deny" | "set_union_minus_deny";
   readonly maxLayer: WritableSettingsLayer;
+  /** The lowest layer that may set the key, when not every layer up to maxLayer may. */
+  readonly minLayer?: WritableSettingsLayer;
   readonly widenGate: "none" | "t3" | "t3_citation";
   readonly machineSettable: boolean;
   /** Ordered keys apply a tightening and a loosening at their own points; union_deny only tightens. */
@@ -921,6 +923,7 @@ export const settingsKeyMeta = {
   "policy.widen.{ruleId}": {
     merge: "override",
     maxLayer: "project",
+    minLayer: "project",
     widenGate: "t3_citation",
     machineSettable: false,
     apply: { at: "next_session" },

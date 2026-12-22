@@ -16,7 +16,7 @@ const schema31 = {
   $id: "urn:factory:settings:SettingsPatchForMachine:1",
   title: "SettingsPatchForMachine",
   description:
-    "A change to the machine layer: only keys whose max_layer is machine or above, and no policy key; null unsets a key.",
+    "A change to the machine layer: only keys whose max_layer is machine or above (and min_layer, if set, at or below), and no policy key; null unsets a key.",
   type: "object",
   additionalProperties: false,
   properties: {
@@ -7815,7 +7815,8 @@ const schema53 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsPatchForProject:1",
   title: "SettingsPatchForProject",
-  description: "A change to the project layer: only keys whose max_layer is project or above; null unsets a key.",
+  description:
+    "A change to the project layer: only keys whose max_layer is project or above (and min_layer, if set, at or below); null unsets a key.",
   type: "object",
   additionalProperties: false,
   properties: {
@@ -18886,7 +18887,8 @@ const schema107 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsPatchForRole:1",
   title: "SettingsPatchForRole",
-  description: "A change to the role layer: only keys whose max_layer is role or above; null unsets a key.",
+  description:
+    "A change to the role layer: only keys whose max_layer is role or above (and min_layer, if set, at or below); null unsets a key.",
   type: "object",
   additionalProperties: false,
   properties: {
@@ -19853,7 +19855,8 @@ const schema112 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsPatchForSession:1",
   title: "SettingsPatchForSession",
-  description: "A change to the session layer: only keys whose max_layer is session or above; null unsets a key.",
+  description:
+    "A change to the session layer: only keys whose max_layer is session or above (and min_layer, if set, at or below); null unsets a key.",
   type: "object",
   additionalProperties: false,
   properties: {
@@ -20324,7 +20327,8 @@ const schema115 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsPatchForStage:1",
   title: "SettingsPatchForStage",
-  description: "A change to the stage layer: only keys whose max_layer is stage or above; null unsets a key.",
+  description:
+    "A change to the stage layer: only keys whose max_layer is stage or above (and min_layer, if set, at or below); null unsets a key.",
   type: "object",
   additionalProperties: false,
   properties: {
@@ -21291,7 +21295,8 @@ const schema120 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsPatchForUser:1",
   title: "SettingsPatchForUser",
-  description: "A change to the user layer: only keys whose max_layer is user or above; null unsets a key.",
+  description:
+    "A change to the user layer: only keys whose max_layer is user or above (and min_layer, if set, at or below); null unsets a key.",
   type: "object",
   additionalProperties: false,
   properties: {
@@ -21595,16 +21600,6 @@ const schema120 = {
     "auth.allow_token_in_sandbox.codex": { type: ["boolean", "null"] },
     "auth.allow_token_in_sandbox.agy": { type: ["boolean", "null"] },
     "decide.hosted.enabled": { type: ["boolean", "null"] },
-    "policy.widen.{ruleId}": {
-      type: "object",
-      "x-factory-map": { key: "^(?:[a-z][a-z0-9_-]{0,63})$" },
-      patternProperties: {
-        "^(?:[a-z][a-z0-9_-]{0,63})$": {
-          oneOf: [{ $ref: "urn:factory:settings:PolicyWidenDelta:1" }, { type: "null" }],
-        },
-      },
-      additionalProperties: false,
-    },
   },
 };
 function validate27(
@@ -27735,122 +27730,8 @@ function validate27(
         errors++;
       }
     }
-    if (data["policy.widen.{ruleId}"] !== undefined) {
-      let data137 = data["policy.widen.{ruleId}"];
-      if (data137 && typeof data137 == "object" && !Array.isArray(data137)) {
-        for (const key30 in data137) {
-          if (!pattern5.test(key30)) {
-            const err327 = {
-              instancePath: instancePath + "/policy.widen.{ruleId}",
-              schemaPath: "#/properties/policy.widen.%7BruleId%7D/additionalProperties",
-              keyword: "additionalProperties",
-              params: { additionalProperty: key30 },
-              message: "must NOT have additional properties",
-            };
-            if (vErrors === null) {
-              vErrors = [err327];
-            } else {
-              vErrors.push(err327);
-            }
-            errors++;
-          }
-        }
-        for (const key31 in data137) {
-          if (pattern5.test(key31)) {
-            let data138 = data137[key31];
-            const _errs358 = errors;
-            let valid93 = false;
-            let passing9 = null;
-            const _errs359 = errors;
-            if (
-              !validate22(data138, {
-                instancePath: instancePath + "/policy.widen.{ruleId}/" + key31.replace(/~/g, "~0").replace(/\//g, "~1"),
-                parentData: data137,
-                parentDataProperty: key31,
-                rootData,
-                dynamicAnchors,
-              })
-            ) {
-              vErrors = vErrors === null ? validate22.errors : vErrors.concat(validate22.errors);
-              errors = vErrors.length;
-            }
-            var _valid9 = _errs359 === errors;
-            if (_valid9) {
-              valid93 = true;
-              passing9 = 0;
-            }
-            const _errs360 = errors;
-            if (data138 !== null) {
-              const err328 = {
-                instancePath: instancePath + "/policy.widen.{ruleId}/" + key31.replace(/~/g, "~0").replace(/\//g, "~1"),
-                schemaPath:
-                  "#/properties/policy.widen.%7BruleId%7D/patternProperties/%5E(%3F%3A%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/oneOf/1/type",
-                keyword: "type",
-                params: { type: "null" },
-                message: "must be null",
-              };
-              if (vErrors === null) {
-                vErrors = [err328];
-              } else {
-                vErrors.push(err328);
-              }
-              errors++;
-            }
-            var _valid9 = _errs360 === errors;
-            if (_valid9 && valid93) {
-              valid93 = false;
-              passing9 = [passing9, 1];
-            } else {
-              if (_valid9) {
-                valid93 = true;
-                passing9 = 1;
-              }
-            }
-            if (!valid93) {
-              const err329 = {
-                instancePath: instancePath + "/policy.widen.{ruleId}/" + key31.replace(/~/g, "~0").replace(/\//g, "~1"),
-                schemaPath:
-                  "#/properties/policy.widen.%7BruleId%7D/patternProperties/%5E(%3F%3A%5Ba-z%5D%5Ba-z0-9_-%5D%7B0%2C63%7D)%24/oneOf",
-                keyword: "oneOf",
-                params: { passingSchemas: passing9 },
-                message: "must match exactly one schema in oneOf",
-              };
-              if (vErrors === null) {
-                vErrors = [err329];
-              } else {
-                vErrors.push(err329);
-              }
-              errors++;
-            } else {
-              errors = _errs358;
-              if (vErrors !== null) {
-                if (_errs358) {
-                  vErrors.length = _errs358;
-                } else {
-                  vErrors = null;
-                }
-              }
-            }
-          }
-        }
-      } else {
-        const err330 = {
-          instancePath: instancePath + "/policy.widen.{ruleId}",
-          schemaPath: "#/properties/policy.widen.%7BruleId%7D/type",
-          keyword: "type",
-          params: { type: "object" },
-          message: "must be object",
-        };
-        if (vErrors === null) {
-          vErrors = [err330];
-        } else {
-          vErrors.push(err330);
-        }
-        errors++;
-      }
-    }
   } else {
-    const err331 = {
+    const err327 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -27858,9 +27739,9 @@ function validate27(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err331];
+      vErrors = [err327];
     } else {
-      vErrors.push(err331);
+      vErrors.push(err327);
     }
     errors++;
   }
@@ -27868,12 +27749,13 @@ function validate27(
   return errors === 0;
 }
 validate27.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-export const validateSettingsPatchForWorkType = validate29;
+export const validateSettingsPatchForWorkType = validate28;
 const schema138 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsPatchForWorkType:1",
   title: "SettingsPatchForWorkType",
-  description: "A change to the work_type layer: only keys whose max_layer is work_type or above; null unsets a key.",
+  description:
+    "A change to the work_type layer: only keys whose max_layer is work_type or above (and min_layer, if set, at or below); null unsets a key.",
   type: "object",
   additionalProperties: false,
   properties: {
@@ -27915,14 +27797,14 @@ const schema138 = {
     },
   },
 };
-function validate29(
+function validate28(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:settings:SettingsPatchForWorkType:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate29.evaluated;
+  const evaluated0 = validate28.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -28831,11 +28713,11 @@ function validate29(
     }
     errors++;
   }
-  validate29.errors = vErrors;
+  validate28.errors = vErrors;
   return errors === 0;
 }
-validate29.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
-export const validateSettingsWriteCommand = validate30;
+validate28.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+export const validateSettingsWriteCommand = validate29;
 const schema143 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:settings:SettingsWriteCommand:1",
@@ -28954,14 +28836,14 @@ const schema144 = {
   pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$",
   "x-factory-brand": "CommandId",
 };
-function validate30(
+function validate29(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:settings:SettingsWriteCommand:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate30.evaluated;
+  const evaluated0 = validate29.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -30227,7 +30109,7 @@ function validate30(
           }
           if (data.patch !== undefined) {
             if (
-              !validate29(data.patch, {
+              !validate28(data.patch, {
                 instancePath: instancePath + "/patch",
                 parentData: data,
                 parentDataProperty: "patch",
@@ -30235,7 +30117,7 @@ function validate30(
                 dynamicAnchors,
               })
             ) {
-              vErrors = vErrors === null ? validate29.errors : vErrors.concat(validate29.errors);
+              vErrors = vErrors === null ? validate28.errors : vErrors.concat(validate28.errors);
               errors = vErrors.length;
             }
           }
@@ -31387,8 +31269,8 @@ function validate30(
     }
     errors++;
   }
-  validate30.errors = vErrors;
+  validate29.errors = vErrors;
   evaluated0.props = props0;
   return errors === 0;
 }
-validate30.evaluated = { dynamicProps: true, dynamicItems: false };
+validate29.evaluated = { dynamicProps: true, dynamicItems: false };

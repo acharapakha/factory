@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:Duration:1
+title: Duration
+description: >-
+  A duration in the compact settings form: a whole number and its unit (ms, s, m, h, d, mo). Wire fields
+  that hold a duration otherwise use integer milliseconds in a field named ...Ms.
+type: string
+pattern: ^[0-9]+(ms|s|m|h|d|mo)$

@@ -5,9 +5,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtures } from "./fixtures.ts";
 import { frozen } from "./frozen.ts";
-import { freshness } from "./generate.ts";
+import { freshness, settingsCheck } from "./generate.ts";
 import { profile } from "./profile.ts";
-import { settings } from "./settings.ts";
 
 /** One fault, printed as `<check> <rule> <file>: <what>. <fix>`. */
 export interface Finding {
@@ -63,7 +62,7 @@ const layout: Check = (root) => {
 export const CHECKS: ReadonlyMap<string, Check> = new Map<string, Check>([
   ["layout", layout],
   ["profile", profile],
-  ["settings", settings],
+  ["settings", settingsCheck],
   ["freshness", freshness],
   ["fixtures", fixtures],
   ["frozen", frozen],

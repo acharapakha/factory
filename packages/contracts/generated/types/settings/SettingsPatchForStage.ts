@@ -1,7 +1,7 @@
 import type { SettingsValues } from "./SettingsValues.ts";
 
 /**
- * A change to the stage layer: only keys whose max_layer is stage or above; null unsets a key.
+ * A change to the stage layer: only keys whose max_layer is stage or above (and min_layer, if set, at or below); null unsets a key.
  */
 export interface SettingsPatchForStage {
   "leases.max_wait_hold"?: SettingsValues["leases.max_wait_hold"] | null;

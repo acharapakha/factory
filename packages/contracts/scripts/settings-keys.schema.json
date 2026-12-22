@@ -82,6 +82,7 @@
         "default_source": { "enum": ["host", "user", "pack", "project"] },
         "merge": { "enum": ["override", "min", "restrict", "union_deny", "set_union_minus_deny"] },
         "max_layer": { "enum": ["machine", "user", "project", "work_type", "role", "stage", "session"] },
+        "min_layer": { "enum": ["machine", "user", "project", "work_type", "role", "stage", "session"] },
         "machine_settable": { "type": "boolean" },
         "widen_gate": { "enum": ["none", "t3", "t3_citation"] },
         "apply": {

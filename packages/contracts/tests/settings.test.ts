@@ -1,10 +1,10 @@
 // The settings catalogue: its checks through the contracts CLI, and the generated settings types and
-// validators through the package entry. Each case below is fed to both outputs, the typecheck (an
-// expected type error is marked) and the generated validator, so the two cannot drift apart.
+// validators through the package entry. A value the typecheck must reject is the value of an invalid
+// fixture, which the fixtures gate proves the generated validator rejects: one case, both outputs.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import {
@@ -13,10 +13,10 @@ import {
   type SettingsPatchForMachine,
   type SettingsPatchForProject,
   type SettingsPatchForStage,
+  type SettingsPatchForUser,
   settingsKeyMeta,
   validatePolicyWidenDelta,
   validateSettingsPatchForMachine,
-  validateSettingsPatchForProject,
   validateSettingsPatchForStage,
   type WidenablePolicyKey,
 } from "../src/index.ts";
@@ -24,13 +24,26 @@ import {
 const PACKAGE = resolve(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "scripts", "cli.ts");
 const NEGATIVE = join(PACKAGE, "fixtures", "negative", "settings");
+const INVALID = join(PACKAGE, "fixtures", "invalid", "settings");
+
+function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** The value of fixtures/invalid/settings/<schema>/<name>.json, which the gate requires the schema to reject. */
+function rejected(schema: string, name: string): unknown {
+  const parsed: unknown = JSON.parse(readFileSync(join(INVALID, schema, `${name}.json`), "utf8"));
+  assert.ok(isRecord(parsed) && parsed.rejectedBy === "schema", `${schema}/${name}`);
+  return parsed.value;
+}
 
 function rules(root: string): { code: number | null; rules: string[] } {
   const r = spawnSync(process.execPath, [CLI, "check", "--only", "settings", "--root", root, "--json"], {
     encoding: "utf8",
   });
-  const parsed: { findings: { rule: string }[] } = JSON.parse(r.stdout);
-  return { code: r.status, rules: parsed.findings.map((f) => f.rule) };
+  const parsed: unknown = JSON.parse(r.stdout);
+  assert.ok(isRecord(parsed) && Array.isArray(parsed.findings), r.stdout);
+  return { code: r.status, rules: parsed.findings.map((f: unknown) => (isRecord(f) ? String(f.rule) : "")) };
 }
 
 // Why: each catalogue rule (§13.4 and the load rules) fails its own fixture, alone, so a rule that never
@@ -43,6 +56,7 @@ test("each settings rule fails its own fixture and nothing else", () => {
     "default-form",
     "default-type",
     "key-unique",
+    "layer-range",
     "meta-schema",
     "parse",
     "pattern-invalid",
@@ -56,8 +70,9 @@ test("each settings rule fails its own fixture and nothing else", () => {
   }
 });
 
-// Why: two of the design's write failures ("layer above max_layer", "policy key at machine") must be
-// type errors and validator rejections alike; a patch the type accepts must pass the validator.
+// Why: the design's write failures ("layer above max_layer", "policy key at machine", a widening below
+// project) must be type errors and validator rejections alike; a patch the type accepts must pass the
+// validator.
 test("the patch types and the patch validators accept and reject the same patches", () => {
   const machine: SettingsPatchForMachine = {
     "machine.parallelism.max_sessions": 20,
@@ -68,15 +83,21 @@ test("the patch types and the patch validators accept and reject the same patche
 
   // @ts-expect-error a policy key is not settable at the machine layer
   const policyAtMachine: SettingsPatchForMachine = { "policy.preset": "observe" };
-  assert.equal(validateSettingsPatchForMachine(policyAtMachine), false);
+  assert.deepEqual(policyAtMachine, rejected("SettingsPatchForMachine", "policy-key"));
 
   // @ts-expect-error items.max_lineage_depth has max_layer project, below stage
   const aboveMaxLayer: SettingsPatchForStage = { "items.max_lineage_depth": 5 };
-  assert.equal(validateSettingsPatchForStage(aboveMaxLayer), false);
+  assert.deepEqual(aboveMaxLayer, rejected("SettingsPatchForStage", "above-max-layer"));
 
   // @ts-expect-error the value is not one of the key's members
   const wrongValue: SettingsPatchForProject = { "research.sensitive_web": "anything" };
-  assert.equal(validateSettingsPatchForProject(wrongValue), false);
+  assert.deepEqual(wrongValue, rejected("SettingsPatchForProject", "wrong-type"));
+
+  const widening = rejected("SettingsPatchForUser", "widen-below-project");
+  assert.ok(isRecord(widening));
+  // @ts-expect-error policy.widen.{ruleId} has min_layer project: only a project widens
+  const widenAtUser: SettingsPatchForUser = { "policy.widen.{ruleId}": widening["policy.widen.{ruleId}"] };
+  assert.deepEqual(widenAtUser, widening);
 
   const byLayer: SettingsPatchFor<"stage"> = { "leases.max_wait_hold": "2h" };
   assert.equal(validateSettingsPatchForStage(byLayer), true);
@@ -97,11 +118,15 @@ test("PolicyWidenDelta types its values by the target key", () => {
 
   // @ts-expect-error toValue has the type of research.release.max_bytes, not of research.sensitive_web
   const mistyped: PolicyWidenDelta = { ...delta, toValue: 5000 };
-  assert.equal(validatePolicyWidenDelta(mistyped), false);
+  const otherValue = rejected("PolicyWidenDelta", "value-of-other-key");
+  assert.ok(isRecord(otherValue));
+  assert.deepEqual([mistyped.targetKey, mistyped.toValue], [otherValue.targetKey, otherValue.toValue]);
 
   // @ts-expect-error policy.hard_deny is not widenable
   const notWidenable: WidenablePolicyKey = "policy.hard_deny";
-  assert.equal(validatePolicyWidenDelta({ ...delta, targetKey: notWidenable }), false);
+  const other = rejected("PolicyWidenDelta", "not-widenable");
+  assert.ok(isRecord(other));
+  assert.equal(notWidenable, other.targetKey);
 });
 
 // Why: these attributes are design decisions the generated metadata must carry exactly; a slip would
@@ -114,5 +139,6 @@ test("the key metadata carries the design's gates and apply points", () => {
   });
   assert.equal(settingsKeyMeta["policy.cache_max_age"].maxLayer, "user");
   assert.equal(settingsKeyMeta["policy.widen.{ruleId}"].machineSettable, false);
+  assert.equal(settingsKeyMeta["policy.widen.{ruleId}"].minLayer, "project");
   assert.equal(settingsKeyMeta["auth.allow_token_in_sandbox.claude"].widenGate, "t3_citation");
 });

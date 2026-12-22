@@ -22,7 +22,8 @@ import { compile } from "json-schema-to-typescript";
 import type { Finding } from "./checks.ts";
 import { ANNOTATIONS, FORMATS, isTemplate, lintSchemas } from "./profile.ts";
 import { type Authored, isObject, type JsonObject, loadSchemas, mapSchema, parseId } from "./schemas.ts";
-import { loadSettings, settingsIds } from "./settings.ts";
+import { loadSettings, settingsBlocked } from "./settings.ts";
+import { KEYS_FILE, settingsIds } from "./settings-ids.ts";
 
 // Ajv's standalone module is CommonJS: its module.exports is the function, and `.default` points at it too.
 const standalone = standaloneModule.default;
@@ -444,7 +445,8 @@ export function lintedSchemas(root: string): {
   readonly files: ReadonlyMap<string, string>;
   /** Profile findings. */
   readonly count: number;
-  /** Settings catalogue findings, counted only once the profile is clean. */
+  /** Settings catalogue findings, checked only once the profile is clean. */
+  readonly settingsFindings: readonly Finding[];
   readonly settingsCount: number;
 } {
   const loaded = loadSchemas(root);
@@ -455,8 +457,16 @@ export function lintedSchemas(root: string): {
     schemas: count + settingsCount === 0 ? [...loaded.schemas, ...(settings?.schemas ?? [])] : undefined,
     files: settings?.files ?? new Map(),
     count,
+    settingsFindings: settings?.findings ?? [],
     settingsCount,
   };
+}
+
+/** The `settings` check: the catalogue rules over settings/keys.yaml, run once the authored schemas lint clean. */
+export function settingsCheck(root: string): readonly Finding[] {
+  if (!existsSync(join(root, KEYS_FILE))) return [];
+  const r = lintedSchemas(root);
+  return r.count > 0 ? [settingsBlocked()] : r.settingsFindings;
 }
 
 /** Every generated file, formatted, keyed by its path under generated/; `extra` is added as given. */

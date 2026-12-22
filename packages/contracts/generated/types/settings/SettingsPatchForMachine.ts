@@ -1,7 +1,7 @@
 import type { SettingsValues } from "./SettingsValues.ts";
 
 /**
- * A change to the machine layer: only keys whose max_layer is machine or above, and no policy key; null unsets a key.
+ * A change to the machine layer: only keys whose max_layer is machine or above (and min_layer, if set, at or below), and no policy key; null unsets a key.
  */
 export interface SettingsPatchForMachine {
   "project.skills.follow"?: SettingsValues["project.skills.follow"] | null;

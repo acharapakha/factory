@@ -4,21 +4,13 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Ajv2020 } from "ajv/dist/2020.js";
+import { Ajv2020, type ValidateFunction } from "ajv/dist/2020.js";
 import { parseDocument, visit } from "yaml";
 import formats from "../src/formats.ts";
 import type { Finding } from "./checks.ts";
-import { expand } from "./generate.ts";
-import { ANNOTATIONS, DIALECT, lintSchemas, MAX_SAFE } from "./profile.ts";
-import { type Authored, isJson, type Json, type JsonObject, loadSchemas, parseId } from "./schemas.ts";
-
-/** Where the catalogue lives, relative to the package root. */
-export const KEYS_FILE = "settings/keys.yaml";
-
-/** All layers, lowest first; `defaults` is layer 1 and is written only by release promotion. */
-const LAYERS = ["defaults", "machine", "user", "project", "work_type", "role", "stage", "session"] as const;
-type Layer = (typeof LAYERS)[number];
-const WRITABLE = LAYERS.slice(1);
+import { ANNOTATIONS, DIALECT, MAX_SAFE } from "./profile.ts";
+import { type Authored, isJson, type Json, type JsonObject, parseId } from "./schemas.ts";
+import { KEYS_FILE, LAYERS, type Layer, patchName, settingsIds, urn, WRITABLE } from "./settings-ids.ts";
 
 const APPLY_POINTS = [
   "immediate",
@@ -33,33 +25,7 @@ const APPLY_POINTS = [
 const MERGES = ["override", "min", "restrict", "union_deny", "set_union_minus_deny"] as const;
 const GATES = ["none", "t3", "t3_citation"] as const;
 
-/** The names the generator gives the settings schemas it writes; known to the profile while keys.yaml exists. */
-const GENERATED = [
-  "SettingsLayer",
-  "SettingsApplyPoint",
-  "SettingsKey",
-  "SettingsValues",
-  ...WRITABLE.map(patchName),
-  "SettingsKeyProvenance",
-  "SettingsProvenance",
-  "PolicyWidenDelta",
-  "SettingsWriteCommand",
-] as const;
-
-const urn = (name: string): string => `urn:factory:settings:${name}:1`;
 const DURATION = "urn:factory:common:Duration:1";
-
-function patchName(layer: Layer): string {
-  return `SettingsPatchFor${layer
-    .split("_")
-    .map((w) => `${w.charAt(0).toUpperCase()}${w.slice(1)}`)
-    .join("")}`;
-}
-
-/** The schema IDs the generator writes for a package root, empty when it has no catalogue. */
-export function settingsIds(root: string): ReadonlySet<string> {
-  return new Set(existsSync(join(root, KEYS_FILE)) ? GENERATED.map(urn) : []);
-}
 
 // ---------- the catalogue, as the meta-schema guarantees it ----------
 
@@ -95,6 +61,7 @@ interface KeyEntry {
   readonly default_source?: string;
   readonly merge: (typeof MERGES)[number];
   readonly max_layer: Exclude<Layer, "defaults">;
+  readonly min_layer?: Exclude<Layer, "defaults">;
   readonly machine_settable: boolean;
   readonly widen_gate: (typeof GATES)[number];
   readonly apply: Apply;
@@ -108,12 +75,16 @@ interface Catalogue {
   readonly keys: readonly KeyEntry[];
 }
 
-const metaSchema = (() => {
-  const ajv = new Ajv2020({ allErrors: true, strict: false });
-  return ajv.compile<Catalogue>(
+// Catalogue and KeyEntry mirror scripts/settings-keys.schema.json: change them together. The
+// constraint test and the negative fixtures fail if the two drift on a rule the checks rely on.
+let compiledMeta: ValidateFunction<Catalogue> | undefined;
+/** The meta-schema check, compiled on first use. */
+function metaSchema(): ValidateFunction<Catalogue> {
+  compiledMeta ??= new Ajv2020({ allErrors: true, strict: false }).compile<Catalogue>(
     JSON.parse(readFileSync(join(import.meta.dirname, "settings-keys.schema.json"), "utf8")),
   );
-})();
+  return compiledMeta;
+}
 
 // ---------- resolved keys ----------
 
@@ -385,12 +356,22 @@ function checkEntry(e: KeyEntry, catalogue: Catalogue, out: Finding[]): void {
       ),
     );
   }
-  if (e.group === "policy" && e.machine_settable) {
+  if ((e.group === "policy" || e.key.startsWith("policy.")) && e.machine_settable) {
     out.push(
       finding(
         "policy-machine",
-        `${e.key} is in the policy group but machine_settable is true`,
+        `${e.key} is a policy key (policy group or policy.* name) but machine_settable is true`,
         "Every policy key has machine_settable: false",
+      ),
+    );
+  }
+
+  if (e.min_layer !== undefined && rank(e.min_layer) > rank(e.max_layer)) {
+    out.push(
+      finding(
+        "layer-range",
+        `${e.key} has min_layer ${e.min_layer} above its max_layer ${e.max_layer}`,
+        "Set min_layer at or below max_layer",
       ),
     );
   }
@@ -554,12 +535,15 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
   );
   for (const layer of WRITABLE) {
     const members = keys.filter(
-      (k) => rank(k.entry.max_layer) >= rank(layer) && (layer !== "machine" || k.entry.machine_settable),
+      (k) =>
+        rank(k.entry.max_layer) >= rank(layer) &&
+        rank(k.entry.min_layer ?? "machine") <= rank(layer) &&
+        (layer !== "machine" || k.entry.machine_settable),
     );
     out.push({
       ...record(
         patchName(layer),
-        `A change to the ${layer} layer: only keys whose max_layer is ${layer} or above${layer === "machine" ? ", and no policy key" : ""}; null unsets a key.`,
+        `A change to the ${layer} layer: only keys whose max_layer is ${layer} or above (and min_layer, if set, at or below)${layer === "machine" ? ", and no policy key" : ""}; null unsets a key.`,
         members,
         keyed(patchValue),
         patchTs,
@@ -684,6 +668,7 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
         : `{ tighten: ${pts(a.tighten)}${a.loosen === undefined ? "" : `, loosen: ${pts(a.loosen)}`} }`;
     return (
       `  ${lit(k.name)}: { merge: ${lit(k.entry.merge)}, maxLayer: ${lit(k.entry.max_layer)}, ` +
+      (k.entry.min_layer === undefined ? "" : `minLayer: ${lit(k.entry.min_layer)}, `) +
       `widenGate: ${lit(k.entry.widen_gate)}, machineSettable: ${k.entry.machine_settable}, apply: ${apply} },\n`
     );
   };
@@ -713,6 +698,8 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
     "export interface SettingsKeyMeta {\n" +
     `  readonly merge: ${MERGES.map(lit).join(" | ")};\n` +
     "  readonly maxLayer: WritableSettingsLayer;\n" +
+    "  /** The lowest layer that may set the key, when not every layer up to maxLayer may. */\n" +
+    "  readonly minLayer?: WritableSettingsLayer;\n" +
     `  readonly widenGate: ${GATES.map(lit).join(" | ")};\n` +
     "  readonly machineSettable: boolean;\n" +
     "  /** Ordered keys apply a tightening and a loosening at their own points; union_deny only tightens. */\n" +
@@ -761,8 +748,8 @@ function readCatalogue(root: string): Catalogue | Finding {
   });
   if (aliased) return finding("parse", "the YAML uses an alias (*name)", "Write the value out in full");
   const parsed: unknown = doc.toJS();
-  if (!isJson(parsed) || !metaSchema(parsed)) {
-    const first = metaSchema.errors?.[0];
+  if (!isJson(parsed) || !metaSchema()(parsed)) {
+    const first = metaSchema().errors?.[0];
     return finding(
       "meta-schema",
       `${first?.instancePath || "the root"} ${first?.message ?? "is not plain JSON"}`,
@@ -813,7 +800,14 @@ export function loadSettings(root: string, published: readonly Authored[]): Sett
   for (const c of catalogue.constraints ?? []) {
     const [a, b] = [byName.get(c.key), byName.get(c.at_least)];
     const [ma, mb] = [durationMs(a?.default), durationMs(b?.default)];
-    if (a === undefined || b === undefined || a.entry.type !== "duration" || b.entry.type !== "duration") {
+    if (
+      a === undefined ||
+      b === undefined ||
+      a.mapKey !== undefined ||
+      b.mapKey !== undefined ||
+      a.entry.type !== "duration" ||
+      b.entry.type !== "duration"
+    ) {
       out.push(
         finding(
           "constraint",
@@ -873,18 +867,11 @@ export function loadSettings(root: string, published: readonly Authored[]): Sett
   return { schemas: authored, files, findings: [] };
 }
 
-/** The `settings` check: the §13.4 rules over settings/keys.yaml, run once the authored schemas lint clean. */
-export function settings(root: string): readonly Finding[] {
-  if (!existsSync(join(root, KEYS_FILE))) return [];
-  const loaded = loadSchemas(root);
-  if (loaded.findings.length + lintSchemas(loaded.schemas, settingsIds(root)).length > 0) {
-    return [
-      finding(
-        "blocked",
-        "the catalogue cannot be checked while the profile has findings",
-        "Fix the profile findings first",
-      ),
-    ];
-  }
-  return loadSettings(root, expand(loaded.schemas)).findings;
+/** The finding the `settings` check gives while the profile has findings. */
+export function settingsBlocked(): Finding {
+  return finding(
+    "blocked",
+    "the catalogue cannot be checked while the profile has findings",
+    "Fix the profile findings first",
+  );
 }

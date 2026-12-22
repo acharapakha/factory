@@ -1,7 +1,7 @@
 import type { SettingsValues } from "./SettingsValues.ts";
 
 /**
- * A change to the session layer: only keys whose max_layer is session or above; null unsets a key.
+ * A change to the session layer: only keys whose max_layer is session or above (and min_layer, if set, at or below); null unsets a key.
  */
 export interface SettingsPatchForSession {
   "poc.time_box"?: SettingsValues["poc.time_box"] | null;

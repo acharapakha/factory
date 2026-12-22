@@ -1,0 +1,22 @@
+params:
+  id: { pattern: "[a-z]+" }
+constraints:
+  - { key: "a.hold.{id}", at_least: a.horizon }
+keys:
+  - key: a.horizon
+    group: releases
+    type: duration
+    default: 7d
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: a.hold.{id}
+    group: operations
+    type: duration
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch

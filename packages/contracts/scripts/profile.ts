@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import type { Finding } from "./checks.ts";
 import { type Authored, isObject, type JsonObject, loadSchemas, parseId, subschemas } from "./schemas.ts";
-import { settingsIds } from "./settings.ts";
+import { settingsIds } from "./settings-ids.ts";
 
 export const DIALECT = "https://json-schema.org/draft/2020-12/schema";
 

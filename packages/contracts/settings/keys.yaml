@@ -17,7 +17,8 @@
 # - apply: ordered keys (min, restrict) give { tighten, loosen }; union_deny gives { tighten } (entries
 #   are never removed); unordered keys give one apply point.
 # - widenable: a policy key that a project may widen through policy.widen.{ruleId}.
-# - pending: proposed here and not yet in the design catalogue.
+# - min_layer: optional floor; only layers from min_layer up to max_layer may set the key.
+# - pending: a proposed key, not yet confirmed; documentation only, nothing reads it.
 
 params:
   provider: { members: [claude, codex, agy] }
@@ -1109,6 +1110,7 @@ keys:
     type: { ref: urn:factory:settings:PolicyWidenDelta:1 }
     merge: override
     max_layer: project
+    min_layer: project
     machine_settable: false
     widen_gate: t3_citation
     apply: next_session

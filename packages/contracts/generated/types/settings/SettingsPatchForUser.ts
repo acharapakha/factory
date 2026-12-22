@@ -1,7 +1,7 @@
 import type { SettingsValues } from "./SettingsValues.ts";
 
 /**
- * A change to the user layer: only keys whose max_layer is user or above; null unsets a key.
+ * A change to the user layer: only keys whose max_layer is user or above (and min_layer, if set, at or below); null unsets a key.
  */
 export interface SettingsPatchForUser {
   "project.skills.follow"?: SettingsValues["project.skills.follow"] | null;
@@ -93,5 +93,4 @@ export interface SettingsPatchForUser {
   "auth.allow_token_in_sandbox.codex"?: SettingsValues["auth.allow_token_in_sandbox.codex"] | null;
   "auth.allow_token_in_sandbox.agy"?: SettingsValues["auth.allow_token_in_sandbox.agy"] | null;
   "decide.hosted.enabled"?: SettingsValues["decide.hosted.enabled"] | null;
-  "policy.widen.{ruleId}"?: { [key: string]: SettingsValues["policy.widen.{ruleId}"][string] | null };
 }

@@ -1,7 +1,7 @@
 import type { SettingsValues } from "./SettingsValues.ts";
 
 /**
- * A change to the role layer: only keys whose max_layer is role or above; null unsets a key.
+ * A change to the role layer: only keys whose max_layer is role or above (and min_layer, if set, at or below); null unsets a key.
  */
 export interface SettingsPatchForRole {
   "leases.max_wait_hold"?: SettingsValues["leases.max_wait_hold"] | null;

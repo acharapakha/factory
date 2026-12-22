@@ -1,7 +1,7 @@
 import type { SettingsValues } from "./SettingsValues.ts";
 
 /**
- * A change to the project layer: only keys whose max_layer is project or above; null unsets a key.
+ * A change to the project layer: only keys whose max_layer is project or above (and min_layer, if set, at or below); null unsets a key.
  */
 export interface SettingsPatchForProject {
   "project.skills.follow"?: SettingsValues["project.skills.follow"] | null;
