@@ -5,7 +5,8 @@ $comment: "lifecycle: draft."
 description: >-
   The stored turn outcome, committed question message IDs, ordered check-in occurrences and any accepted task result of this
   checkpoint. Control resolves them from stored facts and preserves the completed turn's
-  failureObservations so the workflow can count repeated failures after commit.
+  failureObservations so the workflow can count repeated failures after commit. Only an
+  approval_requested outcome carries the required approvalId.
 type: object
 additionalProperties: false
 required: [logicalTurn, checkpointId, turnOutcome, askIds, checkIns, failureObservations]
@@ -13,6 +14,7 @@ properties:
   logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
   checkpointId: { $ref: "urn:factory:common:Id:1" }
   turnOutcome: { type: string, enum: [continue, waiting_for, approval_requested, result] }
+  approvalId: { $ref: "urn:factory:common:Id:1" }
   askIds: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
   checkIns: { type: array, items: { $ref: "urn:factory:check-in:CheckInOccurrence:1" } }
   failureObservations: { $ref: "urn:factory:session:FailureObservations:1" }

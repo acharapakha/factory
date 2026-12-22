@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:intake:SubmitIntake:1
+title: SubmitIntake
+$comment: "lifecycle: draft."
+description: The project binding resolves the ticket reference and supplies the ticket content.
+type: object
+additionalProperties: false
+required: [ticketRef]
+properties:
+  ticketRef: { $ref: "urn:factory:common:Id:1" }
+  workType: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }

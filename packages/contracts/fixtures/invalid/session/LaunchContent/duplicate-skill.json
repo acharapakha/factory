@@ -1,0 +1,19 @@
+{
+  "value": {
+    "model": "model-a",
+    "effort": "medium",
+    "sandboxImageDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "skills": [
+      {
+        "skillId": "review",
+        "digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      },
+      {
+        "skillId": "review",
+        "digest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+    ],
+    "rules": "Run the project checks."
+  },
+  "rejectedBy": "keys-distinct"
+}

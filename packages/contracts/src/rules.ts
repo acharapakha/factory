@@ -105,6 +105,7 @@ export const RULES = [
   "slot-grant",
   "turn-adoption",
   "turn-journal",
+  "turn-approval",
   "turn-result",
   "turn-wait",
   "signal-identity",
@@ -1258,6 +1259,8 @@ function keySpecs(node: Readonly<Record<string, unknown>>, path: string, schemaI
   if (Array.isArray(node.totalsByCurrency)) {
     specs.push(["totalsByCurrency", ["total.currency", "measurementQuality"]]);
   }
+  if (path === "" && schemaId === "urn:factory:session:LaunchContent:1") specs.push(["skills", ["skillId"]]);
+  if (path === "" && schemaId === "urn:factory:session:TurnContent:1") specs.push(["messages", ["deliveryId"]]);
   if (Array.isArray(node.quantitiesByUnit)) specs.push(["quantitiesByUnit", ["unit", "measurementQuality"]]);
   if (node.rootItemId !== undefined && Array.isArray(node.byItem)) {
     specs.push(["byItem", ["itemId"]]);
@@ -3029,6 +3032,12 @@ function sessionRules(node: Readonly<Record<string, unknown>>, schemaId: string 
     case "urn:factory:session:CommittedTurn:1": {
       if (!Array.isArray(node.checkIns) || !isRecord(node.logicalTurn)) break;
       const out: RuleViolation[] = [];
+      if ((node.turnOutcome === "approval_requested") !== (node.approvalId !== undefined))
+        out.push({
+          rule: "turn-approval",
+          path: "/approvalId",
+          what: "approvalId is required exactly for an approval request",
+        });
       if ((node.turnOutcome === "result") !== (node.resultRef !== undefined))
         out.push({ rule: "turn-result", path: "/resultRef", what: "resultRef is required exactly for a result" });
       if (node.turnOutcome === "waiting_for" && Array.isArray(node.askIds) && !node.askIds.length)

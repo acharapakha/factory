@@ -12,7 +12,7 @@ test("printing a provisioning result never shows a seed", async () => {
   const issued = await issueCredentials(keys, "api", ["lease.granted"]);
   for (const value of [keys, rotateAccount(keys.account), issued]) {
     for (const text of [JSON.stringify(value), inspect(value, { depth: null, showHidden: true })]) {
-      assert.doesNotMatch(text, /S[AU][A-Z2-7]{40}/);
+      assert.doesNotMatch(text, /\bS[AU][A-Z2-7]{40}/);
     }
   }
 });

@@ -33,6 +33,7 @@ import type {
   SpendRollup,
   StopWork,
   SubmitApprovalDecision,
+  SubmitIntake,
   SubmitSteer,
   UpdateMachineSettings,
   UpdateProjectSettings,
@@ -71,6 +72,7 @@ import {
   validateIssueApprovalChallenge,
   validateWithdrawApproval,
 } from "../generated/validators/human-desk.js";
+import { validateSubmitIntake } from "../generated/validators/intake.js";
 import {
   validateCapabilities,
   validateCreateProjectRequest,
@@ -153,6 +155,35 @@ export function createClient(options: ClientOptions) {
         undefined,
         undefined,
         { schemaId: "urn:factory:projects:ProjectCapabilities:1" },
+      );
+    },
+    async submitIntake(body: Command<SubmitIntake, "urn:factory:intake:SubmitIntake:1">, call?: CallOptions) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:intake:SubmitIntake:1" ||
+        !validateSubmitIntake(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/intakes`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "SubmitIntake",
+        body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async getWorkStatus(id: string, call?: CallOptions) {

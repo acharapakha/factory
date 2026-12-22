@@ -9,6 +9,7 @@
     "turnOutcome": "approval_requested",
     "askIds": [],
     "failureObservations": [],
-    "checkIns": []
+    "checkIns": [],
+    "approvalId": "approval-1"
   }
 }

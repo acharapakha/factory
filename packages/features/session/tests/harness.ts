@@ -14,6 +14,7 @@ import { bundleWorkflowCode, Worker, type WorkflowBundleWithSourceMap } from "@t
 
 export const at = "2026-01-01T00:00:00.000Z";
 const digest: wire.Digest = `sha256:${"a".repeat(64)}`;
+export const turnContentDigest: wire.Digest = `sha256:${"b".repeat(64)}`;
 const labels = { sensitive: false, untrusted: false, uSources: [], sSources: [] };
 export const projectId = "p-1";
 const scope = { projectId, itemId: "item", traversalId: "stage" };
@@ -148,6 +149,7 @@ export function fixture(runId: string = crypto.randomUUID()) {
         ...fence,
         provider,
         assemblyDigest: digest,
+        launchContentDigest: digest,
         authorityCeilingRef: "ceiling",
       };
     },
@@ -159,7 +161,8 @@ export function fixture(runId: string = crypto.randomUUID()) {
       credentialIsolationEvidenceRef: "proof",
       adapterVersion: "v1",
       cliVersion: "v1",
-      cliImageDigest: digest,
+      cliDigest: digest,
+      sandboxImageDigest: digest,
       tokenHash: digest,
       nativeResume: true,
     }),
@@ -191,6 +194,7 @@ export function fixture(runId: string = crypto.randomUUID()) {
       batchId,
       objectiveRef: objective,
       possiblySeen: false,
+      turnContentDigest,
       stripped: false,
       refused: [],
     }),

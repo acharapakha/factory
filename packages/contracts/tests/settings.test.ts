@@ -1,4 +1,4 @@
-// The settings catalogue: its checks through the contracts CLI, and the generated settings types and
+// The settings catalogue: its checks directly and through the contracts CLI, and the generated settings types and
 // validators through the package entry. A value the typecheck must reject is the value of an invalid
 // fixture, which the fixtures gate proves the generated validator rejects: one case, both outputs.
 
@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { settingsCheck } from "../scripts/generate.ts";
 import {
   compareDurations,
   compareSettings,
@@ -97,8 +98,14 @@ test("each settings rule fails its own fixture and nothing else", () => {
     "template-params",
     "widenable",
   ]);
+  assert.deepEqual(rules(join(NEGATIVE, "parse")), { code: 1, rules: ["parse"] });
   for (const dir of dirs) {
-    assert.deepEqual(rules(join(NEGATIVE, dir)), { code: 1, rules: [dir.split(".")[0]] }, dir);
+    const found = settingsCheck(join(NEGATIVE, dir));
+    assert.deepEqual(
+      found.map((f) => [f.check, f.rule]),
+      [["settings", dir.split(".")[0]]],
+      dir,
+    );
   }
 });
 
