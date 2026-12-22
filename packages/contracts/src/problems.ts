@@ -40,6 +40,7 @@ export const HTTP_STATUS = {
   PRIVILEGED_KEY_UNCITED: 403,
   SETTINGS_VALIDATION_FAILED: 400,
   EMPTY_ACTIVE_BINDING: 409,
+  UNVERIFIED_CLOSING_EVIDENCE: 422,
   rate_limited: 429,
 } as const satisfies Readonly<Record<KnownProblemCode, number>>;
 

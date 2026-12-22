@@ -50,7 +50,17 @@ function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
 /** A copy of the package files the temporal and freshness checks read. */
 function copyOfPackage(): string {
   const dir = mkdtempSync(join(tmpdir(), "contracts-temporal-"));
-  for (const part of ["package.json", "schemas", "settings", "generated", "events", "mcp", "temporal", "documents"]) {
+  for (const part of [
+    "package.json",
+    "schemas",
+    "settings",
+    "generated",
+    "events",
+    "mcp",
+    "http",
+    "temporal",
+    "documents",
+  ]) {
     cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
   }
   return dir;
@@ -104,6 +114,7 @@ interface CatalogueDeclaration {
 }
 
 interface Catalogue {
+  readonly pending: readonly string[];
   readonly version: number;
   readonly schemas: Readonly<Record<string, CatalogueSchema>>;
   readonly declarations: readonly CatalogueDeclaration[];
@@ -135,6 +146,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "none",
   },
   {
+    id: "context.recordSummary.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["session.RunWorkflow"],
+    identity: "requestIdentity",
+  },
+  {
     id: "effect.dispatch.v1",
     kind: "activity",
     execution: "control",
@@ -145,12 +163,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     id: "effect.probe.v1",
     kind: "activity",
     execution: "control",
-    callers: [
-      "pipeline.WorkItemWorkflow",
-      "humanDesk.HumanStepWorkflow",
-      "promotion.PromotionWorkflow",
-      "recovery.ReconcileWorkflow",
-    ],
+    callers: ["pipeline.WorkItemWorkflow", "promotion.PromotionWorkflow", "recovery.ReconcileWorkflow"],
     identity: "stepKey",
   },
   {
@@ -198,19 +211,52 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["humanDesk.HumanStepWorkflow"],
-    identity: "stepKey",
+    identity: "stepNoticeSeq",
   },
   {
     id: "humanDesk.observeStep.v1",
     kind: "activity",
     execution: "control",
     callers: ["humanDesk.HumanStepWorkflow"],
+    identity: "stepObservationSeq",
+  },
+  {
+    id: "humanDesk.openStep.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["humanDesk.HumanStepWorkflow"],
     identity: "stepKey",
+  },
+  {
+    id: "humanDesk.recordStep.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["humanDesk.HumanStepWorkflow"],
+    identity: "workflowEffectSeq",
   },
   {
     id: "humanDesk.reportReceived.v1",
     kind: "signal",
     callers: ["humanDesk.dispatcher"],
+    identity: "stepKey",
+  },
+  {
+    id: "humanDesk.requestStep.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "commandId",
+  },
+  {
+    id: "humanDesk.stepCancelled.v1",
+    kind: "signal",
+    callers: ["humanDesk.dispatcher"],
+    identity: "stepKey",
+  },
+  {
+    id: "humanDesk.stepWithdrawn.v1",
+    kind: "signal",
+    callers: ["pipeline.WorkItemWorkflow"],
     identity: "stepKey",
   },
   {
@@ -238,14 +284,14 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     id: "lease.acquire.v1",
     kind: "activity",
     execution: "control",
-    callers: ["session.RunWorkflow", "humanDesk.HumanStepWorkflow"],
+    callers: ["pipeline.WorkItemWorkflow"],
     identity: "requestIdentity",
   },
   {
     id: "lease.release.v1",
     kind: "activity",
     execution: "control",
-    callers: ["session.RunWorkflow", "humanDesk.HumanStepWorkflow"],
+    callers: ["pipeline.WorkItemWorkflow"],
     identity: "none",
   },
   {
@@ -283,10 +329,34 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "operationKey",
   },
   {
+    id: "pipeline.humanStepClosed.v1",
+    kind: "signal",
+    callers: ["humanDesk.dispatcher"],
+    identity: "stepKey",
+  },
+  {
+    id: "pipeline.humanStepRequested.v1",
+    kind: "signal",
+    callers: ["humanDesk.dispatcher"],
+    identity: "stepKey",
+  },
+  {
     id: "pipeline.intakeReceived.v1",
     kind: "signal",
     callers: ["intake.dispatcher"],
     identity: "commandId",
+  },
+  {
+    id: "pipeline.leaseDenied.v1",
+    kind: "signal",
+    callers: ["resources.dispatcher"],
+    identity: "requestIdentity",
+  },
+  {
+    id: "pipeline.leaseGranted.v1",
+    kind: "signal",
+    callers: ["resources.dispatcher"],
+    identity: "requestIdentity",
   },
   {
     id: "pipeline.linkedOutcome.v1",
@@ -680,7 +750,14 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
  * on their input schema unless the operation admits a caller-identified entity whose own ID is the retry key,
  * stated here with its reason and verified against the input schema.
  */
-const STATED_REQUEST_IDENTITY_FIELDS: Readonly<Record<string, { readonly field: string; readonly reason: string }>> = {
+const STATED_REQUEST_IDENTITY_FIELDS: Readonly<
+  Record<string, { readonly field: string; readonly ref?: string; readonly reason: string }>
+> = {
+  "context.recordSummary.v1": {
+    field: "runId",
+    ref: "urn:factory:common:RunId:1",
+    reason: "RecordSummaryRequest uses runId so repeated summary calls for the same run return the stored summary",
+  },
   "intake.admitLinked.v1": {
     field: "intakeId",
     reason: "LinkedIntakeRequest carries the caller-allocated intakeId that keeps a repeated admission one admission",
@@ -741,6 +818,29 @@ function checkWorkflowSafeAst(sourceText: string, allowedReExports: ReadonlySet<
   visit(ast);
   return violations;
 }
+
+test("the catalogue lists pending Temporal names separately from declarations", () => {
+  const catalogue = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
+  assert.deepEqual(catalogue.pending, [
+    "lease.granted",
+    "pipeline.projectStatus",
+    "recovery.rebuildProjection",
+    "releases.selfTest",
+    "session.probe",
+    "usage.recordSpend",
+  ]);
+});
+
+test("declaring a pending Temporal name fails until it is removed from the list", (t) => {
+  const dir = copyOfPackage();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const rel = "temporal/activities/session.probe.v1.yaml";
+  const source = readFileSync(join(dir, "temporal/activities/session.fenceAttempt.v1.yaml"), "utf8");
+  writeFileSync(join(dir, rel), source.replace("session.fenceAttempt.v1", "session.probe.v1"));
+  const run = findings(dir);
+  assert.equal(run.code, 1);
+  assert.deepEqual(run.found, [`pending-resolved ${rel}`]);
+});
 
 // Why: C6 and preflight depend on catalogue.json carrying every Temporal declaration with its
 // RFC 8785 bundled schema digests, and every requestIdentity declaration must name an input schema
@@ -813,7 +913,9 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
   const missingRequestIdentity: string[] = [];
   for (const decl of catalogue.declarations) {
     if (decl.identity !== "requestIdentity") continue;
-    const field = STATED_REQUEST_IDENTITY_FIELDS[decl.id]?.field ?? "requestId";
+    const stated = STATED_REQUEST_IDENTITY_FIELDS[decl.id];
+    const field = stated?.field ?? "requestId";
+    const expectedRef = stated?.ref ?? "urn:factory:common:Id:1";
     const inputSchema = expandedById.get(decl.input);
     const required = isRecord(inputSchema) && Array.isArray(inputSchema.required) ? inputSchema.required : [];
     const props = isRecord(inputSchema) && isRecord(inputSchema.properties) ? inputSchema.properties : undefined;
@@ -822,11 +924,9 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
       !isRecord(inputSchema) ||
       inputSchema.type !== "object" ||
       !required.includes(field) ||
-      fieldSchema?.$ref !== "urn:factory:common:Id:1"
+      fieldSchema?.$ref !== expectedRef
     ) {
-      missingRequestIdentity.push(
-        `${decl.id} (${decl.input}): missing required ${field} ($ref urn:factory:common:Id:1)`,
-      );
+      missingRequestIdentity.push(`${decl.id} (${decl.input}): missing required ${field} ($ref ${expectedRef})`);
     }
   }
   assert.deepEqual(missingRequestIdentity, []);
@@ -834,6 +934,26 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
   // Pipeline approval resolution uses its own schema name so it stays distinct from releases.ApprovalResolved.
   assert.equal(declById.get("pipeline.approvalResolved.v1")?.input, "urn:factory:pipeline:PipelineApprovalResolved:1");
   assert.equal(declById.get("releases.approvalResolved.v1")?.input, "urn:factory:releases:ApprovalResolved:1");
+  // Every sequence-scoped human-step identity must be backed by required fields on its input schema.
+  const SEQUENCE_IDENTITY_FIELDS: Readonly<Record<string, readonly [string, string]>> = {
+    stepNoticeSeq: ["stepId", "noticeSeq"],
+    stepObservationSeq: ["stepId", "observationSeq"],
+    workflowEffectSeq: ["workflowId", "effectSeq"],
+  };
+  const missingSequenceIdentity: string[] = [];
+  for (const decl of catalogue.declarations) {
+    const pair = SEQUENCE_IDENTITY_FIELDS[decl.identity];
+    if (pair === undefined) continue;
+    const inputSchema = expandedById.get(decl.input);
+    const required = isRecord(inputSchema) && Array.isArray(inputSchema.required) ? inputSchema.required : [];
+    const props = isRecord(inputSchema) && isRecord(inputSchema.properties) ? inputSchema.properties : undefined;
+    for (const field of pair) {
+      if (!required.includes(field) || props === undefined || !isRecord(props[field])) {
+        missingSequenceIdentity.push(`${decl.id} (${decl.input}): missing required ${field} for ${decl.identity}`);
+      }
+    }
+  }
+  assert.deepEqual(missingSequenceIdentity, []);
 });
 
 // Why: workflow bundles import `./temporal`; any runtime import or re-export (validators, node:*,

@@ -9,3 +9,143 @@ events:
     aggregate: settings
     producer: settings
     consumers: [pipeline, session, gateway, proxy, scheduling]
+  - type: factory.resource.registered.v1
+    version: 1.0.0
+    summary: A project resource completed setup and became active.
+    data: urn:factory:resources:ResourceRegisteredEvent:1
+    aggregate: resource
+    producer: resources
+    consumers: [pipeline, human-desk, recovery]
+  - type: factory.resource.registration_failed.v1
+    version: 1.0.0
+    summary: Resource registration failed setup or hook authorization.
+    data: urn:factory:resources:ResourceRegistrationFailedEvent:1
+    aggregate: resource
+    producer: resources
+    consumers: [human-desk, recovery]
+  - type: factory.resource.health_changed.v1
+    version: 1.0.0
+    summary: A project resource transitioned between active and unhealthy.
+    data: urn:factory:resources:ResourceHealthChangedEvent:1
+    aggregate: resource
+    producer: resources
+    consumers: [pipeline, human-desk, recovery]
+  - type: factory.resource.draining.v1
+    version: 1.0.0
+    summary: Retirement was requested on a resource with active leases and queued waiters were drained.
+    data: urn:factory:resources:ResourceDrainingEvent:1
+    aggregate: resource
+    producer: resources
+    consumers: [pipeline, human-desk, recovery]
+  - type: factory.resource.retired.v1
+    version: 1.0.0
+    summary: A project resource cleared its last lease and retired.
+    data: urn:factory:resources:ResourceRetiredEvent:1
+    aggregate: resource
+    producer: resources
+    consumers: [pipeline, human-desk, recovery]
+  - type: factory.lease.queued.v1
+    version: 1.0.0
+    summary: A lease request was enqueued waiting for project resource slots.
+    data: urn:factory:resources:LeaseQueuedEvent:1
+    aggregate: lease
+    producer: resources
+    consumers: [pipeline, human-desk, recovery]
+  - type: factory.lease.denied.v1
+    version: 1.0.0
+    summary: A lease request was denied due to resource state, wait mode, policy or wait-cycle detection.
+    data: urn:factory:resources:LeaseDeniedEvent:1
+    aggregate: lease
+    producer: resources
+    consumers: [pipeline, human-desk, recovery]
+  - type: factory.lease.queue_cancelled.v1
+    version: 1.0.0
+    summary: A queued lease request was cancelled after its claimant ended or was fenced.
+    data: urn:factory:resources:LeaseQueueCancelledEvent:1
+    aggregate: lease
+    producer: resources
+    consumers: [pipeline, recovery]
+  - type: factory.lease.granted.v1
+    version: 1.0.0
+    summary: A lease was granted across its requested project resources.
+    data: urn:factory:resources:LeaseGrantedEvent:1
+    aggregate: lease
+    producer: resources
+    consumers: [pipeline, human-desk, recovery]
+  - type: factory.lease.renewed.v1
+    version: 1.0.0
+    summary: A lease expiry was extended by a run heartbeat or verification hold renewal.
+    data: urn:factory:resources:LeaseRenewedEvent:1
+    aggregate: lease
+    producer: resources
+    consumers: [recovery]
+  - type: factory.lease.expired.v1
+    version: 1.0.0
+    summary: A run-held lease expired without renewal and entered release_pending.
+    data: urn:factory:resources:LeaseExpiredEvent:1
+    aggregate: lease
+    producer: resources
+    consumers: [pipeline, human-desk, recovery]
+  - type: factory.lease.holder_fenced.v1
+    version: 1.0.0
+    summary: A lease holder attempt was superseded or terminated and the lease entered release_pending.
+    data: urn:factory:resources:LeaseHolderFencedEvent:1
+    aggregate: lease
+    producer: resources
+    consumers: [pipeline, recovery]
+  - type: factory.lease.release_pending.v1
+    version: 1.0.0
+    summary: A lease left its held state and awaits access revocation and fenced reset.
+    data: urn:factory:resources:LeaseReleasePendingEvent:1
+    aggregate: lease
+    producer: resources
+    consumers: [pipeline, recovery]
+  - type: factory.lease.verification_hold_started.v1
+    version: 1.0.0
+    summary: A run-held lease transferred into a bounded workflow verification hold.
+    data: urn:factory:resources:LeaseVerificationHoldStartedEvent:1
+    aggregate: lease
+    producer: resources
+    consumers: [pipeline, human-desk, recovery]
+  - type: factory.lease.verification_hold_extended.v1
+    version: 1.0.0
+    summary: An authenticated human owner extended an expired verification hold.
+    data: urn:factory:resources:LeaseVerificationHoldExtendedEvent:1
+    aggregate: lease
+    producer: resources
+    consumers: [pipeline, human-desk, recovery]
+  - type: factory.lease.verification_hold_expired.v1
+    version: 1.0.0
+    summary: A workflow verification hold reached its deadline and entered release_pending.
+    data: urn:factory:resources:LeaseVerificationHoldExpiredEvent:1
+    aggregate: lease
+    producer: resources
+    consumers: [pipeline, human-desk, recovery]
+  - type: factory.lease.reset_verified.v1
+    version: 1.0.0
+    summary: Access revocation and fenced reset verified, making the resource slot available.
+    data: urn:factory:resources:LeaseResetVerifiedEvent:1
+    aggregate: lease
+    producer: resources
+    consumers: [pipeline, recovery]
+  - type: factory.lease.quarantined.v1
+    version: 1.0.0
+    summary: A resource slot moved fail-closed to quarantined after revocation, reset or authorization failure.
+    data: urn:factory:resources:LeaseQuarantinedEvent:1
+    aggregate: lease
+    producer: resources
+    consumers: [pipeline, human-desk, recovery]
+  - type: factory.lease.force_released.v1
+    version: 1.0.0
+    summary: An authenticated human owner started a fenced reset from quarantined with a bumped generation.
+    data: urn:factory:resources:LeaseForceReleasedEvent:1
+    aggregate: lease
+    producer: resources
+    consumers: [pipeline, human-desk, recovery]
+  - type: factory.remediation.secret_detected.v1
+    version: 1.0.0
+    summary: A secret detection quarantined targets and awaits owner notification.
+    data: urn:factory:remediation:SecretDetectedEvent:1
+    aggregate: remediation
+    producer: remediation
+    consumers: [human-desk]

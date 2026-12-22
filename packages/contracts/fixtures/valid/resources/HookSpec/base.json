@@ -1,0 +1,14 @@
+{
+  "value": {
+    "hookId": "staging.reset",
+    "executionSite": "control",
+    "targetRef": "res-staging-1",
+    "declaredReach": "project_active",
+    "triggersExecutor": false,
+    "shipping": false,
+    "args": {
+      "profile": "chrome-clean"
+    },
+    "timeoutMs": 120000
+  }
+}

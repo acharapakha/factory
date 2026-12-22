@@ -1,0 +1,12 @@
+{
+  "rejectedBy": "lease-queue-position",
+  "value": {
+    "requestId": "req-1",
+    "status": "denied",
+    "position": 1,
+    "resourceIds": ["res-1"],
+    "leaseId": "lease-1",
+    "leaseGeneration": 7,
+    "reasonCode": "resource_busy"
+  }
+}

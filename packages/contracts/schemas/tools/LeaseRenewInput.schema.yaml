@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:LeaseRenewInput:1
+title: LeaseRenewInput
+description: >-
+  Input to the lease_renew MCP tool: extend a held lease fenced by its leaseGeneration and receipted by
+  heartbeatId.
+type: object
+additionalProperties: false
+required: [leaseId, leaseGeneration, heartbeatId]
+properties:
+  leaseId: { $ref: "urn:factory:common:Id:1" }
+  leaseGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  heartbeatId: { $ref: "urn:factory:common:Id:1" }
+  extendTtlMs: { type: integer, minimum: 1, maximum: 9007199254740991 }

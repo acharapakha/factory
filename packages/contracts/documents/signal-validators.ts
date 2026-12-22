@@ -2,7 +2,13 @@
 // Imported by src/signal.ts (entry `.`) only; never imported by `./temporal`.
 
 import type { ErrorObject } from "ajv";
-import { validateHumanReportRef } from "../generated/validators/human-desk.js";
+import {
+  validateHumanReportRef,
+  validateHumanStepCancelledSignal,
+  validateHumanStepClosedSignal,
+  validateHumanStepRequestedSignal,
+  validateHumanStepWithdrawnSignal,
+} from "../generated/validators/human-desk.js";
 import { validateBoundIntakeSignal, validatePipelineApprovalResolved } from "../generated/validators/pipeline.js";
 import {
   validateApprovalResolved,
@@ -11,6 +17,7 @@ import {
   validateReleaseRevoked,
   validateRollbackRequested,
 } from "../generated/validators/releases.js";
+import { validateLeaseDeniedSignal, validateLeaseGrantedSignal } from "../generated/validators/resources.js";
 import {
   validateMailboxWakeup,
   validateRunCancelSignal,
@@ -44,10 +51,22 @@ function checkOne(
 export const SIGNAL_VALIDATORS: Readonly<Record<SignalName, SignalValidator>> = {
   "humanDesk.reportReceived.v1": (v, ctx) =>
     checkOne(validateHumanReportRef, "urn:factory:human-desk:HumanReportRef:1", v, ctx),
+  "humanDesk.stepCancelled.v1": (v, ctx) =>
+    checkOne(validateHumanStepCancelledSignal, "urn:factory:human-desk:HumanStepCancelledSignal:1", v, ctx),
+  "humanDesk.stepWithdrawn.v1": (v, ctx) =>
+    checkOne(validateHumanStepWithdrawnSignal, "urn:factory:human-desk:HumanStepWithdrawnSignal:1", v, ctx),
   "pipeline.approvalResolved.v1": (v, ctx) =>
     checkOne(validatePipelineApprovalResolved, "urn:factory:pipeline:PipelineApprovalResolved:1", v, ctx),
+  "pipeline.humanStepClosed.v1": (v, ctx) =>
+    checkOne(validateHumanStepClosedSignal, "urn:factory:human-desk:HumanStepClosedSignal:1", v, ctx),
+  "pipeline.humanStepRequested.v1": (v, ctx) =>
+    checkOne(validateHumanStepRequestedSignal, "urn:factory:human-desk:HumanStepRequestedSignal:1", v, ctx),
   "pipeline.intakeReceived.v1": (v, ctx) =>
     checkOne(validateBoundIntakeSignal, "urn:factory:pipeline:BoundIntakeSignal:1", v, ctx),
+  "pipeline.leaseDenied.v1": (v, ctx) =>
+    checkOne(validateLeaseDeniedSignal, "urn:factory:resources:LeaseDeniedSignal:1", v, ctx),
+  "pipeline.leaseGranted.v1": (v, ctx) =>
+    checkOne(validateLeaseGrantedSignal, "urn:factory:resources:LeaseGrantedSignal:1", v, ctx),
   "pipeline.linkedOutcome.v1": (v, ctx) => checkOne(validateLinkedOutcome, "urn:factory:work:LinkedOutcome:1", v, ctx),
   "pipeline.runtimeRevoked.v1": (v, ctx) =>
     checkOne(validateReleaseRevoked, "urn:factory:releases:ReleaseRevoked:1", v, ctx),

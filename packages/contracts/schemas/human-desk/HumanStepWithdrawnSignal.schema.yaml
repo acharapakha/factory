@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:HumanStepWithdrawnSignal:1
+title: HumanStepWithdrawnSignal
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Input to humanDesk.stepWithdrawn.v1: removes one waiting assignment from a human step without
+  cancelling the step while other waiters remain.
+type: object
+additionalProperties: false
+required: [stepId, assignmentId]
+properties:
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }

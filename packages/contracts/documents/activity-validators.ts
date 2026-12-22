@@ -4,6 +4,7 @@
 import type { ErrorObject } from "ajv";
 import { validateAssessmentInput } from "../generated/validators/check-in.js";
 import { validateFence, validateLogicalTurn } from "../generated/validators/common.js";
+import { validateRecordSummaryRequest, validateRecordSummaryResult } from "../generated/validators/context.js";
 import {
   validateEffectProposal,
   validateProbeFailure,
@@ -17,7 +18,13 @@ import {
   validateApprovalRef,
   validateExternalObservation,
   validateHumanStepObservationRequest,
+  validateHumanStepRefusal,
+  validateHumanStepRequest,
+  validateOpenStepRequest,
+  validateOpenStepResult,
   validatePolicyApprovalRequest,
+  validateRecordStepReceipt,
+  validateRecordStepRequest,
   validateStepNotificationReceipt,
   validateStepNotificationRequest,
 } from "../generated/validators/human-desk.js";
@@ -50,6 +57,7 @@ import {
 import {
   validateDivergenceReport,
   validateIngestionDisposition,
+  validateIngestRequest,
   validateReconciliationScope,
 } from "../generated/validators/recovery.js";
 import {
@@ -88,13 +96,19 @@ import {
   validateVerifyDeploymentRequest,
 } from "../generated/validators/releases.js";
 import {
+  validateQuarantineDisposition,
   validateQuarantineRequest,
+  validateRebuildDerivedDisposition,
   validateRebuildDerivedRequest,
-  validateRemediationDisposition,
+  validateRotationVerificationDisposition,
   validateRotationVerificationRequest,
+  validateTombstoneDisposition,
   validateTombstoneRequest,
 } from "../generated/validators/remediation.js";
-import { validateLeaseReleaseDisposition, validateLeaseReleaseRequest } from "../generated/validators/resources.js";
+import {
+  validateLeaseReleaseActivityInput,
+  validateLeaseReleaseDisposition,
+} from "../generated/validators/resources.js";
 import {
   validateAdmissionRequest,
   validateProfileChoice,
@@ -130,6 +144,7 @@ import {
 } from "../generated/validators/ship.js";
 import {
   validateAssessmentOutcome,
+  validateHumanStepRef,
   validateLeaseDisposition,
   validateLeaseRequest,
   validateProposalReceipt,
@@ -177,6 +192,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => checkOne(validateAssessmentInput, "urn:factory:check-in:AssessmentInput:1", v),
     validateOutput: (v) => checkOne(validateAssessmentOutcome, "urn:factory:tools:AssessmentOutcome:1", v),
   },
+  "context.recordSummary.v1": {
+    validateInput: (v) => checkOne(validateRecordSummaryRequest, "urn:factory:context:RecordSummaryRequest:1", v),
+    validateOutput: (v) => checkOne(validateRecordSummaryResult, "urn:factory:context:RecordSummaryResult:1", v),
+  },
   "effect.dispatch.v1": {
     validateInput: (v) => checkOne(validateStepDispatchRequest, "urn:factory:effects:StepDispatchRequest:1", v),
     validateOutput: (v) => checkOne(validateStepDisposition, "urn:factory:effects:StepDisposition:1", v),
@@ -219,6 +238,25 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
       checkOne(validateHumanStepObservationRequest, "urn:factory:human-desk:HumanStepObservationRequest:1", v),
     validateOutput: (v) => checkOne(validateExternalObservation, "urn:factory:human-desk:ExternalObservation:1", v),
   },
+  "humanDesk.openStep.v1": {
+    validateInput: (v) => checkOne(validateOpenStepRequest, "urn:factory:human-desk:OpenStepRequest:1", v),
+    validateOutput: (v) => checkOne(validateOpenStepResult, "urn:factory:human-desk:OpenStepResult:1", v),
+  },
+  "humanDesk.recordStep.v1": {
+    validateInput: (v) => checkOne(validateRecordStepRequest, "urn:factory:human-desk:RecordStepRequest:1", v),
+    validateOutput: (v) => checkOne(validateRecordStepReceipt, "urn:factory:human-desk:RecordStepReceipt:1", v),
+  },
+  "humanDesk.requestStep.v1": {
+    validateInput: (v) => checkOne(validateHumanStepRequest, "urn:factory:human-desk:HumanStepRequest:1", v),
+    validateOutput: (v) =>
+      checkAny(
+        [
+          [validateHumanStepRef, "urn:factory:tools:HumanStepRef:1"],
+          [validateHumanStepRefusal, "urn:factory:human-desk:HumanStepRefusal:1"],
+        ],
+        v,
+      ),
+  },
   "intake.admitLinked.v1": {
     validateInput: (v) => checkOne(validateLinkedIntakeRequest, "urn:factory:intake:LinkedIntakeRequest:1", v),
     validateOutput: (v) => checkOne(validateAdmissionResult, "urn:factory:intake:AdmissionResult:1", v),
@@ -236,7 +274,8 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateOutput: (v) => checkOne(validateLeaseDisposition, "urn:factory:tools:LeaseDisposition:1", v),
   },
   "lease.release.v1": {
-    validateInput: (v) => checkOne(validateLeaseReleaseRequest, "urn:factory:resources:LeaseReleaseRequest:1", v),
+    validateInput: (v) =>
+      checkOne(validateLeaseReleaseActivityInput, "urn:factory:resources:LeaseReleaseActivityInput:1", v),
     validateOutput: (v) =>
       checkOne(validateLeaseReleaseDisposition, "urn:factory:resources:LeaseReleaseDisposition:1", v),
   },
@@ -282,7 +321,7 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateOutput: (v) => checkOne(validateDivergenceReport, "urn:factory:recovery:DivergenceReport:1", v),
   },
   "recovery.ingestJournal.v1": {
-    validateInput: (v) => checkOne(validateJournalRef, "urn:factory:session:JournalRef:1", v),
+    validateInput: (v) => checkOne(validateIngestRequest, "urn:factory:recovery:IngestRequest:1", v),
     validateOutput: (v) => checkOne(validateIngestionDisposition, "urn:factory:recovery:IngestionDisposition:1", v),
   },
   "releases.assessImpact.v1": {
@@ -359,23 +398,22 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "remediation.quarantine.v1": {
     validateInput: (v) => checkOne(validateQuarantineRequest, "urn:factory:remediation:QuarantineRequest:1", v),
     validateOutput: (v) =>
-      checkOne(validateRemediationDisposition, "urn:factory:remediation:RemediationDisposition:1", v),
+      checkOne(validateQuarantineDisposition, "urn:factory:remediation:QuarantineDisposition:1", v),
   },
   "remediation.rebuildDerived.v1": {
     validateInput: (v) => checkOne(validateRebuildDerivedRequest, "urn:factory:remediation:RebuildDerivedRequest:1", v),
     validateOutput: (v) =>
-      checkOne(validateRemediationDisposition, "urn:factory:remediation:RemediationDisposition:1", v),
+      checkOne(validateRebuildDerivedDisposition, "urn:factory:remediation:RebuildDerivedDisposition:1", v),
   },
   "remediation.tombstone.v1": {
     validateInput: (v) => checkOne(validateTombstoneRequest, "urn:factory:remediation:TombstoneRequest:1", v),
-    validateOutput: (v) =>
-      checkOne(validateRemediationDisposition, "urn:factory:remediation:RemediationDisposition:1", v),
+    validateOutput: (v) => checkOne(validateTombstoneDisposition, "urn:factory:remediation:TombstoneDisposition:1", v),
   },
   "remediation.verifyRotation.v1": {
     validateInput: (v) =>
       checkOne(validateRotationVerificationRequest, "urn:factory:remediation:RotationVerificationRequest:1", v),
     validateOutput: (v) =>
-      checkOne(validateRemediationDisposition, "urn:factory:remediation:RemediationDisposition:1", v),
+      checkOne(validateRotationVerificationDisposition, "urn:factory:remediation:RotationVerificationDisposition:1", v),
   },
   "scheduling.admit.v1": {
     validateInput: (v) => checkOne(validateAdmissionRequest, "urn:factory:scheduling:AdmissionRequest:1", v),
