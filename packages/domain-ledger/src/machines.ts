@@ -181,9 +181,11 @@ export const secretRemediationTransition: Transition<
     switch (guard) {
       case "empty_set_approved":
         return emptySetApproved(state, event);
-      case "no_affected_entries": {
-        const ids = state.lockedCase?.affectedEntryIds;
-        return Array.isArray(ids) && ids.length === 0;
+      case "nonempty_set_tombstoned": {
+        const current = state.lockedCase;
+        return (
+          current !== undefined && hasUntombstonedEntries(current) === false && current.affectedEntryIds.length > 0
+        );
       }
       case "all_entries_tombstoned":
         return hasUntombstonedEntries(state.lockedCase) === false;

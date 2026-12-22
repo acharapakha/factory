@@ -27,9 +27,9 @@ export const SECRET_REMEDIATION_EVENTS = [
   "affected_entries_found",
 ] as const;
 export const SECRET_REMEDIATION_GUARDS = [
+  "nonempty_set_tombstoned",
   "all_entries_tombstoned",
   "empty_set_approved",
-  "no_affected_entries",
   "untombstoned_entries_found",
 ] as const;
 
@@ -98,7 +98,8 @@ export function secretRemediationStep(
       return null;
     case "rotated_verified":
       if (type === "tombstone_t3") {
-        return { id: "rotated_verified.tombstone_t3.tombstoned", to: "tombstoned" };
+        if (guard("nonempty_set_tombstoned")) return { id: "rotated_verified.tombstone_t3.tombstoned", to: "tombstoned" };
+        return null;
       }
       if (type === "nothing_to_tombstone") {
         if (guard("empty_set_approved")) return { id: "rotated_verified.nothing_to_tombstone.nothing_to_tombstone", to: "nothing_to_tombstone" };
@@ -107,7 +108,7 @@ export function secretRemediationStep(
       return null;
     case "tombstoned":
       if (type === "rebuild_done") {
-        if (guard("all_entries_tombstoned")) return { id: "tombstoned.rebuild_done.derived_rebuilt", to: "derived_rebuilt" };
+        if (guard("nonempty_set_tombstoned")) return { id: "tombstoned.rebuild_done.derived_rebuilt", to: "derived_rebuilt" };
         return null;
       }
       if (type === "affected_entries_found") {
@@ -132,7 +133,7 @@ export function secretRemediationStep(
       return null;
     case "nothing_to_tombstone":
       if (type === "rebuild_done") {
-        if (guard("no_affected_entries")) return { id: "nothing_to_tombstone.rebuild_done.derived_rebuilt", to: "derived_rebuilt" };
+        if (guard("all_entries_tombstoned")) return { id: "nothing_to_tombstone.rebuild_done.derived_rebuilt", to: "derived_rebuilt" };
         return null;
       }
       if (type === "affected_entries_found") {
