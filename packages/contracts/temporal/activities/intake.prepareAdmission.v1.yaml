@@ -1,0 +1,19 @@
+id: intake.prepareAdmission.v1
+kind: activity
+execution: control
+owner: intake
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:intake:IntakeRef:1
+output: urn:factory:intake:AdmissionAssessment:1
+identity: commandId
+authority: workflowControl
+evidence:
+  - IntakePrepared
+failures:
+  - invalid_request
+  - access_denied
+  - project_required
+  - unroutable
+lifecycle: draft
+version: 1.0.0

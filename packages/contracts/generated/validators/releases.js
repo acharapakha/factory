@@ -18636,6 +18636,12 @@ const schema243 = {
     authorityCeilingRef: { $ref: "urn:factory:common:Id:1" },
     credentialProbeRef: { $ref: "urn:factory:common:Id:1" },
     credentialIsolationEvidenceRef: { $ref: "urn:factory:common:Id:1" },
+    authException: {
+      description:
+        "Recorded policy exception authorizing native execution when the provider token is readable inside the sandbox.",
+      type: "string",
+      enum: ["provider_login_readable"],
+    },
   },
 };
 const schema249 = {
@@ -20043,8 +20049,41 @@ function validate85(
         errors++;
       }
     }
+    if (data.authException !== undefined) {
+      let data29 = data.authException;
+      if (typeof data29 !== "string") {
+        const err81 = {
+          instancePath: instancePath + "/authException",
+          schemaPath: "#/properties/authException/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err81];
+        } else {
+          vErrors.push(err81);
+        }
+        errors++;
+      }
+      if (!(data29 === "provider_login_readable")) {
+        const err82 = {
+          instancePath: instancePath + "/authException",
+          schemaPath: "#/properties/authException/enum",
+          keyword: "enum",
+          params: { allowedValues: schema243.properties.authException.enum },
+          message: "must be equal to one of the allowed values",
+        };
+        if (vErrors === null) {
+          vErrors = [err82];
+        } else {
+          vErrors.push(err82);
+        }
+        errors++;
+      }
+    }
   } else {
-    const err81 = {
+    const err83 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -20052,9 +20091,9 @@ function validate85(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err81];
+      vErrors = [err83];
     } else {
-      vErrors.push(err81);
+      vErrors.push(err83);
     }
     errors++;
   }

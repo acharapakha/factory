@@ -1,0 +1,15 @@
+id: pipeline.linkedOutcome.v1
+kind: signal
+owner: pipeline
+callers:
+  - pipeline.dispatcher
+receivers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:work:LinkedOutcome:1
+identity: none
+authority: authenticatedDispatcher
+evidence:
+  - LinkedOutcomeReceived
+failures: []
+lifecycle: draft
+version: 1.0.0

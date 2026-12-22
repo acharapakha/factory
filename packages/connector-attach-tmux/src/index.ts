@@ -1,0 +1,515 @@
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { chmodSync, fstatSync, lstatSync, mkdtempSync, realpathSync, rmSync, type Stats } from "node:fs";
+import { createServer, type Socket } from "node:net";
+import { dirname, isAbsolute, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { isatty } from "node:tty";
+import { promisify, types } from "node:util";
+import {
+  type AttachView,
+  type AttachViewError,
+  type AttachViewResult,
+  VIEW_ROW_LIMIT,
+  VIEW_ROW_WIDTH,
+  type ViewAuthority,
+  type Viewer,
+  type ViewerEnd,
+  type ViewerTerminal,
+  type ViewHandle,
+} from "@acharapakha/factory-ports/attach-view";
+
+const run = promisify(execFile);
+const ok = <T>(value: T): AttachViewResult<T> => ({ ok: true, value });
+const fail = (error: AttachViewError): AttachViewResult<never> => ({ ok: false, error });
+const unsafe = () => fail({ kind: "unsafe", reason: "private viewer storage changed or is insecure" });
+const unavailable = () => fail({ kind: "unavailable", reason: "viewer is unavailable" });
+const invalidTerminal = () => fail({ kind: "invalid_terminal", reason: "expected a supported terminal" });
+const unknownView = () => fail({ kind: "unknown_view" });
+const env = {
+  PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+  LANG: "en_US.UTF-8",
+  HOME: "/dev/null",
+  SHELL: "/bin/sh",
+};
+const timeout = 2000;
+const settings = [
+  ["set-option", "-s", "exit-empty", "on"],
+  ["set-option", "-g", "status", "off"],
+  ["set-option", "-g", "mouse", "off"],
+  ["set-option", "-s", "set-clipboard", "off"],
+  ["set-option", "-g", "remain-on-exit", "off"],
+  ["unbind-key", "-a"],
+  ["unbind-key", "-an"],
+].flatMap((command) => [";", ...command]);
+const uid = process.geteuid?.();
+
+function safeRoot(root: string): boolean {
+  try {
+    if (realpathSync(root) !== root) return false;
+    const dir = lstatSync(root);
+    if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o7777) !== 0o700) return false;
+    for (let path = dirname(root); ; path = dirname(path)) {
+      const parent = lstatSync(path);
+      if (parent.uid !== uid && parent.uid !== 0) return false;
+      if ((parent.mode & 0o022) !== 0 && (parent.mode & 0o1000) === 0) return false;
+      if (dirname(path) === path) return true;
+    }
+  } catch {
+    return false;
+  }
+}
+
+function same(a: Stats, b: Stats) {
+  return a.dev === b.dev && a.ino === b.ino && a.uid === uid;
+}
+
+interface Storage {
+  dir: string;
+  path: string;
+  folder: Stats;
+  socket: Stats;
+  exposed?: boolean;
+}
+
+function safe(storage: Storage, hasClients = false) {
+  try {
+    const { dir, path, folder, socket } = storage;
+    const current = lstatSync(path);
+    if (
+      !safeRoot(dirname(dir)) ||
+      !safeRoot(dir) ||
+      !same(lstatSync(dir), folder) ||
+      !current.isSocket() ||
+      !same(current, socket)
+    )
+      return false;
+    const mode = current.mode & 0o7777;
+    // Remove shared access, but never trust a socket again once it has been exposed.
+    if (mode & 0o077) {
+      storage.exposed = true;
+      chmodSync(path, mode & 0o600);
+    }
+    if (storage.exposed) return false;
+    // tmux may set owner execute on both attach and detach.
+    if (hasClients && mode === 0o700) chmodSync(path, 0o600);
+    else if (mode !== 0o600) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Inspect only plain data. Reading a getter or proxy could run arbitrary code on the append path.
+function record(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !types.isProxy(value) &&
+    Object.getPrototypeOf(value) === Object.prototype &&
+    Reflect.ownKeys(value).every((key) => {
+      const field = Object.getOwnPropertyDescriptor(value, key);
+      return typeof key === "string" && field?.enumerable === true && "value" in field;
+    })
+  );
+}
+
+function format(row: unknown): string | undefined {
+  const parts: string[] = [];
+  const id = (value: unknown) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/.test(value);
+  const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  if (!record(row)) return;
+  for (const [name, value] of Object.entries(row)) {
+    switch (name) {
+      case "role":
+      case "model":
+      case "phase":
+      case "status":
+      case "waitReason":
+        if (!id(value)) return;
+        break;
+      case "tool":
+        if (value !== null && !id(value)) return;
+        break;
+      case "sequence":
+      case "elapsedMs":
+      case "nextRetryMs":
+        if (!count(value)) return;
+        break;
+      case "counters": {
+        if (!record(value)) return;
+        const counters = Object.entries(value);
+        if (counters.length > 16) return;
+        for (const [key, n] of counters) {
+          if (!id(key) || !count(n)) return;
+          parts.push(`${key}=${n}`);
+        }
+        continue;
+      }
+      default:
+        return;
+    }
+    parts.push(`${name}=${value ?? "Unknown tool"}`);
+  }
+  return parts.join(" ").slice(0, VIEW_ROW_WIDTH) || undefined;
+}
+
+// Keep one bounded batch while the renderer is busy. A blank line marks an overflow.
+function writer(feed: Socket) {
+  const pending: string[] = [];
+  let gap = false;
+  let busy = false;
+  function flush() {
+    if (feed.destroyed) return;
+    const batch = `${gap ? "\n" : ""}${pending.join("\n")}\n`;
+    pending.length = 0;
+    gap = false;
+    feed.write(batch, () => {
+      if (pending.length) flush();
+      else busy = false;
+    });
+  }
+  return (line: string) => {
+    if (pending.length === VIEW_ROW_LIMIT) {
+      pending.shift();
+      gap = true;
+    }
+    pending.push(line);
+    if (!busy) {
+      busy = true;
+      setImmediate(flush);
+    }
+  };
+}
+
+// A foreground server gives us a child we can wait for even if its socket is replaced.
+function startServer(dir: string, path: string, failed: () => void) {
+  const child = spawn("tmux", ["-D", "-f", "/dev/null", "-S", path], { cwd: dir, env, stdio: "ignore" });
+  child.on("error", failed);
+  const exited = new Promise<void>((resolve) => {
+    child.once("close", () => {
+      failed();
+      resolve();
+    });
+  });
+  let renderer: number | undefined;
+
+  async function startPane(folder: Stats, signal: AbortSignal) {
+    let socket = lstatSync(path, { throwIfNoEntry: false });
+    while (!socket) {
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) throw new Error("tmux failed");
+      await delay(10, undefined, { signal });
+      socket = lstatSync(path, { throwIfNoEntry: false });
+    }
+    const storage: Storage = { dir, path, folder, socket };
+    if (!safe(storage)) throw new Error("bad socket");
+    const identity = "#{pid} #{pane_pid}";
+    function rememberPane(output: string) {
+      const [pid, pane] = output.trim().split(" ").map(Number);
+      if (pid !== child.pid || !pane || pane <= 1 || !Number.isSafeInteger(pane)) throw new Error("bad server");
+      renderer = pane;
+    }
+    // -N prevents a second server from starting if the original exits.
+    try {
+      const result = await run(
+        "tmux",
+        [
+          "-N",
+          "-S",
+          path,
+          "new-session",
+          "-d",
+          "-P",
+          "-F",
+          identity,
+          "-s",
+          "view",
+          "-x",
+          String(VIEW_ROW_WIDTH),
+          "-y",
+          "24",
+          process.execPath,
+          join(import.meta.dirname, "renderer.ts"),
+          ...settings,
+        ],
+        { cwd: dir, env, timeout },
+      );
+      rememberPane(result.stdout);
+    } catch (error) {
+      // A command timeout can lose the response after the server has created the pane.
+      if (safe(storage)) {
+        const { stdout } = await run("tmux", ["-N", "-S", path, "list-panes", "-t", "view", "-F", identity], {
+          env,
+          timeout,
+        });
+        rememberPane(stdout);
+      }
+      throw error;
+    }
+    return storage;
+  }
+
+  async function stop() {
+    // The pane normally exits on EOF and tmux reaps it. A suspended pane cannot read EOF.
+    const force = setTimeout(() => {
+      if (!renderer) child.kill();
+      else if (child.exitCode === null && child.signalCode === null) {
+        try {
+          process.kill(renderer, "SIGKILL");
+        } catch {
+          // The pane may already have exited.
+        }
+      }
+    }, 250);
+    const deadline = setTimeout(() => child.kill("SIGKILL"), timeout);
+    await exited;
+    clearTimeout(force);
+    clearTimeout(deadline);
+  }
+  return { startPane, stop };
+}
+
+async function launch(root: string) {
+  const dir = mkdtempSync(join(root, "view-"));
+  const folder = lstatSync(dir);
+  const path = join(dir, "tmux");
+  const server = createServer();
+  server.maxConnections = 1;
+  let feed: Socket | undefined;
+  let tmux: ReturnType<typeof startServer> | undefined;
+
+  async function shutdown() {
+    feed?.destroy();
+    await tmux?.stop();
+    const current = lstatSync(dir, { throwIfNoEntry: false });
+    if (current && same(current, folder)) rmSync(dir, { recursive: true, force: true });
+  }
+
+  try {
+    if (!safeRoot(dir) || Buffer.byteLength(path) > 100) throw new Error("unsafe directory");
+    const signal = AbortSignal.timeout(timeout);
+    const feedPath = join(dir, "feed");
+    server.listen(feedPath);
+    await once(server, "listening", { signal });
+    chmodSync(feedPath, 0o600);
+    const { promise: ready, resolve } = Promise.withResolvers<Socket | undefined>();
+    const failed = () => resolve(undefined);
+    server.on("error", failed);
+    signal.addEventListener("abort", failed, { once: true });
+    server.once("connection", (socket) => {
+      feed = socket;
+      socket.on("error", failed);
+      socket.once("close", failed);
+      socket.once("data", (bytes: Buffer) => resolve(bytes.toString() === "ready" ? socket : undefined));
+    });
+    tmux = startServer(dir, path, failed);
+    // Finish collecting process identities even if the feed fails first.
+    const storage = await tmux.startPane(folder, signal);
+    const stream = await ready;
+    if (!stream || stream.destroyed || !safe(storage)) throw new Error("renderer failed");
+    return { storage, feed: stream, shutdown };
+  } catch (error) {
+    await shutdown();
+    throw error;
+  } finally {
+    server.close();
+  }
+}
+
+interface Session<T> {
+  target: T;
+  storage: Storage;
+  write: (line: string) => void;
+  watchers: Set<Viewer>;
+  shutdown: () => Promise<void>;
+  lost: boolean;
+}
+
+export function tmuxAttachView<T, G>({
+  root,
+  authority,
+}: {
+  root: string;
+  authority: ViewAuthority<T, G>;
+}): AttachView<T, G> {
+  if (!isAbsolute(root)) throw new TypeError("connector-attach-tmux: root must be an absolute path");
+  const views = new Map<ViewHandle, Session<T>>();
+  const stopping = new WeakMap<ViewHandle, Promise<void>>();
+  const clients = new Map<Viewer, (reason: ViewerEnd) => void>();
+
+  async function check(grant: G, target: T) {
+    try {
+      return (await Promise.race([authority.check(grant, target), delay(1000, false, { ref: false })])) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function start(target: T): Promise<AttachViewResult<ViewHandle>> {
+    if (!safeRoot(root)) return unsafe();
+    try {
+      const snapshot = structuredClone(target);
+      const { storage, feed, shutdown } = await launch(root);
+      const handle = Object.freeze({ id: randomUUID() });
+      const session: Session<T> = {
+        target: snapshot,
+        storage,
+        write: writer(feed),
+        watchers: new Set(),
+        shutdown,
+        lost: false,
+      };
+      views.set(handle, session);
+      feed.on("close", () => {
+        session.lost = true;
+        for (const viewer of session.watchers) clients.get(viewer)?.("lost");
+      });
+      return ok(handle);
+    } catch {
+      return unavailable();
+    }
+  }
+
+  async function open(handle: ViewHandle, grant: G, terminal: ViewerTerminal): Promise<AttachViewResult<Viewer>> {
+    const session = views.get(handle);
+    if (!session) return unknownView();
+    if (session.lost) return unavailable();
+    const fd = terminal?.fd;
+    const term = terminal?.term;
+    if (
+      !Number.isSafeInteger(fd) ||
+      fd < 0 ||
+      fd > 0x7fffffff ||
+      !isatty(fd) ||
+      typeof term !== "string" ||
+      !/^(xterm|screen|tmux)(-256color)?$/.test(term)
+    )
+      return invalidTerminal();
+    const tty = fstatSync(fd);
+    let access: G;
+    try {
+      access = structuredClone(grant);
+    } catch {
+      return fail({ kind: "denied" });
+    }
+    if (!(await check(access, session.target))) return fail({ kind: "denied" });
+    if (!views.has(handle)) return unknownView();
+    if (!isatty(fd)) return invalidTerminal();
+    const current = fstatSync(fd);
+    if (current.dev !== tty.dev || current.ino !== tty.ino || current.rdev !== tty.rdev) return invalidTerminal();
+    const { storage, watchers } = session;
+    if (!safe(storage, watchers.size > 0)) return unsafe();
+    let client: ChildProcess;
+    try {
+      client = spawn("tmux", ["-S", storage.path, "attach-session", "-r", "-t", "view"], {
+        cwd: storage.dir,
+        env: { ...env, TERM: term },
+        stdio: [fd, fd, "ignore"],
+      });
+    } catch {
+      return unavailable();
+    }
+    const { promise: ended, resolve } = Promise.withResolvers<ViewerEnd>();
+    const viewer = Object.freeze({ ended });
+    let ending: ViewerEnd | undefined;
+    let timer: NodeJS.Timeout | undefined;
+    const end = (reason: ViewerEnd) => {
+      if (ending) return;
+      ending = reason;
+      clearTimeout(timer);
+      client.kill();
+      timer = setTimeout(() => client.kill("SIGKILL"), timeout);
+    };
+    watchers.add(viewer);
+    clients.set(viewer, end);
+    client.on("error", () => end("lost"));
+    client.once("close", async () => {
+      clearTimeout(timer);
+      const privateSocket = safe(storage, true);
+      watchers.delete(viewer);
+      clients.delete(viewer);
+      // tmux can close the client before the renderer connection ends.
+      if (!ending && !session.lost) {
+        try {
+          if (!privateSocket) session.lost = true;
+          else await run("tmux", ["-S", storage.path, "has-session", "-t", "view"], { env, timeout });
+        } catch {
+          session.lost = true;
+        }
+      }
+      resolve(ending ?? (session.lost ? "lost" : "detached"));
+    });
+    async function renew() {
+      if (!session || ending || !clients.has(viewer)) return;
+      const live = await check(access, session.target);
+      if (!clients.has(viewer)) return;
+      if (!live || !safe(storage, watchers.size > 0)) end("revoked");
+      else if (!ending) timer = setTimeout(renew, 500);
+    }
+    try {
+      for (let attempt = 0; attempt < 20; attempt++) {
+        if (!safe(storage, true) || ending) break;
+        const { stdout } = await run("tmux", ["-S", storage.path, "list-clients", "-F", "#{client_pid}"], {
+          env,
+          timeout,
+        });
+        if (!ending && clients.has(viewer) && stdout.split("\n").includes(String(client.pid)) && safe(storage, true)) {
+          timer = setTimeout(renew, 500);
+          return ok(viewer);
+        }
+        await delay(10);
+      }
+    } catch {
+      // The client must be reaped even if the server vanished during attach.
+    }
+    end("lost");
+    await ended;
+    return unavailable();
+  }
+
+  return {
+    capabilities: () => ({
+      port: "attach-view",
+      connector: "connector-attach-tmux",
+      readOnly: true,
+      workerInput: false,
+    }),
+    async health() {
+      if (safeRoot(root)) {
+        try {
+          await run("tmux", ["-V"], { env, timeout });
+          return { status: "ok" };
+        } catch {}
+      }
+      return { status: "unavailable", reason: "viewer cannot start" };
+    },
+    start,
+    open,
+    append(handle, row) {
+      const session = views.get(handle);
+      if (!session) return unknownView();
+      if (session.lost) return unavailable();
+      const line = format(row);
+      if (!line) return fail({ kind: "invalid_row" });
+      session.write(line);
+      return ok(undefined);
+    },
+    async close(viewer) {
+      const end = clients.get(viewer);
+      if (end) {
+        end("closed");
+        await viewer.ended;
+      }
+    },
+    async stop(handle) {
+      const session = views.get(handle);
+      if (!session) return stopping.get(handle);
+      views.delete(handle);
+      for (const viewer of session.watchers) clients.get(viewer)?.("stopped");
+      const done = Promise.all([...session.watchers].map((viewer) => viewer.ended)).then(session.shutdown);
+      stopping.set(handle, done);
+      return done;
+    },
+  };
+}

@@ -1,0 +1,20 @@
+id: effect.propose.v1
+kind: activity
+execution: control
+owner: broker
+callers:
+  - pipeline.WorkItemWorkflow
+  - humanDesk.HumanStepWorkflow
+  - promotion.PromotionWorkflow
+input: urn:factory:effects:EffectProposal:1
+output: urn:factory:tools:ProposalReceipt:1
+identity: operationKey
+authority: policyDecision
+evidence:
+  - EffectProposed
+failures:
+  - invalid_request
+  - IDEMPOTENCY_CONFLICT
+  - POLICY_STORE_UNAVAILABLE
+lifecycle: published
+version: 1.0.0

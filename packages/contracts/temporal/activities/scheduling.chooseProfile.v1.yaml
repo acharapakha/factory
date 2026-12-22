@@ -1,0 +1,16 @@
+id: scheduling.chooseProfile.v1
+kind: activity
+execution: control
+owner: scheduling
+callers:
+  - session.RunWorkflow
+input: urn:factory:scheduling:ProfileChoiceRequest:1
+output: urn:factory:scheduling:ProfileChoice:1
+identity: none
+authority: activeAttempt
+evidence: []
+failures:
+  - invalid_request
+  - EMPTY_ACTIVE_BINDING
+lifecycle: draft
+version: 1.0.0

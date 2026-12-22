@@ -1,0 +1,30 @@
+{
+  "name": "@acharapakha/factory-platform-otel",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Content-free OpenTelemetry traces, metrics and logs: closed names, validated identities, a sanitizer and scanner on every record, and per-signal exporters that degrade and recover.",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node ../platform-scan/scripts/fetch-gitleaks.ts && node --test 'tests/**/*.test.ts'"
+  },
+  "dependencies": {
+    "@acharapakha/factory-contracts": "workspace:*",
+    "@acharapakha/factory-kernel": "workspace:*",
+    "@acharapakha/factory-platform-scan": "workspace:*",
+    "@opentelemetry/api": "1.9.1",
+    "@opentelemetry/api-logs": "0.223.3",
+    "@opentelemetry/core": "2.12.2",
+    "@opentelemetry/exporter-logs-otlp-http": "0.223.3",
+    "@opentelemetry/exporter-metrics-otlp-http": "0.223.3",
+    "@opentelemetry/exporter-trace-otlp-http": "0.223.3",
+    "@opentelemetry/resources": "2.12.2",
+    "@opentelemetry/sdk-logs": "0.223.3",
+    "@opentelemetry/sdk-metrics": "2.12.2",
+    "@opentelemetry/sdk-trace-node": "2.12.2"
+  }
+}
