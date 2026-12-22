@@ -1,10 +1,11 @@
 // Child process of check C7: bundles each workflow zone with Temporal's real bundler and
-// prints, as JSON, the files webpack resolved into each bundle. It runs apart from the gate
-// so the gate stays synchronous and webpack's state never leaks between runs.
+// replies over Node IPC with the files webpack resolved into each bundle. It runs apart
+// from the gate so `boundaries check` never loads the bundler and stays alive across calls
+// in a fixture run so webpack is not cold-started per fixture.
 //
-// argv[2]: JSON `{ zones: [{ zone, entry }], modules: [dir] }`, where `entry` is the absolute
+// message: `{ zones: [{ zone, entry }], modules: [dir] }`, where `entry` is the absolute
 // path of the zone's `./workflows` export target and `modules` are extra folders to resolve packages from.
-// stdout: JSON `[{ zone, entry, modules: [absolute path], others: [module], error? }]`.
+// reply: `{ results: [{ zone, entry, modules: [absolute path], others: [module], error? }] }` or `{ error }`.
 
 import { bundleWorkflowCode, DefaultLogger } from "@temporalio/worker";
 
@@ -113,6 +114,22 @@ function isRequest(value: unknown): value is BundleRequest {
   );
 }
 
-const request: unknown = JSON.parse(process.argv[2] ?? "null");
-if (!isRequest(request)) throw new Error("bundle-worker: expected { zones: [{ zone, entry }], modules: [dir] }");
-process.stdout.write(JSON.stringify(await bundle(request)));
+process.on("disconnect", () => {
+  process.exit(0);
+});
+
+process.on("message", async (message: unknown) => {
+  if (message === "close") {
+    process.disconnect?.();
+    return;
+  }
+  if (!isRequest(message)) {
+    process.send?.({ error: "bundle-worker: expected { zones: [{ zone, entry }], modules: [dir] }" });
+    return;
+  }
+  try {
+    process.send?.({ results: await bundle(message) });
+  } catch (error) {
+    process.send?.({ error: error instanceof Error ? error.message : String(error) });
+  }
+});

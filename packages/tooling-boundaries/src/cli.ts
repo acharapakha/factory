@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { closeBundleWorker } from "./bundle.ts";
 import { CHECK_RUN, CHECKS, type CheckId } from "./checks.ts";
 import { FIXTURES_DIR, type FixtureMode, runFixtures } from "./fixtures.ts";
 import { formatRun, runGate } from "./gate.ts";
@@ -133,4 +134,6 @@ try {
     process.stderr.write(`boundaries: ${message}\n`);
     process.exitCode = 1;
   }
+} finally {
+  closeBundleWorker();
 }

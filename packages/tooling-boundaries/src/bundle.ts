@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { type ChildProcess, fork } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -481,8 +481,7 @@ const WORKER = fileURLToPath(new URL("./bundle-worker.ts", import.meta.url));
 /** Packages this tool resolves for a tree without its own install (a fixture copy): the SDK closure. */
 const OWN_MODULES = fileURLToPath(new URL("../node_modules", import.meta.url));
 
-function readResults(stdout: string): BundleResult[] {
-  const data: unknown = JSON.parse(stdout);
+function parseResults(data: unknown): BundleResult[] {
   if (!Array.isArray(data)) throw new Error("the bundle worker printed no result list");
   const strings = (value: unknown): value is string[] =>
     Array.isArray(value) && value.every((m) => typeof m === "string");
@@ -526,8 +525,102 @@ interface Entry {
   readonly file: string;
 }
 
-/** Bundles each entry in a child process. Workspace units resolve by package name through a temporary folder of links. */
-function bundleEntries(root: string, units: readonly Unit[], entries: readonly Entry[]): readonly BundleResult[] {
+interface WorkerHandle {
+  readonly child: ChildProcess;
+  stderr: string;
+}
+
+let activeWorker: WorkerHandle | undefined;
+let workerQueue: Promise<void> = Promise.resolve();
+
+/** Lazily starts a persistent bundle worker for this process/thread and kills it on exit. */
+function getWorker(): WorkerHandle {
+  if (activeWorker?.child.connected === true && activeWorker.child.exitCode === null) {
+    return activeWorker;
+  }
+  const child = fork(WORKER, [], { stdio: ["ignore", "ignore", "pipe", "ipc"] });
+  const handle: WorkerHandle = { child, stderr: "" };
+  child.stderr?.setEncoding("utf8");
+  child.stderr?.on("data", (chunk: string) => {
+    handle.stderr += chunk;
+  });
+  child.once("exit", () => {
+    if (activeWorker === handle) activeWorker = undefined;
+  });
+  child.unref();
+  activeWorker = handle;
+  return handle;
+}
+
+process.once("exit", () => {
+  activeWorker?.child.kill();
+});
+
+/** Closes the persistent bundle worker if one was started in this process/thread. */
+export function closeBundleWorker(): void {
+  const handle = activeWorker;
+  activeWorker = undefined;
+  if (handle === undefined) return;
+  handle.child.stderr?.destroy();
+  if (handle.child.connected) handle.child.disconnect();
+  else handle.child.kill();
+}
+
+function sendBundleRequest(request: BundleRequest): Promise<BundleResult[]> {
+  const run = async (): Promise<BundleResult[]> => {
+    const handle = getWorker();
+    handle.stderr = "";
+    const { child } = handle;
+    child.ref();
+    try {
+      const reply = await new Promise<unknown>((resolveReply, rejectReply) => {
+        const cleanup = (): void => {
+          child.off("message", onMessage);
+          child.off("error", onError);
+          child.off("exit", onExit);
+        };
+        const onMessage = (message: unknown): void => {
+          cleanup();
+          resolveReply(message);
+        };
+        const onError = (error: Error): void => {
+          cleanup();
+          if (activeWorker === handle) activeWorker = undefined;
+          rejectReply(error);
+        };
+        const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+          cleanup();
+          if (activeWorker === handle) activeWorker = undefined;
+          rejectReply(new Error(`the bundle worker exited with ${String(code ?? signal)}: ${handle.stderr.trim()}`));
+        };
+        child.once("message", onMessage);
+        child.once("error", onError);
+        child.once("exit", onExit);
+        child.send(request, (error) => {
+          if (error !== null) onError(error);
+        });
+      });
+      const workerError = field(reply, "error");
+      if (typeof workerError === "string") throw new Error(workerError);
+      return parseResults(field(reply, "results"));
+    } finally {
+      child.unref();
+    }
+  };
+  const next = workerQueue.then(run, run);
+  workerQueue = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+/** Bundles each entry in a persistent child process. Workspace units resolve by package name through a temporary folder of links. */
+async function bundleEntries(
+  root: string,
+  units: readonly Unit[],
+  entries: readonly Entry[],
+): Promise<readonly BundleResult[]> {
   // Real paths throughout: the bundler writes its entry point to an in-memory file system at
   // the path it is given, and webpack looks for it at the resolved one (macOS's /var is a link).
   const top = realpathSync(root);
@@ -550,14 +643,7 @@ function bundleEntries(root: string, units: readonly Unit[], entries: readonly E
       zones: entries.map(({ feature, file }) => ({ zone: feature.dir, entry: join(top, file) })),
       modules: [modules, OWN_MODULES],
     };
-    const run = spawnSync(process.execPath, [WORKER, JSON.stringify(request)], {
-      cwd: top,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    if (run.error !== undefined) throw run.error;
-    if (run.status !== 0) throw new Error(`the bundle worker exited with ${String(run.status)}: ${run.stderr.trim()}`);
-    return matchResults(request.zones, readResults(run.stdout));
+    return matchResults(request.zones, await sendBundleRequest(request));
   } finally {
     rmSync(links, { recursive: true, force: true });
   }
@@ -616,16 +702,16 @@ function treeDigest(root: string): string {
 }
 
 /** C7: no source names `ignoreModules`, and every workflow bundle holds only allowlisted modules. */
-export function checkBundles(root: string, units: readonly Unit[]): Finding[] {
+export async function checkBundles(root: string, units: readonly Unit[]): Promise<Finding[]> {
   const digest = treeDigest(root);
   const cached = outcomes.get(digest);
   if (cached !== undefined) return cached;
-  const findings = bundleFindings(root, units);
+  const findings = await bundleFindings(root, units);
   outcomes.set(digest, findings);
   return findings;
 }
 
-function bundleFindings(root: string, units: readonly Unit[]): Finding[] {
+async function bundleFindings(root: string, units: readonly Unit[]): Promise<Finding[]> {
   const findings = ignoreModulesFindings(root);
   const charters = validCharters(root, units);
   for (const unit of units) {
@@ -675,7 +761,7 @@ function bundleFindings(root: string, units: readonly Unit[]): Finding[] {
   if (entries.length === 0) return findings;
 
   const top = realpathSync(root);
-  const results = bundleEntries(root, units, entries);
+  const results = await bundleEntries(root, units, entries);
   for (const [index, result] of results.entries()) {
     const entry = entries[index];
     if (entry === undefined) throw new Error("the bundle worker reported more results than entries");
