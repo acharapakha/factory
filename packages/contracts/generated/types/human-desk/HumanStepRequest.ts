@@ -24,6 +24,6 @@ export interface HumanStepRequest {
       }
     | {
         variant: "agent_request";
-        preparationRef: Id;
+        preparationRef: string;
       };
 }

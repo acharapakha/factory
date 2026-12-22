@@ -714,11 +714,22 @@ test("HumanStepRequest and human-step signals carry no free text or inline agent
       ...base,
       origin: {
         variant: "agent_request",
-        preparationRef: "prep-1",
+        preparationRef: "018f0000-0000-7000-8000-0000000000a1",
       },
     }),
     true,
     "agent_request must accept preparationRef",
+  );
+  assert.equal(
+    validateHumanStepRequest({
+      ...base,
+      origin: {
+        variant: "agent_request",
+        preparationRef: `ghp_${"A".repeat(36)}`,
+      },
+    }),
+    false,
+    "agent_request must refuse a token as preparationRef",
   );
 
   assert.equal(

@@ -39,4 +39,4 @@ properties:
         required: [variant, preparationRef]
         properties:
           variant: { const: agent_request }
-          preparationRef: { $ref: "urn:factory:common:Id:1" }
+          preparationRef: { type: string, format: uuid }

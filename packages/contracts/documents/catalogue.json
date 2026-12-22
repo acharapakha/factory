@@ -425,7 +425,7 @@
       "family": "human-desk",
       "name": "HumanStepRequest",
       "major": 1,
-      "digest": "sha256:659aa1df7931fcb97596e64b62174f628c6787c854fef12f5655be9df82078bc"
+      "digest": "sha256:730d69ad1dcbc3115e450f8b6afa3c8571cb0d3860d0ccab3b9bff195eb731b9"
     },
     "urn:factory:human-desk:HumanStepRequestedSignal:1": {
       "family": "human-desk",
@@ -2002,7 +2002,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:human-desk:HumanStepRequest:1",
-      "inputDigest": "sha256:659aa1df7931fcb97596e64b62174f628c6787c854fef12f5655be9df82078bc",
+      "inputDigest": "sha256:730d69ad1dcbc3115e450f8b6afa3c8571cb0d3860d0ccab3b9bff195eb731b9",
       "output": ["urn:factory:tools:HumanStepRef:1", "urn:factory:human-desk:HumanStepRefusal:1"],
       "outputDigests": {
         "urn:factory:tools:HumanStepRef:1": "sha256:1935f22c3695cbbee307a9d2275687731101d9b538c880f860a3904e9c2fb43c",
