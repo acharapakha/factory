@@ -7,7 +7,7 @@
 # running its own binary in new namespaces, so only that binary may run before the sandbox is
 # done, and a command agy starts outside its sandbox, or in one half built, never runs.
 # "Finished" is the end state of agy's own setup, measured with strace on agy 1.6.1. In order: new
-# user, mount, PID, UTS and network namespaces; a new root filled and made read-only; pivot_root and
+# user, mount, PID, UTS and network namespaces; a new root (a new filesystem) filled and made read-only; pivot_root and
 # detaching the old root; every capability dropped; agy's seccomp filter, last. The guard checks
 # each of them (unfinished() below). The container already sets no_new_privs, so that proves
 # nothing and is not checked.
@@ -21,7 +21,9 @@
 use strict;
 use warnings;
 use Errno ();
+use Fcntl qw(F_GETFL F_SETFL O_NONBLOCK);
 use POSIX ();
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 
 my %PTRACE_NR = (aarch64 => 117, x86_64 => 101);
 my ($PTRACE_CONT, $PTRACE_SEIZE) = (7, 0x4206);
@@ -29,7 +31,14 @@ my ($PTRACE_CONT, $PTRACE_SEIZE) = (7, 0x4206);
 my $OPTIONS = 0x2 | 0x4 | 0x8 | 0x10 | 0x100000;
 my ($EVENT_EXEC, $WALL) = (4, 0x40000000);
 
-sub refuse { print STDERR "sandbox-agy: $_[0]\n"; exit 2 }
+# Writes a last message to stderr, or drops it: a full pipe nobody reads must never delay what follows.
+sub last_words {
+  my $flags = fcntl(STDERR, F_GETFL, 0) or return;
+  fcntl(STDERR, F_SETFL, $flags | O_NONBLOCK) or return;
+  syswrite STDERR, "sandbox-agy: $_[0]\n";
+  fcntl(STDERR, F_SETFL, $flags | 0);    # others may share it
+}
+sub refuse { last_words($_[0]); exit 2 }
 
 my ($program, @args) = @ARGV;
 refuse('usage: guard /absolute/program [args]') unless defined $program && $program =~ m{^/};
@@ -78,6 +87,8 @@ sub unfinished {
   my (%p) = @_;
   for my $ns (qw(user mnt pid uts net)) { return "no $ns namespace of its own" if $p{$ns} eq $own{$ns} }
   return "its root is not one new read-only tmpfs but: $p{root}" unless $p{root} eq 'tmpfs ro';
+  my ($device) = split / /, $p{mounted_root};
+  return 'its root is a filesystem of the container' if grep { /^\Q$device\E / } keys %{ $own{mounts} };
   return "the container's root is still mounted" if exists $p{mounts}{ $own{mounted_root} };
   return 'it holds capabilities' if $p{caps};
   return 'no seccomp filter of its own' unless $p{filters} > $own{filters};
@@ -85,14 +96,15 @@ sub unfinished {
 }
 
 # Tracees that could not be read or resumed, most likely because they were just killed, or that the
-# guard killed: pid => [why,
-# when to give up]. Only the kernel's own report, from waitpid, shows that one ended (or stopped
+# guard killed: pid => [why, when to give up, by the monotonic clock]. Only the kernel's own report, from waitpid, shows that one ended (or stopped
 # anew) and clears it. The guard keeps serving the others meanwhile, since a dying process may need
 # them reaped first. Without a report in time the process may still be there: the run is stopped.
 my %doubtful;
 my $REPORT_WITHIN = 5;    # seconds
 
-sub stop_all { print STDERR "sandbox-agy: $_[0]; $program stopped (fail closed)\n"; exit 3 }    # EXITKILL
+sub deadline { return clock_gettime(CLOCK_MONOTONIC) + $REPORT_WITHIN }
+
+sub stop_all { last_words("$_[0]; $program stopped (fail closed)"); exit 3 }    # EXITKILL
 
 # The child waits until it is traced, then execs the program (its first checked exec).
 pipe(my $go_r, my $go_w) or refuse("pipe: $!");
@@ -100,8 +112,8 @@ my $child = fork // refuse("fork: $!");
 if ($child == 0) {
   close $go_w;
   sysread($go_r, my $byte, 1) == 1 or POSIX::_exit(126);
-  { exec { $program } $program, @args }
-  print STDERR "sandbox-agy: cannot run $program: $!\n";
+  { no warnings 'exec'; exec { $program } $program, @args }
+  last_words("cannot run $program: $!");
   POSIX::_exit(126);
 }
 close $go_r;
@@ -120,7 +132,7 @@ while (1) {
   my $pid = waitpid(-1, $WALL | (%doubtful ? POSIX::WNOHANG : 0));
   exit 3 if $pid < 0;
   delete $doubtful{$pid};
-  for (values %doubtful) { stop_all($_->[0]) if time > $_->[1] }
+  for (values %doubtful) { stop_all($_->[0]) if clock_gettime(CLOCK_MONOTONIC) >= $_->[1] }
   if ($pid == 0) {    # nothing to report yet
     select undef, undef, undef, 0.01;
     next;
@@ -134,13 +146,13 @@ while (1) {
   if ($event == $EVENT_EXEC) {
     my %view = view($pid);
     if (!%view) {
-      $doubtful{$pid} = [ "cannot read the state of process $pid at its exec", time + $REPORT_WITHIN ];
+      $doubtful{$pid} = [ "cannot read the state of process $pid at its exec", deadline() ];
       next;
     }
     if ($view{exe} ne $allowed && defined(my $lacks = unfinished(%view))) {
       if (defined $git && $view{exe} eq $git) {
         kill 'KILL', $pid;
-        $doubtful{$pid} = [ "cannot end git, process $pid, outside the sandbox", time + $REPORT_WITHIN ];
+        $doubtful{$pid} = [ "cannot end git, process $pid, outside the sandbox", deadline() ];
         next;
       }
       my $exe = readlink("/proc/$pid/exe") // "process $pid";
@@ -154,5 +166,5 @@ while (1) {
   # A tracee killed while stopped cannot be resumed (ESRCH). Any other error is not one of those.
   my $why = "cannot resume process $pid ($!)";
   stop_all($why) unless $! == Errno::ESRCH;
-  $doubtful{$pid} = [ $why, time + $REPORT_WITHIN ];
+  $doubtful{$pid} = [ $why, deadline() ];
 }

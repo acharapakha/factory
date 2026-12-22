@@ -5,9 +5,12 @@
 #   perl agy-sandbox.pl stand-in <step> <command...>
 #                                         the same setup made here, leaving out <step> ("none":
 #                                         nothing; "old-root-gone": the container's root is also
-#                                         kept, at /old), then the command runs in it
-#   perl agy-sandbox.pl untraced <command...>
-#                                         the command runs in a child the kernel attaches no tracer to
+#                                         kept, at /old; "new-root": the root is a folder of the
+#                                         container's own /tmp; "net": no network namespace), then
+#                                         the command runs in it
+#   perl agy-sandbox.pl <untraced|ordinary> <command...>
+#                                         the command runs in a child, in no sandbox; the kernel
+#                                         attaches no tracer to an untraced one
 # The steps and their arguments are agy 1.6.1's, from strace.
 use strict;
 use warnings;
@@ -24,10 +27,10 @@ my $zero = 0;
 
 # Runs $child in the new namespaces, with this uid mapped to itself, as agy maps it.
 sub in_namespaces {
-  my ($child) = @_;
+  my ($child, $namespaces) = (@_, $NEW_NAMESPACES);
   my ($uid, $gid) = ($<, (split / /, $()[0]);
   pipe(my $go_r, my $go_w) or die "pipe: $!";
-  my $pid = syscall($NR{clone}, $NEW_NAMESPACES | POSIX::SIGCHLD, $zero, $zero, $zero, $zero);
+  my $pid = syscall($NR{clone}, $namespaces | POSIX::SIGCHLD, $zero, $zero, $zero, $zero);
   die "clone: $!" if $pid < 0;
   if ($pid == 0) {
     close $go_w;
@@ -53,13 +56,15 @@ sub mnt {
 sub stand_in {
   my ($without, @command) = @_;
   my $root = '/dev/shm/setup/root';
+  my $do_net = $without ne 'net';
   my $pid  = in_namespaces(sub {
     my $do = sub { $_[0] ne $without };
     if ($do->('root')) {
       mnt('none',  '/',        undef,   0x44000);
       mnt('tmpfs', '/dev/shm', 'tmpfs', 0);
       mkdir $_ for '/dev/shm/setup', $root;
-      mnt('tmpfs', $root, 'tmpfs', 0);
+      if ($do->('new-root')) { mnt('tmpfs', $root, 'tmpfs', 0) }
+      else                   { mkdir '/tmp/root'; mnt('/tmp/root', $root, undef, 0x45000) }
       mkdir "$root/$_" for qw(proc usr lib tmp);
       mnt('proc', "$root/proc", 'proc', 0xe);
       my $rdonly = pack 'Q4', 1, 0, 0, 0;
@@ -70,7 +75,9 @@ sub stand_in {
       }
       if (-d '/lib64') { mkdir "$root/lib64"; mnt('/lib64', "$root/lib64", undef, 0x45000) }
       if ($without eq 'old-root-gone') { mkdir "$root/old"; mnt('/', "$root/old", undef, 0x45000) }
-      mnt('none', $root, undef, 0x1021) if $do->('read-only');
+      # (A remount may not drop the options /tmp has in the container; mount_setattr only adds one.)
+      if (!$do->('new-root')) { check('mount_setattr /', syscall($NR{mount_setattr}, -100, $root, 0x8100, $rdonly, 32)) }
+      elsif ($do->('read-only')) { mnt('none', $root, undef, 0x1021) }
       if ($do->('pivot')) {
         check('pivot_root', syscall($NR{pivot_root}, $root, $root));
         my $old = '/';
@@ -90,7 +97,7 @@ sub stand_in {
     }
     { exec { $command[0] } @command }
     print STDERR "exec $command[0]: $!\n";
-  });
+  }, $do_net ? () : 0x34020000);
   waitpid $pid, 0;
   exit($? >> 8 || $? & 127);
 }
@@ -112,10 +119,10 @@ sub facts {
   }
 }
 
-# Runs the command in a child no tracer is attached to (CLONE_UNTRACED), in no sandbox.
-sub untraced {
-  my (@command) = @_;
-  my $pid = syscall($NR{clone}, 0x800000 | POSIX::SIGCHLD, $zero, $zero, $zero, $zero);
+# Runs the command in a child, in no sandbox: an ordinary one, or one with CLONE_UNTRACED.
+sub child {
+  my ($flag, @command) = @_;
+  my $pid = syscall($NR{clone}, $flag | POSIX::SIGCHLD, $zero, $zero, $zero, $zero);
   die "clone: $!\n" if $pid < 0;
   if ($pid == 0) { exec { $command[0] } @command }
   waitpid $pid, 0;
@@ -168,4 +175,4 @@ sub real {
 
 my ($mode, @rest) = @ARGV;
 $| = 1;
-$mode eq 'real' ? real() : $mode eq 'untraced' ? untraced(@rest) : stand_in(@rest);
+$mode eq 'real' ? real() : $mode eq 'untraced' ? child(0x800000, @rest) : $mode eq 'ordinary' ? child(0, @rest) : stand_in(@rest);
