@@ -30,16 +30,21 @@ function findUp(from: string, name: string): string {
   }
 }
 
-/** A JSON value as the repo's Biome formats it, so the committed file passes `biome ci`. */
-export function formatJson(value: unknown, file: string): string {
+/** A file's text as the repo's Biome formats it, so the committed file passes `biome ci`. */
+export function formatText(input: string, file: string): string {
   const biome = createRequire(import.meta.url).resolve("@biomejs/biome/bin/biome");
   const config = findUp(import.meta.dirname, "biome.json");
   const r = spawnSync(process.execPath, [biome, "format", "--config-path", config, `--stdin-file-path=${file}`], {
-    input: JSON.stringify(value),
+    input,
     encoding: "utf8",
   });
   if (r.status !== 0) throw new Error(`biome format failed on ${file}: ${r.stderr || r.stdout}`);
   return r.stdout;
+}
+
+/** A JSON value as the repo's Biome formats it, so the committed file passes `biome ci`. */
+export function formatJson(value: unknown, file: string): string {
+  return formatText(JSON.stringify(value), file);
 }
 
 /** Every entry under documents/ (files, links, anything), relative to the package root. */

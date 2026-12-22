@@ -1,0 +1,17 @@
+id: projects.create.v1
+kind: activity
+execution: control
+owner: projects
+callers:
+  - promotion.PromotionWorkflow
+input: urn:factory:projects:CreateProjectRequest:1
+output: urn:factory:projects:ProjectCreated:1
+identity: commandId
+authority: workflowControl
+evidence:
+  - ProjectCreated
+failures:
+  - invalid_request
+  - IDEMPOTENCY_CONFLICT
+lifecycle: draft
+version: 1.0.0

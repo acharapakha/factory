@@ -1,0 +1,18 @@
+id: settings.recordItemExtension.v1
+kind: activity
+execution: control
+owner: settings
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:settings:ItemExtensionRequest:1
+output: urn:factory:settings:ItemExtensionReceipt:1
+identity: commandId
+authority: workflowControl
+evidence:
+  - ItemExtensionRecorded
+failures:
+  - invalid_request
+  - SETTINGS_VALIDATION_FAILED
+  - PRIVILEGED_KEY_UNCITED
+lifecycle: draft
+version: 1.0.0

@@ -1,0 +1,84 @@
+// Typed activity wrapper and registration: validates input before running the handler and validates
+// the result before returning. Does not import Temporal; platform-temporal maps ActivityContractError
+// to a non-retryable ApplicationFailure.
+
+import { ACTIVITY_VALIDATORS } from "../documents/activity-validators.ts";
+import type { ActivityName, ActivityRef, AllActivities } from "../documents/temporal.ts";
+
+/** Failure codes raised by implementActivity at the activity boundary. */
+export type ActivityContractErrorCode = "invalid_request" | "contract_violation";
+
+/**
+ * Typed non-retryable error thrown when an activity receives an invalid input (`invalid_request`)
+ * or returns an invalid result (`contract_violation`).
+ */
+export class ActivityContractError extends Error {
+  readonly code: ActivityContractErrorCode;
+  readonly nonRetryable = true as const;
+  readonly activity: ActivityName;
+  readonly details: readonly string[];
+
+  constructor(code: ActivityContractErrorCode, activity: ActivityName, details: readonly string[]) {
+    super(`${activity}: ${code}${details.length > 0 ? ` (${details.join("; ")})` : ""}`);
+    this.name = "ActivityContractError";
+    this.code = code;
+    this.activity = activity;
+    this.details = details;
+  }
+}
+
+/** Function signature of a declared Temporal activity. */
+export type ActivityHandler<N extends ActivityName> = AllActivities[N];
+
+/** A single wrapped activity ready for registration. */
+export interface ImplementedActivity<N extends ActivityName = ActivityName> {
+  readonly name: N;
+  readonly run: ActivityHandler<N>;
+}
+
+/**
+ * Wraps an activity implementation for a declared activity name or reference:
+ * validates the input against the declared input schema and cross-field rules, runs `fn`,
+ * then validates the result against the declared output schema(s) and cross-field rules.
+ */
+export function implementActivity<N extends ActivityName>(
+  decl: N | ActivityRef<N>,
+  fn: ActivityHandler<N>,
+): ImplementedActivity<N> {
+  const name: N = typeof decl === "string" ? decl : decl.name;
+  const validators = ACTIVITY_VALIDATORS[name];
+  if (validators === undefined) {
+    throw new ActivityContractError("invalid_request", name, [`unknown activity declaration "${name}"`]);
+  }
+  const invoke: (input: unknown) => Promise<unknown> = fn as (input: unknown) => Promise<unknown>;
+  const run = (async (input: unknown): Promise<unknown> => {
+    const inputErrors = validators.validateInput(input);
+    if (inputErrors.length > 0) {
+      throw new ActivityContractError("invalid_request", name, inputErrors);
+    }
+    const result = await invoke(input);
+    const outputErrors = validators.validateOutput(result);
+    if (outputErrors.length > 0) {
+      throw new ActivityContractError("contract_violation", name, outputErrors);
+    }
+    return result;
+  }) as ActivityHandler<N>;
+  return { name, run };
+}
+
+/**
+ * Builds an activities map keyed by declared activity name from wrapped implementations.
+ * Refuses duplicate registrations at runtime and rejects unknown names at compile time.
+ */
+export function registerActivities<const T extends readonly ImplementedActivity[]>(
+  implemented: T,
+): { readonly [E in T[number] as E["name"]]: E["run"] } {
+  const out: Record<string, unknown> = Object.create(null);
+  for (const entry of implemented) {
+    if (Object.hasOwn(out, entry.name)) {
+      throw new Error(`duplicate activity registration for "${entry.name}"`);
+    }
+    out[entry.name] = entry.run;
+  }
+  return out as { readonly [E in T[number] as E["name"]]: E["run"] };
+}
