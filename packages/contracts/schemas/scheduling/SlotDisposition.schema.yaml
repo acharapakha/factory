@@ -4,18 +4,19 @@ title: SlotDisposition
 $comment: >-
   lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
 description: >-
-  The result of scheduling.admit.v1: the slot and account reservations granted, with their generation; no slot now; or the binding's quota exhausted, so the run waits for quota.
+  The result of scheduling.admit.v1: the slot and account reservations granted, with their generation and the runner host the slot is on, where every host activity under this grant runs; no slot now; or the binding's quota exhausted, so the run waits for quota.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
   - type: object
     additionalProperties: false
-    required: [variant, reservationIds, generation]
+    required: [variant, reservationIds, generation, hostId]
     properties:
       variant: { const: granted }
       reservationIds:
         { type: array, minItems: 1, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
       generation: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      hostId: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false
     required: [variant, reason]

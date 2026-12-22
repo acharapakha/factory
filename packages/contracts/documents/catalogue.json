@@ -1571,7 +1571,7 @@
       "family": "scheduling",
       "name": "SlotDisposition",
       "major": 1,
-      "digest": "sha256:67ba7161e633fc616becc9fe61c65b13db5683241b388e9aebe4baaf21721a66"
+      "digest": "sha256:df16a31f4862e13cc4c1cc494ca8300d08e00556cdab556bef04d45f4c27a26b"
     },
     "urn:factory:scheduling:SlotRelease:1": {
       "family": "scheduling",
@@ -3917,7 +3917,7 @@
       "inputDigest": "sha256:f65fe89af7591f070b698c45573175545aca6c2e1efceeb0ee8c53b02661b88d",
       "output": ["urn:factory:scheduling:SlotDisposition:1"],
       "outputDigests": {
-        "urn:factory:scheduling:SlotDisposition:1": "sha256:67ba7161e633fc616becc9fe61c65b13db5683241b388e9aebe4baaf21721a66"
+        "urn:factory:scheduling:SlotDisposition:1": "sha256:df16a31f4862e13cc4c1cc494ca8300d08e00556cdab556bef04d45f4c27a26b"
       },
       "identity": "requestIdentity",
       "authority": "activeAttempt",
