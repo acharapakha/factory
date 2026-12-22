@@ -18,6 +18,7 @@
     "boundaries:bundle": "node packages/tooling-boundaries/src/cli.ts bundle",
     "boundaries:fixtures": "node packages/tooling-boundaries/src/cli.ts fixtures",
     "boundaries:protected": "node packages/tooling-boundaries/src/cli.ts protected",
+    "agents-layout": "node packages/platform-agents-layout/src/cli.ts",
     "sim:check": "node packages/tooling-sim/src/cli.ts check",
     "sim:scenarios": "node packages/tooling-sim/src/cli.ts scenarios",
     "stack:up": "docker compose -f deploy/local/compose.yaml up -d --wait --wait-timeout 300 postgres temporal temporal-ui nats jaeger trace-gate",

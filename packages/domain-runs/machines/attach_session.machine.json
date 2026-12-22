@@ -3,7 +3,7 @@
   "initial": "detached",
   "states": ["detached", "read_only", "interactive"],
   "final": [],
-  "events": ["attach", "disconnect", "request_interactive", "owner_instruction", "detach", "run_ended"],
+  "events": ["attach", "disconnect", "request_interactive", "owner_instruction", "detach", "run_ended", "interrupted"],
   "transitions": [
     {
       "from": "detached",
@@ -38,6 +38,27 @@
     },
     {
       "from": "interactive",
+      "event": "run_ended",
+      "to": "detached"
+    },
+    {
+      "from": "interactive",
+      "event": "disconnect",
+      "to": "detached"
+    },
+    {
+      "from": "interactive",
+      "event": "interrupted",
+      "to": "detached"
+    },
+    {
+      "from": "read_only",
+      "event": "interrupted",
+      "to": "detached",
+      "guard": "access_lost"
+    },
+    {
+      "from": "detached",
       "event": "run_ended",
       "to": "detached"
     }

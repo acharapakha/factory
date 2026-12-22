@@ -1,0 +1,17 @@
+id: recovery.checkDivergence.v1
+kind: activity
+execution: control
+owner: recovery
+callers:
+  - recovery.ReconcileWorkflow
+  - pipeline.WorkItemWorkflow
+input: urn:factory:recovery:ReconciliationScope:1
+output: urn:factory:recovery:DivergenceReport:1
+identity: none
+authority: workflowControl
+evidence:
+  - DivergenceChecked
+failures:
+  - invalid_request
+lifecycle: draft
+version: 1.0.0

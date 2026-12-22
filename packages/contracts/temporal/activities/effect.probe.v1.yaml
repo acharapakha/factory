@@ -1,0 +1,22 @@
+id: effect.probe.v1
+kind: activity
+execution: control
+owner: broker
+callers:
+  - pipeline.WorkItemWorkflow
+  - humanDesk.HumanStepWorkflow
+  - promotion.PromotionWorkflow
+  - recovery.ReconcileWorkflow
+input: urn:factory:effects:StepProbeRequest:1
+output:
+  - urn:factory:effects:ProbeResult:1
+  - urn:factory:effects:ProbeFailure:1
+identity: stepKey
+authority: policyDecision
+evidence:
+  - StepProbed
+failures:
+  - invalid_request
+  - access_denied
+lifecycle: published
+version: 1.0.0

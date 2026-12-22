@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:remediation:TombstoneRequest:1
+title: TombstoneRequest
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Input to remediation.tombstone.v1: record a cited tombstone over a quarantined record.
+type: object
+additionalProperties: false
+required: [projectId, targetRef, citationRef, causation]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  targetRef: { $ref: "urn:factory:common:Id:1" }
+  citationRef: { $ref: "urn:factory:common:Id:1" }
+  causation: { $ref: "urn:factory:common:Causation:1" }

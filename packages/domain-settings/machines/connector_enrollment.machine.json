@@ -1,0 +1,143 @@
+{
+  "description": "Connector enrollment for one candidate generation",
+  "initial": "draft",
+  "states": ["draft", "waiting", "writing", "write_uncertain", "checking", "verified", "selected", "retired"],
+  "final": ["retired"],
+  "events": [
+    "prepared",
+    "upload_claimed",
+    "put_confirmed",
+    "put_uncertain",
+    "read_back",
+    "verification_requested",
+    "checked",
+    "published",
+    "evidence_changed",
+    "disabled",
+    "cancelled"
+  ],
+  "transitions": [
+    {
+      "from": "draft",
+      "event": "prepared",
+      "to": "checking",
+      "guard": "ready_on_prepare"
+    },
+    {
+      "from": "draft",
+      "event": "prepared",
+      "to": "waiting"
+    },
+    {
+      "from": "waiting",
+      "event": "upload_claimed",
+      "to": "writing",
+      "guard": "unused_authorized_slot"
+    },
+    {
+      "from": "writing",
+      "event": "put_confirmed",
+      "to": "checking",
+      "guard": "last_confirmed_with_installation"
+    },
+    {
+      "from": "writing",
+      "event": "put_confirmed",
+      "to": "waiting",
+      "guard": "claimed_purpose"
+    },
+    {
+      "from": "writing",
+      "event": "put_uncertain",
+      "to": "write_uncertain"
+    },
+    {
+      "from": "write_uncertain",
+      "event": "read_back",
+      "to": "checking",
+      "guard": "last_present_with_installation"
+    },
+    {
+      "from": "write_uncertain",
+      "event": "read_back",
+      "to": "waiting",
+      "guard": "slot_present"
+    },
+    {
+      "from": "write_uncertain",
+      "event": "read_back",
+      "to": "retired",
+      "guard": "slot_unresolved"
+    },
+    {
+      "from": "waiting",
+      "event": "verification_requested",
+      "to": "checking",
+      "guard": "uploads_complete"
+    },
+    {
+      "from": "checking",
+      "event": "checked",
+      "to": "verified",
+      "guard": "current_success"
+    },
+    {
+      "from": "checking",
+      "event": "checked",
+      "to": "waiting",
+      "guard": "current_failure"
+    },
+    {
+      "from": "verified",
+      "event": "published",
+      "to": "selected",
+      "guard": "publish_ready"
+    },
+    {
+      "from": "verified",
+      "event": "published",
+      "to": "checking",
+      "guard": "stale_evidence"
+    },
+    {
+      "from": "verified",
+      "event": "evidence_changed",
+      "to": "checking"
+    },
+    {
+      "from": "selected",
+      "event": "disabled",
+      "to": "retired"
+    },
+    {
+      "from": "draft",
+      "event": "cancelled",
+      "to": "retired"
+    },
+    {
+      "from": "waiting",
+      "event": "cancelled",
+      "to": "retired"
+    },
+    {
+      "from": "writing",
+      "event": "cancelled",
+      "to": "retired"
+    },
+    {
+      "from": "write_uncertain",
+      "event": "cancelled",
+      "to": "retired"
+    },
+    {
+      "from": "checking",
+      "event": "cancelled",
+      "to": "retired"
+    },
+    {
+      "from": "verified",
+      "event": "cancelled",
+      "to": "retired"
+    }
+  ]
+}

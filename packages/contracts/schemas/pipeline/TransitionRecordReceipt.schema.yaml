@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:TransitionRecordReceipt:1
+title: TransitionRecordReceipt
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Result of pipeline.recordTransition.v1: the committed item revision and timestamp of the recorded transition.
+type: object
+additionalProperties: false
+required: [itemId, revision, recordedAt]
+properties:
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  recordedAt: { $ref: "urn:factory:common:Instant:1" }

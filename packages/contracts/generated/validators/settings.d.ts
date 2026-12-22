@@ -1,4 +1,6 @@
 import type { ErrorObject } from "ajv";
+import type { ItemExtensionReceipt } from "../types/settings/ItemExtensionReceipt.ts";
+import type { ItemExtensionRequest } from "../types/settings/ItemExtensionRequest.ts";
 import type { PolicyWidenDelta } from "../types/settings/PolicyWidenDelta.ts";
 import type { SettingsApplyPoint } from "../types/settings/SettingsApplyPoint.ts";
 import type { SettingsKey } from "../types/settings/SettingsKey.ts";
@@ -17,6 +19,8 @@ interface Validator<T> {
   errors?: ErrorObject[] | null;
 }
 
+export declare const validateItemExtensionReceipt: Validator<ItemExtensionReceipt>;
+export declare const validateItemExtensionRequest: Validator<ItemExtensionRequest>;
 export declare const validatePolicyWidenDelta: Validator<PolicyWidenDelta>;
 export declare const validateSettingsApplyPoint: Validator<SettingsApplyPoint>;
 export declare const validateSettingsKey: Validator<SettingsKey>;

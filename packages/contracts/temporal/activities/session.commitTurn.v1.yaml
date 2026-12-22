@@ -1,0 +1,25 @@
+id: session.commitTurn.v1
+kind: activity
+execution: control
+owner: session
+callers:
+  - session.RunWorkflow
+input: urn:factory:messaging:TurnCommit:1
+output: urn:factory:messaging:TurnDisposition:1
+identity: logicalTurn
+authority: activeAttempt
+evidence:
+  - TurnCommitted
+  - MessagePosted
+failures:
+  - attempt_superseded
+  - IDEMPOTENCY_CONFLICT
+lifecycle: published
+version: 1.0.0
+co_writes:
+  tables:
+    - deliveries
+    - messages
+    - staged_messages
+    - asks
+    - spawn_intents

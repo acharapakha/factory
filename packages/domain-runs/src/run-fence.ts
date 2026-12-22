@@ -24,6 +24,14 @@ export function isCurrent(current: Fence, presented: Fence): boolean {
   );
 }
 
+export function isNewAttempt(previous: Fence, replacement: Fence): boolean {
+  return (
+    previous.runId === replacement.runId &&
+    previous.attemptId !== replacement.attemptId &&
+    replacement.generation > previous.generation
+  );
+}
+
 function bump(fence: Fence, reason: FenceBumpReason, attemptId: AttemptId = fence.attemptId) {
   const next: Fence = { runId: fence.runId, attemptId, generation: fence.generation + 1 };
   const effect: RunsEffect = { type: "record_fence_bump", fence: next, reason };
