@@ -5,7 +5,7 @@ $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
   Check the host CLI against the tool set and start settings selected for this profile.
-  configDigest pins the host CLI start settings.
+  cliDigest pins the host executable. configDigest pins the host CLI start settings.
 type: object
 additionalProperties: false
 required:
@@ -16,7 +16,7 @@ required:
     provider,
     adapterVersion,
     cliVersion,
-    sandboxImageDigest,
+    cliDigest,
     configDigest,
     expectedTools,
     probeGeneration,
@@ -29,7 +29,7 @@ properties:
   provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
   adapterVersion: { $ref: "urn:factory:common:Id:1" }
   cliVersion: { $ref: "urn:factory:common:Id:1" }
-  sandboxImageDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+  cliDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
   configDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
   expectedTools:
     type: array

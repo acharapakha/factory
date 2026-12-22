@@ -104,7 +104,6 @@ export interface SessionSpec<V extends RuntimeValues> {
   readonly profile: SessionProfile;
   /** The original authority ceiling. */
   readonly ceiling: V["ref"];
-  readonly labels: V["labels"];
 }
 
 /** One message as presented to the model, in presentation order. */
