@@ -1,0 +1,18 @@
+export {
+  type AccessGrants,
+  type CapabilityId,
+  type CauseClass,
+  type ContextFacts,
+  capabilitiesToRevoke,
+  causeOf,
+  contextAfterReceive,
+  joinLabels,
+  labelOnIngest,
+  type Presentation,
+  presentationCheck,
+  type ReleasedCopy,
+  snapshotLabels,
+  type TaintConfig,
+  type TrustSources,
+  type UntrustedCause,
+} from "./labels.ts";
