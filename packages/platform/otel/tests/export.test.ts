@@ -56,7 +56,8 @@ test("a real scan prevents a credential and allows subsequent clean telemetry", 
   });
   assert.ok(opened.ok);
   const c = collect();
-  const h = start({ scanner: opened.value });
+  // The program starts slowly on a busy machine. The time limit has its own test.
+  const h = start({ scanner: opened.value, scanTimeoutMs: 20_000 });
   await turn(["ya29", `FAKE${"AbCd1234".repeat(4)}`].join("."));
   await h.forceFlush();
   await turn("model-2");

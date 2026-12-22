@@ -1,3 +1,4 @@
+export { addWaitForEdge } from "@acharapakha/factory-domain/work";
 export {
   aFence,
   aHookSpec,

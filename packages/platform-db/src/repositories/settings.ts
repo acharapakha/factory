@@ -175,14 +175,30 @@ export async function recordSettingsLayer(
   return result;
 }
 
-type Local = Exclude<Layer, "machine" | "user">;
+type NarrowLayer = Exclude<Layer, "machine" | "user" | "project">;
+function narrowLayer(key: string): key is NarrowLayer {
+  return key === "work_type" || key === "role" || key === "stage" || key === "session";
+}
+
+function selectSubjects(subjects: SnapshotPlacement["subjects"]) {
+  const sources: { layer: NarrowLayer; subjectId: string }[] = [];
+  for (const layer of Object.keys(subjects ?? {}).sort()) {
+    if (!narrowLayer(layer)) throw new Error("Invalid local layer");
+    const subjectId = subjects?.[layer];
+    if (subjectId === undefined) continue;
+    if (!C.validateId(subjectId)) throw new Error("Invalid settings scope");
+    sources.push({ layer, subjectId });
+  }
+  return sources;
+}
+
 export type SnapshotLayers = { [L in Layer]?: { revision: number; values: C.SettingsPatchFor<L> } };
 export interface SnapshotPlacement extends Identity {
   machineId: string;
   resolvedAt: string;
   provenanceRef: string;
   labels: C.Labels;
-  subjects?: Partial<Record<Local, string>>;
+  subjects?: Partial<Record<NarrowLayer, string | undefined>>;
   machine?: SettingsLayerRevision;
   user?: SettingsLayerRevision;
 }
@@ -196,6 +212,7 @@ export async function recordSnapshot(
   const { workflowId, effectSeq, machineId, resolvedAt, labels, provenanceRef, subjects, machine, user } =
     structuredClone(placement);
   const input = structuredClone(request);
+  const selected = selectSubjects(subjects);
   const projectId = ctx.projectId;
   if (
     !C.validateSettingsSnapshotRequest(input) ||
@@ -211,7 +228,7 @@ export async function recordSnapshot(
       workflowId,
       effectSeq,
       operation: "settings.snapshot.v1",
-      input: { request: input, machineId } as unknown as JsonValue,
+      input: { request: input, machineId, ...(selected.length ? { subjects: selected } : {}) } as unknown as JsonValue,
     },
     async ({ area }) => {
       await area.lock(machineId);
@@ -244,10 +261,8 @@ export async function recordSnapshot(
       };
       add(machine);
       add(user);
-      for (const [layer, subjectId] of Object.entries({ project: projectId, ...subjects })) {
-        if (layer === "machine" || layer === "user") throw new Error("Invalid local layer");
-        add(await area.latest({ layer: layer as Local, subjectId }));
-      }
+      add(await area.latest({ layer: "project", subjectId: projectId }));
+      for (const source of selected) add(await area.latest(source));
       const { id, snapshot } = await area.save(machineId, resolve(layers), refs, resolvedAt);
       const { revision, snapshotHash, policyVersion, values, provenance } = snapshot;
       const output = {
