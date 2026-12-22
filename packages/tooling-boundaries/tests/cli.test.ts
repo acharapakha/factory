@@ -253,19 +253,19 @@ test("a front matter closed by anything but a bare --- line is invalid", () => {
 test("generate rewrites a hand-edited generated file, removes strays, and C2 then passes", () => {
   withCopy(join(FIXTURES, "clean"), (dir) => {
     const generated = join(dir, "packages/tooling-boundaries/generated");
-    writeFileSync(join(generated, "units.json"), "{}\n");
+    writeFileSync(join(generated, "biome.purity.json"), "{}\n");
     writeFileSync(join(generated, "stray.json"), "{}\n");
     const stale = boundaries("check", "--only", "C2", "--root", dir);
     assert.equal(stale.status, 1);
-    assert.match(stale.stdout, /^C2 generated-stale packages\/tooling-boundaries\/generated\/units\.json: /m);
+    assert.match(stale.stdout, /^C2 generated-stale packages\/tooling-boundaries\/generated\/biome\.purity\.json: /m);
     assert.match(stale.stdout, /^C2 generated-stale packages\/tooling-boundaries\/generated\/stray\.json: /m);
 
     const run = boundaries("generate", "--root", dir);
     assert.equal(run.status, 0, run.stderr);
     assert.ok(!existsSync(join(generated, "stray.json")));
     assert.equal(
-      readFileSync(join(generated, "units.json"), "utf8"),
-      readFileSync(join(FIXTURES, "clean/packages/tooling-boundaries/generated/units.json"), "utf8"),
+      readFileSync(join(generated, "biome.purity.json"), "utf8"),
+      readFileSync(join(FIXTURES, "clean/packages/tooling-boundaries/generated/biome.purity.json"), "utf8"),
     );
     assert.equal(boundaries("check", "--root", dir).status, 0);
     assert.match(boundaries("generate", "--root", dir).stdout, /^generated: up to date$/m);
