@@ -18,7 +18,7 @@ import type {
 } from "@acharapakha/factory-contracts";
 import type { GateFacts } from "@acharapakha/factory-domain/decisions";
 import type { ApprovalState } from "@acharapakha/factory-domain/policy";
-import type { CodeHostRepo } from "@acharapakha/factory-ports/code-host";
+import type { CodeHostRepo, MergeMethod } from "@acharapakha/factory-ports/code-host";
 
 /** Immutable inputs behind the proposal's target references. Null denotes a confirmed absence. */
 export interface ShipSource {
@@ -30,6 +30,9 @@ export interface ShipSource {
   headRevision: string;
   expectedOldRevision: string | null;
   openPr: number | null;
+  mergeMethod: MergeMethod;
+  /** Classification of the exact branch and the title and body covered by prDigest. */
+  textVisibility: Record<"branch" | "title" | "body", "public" | "private">;
   prDigest: Digest;
   destinations: Record<"push" | "pr" | "merge", Omit<Destination, "effectClass">>;
 }
@@ -85,7 +88,7 @@ export interface MergeSnapshot {
     headRevision: string;
     baseBranch: string;
     mergedRevision: string;
-    firstParent?: string;
+    firstParent: string;
   };
   parent?: AcceptedRevision;
 }

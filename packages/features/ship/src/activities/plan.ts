@@ -1,5 +1,6 @@
 import {
   ActivityContractError,
+  type ApprovalStepScope,
   type CommandId,
   type EffectProposal,
   type EffectStepPlan,
@@ -9,6 +10,7 @@ import {
   validateCommandId,
   validateContract,
   validateDigest,
+  validateId,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import {
@@ -17,7 +19,7 @@ import {
   GIT_BRANCH_NAME,
   GIT_OBJECT_ID,
 } from "@acharapakha/factory-ports/code-host";
-import { fingerprint, recordId } from "./identity.ts";
+import { fingerprint, isJson, recordId } from "./identity.ts";
 import type { ShipSource } from "./types.ts";
 
 function invalid(field: string): never {
@@ -50,6 +52,26 @@ export function matchPlan(scope: Scope, proposal: EffectProposal, source: ShipSo
   }
 }
 
+/** Broker targets use branch coordinates until a PR number is pinned. */
+export function stepProblem(
+  source: ShipSource,
+  step: EffectStepPlan,
+  row: Pick<ApprovalStepScope, "stepId" | "action" | "artifactRevision" | "targetRef">,
+): string | undefined {
+  const { stepId, destination } = step;
+  if (row.stepId !== stepId || row.action !== destination.effectClass) return `stepScopeFacts.${stepId}`;
+  if (row.artifactRevision !== source.headRevision) return `artifactRevision.${stepId}`;
+  const { repo, branch, baseBranch, openPr, expectedOldRevision, baseRevision } = source;
+  const pr = openPr === null ? `:${branch}->${baseBranch}` : `#${openPr}`;
+  const object = `${repo.owner}/${repo.name}${stepId === "push" ? `:refs/heads/${branch}` : pr}`;
+  const { targetRef } = row;
+  if (targetRef.system !== destination.connectorInstanceId || targetRef.object !== object) return `targetRef.${stepId}`;
+  if (stepId === "push" && (targetRef.revision ?? null) !== expectedOldRevision) return "expectedOldRevision";
+  if (stepId === "merge" && targetRef.revision !== baseRevision) return "baseRevision";
+  if (stepId === "pr" && targetRef.revision !== source.headRevision) return "targetRef.pr";
+  return undefined;
+}
+
 function buildPlan(scope: Scope, commandId: CommandId, source: ShipSource): ShipPlan {
   const { projectId, itemId, traversalId } = scope;
   if (!itemId || !traversalId) invalid("scope");
@@ -62,18 +84,50 @@ function buildPlan(scope: Scope, commandId: CommandId, source: ShipSource): Ship
     headRevision,
     expectedOldRevision,
     openPr,
+    mergeMethod,
     prDigest,
     destinations,
   } = source;
+  for (const field of ["branch", "title", "body"] as const) {
+    if (source.textVisibility?.[field] !== "public") invalid(field);
+  }
+  if (mergeMethod !== "merge" && mergeMethod !== "squash") invalid("mergeMethod");
+  if (
+    !validateId(repository) ||
+    typeof repo?.owner !== "string" ||
+    !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(repo.owner) ||
+    typeof repo.name !== "string" ||
+    !/^[\w.-]+$/.test(repo.name) ||
+    repo.name === "." ||
+    repo.name === ".." ||
+    (repo.defaultBranch !== undefined &&
+      (typeof repo.defaultBranch !== "string" || !GIT_BRANCH_NAME.test(repo.defaultBranch)))
+  )
+    invalid("repo");
+  const system = destinations?.push?.connectorInstanceId;
+  if (!validateId(system)) invalid("connectorInstanceId");
+  for (const id of ["push", "pr", "merge"] as const) {
+    const destination = destinations[id];
+    if (destination?.connectorInstanceId !== system) invalid("connectorInstanceId");
+    if (!validateId(destination.targetRef)) invalid(`targetRef.${id}`);
+  }
+  if (!isJson(source)) invalid("source");
   if (!validateDigest(prDigest)) invalid("prDigest");
   if (!GIT_OBJECT_ID.test(headRevision)) invalid("headRevision");
-  if (!GIT_OBJECT_ID.test(baseRevision) || !GIT_BRANCH_NAME.test(baseBranch)) invalid("base");
-  if (!GIT_BRANCH_NAME.test(branch) || branch === baseBranch) invalid("branch");
+  if (!GIT_OBJECT_ID.test(baseRevision) || typeof baseBranch !== "string" || !GIT_BRANCH_NAME.test(baseBranch))
+    invalid("base");
+  if (
+    typeof branch !== "string" ||
+    !GIT_BRANCH_NAME.test(branch) ||
+    branch === baseBranch ||
+    branch === repo.defaultBranch
+  )
+    invalid("branch");
   if (expectedOldRevision !== null && !GIT_OBJECT_ID.test(expectedOldRevision)) invalid("expectedOldRevision");
   if (openPr !== null && (!Number.isSafeInteger(openPr) || openPr < 1)) invalid("openPr");
 
-  const operationKey = recordId([projectId, itemId, repository, headRevision]);
-  const subject = { repository, repo, branch, baseBranch, baseRevision, headRevision };
+  const operationKey = recordId([projectId, itemId, repository, headRevision, baseRevision]);
+  const subject = { system, repository, repo, branch, baseBranch, baseRevision, headRevision, openPr };
   const step = (
     stepId: keyof typeof destinations,
     action: CodeHostEffectClass,
@@ -96,8 +150,8 @@ function buildPlan(scope: Scope, commandId: CommandId, source: ShipSource): Ship
     step("push", "git_push", [], "ref_equals_sha", headRevision, { expectedOldRevision }),
     openPr === null
       ? step("pr", "open_pr", ["push"], "pr_exists_matching", "open", { prDigest })
-      : step("pr", "update_pr", ["push"], "pr_matches_digest", "open", { openPr, prDigest }),
-    step("merge", "merge", ["pr"], "pr_merged_at_sha", "merged", { openPr }),
+      : step("pr", "update_pr", ["push"], "pr_matches_digest", "open", { prDigest }),
+    step("merge", "merge", ["pr"], "pr_merged_at_sha", "merged", { mergeMethod }),
   ];
   const inputDigest = digest(steps.map(({ stepId, targetRef, inputDigest }) => ({ stepId, targetRef, inputDigest })));
   const plan: ShipPlan = {

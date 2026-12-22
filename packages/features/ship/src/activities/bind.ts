@@ -11,8 +11,8 @@ import {
 import type { GateFacts } from "@acharapakha/factory-domain/decisions";
 import { joinLabels, matchProtected, outsideScope } from "@acharapakha/factory-domain/policy";
 import type { CodeHost } from "@acharapakha/factory-ports/code-host";
-import { fingerprint } from "./identity.ts";
-import { matchPlan } from "./plan.ts";
+import { fingerprint, isJson } from "./identity.ts";
+import { matchPlan, stepProblem } from "./plan.ts";
 import type { ShipSnapshot } from "./types.ts";
 
 export type GateHost = Pick<CodeHost, "liveFacts">;
@@ -62,14 +62,12 @@ async function observe(
     return "headIncludesBase";
   if (ref.status !== "known") return "branchHead";
   if (checks.status === "known" && checks.checks.headSha !== headRevision) return "checks";
+  const states = { green: "green", failed: "red", pending: "running" } as const;
   const overall = checks.status === "known" ? checks.checks.overall : "none";
-  const states = {
-    green: "green",
-    failed: "red",
-    pending: "running",
-    none: diagnosis ? "missing" : "deferred",
-  } as const;
-  const status = states[overall];
+  if (diagnosis && overall === "none") return "checks";
+  const awaitingPush =
+    expectedOldRevision !== headRevision && (checks.status !== "unknown" || checks.reason === "unverified_404");
+  const status = overall !== "none" ? states[overall] : awaitingPush ? "deferred" : "missing";
   return {
     branch: {
       status: "observed",
@@ -88,18 +86,33 @@ export async function bind(
   host: GateHost,
 ): Promise<Bound | string> {
   if (!data?.operation) return "operation";
+  for (const [name, value] of Object.entries(data)) {
+    if (!isJson(value)) return name;
+  }
   const { source, operation, summary, changeSet, policy, settings, declaredScope, actor, evidence } = data;
   if (!source) return "shipSource";
+  if (declaredScope === undefined) return "declaredScope";
+  if (
+    declaredScope &&
+    (!Array.isArray(declaredScope.globs) ||
+      !Array.isArray(declaredScope.contractTests) ||
+      !Array.isArray(declaredScope.evidenceRefs))
+  )
+    return "declaredScope";
   const { proposal, state, bindingDigest, mergeDenied } = operation;
   const { operationKey, scope } = input;
   if (
+    !proposal?.scope ||
+    typeof mergeDenied !== "boolean" ||
     proposal.operationKey !== operationKey ||
     proposal.effectClass !== "merge" ||
     fingerprint(proposal.scope) !== fingerprint(scope) ||
     !validateDigest(bindingDigest)
   )
     return "operation";
-  const diagnosis = mergeDenied && (state === "needs_owner" || state === "refused" || state === "in_progress");
+  const diagnosis =
+    mergeDenied &&
+    (state === "needs_owner" || state === "refused" || state === "in_progress" || state === "superseded_by_route");
   if (!diagnosis && (state !== "planned" || mergeDenied)) return "operationState";
   if (
     !summary ||
@@ -128,25 +141,16 @@ export async function bind(
   if (!Array.isArray(data.steps) || data.steps.length !== proposal.steps.length) return "stepScopeFacts";
   const steps: StepScopeFacts[] = [];
   for (const step of proposal.steps) {
-    const row = data.steps.find((s) => s.stepId === step.stepId);
-    if (
-      !row ||
-      row.operationKey !== operationKey ||
-      row.action !== step.destination.effectClass ||
-      !validateContract("urn:factory:effects:StepScopeFacts:1", row).ok
-    )
+    const row = data.steps.find((s) => s?.stepId === step.stepId);
+    if (!row || row.operationKey !== operationKey || !validateContract("urn:factory:effects:StepScopeFacts:1", row).ok)
       return `stepScopeFacts.${step.stepId}`;
-    if (row.artifactRevision !== headRevision) return `artifactRevision.${step.stepId}`;
-    if (step.destination.connectorInstanceId && row.targetRef.system !== step.destination.connectorInstanceId)
-      return `targetRef.${step.stepId}`;
-    if (row.action === "git_push" && (row.targetRef.revision ?? null) !== source.expectedOldRevision)
-      return "expectedOldRevision";
-    if (step.stepId === plan.mergeStepId && row.targetRef.revision !== baseRevision) return "baseRevision";
+    const problem = stepProblem(source, step, row);
+    if (problem) return problem;
     steps.push(row);
   }
 
   const labels = joinLabels(changeSet.labels, summary.labels);
-  if (!Array.isArray(evidence) || evidence.some((e) => !validateContract("urn:factory:common:Ref:1", e.ref).ok))
+  if (!Array.isArray(evidence) || evidence.some((e) => !validateContract("urn:factory:common:Ref:1", e?.ref).ok))
     return "evidence";
   const bundle = {
     operationKey,
@@ -163,6 +167,7 @@ export async function bind(
   if (typeof observed === "string") return observed;
   const paths = summary.files.map((file) => file.path);
   const hits = matchProtected(paths, policy.protectedPaths);
+  const oneWay = matchProtected(paths, ["**/migrations/**", "**/*.sql", ...policy.oneWayPaths]);
   const facts: GateFacts = {
     gateKind: input.gateKind,
     headRevision,
@@ -172,7 +177,7 @@ export async function bind(
     changedPaths: paths,
     protectedPaths: [...new Set(hits.map((hit) => hit.path))],
     unreadablePaths: hits.filter((hit) => "unnormalized" in hit).map((hit) => hit.path),
-    oneWayPaths: [...new Set(matchProtected(paths, policy.oneWayPaths).map((hit) => hit.path))],
+    oneWayPaths: [...new Set(oneWay.map((hit) => hit.path))],
     ...observed,
     validation: data.validation,
     scope: declaredScope
@@ -188,6 +193,9 @@ export async function bind(
     justifications: data.justifications,
     evidenceRefs: [...new Set(evidence.map((e) => e.ref.id))],
   };
+  for (const [name, value] of Object.entries(facts)) {
+    if (value === undefined) return name;
+  }
   return {
     facts,
     baseRevision,

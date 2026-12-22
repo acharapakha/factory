@@ -9,7 +9,7 @@ import { snapshotLabels } from "@acharapakha/factory-domain/policy";
 import { GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
 import { unknownLabels } from "./bind.ts";
 import { fingerprint, recordId } from "./identity.ts";
-import { matchPlan } from "./plan.ts";
+import { matchPlan, stepProblem } from "./plan.ts";
 import type { ShipStore } from "./types.ts";
 
 function invalid(field: string): never {
@@ -62,26 +62,27 @@ export async function accept(store: ShipStore, input: RecordAcceptedInput): Prom
     fingerprint([...new Set(bundle.items.map((item) => item.ref.id))]) !== fingerprint(approved.evidenceRefs)
   )
     invalid("approval evidence");
-  const merge = approved.steps.find((step) => step.stepId === mergeStepId);
-  if (
-    merge?.action !== "merge" ||
-    merge.operationKey !== operationKey ||
-    merge.artifactRevision !== source.headRevision ||
-    merge.targetRef.revision !== source.baseRevision
-  )
-    invalid("merge scope");
+  if (approved.steps.length !== proposal.steps.length) invalid("approval steps");
+  for (const [index, step] of proposal.steps.entries()) {
+    const row = approved.steps[index];
+    if (!row || row.operationKey !== operationKey || stepProblem(source, step, row)) invalid(`${step.stepId} scope`);
+  }
   if (
     completion.stepId !== mergeStepId ||
     completion.approvalId !== approvalId ||
-    completion.headRevision !== merge.artifactRevision ||
+    completion.headRevision !== source.headRevision ||
     completion.baseBranch !== source.baseBranch ||
-    !GIT_OBJECT_ID.test(completion.mergedRevision)
+    !GIT_OBJECT_ID.test(completion.mergedRevision) ||
+    completion.firstParent !== source.baseRevision ||
+    completion.firstParent === completion.mergedRevision
   )
     invalid("merge evidence");
 
   // A PR is transient. Parent lookups use the repository and the branch that received the merge.
+  const system = source.destinations.merge.connectorInstanceId;
+  if (!system) invalid("merge scope");
   const target = {
-    system: merge.targetRef.system,
+    system,
     object: `${source.repo.owner}/${source.repo.name}:refs/heads/${source.baseBranch}`,
     revision: completion.mergedRevision,
   };

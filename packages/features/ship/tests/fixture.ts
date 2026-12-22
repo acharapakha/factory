@@ -49,6 +49,8 @@ function source(): ShipSource {
     headRevision: head,
     expectedOldRevision: null,
     openPr: null,
+    mergeMethod: "merge",
+    textVisibility: { branch: "public", title: "public", body: "public" },
     prDigest: digest("pr"),
     destinations: { push: destination("topic"), pr: destination("review"), merge: destination("base") },
   };
@@ -107,8 +109,13 @@ export class Store implements ShipStore {
   }
 }
 
-export async function fixture() {
+export async function fixture(overrides: Partial<ShipSource> = {}) {
   const store = new Store();
+  assert.ok(store.source);
+  const source = { ...store.source, ...overrides };
+  store.source = source;
+  const { expectedOldRevision, openPr, baseRevision } = source;
+  const pr = openPr === null ? "org/repo:topic->main" : `org/repo#${openPr}`;
   const { proposal, mergeStepId } = await store.run["gate.planShip.v1"](stage);
   const { scope, operationKey } = proposal;
   const input: GateAssessmentInput = { scope: { ...scope }, operationKey, gateKind: "ship" };
@@ -122,14 +129,21 @@ export async function fixture() {
       operationKey,
       stepId,
       action: actionContract,
-      targetRef: { system: "host", object: stepId, ...(stepId === "merge" ? { revision: base } : {}) },
+      targetRef:
+        stepId === "push"
+          ? {
+              system: "host",
+              object: "org/repo:refs/heads/topic",
+              ...(expectedOldRevision === null ? {} : { revision: expectedOldRevision }),
+            }
+          : { system: "host", object: pr, revision: stepId === "pr" ? head : baseRevision },
       audience: digest("audience"),
       finalRepresentationDigest: digest(stepId),
       artifactRevision: head,
       conditions:
         stepId === "merge"
           ? [
-              { variant: "base_precondition", parameters: { base } },
+              { variant: "base_precondition", parameters: { base: baseRevision } },
               { variant: "ci_green", parameters: { head } },
             ]
           : [],
@@ -138,7 +152,7 @@ export async function fixture() {
     summary: {
       repository: "repo",
       headRevision: head,
-      baseRevision: base,
+      baseRevision,
       truncated: false,
       commitCount: 1,
       files: [{ path: "src/a.ts", status: "modified", additions: 1, deletions: 1, binary: false }],
@@ -170,13 +184,21 @@ export async function fixture() {
       },
     ],
   };
+  store.live = {
+    ...store.live,
+    headIncludesBase: { status: "known", headSha: head, baseBranch: "main", baseSha: baseRevision, includesBase: true },
+    ref_state:
+      expectedOldRevision === null
+        ? { status: "known", state: "absent" }
+        : { status: "known", state: "present", sha: expectedOldRevision },
+  };
   store.snapshot = snapshot;
   const assess = (request = input) => store.run["gate.assess.v1"](request);
   return { store, snapshot, assess, input, proposal, mergeStepId };
 }
 
-export async function completed() {
-  const { store, assess, proposal, mergeStepId } = await fixture();
+export async function completed(overrides: Partial<ShipSource> = {}) {
+  const { store, assess, proposal, mergeStepId } = await fixture(overrides);
   const verdict = await assess();
   assert.equal(verdict.variant, "owner_required");
   const { approvalScope } = verdict;
@@ -198,7 +220,7 @@ export async function completed() {
       baseBranch: "main",
       mergedRevision: merged,
       evidenceRef: "proof",
-      firstParent: base,
+      firstParent: store.source.baseRevision,
     },
   };
   store.merge = merge;

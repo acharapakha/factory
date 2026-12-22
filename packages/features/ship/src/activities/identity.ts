@@ -2,14 +2,14 @@ import { createHash } from "node:crypto";
 import { canonicalJson, digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 
 // Contract interfaces have no index signature. Narrow them before the canonical encoder checks plain data.
-function json(value: unknown): value is JsonValue {
+export function isJson(value: unknown): value is JsonValue {
   if (value === null || typeof value === "number" || typeof value === "string" || typeof value === "boolean")
     return true;
-  return typeof value === "object" && Object.values(value).every(json);
+  return typeof value === "object" && Object.values(value).every(isJson);
 }
 
 export function fingerprint(value: unknown) {
-  if (!json(value)) throw new TypeError("Ship evidence must be JSON");
+  if (!isJson(value)) throw new TypeError("Ship evidence must be JSON");
   return digest(value);
 }
 

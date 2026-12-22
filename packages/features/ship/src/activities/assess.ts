@@ -66,7 +66,9 @@ function envelope(input: GateAssessmentInput, inputs: unknown) {
 
 // The wire verdict carries only a reason code. Keep the name of the unresolved source in the record.
 async function unavailable(store: ShipStore, input: GateAssessmentInput, source: string): Promise<GateVerdict> {
-  const reasonCode = input.gateKind === "deploy" ? "unsupported_gate_kind" : "inputs_unbound";
+  const deploy = input.gateKind === "deploy";
+  const reasonCode = deploy ? "unsupported_gate_kind" : "inputs_unbound";
+  const subjects = deploy ? [] : [source];
   const core = envelope(input, source);
   const questions: GateAssessment["questions"] = [];
   for (const question of ["reversibility", "risk", "toggle"] as const) {
@@ -82,11 +84,11 @@ async function unavailable(store: ShipStore, input: GateAssessmentInput, source:
       findings: [
         {
           findingId: "f-1",
-          rule: "binding",
+          rule: deploy ? "B1" : "binding",
           code: reasonCode,
           effect: "blocks",
-          subjects: [source],
-          subjectCount: 1,
+          subjects,
+          subjectCount: subjects.length,
           evidenceRefs: [],
         },
       ],
