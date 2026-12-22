@@ -136,10 +136,17 @@ test("a refusal is one line with its code, as text and as JSON", () => {
     assert.equal(run.stdout, "");
     assert.doesNotMatch(run.stderr.slice(0, -1), /\p{Cc}|\p{Bidi_Control}/u);
   }
-  assert.match(factory(["refuse"]).stderr, /^factory: not_found\\u000aa.*: gone\\u000a\\u0009fake: a.*\n$/);
-  const json = JSON.parse(factory(["refuse", "--json"]).stderr);
-  assert.deepEqual(Object.keys(json), ["status", "code", "message"]);
-  assert.match(json.message, /^gone\n\tfake: a/);
+  assert.match(factory(["refuse"]).stderr, /^factory: refused: not_found\\u000aa.*\n$/);
+});
+
+// Why: a server's words about a refusal may quote private text, so only the code is shown.
+test("a refusal never shows the server's own words", () => {
+  assert.deepEqual(factory(["deny"]), { status: 1, stdout: "", stderr: "factory: refused: not_found\n" });
+  assert.deepEqual(factory(["deny", "--json"]), {
+    status: 1,
+    stdout: "",
+    stderr: '{"status":"refused","code":"not_found"}\n',
+  });
 });
 
 // Why: text from a server or another person must not move the cursor, write the clipboard or reorder a line.

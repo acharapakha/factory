@@ -11,7 +11,7 @@ export interface Io {
 /** How a verb ended. The registry prints the declared fields, nothing else, and picks the exit code. */
 export type Outcome =
   | { readonly status: "ok"; readonly data: object; readonly text: string }
-  | { readonly status: "refused"; readonly code: string; readonly message: string }
+  | { readonly status: "refused"; readonly code: string }
   | { readonly status: "usage"; readonly message: string }
   | { readonly status: "pending"; readonly commandId: string };
 
@@ -164,8 +164,8 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
             break;
           }
           case "refused": {
-            const { status, code, message } = outcome;
-            writeLine(io.err, json ? JSON.stringify({ status, code, message }) : `factory: ${code}: ${message}`);
+            const { status, code } = outcome;
+            writeLine(io.err, json ? JSON.stringify({ status, code }) : `factory: refused: ${code}`);
             break;
           }
           default:

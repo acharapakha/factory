@@ -27,9 +27,11 @@ registry.add(
   verb("refuse", async () => ({
     status: "refused",
     code: `not_found\n${HOSTILE}`,
-    message: `gone\n\tfake: ${HOSTILE}`,
   })),
 );
+// A server's own words about a refusal, passed on by mistake.
+const refusal = { status: "refused", code: "not_found", message: "private-canary" } as const;
+registry.add(verb("deny", async () => refusal));
 registry.add(verb("misuse", async () => ({ status: "usage", message: "name an item" })));
 // An outcome may be a larger object than its declared fields, such as a server's reply passed on.
 const reply = { status: "pending", commandId: "command-1", token: "private-canary" } as const;
