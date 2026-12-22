@@ -205,9 +205,10 @@ test("a verified step-up authorizes a gated write only within the challenge's li
   );
   const { now: _, ...noNow } = CTX;
   assert.deepEqual(rules(checkSettingsWrite(write, noNow)), ["step_up_invalid"], "missing time");
+  const nowKey: string = "now";
   for (const bad of [null, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1.5, -1, "1000"])
     assert.deepEqual(
-      rules(checkSettingsWrite(write, { ...CTX, now: bad as Instant })),
+      rules(checkSettingsWrite(write, { ...CTX, [nowKey]: bad })),
       ["step_up_invalid"],
       `unreadable time ${bad}`,
     );
