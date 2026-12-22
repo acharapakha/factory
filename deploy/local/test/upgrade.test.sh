@@ -7,7 +7,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-factory-local}-upgrade-test"
 # Port 0: Docker picks a free one, so this runs next to a live stack.
-export POSTGRES_PORT=0 TEMPORAL_PORT=0 TEMPORAL_UI_PORT=0 NATS_PORT=0 NATS_MONITOR_PORT=0
+export POSTGRES_PORT=0 TEMPORAL_PORT=0 TEMPORAL_UI_PORT=0 NATS_PORT=0
 export OTLP_GRPC_PORT=0 OTLP_HTTP_PORT=0 JAEGER_UI_PORT=0
 new=(docker compose -f "$here/compose.yaml")
 old=("${new[@]}" -f "$here/test/superuser-stack.yaml")

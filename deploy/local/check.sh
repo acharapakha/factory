@@ -40,7 +40,7 @@ for svc in postgres temporal temporal-ui nats jaeger; do
   state="$("${compose[@]}" ps -a --format '{{.Health}}' "$svc" 2>/dev/null || true)"
   [[ "$state" == healthy ]] || fail "$svc is not healthy (got '${state:-not running}'); run pnpm stack:up"
 done
-for job in postgres-bootstrap temporal-schema temporal-namespace; do
+for job in postgres-bootstrap temporal-schema temporal-namespace nats-bootstrap; do
   code="$("${compose[@]}" ps -a --format '{{.ExitCode}} {{.State}}' "$job" 2>/dev/null || true)"
   [[ "$code" == "0 exited" ]] || fail "$job did not finish cleanly (got '${code:-missing}'); see: docker compose -f $here/compose.yaml logs $job"
 done
@@ -72,13 +72,11 @@ has NAMESPACE_STATE_REGISTERED "http://$ui/api/v1/namespaces/$ns" ||
   fail "temporal: namespace '$ns' is not registered"
 pass "temporal: namespace '$ns' registered; client port $grpc; UI at http://$ui"
 
-# 4. NATS is up with JetStream enabled.
-mon="$(addr nats 8222)"
+# 4. NATS checks monitoring inside the broker and account isolation from a peer.
 client="$(addr nats 4222)"
 tcp "$client" || fail "nats: no TCP connection on $client"
-http "http://$mon/healthz?js-enabled-only=true" >/dev/null || fail "nats: JetStream health check failed on $mon"
-has '"store_dir"' "http://$mon/jsz" || fail "nats: /jsz shows no JetStream config"
-pass "nats: JetStream enabled; client port $client"
+"$here/nats/check.sh" push "${compose[@]}" || fail "nats: account checks failed"
+pass "nats: JetStream enabled, accounts isolated; client port $client"
 
 # 5. Tracing: send one span over OTLP/HTTP, then find it through Jaeger's query API.
 otlp="$(addr jaeger 4318)"
