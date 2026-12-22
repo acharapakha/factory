@@ -1,0 +1,16 @@
+{
+  "value": {
+    "variant": "draft",
+    "draftId": "draft-1",
+    "state": "drafted",
+    "citationRef": "cite-1",
+    "interpretation": "Keep the public API unchanged.",
+    "baseRevision": "rev-3",
+    "reviewedThrough": 2,
+    "conflicts": [],
+    "target": {
+      "variant": "run",
+      "runId": "run-1"
+    }
+  }
+}

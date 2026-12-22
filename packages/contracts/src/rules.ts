@@ -8,6 +8,7 @@ import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { validateAttachViewResponse } from "../generated/validators/attach.js";
 import { buildAttachCommand } from "./attach.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
+import { DESK_RULES, deskRules } from "./rules-desk.ts";
 import { checkSessionProbeResult, PROBE_RULES, probeRules } from "./rules-probe.ts";
 import { checkAcceptedRevisionLabels, checkGateVerdict, SHIP_RULES, shipRules } from "./rules-ship.ts";
 import { WORK_RULES, workRules } from "./rules-work.ts";
@@ -83,6 +84,7 @@ export const RULES = [
   "assignment-consistent",
   "human-step-size",
   "human-step-view",
+  ...DESK_RULES,
   "attach-display-command",
   "quarantine-targets",
   "remediation-disposition",
@@ -249,7 +251,7 @@ function bundleLabels(node: Readonly<Record<string, unknown>>, path: string): Ru
       }
     });
   }
-  if (isLedgerEntryView(node)) {
+  if (isLedgerEntryView(node) || (typeof node.entryId === "string" && isRecord(node.bundle))) {
     const { labels: _own, ...carried } = node;
     const lost = droppedFrom(labels, carried);
     if (lost.length > 0) {
@@ -2884,6 +2886,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...assignmentConsistent(node, path),
       ...humanStepSize(node, path),
       ...humanStepView(node, path),
+      ...deskRules(node, path),
       ...attachDisplayCommand(node, path),
       ...leaseWaitCycleDenial(node, path),
       ...leaseGenerationAdvances(node, path),

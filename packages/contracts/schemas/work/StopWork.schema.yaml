@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:StopWork:1
+title: StopWork
+$comment: "lifecycle: draft."
+description: >-
+  Stop one run without waiting for a revision refresh.
+type: object
+additionalProperties: false
+required: [runId]
+properties:
+  runId: { $ref: "urn:factory:common:RunId:1" }

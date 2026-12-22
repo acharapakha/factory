@@ -149,6 +149,13 @@ events:
     aggregate: remediation
     producer: remediation
     consumers: [human-desk]
+  - type: factory.desk.entry_changed.v1
+    version: 1.0.0
+    summary: A desk entry changed. Refresh the authorized projection.
+    data: urn:factory:human-desk:DeskEntryChangedEvent:1
+    aggregate: desk_entry
+    producer: human-desk
+    consumers: [api]
   - type: factory.run.attach_changed.v1
     version: 1.0.0
     summary: A run's attach mode or pending turn-boundary state changed.

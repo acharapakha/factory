@@ -8,8 +8,9 @@ description: >-
   with blocking steps first, then oldest, with an opaque cursor when more pages follow.
 type: object
 additionalProperties: false
-required: [items]
+required: [projectId, items]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
   items:
     type: array
     maxItems: 200

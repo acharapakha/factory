@@ -1,0 +1,33 @@
+{
+  "value": {
+    "variant": "human_step",
+    "stepId": "hs-1",
+    "noticeSeq": 1,
+    "state": "with_human",
+    "instructions": {
+      "goal": "Install and bind the GitHub App for acme/app.",
+      "whyHuman": "Creating a GitHub App installation requires repository owner authorization.",
+      "removal": "Once bound, the factory reuses the installation.",
+      "environment": {
+        "kind": "both"
+      },
+      "actions": [
+        {
+          "variant": "command",
+          "text": "factory secrets set github.app_key --binding bind-gh-1"
+        }
+      ],
+      "success": ["The binding check passes."],
+      "failureModes": [],
+      "reportBack": "Run factory steps report <id> done.",
+      "missing": [
+        {
+          "code": "missing_binding",
+          "target": "bind-gh-1"
+        }
+      ],
+      "agentReason": "Opening a pull request failed because no GitHub credential is bound."
+    },
+    "plain": "Check the binding."
+  }
+}

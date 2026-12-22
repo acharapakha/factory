@@ -1,0 +1,7 @@
+{
+  "value": {
+    "expectedDigest": "sha256:abcd",
+    "decision": "approve"
+  },
+  "rejectedBy": "schema"
+}

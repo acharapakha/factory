@@ -1,0 +1,10 @@
+{
+  "value": {
+    "variant": "steer",
+    "commandKey": "e4d1ace3-4088-5edb-82fb-38c5f952e9a2",
+    "itemId": "item-1",
+    "messageId": "msg-1",
+    "expectedRevision": "rev-3",
+    "reviewedThrough": 2
+  }
+}

@@ -1,6 +1,25 @@
 import type { ErrorObject } from "ajv";
+import type { AnswerAsk } from "../types/human-desk/AnswerAsk.ts";
+import type { ApprovalChallenge } from "../types/human-desk/ApprovalChallenge.ts";
 import type { ApprovalRef } from "../types/human-desk/ApprovalRef.ts";
+import type { ApprovalView } from "../types/human-desk/ApprovalView.ts";
+import type { AskDesk } from "../types/human-desk/AskDesk.ts";
 import type { BindingFacts } from "../types/human-desk/BindingFacts.ts";
+import type { ConversationInput } from "../types/human-desk/ConversationInput.ts";
+import type { ConversationPage } from "../types/human-desk/ConversationPage.ts";
+import type { DeliveryView } from "../types/human-desk/DeliveryView.ts";
+import type { DeskAction } from "../types/human-desk/DeskAction.ts";
+import type { DeskBody } from "../types/human-desk/DeskBody.ts";
+import type { DeskClaim } from "../types/human-desk/DeskClaim.ts";
+import type { DeskEntry } from "../types/human-desk/DeskEntry.ts";
+import type { DeskEntryChangedEvent } from "../types/human-desk/DeskEntryChangedEvent.ts";
+import type { DeskEvidence } from "../types/human-desk/DeskEvidence.ts";
+import type { DeskLink } from "../types/human-desk/DeskLink.ts";
+import type { DeskOption } from "../types/human-desk/DeskOption.ts";
+import type { DeskPage } from "../types/human-desk/DeskPage.ts";
+import type { DeskTarget } from "../types/human-desk/DeskTarget.ts";
+import type { DeskThread } from "../types/human-desk/DeskThread.ts";
+import type { DiscardDraft } from "../types/human-desk/DiscardDraft.ts";
 import type { ExternalObservation } from "../types/human-desk/ExternalObservation.ts";
 import type { HumanReportRef } from "../types/human-desk/HumanReportRef.ts";
 import type { HumanReportRequest } from "../types/human-desk/HumanReportRequest.ts";
@@ -8,6 +27,7 @@ import type { HumanStepCancelledSignal } from "../types/human-desk/HumanStepCanc
 import type { HumanStepCancelRequest } from "../types/human-desk/HumanStepCancelRequest.ts";
 import type { HumanStepClosedSignal } from "../types/human-desk/HumanStepClosedSignal.ts";
 import type { HumanStepList } from "../types/human-desk/HumanStepList.ts";
+import type { HumanStepListInput } from "../types/human-desk/HumanStepListInput.ts";
 import type { HumanStepObservationRequest } from "../types/human-desk/HumanStepObservationRequest.ts";
 import type { HumanStepPreparation } from "../types/human-desk/HumanStepPreparation.ts";
 import type { HumanStepRecipe } from "../types/human-desk/HumanStepRecipe.ts";
@@ -18,7 +38,9 @@ import type { HumanStepStart } from "../types/human-desk/HumanStepStart.ts";
 import type { HumanStepSummary } from "../types/human-desk/HumanStepSummary.ts";
 import type { HumanStepView } from "../types/human-desk/HumanStepView.ts";
 import type { HumanStepWithdrawnSignal } from "../types/human-desk/HumanStepWithdrawnSignal.ts";
+import type { InboxInput } from "../types/human-desk/InboxInput.ts";
 import type { Instructions } from "../types/human-desk/Instructions.ts";
+import type { IssueApprovalChallenge } from "../types/human-desk/IssueApprovalChallenge.ts";
 import type { ObservationDiagnosis } from "../types/human-desk/ObservationDiagnosis.ts";
 import type { OpenStepRequest } from "../types/human-desk/OpenStepRequest.ts";
 import type { OpenStepResult } from "../types/human-desk/OpenStepResult.ts";
@@ -33,7 +55,9 @@ import type { StepNotificationReceipt } from "../types/human-desk/StepNotificati
 import type { StepNotificationRequest } from "../types/human-desk/StepNotificationRequest.ts";
 import type { StepObservation } from "../types/human-desk/StepObservation.ts";
 import type { StepObservationRef } from "../types/human-desk/StepObservationRef.ts";
+import type { StepReportRef } from "../types/human-desk/StepReportRef.ts";
 import type { VerifiedHumanOutcome } from "../types/human-desk/VerifiedHumanOutcome.ts";
+import type { WithdrawApproval } from "../types/human-desk/WithdrawApproval.ts";
 import type { WithdrawWaiterResult } from "../types/human-desk/WithdrawWaiterResult.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
@@ -42,8 +66,27 @@ interface Validator<T> {
   errors?: ErrorObject[] | null;
 }
 
+export declare const validateAnswerAsk: Validator<AnswerAsk>;
+export declare const validateApprovalChallenge: Validator<ApprovalChallenge>;
 export declare const validateApprovalRef: Validator<ApprovalRef>;
+export declare const validateApprovalView: Validator<ApprovalView>;
+export declare const validateAskDesk: Validator<AskDesk>;
 export declare const validateBindingFacts: Validator<BindingFacts>;
+export declare const validateConversationInput: Validator<ConversationInput>;
+export declare const validateConversationPage: Validator<ConversationPage>;
+export declare const validateDeliveryView: Validator<DeliveryView>;
+export declare const validateDeskAction: Validator<DeskAction>;
+export declare const validateDeskBody: Validator<DeskBody>;
+export declare const validateDeskClaim: Validator<DeskClaim>;
+export declare const validateDeskEntry: Validator<DeskEntry>;
+export declare const validateDeskEntryChangedEvent: Validator<DeskEntryChangedEvent>;
+export declare const validateDeskEvidence: Validator<DeskEvidence>;
+export declare const validateDeskLink: Validator<DeskLink>;
+export declare const validateDeskOption: Validator<DeskOption>;
+export declare const validateDeskPage: Validator<DeskPage>;
+export declare const validateDeskTarget: Validator<DeskTarget>;
+export declare const validateDeskThread: Validator<DeskThread>;
+export declare const validateDiscardDraft: Validator<DiscardDraft>;
 export declare const validateExternalObservation: Validator<ExternalObservation>;
 export declare const validateHumanReportRef: Validator<HumanReportRef>;
 export declare const validateHumanReportRequest: Validator<HumanReportRequest>;
@@ -51,6 +94,7 @@ export declare const validateHumanStepCancelRequest: Validator<HumanStepCancelRe
 export declare const validateHumanStepCancelledSignal: Validator<HumanStepCancelledSignal>;
 export declare const validateHumanStepClosedSignal: Validator<HumanStepClosedSignal>;
 export declare const validateHumanStepList: Validator<HumanStepList>;
+export declare const validateHumanStepListInput: Validator<HumanStepListInput>;
 export declare const validateHumanStepObservationRequest: Validator<HumanStepObservationRequest>;
 export declare const validateHumanStepPreparation: Validator<HumanStepPreparation>;
 export declare const validateHumanStepRecipe: Validator<HumanStepRecipe>;
@@ -61,7 +105,9 @@ export declare const validateHumanStepStart: Validator<HumanStepStart>;
 export declare const validateHumanStepSummary: Validator<HumanStepSummary>;
 export declare const validateHumanStepView: Validator<HumanStepView>;
 export declare const validateHumanStepWithdrawnSignal: Validator<HumanStepWithdrawnSignal>;
+export declare const validateInboxInput: Validator<InboxInput>;
 export declare const validateInstructions: Validator<Instructions>;
+export declare const validateIssueApprovalChallenge: Validator<IssueApprovalChallenge>;
 export declare const validateObservationDiagnosis: Validator<ObservationDiagnosis>;
 export declare const validateOpenStepRequest: Validator<OpenStepRequest>;
 export declare const validateOpenStepResult: Validator<OpenStepResult>;
@@ -76,5 +122,7 @@ export declare const validateStepNotificationReceipt: Validator<StepNotification
 export declare const validateStepNotificationRequest: Validator<StepNotificationRequest>;
 export declare const validateStepObservation: Validator<StepObservation>;
 export declare const validateStepObservationRef: Validator<StepObservationRef>;
+export declare const validateStepReportRef: Validator<StepReportRef>;
 export declare const validateVerifiedHumanOutcome: Validator<VerifiedHumanOutcome>;
+export declare const validateWithdrawApproval: Validator<WithdrawApproval>;
 export declare const validateWithdrawWaiterResult: Validator<WithdrawWaiterResult>;

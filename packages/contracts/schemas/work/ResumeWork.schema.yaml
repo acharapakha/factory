@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:ResumeWork:1
+title: ResumeWork
+$comment: "lifecycle: draft."
+description: >-
+  Resume the reviewed item or run.
+type: object
+additionalProperties: false
+required: [target]
+properties:
+  target: { $ref: "urn:factory:human-desk:DeskTarget:1" }

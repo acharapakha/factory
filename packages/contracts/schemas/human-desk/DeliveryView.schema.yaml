@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:DeliveryView:1
+title: DeliveryView
+$comment: "lifecycle: draft."
+description: >-
+  Availability at a channel binding, independent of the command disposition.
+type: object
+additionalProperties: false
+required: [state]
+properties:
+  bindingId: { $ref: "urn:factory:common:Id:1" }
+  state: { type: string, enum: [pending, available, blocked, uncertain] }
+  reasonCode: { $ref: "urn:factory:common:Id:1" }

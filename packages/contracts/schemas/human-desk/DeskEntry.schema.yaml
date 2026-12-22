@@ -1,0 +1,24 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:DeskEntry:1
+title: DeskEntry
+$comment: "lifecycle: draft."
+description: >-
+  One correlated entry. The authorized detail read always includes its body inline.
+  An inline approval identifies this entry and revision.
+type: object
+additionalProperties: false
+required: [projectId, entryId, revision, createdAt, updatedAt, actor, correlationId, body, links, actions, delivery]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  entryId: { $ref: "urn:factory:common:Id:1" }
+  revision: { $ref: "urn:factory:common:Id:1" }
+  createdAt: { $ref: "urn:factory:common:Instant:1" }
+  updatedAt: { $ref: "urn:factory:common:Instant:1" }
+  actor: { $ref: "urn:factory:common:ActorRef:1" }
+  thread: { $ref: "urn:factory:human-desk:DeskThread:1" }
+  correlationId: { $ref: "urn:factory:common:Id:1" }
+  replyTo: { $ref: "urn:factory:common:Id:1" }
+  body: { x-factory-generic: { of: Content, arg: "urn:factory:human-desk:DeskBody:1" } }
+  links: { type: array, items: { $ref: "urn:factory:human-desk:DeskLink:1" } }
+  actions: { type: array, items: { $ref: "urn:factory:human-desk:DeskAction:1" } }
+  delivery: { type: array, items: { $ref: "urn:factory:human-desk:DeliveryView:1" } }

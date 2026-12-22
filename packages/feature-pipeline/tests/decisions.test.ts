@@ -71,7 +71,7 @@ describe("commandRefusal", () => {
     ["the current revision", { ...base, variant: "cancel", expectedRevision: "3" }, null],
     ["an old revision", { ...base, variant: "cancel", expectedRevision: "2" }, "stale_revision"],
     ["another item", { ...base, variant: "cancel", itemId: "item-2" as ItemId }, "invalid_request"],
-    ["steer", { ...base, variant: "steer", messageId: "msg-1" }, "invalid_request"],
+    ["steer", { ...base, variant: "steer", messageId: "msg-1", reviewedThrough: 0 }, "invalid_request"],
     ["extend", { ...base, variant: "extend", extensionKind: "rework", amount: 1 }, "invalid_request"],
   ];
   for (const [name, command, code] of cases) {

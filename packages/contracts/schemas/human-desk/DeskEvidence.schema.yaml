@@ -1,0 +1,20 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:DeskEvidence:1
+title: DeskEvidence
+$comment: "lifecycle: draft."
+description: >-
+  An inert attachment for one evidence member. Bytes are base64 encoded for JSON. Verify the byte count and digest against the pinned member before display.
+type: object
+additionalProperties: false
+required: [projectId, entryId, memberId, mediaType, byteCount, digest, bytes, labels, provenanceRef, disclosureScopeRef]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  entryId: { $ref: "urn:factory:common:Id:1" }
+  memberId: { $ref: "urn:factory:common:Id:1" }
+  mediaType: { type: string, pattern: "^[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+$", maxLength: 255 }
+  byteCount: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  digest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+  bytes: { type: string, pattern: "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$" }
+  labels: { $ref: "urn:factory:common:Labels:1" }
+  provenanceRef: { $ref: "urn:factory:common:Id:1" }
+  disclosureScopeRef: { $ref: "urn:factory:common:Id:1" }
