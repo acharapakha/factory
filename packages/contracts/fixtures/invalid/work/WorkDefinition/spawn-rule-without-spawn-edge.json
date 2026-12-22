@@ -13,7 +13,10 @@
         "stageId": "build"
       },
       {
-        "stageId": "review"
+        "stageId": "review",
+        "verificationHold": {
+          "maxWaitHoldMs": 14400000
+        }
       }
     ],
     "edges": [
@@ -130,12 +133,24 @@
     "linkedAdmissionRules": [
       {
         "variant": "route_spawn",
+        "typeId": "bug",
+        "edgeId": "spawn-bug"
+      },
+      {
+        "variant": "proposed_follow_up",
+        "typeId": "feature"
+      },
+      {
+        "variant": "route_spawn",
         "typeId": "incident",
         "edgeId": "spawn-bug"
       }
     ],
     "lineageRules": {
       "maximumDepth": 3
+    },
+    "limits": {
+      "maxTransitions": 30
     }
   }
 }

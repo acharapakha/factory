@@ -2,12 +2,14 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:work:WorkDefinition:1
 title: WorkDefinition
 description: >-
-  A work-type pack's declarative definition: stages and the edges between them (with caps), required outputs,
-  human checkpoints, permitted effect classes, completion predicates, termination outcomes, linked-item admission
-  rules and lineage rules. Predicates and edge targets are closed unions, so an unknown predicate fails the schema.
-  The pack validator (the work-* rules in src/rules-work.ts) rejects missing references, invalid edges,
-  unreachable stages, a required output or checkpoint no completion predicate checks, and any path to a
-  successful termination that bypasses the stage of a required output or checkpoint.
+  A work-type pack's declarative definition: stages (with any verification hold) and the edges between them (with
+  caps), required outputs, human checkpoints, permitted effect classes, completion predicates, termination
+  outcomes, linked-item admission rules, lineage rules and the transition limit. Predicates and edge targets are
+  closed unions, so an unknown predicate fails the schema. The pack validator (the work-* rules in
+  src/rules-work.ts) rejects missing references; invalid edges (an onCap chain that never reaches an uncapped edge,
+  a spawn edge with no route_spawn rule); unreachable stages; a required output or checkpoint no completion
+  predicate checks; and any path to a successful termination that bypasses the stage of a required output or
+  checkpoint.
 type: object
 additionalProperties: false
 required:
@@ -25,6 +27,7 @@ required:
     terminationOutcomes,
     linkedAdmissionRules,
     lineageRules,
+    limits,
   ]
 properties:
   schemaVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
@@ -40,6 +43,15 @@ properties:
       required: [stageId]
       properties:
         stageId: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+        verificationHold:
+          description: >-
+            The stage keeps its resource leased while it waits for verification, for at most maxWaitHoldMs; a hold
+            without that bound is invalid.
+          type: object
+          additionalProperties: false
+          required: [maxWaitHoldMs]
+          properties:
+            maxWaitHoldMs: { type: integer, minimum: 1, maximum: 9007199254740991 }
   edges:
     description: >-
       Routes out of a stage on an exit outcome. A capped edge names the edge taken above its cap (onCap), never a
@@ -158,6 +170,16 @@ properties:
           properties:
             variant: { const: proposed_follow_up }
             typeId: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  limits:
+    type: object
+    additionalProperties: false
+    required: [maxTransitions]
+    properties:
+      maxTransitions:
+        description: The most stage transitions an item may take before it escalates.
+        type: integer
+        minimum: 1
+        maximum: 9007199254740991
   lineageRules:
     description: Every spawn consumes one level of lineage depth; references and dependency links consume none.
     type: object

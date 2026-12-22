@@ -1,5 +1,5 @@
 /**
- * A work-type pack's declarative definition: stages and the edges between them (with caps), required outputs, human checkpoints, permitted effect classes, completion predicates, termination outcomes, linked-item admission rules and lineage rules. Predicates and edge targets are closed unions, so an unknown predicate fails the schema. The pack validator (the work-* rules in src/rules-work.ts) rejects missing references, invalid edges, unreachable stages, a required output or checkpoint no completion predicate checks, and any path to a successful termination that bypasses the stage of a required output or checkpoint.
+ * A work-type pack's declarative definition: stages (with any verification hold) and the edges between them (with caps), required outputs, human checkpoints, permitted effect classes, completion predicates, termination outcomes, linked-item admission rules, lineage rules and the transition limit. Predicates and edge targets are closed unions, so an unknown predicate fails the schema. The pack validator (the work-* rules in src/rules-work.ts) rejects missing references; invalid edges (an onCap chain that never reaches an uncapped edge, a spawn edge with no route_spawn rule); unreachable stages; a required output or checkpoint no completion predicate checks; and any path to a successful termination that bypasses the stage of a required output or checkpoint.
  */
 export interface WorkDefinition {
   schemaVersion: number;
@@ -11,6 +11,12 @@ export interface WorkDefinition {
    */
   stages: {
     stageId: string;
+    /**
+     * The stage keeps its resource leased while it waits for verification, for at most maxWaitHoldMs; a hold without that bound is invalid.
+     */
+    verificationHold?: {
+      maxWaitHoldMs: number;
+    };
   }[];
   /**
    * Routes out of a stage on an exit outcome. A capped edge names the edge taken above its cap (onCap), never a silent skip. A spawn edge starts a linked item; a task edge is a detour inside the stage.
@@ -82,6 +88,12 @@ export interface WorkDefinition {
         typeId: string;
       }
   )[];
+  limits: {
+    /**
+     * The most stage transitions an item may take before it escalates.
+     */
+    maxTransitions: number;
+  };
   /**
    * Every spawn consumes one level of lineage depth; references and dependency links consume none.
    */

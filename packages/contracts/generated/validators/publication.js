@@ -8,7 +8,7 @@ const schema31 = {
   $id: "urn:factory:publication:Publication:1",
   title: "Publication",
   description:
-    "The publication of a reviewed plan revision to a work-source target. Each node and relationship maps under its stable external identity (project, target, plan, logical ID), which survives revisions; the mapping's target and plan are the publication's and no two logical IDs share an external object (rule publication-mapping-bound in src/rules-work.ts). Readiness is recorded only for mapped nodes (rule publication-readiness).",
+    "The publication of a reviewed plan revision to a work-source target. Each node and relationship maps under its stable external identity (project, target, plan, logical ID), which survives revisions; the mapping's target and plan are the publication's and no two logical IDs share an external object (rule publication-mapping-bound in src/rules-work.ts). A node is verified only when its mapping records the verified digest (rule publication-readiness).",
   type: "object",
   additionalProperties: false,
   required: [

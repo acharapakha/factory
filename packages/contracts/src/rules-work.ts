@@ -48,7 +48,10 @@ function str(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-/** JSON with sorted keys: two values are the same exactly when these strings are equal. */
+/**
+ * JSON with sorted keys: two values are the same exactly when these strings are equal. A comparison key only, so
+ * unlike canonicalJson it never throws on a value it cannot canonicalize (rules return findings, never throw).
+ */
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
   if (isRecord(value)) {
@@ -249,55 +252,78 @@ function intakeDisposition(node: Node, path: string): Violation[] {
   const violation = (what: string): Violation[] => [{ rule: "intake-disposition", path, what }];
   const admitted = disposition === "admitted";
   if (admitted !== (node.admittedItemId !== undefined)) {
-    return violation(admitted ? "an admitted record names no admittedItemId" : `a ${disposition} record names an item`);
+    return violation(
+      admitted ? "an admitted record names no admittedItemId" : `a record in ${disposition} names an item`,
+    );
   }
   if (node.rejectionRef !== undefined && !REASONED.has(disposition)) {
-    return violation(`a ${disposition} record has a rejectionRef`);
+    return violation(`a record in ${disposition} has a rejectionRef`);
   }
   if (node.rejectionRef === undefined && NEEDS_REASON.has(disposition)) {
-    return violation(`a ${disposition} record does not record its reason in rejectionRef`);
+    return violation(`a record in ${disposition} does not record its reason in rejectionRef`);
   }
   return [];
 }
 
 /** A work definition's parts, read once. */
 interface Pack {
+  readonly node: Node;
+  readonly path: string;
   readonly initial: string | undefined;
   readonly stages: ReadonlySet<string>;
   readonly edges: readonly Node[];
+  readonly edgeIds: ReadonlyMap<string, Node>;
+  /** Each stage's next stages along stage edges. */
+  readonly next: ReadonlyMap<string, readonly string[]>;
   readonly outcomes: ReadonlyMap<string, boolean>;
-}
-
-function readPack(node: Node): Pack {
-  const outcomes = new Map<string, boolean>();
-  for (const o of records(node.terminationOutcomes)) {
-    if (typeof o.outcomeId === "string") outcomes.set(o.outcomeId, o.successful === true);
-  }
-  return {
-    initial: str(node.initialStage),
-    stages: new Set(records(node.stages).map((s) => String(s.stageId))),
-    edges: records(node.edges),
-    outcomes,
-  };
-}
-
-function isPack(node: Node): boolean {
-  return (
-    typeof node.initialStage === "string" &&
-    Array.isArray(node.stages) &&
-    Array.isArray(node.edges) &&
-    Array.isArray(node.terminationOutcomes)
-  );
+  readonly outputs: readonly Node[];
+  readonly checkpoints: readonly Node[];
 }
 
 function target(edge: Node): Node {
   return isRecord(edge.to) ? edge.to : {};
 }
 
+/** A work definition (`initialStage` beside `stages`, `edges` and `terminationOutcomes`), or undefined. */
+function readPack(node: Node, path: string): Pack | undefined {
+  if (
+    typeof node.initialStage !== "string" ||
+    !Array.isArray(node.stages) ||
+    !Array.isArray(node.edges) ||
+    !Array.isArray(node.terminationOutcomes)
+  ) {
+    return undefined;
+  }
+  const outcomes = new Map<string, boolean>();
+  for (const o of records(node.terminationOutcomes)) {
+    if (typeof o.outcomeId === "string") outcomes.set(o.outcomeId, o.successful === true);
+  }
+  const edges = records(node.edges);
+  const next = new Map<string, string[]>();
+  for (const e of edges) {
+    const to = target(e);
+    if (to.variant === "stage" && typeof to.stageId === "string") {
+      const from = String(e.from);
+      next.set(from, [...(next.get(from) ?? []), to.stageId]);
+    }
+  }
+  return {
+    node,
+    path,
+    initial: node.initialStage,
+    stages: new Set(records(node.stages).map((s) => String(s.stageId))),
+    edges,
+    edgeIds: new Map(edges.map((e) => [String(e.edgeId), e])),
+    next,
+    outcomes,
+    outputs: records(node.requiredOutputs),
+    checkpoints: records(node.humanCheckpoints),
+  };
+}
+
 /** Every reference inside a work definition names something it declares. */
-function workRefs(node: Node, path: string): Violation[] {
-  if (!isPack(node)) return [];
-  const pack = readPack(node);
+function workRefs(pack: Pack): Violation[] {
+  const { node, path } = pack;
   const out: Violation[] = [];
   const missing = (where: string, what: string): void => {
     out.push({ rule: "work-refs-resolve", path: `${path}/${where}`, what });
@@ -305,33 +331,30 @@ function workRefs(node: Node, path: string): Violation[] {
   if (pack.initial === undefined || !pack.stages.has(pack.initial)) {
     missing("initialStage", `initialStage ${String(pack.initial)} is not a stage`);
   }
-  const edgeIds = new Map(pack.edges.map((e) => [String(e.edgeId), e]));
   pack.edges.forEach((e, i) => {
     const to = target(e);
-    if (!pack.stages.has(String(e.from)))
-      missing(`edges/${i}`, `edge ${String(e.edgeId)} leaves unknown stage ${String(e.from)}`);
+    const edge = `edge ${String(e.edgeId)}`;
+    if (!pack.stages.has(String(e.from))) missing(`edges/${i}`, `${edge} leaves unknown stage ${String(e.from)}`);
     if (to.variant === "stage" && !pack.stages.has(String(to.stageId))) {
-      missing(`edges/${i}`, `edge ${String(e.edgeId)} enters unknown stage ${String(to.stageId)}`);
+      missing(`edges/${i}`, `${edge} enters unknown stage ${String(to.stageId)}`);
     }
     if (to.variant === "terminate" && !pack.outcomes.has(String(to.outcomeId))) {
-      missing(`edges/${i}`, `edge ${String(e.edgeId)} ends in unknown outcome ${String(to.outcomeId)}`);
+      missing(`edges/${i}`, `${edge} ends in unknown outcome ${String(to.outcomeId)}`);
     }
-    if (e.onCap !== undefined && !edgeIds.has(String(e.onCap))) {
-      missing(`edges/${i}`, `edge ${String(e.edgeId)} takes unknown edge ${String(e.onCap)} on cap`);
+    if (e.onCap !== undefined && !pack.edgeIds.has(String(e.onCap))) {
+      missing(`edges/${i}`, `${edge} takes unknown edge ${String(e.onCap)} on cap`);
     }
   });
-  const outputs = new Set<string>();
-  records(node.requiredOutputs).forEach((o, i) => {
-    outputs.add(String(o.outputId));
-    if (!pack.stages.has(String(o.stageId)))
-      missing(`requiredOutputs/${i}`, `output ${String(o.outputId)} is in unknown stage ${String(o.stageId)}`);
-  });
-  const checkpoints = new Set<string>();
-  records(node.humanCheckpoints).forEach((c, i) => {
-    checkpoints.add(String(c.checkpointId));
-    if (!pack.stages.has(String(c.stageId)))
-      missing(`humanCheckpoints/${i}`, `checkpoint ${String(c.checkpointId)} is in unknown stage ${String(c.stageId)}`);
-  });
+  const inStages = (list: string, items: readonly Node[], id: string): Set<string> => {
+    items.forEach((item, i) => {
+      if (!pack.stages.has(String(item.stageId))) {
+        missing(`${list}/${i}`, `${String(item[id])} is in unknown stage ${String(item.stageId)}`);
+      }
+    });
+    return new Set(items.map((item) => String(item[id])));
+  };
+  const outputs = inStages("requiredOutputs", pack.outputs, "outputId");
+  const checkpoints = inStages("humanCheckpoints", pack.checkpoints, "checkpointId");
   records(node.completionPredicates).forEach((p, i) => {
     if (p.variant === "output_committed" && !outputs.has(String(p.outputId))) {
       missing(`completionPredicates/${i}`, `predicate names unknown output ${String(p.outputId)}`);
@@ -342,7 +365,7 @@ function workRefs(node: Node, path: string): Violation[] {
   });
   records(node.linkedAdmissionRules).forEach((r, i) => {
     if (r.variant !== "route_spawn") return;
-    const to = target(edgeIds.get(String(r.edgeId)) ?? {});
+    const to = target(pack.edgeIds.get(String(r.edgeId)) ?? {});
     if (to.variant !== "spawn" || to.typeId !== r.typeId) {
       missing(`linkedAdmissionRules/${i}`, `edge ${String(r.edgeId)} is not a spawn edge to ${String(r.typeId)}`);
     }
@@ -350,6 +373,7 @@ function workRefs(node: Node, path: string): Violation[] {
   return out;
 }
 
+/** What is wrong with an edge's cap: an onCap edge exactly when capped, out of the same stage, ending uncapped. */
 function capProblem(e: Node, edges: ReadonlyMap<string, Node>): string | undefined {
   if (e.cap !== undefined && e.onCap === undefined) return "has a cap but no onCap edge";
   if (e.cap === undefined && e.onCap !== undefined) return "has an onCap edge but no cap";
@@ -357,34 +381,47 @@ function capProblem(e: Node, edges: ReadonlyMap<string, Node>): string | undefin
   if (e.onCap === e.edgeId) return "takes itself above its cap";
   const other = edges.get(String(e.onCap));
   if (other !== undefined && other.from !== e.from) return `takes ${String(e.onCap)}, which leaves another stage`;
+  // Above every cap there must be a route that is not capped, or the chain could only skip silently.
+  const chain = new Set([String(e.edgeId)]);
+  for (let at = other; at?.onCap !== undefined; at = edges.get(String(at.onCap))) {
+    chain.add(String(at.edgeId));
+    if (chain.has(String(at.onCap))) return `has an onCap chain that returns to ${String(at.onCap)}`;
+  }
   return undefined;
 }
 
-/** A capped edge names the edge taken above its cap (never a silent skip): another edge out of the same stage. */
-function workEdges(node: Node, path: string): Violation[] {
-  if (!isPack(node)) return [];
-  const edges = new Map(records(node.edges).map((e) => [String(e.edgeId), e]));
+/**
+ * A capped edge names the edge taken above its cap (never a silent skip): another edge out of the same stage, whose
+ * onCap chain ends at an uncapped edge. A spawn edge is admitted by a route_spawn rule bound to it.
+ */
+function workEdges(pack: Pack): Violation[] {
+  const spawnRules = new Set(
+    records(pack.node.linkedAdmissionRules)
+      .filter((r) => r.variant === "route_spawn")
+      .map((r) => stable([r.edgeId, r.typeId])),
+  );
   const out: Violation[] = [];
-  records(node.edges).forEach((e, i) => {
-    const what = capProblem(e, edges);
+  pack.edges.forEach((e, i) => {
+    const to = target(e);
+    let what = capProblem(e, pack.edgeIds);
+    if (what === undefined && to.variant === "spawn" && !spawnRules.has(stable([e.edgeId, to.typeId]))) {
+      what = `spawns ${String(to.typeId)} with no route_spawn rule`;
+    }
     if (what !== undefined) {
-      out.push({ rule: "work-edges", path: `${path}/edges/${i}`, what: `edge ${String(e.edgeId)} ${what}` });
+      out.push({ rule: "work-edges", path: `${pack.path}/edges/${i}`, what: `edge ${String(e.edgeId)} ${what}` });
     }
   });
   return out;
 }
 
-/** The stages reachable from the initial stage along stage edges, never entering `avoid`. */
+/** The stages reachable from the initial stage along stage edges, never entering `avoid`. Linear in the pack. */
 function reachable(pack: Pack, avoid?: string): Set<string> {
   const seen = new Set<string>();
   if (pack.initial === undefined || !pack.stages.has(pack.initial) || pack.initial === avoid) return seen;
   const queue = [pack.initial];
   seen.add(pack.initial);
-  for (let stage = queue.shift(); stage !== undefined; stage = queue.shift()) {
-    for (const e of pack.edges) {
-      const to = target(e);
-      const next = str(to.stageId);
-      if (e.from !== stage || to.variant !== "stage" || next === undefined) continue;
+  for (let i = 0; i < queue.length; i += 1) {
+    for (const next of pack.next.get(queue[i] ?? "") ?? []) {
       if (next === avoid || seen.has(next) || !pack.stages.has(next)) continue;
       seen.add(next);
       queue.push(next);
@@ -406,77 +443,82 @@ function successes(pack: Pack, stages: ReadonlySet<string>): string[] {
 }
 
 /** Every stage is reachable from the initial stage, and some successful termination is. */
-function workGraph(node: Node, path: string): Violation[] {
-  if (!isPack(node)) return [];
-  const pack = readPack(node);
+function workGraph(pack: Pack, seen: ReadonlySet<string>): Violation[] {
   if (pack.initial === undefined || !pack.stages.has(pack.initial)) return [];
-  const seen = reachable(pack);
   const out: Violation[] = [];
   for (const stage of pack.stages) {
-    if (!seen.has(stage))
-      out.push({ rule: "work-graph", path: `${path}/stages`, what: `stage ${stage} is unreachable` });
+    if (!seen.has(stage)) {
+      out.push({ rule: "work-graph", path: `${pack.path}/stages`, what: `stage ${stage} is unreachable` });
+    }
   }
   if (successes(pack, seen).length === 0) {
-    out.push({ rule: "work-graph", path: `${path}/edges`, what: "no successful termination is reachable" });
+    out.push({ rule: "work-graph", path: `${pack.path}/edges`, what: "no successful termination is reachable" });
   }
   return out;
 }
 
 /** Every required output and every human checkpoint is checked by a completion predicate. */
-function workPredicatesCover(node: Node, path: string): Violation[] {
-  if (!isPack(node)) return [];
-  const predicates = records(node.completionPredicates);
-  const has = (variant: string, field: string, id: unknown): boolean =>
-    predicates.some((p) => p.variant === variant && p[field] === id);
+function workPredicatesCover(pack: Pack): Violation[] {
+  const checked = new Set(
+    records(pack.node.completionPredicates).map((p) => stable([p.variant, p.outputId ?? p.checkpointId])),
+  );
   const out: Violation[] = [];
-  for (const o of records(node.requiredOutputs)) {
-    if (!has("output_committed", "outputId", o.outputId)) {
-      out.push({
-        rule: "work-predicates-cover",
-        path: `${path}/completionPredicates`,
-        what: `no predicate checks output ${String(o.outputId)}`,
-      });
+  const need = (variant: string, id: unknown, what: string): void => {
+    if (checked.has(stable([variant, id]))) return;
+    out.push({
+      rule: "work-predicates-cover",
+      path: `${pack.path}/completionPredicates`,
+      what: `no predicate checks ${what} ${String(id)}`,
+    });
+  };
+  for (const o of pack.outputs) need("output_committed", o.outputId, "output");
+  for (const c of pack.checkpoints) need("checkpoint_passed", c.checkpointId, "checkpoint");
+  return out;
+}
+
+/**
+ * No path from the initial stage to a successful termination bypasses the stage that produces a required output
+ * or holds a human checkpoint: with that stage removed, no successful termination is reachable. A stage that is
+ * not reachable at all is work-graph's finding, not this rule's.
+ */
+function workPathGuarded(pack: Pack, seen: ReadonlySet<string>): Violation[] {
+  const mandatory = new Map<string, string[]>();
+  for (const [items, id, kind] of [
+    [pack.outputs, "outputId", "output"],
+    [pack.checkpoints, "checkpointId", "checkpoint"],
+  ] as const) {
+    for (const item of items) {
+      const stage = String(item.stageId);
+      mandatory.set(stage, [...(mandatory.get(stage) ?? []), `${kind} ${String(item[id])}`]);
     }
   }
-  for (const c of records(node.humanCheckpoints)) {
-    if (!has("checkpoint_passed", "checkpointId", c.checkpointId)) {
+  const out: Violation[] = [];
+  for (const [stage, held] of mandatory) {
+    if (!seen.has(stage) || stage === pack.initial) continue;
+    const bypass = successes(pack, reachable(pack, stage));
+    if (bypass.length > 0) {
       out.push({
-        rule: "work-predicates-cover",
-        path: `${path}/completionPredicates`,
-        what: `no predicate checks checkpoint ${String(c.checkpointId)}`,
+        rule: "work-path-guarded",
+        path: `${pack.path}/edges`,
+        what: `${bypass.join(", ")} is reachable without stage ${stage}, which holds ${held.join(", ")}`,
       });
     }
   }
   return out;
 }
 
-/**
- * No path from the initial stage to a successful termination bypasses the stage that produces a required output
- * or holds a human checkpoint: with that stage removed, no successful termination is reachable.
- */
-function workPathGuarded(node: Node, path: string): Violation[] {
-  if (!isPack(node)) return [];
-  const pack = readPack(node);
-  const mandatory: [string, string][] = [
-    ...records(node.requiredOutputs).map((o): [string, string] => [String(o.stageId), `output ${String(o.outputId)}`]),
-    ...records(node.humanCheckpoints).map((c): [string, string] => [
-      String(c.stageId),
-      `checkpoint ${String(c.checkpointId)}`,
-    ]),
+/** The pack validator: the work-* rules on a work definition. */
+function workDefinition(node: Node, path: string): Violation[] {
+  const pack = readPack(node, path);
+  if (pack === undefined) return [];
+  const seen = reachable(pack);
+  return [
+    ...workRefs(pack),
+    ...workEdges(pack),
+    ...workGraph(pack, seen),
+    ...workPredicatesCover(pack),
+    ...workPathGuarded(pack, seen),
   ];
-  const out: Violation[] = [];
-  for (const [stage, what] of mandatory) {
-    if (!pack.stages.has(stage) || stage === pack.initial) continue;
-    const bypass = successes(pack, reachable(pack, stage));
-    if (bypass.length > 0) {
-      out.push({
-        rule: "work-path-guarded",
-        path: `${path}/edges`,
-        what: `${bypass.join(", ")} is reachable without stage ${stage}, which holds ${what}`,
-      });
-    }
-  }
-  return out;
 }
 
 /** An item link (`sourceItemId` beside `targetItemId`) joins two different items. */
@@ -562,18 +604,21 @@ function planGraph(node: Node, path: string): Violation[] {
   for (const dup of repeats(edges.map((e) => stable([e.fromNodeId, e.toNodeId, e.kind])))) {
     out.push({ rule: "plan-graph", path: `${path}/edges`, what: `relationship ${dup} appears more than once` });
   }
-  // Depth-first search; a node met again while still on the path closes a cycle.
-  const state = new Map<string, "open" | "done">();
-  const cycle = (n: string): boolean => {
-    if (state.get(n) === "open") return true;
-    if (state.get(n) === "done") return false;
-    state.set(n, "open");
-    const found = (next.get(n) ?? []).some(cycle);
-    state.set(n, "done");
-    return found;
-  };
-  if ([...nodes].some(cycle))
+  // Kahn's algorithm, iterative so a long plan cannot exhaust the stack: nodes left with an incoming edge lie on
+  // a cycle.
+  const incoming = new Map([...nodes].map((n): [string, number] => [n, 0]));
+  for (const targets of next.values()) for (const to of targets) incoming.set(to, (incoming.get(to) ?? 0) + 1);
+  const ready = [...nodes].filter((n) => incoming.get(n) === 0);
+  for (let i = 0; i < ready.length; i += 1) {
+    for (const to of next.get(ready[i] ?? "") ?? []) {
+      const left = (incoming.get(to) ?? 0) - 1;
+      incoming.set(to, left);
+      if (left === 0) ready.push(to);
+    }
+  }
+  if (ready.length < nodes.size) {
     out.push({ rule: "plan-graph", path: `${path}/edges`, what: "the plan graph has a cycle" });
+  }
   return out;
 }
 
@@ -661,11 +706,7 @@ export function workRules(node: Node, path: string): RuleViolation[] {
     ...compatibilityEvidence(node, path),
     ...intakeSourceBound(node, path),
     ...intakeDisposition(node, path),
-    ...workRefs(node, path),
-    ...workEdges(node, path),
-    ...workGraph(node, path),
-    ...workPredicatesCover(node, path),
-    ...workPathGuarded(node, path),
+    ...workDefinition(node, path),
     ...linkNotSelf(node, path),
     ...linkedOutcome(node, path),
     ...quorumConsistent(node, path),

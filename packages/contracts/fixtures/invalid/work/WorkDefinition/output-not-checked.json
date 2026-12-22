@@ -13,7 +13,10 @@
         "stageId": "build"
       },
       {
-        "stageId": "review"
+        "stageId": "review",
+        "verificationHold": {
+          "maxWaitHoldMs": 14400000
+        }
       }
     ],
     "edges": [
@@ -136,6 +139,9 @@
     ],
     "lineageRules": {
       "maximumDepth": 3
+    },
+    "limits": {
+      "maxTransitions": 30
     }
   }
 }
