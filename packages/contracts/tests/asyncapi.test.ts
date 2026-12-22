@@ -98,3 +98,16 @@ test("a hand-edited AsyncAPI document fails the events check as stale", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Why: with its catalogue deleted, a committed document would be published without any check.
+test("an AsyncAPI document without events.yaml fails the events check", () => {
+  const dir = copyOfPackage();
+  try {
+    rmSync(join(dir, EVENTS));
+    const r = findings(dir);
+    assert.equal(r.code, 1);
+    assert.deepEqual(r.found, ["orphaned documents/asyncapi.v1.json"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -12,7 +12,7 @@ import type { Finding } from "./checks.ts";
 import { DOCUMENTS, formatJson, staleDocuments } from "./documents.ts";
 import { bundle, expand, lintedSchemas } from "./generate.ts";
 import { isTemplate } from "./profile.ts";
-import { type Authored, isJson, type JsonObject, mapSchema, parseId } from "./schemas.ts";
+import { type Authored, isJson, isObject, type Json, type JsonObject, mapSchema, parseId } from "./schemas.ts";
 
 export const EVENTS_FILE = "events/events.yaml";
 export const ASYNCAPI_FILE = `${DOCUMENTS}/asyncapi.v1.json`;
@@ -20,6 +20,8 @@ export const ASYNCAPI_FILE = `${DOCUMENTS}/asyncapi.v1.json`;
 const CHECK = "events";
 const WAKE = "urn:factory:events:WakeMessage:1";
 const DRAFT_07 = "application/schema+json;version=draft-07";
+/** The one major this document publishes (its file name, the stream path and info.version). */
+const MAJOR = 1;
 
 // EventEntry mirrors scripts/events.schema.json: change them together.
 interface EventEntry {
@@ -118,6 +120,14 @@ function lintEvents(catalogue: Catalogue, schemas: readonly Authored[]): Finding
           "Make the type's v<major>, the version's major and the data schema's major equal",
         ),
       );
+    } else if (!majors.has(MAJOR)) {
+      out.push(
+        finding(
+          "major-unsupported",
+          `${e.type} is major ${[...majors].join()}, but the document publishes major ${MAJOR} only`,
+          "Keep the event at major 1 until the document is built per major",
+        ),
+      );
     }
     return out;
   });
@@ -199,7 +209,7 @@ function asyncApiDocument(catalogue: Catalogue, schemas: readonly Authored[]): J
     };
   });
   channels.projectEvents = {
-    address: "/v1/projects/{projectId}/events",
+    address: `/v${MAJOR}/projects/{projectId}/events`,
     description:
       "The public server-sent event stream of a project's committed facts, after authorization. Each event's " +
       "id: field is its StreamCursor; a client resumes with Last-Event-ID, and an expired cursor is answered " +
@@ -238,8 +248,8 @@ function asyncApiDocument(catalogue: Catalogue, schemas: readonly Authored[]): J
     asyncapi: "3.0.0",
     info: {
       title: "Factory events",
-      version: "1.0.0",
-      description: "Every project fact event the factory publishes, major 1.",
+      version: `${MAJOR}.0.0`,
+      description: `Every project fact event the factory publishes, major ${MAJOR}.`,
     },
     defaultContentType: "application/json",
     channels,
@@ -262,7 +272,21 @@ export function buildEvents(root: string): {
   readonly documents: ReadonlyMap<string, string>;
 } {
   const none = { findings: [], documents: new Map<string, string>() };
-  if (!existsSync(join(root, EVENTS_FILE))) return none;
+  if (!existsSync(join(root, EVENTS_FILE))) {
+    // No catalogue: a document left behind would be published unchecked.
+    if (!existsSync(join(root, ASYNCAPI_FILE))) return none;
+    return {
+      ...none,
+      findings: [
+        finding(
+          "orphaned",
+          `there is no ${EVENTS_FILE} to generate it from`,
+          `Restore ${EVENTS_FILE}, or delete the document`,
+          ASYNCAPI_FILE,
+        ),
+      ],
+    };
+  }
   const catalogue = loadEvents(root);
   if (Array.isArray(catalogue)) return { ...none, findings: catalogue };
   const { schemas } = lintedSchemas(root);
@@ -297,7 +321,58 @@ export function buildEvents(root: string): {
       ],
     };
   }
+  const broken = unresolved(document);
+  if (broken.length > 0) {
+    return {
+      ...none,
+      findings: [
+        finding(
+          "asyncapi-unresolved",
+          `the document has ${broken.join("; ")}`,
+          "Fix the document builder in scripts/events.ts",
+          ASYNCAPI_FILE,
+        ),
+      ],
+    };
+  }
   return { findings: [], documents: new Map([[ASYNCAPI_FILE, formatJson(document, ASYNCAPI_FILE)]]) };
+}
+
+/**
+ * What the AsyncAPI schema does not check: every local `$ref` points at a node of the document, and every
+ * `{name}` in a channel address has a parameter.
+ */
+function unresolved(document: JsonObject): string[] {
+  const out: string[] = [];
+  const at = (pointer: string): Json | undefined =>
+    pointer
+      .slice(2)
+      .split("/")
+      .map((k) => k.replaceAll("~1", "/").replaceAll("~0", "~"))
+      .reduce<Json | undefined>((node, key) => (isObject(node) ? node[key] : undefined), document);
+  const visit = (node: Json): void => {
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child);
+      return;
+    }
+    if (!isObject(node)) return;
+    if (typeof node.$ref === "string" && (!node.$ref.startsWith("#/") || at(node.$ref) === undefined)) {
+      out.push(`a $ref to ${node.$ref}, which is not in the document`);
+    }
+    for (const child of Object.values(node)) visit(child);
+  };
+  visit(document);
+  const channels = isObject(document.channels) ? document.channels : {};
+  for (const [name, channel] of Object.entries(channels)) {
+    if (!isObject(channel) || typeof channel.address !== "string") continue;
+    const parameters = isObject(channel.parameters) ? channel.parameters : {};
+    for (const [, parameter] of channel.address.matchAll(/\{([^}]+)\}/g)) {
+      if (parameter !== undefined && !Object.hasOwn(parameters, parameter)) {
+        out.push(`channel ${name} without a parameter for {${parameter}}`);
+      }
+    }
+  }
+  return out;
 }
 
 /** The `events` check: the catalogue rules, then the AsyncAPI document's freshness. */
