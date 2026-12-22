@@ -1,5 +1,5 @@
 /// <reference path="./pg.d.ts" />
-// Internal: a callback runs only statements declared in statements.ts. No package entry hands out a transaction.
+// Internal: a callback runs only statements declared in statements/. No package entry hands out a transaction.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type ActorRef, validateActorRef } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";

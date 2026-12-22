@@ -8,7 +8,13 @@ import * as migrate from "../src/migrate.ts";
 test("no package entry opens a transaction", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.deepEqual(manifest.exports, { ".": "./src/index.ts", "./migrate": "./src/migrate.ts" });
-  assert.deepEqual(Object.keys(root), ["readiness"]);
+  assert.deepEqual(Object.keys(root), [
+    "acceptCommand",
+    "listPositions",
+    "openRepositories",
+    "readiness",
+    "recordActivity",
+  ]);
   assert.deepEqual(Object.keys(migrate), ["migrationPlan"]);
 });
 
@@ -24,6 +30,9 @@ test("only statement modules declare SQL and only the live suite uses the proof 
     if (/["'][^"']*\/declare\.ts["']/.test(source)) {
       assert.match(path, /^src\/statements\//);
       declarations.push(path);
+      if (!["src/statements/core.ts", "src/statements/evidence.ts", "src/statements/delivery.ts"].includes(path)) {
+        assert.doesNotMatch(source.replaceAll("./declare.ts", ""), /\bdeclare\b|import\s*\*|import\s*\(/, path);
+      }
     }
     if (source.replace(/export \{[^}]*\} from "\.\/declare\.ts";/g, "").includes("declareForLiveProofOnly"))
       assert.ok(["src/statements/declare.ts", "tests/postgres.ts"].includes(path), path);

@@ -12,7 +12,14 @@ import { Client, DatabaseError } from "pg";
 // These three files are private. The boundary check admits them for this proof file alone.
 import { openAdmin } from "../src/admin.ts";
 import { openStore, TransactionError, type Tx } from "../src/bindings.ts";
-import { readiness } from "../src/index.ts";
+import {
+  acceptCommand,
+  type LedgerEntry,
+  listPositions,
+  openRepositories,
+  readiness,
+  recordActivity,
+} from "../src/index.ts";
 import { type Expansion, migrationPlan } from "../src/migrate.ts";
 import { authorities, declareForLiveProofOnly, recordAudit } from "../src/statements.ts";
 
@@ -86,6 +93,16 @@ const plan = migrationPlan([fixture]);
 // The statements callbacks run in these proofs. Several misuse a session in ways no repository may.
 const declare = <P extends readonly unknown[]>(text: string) =>
   declareForLiveProofOnly<P, Readonly<Record<string, unknown>>>(text, (row) => row);
+// Fail during declaration, while both positive and negative probes can still register.
+const feedRead = { feature: "platform", table: "fact_feed", select: ["position"] };
+const readPositions = declareForLiveProofOnly<[], unknown>(feedRead, (row) => row.position);
+for (const denied of [
+  { ...feedRead, feature: "pipeline" },
+  { ...feedRead, select: ["header"] },
+  { ...feedRead, table: "ledger_entries" },
+]) {
+  assert.throws(() => declareForLiveProofOnly(denied, (row) => row), /Table access denied/);
+}
 const sql = {
   one: declare<[]>("select 1"),
   scope: declare<[]>("select current_setting('app.project_id',true) as scope"),
@@ -115,7 +132,7 @@ test("fresh install and reboot through the app and service logins", async (t) =>
   t.after(() => client.end());
   const history = async () => (await client.query("select xmin::text,* from public.schema_migrations")).rows;
   const before = await history();
-  assert.equal(before.length, 2);
+  assert.equal(before.length, migrationPlan().checksums.length);
   assert.equal(run().status, 0);
   assert.deepEqual(await history(), before);
   await client.query("update public.schema_migrations set checksum=sha256('wrong'::bytea)");
@@ -819,6 +836,280 @@ test("an operator read commits its audit first and stops at a lost grant", async
   );
 });
 
+const clear = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+const marked = { ...clear, untrusted: true, uSources: ["source"] };
+const worker = actor("writer", "service");
+const observation = {
+  aggregate: { kind: "item", id: "same" },
+  labelCursor: 1,
+  labels: marked,
+  inputs: [],
+  provenance: {
+    provenanceId: "source",
+    sourceKind: "unknown",
+    producer: worker,
+    parentRefs: [],
+    observedAt: "2026-01-01T00:00:00.000Z",
+    labels: marked,
+  },
+  causation: { variant: "root", correlationId: "root" },
+  servingBuild: "test",
+} satisfies Partial<LedgerEntry>;
+const activity = { workflowId: "wf", effectSeq: 1, operation: "store", input: { id: 1 } };
+const attachment = { kind: "artifact", id: "proof" };
+const artifact = {
+  ...observation,
+  artifactId: "proof",
+  digest: digest("bytes"),
+  size: 5,
+  mediaKind: "text",
+  storageRef: "blob",
+};
+const claim = {
+  ...observation,
+  inputs: [attachment],
+  turn: first.turn,
+  input: {
+    variant: "claim",
+    statement: "one",
+    basis: { variant: "reported" },
+    clientCallId: "one",
+    evidence: [{ variant: "object", ref: attachment }],
+  },
+} satisfies LedgerEntry;
+const protectedTables = [
+  "ledger_entries",
+  "content_nodes",
+  "provenance_records",
+  "artifacts",
+  "entry_inputs",
+  "context_label_events",
+  "label_heads",
+];
+async function repositories(t: TestContext) {
+  const db = openRepositories({ ...appConfig, max: 4, ready: { open: true } });
+  t.after(() => db.close());
+  const owner = await login("factory_migrator");
+  t.after(() => owner.end());
+  return { db, owner };
+}
+
+// A lost response or competing writer must never publish a second intent or reuse another principal's receipt.
+test("command receipts and dispatch are atomic and scoped to the principal", async (t) => {
+  const { db, owner } = await repositories(t);
+  for (const name of ["clientA", "clientB"]) {
+    const who = actor(name, "human");
+    await enrol(owner, who, [
+      [p1, "member"],
+      [p2, "member"],
+    ]);
+    for (const project of [p1, p2]) {
+      const scope = await db.resolveScope(
+        {
+          kind: "client",
+          actor: { ...who, kind: "human" },
+          principalScopeId: name,
+          accountId: name,
+          clientId: name,
+          sessionId: "session",
+          verifiedOwnerChannel: false,
+          origin: "human",
+        },
+        project,
+      );
+      assert.ok(scope.ok);
+      const request = {
+        commandId: "Same",
+        operationName: "send",
+        target: "wf",
+        preconditions: {},
+        payload: clear,
+        originalSchemaId: "urn:factory:common:Labels:1",
+        causation: observation.causation,
+        servingBuild: "test",
+      };
+      await assert.rejects(acceptCommand(scope.value, { ...request, payload: {} }), /Invalid outbox intent/);
+      const accept = () => acceptCommand(scope.value, request);
+      const [a, b] = await Promise.all([accept(), accept()]);
+      assert.deepEqual(a, b);
+      assert.equal(a.principalScopeId, name);
+      assert.equal(a.projectId, project);
+      await assert.rejects(acceptCommand(scope.value, { ...request, target: "elsewhere" }), /IDEMPOTENCY_CONFLICT/);
+      await owner.query(`set app.project_id='${project}'`);
+      assert.equal(
+        (
+          await owner.query(
+            "select * from public.command_receipts join public.outbox on command_key=receipt_key where principal_scope_id=$1",
+            [name],
+          )
+        ).rowCount,
+        1,
+      );
+    }
+  }
+});
+
+// A process failure at each write must leave the same durable state as never starting.
+test("interrupted activity writes leave neither partial rows nor feed gaps", async (t) => {
+  const { db, owner } = await repositories(t);
+  await enrol(owner, worker, [
+    [p1, "member"],
+    [p2, "member"],
+  ]);
+  const admin = await login("factory");
+  t.after(() => admin.end());
+  const tables = [
+    ...protectedTables,
+    "activity_results",
+    "aggregate_revisions",
+    "feed_heads",
+    "fact_feed",
+    "inbox",
+    "outbox",
+  ];
+  const counts = async () =>
+    (await owner.query(tables.map((table) => `select count(*) from public.${table}`).join(" union all "))).rows;
+  await owner.query(`set app.project_id='${p1}'`);
+  const before = await counts();
+  const scope = await db.resolveScope(worker, p1);
+  assert.ok(scope.ok);
+  const run = () =>
+    recordActivity(scope.value, activity, async (ops) => {
+      await ops.raiseContextLabels(observation.aggregate, marked, "source");
+      assert.ok(await ops.consume("reader", "event"));
+      return {
+        result: 1,
+        artifacts: [artifact],
+        entries: [claim],
+        intents: [{ kind: "wake", topic: "work", eventId: "event" }],
+      };
+    });
+  await admin.query(`create sequence public.remaining increment by -1 minvalue 0 maxvalue 100 start 100;
+    create function public.interrupt_write() returns trigger language plpgsql security definer as $$
+    begin if nextval('public.remaining')=0 then perform pg_terminate_backend(pg_backend_pid()); end if; return new; end $$`);
+  try {
+    for (const table of tables)
+      await admin.query(
+        `create trigger crash after insert or update on public.${table} for each row execute function public.interrupt_write()`,
+      );
+    let finished = false;
+    for (let i = 0; i < 50; i++) {
+      await admin.query("select setval('public.remaining',$1,false)", [i]);
+      try {
+        await run();
+        finished = true;
+        break;
+      } catch (error) {
+        assert.ok(error instanceof TransactionError);
+        assert.deepEqual(await counts(), before);
+        assert.equal((await admin.query("select last_value::int as n from public.remaining")).rows[0]?.n, 0);
+      }
+    }
+    assert.ok(finished);
+  } finally {
+    await admin.query("drop function public.interrupt_write() cascade; drop sequence public.remaining");
+  }
+  assert.equal(await run(), 1);
+  assert.deepEqual(await listPositions(scope.value), [1]);
+  const { wire, at } = await relay(t);
+  const retry = openRepositories({ ...at, max: 1, ready: { open: true } });
+  t.after(() => retry.close());
+  const held = await retry.resolveScope(worker, p1);
+  assert.ok(held.ok);
+  let executions = 0;
+  const lost = () => recordActivity(held.value, { ...activity, effectSeq: 99 }, async () => ({ result: ++executions }));
+  wire.commit = "lose";
+  await assert.rejects(lost(), code("uncertain"));
+  wire.commit = "deliver";
+  assert.equal(await lost(), 1);
+  assert.equal(executions, 1);
+});
+
+// Exercise identical local keys through the repository and a raw service connection with the same scope.
+test("project feed, label checks and protected reads follow repository rights", async (t) => {
+  const { db, owner } = await repositories(t);
+  const app = await login("factory_app");
+  t.after(() => app.end());
+  const raw = store(t, 1);
+  for (const { turn, canary } of [first, second]) {
+    const project = turn.projectId;
+    const scope = await db.resolveScope(worker, project);
+    assert.ok(scope.ok);
+    const ctx = scope.value;
+    const entry = { ...claim, turn };
+    if (project === p2)
+      await recordActivity(ctx, activity, async (ops) => {
+        await ops.raiseContextLabels(observation.aggregate, marked, "source");
+        assert.ok(await ops.consume("reader", "event"));
+        return {
+          result: 1,
+          artifacts: [artifact],
+          entries: [entry],
+          intents: [{ kind: "wake", topic: "work", eventId: "event" }],
+        };
+      });
+    let calls = 0;
+    const append = () =>
+      recordActivity(ctx, { ...activity, effectSeq: 2 }, async (ops) => {
+        calls++;
+        assert.equal(await ops.consume("reader", "event"), false);
+        return {
+          result: canary,
+          entries: [
+            entry,
+            { ...entry, input: { ...entry.input, variant: "decision", rationale: "why", clientCallId: "two" } },
+            {
+              ...observation,
+              eventId: "local",
+              body: { variant: "fact", statement: "done", factType: "saved", subjectId: "same", evidence: [] },
+            },
+          ],
+        };
+      });
+    assert.deepEqual(await Promise.all([append(), append()]), [canary, canary]);
+    assert.equal(calls, 1);
+    await assert.rejects(
+      recordActivity(ctx, { ...activity, effectSeq: 2, input: { id: 2 } }, async () => ({ result: 0 })),
+      /IDEMPOTENCY_CONFLICT/,
+    );
+    const write = (item: LedgerEntry) =>
+      recordActivity(ctx, { ...activity, effectSeq: 3 }, async () => ({ result: 0, entries: [item] }));
+    await assert.rejects(write({ ...entry, input: { ...entry.input, statement: "changed" } }), /IDEMPOTENCY_CONFLICT/);
+    const next = { ...entry, input: { ...entry.input, clientCallId: "three" } };
+    await assert.rejects(write({ ...next, labelCursor: 0 }), /STALE_LABEL_CURSOR/);
+    await assert.rejects(write({ ...next, labels: clear }), code("rejected"));
+    await assert.rejects(
+      write({
+        ...next,
+        input: { ...next.input, evidence: [{ variant: "object", ref: { kind: "ledger", id: "local" } }] },
+      }),
+      /MISSING_INPUT/,
+    );
+    assert.deepEqual(await listPositions(ctx), [1, 2, 3]);
+    const authorized = await raw.resolveScope(worker, project);
+    assert.ok(authorized.ok);
+    assert.equal((await raw.withProjectTx(authorized.value, (tx) => tx.query(readPositions))).length, 3);
+    await app.query(`set app.project_id='${project}'`);
+    for (const name of protectedTables)
+      await assert.rejects(app.query(`select * from public.${name}`), { code: "42501" });
+    await assert.rejects(app.query("delete from public.outbox"), { code: "42501" });
+    assert.deepEqual((await app.query("select distinct project_id from public.visible_ledger")).rows, [
+      { project_id: project },
+    ]);
+    await owner.query(`set app.project_id='${project}'`);
+    for (const table of protectedTables) {
+      assert.deepEqual((await owner.query(`select distinct project_id from public.${table}`)).rows, [
+        { project_id: project },
+      ]);
+    }
+    assert.deepEqual((await owner.query("select revision::int from public.fact_feed order by position")).rows, [
+      { revision: 1 },
+      { revision: 2 },
+      { revision: 3 },
+    ]);
+  }
+});
+
 // Check positive controls around each change so an unavailable database cannot pass as a denial.
 test("service admission closes on reconnect and catalog or role drift", async (t) => {
   const admin = await login("factory");
@@ -835,6 +1126,16 @@ test("service admission closes on reconnect and catalog or role drift", async (t
   const replaceNamed = (args: string) =>
     `set role factory_migrator; drop function public.tombstone(uuid,uuid); ${tombstone(args)}; reset role`;
   for (const [change, restore] of [
+    [
+      "alter table public.content_nodes disable trigger labels_monotonic",
+      "alter table public.content_nodes enable trigger labels_monotonic",
+    ],
+    ["grant select on public.ledger_entries to factory_app", "revoke select on public.ledger_entries from factory_app"],
+    [
+      "alter table public.outbox alter column state drop not null",
+      "alter table public.outbox alter column state set not null",
+    ],
+    ["drop index public.outbox_i0", "create index outbox_i0 on public.outbox(project_id,next_try,id) where state=1"],
     [
       "grant set on parameter session_replication_role to factory_app",
       "revoke set on parameter session_replication_role from factory_app",
@@ -988,7 +1289,7 @@ test("resumes a scoped copy and retains the expansion without clearance", async 
   assert.deepEqual((await owner.query("select id from public.copied")).rows, [{ id: 2 }]);
   assert.deepEqual((await owner.query("select id from public.protected_rows")).rows, [{ id: 2 }]);
   await owner.query("rollback");
-  await owner.query("update public.schema_migrations set status=2 where sequence=4");
+  await owner.query("update public.schema_migrations set status=2 where sequence=$1", [copy.checksums.length]);
   assert.equal(await gate.selfCheck(appConfig), false);
   assert.equal(await copy.run(config), "stopped");
 });

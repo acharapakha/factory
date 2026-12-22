@@ -1,5 +1,6 @@
+import { canonicalJson, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { grantKind, lifecycle, live, projectKind } from "../directory.ts";
-import { declare } from "./declare.ts";
+import { declare, declareArea } from "./declare.ts";
 
 export { declareForLiveProofOnly, isDeclared, isForCallbacks, type Statement, seal } from "./declare.ts";
 
@@ -38,4 +39,56 @@ export const recordAudit = declare<
    select gen_random_uuid(),$1,decode($2,'hex'),1,$3,target,$4,clock_timestamp()
    from unnest($5::uuid[]) as target`,
   () => {},
+);
+
+export function counter(value: unknown) {
+  if (typeof value !== "string" || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))
+    throw new Error("Invalid counter");
+  return Number(value);
+}
+export const claimActivity = declare<[string, string, number, string, string], boolean>(
+  "callback",
+  `insert into public.activity_results(project_id,workflow_id,effect_seq,operation,input_digest) values ($1,$2,$3,$4,decode($5,'hex'))
+ on conflict do nothing returning true`,
+  () => true,
+);
+export const priorActivity = declare<[string, number], { operation: string; digest: string; result: JsonValue }>(
+  "callback",
+  `select operation,encode(input_digest,'hex') as input_digest,result from public.activity_results
+ where workflow_id=$1 and effect_seq=$2 and result is not null`,
+  (row) => {
+    if (typeof row.operation !== "string" || typeof row.input_digest !== "string") throw new Error("Invalid activity");
+    return {
+      operation: row.operation,
+      digest: row.input_digest,
+      result: JSON.parse(canonicalJson(row.result as JsonValue)),
+    };
+  },
+);
+export const saveActivity = declare<[string, number, string, string], boolean>(
+  "callback",
+  "update public.activity_results set result=$3,entry_ids=$4 where workflow_id=$1 and effect_seq=$2 and result is null returning true",
+  () => true,
+);
+export const revisions = declare<[string, string, string, number], number>(
+  "callback",
+  `insert into public.aggregate_revisions(project_id,aggregate_kind,aggregate_id,revision) values ($1,$2,$3,$4)
+ on conflict (project_id,aggregate_kind,aggregate_id) do update set revision=aggregate_revisions.revision+excluded.revision returning revision`,
+  (row) => counter(row.revision),
+);
+export const advance = declare<[string, number], number>(
+  "callback",
+  `insert into public.feed_heads(project_id,position) values ($1,$2)
+ on conflict (project_id) do update set position=feed_heads.position+excluded.position returning position`,
+  (row) => counter(row.position),
+);
+export const publish = declare<[string, number, string, string, string, number, string, string, string], void>(
+  "callback",
+  `insert into public.fact_feed(project_id,position,event_id,ledger_id,aggregate_kind,aggregate_id,revision,event_type,schema_id,schema_version,header,committed_at)
+ values ($1,$2,$3,$3,$4,$5,$6,$7,$8,'1.0.0',$9,clock_timestamp())`,
+  () => {},
+);
+export const positions = declareArea<[], number>(
+  { feature: "platform", table: "fact_feed", select: ["position"], orderBy: ["position"] },
+  (row) => counter(row.position),
 );

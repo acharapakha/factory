@@ -12,6 +12,9 @@ export const required = [
   "an operator read commits its audit first and stops at a lost grant",
   "service admission closes on reconnect and catalog or role drift",
   "resumes a scoped copy and retains the expansion without clearance",
+  "command receipts and dispatch are atomic and scoped to the principal",
+  "interrupted activity writes leave neither partial rows nor feed gaps",
+  "project feed, label checks and protected reads follow repository rights",
   "each project receives only its own wake on a shared subject",
   "project identities cannot reach system, JetStream, reply, wildcard or undeclared subjects",
   "the wire carries only identifiers and a malformed wake is never handled",
@@ -22,7 +25,6 @@ export const required = [
 ];
 
 export const unverified = [
-  "Feature query rights",
   "Project provisioning",
   "Live run-token lookup and fencing, checkpoint races and activity crash recovery",
   "Temporal routing, history and delivery in both modes, source binding and ingress replay",
