@@ -49,7 +49,7 @@ Split machine-scope storage by whether it holds content.
 
 - **New global tables for owner citations and the user layer.** Rejected: a verbatim citation and a settings value are content. In a global table they would sit outside RLS, labels and quarantine.
 - **The user layer as a file on each host.** Rejected: two hosts with different files would disagree on user-wide ceilings. The file survives only as an import path.
-- **Machine-scoped policy.** Letting the machine layer set policy keys would make a project's policy differ per host. Instead every key declares whether a machine may set it, and no policy key may; only operational keys resolve per host (planned ADR `settings-layers`).
+- **Machine-scoped policy.** Letting the machine layer set policy keys would make a project's policy differ per host. Instead every key declares whether a machine may set it, and no policy key may; only operational keys resolve per host (ADR-0025 `settings-layers`).
 
 ## Consequences
 

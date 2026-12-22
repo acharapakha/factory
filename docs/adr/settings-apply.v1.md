@@ -57,7 +57,7 @@ Settings change while work runs: policy, capacity, bindings, time boxes. A tight
 - **What a revision does is the sum of its obligations:** all `applied_live` (immediate or tighten live); all `queued` (a boundary apply); or, for a mixed patch, tightening keys `applied_live` and loosening keys `queued`. Running sessions therefore get `intersectRestrictive(pinned, current)` at once, and a loosened grant waits for a genuinely new session.
 - **A resumed session keeps its ceiling.** Restarting a container or process around an existing native session never expands its authority.
 - **Snapshots are immutable**; work records the snapshot it ran under.
-- **Not decided here:** the layers and merge algebra (planned ADR `settings-layers`), owner citations and privileged grants (planned ADR `privileged-settings`), and the gateway's behaviour during a policy-store outage (planned ADR `policy-outage-cache`, which this ADR does not restate).
+- **Not decided here:** the layers and merge algebra (ADR-0025 `settings-layers`), owner citations and privileged grants (ADR-0026 `privileged-settings`), and the gateway's behaviour during a policy-store outage (ADR-0030 `policy-outage-cache`, which this ADR does not restate).
 
 ## Alternatives considered
 
