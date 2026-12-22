@@ -47,8 +47,6 @@ test("C7 starts a fresh worker after an idle exit", async (t) => {
   const first = workers[0];
   assert.ok(first);
   await first.terminate();
-  // Change the tree so the second check cannot reuse the cached outcome.
-  writeFileSync(join(root, "extra.ts"), "export {};\n");
   const next = await runGate(root, ["C7"]);
   assert.equal(next.state, "passed", JSON.stringify(next.outcomes));
   assert.equal(workers.length, 2);

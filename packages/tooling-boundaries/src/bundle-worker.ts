@@ -4,7 +4,7 @@
 // in a fixture run so webpack is not cold-started per fixture.
 //
 // message: `{ zones: [{ zone, entry }], modules: [dir] }`, where `entry` is the absolute
-// path of the zone's `./workflows` export target and `modules` are extra folders to resolve packages from.
+// path of the workflow or contracts export target and `modules` are extra folders to resolve packages from.
 // reply: `{ results: [{ zone, entry, modules: [absolute path], others: [module], error? }] }` or `{ error }`.
 
 import { parentPort } from "node:worker_threads";
@@ -70,18 +70,36 @@ function moduleList(into: Set<string>, others: Set<string>): Plugin {
   };
 }
 
+// A standalone contracts export can be a single file. Keep the module cache that
+// Temporal patches even when webpack could inline the entire entry.
+const contractsRuntime: Plugin = {
+  apply(compiler) {
+    compiler.hooks.compilation.tap("boundaries-c7", (compilation) => {
+      compilation.hooks.additionalTreeRuntimeRequirements.tap("boundaries-c7", (_, requirements) => {
+        requirements.add(compiler.webpack.RuntimeGlobals.require);
+      });
+    });
+  },
+};
+
 async function bundle(request: BundleRequest): Promise<BundleResult[]> {
   const results: BundleResult[] = [];
   for (const { zone, entry } of request.zones) {
     const modules = new Set<string>();
     const others = new Set<string>();
     const log: string[] = [];
-    // The hook only observes, and adds folders to resolve from after the bundler's own: it
+    // The hook records modules and adds fallback folders after the bundler's own. It
     // changes nothing the bundler forbids, and sets no ignoreModules.
     const webpackConfigHook = (config: Config): Config => ({
       ...config,
+      // Measure contracts alone, without the SDK imports in Temporal's synthetic entry.
+      ...(zone === "packages/contracts" ? { entry: [entry] } : {}),
       resolve: { ...config.resolve, modules: [...(config.resolve?.modules ?? []), ...request.modules] },
-      plugins: [...(config.plugins ?? []), moduleList(modules, others)],
+      plugins: [
+        ...(config.plugins ?? []),
+        zone === "packages/contracts" && contractsRuntime,
+        moduleList(modules, others),
+      ],
     });
     try {
       await bundleWorkflowCode({

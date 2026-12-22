@@ -15,7 +15,7 @@ const USAGE = `Usage:
   boundaries check [--only <check>] [--json] [--root <dir>]
       Runs the boundary checks (${CHECKS.join(", ")}; C7 only when named) over the workspace. Exit 0 when all pass, 1 otherwise.
   boundaries bundle [--json] [--root <dir>]
-      Runs C7: bundles every workflow zone with the real bundler and checks it against its allowlist.
+      Runs C7: checks each workflow bundle against its allowlist and verifies the contracts runtime files.
   boundaries generate [--root <dir>]
       Writes the generated files from the charters. C2 fails when they are stale.
   boundaries fixtures [--isolated | --combined] [--dir <fixtures>]
