@@ -117,7 +117,8 @@ jobs:
           mode: restore
       - run: pnpm run boundaries
       - run: pnpm run boundaries:bundle
-      - run: pnpm run boundaries:fixtures
+      # Check the actual CLI output here instead of rebuilding every fixture in the package tests.
+      - run: node packages/tooling-boundaries/tests/verify-fixtures.ts
       # Machine files: validate, generated tables fresh, staging, public-safe text.
       - run: pnpm run sim:check
       # Cross-machine scenarios and transition coverage; the traces go to the job summary.
