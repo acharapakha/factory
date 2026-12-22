@@ -18,8 +18,6 @@ function isPlainRepoPath(path: string): boolean {
     path.isWellFormed() &&
     !path.includes("\\") &&
     !path.includes("\u0000") &&
-    !path.includes("*") &&
-    !path.includes("?") &&
     path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..")
   );
 }

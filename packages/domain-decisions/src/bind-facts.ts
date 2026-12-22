@@ -39,6 +39,15 @@ function unique<T>(...lists: readonly (readonly (T | undefined)[])[]): T[] {
 
 export const collectIds = (...lists: readonly (readonly (Id | undefined)[])[]): Id[] => unique(...lists);
 
+/** A copy of plain data: each getter runs once, nothing is inherited, nothing is shared with the caller. */
+function plainCopy(value: unknown): unknown {
+  try {
+    return structuredClone(value);
+  } catch {
+    return undefined;
+  }
+}
+
 function readArray<T>(value: unknown, read: (item: unknown) => T | undefined): readonly T[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const out: T[] = [];
@@ -64,7 +73,11 @@ function readSource<S extends string, T extends object>(
   if (!isRecord(raw)) return undefined;
   const evidenceRefs = readOptRefs(raw.evidenceRefs);
   if (evidenceRefs === undefined) return undefined;
-  if (raw.status === "missing") return freeze({ status: "missing" as const, evidenceRefs });
+  // A source that calls itself missing but still carries content is neither shape.
+  if (raw.status === "missing") {
+    const bare = Object.keys(raw).every((key) => key === "status" || key === "evidenceRefs");
+    return bare ? freeze({ status: "missing" as const, evidenceRefs }) : undefined;
+  }
   return raw.status === presentStatus ? readPresent(raw, evidenceRefs) : undefined;
 }
 
@@ -170,7 +183,7 @@ function bindAll<T extends Record<string, unknown>>(
 
 /** Validates every source against its declared shape and returns an independent frozen snapshot, or `inputs_unbound`. */
 export function bindGateFacts(input: GateFacts): BindResult {
-  const raw: unknown = input;
+  const raw = plainCopy(input);
   if (!isRecord(raw)) return { ok: false, unboundInputs: freeze(["facts"] as const), evidenceRefs: EMPTY };
 
   const evidenceRefs = readOptRefs(raw.evidenceRefs);
