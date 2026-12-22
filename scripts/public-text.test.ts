@@ -30,6 +30,8 @@ test("each private-reference form is caught, with its rule and line", () => {
     [id("DQ", "12"), "review-id"],
     [id("G", "7"), "review-id"],
     [id("D", "40"), "review-id"],
+    [`${id("P03", "T04")}_test`, "spec-ticket"],
+    [`fix_${id("SR", "09")}_dns`, "review-id"],
   ];
   for (const [text, rule] of cases) {
     const findings = scan(`clean first line\n${text}\n`);
@@ -45,6 +47,8 @@ test("public standards, Linear tickets and ADR numbers pass", () => {
   const text = [
     `the same for every occurrence (RFC 9457 ${SS}3.1.3)`,
     `reserved (429, RFC 6585 ${SS}4)`,
+    `RFC 9457, ${SS}3`,
+    `RFC 9457 ${SS}3 and ${SS}4`,
     "Contracts: releases (ACH-51)",
     "decided in ADR-0002",
     "UTF-8, ES2024, sha-256",
@@ -73,18 +77,32 @@ function withRepo(body: (dir: string) => void): void {
 }
 
 // Why: CI runs the CLI over the checkout. It must fail on a tracked leak and name its
-// file and line, and skip what is not public text: untracked files and binaries.
-test("the CLI fails on a tracked leak, naming file:line, and skips untracked and binary files", () => {
+// file and line, and skip untracked files, which are not public.
+test("the CLI fails on a tracked leak, naming file:line, and skips untracked files", () => {
   withRepo((dir) => {
     writeFileSync(join(dir, "clean.md"), "nothing private\n");
     writeFileSync(join(dir, "leak.ts"), `// ok\n// the images (P04 ${SS}7)\n`);
-    writeFileSync(join(dir, "blob.bin"), Buffer.from(`\0${id("SR", "01")}`));
     writeFileSync(join(dir, "draft.md"), id("SR", "02"));
-    git(dir, "add", "clean.md", "leak.ts", "blob.bin");
+    git(dir, "add", "clean.md", "leak.ts");
     const run = check(dir);
     assert.equal(run.status, 1, run.stdout);
     assert.match(run.stdout, /^leak\.ts:2: design-doc: /m);
-    assert.doesNotMatch(run.stdout, /blob\.bin|draft\.md|clean\.md/);
+    assert.doesNotMatch(run.stdout, /draft\.md|clean\.md/);
+  });
+});
+
+// Why: a NUL byte must not hide a file from the check. Only a file .gitattributes marks
+// binary is skipped; any other file with a NUL fails, so a leak cannot ride in on one.
+test("the CLI fails on an unmarked file with a NUL byte and skips one marked binary", () => {
+  withRepo((dir) => {
+    writeFileSync(join(dir, ".gitattributes"), "*.png binary\n");
+    writeFileSync(join(dir, "logo.png"), Buffer.from("\0\x89PNG"));
+    writeFileSync(join(dir, "notes.txt"), Buffer.from(`\0${id("SR", "01")}`));
+    git(dir, "add", ".gitattributes", "logo.png", "notes.txt");
+    const run = check(dir);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(run.stdout, /^notes\.txt: binary: /m);
+    assert.doesNotMatch(run.stdout, /logo\.png/);
   });
 });
 

@@ -149,7 +149,7 @@ const runEnv = (image: ImageName, mode: Mode, values: Env): Env => ({
 
 const PROBE_COMMAND = ["node", "--input-type=module", "-"] as const;
 
-/** `docker run` arguments for the profile (the container runtime's translation, P17). */
+/** `docker run` arguments for the profile (the container runtime's translation). */
 const runArgs = (
   image: ImageName,
   mode: Mode,
