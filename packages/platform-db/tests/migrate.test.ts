@@ -125,3 +125,124 @@ test("requires both lookup grants even when a migration forgets one", () => {
     );
   }
 });
+
+// Compatible expansions must preserve the checksums already installed by the migrator.
+test("compiles scoped keys, nullable data, indexes and column rights after the directory", () => {
+  const parent = {
+    scope: "installation",
+    columns: {
+      project_id: "uuid",
+      id: "uuid",
+      alias: "varchar(128)",
+      active: "boolean",
+      amount: "bigint",
+      body: "jsonb",
+    },
+    key: ["project_id", "id"],
+    nullable: ["alias"],
+    unique: [{ columns: ["project_id", "alias"], nullsNotDistinct: true }],
+    indexes: [{ columns: ["project_id", "amount"], where: { column: "active", equals: true } }],
+    rights: [{ feature: "platform", select: ["amount"], update: ["amount"] }],
+  } as const;
+  const child = {
+    scope: "installation",
+    columns: { project_id: "uuid", alias: "varchar(128)" },
+    key: ["project_id", "alias"],
+    foreignKeys: [{ table: "parent", columns: ["project_id", "alias"], target: ["project_id", "alias"] }],
+  } as const;
+  const plan = migrationPlan([{ tables: { parent, child } }]);
+  assert.deepEqual(plan.checksums.slice(0, 2), [
+    "571f7100a48cd0f5511b8e31fda354fa2d4cb6555561c649af06c50e058cc066",
+    "f71eb9a86a02c9f8a90b8e0f46df851edf087a917289d489585547dc905c226e",
+  ]);
+  assert.notDeepEqual(
+    plan.checksums,
+    migrationPlan([{ tables: { parent: { ...parent, nullable: [] }, child } }]).checksums,
+  );
+});
+// A typo must never silently remove a tenant constraint or widen a grant.
+test("rejects unscoped indexes, invalid rights and unbounded fields", () => {
+  const base = { scope: "tenant", columns: { project_id: "uuid", id: "uuid" }, key: ["project_id", "id"] } as const;
+  for (const bad of [
+    { nullable: ["id"] },
+    { unique: [{ columns: ["id"] }] },
+    { indexes: [{ columns: ["id"] }] },
+    { indexes: [{ columns: base.key, where: { column: "id", equals: true } }] },
+    { rights: [{ feature: "other", select: ["id"] }] },
+    { rights: [{ feature: "platform", delete: ["id"] }] },
+    { columns: { ...base.columns, x: "varchar(0)" } },
+  ]) {
+    assert.throws(() => migrationPlan([{ tables: { thing: { ...base, ...bad } } }]), /Invalid migration/);
+  }
+});
+
+// A second grant must not undo the protections on the content graph.
+test("registered tables reject blanket service grants and reader writes", () => {
+  for (const kind of ["table", "view"]) {
+    assert.throws(
+      () =>
+        migrationPlan([
+          {
+            tables: {},
+            facts: [["grant", kind, "public", "ledger_entries", "", "factory_app", "SELECT"]],
+          },
+        ]),
+      /Invalid migration/,
+    );
+  }
+  const table = {
+    owner: "pipeline",
+    readers: ["session"],
+    scope: "tenant",
+    columns: { project_id: "uuid", id: "uuid" },
+    key: ["project_id", "id"],
+  } as const;
+  const plan = (rights: { feature: string; select?: string[]; update?: string[] }[]) =>
+    migrationPlan([{ tables: { sample: { ...table, rights } } }]);
+  assert.doesNotThrow(() =>
+    plan([
+      { feature: "pipeline", update: ["id"] },
+      { feature: "session", select: ["id"] },
+    ]),
+  );
+  assert.throws(() => plan([{ feature: "session", update: ["id"] }]), /Invalid migration/);
+  assert.throws(() => plan([{ feature: "other", select: ["id"] }]), /Invalid migration/);
+});
+
+// An extension has its own checksum. It cannot retroactively change the installed prefix.
+test("later steps can extend earlier tables and replace a routine by identity", () => {
+  const base = migrationPlan().checksums;
+  const extend = (...facts: string[][]) => migrationPlan([{ tables: {}, facts }]);
+  const plan = extend(
+    ["index", "outbox", "CREATE INDEX due ON public.outbox USING btree (project_id, next_try)"],
+    ["grant", "column", "public", "ledger_entries", "body", "factory_app", "SELECT"],
+    ["trigger", "content_nodes", "also_check", "labels_monotonic"],
+    ["routine", "public", "append_content", "jsonb", "text", "begin return 'changed'; end;"],
+  );
+  assert.deepEqual(plan.checksums.slice(0, -1), base);
+  for (const fact of [
+    ["index", "outbox", "CREATE INDEX due ON public.outbox USING btree (next_try)"],
+    ["trigger", "content_nodes", "also_check", "append_content"],
+    ["grant", "function", "public", "labels_monotonic", "", "factory_app", "EXECUTE"],
+  ])
+    assert.throws(() => extend(fact), /Invalid migration/);
+});
+
+// A column grant could bypass the append routines just as a table grant would.
+test("later migrations cannot write protected columns", () => {
+  const grant = (table: string, field: string, op: string) =>
+    migrationPlan([{ tables: {}, facts: [["grant", "column", "public", table, field, "factory_app", op]] }]);
+  for (const [table, column] of Object.entries({
+    content_nodes: "labels",
+    label_heads: "last_id",
+    context_label_events: "labels",
+    provenance_records: "record",
+    entry_inputs: "input_labels",
+    artifacts: "storage_ref",
+    ledger_entries: "body",
+  })) {
+    for (const op of ["INSERT", "UPDATE"])
+      assert.throws(() => grant(table, column, op), /Invalid migration/, `${op} ${table}.${column}`);
+  }
+  assert.throws(() => grant("ledger_entries", "missing", "SELECT"), /Invalid migration/);
+});
