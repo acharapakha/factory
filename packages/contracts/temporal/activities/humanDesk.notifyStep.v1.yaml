@@ -1,0 +1,16 @@
+id: humanDesk.notifyStep.v1
+kind: activity
+execution: control
+owner: human-desk
+callers:
+  - humanDesk.HumanStepWorkflow
+input: urn:factory:human-desk:StepNotificationRequest:1
+output: urn:factory:human-desk:StepNotificationReceipt:1
+identity: stepKey
+authority: workflowControl
+evidence:
+  - HumanStepNotified
+failures:
+  - invalid_request
+lifecycle: draft
+version: 1.0.0

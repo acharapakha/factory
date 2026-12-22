@@ -1,7 +1,11 @@
 tables:
-  runs: { owner: session }
-  deliveries: { owner: messaging }
-  outbox: { owner: platform }
+  runs: { scope: tenant, owner: session }
+  deliveries: { scope: tenant, owner: messaging }
+  messages: { scope: tenant, owner: messaging }
+  staged_messages: { scope: tenant, owner: messaging }
+  asks: { scope: tenant, owner: messaging }
+  spawn_intents: { scope: tenant, owner: messaging }
+  outbox: { scope: tenant, owner: platform, appends: { enqueue: [session] } }
 co_writes:
   activity: session.commitTurn
   tables: [deliveries, ghost]

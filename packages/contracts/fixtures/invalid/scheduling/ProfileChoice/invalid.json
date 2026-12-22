@@ -1,0 +1,8 @@
+{
+  "value": {
+    "profileId": "prof-1",
+    "provider": "BAD",
+    "providerAccountRef": "acct-1"
+  },
+  "rejectedBy": "schema"
+}
