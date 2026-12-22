@@ -4,6 +4,7 @@
 
 import { err, type Instant, ok, type Transition } from "@acharapakha/factory-kernel";
 import { isInstant, isRecord, isText, isWithin } from "./input.ts";
+import { type Builder, bind } from "./machine.ts";
 import {
   type EventOf,
   type FromOf,
@@ -79,12 +80,20 @@ export type StepUpEffect =
 export type StepUpRejection = "challenge_closed" | "challenge_expired" | "invalid_input" | "invalid_transition";
 
 type Id = StepUpChallengeTransitionId;
-type StateAt<T> = Extract<StepUpState, { readonly tag: T }>;
-type EventFor<T> = Extract<StepUpEvent, { readonly type: T }>;
-type Built<K extends Id> = { readonly state: StateAt<ToOf<K>>; readonly effects: readonly StepUpEffect[] };
-type Builders = { readonly [K in Id]: (state: StateAt<FromOf<K>>, event: EventFor<EventOf<K>>) => Built<K> };
+type Build<K extends Id> = Builder<StepUpState, StepUpEvent, StepUpEffect, FromOf<K>, EventOf<K>, ToOf<K>>;
 
-const build: Builders = {
+const guards: Readonly<Record<StepUpChallengeGuard, (state: StepUpState, event: StepUpEvent) => boolean>> = {
+  code_valid_unused_digest_matches: (s, e) =>
+    s.tag === "issued" &&
+    e.type === "code_submitted" &&
+    e.codeValid === true &&
+    e.timeStepUsed === false &&
+    isWithin(e.timeStep, 0, Number.MAX_SAFE_INTEGER) &&
+    e.expectedDigest === s.challenge.aggregateDigest,
+  attempts_left: (s, e) => s.tag === "issued" && e.type === "code_submitted" && s.failures + 1 < STEP_UP_MAX_FAILURES,
+};
+
+const build: { readonly [K in Id]: Build<K> } = {
   "issued.code_submitted.verified": ({ challenge }, { timeStep }) => ({
     state: { tag: "verified", challenge, timeStep },
     effects: [
@@ -106,14 +115,7 @@ const build: Builders = {
   "issued.approval_closed.cancelled": ({ challenge }) => ({ state: { tag: "cancelled", challenge }, effects: [] }),
 };
 
-const leaves = <K extends Id>(id: K, state: StepUpState): state is StateAt<FromOf<K>> => id.startsWith(`${state.tag}.`);
-const firesOn = <K extends Id>(id: K, event: StepUpEvent): event is EventFor<EventOf<K>> =>
-  id.split(".")[1] === event.type;
-
-function fire<K extends Id>(id: K, state: StepUpState, event: StepUpEvent): Built<K> {
-  if (!leaves(id, state) || !firesOn(id, event)) throw new Error(`transition ${id} does not fit ${state.tag}`);
-  return build[id](state, event);
-}
+const fire = bind(stepUpChallengeStep, guards, build);
 
 /** A new challenge for one approval, open for `STEP_UP_TTL_MS`. Throws when an id, the digest or the instant is missing. */
 export function issueChallenge(input: Omit<StepUpChallenge, "expiresAt">): StepUpState {
@@ -121,23 +123,6 @@ export function issueChallenge(input: Omit<StepUpChallenge, "expiresAt">): StepU
     throw new RangeError("a challenge needs its id, its approval and the digest it is bound to");
   if (!isInstant(input.issuedAt)) throw new RangeError(`${input.issuedAt} is not a whole-millisecond instant`);
   return { tag: "issued", challenge: { ...input, expiresAt: later(input.issuedAt, STEP_UP_TTL_MS) }, failures: 0 };
-}
-
-function guards(state: StepUpState, event: StepUpEvent): (g: StepUpChallengeGuard) => boolean {
-  return (g) => {
-    if (state.tag !== "issued" || event.type !== "code_submitted") return false;
-    switch (g) {
-      case "code_valid_unused_digest_matches":
-        return (
-          event.codeValid === true &&
-          event.timeStepUsed === false &&
-          isWithin(event.timeStep, 0, Number.MAX_SAFE_INTEGER) &&
-          event.expectedDigest === state.challenge.aggregateDigest
-        );
-      case "attempts_left":
-        return state.failures + 1 < STEP_UP_MAX_FAILURES;
-    }
-  };
 }
 
 /**
@@ -182,7 +167,6 @@ export const stepUpTransition: Transition<StepUpState, StepUpEvent, StepUpEffect
       return err({ rejected: "invalid_input", state, event });
     if (event.at >= state.challenge.expiresAt) return err({ rejected: "challenge_expired", state, event });
   }
-  const hit = stepUpChallengeStep(state.tag, event.type, guards(state, event));
-  if (hit === null) return err({ rejected: "invalid_transition", state, event });
-  return ok(fire(hit.id, state, event));
+  const next = fire(state, event);
+  return next === null ? err({ rejected: "invalid_transition", state, event }) : ok(next);
 };
