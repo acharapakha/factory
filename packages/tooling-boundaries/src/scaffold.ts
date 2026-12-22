@@ -185,8 +185,8 @@ export function scaffold(root: string, unit: NewUnit): Result<string, string> {
   const clash = units.value.find((u) => u.folder.toLowerCase() === folder.toLowerCase());
   if (clash !== undefined) return err(`${clash.dir} already uses the folder name ${folder}; folder names are unique`);
   const packageName = `${PACKAGE_PREFIX}${folder}`;
-  const named = units.value.find((u) => u.manifest.name === packageName);
-  if (named !== undefined) return err(`${named.dir} is already named ${packageName}`);
+  const named = units.value.find((u) => u.manifest.name?.toLowerCase() === packageName.toLowerCase());
+  if (named !== undefined) return err(`${named.dir} is already named ${named.manifest.name ?? packageName}`);
   // `new` regenerates the generated folder afterwards; a file there it did not write is refused, not deleted.
   const foreign = staleFiles(root, units.value).find((file) => file.why === "is not a generated file");
   if (foreign !== undefined) return err(`${foreign.path} ${foreign.why}; move it out of the generated folder first`);
