@@ -8,10 +8,13 @@
   "exports": {
     "./attach-view": "./src/attach-view/index.ts",
     "./attach-view/conformance": "./src/attach-view/conformance.ts",
+    "./step-up": "./src/step-up/index.ts",
+    "./step-up/conformance": "./src/step-up/conformance.ts",
     "./secret-store": "./src/secret-store/index.ts",
     "./secret-store/conformance": "./src/secret-store/conformance.ts",
     "./worker-runtime": "./src/worker-runtime/index.ts",
     "./worker-runtime/conformance": "./src/worker-runtime/conformance.ts",
+    "./container-runtime": "./src/container-runtime/index.ts",
     "./code-host": "./src/code-host/index.ts",
     "./code-host/conformance": "./src/code-host/conformance.ts"
   },
