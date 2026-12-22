@@ -1,5 +1,6 @@
 import { deviceLogins, LoginError } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
+import { enrollStepUp, StepUpSetupError, stepUpError } from "./step-up.ts";
 
 const logins = deviceLogins(process.env.FACTORY_LOGIN_ROOT ?? "", fileSecretStore);
 export const clientAuth = logins.clientAuth;
@@ -19,6 +20,7 @@ class InvalidCommand extends Error {}
 export function operatorError(error: unknown) {
   if (error instanceof InvalidCommand) return "Invalid login command.";
   if (error instanceof LoginError) return messages[error.code];
+  if (error instanceof StepUpSetupError) return stepUpError(error);
   return "Login command failed.";
 }
 
@@ -38,6 +40,13 @@ export async function operator(args: string[]) {
       await logins.revoke(device);
       return;
     }
+  }
+  if (command === "stepup") {
+    if (verb === "enroll" && args.length === 2) {
+      await enrollStepUp();
+      return;
+    }
+    throw new StepUpSetupError("invalid_command");
   }
   throw new InvalidCommand();
 }
