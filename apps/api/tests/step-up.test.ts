@@ -1,0 +1,323 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+
+const cwd = new URL("../", import.meta.url);
+const SECRET_REL_PATH = "stepup/owner";
+
+function makeRoot(t: TestContext): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "stepup-")));
+  chmodSync(root, 0o700);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+function runWithStepUp(code: string, env: Record<string, string> = {}) {
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      [
+        'import assert from "node:assert/strict";',
+        'import { createHash, createHmac } from "node:crypto";',
+        'import { EventEmitter } from "node:events";',
+        'import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";',
+        'import { join } from "node:path";',
+        'import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";',
+        'import { createProcessTerminal, encodeBase32, enrollStepUp, loadStepUpCredentials, readStepUpCredentials, STEP_UP_SECRET_NAME, StepUpSetupError } from "./src/bindings/step-up.ts";',
+        // Made-up test seeds only (RFC 6238 Appendix B ASCII test seed and a second synthetic seed).
+        'const MADE_UP_SEED_1 = new Uint8Array(Buffer.from("12345678901234567890", "ascii"));',
+        'const MADE_UP_SEED_2 = new Uint8Array(Buffer.from("abcdefghijklmnopqrst", "ascii"));',
+        "const FIXED_NOW = 1_234_567_890_000;",
+        "function totpFor(seed, atMs) {",
+        "  const step = Math.floor(atMs / 30_000);",
+        "  const counter = Buffer.alloc(8);",
+        "  counter.writeBigUInt64BE(BigInt(step));",
+        '  const mac = createHmac("sha1", seed).update(counter).digest();',
+        "  const offset = mac.readUInt8(19) & 15;",
+        "  const digits = (mac.readUInt32BE(offset) & 0x7fffffff) % 1_000_000;",
+        '  return String(digits).padStart(6, "0");',
+        "}",
+        "function fakeTerminal(answers, isTTY = true) {",
+        "  const writes = [];",
+        "  const prompts = [];",
+        "  let index = 0;",
+        "  const terminal = {",
+        "    isTTY,",
+        "    write(text) { writes.push(text); },",
+        "    async readHidden(prompt) {",
+        "      prompts.push(prompt);",
+        "      const next = answers[index++];",
+        '      if (next === undefined) throw new StepUpSetupError("cancelled");',
+        "      return next;",
+        "    },",
+        "  };",
+        "  return { terminal, writes, prompts };",
+        "}",
+        code,
+      ].join("\n"),
+    ],
+    { cwd, env, encoding: "utf8", timeout: 5000 },
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+}
+
+// First-time enrollment must show the secret once, confirm one code, store via secrets-file, and hash recovery codes.
+test("enrolls a made-up secret after one valid code and stores only hashed recovery codes", (t) => {
+  const root = makeRoot(t);
+  runWithStepUp(
+    `
+    const root = process.env.TEST_ROOT;
+    const code = totpFor(MADE_UP_SEED_1, FIXED_NOW);
+    const { terminal, writes, prompts } = fakeTerminal([code]);
+
+    await enrollStepUp({
+      root,
+      terminal,
+      now: () => FIXED_NOW,
+      generateSeed: () => MADE_UP_SEED_1,
+    });
+
+    assert.equal(prompts.length, 1);
+    const output = writes.join("");
+    const base32 = encodeBase32(MADE_UP_SEED_1);
+    assert.equal(output.split(base32).length - 1, 2);
+    assert.ok(output.includes("Secret: " + base32 + "\\n"));
+    assert.ok(output.includes("URI: otpauth://totp/Factory:owner?secret=" + base32 + "&issuer=Factory&algorithm=SHA1&digits=6&period=30\\n"));
+
+    const recoveryCodes = (writes[1] ?? "")
+      .split("\\n")
+      .filter((line) => /^[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}$/.test(line));
+    assert.equal(recoveryCodes.length, 10);
+    assert.equal(new Set(recoveryCodes).size, 10);
+
+    const secretPath = join(root, STEP_UP_SECRET_NAME);
+    assert.equal(statSync(secretPath).mode & 0o7777, 0o600);
+    const persisted = readFileSync(secretPath, "utf8");
+    for (const recoveryCode of recoveryCodes) {
+      assert.ok(!persisted.includes(recoveryCode));
+      assert.ok(persisted.includes(createHash("sha256").update(recoveryCode).digest("hex")));
+    }
+
+    const loaded = await loadStepUpCredentials(root);
+    assert.deepEqual(loaded.seed, MADE_UP_SEED_1);
+    assert.deepEqual(
+      loaded.recoveryHashes,
+      recoveryCodes.map((c) => createHash("sha256").update(c).digest("hex")),
+    );
+    `,
+    { TEST_ROOT: root },
+  );
+});
+
+// A wrong confirmation code must abort without writing to the store or revealing recovery codes.
+test("wrong confirmation code stores nothing and shows no recovery codes", (t) => {
+  const root = makeRoot(t);
+  runWithStepUp(
+    `
+    const root = process.env.TEST_ROOT;
+    const { terminal, writes } = fakeTerminal(["000000"]);
+
+    await assert.rejects(
+      () => enrollStepUp({ root, terminal, now: () => FIXED_NOW, generateSeed: () => MADE_UP_SEED_1 }),
+      (error) => error instanceof StepUpSetupError && error.code === "invalid_code",
+    );
+
+    assert.equal(existsSync(join(root, STEP_UP_SECRET_NAME)), false);
+    assert.equal(writes.length, 1);
+    assert.ok(!writes[0]?.includes("Recovery codes"));
+    assert.equal(await readStepUpCredentials(fileSecretStore({ root })), undefined);
+    `,
+    { TEST_ROOT: root },
+  );
+});
+
+// Non-interactive invocations must be refused before generating or writing anything.
+test("refuses when input or output is not a terminal", (t) => {
+  const root = makeRoot(t);
+  const result = spawnSync(process.execPath, ["src/main.ts", "stepup", "enroll"], {
+    cwd,
+    env: { FACTORY_SECRETS_ROOT: root, FACTORY_STEPUP_CODE: "123456" },
+    encoding: "utf8",
+    timeout: 3000,
+  });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "Approval code setup requires an interactive terminal.\n");
+  assert.equal(existsSync(join(root, SECRET_REL_PATH)), false);
+
+  runWithStepUp(
+    `
+    const root = process.env.TEST_ROOT;
+    const { terminal, writes } = fakeTerminal([], false);
+    await assert.rejects(
+      () => enrollStepUp({ root, terminal, now: () => FIXED_NOW, generateSeed: () => MADE_UP_SEED_1 }),
+      (error) => error instanceof StepUpSetupError && error.code === "tty",
+    );
+    assert.equal(writes.length, 0);
+
+    const halfTtyIn = createProcessTerminal(
+      Object.assign(new EventEmitter(), {
+        isTTY: true,
+        setRawMode() {},
+        setEncoding() {},
+        resume() {},
+        pause() {},
+      }),
+      { isTTY: false, write() {} },
+    );
+    assert.equal(halfTtyIn.isTTY, false);
+    await assert.rejects(
+      () => halfTtyIn.readHidden("Code: "),
+      (error) => error instanceof StepUpSetupError && error.code === "tty",
+    );
+    `,
+    { TEST_ROOT: root },
+  );
+});
+
+// Extra arguments or unknown subcommands must be rejected without echoing their values.
+test("rejects stepup arguments without echoing them or touching the store", (t) => {
+  const root = makeRoot(t);
+  const canary = "canary-secret-arg";
+  for (const args of [
+    ["stepup"],
+    ["stepup", "enroll", canary],
+    ["stepup", "enroll", "--secret", canary],
+    ["stepup", "status"],
+  ]) {
+    const result = spawnSync(process.execPath, ["src/main.ts", ...args], {
+      cwd,
+      env: { FACTORY_SECRETS_ROOT: root },
+      encoding: "utf8",
+      timeout: 3000,
+    });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr, "Invalid step-up command. Use: stepup enroll\n");
+    assert.ok(!result.stderr.includes(canary));
+  }
+  assert.equal(existsSync(join(root, SECRET_REL_PATH)), false);
+});
+
+// Hidden input must never echo typed characters and must always restore terminal raw mode.
+test("hidden input suppresses echo, handles backspace and escape sequences, and restores raw mode", () => {
+  runWithStepUp(`
+    const emitter = new EventEmitter();
+    const rawCalls = [];
+    const written = [];
+    const input = {
+      isTTY: true,
+      isRaw: false,
+      setRawMode(mode) { rawCalls.push(mode); },
+      setEncoding() {},
+      resume() {},
+      pause() {},
+      on: (event, listener) => emitter.on(event, listener),
+      off: (event, listener) => emitter.off(event, listener),
+    };
+    const terminal = createProcessTerminal(input, {
+      isTTY: true,
+      write(chunk) { written.push(chunk); },
+    });
+
+    const reading = terminal.readHidden("Code: ");
+    emitter.emit("data", "12\\u001b[A9\\u007f3456\\r");
+    const value = await reading;
+    assert.equal(value, "123456");
+    assert.deepEqual(written, ["Code: ", "\\n"]);
+    assert.deepEqual(rawCalls, [true, false]);
+
+    const cancelled = terminal.readHidden("Code: ");
+    emitter.emit("data", "99\\u0003");
+    await assert.rejects(
+      () => cancelled,
+      (error) => error instanceof StepUpSetupError && error.code === "cancelled",
+    );
+    assert.deepEqual(rawCalls, [true, false, true, false]);
+  `);
+});
+
+// Re-enrollment must require a valid code of the existing enrollment before revealing or storing a new secret.
+test("second setup requires a valid code of the first and rejects wrong codes without leaking a new secret", (t) => {
+  const root = makeRoot(t);
+  runWithStepUp(
+    `
+    const root = process.env.TEST_ROOT;
+    const firstCode = totpFor(MADE_UP_SEED_1, FIXED_NOW);
+    const first = fakeTerminal([firstCode]);
+    await enrollStepUp({ root, terminal: first.terminal, now: () => FIXED_NOW, generateSeed: () => MADE_UP_SEED_1 });
+
+    const denied = fakeTerminal(["999999"]);
+    await assert.rejects(
+      () => enrollStepUp({ root, terminal: denied.terminal, now: () => FIXED_NOW, generateSeed: () => MADE_UP_SEED_2 }),
+      (error) => error instanceof StepUpSetupError && error.code === "invalid_code",
+    );
+    assert.equal(denied.writes.length, 0);
+    assert.deepEqual((await loadStepUpCredentials(root)).seed, MADE_UP_SEED_1);
+
+    const secondCode = totpFor(MADE_UP_SEED_2, FIXED_NOW);
+    const rotated = fakeTerminal([firstCode, secondCode]);
+    await enrollStepUp({ root, terminal: rotated.terminal, now: () => FIXED_NOW, generateSeed: () => MADE_UP_SEED_2 });
+    assert.deepEqual((await loadStepUpCredentials(root)).seed, MADE_UP_SEED_2);
+
+    const secondRecoveryCodes = (rotated.writes[1] ?? "")
+      .split("\\n")
+      .filter((line) => /^[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}$/.test(line));
+    assert.equal(secondRecoveryCodes.length, 10);
+    const rotatedByRecovery = fakeTerminal([secondRecoveryCodes[0], firstCode]);
+    await enrollStepUp({
+      root,
+      terminal: rotatedByRecovery.terminal,
+      now: () => FIXED_NOW,
+      generateSeed: () => MADE_UP_SEED_1,
+    });
+    assert.deepEqual((await loadStepUpCredentials(root)).seed, MADE_UP_SEED_1);
+    `,
+    { TEST_ROOT: root },
+  );
+});
+
+// Loose permissions or damaged stored records must fail closed without overwriting the file.
+test("insecure permissions and damaged stored records fail closed", (t) => {
+  const root = makeRoot(t);
+  runWithStepUp(
+    `
+    const root = process.env.TEST_ROOT;
+    const firstCode = totpFor(MADE_UP_SEED_1, FIXED_NOW);
+    await enrollStepUp({
+      root,
+      terminal: fakeTerminal([firstCode]).terminal,
+      now: () => FIXED_NOW,
+      generateSeed: () => MADE_UP_SEED_1,
+    });
+
+    const secretPath = join(root, STEP_UP_SECRET_NAME);
+    chmodSync(secretPath, 0o644);
+    await assert.rejects(
+      () => loadStepUpCredentials(root),
+      (error) => error instanceof StepUpSetupError && error.code === "store",
+    );
+    chmodSync(secretPath, 0o600);
+
+    const damaged = '{"version":1,"seedHex":"not-hex","recoveryHashes":[]}';
+    writeFileSync(secretPath, damaged, { mode: 0o600 });
+    await assert.rejects(
+      () =>
+        enrollStepUp({
+          root,
+          terminal: fakeTerminal([firstCode]).terminal,
+          now: () => FIXED_NOW,
+          generateSeed: () => MADE_UP_SEED_2,
+        }),
+      (error) => error instanceof StepUpSetupError && error.code === "store",
+    );
+    assert.equal(readFileSync(secretPath, "utf8"), damaged);
+    `,
+    { TEST_ROOT: root },
+  );
+});
