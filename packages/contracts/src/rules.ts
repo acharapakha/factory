@@ -17,7 +17,10 @@ export interface RuleViolation {
 
 /** What a value is checked against. */
 export interface RuleContext {
-  /** The project the value is stored or read under; every project ID inside it must equal this one. */
+  /**
+   * The project the value is stored or read under; every project ID inside it must equal this one.
+   * Without it, the value's own outermost project ID encloses everything below it.
+   */
   readonly projectId?: string;
 }
 
@@ -43,31 +46,33 @@ function labelRules(node: Readonly<Record<string, unknown>>, path: string): Rule
 
 /**
  * Runs every rule over `value` and everything inside it. Labels are recognised by their fields
- * (`sensitive` with `sSources`, `untrusted` with `uSources`); a project ID is any `projectId` field.
+ * (`sensitive` with `sSources`, `untrusted` with `uSources`). A project ID is any `projectId` field: each
+ * must equal the enclosing project, which is `context.projectId` or else the outermost `projectId` above it.
  */
 export function checkRules(value: unknown, context: RuleContext = {}): RuleViolation[] {
   const out: RuleViolation[] = [];
-  const visit = (node: unknown, path: string): void => {
+  const visit = (node: unknown, path: string, enclosing: string | undefined): void => {
     if (Array.isArray(node)) {
       node.forEach((child, i) => {
-        visit(child, `${path}/${i}`);
+        visit(child, `${path}/${i}`, enclosing);
       });
       return;
     }
     if (!isRecord(node)) return;
     out.push(...labelRules(node, path));
     const { projectId } = node;
-    if (context.projectId !== undefined && typeof projectId === "string" && projectId !== context.projectId) {
+    if (enclosing !== undefined && typeof projectId === "string" && projectId !== enclosing) {
       out.push({
         rule: "ref-in-project",
         path,
-        what: `projectId ${projectId} is not the enclosing project ${context.projectId}`,
+        what: `projectId ${projectId} is not the enclosing project ${enclosing}`,
       });
     }
+    const inner = enclosing ?? (typeof projectId === "string" ? projectId : undefined);
     for (const [key, child] of Object.entries(node)) {
-      visit(child, `${path}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`);
+      visit(child, `${path}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`, inner);
     }
   };
-  visit(value, "");
+  visit(value, "", context.projectId);
   return out;
 }

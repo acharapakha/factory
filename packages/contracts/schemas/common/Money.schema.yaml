@@ -1,10 +1,10 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:common:Money:1
 title: Money
-description: An exact decimal amount with its ISO 4217 currency code; never a binary floating-point number.
+description: An exact decimal amount with its currency or unit; never a binary floating-point number.
 type: object
 additionalProperties: false
 required: [amount, currency]
 properties:
   amount: { type: string, pattern: ^-?\d+(\.\d+)?$ }
-  currency: { type: string, pattern: "^[A-Z]{3}$" }
+  currency: { type: string, minLength: 1 }

@@ -13,6 +13,22 @@ const PACKAGE = resolve(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "scripts", "cli.ts");
 const FIXTURES = join(PACKAGE, "fixtures");
 
+function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** A fixture file, parsed and narrowed. */
+function readJson(path: string): Readonly<Record<string, unknown>> {
+  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+  assert.ok(isRecord(parsed), path);
+  return parsed;
+}
+
+/** Visible names in a folder: the gate skips dotfiles, so the test does too. */
+function visible(dir: string): string[] {
+  return readdirSync(dir).filter((n) => !n.startsWith("."));
+}
+
 interface Finding {
   readonly rule: string;
   readonly file: string;
@@ -23,8 +39,13 @@ function fixtureFindings(root: string): { code: number | null; findings: Finding
   const r = spawnSync(process.execPath, [CLI, "check", "--only", "fixtures", "--root", root, "--json"], {
     encoding: "utf8",
   });
-  const parsed: { findings: Finding[] } = JSON.parse(r.stdout);
-  return { code: r.status, findings: parsed.findings };
+  const parsed: unknown = JSON.parse(r.stdout);
+  assert.ok(isRecord(parsed) && Array.isArray(parsed.findings), r.stdout);
+  const findings = parsed.findings.filter(
+    (f): f is Finding =>
+      isRecord(f) && typeof f.rule === "string" && typeof f.file === "string" && typeof f.what === "string",
+  );
+  return { code: r.status, findings };
 }
 
 /** A copy of this package's schemas and family fixtures, to change without touching the real tree. */
@@ -41,43 +62,17 @@ function withCopy(body: (dir: string) => void): void {
   }
 }
 
-/** Moves an invalid fixture into the valid set, without its rejectedBy, so the gate shows what rejects it. */
-function claimValid(dir: string, family: string, name: string, file: string): void {
-  const from = join(dir, "fixtures", "invalid", family, name, file);
-  const { rejectedBy: _rejectedBy, ...rest } = JSON.parse(readFileSync(from, "utf8"));
-  rmSync(from);
-  writeFileSync(join(dir, "fixtures", "valid", family, name, file), JSON.stringify(rest));
-}
-
-// Why: the done-when of P03-T05: each negative fixture must be rejected by its own rule and by nothing
-// else, or a rule that never fires (or one masked by a schema error) would pass unnoticed.
-test("nx-missing-sensitive-source and nx-cross-project-ref each fail alone, on their own rule", () => {
-  for (const [name, file, rule] of [
-    ["Labels", "nx-missing-sensitive-source.json", "sensitive-sources"],
-    ["Ref", "nx-cross-project-ref.json", "ref-in-project"],
-  ] as const) {
-    withCopy((dir) => {
-      claimValid(dir, "common", name, file);
-      const r = fixtureFindings(dir);
-      assert.equal(r.code, 1, file);
-      assert.deepEqual(
-        r.findings.map((f) => [f.rule, f.file, f.what]),
-        [["valid-rejected", `fixtures/valid/common/${name}/${file}`, `rejected by ${rule}`]],
-      );
-    });
-  }
-});
-
 // Why: an invalid fixture proves nothing unless the gate fails when it is accepted, or rejected for a
 // different reason; and a schema with no valid fixture has no proof that it accepts anything.
 test("the gate fails an accepted invalid fixture, a rejection by the wrong check, and a schema with no valid fixture", () => {
   withCopy((dir) => {
     const invalid = join(dir, "fixtures", "invalid", "common");
     const labels = join(invalid, "Labels", "nx-missing-sensitive-source.json");
-    const fixture = JSON.parse(readFileSync(labels, "utf8"));
+    const fixture = readJson(labels);
+    assert.ok(isRecord(fixture.value));
     writeFileSync(labels, JSON.stringify({ ...fixture, value: { ...fixture.value, sSources: ["src-1"] } }));
     const ref = join(invalid, "Ref", "nx-cross-project-ref.json");
-    writeFileSync(ref, JSON.stringify({ ...JSON.parse(readFileSync(ref, "utf8")), rejectedBy: "sensitive-sources" }));
+    writeFileSync(ref, JSON.stringify({ ...readJson(ref), rejectedBy: "sensitive-sources" }));
     renameSync(join(dir, "fixtures", "valid", "common", "Fence"), join(dir, "fence-aside"));
 
     const r = fixtureFindings(dir);
@@ -95,18 +90,20 @@ test("the gate fails an accepted invalid fixture, a rejection by the wrong check
   });
 });
 
-// Why: a fixture the gate cannot read, or one filed under a template or an unknown schema, must fail
-// loudly rather than be skipped.
+// Why: a fixture the gate cannot read, a stray file, or a folder for a template or an unknown schema
+// must be a finding, never skipped and never a crash.
 test("the gate rejects malformed fixtures and folders that name no schema", () => {
   withCopy((dir) => {
     const labels = join(dir, "fixtures", "valid", "common", "Labels");
     writeFileSync(join(labels, "broken.json"), "{");
     writeFileSync(join(labels, "claims.json"), JSON.stringify({ value: {}, rejectedBy: "schema" }));
     mkdirSync(join(dir, "fixtures", "valid", "common", "Content"));
+    writeFileSync(join(dir, "fixtures", "valid", "README.md"), "stray\n");
     const r = fixtureFindings(dir);
     assert.deepEqual(
       r.findings.map((f) => [f.rule, f.file]),
       [
+        ["malformed", "fixtures/valid/README.md"],
         ["unknown-schema", "fixtures/valid/common/Content"],
         ["malformed", "fixtures/valid/common/Labels/broken.json"],
         ["malformed", "fixtures/valid/common/Labels/claims.json"],
@@ -126,12 +123,12 @@ test("the generated validators give the gate's schema verdict on every family fi
   const exported = new Map<string, unknown>(Object.entries(contracts));
   let count = 0;
   for (const kind of ["valid", "invalid"] as const) {
-    for (const family of readdirSync(join(FIXTURES, kind))) {
-      for (const name of readdirSync(join(FIXTURES, kind, family))) {
+    for (const family of visible(join(FIXTURES, kind))) {
+      for (const name of visible(join(FIXTURES, kind, family))) {
         const validate = exported.get(`validate${name}`);
         assert.ok(isValidator(validate), `validate${name} is exported`);
-        for (const file of readdirSync(join(FIXTURES, kind, family, name))) {
-          const { value, rejectedBy } = JSON.parse(readFileSync(join(FIXTURES, kind, family, name, file), "utf8"));
+        for (const file of visible(join(FIXTURES, kind, family, name))) {
+          const { value, rejectedBy } = readJson(join(FIXTURES, kind, family, name, file));
           assert.equal(validate(value), rejectedBy !== "schema", `${kind}/${family}/${name}/${file}`);
           count += 1;
         }
@@ -143,7 +140,7 @@ test("the generated validators give the gate's schema verdict on every family fi
 
 // Why: Content is a template with no fixtures of its own; a field that instantiates it must accept a
 // value typed with the hand-written Content<T> (so the TS generic and the YAML template agree) and
-// reject a wrong argument or a cross-project reference inside it.
+// reject a wrong argument or a reference into another project, with or without a context project.
 test("a Content<Instant> field accepts a typed Content value, by value or by reference, and rejects a bad one", () => {
   withCopy((dir) => {
     mkdirSync(join(dir, "schemas", "t"));
@@ -196,6 +193,11 @@ test("a Content<Instant> field accepts a typed Content value, by value or by ref
     write("invalid", "cross-project.json", {
       rejectedBy: "ref-in-project",
       projectId: "proj-2",
+      value: { projectId: "proj-2", at: byRef },
+    });
+    // No context given: the record's own project encloses the reference inside it.
+    write("invalid", "cross-project-nested.json", {
+      rejectedBy: "ref-in-project",
       value: { projectId: "proj-2", at: byRef },
     });
     assert.deepEqual(fixtureFindings(dir), { code: 0, findings: [] });

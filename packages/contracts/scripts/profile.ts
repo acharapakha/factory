@@ -80,11 +80,15 @@ const DIGEST_REF = /^urn:factory:common:Digest:[1-9][0-9]*$/;
 /** Documentation keys any node may carry beside the one keyword that defines it. */
 const DOC_KEYS: ReadonlySet<string> = new Set(["description", "$comment"]);
 
+/** How many `x-factory-param` nodes a schema holds. */
+function paramCount(node: JsonObject): number {
+  const own = node["x-factory-param"] !== undefined ? 1 : 0;
+  return own + subschemas(node, "").reduce((n, [, child]) => n + paramCount(child), 0);
+}
+
 /** A template is a schema with a type parameter (`x-factory-param`); `x-factory-generic` instantiates it. */
 export function isTemplate(schema: JsonObject): boolean {
-  const has = (node: JsonObject): boolean =>
-    node["x-factory-param"] !== undefined || subschemas(node, "").some(([, child]) => has(child));
-  return has(schema);
+  return paramCount(schema) > 0;
 }
 
 /** What a union node may hold beside its variants (§6.2). */
@@ -335,10 +339,9 @@ function lintUnion(node: JsonObject, path: string, report: (rule: string, what: 
  */
 function refs(node: JsonObject, path: string): [string, string][] {
   const generic = node["x-factory-generic"];
-  const own: [string, string][] = [
-    ...(typeof node.$ref === "string" ? [[path, node.$ref] as [string, string]] : []),
-    ...(isObject(generic) && typeof generic.arg === "string" ? [[path, generic.arg] as [string, string]] : []),
-  ];
+  const own: [string, string][] = [];
+  if (typeof node.$ref === "string") own.push([path, node.$ref]);
+  if (isObject(generic) && typeof generic.arg === "string") own.push([path, generic.arg]);
   return [...own, ...subschemas(node, path).flatMap(([p, child]) => refs(child, p))];
 }
 
@@ -407,6 +410,15 @@ export function lintSchemas(schemas: readonly Authored[]): Finding[] {
   const templates = new Map(schemas.filter((s) => isTemplate(s.schema)).map((s) => [String(s.schema.$id), s.name]));
   const templateNames = new Set(templates.values());
   for (const s of schemas) {
+    if (paramCount(s.schema) > 1) {
+      findings.push({
+        check: "profile",
+        rule: "generic-template",
+        file: s.file,
+        what: `the template has ${paramCount(s.schema)} x-factory-param nodes`,
+        fix: "Give a template exactly one type parameter",
+      });
+    }
     for (const [path, of] of generics(s.schema, "")) {
       if (!templateNames.has(of)) {
         findings.push({

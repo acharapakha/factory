@@ -5,6 +5,10 @@ const req0 = req0__ns.default ?? req0__ns;
 import * as req1__ns from "ajv/dist/runtime/equal.js";
 
 const req1 = req1__ns.default ?? req1__ns;
+
+import * as req2__ns from "ajv/dist/runtime/ucs2length.js";
+
+const req2 = req2__ns.default ?? req2__ns;
 ("use strict");
 export const validateActorRef = validate20;
 const schema31 = {
@@ -1431,7 +1435,8 @@ const schema54 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Instant:1",
   title: "Instant",
-  description: "A UTC instant in its one spelling, exactly what Date.prototype.toISOString produces.",
+  description:
+    "A UTC instant in its one spelling, exactly what Date.prototype.toISOString produces. The wire form is this string, not the kernel Instant (epoch milliseconds).",
   type: "string",
   format: "date-time",
   pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
@@ -3178,17 +3183,14 @@ const schema73 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Money:1",
   title: "Money",
-  description: "An exact decimal amount with its ISO 4217 currency code; never a binary floating-point number.",
+  description: "An exact decimal amount with its currency or unit; never a binary floating-point number.",
   type: "object",
   additionalProperties: false,
   required: ["amount", "currency"],
-  properties: {
-    amount: { type: "string", pattern: "^-?\\d+(\\.\\d+)?$" },
-    currency: { type: "string", pattern: "^[A-Z]{3}$" },
-  },
+  properties: { amount: { type: "string", pattern: "^-?\\d+(\\.\\d+)?$" }, currency: { type: "string", minLength: 1 } },
 };
 const pattern39 = new RegExp("^-?\\d+(\\.\\d+)?$", "u");
-const pattern40 = new RegExp("^[A-Z]{3}$", "u");
+const func4 = req2.default;
 function validate35(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -3288,13 +3290,13 @@ function validate35(
     if (data.currency !== undefined) {
       let data1 = data.currency;
       if (typeof data1 === "string") {
-        if (!pattern40.test(data1)) {
+        if (func4(data1) < 1) {
           const err5 = {
             instancePath: instancePath + "/currency",
-            schemaPath: "#/properties/currency/pattern",
-            keyword: "pattern",
-            params: { pattern: "^[A-Z]{3}$" },
-            message: 'must match pattern "' + "^[A-Z]{3}$" + '"',
+            schemaPath: "#/properties/currency/minLength",
+            keyword: "minLength",
+            params: { limit: 1 },
+            message: "must NOT have fewer than 1 characters",
           };
           if (vErrors === null) {
             vErrors = [err5];
@@ -3932,7 +3934,7 @@ const schema83 = {
     released: { $ref: "urn:factory:common:Id:1" },
   },
 };
-const pattern55 = new RegExp("^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$", "u");
+const pattern54 = new RegExp("^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$", "u");
 function validate40(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -4228,7 +4230,7 @@ function validate40(
     if (data.schemaId !== undefined) {
       let data5 = data.schemaId;
       if (typeof data5 === "string") {
-        if (!pattern55.test(data5)) {
+        if (!pattern54.test(data5)) {
           const err17 = {
             instancePath: instancePath + "/schemaId",
             schemaPath: "#/properties/schemaId/pattern",

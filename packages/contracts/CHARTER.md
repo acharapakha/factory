@@ -39,7 +39,7 @@ What crosses every boundary of the factory: JSON Schema 2020-12 shapes, the Open
 
 ## Interface
 
-- `.`: generated types and `validate<Name>(input: unknown): Result<Name, SchemaError>` per schema; the hand-written generics (`Content<T>`) for the schema templates; and `checkRules(value, { projectId? })`, the cross-field rules a schema cannot state (`sensitive-sources`, `untrusted-sources`, `ref-in-project`), run after the schema check.
+- `.`: generated types and `validate<Name>(input: unknown): Result<Name, SchemaError>` per schema; the hand-written generics (`Content<T>`) for the schema templates; and `checkRules(value, { projectId? })` with `RULES` and its types (`RuleName`, `RuleViolation`, `RuleContext`): the cross-field rules a schema cannot state (`sensitive-sources`, `untrusted-sources`, `ref-in-project`), run after the schema check.
 - `./temporal`: typed activity, child-workflow, signal and Update references (names and types only, safe in workflow code).
 - `./sdk`: the public API client for client apps.
 - `./digest`: `canonicalJson` (pure), and `digest`, `digestBytes` and `stepScopeDigest`, which use `node:crypto`. A separate entry so that domain and workflow code may import `.` but not this.

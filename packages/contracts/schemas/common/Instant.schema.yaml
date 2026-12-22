@@ -1,7 +1,9 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:common:Instant:1
 title: Instant
-description: A UTC instant in its one spelling, exactly what Date.prototype.toISOString produces.
+description: >-
+  A UTC instant in its one spelling, exactly what Date.prototype.toISOString produces. The wire form is this
+  string, not the kernel Instant (epoch milliseconds).
 type: string
 format: date-time
 pattern: ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$

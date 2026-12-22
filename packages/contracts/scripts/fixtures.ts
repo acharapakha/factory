@@ -2,14 +2,14 @@
 // cross-field rules, and every invalid fixture is rejected by exactly the one check it names, so a
 // negative fixture proves its rule alone. Dev-only.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import formats from "../src/formats.ts";
 import { checkRules, RULES } from "../src/rules.ts";
 import type { Finding } from "./checks.ts";
 import { expand, lintedSchemas, validatorAjv } from "./generate.ts";
 import { isTemplate } from "./profile.ts";
-import { isObject, type Json } from "./schemas.ts";
+import { isJson, isObject, type Json } from "./schemas.ts";
 
 /** What rejects an invalid fixture: its schema, or one named cross-field rule. */
 const REJECTORS: ReadonlySet<string> = new Set(["schema", ...RULES]);
@@ -29,6 +29,17 @@ function entries(dir: string): string[] {
     : [];
 }
 
+/** The visible subfolders of a folder; anything else there is reported, not skipped. */
+function folders(dir: string, rel: string, out: Finding[]): string[] {
+  return entries(dir).filter((n) => {
+    if (statSync(join(dir, n)).isDirectory()) return true;
+    out.push(
+      finding("malformed", `${rel}/${n}`, "only folders belong here", "Use fixtures/<valid|invalid>/<family>/<Name>/"),
+    );
+    return false;
+  });
+}
+
 /** One fixture file: `{ value, projectId?, rejectedBy? }`. */
 interface Fixture {
   readonly value: Json;
@@ -37,12 +48,13 @@ interface Fixture {
 }
 
 function readFixture(path: string): Fixture | string {
-  let parsed: Json;
+  let raw: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, "utf8"));
+    raw = JSON.parse(readFileSync(path, "utf8"));
   } catch (e) {
     return `it is not JSON: ${e instanceof Error ? e.message : String(e)}`;
   }
+  const parsed = isJson(raw) ? raw : null;
   if (!isObject(parsed) || !("value" in parsed)) return "it is not an object with a value";
   const extra = Object.keys(parsed).filter((k) => k !== "value" && k !== "projectId" && k !== "rejectedBy");
   if (extra.length > 0) return `it has ${extra.join(", ")} beside value, projectId and rejectedBy`;
@@ -73,8 +85,8 @@ export function fixtures(root: string): readonly Finding[] {
 
   for (const kind of KINDS) {
     const base = join(root, "fixtures", kind);
-    for (const family of entries(base)) {
-      for (const name of entries(join(base, family))) {
+    for (const family of folders(base, `fixtures/${kind}`, out)) {
+      for (const name of folders(join(base, family), `fixtures/${kind}/${family}`, out)) {
         const key = `${family}/${name}`;
         const dir = `fixtures/${kind}/${key}`;
         const schema = named.get(key);
