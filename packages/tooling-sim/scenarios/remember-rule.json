@@ -1,0 +1,136 @@
+{
+  "id": "remember-rule",
+  "source": "lifecycle-design",
+  "title": "Remember rule: a grant out of bounds, uses until exhausted, scope-bound session end, expiry and revocation",
+  "instances": {
+    "outside": {
+      "m": "remember_rule"
+    },
+    "uses": {
+      "m": "remember_rule"
+    },
+    "project": {
+      "m": "remember_rule"
+    },
+    "session": {
+      "m": "remember_rule"
+    },
+    "revoked": {
+      "m": "remember_rule"
+    },
+    "tightened": {
+      "m": "remember_rule"
+    }
+  },
+  "steps": [
+    {
+      "i": "outside",
+      "e": "owner_grants",
+      "g": {
+        "within_bounds": false
+      },
+      "expect": "refused",
+      "note": "a grant out of bounds never activates"
+    },
+    {
+      "i": "uses",
+      "e": "owner_grants",
+      "g": {
+        "within_bounds": true
+      },
+      "expect": "active"
+    },
+    {
+      "i": "uses",
+      "e": "used",
+      "g": {
+        "uses_remain": true
+      },
+      "expect": "active"
+    },
+    {
+      "i": "uses",
+      "e": "used",
+      "g": {
+        "uses_remain": false
+      },
+      "expect": "exhausted",
+      "note": "the last use exhausts the rule"
+    },
+    {
+      "i": "project",
+      "e": "owner_grants",
+      "g": {
+        "within_bounds": true
+      },
+      "expect": "active"
+    },
+    {
+      "i": "project",
+      "e": "ttl_elapsed",
+      "expect": "expired",
+      "note": "a project-scoped rule ends at its expiry, not with the session (session_ended without session_scope fires nothing; domain test)"
+    },
+    {
+      "i": "session",
+      "e": "owner_grants",
+      "g": {
+        "within_bounds": true
+      },
+      "expect": "active"
+    },
+    {
+      "i": "session",
+      "e": "session_ended",
+      "g": {
+        "session_scope": true
+      },
+      "expect": "expired"
+    },
+    {
+      "i": "revoked",
+      "e": "owner_grants",
+      "g": {
+        "within_bounds": true
+      },
+      "expect": "active"
+    },
+    {
+      "i": "revoked",
+      "e": "owner_revokes",
+      "expect": "revoked"
+    },
+    {
+      "i": "tightened",
+      "e": "owner_grants",
+      "g": {
+        "within_bounds": true
+      },
+      "expect": "active"
+    },
+    {
+      "i": "tightened",
+      "e": "policy_tightened",
+      "expect": "revoked",
+      "note": "a tightening that would deny the rule's scope revokes it"
+    },
+    {
+      "i": "tightened",
+      "e": "used",
+      "reject": true,
+      "note": "a revoked rule authorizes nothing"
+    }
+  ],
+  "mustHold": [
+    {
+      "text": "A rule never activates out of bounds",
+      "verdict": "holds",
+      "why": "owner_grants without within_bounds ends in refused"
+    },
+    {
+      "text": "A closed rule authorizes nothing",
+      "verdict": "holds",
+      "why": "every state but active rejects used"
+    }
+  ]
+}

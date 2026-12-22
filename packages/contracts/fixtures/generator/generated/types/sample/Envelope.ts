@@ -20,9 +20,7 @@ export interface Envelope {
     amount: string;
     currency: "EUR" | "USD";
   };
-  labels: {
-    [k: string]: string | undefined;
-  };
+  labels: Readonly<Record<string, string>>;
   owner?: ProjectId;
   literal?: { "x-factory-open": true; enum: ["a"]; $ref: "urn:factory:common:Instant:1" };
   body?: Content<Instant, "urn:factory:common:Instant:1">;

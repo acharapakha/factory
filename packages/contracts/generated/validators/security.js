@@ -5863,14 +5863,14 @@ const schema109 = {
     probe: { type: "string", pattern: "^[a-z][a-z0-9_]{0,63}$" },
     absenceAuthoritativeAfter: {
       description:
-        "A Duration (the pattern of common Duration, repeated because the profile has no untagged union), or never when absence can never be established.",
+        "A fixed-length duration (the pattern of common Duration without mo, since a month has no fixed length), or never when absence can never be established.",
       type: "string",
-      pattern: "^([0-9]+(ms|s|m|h|d|mo)|never)$",
+      pattern: "^([0-9]+(ms|s|m|h|d)|never)$",
     },
     tier: { type: "string", enum: ["T0", "T1", "T2", "T3"] },
   },
 };
-const pattern77 = new RegExp("^([0-9]+(ms|s|m|h|d|mo)|never)$", "u");
+const pattern77 = new RegExp("^([0-9]+(ms|s|m|h|d)|never)$", "u");
 function validate48(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -6448,8 +6448,8 @@ function validate48(
             instancePath: instancePath + "/absenceAuthoritativeAfter",
             schemaPath: "#/properties/absenceAuthoritativeAfter/pattern",
             keyword: "pattern",
-            params: { pattern: "^([0-9]+(ms|s|m|h|d|mo)|never)$" },
-            message: 'must match pattern "' + "^([0-9]+(ms|s|m|h|d|mo)|never)$" + '"',
+            params: { pattern: "^([0-9]+(ms|s|m|h|d)|never)$" },
+            message: 'must match pattern "' + "^([0-9]+(ms|s|m|h|d)|never)$" + '"',
           };
           if (vErrors === null) {
             vErrors = [err32];
