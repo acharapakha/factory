@@ -13,7 +13,11 @@ import type { Unit } from "./workspace.ts";
 
 /** Files a server app may hold besides its code, by path from the app's folder. */
 const PACKAGE_FILES = ["CHARTER.md", "README.md", "package.json", "tsconfig.json"];
-/** Git-ignored folders at the app's root: installed packages and build output derived from src/. */
+/**
+ * Git-ignored folders at the app's root: installed packages and build output derived from src/.
+ * Not read: code reaches them only by a relative import, which C8 reports, or by a package name,
+ * which the import rules govern.
+ */
 const IGNORED = ["node_modules", "dist", ".turbo"];
 
 const MAIN = "src/main.ts";
@@ -83,6 +87,13 @@ function analyse(app: string, rel: string, body: readonly unknown[]): Finding[] 
       findings.push({ check: "C8", rule, file, detail });
   };
   const fromSrc = (specifier: string): void => {
+    if (specifier.startsWith("#")) {
+      add(
+        "app-extra-module",
+        `imports ${specifier}, a subpath import that maps to a file of the app. Import src/bindings/*.ts by relative path`,
+      );
+      return;
+    }
     if (!specifier.startsWith(".")) return;
     const target = posix.normalize(posix.join(posix.dirname(rel), specifier));
     if (!isCode(target))
@@ -112,7 +123,14 @@ function analyse(app: string, rel: string, body: readonly unknown[]): Finding[] 
       const callee = unwrap(field(node, "callee"));
       const args = field(node, "arguments");
       const first = Array.isArray(args) ? stringValue(field(args[0], "expression")) : undefined;
-      if ((typeOf(callee) === "Import" || identifierName(callee) === "require") && first !== undefined) fromSrc(first);
+      if (typeOf(callee) === "Import" || identifierName(callee) === "require") {
+        if (first !== undefined) fromSrc(first);
+        else
+          add(
+            "app-unanalysable",
+            "loads a module whose name is computed, so C8 cannot tell what code the app runs. Import it by a literal path",
+          );
+      }
     }
     if (type === "TsExternalModuleReference") {
       const specifier = stringValue(field(node, "expression"));
@@ -124,18 +142,37 @@ function analyse(app: string, rel: string, body: readonly unknown[]): Finding[] 
   return findings;
 }
 
+/** The command names a manifest's `bin` ships, sorted; a string `bin` ships the package's own name. */
+function shippedCommands(manifest: unknown): string[] {
+  const bin = field(manifest, "bin");
+  const name = field(manifest, "name");
+  if (typeof bin === "string" && typeof name === "string") return [name.replace(/^@[^/]+\//, "")];
+  return typeof bin === "object" && bin !== null ? Object.keys(bin).sort() : [];
+}
+
 /** C8 over every server app: its file tree, its exports and its package manifest. */
 export function checkApps(root: string, units: readonly Unit[]): Finding[] {
   const charters = validCharters(root, units);
   const findings: Finding[] = [];
   for (const unit of units) {
     if (!unit.placement.ok || unit.placement.kind !== "app") continue;
-    // A client app declares the commands it ships; an app whose charter C1 rejects counts as a server app.
-    if ((charters.get(unit.dir)?.bin ?? []).length > 0) continue;
     const add = (rule: Rule, file: string, detail: string): void => {
       findings.push({ check: "C8", rule, file, detail });
     };
     const files = appFiles(root, unit.dir);
+    const manifestPath = `${unit.dir}/package.json`;
+    // A symlinked manifest is reported with the files; one C8 cannot read fails closed.
+    let manifest: unknown;
+    if (!files.some((f) => f.rel === "package.json" && f.link))
+      try {
+        manifest = JSON.parse(readFileSync(join(root, manifestPath), "utf8"));
+      } catch {
+        add("app-unanalysable", manifestPath, "cannot be read as JSON, so C8 cannot tell what the app ships. Fix it");
+      }
+    // A client app lists in its charter exactly the commands its package.json ships. An app whose
+    // charter C1 rejects, or whose two lists differ, counts as a server app.
+    const declared = [...(charters.get(unit.dir)?.bin ?? [])].sort();
+    if (declared.length > 0 && JSON.stringify(declared) === JSON.stringify(shippedCommands(manifest))) continue;
     if (!files.some((f) => f.rel === MAIN && !f.link))
       add("app-no-main", `${unit.dir}/${MAIN}`, "a server app starts from src/main.ts, and there is none. Add it");
     for (const { rel, link } of files) {
@@ -166,24 +203,27 @@ export function checkApps(root: string, units: readonly Unit[]): Finding[] {
       }
       findings.push(...analyse(unit.dir, rel, body));
     }
-    const manifestPath = `${unit.dir}/package.json`;
-    // A symlinked manifest is reported above; one C8 cannot read fails closed.
-    if (files.some((f) => f.rel === "package.json" && f.link)) continue;
-    let manifest: unknown;
-    try {
-      manifest = JSON.parse(readFileSync(join(root, manifestPath), "utf8"));
-    } catch {
-      add("app-unanalysable", manifestPath, "cannot be read as JSON, so C8 cannot tell what the app exports. Fix it");
-      continue;
-    }
-    for (const key of ["exports", "main", "module", "types", "bin"]) {
+    if (manifest === undefined) continue;
+    for (const key of ["exports", "main", "module", "types", "bin", "imports"]) {
       if (field(manifest, key) !== undefined)
         add(
           "app-exports",
           manifestPath,
-          `has "${key}". A server app exports nothing${key === "bin" ? "; a client app lists bin in its charter" : ""}. Remove it`,
+          `has "${key}". A server app exports nothing${key === "bin" ? "; a client app lists the same bin in its charter" : ""}. Remove it`,
         );
     }
+    const scripts = field(manifest, "scripts");
+    if (typeof scripts === "object" && scripts !== null)
+      for (const [name, script] of Object.entries(scripts))
+        if (
+          typeof script !== "string" ||
+          /(^|\s)(--import|--require|--loader|--experimental-loader|-r)(=|\s)/.test(script)
+        )
+          add(
+            "app-extra-module",
+            manifestPath,
+            `script ${name} preloads a module, so the process runs code beyond src/main.ts. Start from src/main.ts alone`,
+          );
   }
   return findings;
 }

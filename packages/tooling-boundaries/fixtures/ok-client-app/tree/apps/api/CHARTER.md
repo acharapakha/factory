@@ -2,7 +2,6 @@
 kind: app
 name: api
 purpose: A fixture unit of kind app, shipped as a command-line client.
-imports: [domain-alpha]
 bin: [api]
 ---
 

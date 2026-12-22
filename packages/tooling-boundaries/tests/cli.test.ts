@@ -183,6 +183,13 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
     "fx-app-manifest-bin",
     "fx-app-no-main",
     "fx-app-unparsable",
+    "fx-app-manifest-imports",
+    "fx-app-subpath-import",
+    "fx-app-computed-import",
+    "fx-app-preload-script",
+    "fx-app-charter-bin-only",
+    "fx-app-commonjs-export",
+    "fx-app-manifest-main",
   ]) {
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));
