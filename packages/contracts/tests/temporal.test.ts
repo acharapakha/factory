@@ -17,8 +17,10 @@ import { buildTemporal } from "../scripts/temporal.ts";
 import { digest } from "../src/digest.ts";
 import {
   ActivityContractError,
+  checkSignal,
   implementActivity,
   registerActivities,
+  SignalContractError,
   validateAttemptRequest,
   validateFence,
   validateLogicalTurn,
@@ -188,6 +190,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["pipeline.WorkItemWorkflow", "promotion.PromotionWorkflow"],
+    identity: "operationKey",
+  },
+  {
+    id: "gate.recordAccepted.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
     identity: "operationKey",
   },
   {
@@ -922,6 +931,9 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
   }
   assert.deepEqual(missingRequestIdentity, []);
 
+  // Pipeline approval resolution uses its own schema name so it stays distinct from releases.ApprovalResolved.
+  assert.equal(declById.get("pipeline.approvalResolved.v1")?.input, "urn:factory:pipeline:PipelineApprovalResolved:1");
+  assert.equal(declById.get("releases.approvalResolved.v1")?.input, "urn:factory:releases:ApprovalResolved:1");
   // Every sequence-scoped human-step identity must be backed by required fields on its input schema.
   const SEQUENCE_IDENTITY_FIELDS: Readonly<Record<string, readonly [string, string]>> = {
     stepNoticeSeq: ["stepId", "noticeSeq"],
@@ -1235,4 +1247,257 @@ test("implementActivity rejects inherited properties and non-plain values on inp
       return true;
     },
   );
+});
+
+// Why: implementActivity must enforce cross-field rules as well as schemas on inputs and outputs,
+// and must scope schema-specific rules so a voided human-desk ApprovalRef still passes.
+test("implementActivity enforces cross-field rules without falsely rejecting voided ApprovalRef", async () => {
+  const gateAssess = implementActivity("gate.assess.v1", async () => ({
+    variant: "failed" as const,
+    assessmentRef: "assess-1",
+    reasonCode: "ci_failed" as const,
+  }));
+  // Passes GateAssessmentInput schema, but fails gate-scope (ship gate missing traversalId).
+  await assert.rejects(
+    () =>
+      gateAssess.run({
+        gateKind: "ship",
+        scope: { projectId: "proj-1" as unknown as never, itemId: "item-1" as unknown as never },
+        operationKey: "op-1",
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof ActivityContractError);
+      assert.equal(err.code, "invalid_request");
+      assert.ok(err.details.some((d) => d.includes("gate-scope")));
+      return true;
+    },
+  );
+
+  // approval.request.v1 returning a voided human-desk ApprovalRef (no voidCause) must pass.
+  const requestApproval = implementActivity("approval.request.v1", async () => ({
+    approvalId: "appr-1",
+    scopeDigest: "sha256:7777777777777777777777777777777777777777777777777777777777777777" as const,
+    state: "voided" as const,
+  }));
+  const ref = await requestApproval.run({
+    variant: "open",
+    scope: { projectId: "proj-1" as unknown as never, itemId: "item-1" as unknown as never },
+    authorizationRef: "authz-1",
+    proposalRef: "prop-1",
+    approvalScope: {
+      approvalId: "appr-1",
+      kind: "gate",
+      actorRef: { instanceId: "inst-1", actorId: "ship-service", kind: "service" },
+      approverEligibilityRef: "elig-1",
+      policyRevision: "pol-3",
+      riskTier: "T3",
+      evidenceRefs: ["ev-1"],
+      evidenceDigest: "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+      steps: [
+        {
+          operationKey: "op-1",
+          stepId: "merge",
+          action: "vcs.pull_request.merge",
+          targetRef: {
+            system: "vcs",
+            object: "example-org/example-repo#42",
+            revision: "0000000000000000000000000000000000000001",
+          },
+          audience: "sha256:61ce62d8048af5878063323f3d0c278ee88908a7b25248eeedb31f1f9fd5913d",
+          finalRepresentationDigest: "sha256:dedd592a2b5f571a8c6ce0b5e2c9e0309151f9b57439b52da7ae2cd86340b29e",
+          artifactRevision: "0000000000000000000000000000000000000002",
+          evidenceDigest: "sha256:ed8b930cb9a2b84cd723eb6a9bd131daf3a15c5d5fdc05f46e37d3900b251eb0",
+          conditions: [
+            { variant: "base_precondition", parameters: { base: "0000000000000000000000000000000000000001" } },
+            { variant: "ci_green", parameters: { head: "0000000000000000000000000000000000000002" } },
+          ],
+          maximumInvocations: 1,
+          stepScopeDigest: "sha256:5c50b35f2c3144888803757296afbe5438bdfdbb15fd73160aa710af71e05bf2",
+        },
+      ],
+      scopeDigest: "sha256:668632f4f4f5ace08213476117b399ee1d6f0342e40f578d4569e7447207eb7f",
+    },
+  });
+  assert.equal(ref.state, "voided");
+
+  // gate.assess.v1 must reject a verdict granting another operation or reusing previousApprovalId.
+  const ownerScope = (operationKey: string, approvalId: string) => ({
+    variant: "owner_required" as const,
+    assessmentRef: "assess-1",
+    reasons: ["policy_always_ask" as const],
+    approvalScope: {
+      approvalId,
+      kind: "gate" as const,
+      actorRef: { instanceId: "inst-1", actorId: "ship-service", kind: "service" as const },
+      approverEligibilityRef: "elig-1",
+      policyRevision: "pol-3",
+      riskTier: "T3" as const,
+      evidenceRefs: ["ev-1"],
+      evidenceDigest: "sha256:7777777777777777777777777777777777777777777777777777777777777777" as const,
+      steps: [
+        {
+          operationKey,
+          stepId: "merge",
+          action: "vcs.pull_request.merge",
+          targetRef: {
+            system: "vcs",
+            object: "example-org/example-repo#42",
+            revision: "0000000000000000000000000000000000000001",
+          },
+          audience: "sha256:61ce62d8048af5878063323f3d0c278ee88908a7b25248eeedb31f1f9fd5913d" as const,
+          finalRepresentationDigest: "sha256:dedd592a2b5f571a8c6ce0b5e2c9e0309151f9b57439b52da7ae2cd86340b29e" as const,
+          artifactRevision: "0000000000000000000000000000000000000002",
+          evidenceDigest: "sha256:ed8b930cb9a2b84cd723eb6a9bd131daf3a15c5d5fdc05f46e37d3900b251eb0" as const,
+          conditions: [
+            { variant: "base_precondition", parameters: { base: "0000000000000000000000000000000000000001" } },
+            { variant: "ci_green", parameters: { head: "0000000000000000000000000000000000000002" } },
+          ],
+          maximumInvocations: 1 as const,
+          stepScopeDigest: "sha256:5c50b35f2c3144888803757296afbe5438bdfdbb15fd73160aa710af71e05bf2" as const,
+        },
+      ],
+      scopeDigest: "sha256:668632f4f4f5ace08213476117b399ee1d6f0342e40f578d4569e7447207eb7f" as const,
+    },
+  });
+  const shipInput = {
+    gateKind: "ship" as const,
+    scope: {
+      projectId: "proj-1" as unknown as never,
+      itemId: "item-1" as unknown as never,
+      traversalId: "trav-1" as unknown as never,
+    },
+    operationKey: "op-1",
+    previousApprovalId: "appr-prev",
+  };
+  const crossOpAssess = implementActivity("gate.assess.v1", async () => ownerScope("op-0001", "appr-new"));
+  await assert.rejects(
+    () => crossOpAssess.run(shipInput),
+    (err: unknown) => {
+      assert.ok(err instanceof ActivityContractError);
+      assert.equal(err.code, "contract_violation");
+      assert.ok(err.details.some((d) => d.includes("gate-approval-bound")));
+      return true;
+    },
+  );
+  const reusedPrevAssess = implementActivity("gate.assess.v1", async () => ownerScope("op-1", "appr-prev"));
+  await assert.rejects(
+    () => reusedPrevAssess.run(shipInput),
+    (err: unknown) => {
+      assert.ok(err instanceof ActivityContractError);
+      assert.equal(err.code, "contract_violation");
+      assert.ok(err.details.some((d) => d.includes("gate-approval-bound")));
+      return true;
+    },
+  );
+  const validOwnerAssess = implementActivity("gate.assess.v1", async () => ownerScope("op-1", "appr-new"));
+  const okVerdict = await validOwnerAssess.run(shipInput);
+  assert.equal(okVerdict.variant, "owner_required");
+
+  // Mutating the handler's input object must not bypass post-handler pair checks.
+  const mutatingAssess = implementActivity("gate.assess.v1", async (input) => {
+    const mutable = input as unknown as Record<string, unknown>;
+    mutable.operationKey = "op-0001";
+    delete mutable.previousApprovalId;
+    return ownerScope("op-0001", "appr-prev");
+  });
+  await assert.rejects(
+    () => mutatingAssess.run(shipInput),
+    (err: unknown) => {
+      assert.ok(err instanceof ActivityContractError);
+      assert.equal(err.code, "contract_violation");
+      assert.ok(err.details.some((d) => d.includes("gate-approval-bound")));
+      return true;
+    },
+  );
+
+  // Unsupported gateKind (deploy) must fail with unsupported_gate_kind and never accept an approval.
+  const deployInput = {
+    gateKind: "deploy" as const,
+    scope: { projectId: "proj-1" as unknown as never },
+    operationKey: "op-0001",
+  };
+  const deployOwnerAssess = implementActivity("gate.assess.v1", async () => ownerScope("op-0001", "appr-new"));
+  await assert.rejects(
+    () => deployOwnerAssess.run(deployInput),
+    (err: unknown) => {
+      assert.ok(err instanceof ActivityContractError);
+      assert.equal(err.code, "contract_violation");
+      assert.ok(err.details.some((d) => d.includes("gate-approval-bound")));
+      return true;
+    },
+  );
+  const deployFailedAssess = implementActivity("gate.assess.v1", async () => ({
+    variant: "failed" as const,
+    assessmentRef: "assess-1",
+    reasonCode: "unsupported_gate_kind" as const,
+  }));
+  const deployVerdict = await deployFailedAssess.run(deployInput);
+  assert.equal(deployVerdict.variant, "failed");
+});
+
+// Why: received Temporal signals must be checked for both schema and cross-field rules together;
+// a voided pipeline.approvalResolved.v1 without voidCause must fail, while a voided
+// releases.approvalResolved.v1 without voidCause must pass.
+test("checkSignal validates received signals against schema and cross-field rules together", () => {
+  const digest = "sha256:7777777777777777777777777777777777777777777777777777777777777777";
+
+  // Valid voided pipeline signal with voidCause passes and returns plain typed data.
+  const okPipeline = checkSignal(signals["pipeline.approvalResolved.v1"], {
+    approvalId: "appr-1",
+    scopeDigest: digest,
+    state: "voided",
+    voidCause: "revoked",
+  });
+  assert.equal(okPipeline.state, "voided");
+  assert.equal(okPipeline.voidCause, "revoked");
+
+  // Valid voided releases signal without voidCause passes.
+  const okRelease = checkSignal(signals["releases.approvalResolved.v1"], {
+    approvalId: "appr-1",
+    scopeDigest: digest,
+    state: "voided",
+  });
+  assert.equal(okRelease.state, "voided");
+
+  // Pipeline signal voided without voidCause passes schema alone, but checkSignal rejects it by rule.
+  assert.throws(
+    () =>
+      checkSignal(signals["pipeline.approvalResolved.v1"], {
+        approvalId: "appr-1",
+        scopeDigest: digest,
+        state: "voided",
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof SignalContractError);
+      assert.equal(err.code, "invalid_signal");
+      assert.equal(err.nonRetryable, true);
+      assert.equal(err.signal, "pipeline.approvalResolved.v1");
+      assert.ok(err.details.some((d) => d.includes("approval-void-cause")));
+      return true;
+    },
+  );
+
+  // Pipeline signal approved with voidCause fails by rule.
+  assert.throws(
+    () =>
+      checkSignal("pipeline.approvalResolved.v1", {
+        approvalId: "appr-1",
+        scopeDigest: digest,
+        state: "approved",
+        voidCause: "revoked",
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof SignalContractError);
+      assert.ok(err.details.some((d) => d.includes("approval-void-cause")));
+      return true;
+    },
+  );
+
+  // Schema failure and inherited properties are rejected as SignalContractError.
+  assert.throws(
+    () => checkSignal(signals["pipeline.approvalResolved.v1"], { approvalId: "appr-1" }),
+    SignalContractError,
+  );
+  const inherited: unknown = Object.create({ approvalId: "appr-1", scopeDigest: digest, state: "approved" });
+  assert.throws(() => checkSignal(signals["pipeline.approvalResolved.v1"], inherited), SignalContractError);
 });

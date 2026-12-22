@@ -49,6 +49,7 @@ import type { TurnDisposition } from "../generated/types/messaging/TurnDispositi
 import type { BoundIntakeSignal } from "../generated/types/pipeline/BoundIntakeSignal.ts";
 import type { OwnerCommand } from "../generated/types/pipeline/OwnerCommand.ts";
 import type { OwnerCommandDisposition } from "../generated/types/pipeline/OwnerCommandDisposition.ts";
+import type { PipelineApprovalResolved } from "../generated/types/pipeline/PipelineApprovalResolved.ts";
 import type { TransitionRecordReceipt } from "../generated/types/pipeline/TransitionRecordReceipt.ts";
 import type { TransitionRecordRequest } from "../generated/types/pipeline/TransitionRecordRequest.ts";
 import type { CreateProjectRequest } from "../generated/types/projects/CreateProjectRequest.ts";
@@ -117,6 +118,7 @@ import type { ProfileChoiceRequest } from "../generated/types/scheduling/Profile
 import type { ReleaseDisposition } from "../generated/types/scheduling/ReleaseDisposition.ts";
 import type { SlotDisposition } from "../generated/types/scheduling/SlotDisposition.ts";
 import type { SlotRelease } from "../generated/types/scheduling/SlotRelease.ts";
+import type { AcceptedRevision } from "../generated/types/security/AcceptedRevision.ts";
 import type { AssemblyReceipt } from "../generated/types/session/AssemblyReceipt.ts";
 import type { AttemptRequest } from "../generated/types/session/AttemptRequest.ts";
 import type { JournalRef } from "../generated/types/session/JournalRef.ts";
@@ -141,6 +143,7 @@ import type { SettingsSnapshotRequest } from "../generated/types/settings/Settin
 import type { SettingsSnapshotResult } from "../generated/types/settings/SettingsSnapshotResult.ts";
 import type { GateAssessmentInput } from "../generated/types/ship/GateAssessmentInput.ts";
 import type { GateVerdict } from "../generated/types/ship/GateVerdict.ts";
+import type { RecordAcceptedInput } from "../generated/types/ship/RecordAcceptedInput.ts";
 import type { AssessmentOutcome } from "../generated/types/tools/AssessmentOutcome.ts";
 import type { HumanStepRef } from "../generated/types/tools/HumanStepRef.ts";
 import type { LeaseDisposition } from "../generated/types/tools/LeaseDisposition.ts";
@@ -164,6 +167,7 @@ export const activityNames = [
   "effect.propose.v1",
   "effect.reconcile.v1",
   "gate.assess.v1",
+  "gate.recordAccepted.v1",
   "humanDesk.notifyStep.v1",
   "humanDesk.observeStep.v1",
   "humanDesk.openStep.v1",
@@ -243,6 +247,7 @@ export const activities = {
   "effect.propose.v1": { kind: "activity", name: "effect.propose.v1", execution: "control" } as const,
   "effect.reconcile.v1": { kind: "activity", name: "effect.reconcile.v1", execution: "control" } as const,
   "gate.assess.v1": { kind: "activity", name: "gate.assess.v1", execution: "control" } as const,
+  "gate.recordAccepted.v1": { kind: "activity", name: "gate.recordAccepted.v1", execution: "control" } as const,
   "humanDesk.notifyStep.v1": { kind: "activity", name: "humanDesk.notifyStep.v1", execution: "control" } as const,
   "humanDesk.observeStep.v1": { kind: "activity", name: "humanDesk.observeStep.v1", execution: "control" } as const,
   "humanDesk.openStep.v1": { kind: "activity", name: "humanDesk.openStep.v1", execution: "control" } as const,
@@ -371,6 +376,7 @@ export interface AllActivities {
   readonly "effect.propose.v1": (input: EffectProposal) => Promise<ProposalReceipt>;
   readonly "effect.reconcile.v1": (input: StepReconciliation) => Promise<StepDisposition>;
   readonly "gate.assess.v1": (input: GateAssessmentInput) => Promise<GateVerdict>;
+  readonly "gate.recordAccepted.v1": (input: RecordAcceptedInput) => Promise<AcceptedRevision>;
   readonly "humanDesk.notifyStep.v1": (input: StepNotificationRequest) => Promise<StepNotificationReceipt>;
   readonly "humanDesk.observeStep.v1": (input: HumanStepObservationRequest) => Promise<ExternalObservation>;
   readonly "humanDesk.openStep.v1": (input: OpenStepRequest) => Promise<OpenStepResult>;
@@ -499,7 +505,7 @@ export interface AllSignals {
   readonly "humanDesk.reportReceived.v1": HumanReportRef;
   readonly "humanDesk.stepCancelled.v1": HumanStepCancelledSignal;
   readonly "humanDesk.stepWithdrawn.v1": HumanStepWithdrawnSignal;
-  readonly "pipeline.approvalResolved.v1": ApprovalResolved;
+  readonly "pipeline.approvalResolved.v1": PipelineApprovalResolved;
   readonly "pipeline.humanStepClosed.v1": HumanStepClosedSignal;
   readonly "pipeline.humanStepRequested.v1": HumanStepRequestedSignal;
   readonly "pipeline.intakeReceived.v1": BoundIntakeSignal;
@@ -536,7 +542,7 @@ export const signals = {
   >,
   "pipeline.approvalResolved.v1": { kind: "signal", name: "pipeline.approvalResolved.v1" } as SignalDefinition<
     "pipeline.approvalResolved.v1",
-    ApprovalResolved
+    PipelineApprovalResolved
   >,
   "pipeline.humanStepClosed.v1": { kind: "signal", name: "pipeline.humanStepClosed.v1" } as SignalDefinition<
     "pipeline.humanStepClosed.v1",

@@ -1,7 +1,54 @@
 {
   "value": {
     "variant": "owner_required",
-    "reason": "tainted_advisory",
-    "approvalScopeRef": "as-1"
+    "assessmentRef": "assess-3",
+    "reasons": ["policy_always_ask", "protected_path"],
+    "approvalScope": {
+      "approvalId": "appr-1",
+      "kind": "gate",
+      "actorRef": {
+        "instanceId": "inst-1",
+        "actorId": "ship-service",
+        "kind": "service"
+      },
+      "approverEligibilityRef": "elig-1",
+      "policyRevision": "pol-3",
+      "riskTier": "T3",
+      "evidenceRefs": ["ev-1"],
+      "evidenceDigest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+      "steps": [
+        {
+          "operationKey": "op-0001",
+          "stepId": "merge",
+          "action": "vcs.pull_request.merge",
+          "targetRef": {
+            "system": "vcs",
+            "object": "example-org/example-repo#42",
+            "revision": "0000000000000000000000000000000000000001"
+          },
+          "audience": "sha256:61ce62d8048af5878063323f3d0c278ee88908a7b25248eeedb31f1f9fd5913d",
+          "finalRepresentationDigest": "sha256:dedd592a2b5f571a8c6ce0b5e2c9e0309151f9b57439b52da7ae2cd86340b29e",
+          "artifactRevision": "0000000000000000000000000000000000000002",
+          "evidenceDigest": "sha256:ed8b930cb9a2b84cd723eb6a9bd131daf3a15c5d5fdc05f46e37d3900b251eb0",
+          "conditions": [
+            {
+              "variant": "base_precondition",
+              "parameters": {
+                "base": "0000000000000000000000000000000000000001"
+              }
+            },
+            {
+              "variant": "ci_green",
+              "parameters": {
+                "head": "0000000000000000000000000000000000000002"
+              }
+            }
+          ],
+          "maximumInvocations": 1,
+          "stepScopeDigest": "sha256:5c50b35f2c3144888803757296afbe5438bdfdbb15fd73160aa710af71e05bf2"
+        }
+      ],
+      "scopeDigest": "sha256:668632f4f4f5ace08213476117b399ee1d6f0342e40f578d4569e7447207eb7f"
+    }
   }
 }
