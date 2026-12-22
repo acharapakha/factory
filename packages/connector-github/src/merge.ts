@@ -14,6 +14,7 @@ import { ambiguous, precondition, violation, type Writer } from "./write.ts";
 export function mergeGuard(req: MergePrRequest) {
   const { commitTitle, commitMessage, requiredChecksOnHead: checks } = req;
   if (
+    req.mergeMethod === undefined ||
     !validMerge(req) ||
     !Array.isArray(checks) ||
     !Array.from(checks).every((v) => typeof v === "string" && v.trim()) ||
@@ -58,7 +59,6 @@ export function prepareMerge(req: MergePrRequest, now: () => number) {
     const validatePr = ({ pr, marker }: typeof initial.value) => {
       if (pr.headRef.startsWith("poc/")) return violation("poc_merge_forbidden");
       if (pr.state !== "open" || pr.draft || pr.merged) return precondition("pr_not_open");
-      if (pr.baseSha !== baseSha) return precondition("base_sha_moved");
       if (
         marker !== originalMarker ||
         pr.headRef !== headRef ||

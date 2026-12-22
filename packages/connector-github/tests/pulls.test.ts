@@ -44,7 +44,7 @@ const baseSha = "a".repeat(64),
   nextSha = "b".repeat(64),
   secondSha = "c".repeat(64),
   thirdSha = "d".repeat(64),
-  mergedSha = "e".repeat(64);
+  mergedSha = "1".repeat(64);
 const user = { id: 123, login: "untrusted" };
 const metadata = { created_at: instant, updated_at: instant, user };
 const guard = `
@@ -112,6 +112,7 @@ function open() {
     {
       head: string;
       base: string;
+      baseSnapshot: string;
       title: string;
       body: string;
       draft: boolean;
@@ -119,7 +120,13 @@ function open() {
       merge_commit_sha: string | null;
     }
   >();
-  const parents = new Map<string, string | null>();
+  const parents = new Map<string, (string | null)[]>();
+  function push(branch: string, sha: string) {
+    refs.set(branch, sha);
+    for (const pr of pulls.values()) {
+      if (pr.head === branch && !pr.merged) pr.baseSnapshot = refs.get(pr.base) ?? pr.baseSnapshot;
+    }
+  }
   let fault: ConformanceProbeFaultKind | undefined, timeout: ConformanceWriteTimeoutTarget | undefined;
   let mutations = 0;
   const protection: Parameters<ConformanceCodeHost["setPocProtection"]>[0] & { integration: number; workflow: string } =
@@ -139,12 +146,13 @@ function open() {
     return {
       ...metadata,
       ...pr,
+      commits: 1,
       number,
       id: number + 10,
       url: `${root}/pulls/${number}`,
       html_url: `https://github.com/octo/widget/pull/${number}`,
       head: side(pr.head),
-      base: side(pr.base),
+      base: { ...side(pr.base), sha: pr.baseSnapshot },
       state: pr.merged ? "closed" : "open",
       merged_at: pr.merged ? instant : null,
     };
@@ -173,7 +181,7 @@ function open() {
       }
       if (!sha || !args.includes(`--force-with-lease=${ref}:${current ?? ""}`))
         return { code: 1, stdout: `!\t${spec}\t[rejected] (stale info)` };
-      refs.set(branch, sha);
+      push(branch, sha);
       lose("push_branch");
       return { code: 0, stdout: `*\t${spec}\tupdated` };
     },
@@ -271,7 +279,9 @@ function open() {
           );
         const input: { head: string; base: string; title: string; body: string; draft?: boolean } = await r.json();
         const n = pulls.size + 1;
-        pulls.set(n, { ...input, draft: input.draft ?? false, merged: false, merge_commit_sha: null });
+        const baseSnapshot = refs.get(input.base);
+        if (!baseSnapshot) return missing();
+        pulls.set(n, { ...input, baseSnapshot, draft: input.draft ?? false, merged: false, merge_commit_sha: null });
         lose("open_pr");
         return json(pull(n), 201);
       }
@@ -280,29 +290,50 @@ function open() {
           pr = pulls.get(n);
         if (!pr) return missing();
         if (path.endsWith("/reviews"))
-          return json([{ id: 51, user, state: "APPROVED", submitted_at: instant, body: "ok", commit_id: nextSha }]);
+          return json([
+            {
+              id: 51,
+              pull_request_url: `${root}/pulls/${n}`,
+              user,
+              state: "APPROVED",
+              submitted_at: instant,
+              body: "ok",
+              commit_id: nextSha,
+            },
+          ]);
         if (path.endsWith("/comments"))
-          return json([{ id: path.startsWith("/issues") ? 52 : 53, ...metadata, body: "comment" }]);
+          return json([
+            {
+              ...(path.startsWith("/issues")
+                ? { id: 52, issue_url: `${root}/issues/${n}` }
+                : { id: 53, pull_request_url: `${root}/pulls/${n}` }),
+              ...metadata,
+              body: "comment",
+            },
+          ]);
         if (r.method === "PATCH") {
           const input: { title: string; body: string } = await r.json();
           Object.assign(pr, input);
           lose("update_pr");
         }
         if (r.method === "PUT") {
-          const input: { sha: string } = await r.json();
+          const input: { sha: string; merge_method: string } = await r.json();
           if (input.sha !== refs.get(pr.head)) return json({}, 409);
           mutations++;
           pr.merged = true;
-          pr.merge_commit_sha = mergedSha;
-          parents.set(mergedSha, refs.get(pr.base) ?? null);
+          const sha = mutations.toString(16).repeat(64);
+          pr.merge_commit_sha = sha;
+          const base = refs.get(pr.base) ?? null;
+          parents.set(sha, input.merge_method === "merge" ? [base, input.sha] : [base]);
+          refs.set(pr.base, sha);
           lose("merge_pr");
-          return json({ merged: true, sha: mergedSha });
+          return json({ merged: true, sha });
         }
         return json(pull(n));
       }
       if (path.startsWith("/git/commits/")) {
         const sha = path.slice(13);
-        return json({ sha, parents: [{ sha: parents.get(sha) }], tree: { sha: nextSha } });
+        return json({ sha, parents: parents.get(sha)?.map((sha) => ({ sha })), tree: { sha: nextSha } });
       }
       if (path.startsWith("/git/trees/")) {
         const sha = path.slice(11);
@@ -372,10 +403,15 @@ function open() {
       if (p.body !== undefined) pr.body = p.body + (pr.body.match(/\n\n<!--.*-->$/)?.[0] ?? "");
       if (p.baseRef !== undefined) pr.base = p.baseRef;
       if (p.baseSha !== undefined) refs.set(pr.base, p.baseSha);
-      if (p.headSha !== undefined) refs.set(pr.head, p.headSha);
+      if (p.headSha !== undefined) push(pr.head, p.headSha);
       if (p.merged !== undefined) pr.merged = p.merged;
       if (p.mergeCommitSha !== undefined) pr.merge_commit_sha = p.mergeCommitSha;
-      if (p.firstParentSha !== undefined) parents.set(mergedSha, p.firstParentSha);
+      if (p.firstParentSha !== undefined) {
+        assert.ok(pr.merge_commit_sha);
+        const list = parents.get(pr.merge_commit_sha);
+        assert.ok(list);
+        list[0] = p.firstParentSha;
+      }
     },
     setPocProtection: async (p) => {
       Object.assign(protection, p);
@@ -423,7 +459,7 @@ const merge: MergePrRequest = {
 const put = "PUT /pulls/1/merge";
 function seeded() {
   const h = open();
-  h.pulls.set(1, { ...text, draft: false, merged: false, merge_commit_sha: null });
+  h.pulls.set(1, { ...text, baseSnapshot: baseSha, draft: false, merged: false, merge_commit_sha: null });
   return h;
 }
 
@@ -764,4 +800,191 @@ test("a structured duplicate refusal requests reconciliation", async () => {
   h.overrides.set("POST /pulls", () => json({ errors: [{ resource: "PullRequest", code: "already_exists" }] }, 422));
   const result = await h.host.openPr(create);
   assert.ok(!result.ok && result.error.kind === "ambiguous" && result.error.reason === "pr_already_exists_reconcile");
+});
+
+// Why: the PR keeps its base snapshot across base pushes and the merge itself.
+test("uses the live base before dispatch and the merged parents even after main moves again", async () => {
+  const h = seeded();
+  await h.mutateRemotePr(1, { headSha: secondSha });
+  h.checks.set(secondSha, [success]);
+  h.refs.set("main", nextSha);
+  const approved = { ...merge, expectedBaseSha: nextSha, expectedHeadSha: secondSha };
+  assert.equal(h.pull(1).base.sha, baseSha);
+  const before = await h.host.probeMerge(approved);
+  assert.ok(before.ok && before.result.variant === "absent");
+  assert.equal(before.result.evidence.baseSha, nextSha);
+  assert.equal(value(await h.host.mergePr(approved)).firstParentSha, nextSha);
+  assert.equal(h.refs.get("main"), mergedSha);
+  h.refs.set("main", thirdSha);
+  const proof = await h.host.probeMerge(approved);
+  assert.ok(proof.ok && proof.result.variant === "present_matching");
+  assert.equal(proof.result.evidence.baseSha, nextSha);
+});
+
+// Why: a successful PUT can still have raced a base push or produced the wrong parent list.
+for (const [mergeMethod, parents] of [
+  ["squash", [thirdSha]],
+  ["squash", [baseSha, nextSha]],
+  ["merge", [baseSha]],
+  ["merge", [baseSha, thirdSha]],
+  ["merge", [baseSha, nextSha, thirdSha]],
+  ["rebase", [baseSha, nextSha]],
+  ["rebase", [thirdSha]],
+] as const) {
+  test(`${mergeMethod} stays ambiguous with unexpected parents ${parents.map((p) => p[0]).join(",")}`, async () => {
+    const h = seeded();
+    h.overrides.set(`GET /git/commits/${mergedSha}`, () =>
+      json({ sha: mergedSha, parents: parents.map((sha) => ({ sha })) }),
+    );
+    const result = await h.host.mergePr({ ...merge, mergeMethod });
+    assert.ok(!result.ok && result.error.kind === "ambiguous");
+  });
+}
+
+// Why: an intervening squash on main also produces a linear chain.
+for (const fault of [
+  "none",
+  "moved base",
+  "short chain",
+  "missing count",
+  "truncated",
+  "gap",
+  "nonlinear",
+  "wrong tip",
+  "wrong parent",
+  "unavailable",
+]) {
+  const scenario = fault === "none" ? "requires an explicit method for a multi-commit chain" : `rejects: ${fault}`;
+  test(`rebase ${scenario}`, async () => {
+    const h = seeded();
+    const commits = fault === "short chain" ? 3 : fault === "missing count" ? undefined : 2;
+    h.overrides.set("GET /pulls/1", () => json({ ...h.pull(1), commits }));
+    h.overrides.set(`GET /git/commits/${mergedSha}`, () => json({ sha: mergedSha, parents: [{ sha: secondSha }] }));
+    const path = `/compare/${baseSha}...${mergedSha}`;
+    const intermediate = fault === "wrong parent" ? thirdSha : secondSha;
+    const start = fault === "moved base" ? thirdSha : baseSha;
+    h.overrides.set(`GET ${path}`, () =>
+      fault === "unavailable"
+        ? missing()
+        : json({
+            url: root + path,
+            status: "ahead",
+            base_commit: { sha: baseSha },
+            merge_base_commit: { sha: baseSha },
+            ahead_by: fault === "truncated" || fault === "moved base" ? 3 : 2,
+            behind_by: 0,
+            commits: [
+              ...(fault === "moved base" ? [{ sha: thirdSha, parents: [{ sha: baseSha }] }] : []),
+              {
+                sha: intermediate,
+                parents:
+                  fault === "nonlinear"
+                    ? [{ sha: baseSha }, { sha: nextSha }]
+                    : [{ sha: fault === "gap" ? nextSha : start }],
+              },
+              { sha: fault === "wrong tip" ? thirdSha : mergedSha, parents: [{ sha: intermediate }] },
+            ],
+          }),
+    );
+    const { mergeMethod: _, ...approval } = merge;
+    const rebase = { ...approval, mergeMethod: "rebase" } as const;
+    const result = await h.host.mergePr(rebase);
+    const proof = await h.host.probeMerge(rebase);
+    if (fault === "none") {
+      assert.equal(value(result).firstParentSha, secondSha);
+      assert.ok(proof.ok && proof.result.variant === "present_matching");
+      assert.equal(proof.result.evidence.firstParentSha, secondSha);
+      const unknown = await h.host.probeMerge(approval);
+      assert.equal(unknown.ok, false, "without a method the base is unprovable");
+    } else if (fault === "moved base" || fault === "short chain") {
+      assert.ok(proof.ok && proof.result.variant === "present_conflicting");
+      assert.ok(proof.result.difference.mismatches.some((m) => m.field === "baseSha"));
+      assert.equal(proof.result.evidence.baseSha, fault === "moved base" ? thirdSha : undefined);
+      assert.ok(!result.ok && result.error.kind === "ambiguous");
+    } else {
+      assert.ok(!result.ok && result.error.kind === "ambiguous");
+      assert.equal(proof.ok, false);
+    }
+  });
+}
+
+// Why: even a direct parent proves a rebase only for a one-commit PR.
+test("rebase checks the PR count when the merged commit directly follows the approved base", async () => {
+  const h = seeded();
+  const approval = { ...merge, mergeMethod: "rebase" } as const;
+  assert.equal(value(await h.host.mergePr(approval)).firstParentSha, baseSha);
+  h.overrides.set("GET /pulls/1", () => json({ ...h.pull(1), commits: 2 }));
+  const proof = await h.host.probeMerge(approval);
+  assert.equal(proof.ok && proof.result.variant, "present_conflicting");
+});
+
+// Why: the operation survives footer edits, but only a terminal marker can be excluded from the digest.
+test("locates a moved marker without accepting the edited representation", async () => {
+  const h = open();
+  value(await h.host.openPr(create));
+  const stored = h.pulls.get(1);
+  assert.ok(stored);
+  stored.body = `${stored.body.replace("\n\n", "")}\nfooter`;
+  const probe = await h.host.probePr(create);
+  assert.ok(probe.ok && probe.result.variant === "present_conflicting");
+  assert.ok(probe.result.difference.mismatches.some((m) => m.field === "representationDigest"));
+  stored.head = "renamed";
+  h.refs.set(stored.head, nextSha);
+  const replay = await h.host.openPr(create);
+  assert.ok(!replay.ok && replay.error.kind === "ambiguous");
+  assert.equal(h.pulls.size, 1);
+});
+
+// Why: another repository can use both the same branch name and the same marker.
+test("ignores fork PRs during creation and operation lookup", async () => {
+  const h = open();
+  const fork = {
+    ...seeded().pull(1),
+    number: 2,
+    url: `${root}/pulls/2`,
+    head: { ref: text.head, repo: { full_name: "fork/widget" } },
+  };
+  h.overrides.set("GET /pulls", () => json([fork]));
+  value(await h.host.openPr(create));
+  h.overrides.set("GET /pulls", () => json([{ ...fork, body: h.pull(1).body }, h.pull(1)]));
+  const probe = await h.host.probePr(create);
+  assert.ok(probe.ok && probe.result.variant === "present_matching");
+  assert.equal(probe.result.evidence.prNumber, 1);
+});
+
+// Why: a new PR can shift a row from the end of one page to the beginning of the next.
+test("deduplicates operation matches across pages", async () => {
+  const h = open();
+  value(await h.host.openPr(create));
+  h.overrides.set("GET /pulls", (r) =>
+    new URL(r.url).searchParams.has("page")
+      ? json([h.pull(1)])
+      : Response.json([h.pull(1)], { headers: { link: `<${r.url}&page=2>; rel="next"` } }),
+  );
+  const probe = await h.host.probePr(create);
+  assert.ok(probe.ok && probe.result.variant === "present_matching");
+});
+
+// Why: Actions gates and reruns have more waiting states than the port exposes.
+for (const status of ["waiting", "requested", "pending"]) {
+  test(`reports a ${status} check as pending`, async () => {
+    const h = seeded();
+    h.overrides.set(`GET /commits/${nextSha}/check-runs`, () =>
+      json({
+        total_count: 1,
+        check_runs: [{ ...success, status, conclusion: null, id: 1, head_sha: nextSha, url: `${root}/check-runs/1` }],
+      }),
+    );
+    const checks = value(await h.host.getChecks(repo, nextSha));
+    assert.equal(checks.overall, "pending");
+    assert.equal(checks.entries[0]?.status, "queued");
+  });
+}
+
+// Why: GitHub can canonicalize repository casing in parent URLs.
+test("accepts mixed-case repository names for reviews and both comment kinds", async () => {
+  const h = seeded();
+  const mixed = { owner: "Octo", name: "Widget" };
+  assert.equal(value(await h.host.listPrReviews(mixed, 1)).length, 1);
+  assert.equal(value(await h.host.listPrComments(mixed, 1)).length, 2);
 });

@@ -853,14 +853,16 @@ async function fetchChecksOnHead(
     if (expectedRunsTotal === undefined) expectedRunsTotal = page.total_count;
     else if (expectedRunsTotal !== page.total_count) return unknownFact("upstream_error");
     for (const run of page.check_runs) {
+      if (!record(run)) return unknownFact("upstream_error");
+      const status =
+        run.status === "waiting" || run.status === "requested" || run.status === "pending" ? "queued" : run.status;
       if (
-        !record(run) ||
         !isPositiveInt(run.id) ||
         runIds.has(run.id) ||
         !matchesUrl(run.url, session.repoUrl, `/check-runs/${run.id}`) ||
         run.head_sha !== sha ||
         !isNonEmptyString(run.name) ||
-        (run.status !== "queued" && run.status !== "in_progress" && run.status !== "completed") ||
+        (status !== "queued" && status !== "in_progress" && status !== "completed") ||
         (run.conclusion !== null && !isCheckConclusion(run.conclusion))
       ) {
         return unknownFact("upstream_error");
@@ -870,7 +872,7 @@ async function fetchChecksOnHead(
       entries.push({
         name: run.name,
         kind: "check_run",
-        status: run.status,
+        status,
         conclusion: run.conclusion,
       });
     }
@@ -1208,4 +1210,5 @@ export {
   isTimeout,
   lookupBranchRef,
   matchesFullName,
+  matchesUrl,
 };

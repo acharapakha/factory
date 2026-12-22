@@ -14,6 +14,7 @@ import {
   fetchRepoVisibility,
   is404,
   isPositiveInt,
+  matchesUrl,
   type OpenReadSession,
   parsePr,
   type ReadSession,
@@ -187,7 +188,7 @@ export function provenance(
             !(body === null || typeof body === "string") ||
             !(commit_id === null || sha(commit_id)) ||
             !(timestamp(submitted_at) || (state === "PENDING" && submitted_at === null)) ||
-            (row.pull_request_url !== undefined && row.pull_request_url !== `${s.repoUrl}/pulls/${prNumber}`)
+            (row.pull_request_url !== undefined && !matchesUrl(row.pull_request_url, s.repoUrl, `/pulls/${prNumber}`))
           )
             return;
           return {
@@ -218,7 +219,7 @@ export function provenance(
               typeof row.body !== "string" ||
               !timestamp(row.created_at) ||
               !timestamp(row.updated_at) ||
-              (row[field] !== undefined && row[field] !== s.repoUrl + parent) ||
+              (row[field] !== undefined && !matchesUrl(row[field], s.repoUrl, parent)) ||
               !entity(row, s.repoUrl, `/${path}/comments/${row.id}`)
             )
               return;
