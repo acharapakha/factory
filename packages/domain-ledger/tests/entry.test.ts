@@ -1,0 +1,380 @@
+// Black-box tests for entry validation: every write rule failing alone in order, writer
+// permissions, check binding, owner citations (including _instance machine-scope decisions),
+// verbatim quotes, stale revisions, and valid writes.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { entry } from "@acharapakha/factory-domain-ledger";
+import {
+  CLEAN_LABELS,
+  EVIDENCE_REF,
+  FOREIGN_OWNER_CITATION,
+  INSTANCE_OWNER_CITATION,
+  LATER,
+  makeCheck,
+  OWNER_ACTOR,
+  OWNER_CITATION,
+  PROJECT_ID,
+  RUN_ACTOR,
+  reportedClaim,
+  SERVICE_ACTOR,
+  THIRD_PARTY_CITATION,
+} from "./fixtures.ts";
+
+// Why: rule 1 enforces writer permissions so a run cannot claim verified, owner, or fact, a
+// trusted actor cannot claim owner or suggestion, and a human cannot write an agent basis.
+test("entry rejects disallowed writer kind or basis with basis_not_permitted", () => {
+  const runVerified = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: RUN_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "claim",
+        statement: "I checked it.",
+        basis: { variant: "verified", checkId: "chk-1" },
+        evidence: [{ variant: "object", ref: EVIDENCE_REF }],
+      },
+    },
+    {},
+  );
+  assert.equal(runVerified.ok, false);
+  assert.equal(runVerified.error.rule, "basis_not_permitted");
+
+  const runFact = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: RUN_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "fact",
+        statement: "Fake fact.",
+        factType: "test",
+        subjectId: "ev-1",
+        evidence: [],
+      },
+    },
+    {},
+  );
+  assert.equal(runFact.ok, false);
+  assert.equal(runFact.error.rule, "basis_not_permitted");
+
+  const trustedOwner = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: SERVICE_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "decision",
+        statement: "Service pretending to be owner.",
+        rationale: "None.",
+        basis: { variant: "owner", citationId: OWNER_CITATION.citationId },
+        evidence: [],
+      },
+    },
+    { citations: [OWNER_CITATION] },
+  );
+  assert.equal(trustedOwner.ok, false);
+  assert.equal(trustedOwner.error.rule, "basis_not_permitted");
+
+  const humanReported = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: OWNER_ACTOR,
+      labels: CLEAN_LABELS,
+      body: reportedClaim(),
+    },
+    {},
+  );
+  assert.equal(humanReported.ok, false);
+  assert.equal(humanReported.error.rule, "basis_not_permitted");
+});
+
+// Why: rule 2 requires supporting evidence for reported entries and a non-blank verification plan
+// for unverified entries.
+test("entry rejects reported without evidence and unverified with blank verifyBy", () => {
+  const noEvidence = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: RUN_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "claim",
+        statement: "Tests passed.",
+        basis: { variant: "reported" },
+        evidence: [],
+      },
+    },
+    {},
+  );
+  assert.equal(noEvidence.ok, false);
+  assert.equal(noEvidence.error.rule, "evidence_missing");
+
+  const blankVerifyBy = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: RUN_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "claim",
+        statement: "Might work.",
+        basis: { variant: "unverified", verifyBy: "   " },
+        evidence: [],
+      },
+    },
+    {},
+  );
+  assert.equal(blankVerifyBy.ok, false);
+  assert.equal(blankVerifyBy.error.rule, "verify_by_missing");
+});
+
+// Why: rule 3 requires a verified entry to name an observed trusted check in the same project
+// whose outcome and subject match the follow-up target or an own evidence item.
+test("entry enforces check_not_observed and check_not_bound for verified entries", () => {
+  const missingCheck = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: SERVICE_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "claim",
+        statement: "Verified.",
+        basis: { variant: "verified", checkId: "chk-missing" },
+        evidence: [{ variant: "object", ref: EVIDENCE_REF }],
+      },
+    },
+    {},
+  );
+  assert.equal(missingCheck.ok, false);
+  assert.equal(missingCheck.error.rule, "check_not_observed");
+
+  const wrongSubject = makeCheck({ entryId: "chk-wrong", subjectId: "other-id", outcome: "passed" });
+  const unboundConfirm = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: SERVICE_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "claim",
+        statement: "Confirmed.",
+        basis: { variant: "verified", checkId: wrongSubject.entryId },
+        follows: { entryId: "ev-target", relation: "confirms" },
+        evidence: [],
+      },
+    },
+    {
+      checks: [wrongSubject],
+      target: {
+        entry: { entryId: "ev-target", projectId: PROJECT_ID, position: 1, producer: RUN_ACTOR, body: reportedClaim() },
+        followUps: [],
+      },
+    },
+  );
+  assert.equal(unboundConfirm.ok, false);
+  assert.equal(unboundConfirm.error.rule, "check_not_bound");
+
+  const passedForRefute = makeCheck({ entryId: "chk-pass", subjectId: "ev-target", outcome: "passed" });
+  const wrongOutcomeRefute = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: SERVICE_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "correction",
+        statement: "Refuted.",
+        reason: "Check failed.",
+        basis: { variant: "verified", checkId: passedForRefute.entryId },
+        follows: { entryId: "ev-target", relation: "refutes" },
+        evidence: [],
+      },
+    },
+    {
+      checks: [passedForRefute],
+      target: {
+        entry: { entryId: "ev-target", projectId: PROJECT_ID, position: 1, producer: RUN_ACTOR, body: reportedClaim() },
+        followUps: [],
+      },
+    },
+  );
+  assert.equal(wrongOutcomeRefute.ok, false);
+  assert.equal(wrongOutcomeRefute.error.rule, "check_not_bound");
+
+  const ownCheck = makeCheck({ entryId: "chk-own", subjectId: EVIDENCE_REF.id, outcome: "passed" });
+  const validVerified = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: SERVICE_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "claim",
+        statement: "Verified artifact.",
+        basis: { variant: "verified", checkId: ownCheck.entryId },
+        evidence: [{ variant: "object", ref: EVIDENCE_REF }],
+      },
+    },
+    { checks: [ownCheck] },
+  );
+  assert.ok(validVerified.ok);
+});
+
+// Why: rule 4 requires an owner_verbatim citation in the same project, or in _instance for
+// machine-scope decisions, rejecting third-party or foreign citations.
+test("entry enforces citation_not_owner including _instance for machine-scope decisions", () => {
+  const thirdParty = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: OWNER_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "decision",
+        statement: "Use tracker comment.",
+        rationale: "From issue.",
+        basis: { variant: "owner", citationId: THIRD_PARTY_CITATION.citationId },
+        evidence: [],
+      },
+    },
+    { citations: [THIRD_PARTY_CITATION] },
+  );
+  assert.equal(thirdParty.ok, false);
+  assert.equal(thirdParty.error.rule, "citation_not_owner");
+
+  const foreign = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: OWNER_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "decision",
+        statement: "Foreign decision.",
+        rationale: "Wrong project.",
+        basis: { variant: "owner", citationId: FOREIGN_OWNER_CITATION.citationId },
+        evidence: [],
+      },
+    },
+    { citations: [FOREIGN_OWNER_CITATION] },
+  );
+  assert.equal(foreign.ok, false);
+  assert.equal(foreign.error.rule, "citation_not_owner");
+
+  const machineScopeDecision = entry(
+    {
+      projectId: PROJECT_ID,
+      machineScope: true,
+      producer: OWNER_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "decision",
+        statement: "Enable provider globally.",
+        rationale: "Machine-scope owner choice.",
+        basis: { variant: "owner", citationId: INSTANCE_OWNER_CITATION.citationId },
+        evidence: [{ variant: "citation", citationId: INSTANCE_OWNER_CITATION.citationId }],
+      },
+    },
+    { citations: [INSTANCE_OWNER_CITATION] },
+  );
+  assert.ok(machineScopeDecision.ok);
+});
+
+// Why: rule 5 requires every quote (on an interpretation or a citation evidence item) to appear
+// verbatim in its citation, telling the caller not to rephrase.
+test("entry enforces quote_not_verbatim on interpretations and citation evidence items", () => {
+  const paraphrased = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: RUN_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "interpretation",
+        statement: "Owner wants tests first.",
+        basis: { variant: "reported" },
+        citationId: OWNER_CITATION.citationId,
+        quote: "Ship only after tests pass. Keep exact wording.",
+        evidence: [{ variant: "citation", citationId: OWNER_CITATION.citationId }],
+      },
+    },
+    { citations: [OWNER_CITATION] },
+  );
+  assert.equal(paraphrased.ok, false);
+  assert.equal(paraphrased.error.rule, "quote_not_verbatim");
+  assert.match(paraphrased.error.message, /copy/i);
+
+  const badEvidenceQuote = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: RUN_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "claim",
+        statement: "Owner asked for strict wording.",
+        basis: { variant: "reported" },
+        evidence: [{ variant: "citation", citationId: OWNER_CITATION.citationId, quote: "not in citation" }],
+      },
+    },
+    { citations: [OWNER_CITATION] },
+  );
+  assert.equal(badEvidenceQuote.ok, false);
+  assert.equal(badEvidenceQuote.error.rule, "quote_not_verbatim");
+
+  const exact = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: RUN_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "interpretation",
+        statement: "Owner wants tests first.",
+        basis: { variant: "reported" },
+        citationId: OWNER_CITATION.citationId,
+        quote: "Ship only after tests pass.",
+        evidence: [{ variant: "citation", citationId: OWNER_CITATION.citationId, quote: "Keep the exact wording." }],
+      },
+    },
+    { citations: [OWNER_CITATION] },
+  );
+  assert.ok(exact.ok);
+});
+
+// Why: rule 6 refuses a follow-up whose target is already final with stale_revision naming the
+// current finalizing entry ID, while accepting follow-ups on non-final targets.
+test("entry refuses follow-up on a final target with stale_revision and currentEntryId", () => {
+  const res = entry(
+    {
+      projectId: PROJECT_ID,
+      producer: RUN_ACTOR,
+      labels: CLEAN_LABELS,
+      body: {
+        variant: "correction",
+        statement: "Late replacement.",
+        reason: "Arrived after target was superseded.",
+        basis: { variant: "reported" },
+        follows: { entryId: "ev-target", relation: "replaces" },
+        evidence: [{ variant: "object", ref: EVIDENCE_REF }],
+      },
+    },
+    {
+      target: {
+        entry: {
+          entryId: "ev-target",
+          projectId: PROJECT_ID,
+          position: 1,
+          producer: RUN_ACTOR,
+          body: reportedClaim(),
+        },
+        followUps: [
+          {
+            entryId: "ev-winner",
+            position: 2,
+            observedAt: LATER,
+            relation: "replaces",
+            producer: RUN_ACTOR,
+            basis: { variant: "reported" },
+          },
+        ],
+      },
+    },
+  );
+  assert.equal(res.ok, false);
+  assert.equal(res.error.rule, "stale_revision");
+  assert.equal(res.error.currentEntryId, "ev-winner");
+  assert.equal(res.error.standing, "superseded");
+});
