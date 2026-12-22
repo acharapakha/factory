@@ -1,0 +1,6 @@
+id: flow.poke.v1
+kind: signal
+owner: flow
+callers: [intake.dispatcher]
+receivers: [flow.FlowWorkflow]
+input: urn:fixture:flow:Poke:1

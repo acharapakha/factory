@@ -24,6 +24,7 @@ const RUN: Record<CheckId, (root: string, units: readonly Unit[]) => readonly Fi
     C2: checkParity,
     C3: checkImports,
     C4: checkPurity,
+    C6: checkContracts,
     C7: checkBundles,
     C9: checkDevOnlyDependencies,
     C10: checkProtectedOwners,

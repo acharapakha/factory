@@ -1,0 +1,6 @@
+id: flow.steer.v1
+kind: update
+owner: flow
+callers: [messaging.dispatcher]
+receivers: [flow.FlowWorkflow]
+input: urn:fixture:flow:Nudge:1

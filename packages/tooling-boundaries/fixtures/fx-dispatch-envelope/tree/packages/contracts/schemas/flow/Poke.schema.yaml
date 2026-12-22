@@ -1,0 +1,10 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:fixture:flow:Poke:1
+title: Poke
+description: A generic envelope - any contract name with any payload.
+type: object
+additionalProperties: false
+required: [contract, payload]
+properties:
+  contract: { type: string }
+  payload: { description: The payload of the named contract. }

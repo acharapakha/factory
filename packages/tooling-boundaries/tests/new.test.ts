@@ -59,11 +59,19 @@ const UNITS: readonly { args: readonly string[]; dir: string }[] = [
 // to edit the scaffold by hand before committing.
 test("a scaffolded unit of every kind passes every check untouched", () => {
   withClean((dir) => {
+    // The clean tree has a contracts unit; scaffold a fresh one and give it back the clean tree's declarations.
+    const contracts = join(dir, "packages/contracts");
+    const kept = mkdtempSync(join(tmpdir(), "boundaries-contracts-"));
+    cpSync(contracts, kept, { recursive: true });
+    rmSync(contracts, { recursive: true });
     for (const unit of UNITS) {
       const run = boundaries("new", ...unit.args, "--purpose", "A test unit.", "--root", dir);
       assert.equal(run.status, 0, `${unit.args.join(" ")}: ${run.stderr}`);
       assert.match(run.stdout, new RegExp(`^created ${unit.dir}$`, "m"));
     }
+    for (const folder of ["temporal", "schemas"])
+      cpSync(join(kept, folder), join(contracts, folder), { recursive: true });
+    rmSync(kept, { recursive: true });
     const check = boundaries("check", "--root", dir);
     assert.match(check.stdout, /^boundaries passed: C1 passed \(\d+ units\)(, C\d+ passed \(\d+ units\))+\n$/);
     assert.equal(check.status, 0);
