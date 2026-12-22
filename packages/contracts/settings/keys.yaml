@@ -551,6 +551,24 @@ keys:
     machine_settable: true
     widen_gate: none
     apply: { tighten: next_turn, loosen: next_session }
+  - key: session.skills
+    group: work
+    type: { set: { ref: urn:factory:common:Id:1 } }
+    default_source: pack
+    merge: set_union_minus_deny
+    max_layer: stage
+    machine_settable: true
+    widen_gate: none
+    apply: next_session
+  - key: session.tools
+    group: policy
+    type: { set: { string: { pattern: "^[a-z][a-z0-9_]{0,63}$" } } }
+    default_source: pack
+    merge: set_union_minus_deny
+    max_layer: stage
+    machine_settable: false
+    widen_gate: t3
+    apply: next_session
   - key: check_in.triggers
     group: work
     type:

@@ -1,0 +1,17 @@
+id: session.readJournal.v1
+kind: activity
+execution: host
+owner: session
+callers:
+  - session.RunWorkflow
+  - recovery.ReconcileWorkflow
+input: urn:factory:session:JournalRequest:1
+output: urn:factory:session:JournalRef:1
+identity: none
+authority: workflowControl
+evidence: []
+failures:
+  - invalid_request
+  - transcript_expired
+lifecycle: draft
+version: 1.0.0

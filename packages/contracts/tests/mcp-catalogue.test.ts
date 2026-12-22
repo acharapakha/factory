@@ -19,7 +19,7 @@ function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
 /** A copy of what the tools check reads, to break without touching the real tree. */
 function copyOfPackage(): string {
   const dir = mkdtempSync(join(tmpdir(), "contracts-tools-"));
-  for (const part of ["package.json", "schemas", "settings", "generated", "events", "mcp", "documents"]) {
+  for (const part of ["package.json", "schemas", "settings", "generated", "events", "mcp", "temporal", "documents"]) {
     cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
   }
   return dir;
@@ -106,6 +106,17 @@ test("serving a tool whose input holds an authority field fails the tools check"
   const r = withTools("  - name: record_evidence\n    pending: true\n", "  - name: record_evidence\n");
   assert.equal(r.code, 1);
   assert.deepEqual(r.found, ["input-authority mcp/tools.yaml"]);
+});
+
+// Why: callers reference stored project objects through InputRef so the host resolves projectId and labels
+// itself; serving a tool whose input is InputRef must pass input-authority and the rest of the tools check.
+test("serving a tool whose input is InputRef passes the tools check", () => {
+  const r = withTools(
+    "  - name: evidence_read\n    pending: true\n    version: 1.0.0\n    inputSchemaId: urn:factory:tools:EvidenceReadInput:1\n    outputSchemaId: urn:factory:tools:EvidenceView:1\n",
+    "  - name: evidence_read\n    version: 1.0.0\n    inputSchemaId: urn:factory:common:InputRef:1\n    outputSchemaId: urn:factory:evidence:EvidenceAcceptance:1\n",
+  );
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.found, []);
 });
 
 // Why: an input can admit an authority field without naming it: here through a map whose key pattern matches

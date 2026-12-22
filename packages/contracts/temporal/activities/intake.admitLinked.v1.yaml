@@ -1,0 +1,18 @@
+id: intake.admitLinked.v1
+kind: activity
+execution: control
+owner: intake
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:intake:LinkedIntakeRequest:1
+output: urn:factory:intake:AdmissionResult:1
+identity: requestIdentity
+authority: workflowControl
+evidence:
+  - LinkedItemAdmitted
+failures:
+  - invalid_request
+  - IDEMPOTENCY_CONFLICT
+  - access_denied
+lifecycle: draft
+version: 1.0.0

@@ -279,6 +279,12 @@ importers:
 
   packages/kernel: {}
 
+  packages/platform-agents-layout:
+    dependencies:
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
+
   packages/platform-db: {}
 
   packages/platform-fault-hook: {}
@@ -299,6 +305,9 @@ importers:
       '@acharapakha/factory-platform-fault-hook':
         specifier: workspace:*
         version: link:../platform-fault-hook
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
 
   packages/tooling-boundaries:
     dependencies:

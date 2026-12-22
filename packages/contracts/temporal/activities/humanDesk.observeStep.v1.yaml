@@ -1,0 +1,17 @@
+id: humanDesk.observeStep.v1
+kind: activity
+execution: control
+owner: human-desk
+callers:
+  - humanDesk.HumanStepWorkflow
+input: urn:factory:human-desk:HumanStepObservationRequest:1
+output: urn:factory:human-desk:ExternalObservation:1
+identity: stepKey
+authority: workflowControl
+evidence:
+  - ExternalObserved
+failures:
+  - invalid_request
+  - access_denied
+lifecycle: draft
+version: 1.0.0

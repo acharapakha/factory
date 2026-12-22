@@ -1,0 +1,14 @@
+id: releases.exposureChanged.v1
+kind: signal
+owner: promotion
+callers:
+  - promotion.dispatcher
+receivers:
+  - promotion.PromotionWorkflow
+input: urn:factory:releases:ExposureChanged:1
+identity: none
+authority: authenticatedDispatcher
+evidence: []
+failures: []
+lifecycle: draft
+version: 1.0.0
