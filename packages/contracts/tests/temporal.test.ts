@@ -48,7 +48,17 @@ function isRecord(v: unknown): v is Readonly<Record<string, unknown>> {
 /** A copy of the package files the temporal and freshness checks read. */
 function copyOfPackage(): string {
   const dir = mkdtempSync(join(tmpdir(), "contracts-temporal-"));
-  for (const part of ["package.json", "schemas", "settings", "generated", "events", "mcp", "temporal", "documents"]) {
+  for (const part of [
+    "package.json",
+    "schemas",
+    "settings",
+    "generated",
+    "events",
+    "mcp",
+    "http",
+    "temporal",
+    "documents",
+  ]) {
     cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
   }
   return dir;
