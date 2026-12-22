@@ -1,0 +1,7 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:t:MachineShape:1
+description: A machine shape that carries a content envelope.
+type: object
+additionalProperties: false
+properties:
+  body: { x-factory-generic: { of: Content, arg: "urn:factory:t:Arg:1" } }

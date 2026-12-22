@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import type { Finding } from "./checks.ts";
+import { contentFreeMachine } from "./machine.ts";
 import { type Authored, isObject, type JsonObject, loadSchemas, parseId, subschemas } from "./schemas.ts";
 import { settingsIds } from "./settings-ids.ts";
 
@@ -484,6 +485,7 @@ export function lintSchemas(schemas: readonly Authored[], external: ReadonlySet<
       }
     }
   }
+  findings.push(...contentFreeMachine(schemas));
   return findings;
 }
 

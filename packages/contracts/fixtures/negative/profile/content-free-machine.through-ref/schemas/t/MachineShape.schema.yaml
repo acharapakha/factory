@@ -1,0 +1,9 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:t:MachineShape:1
+description: A machine shape whose nested shape carries labels.
+type: object
+additionalProperties: false
+properties:
+  inner:
+    type: array
+    items: { $ref: "urn:factory:t:Inner:1" }

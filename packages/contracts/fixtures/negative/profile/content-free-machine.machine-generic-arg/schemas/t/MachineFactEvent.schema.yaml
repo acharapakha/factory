@@ -1,0 +1,9 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:t:MachineFactEvent:1
+description: A content-free machine template.
+type: object
+additionalProperties: false
+required: [eventId, data]
+properties:
+  eventId: { type: string, pattern: "^[a-z]+$" }
+  data: { x-factory-param: true }

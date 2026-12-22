@@ -1,0 +1,7 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:t:Shape:1
+description: Instantiates the machine template over a shape with labels.
+type: object
+additionalProperties: false
+properties:
+  event: { x-factory-generic: { of: MachineFactEvent, arg: "urn:factory:t:Body:1" } }
