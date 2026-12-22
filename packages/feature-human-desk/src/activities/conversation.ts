@@ -64,7 +64,7 @@ export interface DeskResult {
   readonly draft?: ValidatedDraft;
 }
 
-type Waiting = Briefed & {
+type Waiting = Omit<Briefed, "budgetDue"> & {
   readonly tag: "waiting";
   readonly liveDue: number;
   readonly remaining: number;
@@ -114,39 +114,6 @@ export type DeskEffect =
   | { readonly type: "publish_progress"; readonly at: number; readonly summary: DeskSummary }
   | { readonly type: "publish_result"; readonly result: DeskResult }
   | { readonly type: "request_admission" | "compose_final" | "release" };
-
-const transitions: Record<DeskState["tag"], readonly DeskEvent["type"][]> = {
-  new: ["accepted"],
-  briefing: ["briefing_ready", "briefing_failed", "runtime_unavailable", "budget_elapsed"],
-  requesting: ["admitted", "runtime_unavailable", "budget_elapsed"],
-  composing_initial: [
-    "interpretation_ready",
-    "interpretation_failed",
-    "runtime_unavailable",
-    "budget_elapsed",
-    "batch_committed",
-    "batch_refused",
-  ],
-  waiting: [
-    "message_committed",
-    "delivery_failed",
-    "redirected",
-    "live_window_elapsed",
-    "all_recipients_terminal",
-    "runtime_unavailable",
-  ],
-  composing_final: [
-    "interpretation_ready",
-    "interpretation_failed",
-    "runtime_unavailable",
-    "budget_elapsed",
-    "batch_committed",
-    "batch_refused",
-  ],
-  answered: [],
-  unavailable: [],
-  cancelled: [],
-};
 
 const next = (state: DeskState, effects: readonly DeskEffect[] = []) => ok({ state, effects });
 const reject = (state: DeskState, event: DeskEvent) => err({ rejected: "invalid_transition" as const, state, event });
@@ -246,7 +213,12 @@ function recordRecipient(
       break;
     case "redirected": {
       const { successor } = event;
-      if (successor !== undefined && !validDestination(successor)) return reject(state, event);
+      if (
+        successor !== undefined &&
+        (!validDestination(successor) ||
+          (successor.assignmentId === target.assignmentId && successor.runId === target.runId))
+      )
+        return reject(state, event);
       // A replacement may retain the assignment but must be a new run. Do not
       // bind another recipient's assignment or follow a run twice.
       const seen =
@@ -314,31 +286,31 @@ export function deskTransition(state: DeskState, event: DeskEvent, canDisclose: 
   if (canDisclose !== true || type === "cancelled" || type === "grant_lost") {
     return next({ tag: "cancelled" }, [{ type: "release" }]);
   }
-  if (at < state.at || !transitions[state.tag].includes(type)) return reject(state, event);
+  if (at < state.at) return reject(state, event);
 
-  if (state.tag === "waiting") {
-    if (type === "live_window_elapsed" || type === "all_recipients_terminal") return resume(state, event);
-    if (at >= state.liveDue) return reject(state, event);
-    if (type === "runtime_unavailable") return finish(state.summary, state.recipients);
-    if (type === "message_committed" || type === "delivery_failed" || type === "redirected") {
-      return recordRecipient(state, event);
-    }
-    return reject(state, event);
+  const summary = state.tag === "briefing" ? undefined : state.summary;
+  const recipients = state.tag === "composing_final" || state.tag === "waiting" ? state.recipients : [];
+  if (state.tag !== "waiting" && at >= state.budgetDue) {
+    const lateBatch =
+      type === "batch_committed" && (state.tag === "composing_initial" || state.tag === "composing_final");
+    return type === "budget_elapsed" || lateBatch ? finish(summary, recipients) : reject(state, event);
+  }
+  if (type === "runtime_unavailable") {
+    return state.tag === "waiting" && at >= state.liveDue ? reject(state, event) : finish(summary, recipients);
   }
 
-  const summary = "summary" in state ? state.summary : undefined;
-  const recipients = state.tag === "composing_final" ? state.recipients : [];
-  if (type === "budget_elapsed") {
-    return at >= state.budgetDue ? finish(summary, recipients) : reject(state, event);
-  }
-  if (at >= state.budgetDue) {
-    return type === "batch_committed" ? finish(summary, recipients) : reject(state, event);
-  }
+  switch (state.tag) {
+    case "waiting":
+      if (type === "live_window_elapsed" || type === "all_recipients_terminal") return resume(state, event);
+      if (at >= state.liveDue) return reject(state, event);
+      if (type === "message_committed" || type === "delivery_failed" || type === "redirected") {
+        return recordRecipient(state, event);
+      }
+      return reject(state, event);
 
-  switch (type) {
-    case "briefing_failed":
-      return finish(undefined, [], undefined, "briefing_unavailable");
-    case "briefing_ready": {
+    case "briefing": {
+      if (type === "briefing_failed") return finish(undefined, [], undefined, "briefing_unavailable");
+      if (type !== "briefing_ready") return reject(state, event);
       const { status, context, history, reviewedThrough } = event;
       const facts = {
         ...(status === undefined ? {} : { status }),
@@ -371,29 +343,28 @@ export function deskTransition(state: DeskState, event: DeskEvent, canDisclose: 
         effects,
       );
     }
-    case "admitted":
-      return state.tag === "requesting" ? next({ ...state, tag: "composing_initial", at }) : reject(state, event);
-    case "runtime_unavailable":
-    case "interpretation_failed":
-    case "batch_refused":
-      return finish(summary, recipients);
-    case "batch_committed": {
-      if (state.tag !== "composing_initial" || state.checksEnabled !== true || event.recipients.length === 0) {
-        return finish(summary, recipients);
+    case "requesting":
+      return type === "admitted" ? next({ ...state, tag: "composing_initial", at }) : reject(state, event);
+    case "composing_initial":
+    case "composing_final": {
+      if (type === "interpretation_failed" || type === "batch_refused") return finish(summary, recipients);
+      if (type === "batch_committed") {
+        if (state.tag !== "composing_initial" || state.checksEnabled !== true) {
+          return finish(summary, recipients);
+        }
+        const liveDue = at + state.liveWindowMs;
+        if (!validBatch(event.recipients) || !time(liveDue)) return finish(summary);
+        const { budgetDue, ...paused } = state;
+        return next({
+          ...paused,
+          tag: "waiting",
+          at,
+          liveDue,
+          remaining: budgetDue - at,
+          recipients: event.recipients.map((recipient) => ({ ...recipient, visited: [recipient] })),
+        });
       }
-      const liveDue = at + state.liveWindowMs;
-      if (!validBatch(event.recipients) || !time(liveDue)) return finish(summary);
-      return next({
-        ...state,
-        tag: "waiting",
-        at,
-        liveDue,
-        remaining: state.budgetDue - at,
-        recipients: event.recipients.map((recipient) => ({ ...recipient, visited: [recipient] })),
-      });
-    }
-    case "interpretation_ready": {
-      if (state.tag !== "composing_initial" && state.tag !== "composing_final") return reject(state, event);
+      if (type !== "interpretation_ready") return reject(state, event);
       const claims = validateInterpretation(
         state.scope,
         state.facts.context,
@@ -417,7 +388,5 @@ export function deskTransition(state: DeskState, event: DeskEvent, canDisclose: 
         ? finish(summary, recipients, { claims: claims.value, draft: draft.value })
         : finish(summary, recipients);
     }
-    default:
-      return reject(state, event);
   }
 }

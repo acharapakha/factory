@@ -63,12 +63,19 @@ const context: WorkContext = {
   transcriptAvailability: [{ sessionId: "session", status: "expired", expiredAt: "2026-01-02T03:04:05.000Z" }],
   labels,
 };
-const status: WorkStatus = {
+const unknownStatus: WorkStatus = {
   projectId: scope.projectId,
   itemId: scope.itemId,
-  status: "delivered",
-  tasks: { variant: "known", items: [], omitted: 0 },
+  status: "unknown",
+  tasks: { variant: "unknown" },
   openSteers: { variant: "unknown" },
+  spend: { variant: "unknown" },
+};
+const status: WorkStatus = {
+  ...unknownStatus,
+  status: "delivered",
+  revision: "revision",
+  tasks: { variant: "known", items: [], omitted: 0 },
 };
 const recipients = [
   {
@@ -152,8 +159,8 @@ function brief(checksEnabled = true) {
 function composing(checksEnabled = true) {
   return advance(brief(checksEnabled), { type: "admitted", at: 15 }).state;
 }
-function waiting() {
-  return advance(composing(), { type: "batch_committed", at: 20, recipients }).state;
+function waiting(batch = recipients) {
+  return advance(composing(), { type: "batch_committed", at: 20, recipients: batch }).state;
 }
 
 test("answers a closed item with stored facts when neither interpretation nor a live check was requested", () => {
@@ -205,7 +212,9 @@ test("the active deadline wins over a batch committed exactly at the deadline", 
 });
 
 test("a full live window freezes only pre-cutoff replies and preserves the remaining active time", () => {
-  const received = advance(waiting(), { type: "message_committed", at: 59, message: message("status") }).state;
+  const paused = waiting();
+  assert.equal("budgetDue" in paused, false);
+  const received = advance(paused, { type: "message_committed", at: 59, message: message("status") }).state;
   assert.equal(
     deskTransition(
       received,
@@ -249,7 +258,8 @@ test("an early all-terminal wait resumes at the last committed terminal time eve
 });
 
 test("an acknowledgement is not status, and a forged assignment or correlation cannot satisfy a wait", () => {
-  const { state } = advance(waiting(), { type: "message_committed", at: 22, message: message("ack") });
+  const single = waiting(recipients.slice(0, 1));
+  const { state } = advance(single, { type: "message_committed", at: 22, message: message("ack") });
   assert.equal(deskTransition(state, { type: "all_recipients_terminal", at: 22 }, true).ok, false);
   for (const forged of [
     message("status", "run-a", "other"),
@@ -258,27 +268,33 @@ test("an acknowledgement is not status, and a forged assignment or correlation c
   ]) {
     assert.equal(deskTransition(state, { type: "message_committed", at: 23, message: forged }, true).ok, false);
   }
+  const replied = advance(state, { type: "message_committed", at: 23, message: message("status") }).state;
+  assert.equal(advance(replied, { type: "all_recipients_terminal", at: 23 }).state.tag, "composing_final");
 });
 
 test("an authorized redirect moves the reply binding and cannot revisit a prior run", () => {
-  const redirected = advance(waiting(), {
+  const redirect = {
     type: "redirected",
     at: 22,
     requestRef: "request-a",
     successor: { assignmentId: assignmentId("assignment-next"), runId: runId("run-next") },
-  }).state;
+  } satisfies DeskEvent;
+  const redirected = advance(waiting(), redirect).state;
+  const replay = deskTransition(redirected, redirect, true);
+  assert.ok(!replay.ok);
+  assert.equal(replay.error.rejected, "invalid_transition");
+  assert.equal(replay.error.state, redirected);
   assert.equal(
     deskTransition(redirected, { type: "message_committed", at: 23, message: message("status") }, true).ok,
     false,
   );
-  assert.equal(
-    advance(redirected, {
-      type: "message_committed",
-      at: 23,
-      message: message("status", "run-next", "assignment-next"),
-    }).state.tag,
-    "waiting",
-  );
+  const reply = advance(redirected, {
+    type: "message_committed",
+    at: 23,
+    message: message("status", "run-next", "assignment-next"),
+  }).state;
+  assert.equal(reply.tag, "waiting");
+  assert.equal(reply.recipients[0]?.outcome?.type, "replied");
   const { state } = advance(redirected, {
     type: "redirected",
     at: 23,
@@ -308,10 +324,27 @@ test("grant loss at publication and explicit cancellation both release without d
 });
 
 test("the summary retains explicit coverage and publishes check-ins only as references", () => {
-  const result = buildDeskSummary(scope, { status, context });
+  const tasks = {
+    variant: "known",
+    items: Array.from({ length: 200 }, (_, i) => ({ assignmentId: assignmentId(`assignment-${i}`), state: "done" })),
+    omitted: 2,
+  } satisfies WorkStatus["tasks"];
+  const omitted = [
+    { section: "decisions", count: 3 },
+    { section: "latestSummary", count: 2 },
+    { section: "timeline", count: 7 },
+    { section: "superseded", count: 1 },
+  ];
+  const result = buildDeskSummary(scope, {
+    status: { ...status, tasks },
+    context: { ...context, omitted, decisions: [ref] },
+  });
   assert.ok(result.ok);
   assert.equal(result.value.checkState, "stored_only");
-  assert.deepEqual(result.value.status?.tasks, status.tasks);
+  assert.deepEqual(result.value.status?.tasks, tasks);
+  assert.ok(result.value.gaps.includes("Additional visible tasks are omitted (2)."));
+  for (const { section, count } of omitted)
+    assert.ok(result.value.gaps.includes(`Omitted from ${section} (${count}).`));
   assert.deepEqual(result.value.context?.checkIns, [ref]);
   assert.deepEqual(result.value.context?.summaryRefs, context.summaryRefs);
   assert.deepEqual(result.value.context?.transcriptAvailability, context.transcriptAvailability);
@@ -321,21 +354,131 @@ test("the summary retains explicit coverage and publishes check-ins only as refe
   assert.ok(!result.value.gaps.includes("Task coverage is unavailable."));
 });
 
-test("the summary explicitly describes known omissions without treating them as empty", () => {
-  const result = buildDeskSummary(scope, {
-    status: { ...status, tasks: { variant: "known", items: [], omitted: 2 } },
+const emptyContext: WorkContext = {
+  ...context,
+  status: "unknown",
+  depth: "summary",
+  summaryRefs: [],
+  checkIns: [],
+  transcriptAvailability: [],
+};
+
+for (const depth of ["summary", "decisions", "full"] as const) {
+  test(`the ${depth} briefing distinguishes unloaded sections from loaded empty lists`, () => {
+    const result = buildDeskSummary(scope, { context: { ...emptyContext, depth, humanSteps: [ref] } });
+    assert.ok(result.ok);
+    const { context: view, gaps } = result.value;
+    assert.ok(view);
+    assert.deepEqual(view.humanSteps, [ref]);
+    const fullOnly = ["summaryRefs", "transcriptAvailability", "checkIns"] as const;
+    const decisionsOnly = ["artifactRefs", "pullRequestRefs", "decisions"] as const;
+    for (const field of fullOnly) assert.deepEqual(view[field], depth === "full" ? [] : undefined, field);
+    for (const field of decisionsOnly) assert.deepEqual(view[field], depth === "summary" ? undefined : [], field);
+    const unloaded = [
+      ...(depth === "full" ? [] : [...fullOnly, "sessionRefs", "timelineRefs"]),
+      ...(depth === "summary" ? [...decisionsOnly, "adrRefs", "knowledgeRefs", "closed human steps"] : []),
+    ];
+    assert.deepEqual(
+      gaps.filter((gap) => gap.startsWith("Not loaded")).sort(),
+      unloaded.map((name) => `Not loaded at ${depth} depth (${name}).`).sort(),
+    );
   });
-  assert.ok(result.ok);
-  assert.ok(result.value.gaps.includes("Additional visible tasks are omitted (2)."));
+}
+
+test("an unknown briefing without stored evidence requests admission instead of answering", () => {
+  const facts = { status: unknownStatus, context: emptyContext };
+  const summary = buildDeskSummary(scope, facts);
+  assert.ok(summary.ok);
+  assert.equal(summary.value.checkState, "unavailable");
+  const result = advance(begin(), {
+    type: "briefing_ready",
+    at: 12,
+    ...facts,
+    needsInterpretation: false,
+    requestsLiveCheck: false,
+  });
+  assert.equal(result.state.tag, "requesting");
+  assert.deepEqual(result.effects, [{ type: "request_admission" }]);
+  const partial = buildDeskSummary(scope, { context: { ...emptyContext, decisions: [ref] } });
+  assert.ok(partial.ok);
+  assert.equal(partial.value.checkState, "stored_only");
+  assert.deepEqual(partial.value.context?.decisions, [ref]);
+});
+
+test("only complete, directly measured item spend supports a stored answer", () => {
+  const total = { total: { currency: "USD", amount: "5.00" }, measurementQuality: "measured" } as const;
+  const quantity = { unit: "tokens", quantity: 3, measurementQuality: "estimated" } as const;
+  const own = {
+    projectId: scope.projectId,
+    rootItemId: scope.itemId,
+    scope: "own",
+    asOfCursor: "cursor",
+    includedItemIds: [scope.itemId],
+    byItem: [],
+    totalsByCurrency: [total],
+    quantitiesByUnit: [],
+    estimatedComponents: [],
+    unavailableComponents: [],
+    completeness: "complete",
+    gaps: [],
+    evidenceRefs: [],
+  } satisfies NonNullable<WorkContext["spend"]>;
+  const variants: NonNullable<WorkContext["spend"]>[] = [
+    own,
+    { ...own, scope: "chain", includedItemIds: [scope.itemId, itemId("child")] },
+    { ...own, estimatedComponents: [{ itemId: scope.itemId, usageId: "usage" }] },
+    { ...own, quantitiesByUnit: [quantity] },
+    { ...own, byItem: [{ itemId: scope.itemId, totalsByCurrency: [total], quantitiesByUnit: [quantity] }] },
+    { ...own, completeness: "incomplete", gaps: ["hidden_members"] },
+    { ...own, totalsByCurrency: [{ ...total, measurementQuality: "reported" }] },
+  ];
+  for (const spend of variants) {
+    const result = buildDeskSummary(scope, { status: unknownStatus, context: { ...emptyContext, spend } });
+    assert.ok(result.ok);
+    const { context: view, gaps, checkState } = result.value;
+    assert.deepEqual(view?.spend, spend === own ? own : undefined);
+    assert.equal(gaps.includes("Measured spend is unavailable."), spend !== own);
+    assert.equal(checkState, spend === own ? "stored_only" : "unavailable");
+  }
+});
+
+test("status revision and steer sequences must match the reviewed view", () => {
+  const { revision, ...withoutRevision } = status;
+  const steer = { messageId: "first", sequence: 2, createdAt: "2026-01-02T03:04:05.000Z" };
+  const openSteers = {
+    variant: "known",
+    reviewedThrough: 2,
+    items: [steer],
+    omitted: 0,
+  } satisfies WorkStatus["openSteers"];
+  const reviewed = { ...status, openSteers };
+  assert.ok(buildDeskSummary(scope, { status: reviewed }).ok);
+  for (const invalid of [
+    withoutRevision,
+    { ...unknownStatus, revision: "unexpected" },
+    { ...status, openSteers: { ...openSteers, reviewedThrough: 1 } },
+    { ...status, openSteers: { ...openSteers, items: [steer, { ...steer, messageId: "second" }] } },
+  ])
+    assert.equal(buildDeskSummary(scope, { status: invalid }).ok, false);
+});
+
+test("known zero spend and the last transition time are independent stored facts", () => {
+  const zero = buildDeskSummary(scope, {
+    status: { ...unknownStatus, spend: { variant: "known", totalsByCurrency: [] } },
+  });
+  assert.ok(zero.ok);
+  assert.equal(zero.value.checkState, "stored_only");
+  assert.ok(!zero.value.gaps.includes("Measured spend is unavailable."));
+  const dated = buildDeskSummary(scope, { status: { ...unknownStatus, lastTransitionAt: "2026-01-02T03:04:05.000Z" } });
+  assert.ok(dated.ok);
+  assert.equal(dated.value.checkState, "stored_only");
 });
 
 test("unknown or absent snapshots are unavailable and foreign snapshots are rejected", () => {
   const empty = buildDeskSummary(scope, {});
   assert.ok(empty.ok);
   assert.equal(empty.value.checkState, "unavailable");
-  const unknown = buildDeskSummary(scope, {
-    status: { ...status, status: "unknown", tasks: { variant: "unknown" } },
-  });
+  const unknown = buildDeskSummary(scope, { status: unknownStatus });
   assert.ok(unknown.ok);
   assert.equal(unknown.value.checkState, "unavailable");
   assert.equal(buildDeskSummary(scope, { status: { ...status, itemId: itemId("other") } }).ok, false);
@@ -376,7 +519,7 @@ test("a full briefing can support a verified fact while a check-in remains refer
 test("model output cannot invent references, factual text, verification or executable authority", () => {
   for (const output of [
     { selections: ["foreign"] },
-    { selections: ["check-in"] },
+    { selections: [{ id: "reply", text: "Invented." }] },
     { selections: ["reply"], action: "approve" },
     {
       selections: ["reply"],
@@ -416,31 +559,35 @@ const basis = {
 };
 const proposed = { text: "Rerun the checks.", quote: "rerun the checks" };
 
-test("a draft derives its scope and review watermark from the pinned basis", () => {
-  const result = validateDraft({ ...scope, runId: runId("run-a") }, basis, proposed);
-  assert.ok(result.ok);
-  assert.equal(result.value.body.state, "drafted");
-  assert.deepEqual(result.value.body.target, { variant: "run", runId: "run-a" });
-  assert.equal(result.value.body.reviewedThrough, 4);
-  assert.equal(result.value.body.citationRef, "citation");
+test("malformed Unicode cannot appear in hypotheses or drafts", () => {
+  const text = "bad\uD800text";
+  const hypothesis = { text, sourceRefs: [], verifyBy: "Check." };
+  assert.deepEqual(
+    [
+      validateInterpretation(scope, context, [], { selections: [], hypotheses: [hypothesis] }).ok,
+      validateDraft({ ...scope, runId: basis.thread.runId }, basis, { ...proposed, text }).ok,
+    ],
+    [false, false],
+  );
 });
 
 test("a draft rejects forged text, authority, and foreign citations", () => {
+  const target = { ...scope, runId: basis.thread.runId };
   for (const output of [
     { ...proposed, quote: "stop" },
-    { ...proposed, target: { variant: "item" } },
     { ...proposed, state: "confirmed" },
   ]) {
-    assert.equal(validateDraft({ ...scope, runId: runId("run-a") }, basis, output).ok, false);
+    assert.equal(validateDraft(target, basis, output).ok, false);
   }
-  assert.equal(
-    validateDraft(
-      { ...scope, runId: runId("run-a") },
-      { ...basis, citation: { ...citation, itemId: itemId("other") } },
-      proposed,
-    ).ok,
-    false,
-  );
+  for (const source of [
+    { ...citation, itemId: itemId("other") },
+    {
+      ...citation,
+      kind: "quoted_third_party" as const,
+      labels: { ...labels, untrusted: true, uSources: ["provenance"] },
+    },
+  ])
+    assert.equal(validateDraft(target, { ...basis, citation: source }, proposed).ok, false);
 });
 
 test("only a prompt explicitly requesting a steer draft can produce one", () => {
@@ -474,6 +621,14 @@ test("only a prompt explicitly requesting a steer draft can produce one", () => 
     }).state;
     assert.equal(result.tag, "answered");
     if (result.tag !== "answered") assert.fail("expected answer");
-    assert.equal(result.result.draft?.body.state, intent === "question" ? undefined : "drafted");
+    const draft = result.result.draft?.body;
+    if (intent === "question") assert.equal(draft, undefined);
+    else {
+      assert.equal(draft?.state, "drafted");
+      assert.deepEqual(draft.target, { variant: "run", runId: "run-a" });
+      assert.equal(draft.reviewedThrough, 4);
+      assert.equal(draft.citationRef, "citation");
+      assert.equal(draft.baseRevision, "revision");
+    }
   }
 });

@@ -32,6 +32,7 @@ function usableText(value: unknown): value is string {
   // Permit ordinary multiline prose and reject terminal escape and direction controls.
   return (
     typeof value === "string" &&
+    value.isWellFormed() &&
     value.trim().length > 0 &&
     ![...value].some((character) => {
       const code = character.codePointAt(0) ?? 0;
