@@ -34,7 +34,6 @@ export {
 export {
   applyProviderHealthEvents,
   createProviderHealth,
-  deriveProviderHealthTag,
   type ProviderHealthEffect,
   type ProviderHealthEvent,
   type ProviderHealthFacts,

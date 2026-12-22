@@ -48,8 +48,8 @@ const revoke = (authRevision: number, live = true): Event => ({
 });
 const incident = { ...subject, incidentId: "primary", incidentGeneration: 1 };
 const outage = { type: "circuit_open", ...incident } as const;
-const probe = { type: "probe_succeeded", ...incident } as const;
-const ramp = { type: "ramp_passed", ...incident } as const;
+const probe = { type: "probe_succeeded", recoveryAttempt: 1, ...incident } as const;
+const ramp = { type: "ramp_passed", recoveryAttempt: 1, ...incident } as const;
 const drift = { type: "drift_correlated", ...a, ...incident } as const;
 const incompatible = { type: "cli_changed_self_test_failed", ...a, ...incident } as const;
 const fix = { type: "adapter_or_pin_promoted_self_test_passed", ...a, ...incident } as const;
@@ -121,7 +121,7 @@ const regressions: Record<string, () => void> = {
     "disabled",
     ...healthy,
     fail(2),
-    { ...fail(3), probe: "readable_compensated" },
+    { ...a, type: "cred_probe_passed", probeGeneration: 2, probe: "readable_compensated" },
     grant(1),
   ),
   "setting revocation then live revocation then failure": effects(
@@ -174,10 +174,12 @@ const regressions: Record<string, () => void> = {
     probeGeneration: 1,
     probe: "isolated",
   }),
-  "stale completion cannot consume fencing": effects(["withdraw_selection", "fence_affected_runs"], ...readable, [
-    revoke(2),
-    { type: "cred_probe_passed", ...a, tuple: b.tuple, probeGeneration: 1, probe: "isolated" },
-  ]),
+  "stale completion cannot consume fencing": effects(
+    ["withdraw_selection", "fence_affected_runs"],
+    ...readable,
+    register(b),
+    [revoke(2), { type: "cred_probe_passed", ...a, probeGeneration: 1, probe: "isolated" }],
+  ),
   "new registration keeps live sessions": effects(
     ["withdraw_selection", "fence_affected_runs"],
     ...readable,
@@ -326,7 +328,7 @@ test("each problem needs its own recovery even across a replacement and a failed
   assert.equal(run(...series).state.tag, "degraded_behaviour");
   series.push({ ...evaluate, ...b });
   assert.equal(run(...series).state.tag, "down");
-  series.push({ ...probe, incidentGeneration: 2 }, { ...ramp, incidentGeneration: 2 });
+  series.push({ ...probe, recoveryAttempt: 2 }, { ...ramp, recoveryAttempt: 2 });
   assert.equal(run(...series).state.tag, "rate_limited");
   assert.equal(run(...series, { ...reset, windowId: "account/week" }).state.tag, "healthy");
 });
@@ -405,6 +407,7 @@ test("seeded walk requires every current proof, including simultaneous problems 
     let readableProof = false;
     const owed = new Map<string, Event[]>();
     const delayed: Event[] = [];
+    const outages = new Map<string, number>();
     function deliver(e: Event) {
       const result = applyProviderHealthEvents(state, [e]);
       assert.ok(result.ok, JSON.stringify(e));
@@ -424,6 +427,12 @@ test("seeded walk requires every current proof, including simultaneous problems 
       const queue = owed.get(key);
       const answer = queue?.shift();
       assert.ok(answer && queue);
+      if (answer.type === "ramp_passed" && pick(["pass", "fail"]) === "fail") {
+        const retry = { ...answer, recoveryAttempt: answer.recoveryAttempt + 1 };
+        requireProof(key, { ...retry, type: "probe_succeeded" }, retry);
+        delayed.push(answer);
+        return deliver({ ...answer, type: "probe_failed" });
+      }
       if (!queue.length) owed.delete(key);
       if (answer.type === "cred_probe_passed") readableProof = answer.probe === "readable_compensated";
       if (answer.type === "adapter_or_pin_promoted_self_test_passed") owed.delete("self");
@@ -454,9 +463,17 @@ test("seeded walk requires every current proof, including simultaneous problems 
         case "window":
           requireProof(`window${id}`, { ...reset, windowId: id, windowGeneration: n });
           return deliver({ ...limit, windowId: id, windowGeneration: n });
-        case "outage":
-          requireProof(`outage${id}`, { ...probe, ...issue }, { ...ramp, ...issue });
-          return deliver({ ...outage, ...issue });
+        case "outage": {
+          // Allocate consecutive incidents per ID, regardless of retries or other events.
+          const incidentGeneration = (outages.get(id) ?? 0) + 1;
+          outages.set(id, incidentGeneration);
+          const current = { ...issue, incidentGeneration };
+          const next = { ...current, type: pick(["circuit_open", "sustained_errors"] as const) };
+          requireProof(`outage${id}`, { ...probe, ...current }, { ...ramp, ...current });
+          // A different open problem can hide a dropped incident from the health check.
+          assert.ok(providerHealthTransition(state, next).ok, JSON.stringify(next));
+          return deliver(next);
+        }
         case "drift":
           requireProof(`drift${id}`, { ...evaluate, ...r, ...issue });
           return deliver({ ...drift, ...r, ...issue });
@@ -552,4 +569,57 @@ test("batch equals the sequential fold, or rolls back on the first invalid deliv
               : { ok: true, value: { state, effects } },
           );
         }
+});
+
+test("the incident after a failed ramp still withdraws selection", () => {
+  const retry = run(
+    ...healthy,
+    outage,
+    probe,
+    { ...probe, type: "probe_failed" },
+    { ...probe, recoveryAttempt: 2 },
+    ramp,
+  ).state;
+  assert.equal(retry.tag, "recovering");
+  const passed = { ...ramp, recoveryAttempt: 2 };
+  const recovered = accept(providerHealthTransition, retry, passed).state;
+  assert.equal(recovered.tag, "healthy");
+  for (const type of ["circuit_open", "sustained_errors"] as const) {
+    const next: Event = { ...outage, type, incidentGeneration: 2 };
+    for (const state of [retry, recovered]) {
+      const result = applyProviderHealthEvents(state, [next, passed]);
+      assert.equal(result.ok && result.value.state.tag, "down");
+    }
+    const again = applyProviderHealthEvents(recovered, [next, { ...probe, incidentGeneration: 2 }]);
+    assert.ok(again.ok);
+    assert.equal(again.value.effects[0]?.type, "withdraw_selection");
+    assert.equal(again.value.state.tag, "recovering");
+  }
+});
+
+test("current registration conflicts cannot disappear from a batch", () => {
+  const state = run(...healthy).state;
+  for (const change of [{ cliVersion: "2" }, { image: "B" }, { config: "other" }, { adapter: "other" }]) {
+    const tuple = { ...a.tuple, ...change };
+    for (const event of [incompatible, fail(1), { ...fail(1), type: "image_promoted_probe_failed" }] as const) {
+      const conflict = { ...event, tuple };
+      const result = applyProviderHealthEvents(state, [conflict, pass(a)]);
+      assert.equal(!result.ok && result.error.rejected, "invalid_transition");
+      const single = providerHealthTransition(state, conflict);
+      assert.equal(!single.ok && single.error.rejected, "invalid_transition");
+    }
+  }
+  assert.equal(run(...healthy, register(b), pass(b), fail(1), incompatible).state.tag, "healthy");
+});
+
+test("readable evidence awaiting authorization can be enabled by the owner", () => {
+  const pending = [registered, selfTest(a), credentials(a, 1, "readable_compensated")];
+  assert.equal(run(...pending).state.tag, "disabled");
+  effects(["withdraw_selection"], ...pending)();
+  assert.equal(run(...pending, grant(1)).state.tag, "healthy");
+});
+
+test("a failure contains running sessions even with a stray result field", () => {
+  const malformed = { ...fail(2), probe: "readable_compensated" } as const;
+  effects(["withdraw_selection", "contain_provider"], ...healthy, malformed, malformed)();
 });

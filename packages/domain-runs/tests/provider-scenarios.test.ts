@@ -192,7 +192,7 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
   assert.equal(run2.tag, "superseded");
 
   // During recovering (before ramp_passed), provider A is still excluded from ordinary selection; B is selected even when busy.
-  ph = accept(providerHealthTransition, ph, { type: "probe_succeeded", ...incident }).state;
+  ph = accept(providerHealthTransition, ph, { type: "probe_succeeded", ...incident, recoveryAttempt: 1 }).state;
   assert.equal(ph.tag, "recovering");
   const duringRamp = nextProfile({
     binding: { chain: ["claude-deep", "codex-deep"] },
@@ -209,7 +209,7 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
   );
 
   // After ramp_passed clears the outage, the open rate limit still holds until window_reset.
-  ph = accept(providerHealthTransition, ph, { type: "ramp_passed", ...incident }).state;
+  ph = accept(providerHealthTransition, ph, { type: "ramp_passed", ...incident, recoveryAttempt: 1 }).state;
   assert.equal(ph.tag, "rate_limited");
   const whileStillLimited = nextProfile({
     binding: { chain: ["claude-deep", "codex-deep"] },

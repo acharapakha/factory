@@ -31,16 +31,7 @@
     {
       "i": "ph",
       "e": "cli_changed_self_test_failed",
-      "expect": "unverified"
-    },
-    {
-      "i": "ph",
-      "e": "assess",
-      "expect": "degraded_incompatible",
-      "g": {
-        "probe_ineligible": false,
-        "self_test_failed": true
-      }
+      "expect": "degraded_incompatible"
     },
     {
       "i": "turn",
@@ -86,19 +77,13 @@
     },
     {
       "i": "ph",
-      "e": "adapter_or_pin_promoted_self_test_passed",
-      "expect": "unverified"
-    },
-    {
-      "i": "ph",
-      "e": "assess",
+      "e": "self_test_passed",
       "expect": "unverified",
       "g": {
-        "probe_ineligible": false,
-        "self_test_failed": false,
-        "proof_missing": true,
-        "drift_open": false
-      }
+        "degraded_incompatible": false,
+        "unverified": true
+      },
+      "note": "the promoted fix clears the incompatibility, but the new image still needs its credential probe"
     },
     {
       "i": "cp",
@@ -127,21 +112,14 @@
     {
       "i": "ph",
       "e": "cred_probe_passed",
-      "expect": "unverified"
-    },
-    {
-      "i": "ph",
-      "e": "assess",
       "expect": "healthy",
       "g": {
-        "probe_ineligible": false,
-        "self_test_failed": false,
-        "proof_missing": false,
-        "drift_open": false,
-        "outage_open": false,
-        "ramping": false,
-        "window_open": false,
-        "all_proven": true
+        "disabled": false,
+        "degraded_behaviour": false,
+        "down": false,
+        "recovering": false,
+        "rate_limited": false,
+        "healthy": true
       }
     }
   ],

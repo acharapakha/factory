@@ -1,13 +1,9 @@
-// One ordered observation stream per provider and machine. Only assess chooses a health tag.
+// One ordered observation stream per provider and machine. Retained facts determine which issue is visible.
 import type { Id } from "@acharapakha/factory-contracts";
 import { err, ok, type Result, type Transition } from "@acharapakha/factory-kernel";
 import { type CredentialProbeVerdict, isProbeTuple, type ProbeTuple, sameProbeTuple } from "./credential-probe.ts";
 import type { Each, EachType, Step } from "./machine.ts";
-import {
-  type ProviderHealthGuard,
-  type ProviderHealthTag,
-  providerHealthStep,
-} from "./machines/provider_health.generated.ts";
+import { type ProviderHealthTag, providerHealthStep } from "./machines/provider_health.generated.ts";
 
 interface Subject {
   readonly provider: Id;
@@ -30,12 +26,14 @@ interface Window {
 }
 type Verdict = Exclude<CredentialProbeVerdict, "failed">;
 type Kind = "incompatibility" | "drift" | "outage" | "window";
-interface Problem {
-  readonly kind: Kind;
-  readonly id: Id;
-  readonly generation: number;
-  readonly phase: "open" | "recovering" | "closed";
-}
+type Recovery = EachType<
+  "probe_failed" | "probe_succeeded" | "ramp_passed",
+  Incident & { readonly recoveryAttempt: number }
+>;
+type Problem = { readonly id: Id; readonly generation: number } & (
+  | { readonly kind: Exclude<Kind, "outage">; readonly phase: "open" | "closed" }
+  | { readonly kind: "outage"; readonly phase: "open" | "recovering" | "closed"; readonly recoveryAttempt: number }
+);
 
 export interface ProviderHealthFacts extends Attempt {
   // Self-test and credential evidence apply only to this registration.
@@ -56,15 +54,18 @@ export type ProviderHealthState = (Subject & { readonly tag: "unregistered" }) |
 /**
  * Registration reserves the first credential attempt. Retests reserve a larger
  * generation before a pass can count. A failure can itself announce a newer attempt.
- * Incident generations increase per kind and ID across registrations. A failed
- * recovery consumes its generation and opens the next one. Window IDs include the
- * account and window kind. Only owner events change authorization.
+ * Incident generations increase per kind and ID across registrations. Each outage
+ * starts at recovery attempt 1. Only a failed ramp advances the attempt.
+ * Window IDs include the account and window kind. Report readable evidence as a
+ * pass even before authorization. Only owner events change authorization.
  */
 export type ProviderHealthEvent = Subject &
   (
-    | EachType<"adapter_registered" | "cred_probe_started" | "image_promoted_probe_failed", Attempt>
+    | EachType<
+        "adapter_registered" | "cred_probe_started" | "cred_probe_failed" | "image_promoted_probe_failed",
+        Attempt
+      >
     | EachType<"self_test_and_probe_passed" | "cred_probe_passed", Attempt & { readonly probe: Verdict }>
-    | EachType<"cred_probe_failed", Attempt & { readonly probe?: "failed" | "readable_compensated" }>
     | EachType<"self_test_passed", Registration>
     | EachType<
         | "self_test_failed"
@@ -74,7 +75,8 @@ export type ProviderHealthEvent = Subject &
         | "fix_or_pin_promoted_evals_passed",
         Registration & Incident
       >
-    | EachType<"circuit_open" | "sustained_errors" | "probe_failed" | "probe_succeeded" | "ramp_passed", Incident>
+    | EachType<"circuit_open" | "sustained_errors", Incident>
+    | Recovery
     | EachType<"limit_burst" | "window_reset", Window>
     | EachType<"owner_exception_enabled", { readonly authRevision: number }>
     | EachType<"owner_exception_revoked", { readonly authRevision: number; readonly live?: boolean }>
@@ -99,30 +101,20 @@ export function createProviderHealth(provider: Id, machineId: Id): ProviderHealt
   return { tag: "unregistered", provider, machineId };
 }
 
-export function deriveProviderHealthTag(f: ProviderHealthFacts): RegisteredTag {
+function healthTag(f: ProviderHealthFacts): RegisteredTag {
   const open = (kind: Kind, phase: Problem["phase"] = "open") =>
     f.problems.some((p) => p.kind === kind && p.phase === phase);
   const eligible =
     f.probe === "isolated" ||
     (f.probe === "readable_compensated" && f.exceptionEnabled === true && generation(f.authRevision));
-  const proven =
-    generation(f.registrationGeneration) &&
-    generation(f.probeGeneration) &&
-    eligible &&
-    f.selfTest === f.registrationGeneration;
-  const guards: Record<ProviderHealthGuard, boolean> = {
-    probe_ineligible: f.probe !== "unprobed" && !eligible,
-    self_test_failed: open("incompatibility") && f.selfTest !== null,
-    proof_missing: !proven,
-    drift_open: open("drift"),
-    outage_open: open("outage"),
-    ramping: open("outage", "recovering"),
-    window_open: open("window"),
-    all_proven: proven && f.problems.every((p) => p.phase === "closed"),
-  };
-  const hit = providerHealthStep("unverified", "assess", (g) => guards[g]);
-  if (!hit || hit.to === "unregistered") throw new Error("incomplete provider health assessment");
-  return hit.to;
+  if (f.probe !== "unprobed" && !eligible) return "disabled";
+  if (open("incompatibility") && f.selfTest !== null) return "degraded_incompatible";
+  if (!eligible || f.selfTest !== f.registrationGeneration) return "unverified";
+  if (open("drift")) return "degraded_behaviour";
+  if (open("outage")) return "down";
+  if (open("outage", "recovering")) return "recovering";
+  if (open("window")) return "rate_limited";
+  return "healthy";
 }
 
 type Update = ProviderHealthFacts | ProviderHealthRejection;
@@ -147,23 +139,40 @@ function register(s: ProviderHealthState, e: Attempt): Update {
   };
 }
 
+function recover(current: Problem, { type, recoveryAttempt }: Recovery): Problem | ProviderHealthRejection {
+  if (current.kind !== "outage" || !generation(recoveryAttempt) || recoveryAttempt > current.recoveryAttempt)
+    return invalid;
+  if (recoveryAttempt < current.recoveryAttempt || current.phase === "closed") return stale;
+  if (type === "probe_succeeded") return current.phase === "recovering" ? stale : { ...current, phase: "recovering" };
+  if (current.phase !== "recovering") return invalid;
+  if (type === "ramp_passed") return { ...current, phase: "closed" };
+  if (!generation(recoveryAttempt + 1)) return invalid;
+  return { ...current, phase: "open", recoveryAttempt: recoveryAttempt + 1 };
+}
+
 // A subject is a stable incident slot or an account-qualified limit window. Only a new
 // observation can advance its generation. Recovery must consume the exact open generation.
-function problem(s: Registered, kind: Kind, id: Id, n: number, action: Problem["phase"] | "retry"): Update {
+function problem(s: Registered, kind: Kind, id: Id, n: number, action: "open" | "closed" | Recovery): Update {
   if (!text(id) || !generation(n)) return invalid;
   const current = s.problems.find((p) => p.kind === kind && p.id === id);
   if (current && n < current.generation) return stale;
+  let next: Problem | ProviderHealthRejection;
   if (action === "open") {
     if (current?.generation === n) return stale;
+    next =
+      kind === "outage"
+        ? { kind, id, generation: n, phase: "open", recoveryAttempt: 1 }
+        : { kind, id, generation: n, phase: "open" };
   } else {
     if (!current || current.generation !== n) return invalid;
-    if (current.phase === "closed" || current.phase === action) return stale;
-    if (kind === "outage" && action !== "recovering" && current.phase !== "recovering") return invalid;
+    if (action === "closed") {
+      if (current.phase === "closed") return stale;
+      next = { ...current, phase: "closed" };
+    } else {
+      next = recover(current, action);
+      if (typeof next === "string") return next;
+    }
   }
-  // A failed ramp consumes the recovery attempt. Its delayed success cannot clear the retry.
-  const next: Problem =
-    action === "retry" ? { kind, id, generation: n + 1, phase: "open" } : { kind, id, generation: n, phase: action };
-  if (!generation(next.generation)) return invalid;
   return { ...s, problems: [...s.problems.filter((p) => p !== current), next] };
 }
 
@@ -176,11 +185,9 @@ function update(s: Registered, e: Exclude<ProviderHealthEvent, { type: "adapter_
     case "sustained_errors":
       return problem(s, "outage", e.incidentId, e.incidentGeneration, "open");
     case "probe_failed":
-      return problem(s, "outage", e.incidentId, e.incidentGeneration, "retry");
     case "probe_succeeded":
-      return problem(s, "outage", e.incidentId, e.incidentGeneration, "recovering");
     case "ramp_passed":
-      return problem(s, "outage", e.incidentId, e.incidentGeneration, "closed");
+      return problem(s, "outage", e.incidentId, e.incidentGeneration, e);
     case "owner_exception_enabled":
     case "owner_exception_revoked": {
       if (!generation(e.authRevision)) return invalid;
@@ -201,7 +208,8 @@ function update(s: Registered, e: Exclude<ProviderHealthEvent, { type: "adapter_
     e.registrationGeneration > s.registrationGeneration
   )
     return invalid;
-  if (e.registrationGeneration < s.registrationGeneration || !sameProbeTuple(e.tuple, s.tuple)) return stale;
+  if (e.registrationGeneration < s.registrationGeneration) return stale;
+  if (!sameProbeTuple(e.tuple, s.tuple)) return invalid;
   switch (e.type) {
     case "self_test_passed":
       return { ...s, selfTest: e.registrationGeneration };
@@ -225,10 +233,8 @@ function update(s: Registered, e: Exclude<ProviderHealthEvent, { type: "adapter_
       if (e.probeGeneration === s.probeGeneration) return stale;
       return { ...s, probeGeneration: e.probeGeneration, probe: "unprobed" };
     case "cred_probe_failed":
-    case "image_promoted_probe_failed": {
-      const genuine = e.type === "image_promoted_probe_failed" || e.probe !== "readable_compensated";
-      return { ...s, probeGeneration: e.probeGeneration, probe: "failed", contained: s.contained || genuine };
-    }
+    case "image_promoted_probe_failed":
+      return { ...s, probeGeneration: e.probeGeneration, probe: "failed", contained: true };
     case "self_test_and_probe_passed":
     case "cred_probe_passed":
       if (e.probeGeneration !== s.probeGeneration || (e.probe !== "isolated" && e.probe !== "readable_compensated"))
@@ -241,6 +247,8 @@ function update(s: Registered, e: Exclude<ProviderHealthEvent, { type: "adapter_
         contained: false,
         selfTest: e.type === "self_test_and_probe_passed" ? e.registrationGeneration : s.selfTest,
       };
+    default:
+      return invalid;
   }
 }
 
@@ -275,14 +283,13 @@ export const providerHealthTransition: Transition<
           p &&
           text(p.id) &&
           generation(p.generation) &&
+          (p.kind !== "outage" || generation(p.recoveryAttempt)) &&
           ["incompatibility", "drift", "outage", "window"].includes(p.kind) &&
           (p.phase === "closed" || p.phase === "open" || (p.kind === "outage" && p.phase === "recovering")),
       ) ||
-      deriveProviderHealthTag(state) !== state.tag)
+      healthTag(state) !== state.tag)
   )
     return reject(invalid);
-  const hit = providerHealthStep(state.tag, event.type, () => false);
-  if (hit?.to !== "unverified") return reject(invalid);
   const facts =
     event.type === "adapter_registered"
       ? register(state, event)
@@ -290,7 +297,11 @@ export const providerHealthTransition: Transition<
         ? invalid
         : update(state, event);
   if (typeof facts === "string") return reject(facts);
-  const tag = deriveProviderHealthTag(facts);
+  const tag = healthTag(facts);
+  // A masked observation still changes the facts. Only a change in visible health needs an edge.
+  const type = event.type === "adapter_or_pin_promoted_self_test_passed" ? "self_test_passed" : event.type;
+  if (tag !== state.tag && providerHealthStep(state.tag, type, (guard) => guard === tag)?.to !== tag)
+    return reject(invalid);
   const subject = { provider: state.provider, machineId: state.machineId };
   const effects: ProviderHealthEffect[] = [];
   if ((state.tag === "healthy" && tag !== "healthy") || (state.tag !== "disabled" && tag === "disabled"))
