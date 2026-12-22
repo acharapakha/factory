@@ -14,6 +14,12 @@
       "package": "@acharapakha/factory-contracts"
     },
     {
+      "dir": "packages/domain-work",
+      "kind": "domain",
+      "name": "work",
+      "package": "@acharapakha/factory-domain-work"
+    },
+    {
       "dir": "packages/kernel",
       "kind": "kernel",
       "name": "kernel",

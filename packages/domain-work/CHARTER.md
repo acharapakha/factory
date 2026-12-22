@@ -1,0 +1,44 @@
+---
+kind: domain
+name: work
+purpose: The rules of a work item's life, from intake record through its graph of stages and tasks to its outcome.
+owner: core
+imports: [kernel, contracts]
+external: []
+entries: ["."]
+machines: [intake_record, item, stage_traversal, task, follow_up]
+---
+
+# domain-work (domain)
+
+Decides how a work item moves: which intake records may be admitted, which stage or task comes next, when a human checkpoint blocks, how edges are counted and capped, and how linked items wait for each other. It exists so the workflow that runs an item only interprets decisions and never makes them.
+
+## Boundary
+
+- **Owns:** intake records and admission, items, stage traversals, tasks (assignments), follow-up proposals, edge counters and caps, item links and lineage depth, joins.
+- **Does not own:** runs and turns (`domain-runs`), effect operations and receipts (`domain-effects`), gate verdicts (`domain-decisions`; they arrive here as events), leases (`domain-leases`), steer messages (`domain-channel`), the work-type data itself (packs).
+- **May import:** `kernel`, `contracts` (types only so far). Pure: no I/O, no Temporal, no SQL, no clock, randomness or locale (check C4).
+
+## Interface
+
+- `intakeTransition`, `itemTransition`, `stageTransition`, `taskTransition`, `followUpTransition`: each a kernel `Transition<State, Event, WorkEffect, InvalidTransition>` over its machine, with the state and event unions exported beside it. An event a state does not accept, or one whose guards all fail, returns `{ rejected: "invalid_transition", state, event }`, never a silent no-op. A state carries only its own data; guards are computed from the state and the event.
+- Exported beside them: the value types their states and events carry (`IntakeRecordRef`, `TraversalRef`, `WorkTypeRef`, `FollowUpProposal`, outcomes and reasons) and `InvalidTransition`.
+- `WorkEffect`: the closed union of what a transition asks the interpreter to do. Activities (admission and stage runtime selection, fencing a traversal's runs, creating assignments, requesting gates, a check-in assessment, voiding approvals, admitting a linked follow-up), Rule W releases (`release_turn_slot` and `release_run_leases` on entering every task wait; a human step declared as a verification hold keeps the leases), cancels of tasks, runs and human steps, a signal to each linked waiter, an event for the item, the observe-window timer, and facts (`WorkFact`, such as the wait-for edge of a queued lease) recorded beside the transition.
+- Cancel reaches every child: a cancelled item emits `cancel_task` for each open task its `human_cancel` event names, and voids its approvals; a cancelled task emits `cancel_run` for its run and `cancel_human_step` for an open human step.
+- A revocation affects a traversal when it names any artifact digest of the traversal's runtime set. Every entry into `gating` requests the gates, also for a failed outcome. `runtime_available` is delivered to both the blocked traversal and the parked item.
+- Every terminal outcome of an item names its linked waiters: `linked_resumed` or `linked_superseded` as the delivered outcome says, `linked_ended_unresolved` otherwise.
+- Still to come with their own changes: routing (`candidateEdges`, `route`), edge counters and caps, lineage, joins and the wait-for cycle check, `admit` and `validateWorkType`.
+
+## State
+
+Machines `intake_record`, `item`, `stage_traversal`, `task` and `follow_up`: the files in `machines/`, with their transition tables generated into `src/machines/` by `sim gen`. Nothing is stored here; the interpreting workflow holds the states.
+
+## Language
+
+- **Item**: one unit of work the factory owns from admission to outcome. _Avoid_: ticket, job.
+- **Intake record**: an inbound request before admission. _Avoid_: event, issue.
+- **Stage**: a step of a work type's graph. _Avoid_: phase.
+- **Traversal**: one pass of an item through a stage; a rework edge back into the stage starts a new one.
+- **Task** (assignment): one role's piece of work inside a traversal, run by successive runs.
+- **Wait**: a task state that holds no turn slot and no run lease (Rule W).
+- **Follow-up**: a linked item an outcome proposes; it starts only when the owner accepts it.

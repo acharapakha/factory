@@ -1,0 +1,134 @@
+// The item machine through the package entry: the pipeline to delivered, the completion predicate,
+// cancel reaching every child, parking, and the typed outcome every linked waiter receives.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { type ItemEvent, type ItemState, itemTransition, type WorkTypeRef } from "../src/index.ts";
+import { assignmentId, itemId } from "./ids.ts";
+
+const item = itemId("item-1");
+const waiter = itemId("item-0");
+const bugFix: WorkTypeRef = { id: "bug-fix", requiredOutputs: ["patch", "test-report"] };
+const running: ItemState = { tag: "running", itemId: item, waiters: [waiter], workType: bugFix };
+
+function step(state: ItemState, event: ItemEvent) {
+  const result = itemTransition(state, event);
+  assert.ok(result.ok, `rejected ${event.type} in ${state.tag}`);
+  return result.value;
+}
+
+const proposed = (confidence: number): ItemEvent => ({
+  type: "type_proposed",
+  workType: bugFix,
+  confidence,
+  confidenceThreshold: 0.8,
+});
+
+// Why: the main use case; an item runs its pipeline to delivered once every required output has
+// committed evidence, resumes its waiter, starts the observe window, and closes when it elapses.
+test("a confidently typed item runs to delivered and closes after the observe window", () => {
+  let state = step({ tag: "received", itemId: item, waiters: [waiter] }, { type: "triage_started" }).state;
+  state = step(state, proposed(0.9)).state;
+  assert.deepEqual(state, { tag: "ready", itemId: item, waiters: [waiter], workType: bugFix });
+  state = step(state, { type: "pipeline_started" }).state;
+  const delivered = step(state, {
+    type: "pipeline_completed",
+    committedOutputs: ["test-report", "patch"],
+    dispositions: [{ itemId: waiter, disposition: { variant: "resume", criteriaRef: "c-1", inputRefs: [] } }],
+  });
+  assert.deepEqual(delivered.state, { tag: "delivered", itemId: item, workType: bugFix });
+  assert.deepEqual(delivered.effects, [
+    { kind: "signal_waiter", waiter, source: item, signal: "linked_resumed", supersededBy: [] },
+    { kind: "start_observe_window", itemId: item },
+  ]);
+  const closed = step(delivered.state, { type: "observe_window_elapsed" });
+  assert.deepEqual(closed, { state: { tag: "closed", itemId: item }, effects: [] });
+});
+
+// Why: guard confident (false); a type the classifier is unsure of waits for the owner, who may pick another.
+test("an unsure type proposal waits for the owner to confirm a type", () => {
+  const triaging: ItemState = { tag: "triaging", itemId: item, waiters: [] };
+  const awaiting = step(triaging, proposed(0.5)).state;
+  assert.deepEqual(awaiting, { tag: "awaiting_type", itemId: item, waiters: [], proposed: bugFix });
+  const feature: WorkTypeRef = { id: "feature", requiredOutputs: ["patch"] };
+  assert.deepEqual(step(awaiting, { type: "type_confirmed", workType: feature }).state, {
+    tag: "ready",
+    itemId: item,
+    waiters: [],
+    workType: feature,
+  });
+});
+
+// Why: guard outcomes_complete (false); completing without a required output's committed evidence is a
+// sender bug and must be refused, not delivered.
+test("completion with a required output missing is refused", () => {
+  const event: ItemEvent = { type: "pipeline_completed", committedOutputs: ["patch"], dispositions: [] };
+  assert.deepEqual(itemTransition(running, event), {
+    ok: false,
+    error: { rejected: "invalid_transition", state: running, event },
+  });
+});
+
+// Why: each waiter gets the outcome the delivery names for it; one the delivery does not name ends
+// unresolved, so no waiter is left waiting on an item that is gone.
+test("delivery supersedes one waiter and leaves an unnamed one unresolved", () => {
+  const other = itemId("item-9");
+  const state: ItemState = { ...running, waiters: [waiter, other] };
+  const delivered = step(state, {
+    type: "pipeline_completed",
+    committedOutputs: ["patch", "test-report"],
+    dispositions: [{ itemId: waiter, disposition: { variant: "superseded_by", itemIds: [itemId("item-5")] } }],
+  });
+  assert.deepEqual(delivered.effects.slice(0, 2), [
+    { kind: "signal_waiter", waiter, source: item, signal: "linked_superseded", supersededBy: [itemId("item-5")] },
+    { kind: "signal_waiter", waiter: other, source: item, signal: "linked_ended_unresolved", supersededBy: [] },
+  ]);
+});
+
+// Why: cancel reaches every child; each open task is cancelled (and through it its run and human step),
+// open approvals are voided, and the waiter learns the item ended unresolved.
+test("a cancelled running item cancels its open tasks, voids approvals and tells its waiter", () => {
+  const tasks = [assignmentId("a-1"), assignmentId("a-2")];
+  const next = step(running, { type: "human_cancel", openTasks: tasks });
+  assert.deepEqual(next.state, { tag: "cancelled", itemId: item });
+  assert.deepEqual(next.effects, [
+    { kind: "cancel_task", assignmentId: tasks[0] },
+    { kind: "cancel_task", assignmentId: tasks[1] },
+    { kind: "void_approvals", itemId: item, reason: "item_cancelled" },
+    { kind: "signal_waiter", waiter, source: item, signal: "linked_ended_unresolved", supersededBy: [] },
+  ]);
+});
+
+// Why: a stopped pipeline fails the item, and its waiter must hear it rather than wait forever.
+test("a stopped pipeline fails the item and leaves its waiter unresolved", () => {
+  const next = step(running, { type: "pipeline_stopped", reasonRef: "stop-1" });
+  assert.deepEqual(next.state, { tag: "failed", itemId: item, reasonRef: "stop-1" });
+  assert.deepEqual(next.effects, [
+    { kind: "signal_waiter", waiter, source: item, signal: "linked_ended_unresolved", supersededBy: [] },
+  ]);
+});
+
+// Why: a pause records who paused, so status can tell an owner pause from a check-in stop.
+test("a check-in stop pauses the item with its cause, and resume runs it again", () => {
+  const paused = step(running, { type: "checkin_stop" }).state;
+  assert.deepEqual(paused, { ...running, tag: "paused", by: "checkin_stop" });
+  assert.deepEqual(step(paused, { type: "human_resume" }).state, running);
+});
+
+// Why: the version-change use case; an item whose pinned manifest cannot continue parks until a
+// migration completes, and an available runtime does not release it.
+test("a migration-parked item leaves only when the migration completes", () => {
+  const parked = step(running, { type: "migration_required" }).state;
+  assert.equal(parked.tag, "parked_migration");
+  assert.equal(itemTransition(parked, { type: "runtime_available" }).ok, false);
+  assert.deepEqual(step(parked, { type: "migration_completed" }).state, running);
+});
+
+// Why: parking has two states because the reason decides the way out; a runtime parking must refuse a
+// migration's completion, or an item would run on a revoked runtime.
+test("a runtime-parked item leaves only when the runtime is available", () => {
+  const parked = step(running, { type: "runtime_unavailable" }).state;
+  assert.equal(parked.tag, "parked_runtime");
+  assert.equal(itemTransition(parked, { type: "migration_completed" }).ok, false);
+  assert.deepEqual(step(parked, { type: "runtime_available" }).state, running);
+});

@@ -1,0 +1,86 @@
+// What the work machines ask their interpreter to do. Each effect is data; the workflow runs it and
+// sends the result back as an event. The union is closed: a new effect is a change here.
+
+import type { Id } from "@acharapakha/factory-contracts";
+import type { AssignmentId, ItemId, ProjectId, RunId } from "@acharapakha/factory-kernel";
+
+/** The identity of an intake record: one source object seen through one connector, in one project. */
+export interface IntakeRecordRef {
+  readonly projectId: ProjectId;
+  readonly sourceConnectorId: Id;
+  readonly sourceObjectId: Id;
+}
+
+/** One traversal of a stage by an item; a rework edge back into the stage starts a new one. */
+export interface TraversalRef {
+  readonly itemId: ItemId;
+  readonly stageId: Id;
+  readonly traversalSeq: number;
+}
+
+/** Why intake holds a record instead of admitting it. */
+export type HoldReason = "publication_barrier" | "blockers_open" | "project_suspended" | "invalid_override";
+
+/** The typed outcome a waiting item receives when the item it waits on ends; also its task's event type. */
+export type LinkedSignal = "linked_resumed" | "linked_superseded" | "linked_ended_unresolved";
+
+/** A fact the interpreter records beside the transition itself. */
+export type WorkFact =
+  | {
+      readonly fact: "intake_dismissed";
+      readonly record: IntakeRecordRef;
+      readonly reason: "source_not_in_trigger" | "source_withdrawn";
+    }
+  | { readonly fact: "intake_held"; readonly record: IntakeRecordRef; readonly reason: HoldReason }
+  | {
+      readonly fact: "item_admitted";
+      readonly record: IntakeRecordRef;
+      readonly itemId: ItemId;
+      readonly itemManifestRef: Id;
+      readonly pinnedRuntimeRef: Id;
+    }
+  | { readonly fact: "version_set_advanced"; readonly traversal: TraversalRef; readonly runtimeDigest: string }
+  | { readonly fact: "plan_rejected"; readonly traversal: TraversalRef; readonly reason: PlanRejection }
+  | { readonly fact: "revocation_not_affecting"; readonly traversal: TraversalRef; readonly digests: readonly string[] }
+  | { readonly fact: "wait_for_edge"; readonly assignmentId: AssignmentId; readonly resourceRef: Id };
+
+/** Why a stage plan was refused. */
+export type PlanRejection = "over_max_tasks" | "cyclic";
+
+export type WorkEffect =
+  // Activities.
+  | { readonly kind: "select_admission"; readonly record: IntakeRecordRef }
+  | { readonly kind: "assess_checkin"; readonly record: IntakeRecordRef; readonly reason: "depth_exceeded" }
+  | { readonly kind: "select_stage_runtime"; readonly traversal: TraversalRef }
+  | { readonly kind: "fence_traversal_runs"; readonly traversal: TraversalRef }
+  | { readonly kind: "create_assignments"; readonly traversal: TraversalRef; readonly taskIds: readonly Id[] }
+  | { readonly kind: "request_gates"; readonly traversal: TraversalRef }
+  | { readonly kind: "void_approvals"; readonly itemId: ItemId; readonly reason: "item_cancelled" }
+  | { readonly kind: "admit_linked"; readonly proposal: FollowUpProposal; readonly decisionRef: Id }
+  // Rule W: entering a wait gives back the turn slot and every run lease.
+  | { readonly kind: "release_turn_slot"; readonly assignmentId: AssignmentId }
+  | { readonly kind: "release_run_leases"; readonly assignmentId: AssignmentId }
+  // Children and sibling machines.
+  | { readonly kind: "cancel_task"; readonly assignmentId: AssignmentId }
+  | { readonly kind: "cancel_run"; readonly runId: RunId }
+  | { readonly kind: "cancel_human_step"; readonly stepId: Id }
+  | { readonly kind: "item_event"; readonly itemId: ItemId; readonly event: "runtime_unavailable" }
+  | {
+      readonly kind: "signal_waiter";
+      readonly waiter: ItemId;
+      readonly source: ItemId;
+      readonly signal: LinkedSignal;
+      /** The items that replace the waiter's work; only for `linked_superseded`. */
+      readonly supersededBy: readonly ItemId[];
+    }
+  // Timers.
+  | { readonly kind: "start_observe_window"; readonly itemId: ItemId }
+  // Facts.
+  | { readonly kind: "record_fact"; readonly fact: WorkFact };
+
+/** A follow-up an outcome proposes; it starts only when the owner accepts it. */
+export interface FollowUpProposal {
+  readonly sourceItemId: ItemId;
+  readonly workTypeId: Id;
+  readonly reasonRef: Id;
+}
