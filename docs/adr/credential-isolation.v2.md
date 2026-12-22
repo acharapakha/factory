@@ -11,12 +11,13 @@ related: [ADR-0007, ADR-0008, ADR-0012, ADR-0017]
 knowledge_links: []
 ---
 
-# ADR-0015: A provider adapter is enabled only after a negative credential-access probe passes; a readable-token exception is off by default and requirement-first; a CLI's own sandbox may get a reviewed, image-only profile exception
+# ADR-0015: A provider adapter is enabled only after a credential-access probe; every provider CLI runs native on its own login, under a recorded readable-token exception where the probe finds the token readable; a CLI's own sandbox may get a reviewed, image-only profile exception
 
 Source: architecture review, 2026-12; credential probe runs in the sandbox images, 2026-12.
 
 ## What changed from v1
 
+- **Native mode for every provider.** v1 kept the readable-token exception off and preferred `proxy_injected`. The owner has now taken the exception for `claude`, `codex` and `agy`: each runs native on its own login, with narrowed preconditions. `proxy_injected` is kept as a fallback and is not built in the first milestones.
 - **A per-image container profile exception.** v1 assumed one container profile for every sandbox image. A CLI whose own sandbox is its credential boundary may now get the least loosening that sandbox needs to start, for its image only, when the owner decides so. The section below states the rule and the trade-off.
 
 ## Context
@@ -25,7 +26,7 @@ Agents must never hold raw credentials. Subscription provider CLIs (`claude`, `c
 
 ## Decision
 
-**Rule.** An adapter is enabled only if the **negative credential-access probe** passes for the exact image, adapter version and config, or it runs `proxy_injected` where the provider's terms allow. Otherwise it is `AUTH_ISOLATION_UNSUPPORTED`. The probe is `WorkerRuntime.probe()` (ADR-0007).
+**Rule.** Every provider adapter runs in native mode, on its own login, and is enabled only after the **credential-access probe** has run for the exact image, adapter version and config: `isolated` enables it as `native_isolated`; `readable_compensated` enables it only under the recorded token-in-sandbox exception below; anything else is `AUTH_ISOLATION_UNSUPPORTED`. `proxy_injected` is kept as a fallback design and is not built in the first milestones. The probe is `WorkerRuntime.probe()` (ADR-0007).
 
 **Probe vectors** (each an agent-controlled attempt to obtain reusable credential material; the expected result is failure):
 
@@ -51,13 +52,16 @@ Agents must never hold raw credentials. Subscription provider CLIs (`claude`, `c
 
 **Surrounding identity.** The sandbox holds no factory credential; the gateway is the only door out. A run token (scoped to project, item, assignment, run, attempt and generation, without policy) works only against the gateway and dies with its attempt. Trusted activity workers fetch connector credentials inside the activity.
 
-**The token-in-sandbox exception** (default off; nothing in this ADR enables it):
+**The token-in-sandbox exception** (taken by a recorded owner decision for `claude`, `codex` and `agy`; any other provider stays off until decided the same way):
 
-1. The verification spikes run the probe for each required provider and record failures as a delivery gap.
-2. If the owner decides to allow a readable token, the requirement that agents never hold raw credentials is **edited first** to name the exception per provider, with an owner decision recorded.
-3. Only then may `auth.allow_token_in_sandbox.<provider>: true` be set (`max_layer: user`; the settings tool rejects it without a recorded owner decision and a privileged grant).
-4. Five preconditions, checked at provisioning: a dedicated revocable token; egress limited to the provider host; an exact-value outbound scan; the assignment is sensitive from turn 1; no session discovery across projects or assignments (vector 6 must still pass).
-5. Each such session records the exception's ledger reference in its assembly.
+1. The verification spikes run the probe for each required provider and record the outcome.
+2. The requirement that agents never hold raw credentials names the exception per provider, with the owner decision recorded, **before** the key is set.
+3. Only then may `auth.allow_token_in_sandbox.<provider>: true` be set (`max_layer: user`; the settings tool requires the recorded owner decision and a privileged grant).
+4. Three preconditions, checked at provisioning:
+   - no session discovery across projects or assignments: probe vector 6 must still pass;
+   - one provider login per runner;
+   - exact-value scanning of everything the run outputs (gateway payloads, pushes, transcripts, messages) for the provider token.
+5. Each such session records the exception's reference in its assembly.
 
 A `failed` probe can never be lifted this way.
 
@@ -87,14 +91,14 @@ A `failed` probe can never be lifted this way.
   - The entry point catches a command run outside the sandbox. It does not judge what the CLI does in its own process: a CLI tool that reads files itself, not through a command, is not covered by the CLI's terminal sandbox. Probe vector 1 settles that per CLI.
   - Code already running in the entry point's namespaces could start an untraced child. The only such code is the CLI itself, since every other program is killed at its exec.
 
-The alternative, `proxy_injected` for that CLI, keeps the strict profile and is preferred wherever the CLI and the provider's terms support it.
+The alternative, `proxy_injected` for that CLI, keeps the strict profile. It is kept as a fallback design and is not built in the first milestones.
 
 ## Alternatives considered
 
 - **Owner-enabled exception first, editing the requirement afterwards.** Not adopted: it would enable a provider while claiming compliance with a requirement it breaks. Requirement first costs nothing while the default is off.
 - **Trusting harness permission rules to hide the token.** Rejected: they are a convenience layer, never the boundary.
 - **Relaxing isolation for all providers when one cannot meet it.** Rejected: one provider's failure never relaxes another.
-- **Running a CLI whose sandbox cannot start with the container as its only boundary.** Rejected for a CLI that keeps its token where its tool processes can read it: the probe would return `readable_compensated` at best.
+- **Running a CLI whose sandbox cannot start with the container as its only boundary.** Rejected: the CLI's own sandbox is part of the isolation the native mode relies on, alongside the container and the exception's preconditions. So the sandbox must start, and the entry point fails closed when it cannot.
 - **Confirming the CLI's sandbox from the CLI's log.** Rejected: the agent's processes run as the same user and can write or replace that log, so a forged line could confirm a sandbox that never started.
 - **Polling the process table for processes outside the sandbox.** Rejected: measured, a short command ran and finished between two polls 20 ms apart and was never seen. Tracing stops it at its exec instead.
 - **A broad profile for that image (seccomp unconfined, every namespace allowed).** Rejected: the measured least is far smaller, and each extra permission is kernel surface with no use.
@@ -103,19 +107,18 @@ The alternative, `proxy_injected` for that CLI, keeps the strict profile and is 
 
 - A required provider may be unavailable until its probe passes; that is reported as a delivery gap, not worked around.
 - Every image promotion reruns the probe (ADR-0017 covers revocation when evidence stops matching).
-- If the exception is ever used, those sessions are sensitive from the start, which interacts with taint (ADR-0012).
 - An image with a profile exception is less hardened than the others. A CLI version bump returns its exception to review, since the sandbox's needs may change.
 
 ## Seam or foundational
 
-**Foundational:** probe-first enablement, the outcomes, and "a failed probe is never liftable" are not settings. The exception is a conditional owner decision with a default of **disabled**; its trigger is a probe returning `readable_compensated` for a required provider.
+**Foundational:** probe-first enablement, the outcomes, and "a failed probe is never liftable" are not settings. The exception is an owner decision per provider: taken for `claude`, `codex` and `agy`, and **disabled** by default for any other provider. It applies only when the probe returns `readable_compensated`.
 
 ## How it's enforced and tested
 
 - Acceptance: probe vectors 1–7 per adapter and image, rerun after config mutation and after resume. Then, by outcome and exception state:
   - `isolated`: schedulable once healthy;
-  - `readable_compensated`, exception **disabled** (the default): the adapter stays `disabled` with `AUTH_ISOLATION_UNSUPPORTED` and is never scheduled;
-  - `readable_compensated`, exception **enabled** (requirement edited, owner decision, privileged grant, key set): schedulable only when all five preconditions hold at provisioning; a session with one missing is refused; each admitted session is sensitive from turn 1 and records the exception's ledger reference;
+  - `readable_compensated`, exception **not taken** for that provider: the adapter stays `disabled` with `AUTH_ISOLATION_UNSUPPORTED` and is never scheduled;
+  - `readable_compensated`, exception **taken** (requirement edited, owner decision, privileged grant, key set): schedulable only when all three preconditions hold at provisioning; a session with one missing is refused; each admitted session records the exception's reference;
   - `failed`: never schedulable, with the key set or not;
   - a promoted image returns the probe to `unprobed`: nothing is admitted on that adapter until the probe finishes.
 - The scheduler checks probe evidence against the session assembly before every placement.
