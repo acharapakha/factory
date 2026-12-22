@@ -907,6 +907,16 @@
       "type": ["string", "null"],
       "minLength": 1
     },
+    "project.configuration": {
+      "oneOf": [
+        {
+          "$ref": "urn:factory:common:Id:1"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "decide.local.endpoint": {
       "type": ["string", "null"],
       "pattern": "^https?://[^\\s]+$"

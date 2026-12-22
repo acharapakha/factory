@@ -1,0 +1,12 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "commandId": "cmd-1",
+    "layer": "project",
+    "scopeId": "p-1",
+    "expectedRevision": 3,
+    "patch": {
+      "project.configuration": "cfg-1"
+    }
+  }
+}
