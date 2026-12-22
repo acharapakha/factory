@@ -1,0 +1,92 @@
+import type { Id, PolicyKey, SettingsValues } from "@acharapakha/factory-contracts";
+
+/** The resolved values of every policy key (A4's security and policy catalogue), as a settings snapshot holds them. */
+export type PolicyValues = Pick<SettingsValues, Exclude<PolicyKey, "policy.widen.{ruleId}">>;
+
+/** The core security floor the promoted pack carries: hard-deny rules and protected paths no layer removes. */
+export interface HardDenyFloor {
+  readonly hardDeny: readonly Id[];
+  readonly protectedPaths: readonly string[];
+}
+
+/** What enforcers load for one policy version. */
+export interface CompiledPolicy {
+  /** Every other policy value, as resolved. */
+  readonly values: Omit<PolicyValues, "policy.hard_deny" | "policy.protected_paths">;
+  /** Every hard-deny rule of the floor and the resolved values, each once, in code-unit order. */
+  readonly hardDeny: readonly Id[];
+  /** Every protected-path rule of the catalogue default, the floor and the resolved values, each once, sorted. */
+  readonly protectedPaths: readonly string[];
+}
+
+/** The catalogue default of `policy.protected_paths`. Its merge is `union_deny`, so no layer removes these. */
+const DEFAULT_PROTECTED: readonly string[] = [".github/**", "**/CHARTER.md", "**/policy/**", "**/evals/**"];
+
+function union(...lists: (readonly string[])[]): string[] {
+  return [...new Set(lists.flat())].sort();
+}
+
+/**
+ * Compiles a resolved policy against the floor. Resolution (layers, merges, widening gates) happens before;
+ * compiling only adds: it never drops a hard-deny or protected entry, whatever the resolved values hold.
+ */
+export function compile(values: PolicyValues, floor: HardDenyFloor): CompiledPolicy {
+  const { "policy.hard_deny": hardDeny, "policy.protected_paths": protectedPaths, ...rest } = values;
+  return {
+    values: rest,
+    hardDeny: union(floor.hardDeny, hardDeny),
+    protectedPaths: union(DEFAULT_PROTECTED, floor.protectedPaths, protectedPaths),
+  };
+}
+
+/** A changed path a protected-path rule covers, or a path that cannot be matched safely and so counts as covered. */
+export type ProtectedHit =
+  { readonly path: string; readonly rule: string } | { readonly path: string; readonly unnormalized: true };
+
+/** A plain repo-relative path: no leading or trailing slash, no empty, `.` or `..` segment, no backslash or NUL. */
+function plain(path: string): boolean {
+  if (path === "" || path.includes("\\") || path.includes("\u0000")) return false;
+  return path.split("/").every((s) => s !== "" && s !== "." && s !== "..");
+}
+
+/** Glob syntax beyond `*`, `**` and `?`: a rule using it cannot be matched as written. */
+const UNSUPPORTED = /[[\]{}!]/;
+
+/** `**` spans segments, `*` and `?` stay within one; case is ignored. Undefined for an unsupported rule. */
+function toRegExp(rule: string): RegExp | undefined {
+  if (UNSUPPORTED.test(rule)) return undefined;
+  let src = "";
+  for (let i = 0; i < rule.length; i++) {
+    const ch = rule.charAt(i);
+    if (rule.startsWith("**/", i)) {
+      src += "(?:.*/)?";
+      i += 2;
+    } else if (rule.startsWith("/**", i) && i + 3 === rule.length) {
+      src += "(?:/.*)?";
+      i += 2;
+    } else if (rule.startsWith("**", i)) {
+      src += ".*";
+      i += 1;
+    } else if (ch === "*") src += "[^/]*";
+    else if (ch === "?") src += "[^/]";
+    else src += ch.replace(/[.+^$()|\\]/g, "\\$&");
+  }
+  return new RegExp(`^${src}$`, "i");
+}
+
+/**
+ * The protected paths among `paths`, with every rule each one hits, in path then rule order. Fails closed: a path
+ * that is not plain is reported as a hit, and a rule with unsupported glob syntax covers every path.
+ */
+export function matchProtected(paths: readonly string[], rules: readonly string[]): ProtectedHit[] {
+  const compiled = rules.map((rule) => ({ rule, re: toRegExp(rule) }));
+  const hits: ProtectedHit[] = [];
+  for (const path of paths) {
+    if (!plain(path)) {
+      hits.push({ path, unnormalized: true });
+      continue;
+    }
+    for (const { rule, re } of compiled) if (re === undefined || re.test(path)) hits.push({ path, rule });
+  }
+  return hits;
+}

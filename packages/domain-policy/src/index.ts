@@ -1,4 +1,12 @@
 export {
+  type CompiledPolicy,
+  compile,
+  type HardDenyFloor,
+  matchProtected,
+  type PolicyValues,
+  type ProtectedHit,
+} from "./compile.ts";
+export {
   type DeterministicConditionNumber,
   deterministicEligible,
   type Eligibility,
