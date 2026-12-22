@@ -2043,7 +2043,7 @@ const schema51 = {
   title: "HumanReportRef",
   $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
   description:
-    "The report route commits the assignee's report and publication intent together. It signals humanDesk.reportReceived.v1 once per reportId with the keys for messaging.publishOwner.v1. Check the scoped command receipt and stored intent before publication. The outcome is a claim and cannot serve as verification evidence.",
+    "For an open step the route signals humanDesk.reportReceived.v1 with the committed publication keys. The workflow calls messaging.publishOwner.v1 for each report it judges, including report_while_checking. All retries use the same keys so the report is posted exactly once. Check the scoped command receipt and stored intent before publication. The outcome is a claim and cannot serve as verification evidence.",
   type: "object",
   additionalProperties: false,
   required: ["projectId", "stepId", "reportId", "outcome", "commandKey", "intentRef", "messageId"],
@@ -2478,7 +2478,7 @@ const schema57 = {
   title: "HumanReportRequest",
   $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
   description:
-    "The report route checks the authenticated principal against the stored assignee even after closure. Under the same step row lock as recordStep it stores a report for an already closed step as late_report evidence without signalling the workflow. The project and step come from the request path. Repeating the scoped command returns the original receipt.",
+    "The project and step come from the request path. The route checks the authenticated principal against the stored assignee even after closure. Under the step row lock shared with recordStep, the route commits the report and its publication intent together. Every report is posted exactly once. For an open step the route signals reportReceived and the workflow posts each report it judges. For a report arriving after close the route stores late_report evidence and enqueues the post in its own transaction without signalling the workflow. Repeating the scoped command returns the original receipt.",
   type: "object",
   additionalProperties: false,
   required: ["commandId", "outcome", "text"],
@@ -3220,7 +3220,7 @@ const schema69 = {
   title: "StepObservationRef",
   $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
   description:
-    'Reference to a stored external-system observation for a human step, carrying its step identity, observation evidence ID, outcome and observation time. Structurally distinct from StepReportRef; only a stored "met" observation belonging to the step may close it as done.',
+    'Reference to a stored external-system observation for a human step, carrying its step identity, observation evidence ID, outcome and observation time. Only a stored "met" observation belonging to the step may close it as done. A human report cannot verify completion.',
   type: "object",
   additionalProperties: false,
   required: ["kind", "stepId", "evidenceRef", "result", "observedAt"],
@@ -11463,7 +11463,7 @@ const schema126 = {
   title: "HumanStepWithdrawnSignal",
   $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
   description:
-    "Input to humanDesk.stepWithdrawn.v1 and humanDesk.withdrawWaiter.v1. Within the project, (stepId, assignmentId) identifies one wait. Verify the requesting item's cancellation and its stored assignment before ending that wait under the step row lock shared with joins and close. A retry returns the first result even if the remaining waiters have since changed.",
+    "Input to humanDesk.stepWithdrawn.v1 and humanDesk.withdrawWaiter.v1. Within the project, (stepId, assignmentId) identifies one wait. Under the step row lock shared with joins and close, verify that the assignment waits on this step and that the assignment or its item was cancelled before ending the wait. A retry returns the first result even if the remaining waiters have since changed.",
   type: "object",
   additionalProperties: false,
   required: ["projectId", "stepId", "assignmentId"],
@@ -16399,7 +16399,7 @@ const schema164 = {
   title: "RecordReportReceipt",
   $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
   description:
-    "The stored judgment and its one-based sequence among judged reports for the step. Allocate consecutively in judgment order. A retry returns the original sequence and disposition so reportHistory counts a report once even across workflow runs.",
+    "The stored judgment. Allocate reportSeq consecutively from one in judgment order for this step. A replay returns the original disposition and reportSeq. The workflow keeps the highest reportSeq it has handled, also across runs. A higher one is new, even when an earlier answer was lost. Any other is a redelivery and never starts a second verification. Only an accepted report starts verification.",
   type: "object",
   additionalProperties: false,
   required: ["disposition", "reportSeq"],
@@ -16579,7 +16579,7 @@ const schema165 = {
   title: "RecordReportRequest",
   $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
   description:
-    "Persist the workflow judgment for a stored report of this project and step under the step row lock. An accepted report starts verification. A report received while checking remains evidence without restarting verification. Retry by reportId and refuse a different judgment. Only the report route and recordStep mark late reports.",
+    "Under the step row lock, store the proposed disposition on the first judgment of a report. For a repeated reportId in the same project and step, return the stored disposition and reportSeq, regardless of the proposed disposition. Return IDEMPOTENCY_CONFLICT only if the reportId belongs to another project or step. Only the report route and recordStep mark late reports.",
   type: "object",
   additionalProperties: false,
   required: ["projectId", "stepId", "reportId", "disposition"],
@@ -16843,15 +16843,14 @@ const schema169 = {
   title: "RecordStepReceipt",
   $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
   description:
-    "The committed fact, remaining waiters notified and number of previously unjudged reports marked late_report at close. Later reports are marked late by the route under the same lock and never change this receipt.",
+    "The committed fact, number of remaining waiters notified and time of closure. Later reports never change this receipt.",
   type: "object",
   additionalProperties: false,
-  required: ["stepId", "factRef", "notifiedWaiters", "lateReports", "recordedAt"],
+  required: ["stepId", "factRef", "notifiedWaiters", "recordedAt"],
   properties: {
     stepId: { $ref: "urn:factory:common:Id:1" },
     factRef: { $ref: "urn:factory:common:Id:1" },
     notifiedWaiters: { type: "integer", minimum: 0, maximum: 9007199254740991 },
-    lateReports: { type: "integer", minimum: 0, maximum: 9007199254740991 },
     recordedAt: { $ref: "urn:factory:common:Instant:1" },
   },
 };
@@ -16915,13 +16914,13 @@ function validate77(
       }
       errors++;
     }
-    if (data.lateReports === undefined) {
+    if (data.recordedAt === undefined) {
       const err3 = {
         instancePath,
         schemaPath: "#/required",
         keyword: "required",
-        params: { missingProperty: "lateReports" },
-        message: "must have required property '" + "lateReports" + "'",
+        params: { missingProperty: "recordedAt" },
+        message: "must have required property '" + "recordedAt" + "'",
       };
       if (vErrors === null) {
         vErrors = [err3];
@@ -16930,32 +16929,9 @@ function validate77(
       }
       errors++;
     }
-    if (data.recordedAt === undefined) {
-      const err4 = {
-        instancePath,
-        schemaPath: "#/required",
-        keyword: "required",
-        params: { missingProperty: "recordedAt" },
-        message: "must have required property '" + "recordedAt" + "'",
-      };
-      if (vErrors === null) {
-        vErrors = [err4];
-      } else {
-        vErrors.push(err4);
-      }
-      errors++;
-    }
     for (const key0 in data) {
-      if (
-        !(
-          key0 === "stepId" ||
-          key0 === "factRef" ||
-          key0 === "notifiedWaiters" ||
-          key0 === "lateReports" ||
-          key0 === "recordedAt"
-        )
-      ) {
-        const err5 = {
+      if (!(key0 === "stepId" || key0 === "factRef" || key0 === "notifiedWaiters" || key0 === "recordedAt")) {
+        const err4 = {
           instancePath,
           schemaPath: "#/additionalProperties",
           keyword: "additionalProperties",
@@ -16963,9 +16939,9 @@ function validate77(
           message: "must NOT have additional properties",
         };
         if (vErrors === null) {
-          vErrors = [err5];
+          vErrors = [err4];
         } else {
-          vErrors.push(err5);
+          vErrors.push(err4);
         }
         errors++;
       }
@@ -16974,7 +16950,7 @@ function validate77(
       let data0 = data.stepId;
       if (typeof data0 === "string") {
         if (!pattern4.test(data0)) {
-          const err6 = {
+          const err5 = {
             instancePath: instancePath + "/stepId",
             schemaPath: "urn:factory:common:Id:1/pattern",
             keyword: "pattern",
@@ -16982,14 +16958,14 @@ function validate77(
             message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
           };
           if (vErrors === null) {
-            vErrors = [err6];
+            vErrors = [err5];
           } else {
-            vErrors.push(err6);
+            vErrors.push(err5);
           }
           errors++;
         }
       } else {
-        const err7 = {
+        const err6 = {
           instancePath: instancePath + "/stepId",
           schemaPath: "urn:factory:common:Id:1/type",
           keyword: "type",
@@ -16997,9 +16973,9 @@ function validate77(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err7];
+          vErrors = [err6];
         } else {
-          vErrors.push(err7);
+          vErrors.push(err6);
         }
         errors++;
       }
@@ -17008,7 +16984,7 @@ function validate77(
       let data1 = data.factRef;
       if (typeof data1 === "string") {
         if (!pattern4.test(data1)) {
-          const err8 = {
+          const err7 = {
             instancePath: instancePath + "/factRef",
             schemaPath: "urn:factory:common:Id:1/pattern",
             keyword: "pattern",
@@ -17016,19 +16992,37 @@ function validate77(
             message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
           };
           if (vErrors === null) {
-            vErrors = [err8];
+            vErrors = [err7];
           } else {
-            vErrors.push(err8);
+            vErrors.push(err7);
           }
           errors++;
         }
       } else {
-        const err9 = {
+        const err8 = {
           instancePath: instancePath + "/factRef",
           schemaPath: "urn:factory:common:Id:1/type",
           keyword: "type",
           params: { type: "string" },
           message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err8];
+        } else {
+          vErrors.push(err8);
+        }
+        errors++;
+      }
+    }
+    if (data.notifiedWaiters !== undefined) {
+      let data2 = data.notifiedWaiters;
+      if (!(typeof data2 == "number" && !(data2 % 1) && !isNaN(data2) && isFinite(data2))) {
+        const err9 = {
+          instancePath: instancePath + "/notifiedWaiters",
+          schemaPath: "#/properties/notifiedWaiters/type",
+          keyword: "type",
+          params: { type: "integer" },
+          message: "must be integer",
         };
         if (vErrors === null) {
           vErrors = [err9];
@@ -17037,32 +17031,29 @@ function validate77(
         }
         errors++;
       }
-    }
-    if (data.notifiedWaiters !== undefined) {
-      let data2 = data.notifiedWaiters;
-      if (!(typeof data2 == "number" && !(data2 % 1) && !isNaN(data2) && isFinite(data2))) {
-        const err10 = {
-          instancePath: instancePath + "/notifiedWaiters",
-          schemaPath: "#/properties/notifiedWaiters/type",
-          keyword: "type",
-          params: { type: "integer" },
-          message: "must be integer",
-        };
-        if (vErrors === null) {
-          vErrors = [err10];
-        } else {
-          vErrors.push(err10);
-        }
-        errors++;
-      }
       if (typeof data2 == "number" && isFinite(data2)) {
         if (data2 > 9007199254740991 || isNaN(data2)) {
-          const err11 = {
+          const err10 = {
             instancePath: instancePath + "/notifiedWaiters",
             schemaPath: "#/properties/notifiedWaiters/maximum",
             keyword: "maximum",
             params: { comparison: "<=", limit: 9007199254740991 },
             message: "must be <= 9007199254740991",
+          };
+          if (vErrors === null) {
+            vErrors = [err10];
+          } else {
+            vErrors.push(err10);
+          }
+          errors++;
+        }
+        if (data2 < 0 || isNaN(data2)) {
+          const err11 = {
+            instancePath: instancePath + "/notifiedWaiters",
+            schemaPath: "#/properties/notifiedWaiters/minimum",
+            keyword: "minimum",
+            params: { comparison: ">=", limit: 0 },
+            message: "must be >= 0",
           };
           if (vErrors === null) {
             vErrors = [err11];
@@ -17071,13 +17062,18 @@ function validate77(
           }
           errors++;
         }
-        if (data2 < 0 || isNaN(data2)) {
+      }
+    }
+    if (data.recordedAt !== undefined) {
+      let data3 = data.recordedAt;
+      if (typeof data3 === "string") {
+        if (!pattern8.test(data3)) {
           const err12 = {
-            instancePath: instancePath + "/notifiedWaiters",
-            schemaPath: "#/properties/notifiedWaiters/minimum",
-            keyword: "minimum",
-            params: { comparison: ">=", limit: 0 },
-            message: "must be >= 0",
+            instancePath: instancePath + "/recordedAt",
+            schemaPath: "urn:factory:common:Instant:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" },
+            message: 'must match pattern "' + "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" + '"',
           };
           if (vErrors === null) {
             vErrors = [err12];
@@ -17086,78 +17082,8 @@ function validate77(
           }
           errors++;
         }
-      }
-    }
-    if (data.lateReports !== undefined) {
-      let data3 = data.lateReports;
-      if (!(typeof data3 == "number" && !(data3 % 1) && !isNaN(data3) && isFinite(data3))) {
-        const err13 = {
-          instancePath: instancePath + "/lateReports",
-          schemaPath: "#/properties/lateReports/type",
-          keyword: "type",
-          params: { type: "integer" },
-          message: "must be integer",
-        };
-        if (vErrors === null) {
-          vErrors = [err13];
-        } else {
-          vErrors.push(err13);
-        }
-        errors++;
-      }
-      if (typeof data3 == "number" && isFinite(data3)) {
-        if (data3 > 9007199254740991 || isNaN(data3)) {
-          const err14 = {
-            instancePath: instancePath + "/lateReports",
-            schemaPath: "#/properties/lateReports/maximum",
-            keyword: "maximum",
-            params: { comparison: "<=", limit: 9007199254740991 },
-            message: "must be <= 9007199254740991",
-          };
-          if (vErrors === null) {
-            vErrors = [err14];
-          } else {
-            vErrors.push(err14);
-          }
-          errors++;
-        }
-        if (data3 < 0 || isNaN(data3)) {
-          const err15 = {
-            instancePath: instancePath + "/lateReports",
-            schemaPath: "#/properties/lateReports/minimum",
-            keyword: "minimum",
-            params: { comparison: ">=", limit: 0 },
-            message: "must be >= 0",
-          };
-          if (vErrors === null) {
-            vErrors = [err15];
-          } else {
-            vErrors.push(err15);
-          }
-          errors++;
-        }
-      }
-    }
-    if (data.recordedAt !== undefined) {
-      let data4 = data.recordedAt;
-      if (typeof data4 === "string") {
-        if (!pattern8.test(data4)) {
-          const err16 = {
-            instancePath: instancePath + "/recordedAt",
-            schemaPath: "urn:factory:common:Instant:1/pattern",
-            keyword: "pattern",
-            params: { pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" },
-            message: 'must match pattern "' + "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" + '"',
-          };
-          if (vErrors === null) {
-            vErrors = [err16];
-          } else {
-            vErrors.push(err16);
-          }
-          errors++;
-        }
-        if (!formats0(data4)) {
-          const err17 = {
+        if (!formats0(data3)) {
+          const err13 = {
             instancePath: instancePath + "/recordedAt",
             schemaPath: "urn:factory:common:Instant:1/format",
             keyword: "format",
@@ -17165,14 +17091,14 @@ function validate77(
             message: 'must match format "' + "date-time" + '"',
           };
           if (vErrors === null) {
-            vErrors = [err17];
+            vErrors = [err13];
           } else {
-            vErrors.push(err17);
+            vErrors.push(err13);
           }
           errors++;
         }
       } else {
-        const err18 = {
+        const err14 = {
           instancePath: instancePath + "/recordedAt",
           schemaPath: "urn:factory:common:Instant:1/type",
           keyword: "type",
@@ -17180,15 +17106,15 @@ function validate77(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err18];
+          vErrors = [err14];
         } else {
-          vErrors.push(err18);
+          vErrors.push(err14);
         }
         errors++;
       }
     }
   } else {
-    const err19 = {
+    const err15 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -17196,9 +17122,9 @@ function validate77(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err19];
+      vErrors = [err15];
     } else {
-      vErrors.push(err19);
+      vErrors.push(err15);
     }
     errors++;
   }
@@ -17213,7 +17139,7 @@ const schema173 = {
   title: "RecordStepRequest",
   $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
   description:
-    "Commit the final fact and enqueue one closing signal per remaining waiter in one transaction keyed by (workflowId, effectSeq). Bind workflowId, stepId and outcome.stepId to one step. Under the step row lock shared with joins, withdrawals and reports, mark every stored report without a workflow judgment as late_report. No late-report call is needed. Require a stored owner decline for owner_cancelled or a last withdrawal with no remaining waiters for item_cancelled. For done, resolve verificationEvidenceRef to a stored met observation for this project and step or refuse with UNVERIFIED_CLOSING_EVIDENCE.",
+    "Commit the final fact and enqueue one closing signal per remaining waiter in one transaction keyed by (workflowId, effectSeq). Bind workflowId, stepId and outcome.stepId to one step. Under the step row lock shared with joins, withdrawals and reports, mark every stored report without a workflow judgment as late_report and enqueue its post in the same transaction. Use the report's committed publication keys so retries post it exactly once. The workflow posts only the reports it judged. Require a stored owner decline for owner_cancelled or a last withdrawal with no remaining waiters for item_cancelled. For done, resolve verificationEvidenceRef to a stored met observation for this project and step or refuse with UNVERIFIED_CLOSING_EVIDENCE.",
   type: "object",
   additionalProperties: false,
   required: ["workflowId", "effectSeq", "stepId", "scope", "outcome"],
@@ -19018,207 +18944,9 @@ function validate86(
 }
 validate86.evaluated = { dynamicProps: true, dynamicItems: false };
 export const validateStepObservationRef = validate29;
-export const validateStepReportRef = validate87;
-const schema184 = {
-  $schema: "https://json-schema.org/draft/2020-12/schema",
-  $id: "urn:factory:human-desk:StepReportRef:1",
-  title: "StepReportRef",
-  $comment: "lifecycle: draft. The owning feature sets the final fields before it moves to published.",
-  description:
-    "Reference to a stored report submitted by the assigned person for a human step. Structurally distinct from StepObservationRef; a person's report is input, never proof of completion.",
-  type: "object",
-  additionalProperties: false,
-  required: ["kind", "stepId", "reportId"],
-  properties: {
-    kind: { const: "report" },
-    stepId: { $ref: "urn:factory:common:Id:1" },
-    reportId: { $ref: "urn:factory:common:Id:1" },
-  },
-};
-function validate87(
-  data,
-  { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
-) {
-  /*# sourceURL="urn:factory:human-desk:StepReportRef:1" */
-  let vErrors = null;
-  let errors = 0;
-  const evaluated0 = validate87.evaluated;
-  if (evaluated0.dynamicProps) {
-    evaluated0.props = undefined;
-  }
-  if (evaluated0.dynamicItems) {
-    evaluated0.items = undefined;
-  }
-  if (data && typeof data == "object" && !Array.isArray(data)) {
-    if (data.kind === undefined) {
-      const err0 = {
-        instancePath,
-        schemaPath: "#/required",
-        keyword: "required",
-        params: { missingProperty: "kind" },
-        message: "must have required property '" + "kind" + "'",
-      };
-      if (vErrors === null) {
-        vErrors = [err0];
-      } else {
-        vErrors.push(err0);
-      }
-      errors++;
-    }
-    if (data.stepId === undefined) {
-      const err1 = {
-        instancePath,
-        schemaPath: "#/required",
-        keyword: "required",
-        params: { missingProperty: "stepId" },
-        message: "must have required property '" + "stepId" + "'",
-      };
-      if (vErrors === null) {
-        vErrors = [err1];
-      } else {
-        vErrors.push(err1);
-      }
-      errors++;
-    }
-    if (data.reportId === undefined) {
-      const err2 = {
-        instancePath,
-        schemaPath: "#/required",
-        keyword: "required",
-        params: { missingProperty: "reportId" },
-        message: "must have required property '" + "reportId" + "'",
-      };
-      if (vErrors === null) {
-        vErrors = [err2];
-      } else {
-        vErrors.push(err2);
-      }
-      errors++;
-    }
-    for (const key0 in data) {
-      if (!(key0 === "kind" || key0 === "stepId" || key0 === "reportId")) {
-        const err3 = {
-          instancePath,
-          schemaPath: "#/additionalProperties",
-          keyword: "additionalProperties",
-          params: { additionalProperty: key0 },
-          message: "must NOT have additional properties",
-        };
-        if (vErrors === null) {
-          vErrors = [err3];
-        } else {
-          vErrors.push(err3);
-        }
-        errors++;
-      }
-    }
-    if (data.kind !== undefined) {
-      if ("report" !== data.kind) {
-        const err4 = {
-          instancePath: instancePath + "/kind",
-          schemaPath: "#/properties/kind/const",
-          keyword: "const",
-          params: { allowedValue: "report" },
-          message: "must be equal to constant",
-        };
-        if (vErrors === null) {
-          vErrors = [err4];
-        } else {
-          vErrors.push(err4);
-        }
-        errors++;
-      }
-    }
-    if (data.stepId !== undefined) {
-      let data1 = data.stepId;
-      if (typeof data1 === "string") {
-        if (!pattern4.test(data1)) {
-          const err5 = {
-            instancePath: instancePath + "/stepId",
-            schemaPath: "urn:factory:common:Id:1/pattern",
-            keyword: "pattern",
-            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
-            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
-          };
-          if (vErrors === null) {
-            vErrors = [err5];
-          } else {
-            vErrors.push(err5);
-          }
-          errors++;
-        }
-      } else {
-        const err6 = {
-          instancePath: instancePath + "/stepId",
-          schemaPath: "urn:factory:common:Id:1/type",
-          keyword: "type",
-          params: { type: "string" },
-          message: "must be string",
-        };
-        if (vErrors === null) {
-          vErrors = [err6];
-        } else {
-          vErrors.push(err6);
-        }
-        errors++;
-      }
-    }
-    if (data.reportId !== undefined) {
-      let data2 = data.reportId;
-      if (typeof data2 === "string") {
-        if (!pattern4.test(data2)) {
-          const err7 = {
-            instancePath: instancePath + "/reportId",
-            schemaPath: "urn:factory:common:Id:1/pattern",
-            keyword: "pattern",
-            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
-            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
-          };
-          if (vErrors === null) {
-            vErrors = [err7];
-          } else {
-            vErrors.push(err7);
-          }
-          errors++;
-        }
-      } else {
-        const err8 = {
-          instancePath: instancePath + "/reportId",
-          schemaPath: "urn:factory:common:Id:1/type",
-          keyword: "type",
-          params: { type: "string" },
-          message: "must be string",
-        };
-        if (vErrors === null) {
-          vErrors = [err8];
-        } else {
-          vErrors.push(err8);
-        }
-        errors++;
-      }
-    }
-  } else {
-    const err9 = {
-      instancePath,
-      schemaPath: "#/type",
-      keyword: "type",
-      params: { type: "object" },
-      message: "must be object",
-    };
-    if (vErrors === null) {
-      vErrors = [err9];
-    } else {
-      vErrors.push(err9);
-    }
-    errors++;
-  }
-  validate87.errors = vErrors;
-  return errors === 0;
-}
-validate87.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
 export const validateVerifiedHumanOutcome = validate28;
-export const validateWithdrawWaiterResult = validate88;
-const schema187 = {
+export const validateWithdrawWaiterResult = validate87;
+const schema184 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:human-desk:WithdrawWaiterResult:1",
   title: "WithdrawWaiterResult",
@@ -19227,17 +18955,17 @@ const schema187 = {
     "The withdrawn assignment ends as cancelled. With waiters remaining the step stays open. With no waiters, reserve the step for item cancellation under the lock so a new request opens another step. Only recordStep commits closure. Replay the original answer on retry.",
   type: "object",
   additionalProperties: false,
-  required: ["variant", "endedAs"],
-  properties: { variant: { type: "string", enum: ["waiters_remain", "no_waiters"] }, endedAs: { const: "cancelled" } },
+  required: ["variant"],
+  properties: { variant: { type: "string", enum: ["waiters_remain", "no_waiters"] } },
 };
-function validate88(
+function validate87(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
 ) {
   /*# sourceURL="urn:factory:human-desk:WithdrawWaiterResult:1" */
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate88.evaluated;
+  const evaluated0 = validate87.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -19260,29 +18988,32 @@ function validate88(
       }
       errors++;
     }
-    if (data.endedAs === undefined) {
-      const err1 = {
-        instancePath,
-        schemaPath: "#/required",
-        keyword: "required",
-        params: { missingProperty: "endedAs" },
-        message: "must have required property '" + "endedAs" + "'",
-      };
-      if (vErrors === null) {
-        vErrors = [err1];
-      } else {
-        vErrors.push(err1);
-      }
-      errors++;
-    }
     for (const key0 in data) {
-      if (!(key0 === "variant" || key0 === "endedAs")) {
-        const err2 = {
+      if (!(key0 === "variant")) {
+        const err1 = {
           instancePath,
           schemaPath: "#/additionalProperties",
           keyword: "additionalProperties",
           params: { additionalProperty: key0 },
           message: "must NOT have additional properties",
+        };
+        if (vErrors === null) {
+          vErrors = [err1];
+        } else {
+          vErrors.push(err1);
+        }
+        errors++;
+      }
+    }
+    if (data.variant !== undefined) {
+      let data0 = data.variant;
+      if (typeof data0 !== "string") {
+        const err2 = {
+          instancePath: instancePath + "/variant",
+          schemaPath: "#/properties/variant/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
         };
         if (vErrors === null) {
           vErrors = [err2];
@@ -19291,16 +19022,13 @@ function validate88(
         }
         errors++;
       }
-    }
-    if (data.variant !== undefined) {
-      let data0 = data.variant;
-      if (typeof data0 !== "string") {
+      if (!(data0 === "waiters_remain" || data0 === "no_waiters")) {
         const err3 = {
           instancePath: instancePath + "/variant",
-          schemaPath: "#/properties/variant/type",
-          keyword: "type",
-          params: { type: "string" },
-          message: "must be string",
+          schemaPath: "#/properties/variant/enum",
+          keyword: "enum",
+          params: { allowedValues: schema184.properties.variant.enum },
+          message: "must be equal to one of the allowed values",
         };
         if (vErrors === null) {
           vErrors = [err3];
@@ -19309,41 +19037,9 @@ function validate88(
         }
         errors++;
       }
-      if (!(data0 === "waiters_remain" || data0 === "no_waiters")) {
-        const err4 = {
-          instancePath: instancePath + "/variant",
-          schemaPath: "#/properties/variant/enum",
-          keyword: "enum",
-          params: { allowedValues: schema187.properties.variant.enum },
-          message: "must be equal to one of the allowed values",
-        };
-        if (vErrors === null) {
-          vErrors = [err4];
-        } else {
-          vErrors.push(err4);
-        }
-        errors++;
-      }
-    }
-    if (data.endedAs !== undefined) {
-      if ("cancelled" !== data.endedAs) {
-        const err5 = {
-          instancePath: instancePath + "/endedAs",
-          schemaPath: "#/properties/endedAs/const",
-          keyword: "const",
-          params: { allowedValue: "cancelled" },
-          message: "must be equal to constant",
-        };
-        if (vErrors === null) {
-          vErrors = [err5];
-        } else {
-          vErrors.push(err5);
-        }
-        errors++;
-      }
     }
   } else {
-    const err6 = {
+    const err4 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -19351,13 +19047,13 @@ function validate88(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err6];
+      vErrors = [err4];
     } else {
-      vErrors.push(err6);
+      vErrors.push(err4);
     }
     errors++;
   }
-  validate88.errors = vErrors;
+  validate87.errors = vErrors;
   return errors === 0;
 }
-validate88.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+validate87.evaluated = { props: true, dynamicProps: false, dynamicItems: false };

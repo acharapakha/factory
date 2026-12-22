@@ -1,5 +1,5 @@
 /**
- * The stored judgment and its one-based sequence among judged reports for the step. Allocate consecutively in judgment order. A retry returns the original sequence and disposition so reportHistory counts a report once even across workflow runs.
+ * The stored judgment. Allocate reportSeq consecutively from one in judgment order for this step. A replay returns the original disposition and reportSeq. The workflow keeps the highest reportSeq it has handled, also across runs. A higher one is new, even when an earlier answer was lost. Any other is a redelivery and never starts a second verification. Only an accepted report starts verification.
  */
 export interface RecordReportReceipt {
   disposition: "accepted" | "report_while_checking";

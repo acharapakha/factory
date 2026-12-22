@@ -9,7 +9,6 @@ description: >-
   opens another step. Only recordStep commits closure. Replay the original answer on retry.
 type: object
 additionalProperties: false
-required: [variant, endedAs]
+required: [variant]
 properties:
   variant: { type: string, enum: [waiters_remain, no_waiters] }
-  endedAs: { const: cancelled }

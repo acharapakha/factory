@@ -2,7 +2,7 @@ import type { Id } from "../common/Id.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 
 /**
- * The report route commits the assignee's report and publication intent together. It signals humanDesk.reportReceived.v1 once per reportId with the keys for messaging.publishOwner.v1. Check the scoped command receipt and stored intent before publication. The outcome is a claim and cannot serve as verification evidence.
+ * For an open step the route signals humanDesk.reportReceived.v1 with the committed publication keys. The workflow calls messaging.publishOwner.v1 for each report it judges, including report_while_checking. All retries use the same keys so the report is posted exactly once. Check the scoped command receipt and stored intent before publication. The outcome is a claim and cannot serve as verification evidence.
  */
 export interface HumanReportRef {
   projectId: ProjectId;

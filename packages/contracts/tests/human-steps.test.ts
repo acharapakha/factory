@@ -18,6 +18,7 @@ import {
   HUMAN_STEP_RECIPES,
   type HumanStepCapability,
   implementActivity,
+  type RecordReportReceipt,
   type SetupGuide,
   SignalContractError,
   validateBindingFacts,
@@ -990,7 +991,7 @@ test("stepWithdrawn feeds withdrawWaiter without a caller deciding the ending", 
   const waiter = { projectId: "proj-1", stepId: "hs-1", assignmentId: "asgn-1" };
   const signal = checkSignal("humanDesk.stepWithdrawn.v1", waiter, { projectId: waiter.projectId });
   for (const variant of ["waiters_remain", "no_waiters"] as const) {
-    const result = { variant, endedAs: "cancelled" } as const;
+    const result = { variant };
     const activity = implementActivity("humanDesk.withdrawWaiter.v1", async () => result);
     assert.deepEqual(await activity.run(signal), result);
   }
@@ -998,26 +999,47 @@ test("stepWithdrawn feeds withdrawWaiter without a caller deciding the ending", 
   assert.throws(() => checkSignal("humanDesk.stepWithdrawn.v1", { ...waiter, lastWaiter: true }), SignalContractError);
 });
 
+const reportSignal = {
+  projectId: "proj-1",
+  stepId: "hs-1",
+  reportId: "rep-1",
+  commandKey: "018f0000-0000-7000-8000-0000000000a1",
+  intentRef: "intent-1",
+  messageId: "msg-1",
+};
+
 // A report may start a check or arrive during one. Neither case proves completion.
-test("reportReceived carries the committed publication keys and identifies one report to judge", async () => {
-  const ref = { projectId: "proj-1", stepId: "hs-1", reportId: "rep-1" };
-  const publication = { commandKey: "018f0000-0000-7000-8000-0000000000a1", intentRef: "intent-1", messageId: "msg-1" };
+test("reportReceived carries the committed publication keys and identifies one report to judge", () => {
   for (const outcome of ["done", "failed", "unsure"]) {
-    const payload = { ...ref, outcome, ...publication };
+    const payload = { ...reportSignal, outcome };
     assert.deepEqual(checkSignal("humanDesk.reportReceived.v1", payload), payload);
   }
-  const { projectId } = checkSignal("humanDesk.reportReceived.v1", { ...ref, outcome: "done", ...publication });
-  for (const disposition of ["accepted", "report_while_checking"] as const) {
-    const activity = implementActivity("humanDesk.recordReport.v1", async (input) => ({
-      disposition: input.disposition,
-      reportSeq: 1,
-    }));
-    assert.deepEqual(await activity.run({ ...ref, projectId, disposition }), { disposition, reportSeq: 1 });
-  }
+});
+
+// A signal can be redelivered during verification or after the workflow returns to waiting.
+test("recordReport can return the first judgment on replay even when the proposal changes", async () => {
+  const { projectId, stepId, reportId } = checkSignal("humanDesk.reportReceived.v1", {
+    ...reportSignal,
+    outcome: "done",
+  });
+  const ref = { projectId, stepId, reportId };
   assert.equal(
     validateContract("urn:factory:human-desk:RecordReportRequest:1", { ...ref, disposition: "late_report" }).ok,
     false,
   );
+  const proposals = ["accepted", "report_while_checking"] as const;
+  for (const disposition of proposals) {
+    let stored: RecordReportReceipt | undefined;
+    const activity = implementActivity("humanDesk.recordReport.v1", async (input) => {
+      stored ??= { disposition: input.disposition, reportSeq: 2 };
+      return stored;
+    });
+    const judgment = { disposition, reportSeq: 2 };
+    assert.deepEqual(await activity.run({ ...ref, disposition }), judgment);
+    for (const proposal of proposals) {
+      assert.deepEqual(await activity.run({ ...ref, disposition: proposal }), judgment);
+    }
+  }
 });
 
 // Notifications must still describe the observation that caused them after later polls.
@@ -1041,7 +1063,7 @@ test("the initial and final checks retain their diagnosis, absence or outage thr
   }
 });
 
-test("changes to an activity retry are declared conflicts", () => {
+test("human desk activities declare conflicts for reuse of an identity outside its scope", () => {
   for (const method of ["openStep", "observeStep", "notifyStep", "recordReport", "recordStep", "withdrawWaiter"]) {
     const file = join(PACKAGE, "temporal", "activities", `humanDesk.${method}.v1.yaml`);
     const declaration = parse(readFileSync(file, "utf8")) as { failures: string[] };

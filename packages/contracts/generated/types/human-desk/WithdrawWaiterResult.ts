@@ -3,5 +3,4 @@
  */
 export interface WithdrawWaiterResult {
   variant: "waiters_remain" | "no_waiters";
-  endedAs: "cancelled";
 }

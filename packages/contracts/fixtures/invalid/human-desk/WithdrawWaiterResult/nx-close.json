@@ -1,7 +1,6 @@
 {
   "value": {
-    "variant": "closed",
-    "endedAs": "cancelled"
+    "variant": "closed"
   },
   "rejectedBy": "schema"
 }

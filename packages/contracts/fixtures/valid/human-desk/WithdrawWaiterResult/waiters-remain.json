@@ -1,6 +1,5 @@
 {
   "value": {
-    "variant": "waiters_remain",
-    "endedAs": "cancelled"
+    "variant": "waiters_remain"
   }
 }

@@ -99,7 +99,6 @@ export type { StepNotificationReceipt } from "./types/human-desk/StepNotificatio
 export type { StepNotificationRequest } from "./types/human-desk/StepNotificationRequest.ts";
 export type { StepObservation } from "./types/human-desk/StepObservation.ts";
 export type { StepObservationRef } from "./types/human-desk/StepObservationRef.ts";
-export type { StepReportRef } from "./types/human-desk/StepReportRef.ts";
 export type { VerifiedHumanOutcome } from "./types/human-desk/VerifiedHumanOutcome.ts";
 export type { WithdrawWaiterResult } from "./types/human-desk/WithdrawWaiterResult.ts";
 export type { AdmissionAssessment } from "./types/intake/AdmissionAssessment.ts";
@@ -464,7 +463,6 @@ export {
   validateStepNotificationRequest,
   validateStepObservation,
   validateStepObservationRef,
-  validateStepReportRef,
   validateVerifiedHumanOutcome,
   validateWithdrawWaiterResult,
 } from "./validators/human-desk.js";

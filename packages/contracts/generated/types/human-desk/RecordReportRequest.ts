@@ -2,7 +2,7 @@ import type { Id } from "../common/Id.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 
 /**
- * Persist the workflow judgment for a stored report of this project and step under the step row lock. An accepted report starts verification. A report received while checking remains evidence without restarting verification. Retry by reportId and refuse a different judgment. Only the report route and recordStep mark late reports.
+ * Under the step row lock, store the proposed disposition on the first judgment of a report. For a repeated reportId in the same project and step, return the stored disposition and reportSeq, regardless of the proposed disposition. Return IDEMPOTENCY_CONFLICT only if the reportId belongs to another project or step. Only the report route and recordStep mark late reports.
  */
 export interface RecordReportRequest {
   projectId: ProjectId;
