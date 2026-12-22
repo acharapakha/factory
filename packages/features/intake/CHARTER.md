@@ -20,7 +20,7 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
 ## Interface
 
 - `readTicket(reader, scope, identifier)` asks for one issue. Scope selects the connector and allowed teams. Only the quoted objective carries external text.
-- `buildWorkItemStart(project, workType, ticket)` uses the project's chosen profile and type. Each single execution stage gets one assignment. A ship gate has no run and needs a plan at execution time. Item identity follows the project, connector and immutable issue ID across revisions.
+- `buildWorkItemStart(project, workType, ticket, tryNumber = 1)` uses the project's chosen profile and type. Each single execution stage gets one assignment. The workflow accepts a start with a ship gate once it plans the ship step. Item identity stays stable across ticket edits within a try. Increment the try number to restart an ended item.
 
 ## State
 

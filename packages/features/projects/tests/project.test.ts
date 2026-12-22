@@ -109,3 +109,20 @@ test("locate a gated widening", () => {
     JSON.stringify(parsed.value.ownerProof),
   );
 });
+
+// Each threshold needs independently traceable proof.
+test("locate individual threshold changes", () => {
+  const key = "decide.thresholds.{kind}";
+  const parsed = parseProjectFile(`${file}\n  ${key}:\n    review: 0.8\n    triage: 0.9`, {
+    ...defaults,
+    layers: { project: { revision: 1, values: { [key]: { review: 1, triage: 1 } } } },
+  });
+  assert(parsed.ok);
+  assert.deepEqual(
+    parsed.value.ownerProof.filter((p) => p.key === key),
+    [
+      { key, member: "review", gate: "t3", line: 18 },
+      { key, member: "triage", gate: "t3", line: 19 },
+    ],
+  );
+});

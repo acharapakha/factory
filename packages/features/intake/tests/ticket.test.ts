@@ -227,3 +227,54 @@ test("keep shipping separate from the implementation assignment", async () => {
   assert.deepEqual(start.value.stagePlans.ship, { gates: ["ship_gate"], tasks: [] });
   assert.equal(start.value.stagePlans.implement?.tasks.length, 1);
 });
+
+// A shared connector and team do not grant access across projects.
+test("reject a ticket from another project", async () => {
+  const ticket = await read();
+  assert(ticket.ok);
+  const other = "other";
+  assert(validateProjectId(other));
+  assert.deepEqual(buildWorkItemStart(project, entry, { ...ticket.value, projectId: other }), {
+    ok: false,
+    error: "outside_project",
+  });
+});
+
+// Matching source fields can still be malformed at the start boundary.
+test("reject invalid start IDs", async () => {
+  const ticket = await read();
+  assert(ticket.ok);
+  for (const patch of [{ id: "" }, { connectorInstanceId: "" }, { projectId: "" as typeof project.projectId }]) {
+    assert(!buildWorkItemStart({ ...project, ...patch }, entry, { ...ticket.value, ...patch }).ok);
+  }
+});
+
+// Invalid scope must never launch a connector.
+for (const [patch, error] of [
+  [{ connectorInstanceId: "" }, "invalid_source"],
+  [{ allowedTeamIds: [] }, "outside_project"],
+  [{ allowedTeamIds: ["team", ""] }, "outside_project"],
+  [{ projectId: "" as typeof project.projectId }, "invalid_project"],
+] as const)
+  test(`reject scope before reading ${JSON.stringify(patch)}`, async () => {
+    const reader = {
+      async getIssue(): Promise<never> {
+        assert.fail("unexpected read");
+      },
+    };
+    assert.deepEqual(await readTicket(reader, { ...project, ...patch }, "EX-1"), { ok: false, error });
+  });
+
+// A new try after termination must not reuse stored workflow answers.
+test("give each try a stable item ID", async () => {
+  const ticket = await read();
+  assert(ticket.ok);
+  const first = buildWorkItemStart(project, entry, ticket.value);
+  const next = buildWorkItemStart(project, entry, ticket.value, 2);
+  assert(first.ok && next.ok);
+  assert.deepEqual(buildWorkItemStart(project, entry, ticket.value, 1), first);
+  assert.notEqual(first.value.itemId, next.value.itemId);
+  assert.deepEqual(buildWorkItemStart(project, entry, ticket.value, 2), next);
+  for (const n of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])
+    assert(!buildWorkItemStart(project, entry, ticket.value, n).ok);
+});

@@ -88,7 +88,8 @@ export function parseProjectFile(text: string, defaults: ResolutionInputs) {
   const ownerProof = diff(before.value, after.value).flatMap(({ path, direction }) => {
     const gate = settingsKeyMeta[path.key].widenGate;
     if (gate === "none" || direction === "tighten") return [];
-    return [{ key: path.key, gate, line: line(...location(path.key)) }];
+    const source = "member" in path ? ["settings", path.key, path.member] : location(path.key);
+    return [{ ...path, gate, line: line(...source) }];
   });
   return ok({
     projectId,

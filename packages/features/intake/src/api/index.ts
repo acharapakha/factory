@@ -6,6 +6,7 @@ import {
   validateAssignmentId,
   validateId,
   validateItemId,
+  validateProjectId,
   validateWorkTypePackEntry,
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
@@ -34,11 +35,14 @@ function labels(uSources: string[]): Labels {
 
 export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Scope, identifier: string) {
   if (!validateId(identifier)) return err("invalid_identifier");
+  const { projectId, connectorInstanceId, allowedTeamIds } = scope;
+  if (!validateProjectId(projectId)) return err("invalid_project");
+  if (!validateId(connectorInstanceId)) return err("invalid_source");
+  if (!allowedTeamIds.length || !allowedTeamIds.every(validateId)) return err("outside_project");
   const result = await reader.getIssue({ kind: "identifier", identifier });
   if (!result.ok) return err(result.error.kind);
   const issue = result.value;
   if (issue.identifier !== identifier) return err("identifier_mismatch");
-  const { projectId, connectorInstanceId, allowedTeamIds } = scope;
   const { id, teamId, state } = issue;
   if (!allowedTeamIds.includes(teamId) || state.teamId !== teamId) return err("outside_project");
   if (issue.archived || !["triage", "backlog", "unstarted", "started"].includes(state.category))
@@ -50,8 +54,7 @@ export async function readTicket(reader: Pick<WorkSource, "getIssue">, scope: Sc
     e.sourceObjectId === objectId &&
     e.sourceRevision === revision &&
     revision.length > 0;
-  if (!validateId(connectorInstanceId) || !matches(issue.authorship, "issue", id, issue.sourceRevision))
-    return err("invalid_source");
+  if (!matches(issue.authorship, "issue", id, issue.sourceRevision)) return err("invalid_source");
   const sources = new Set([id]);
   for (const c of issue.comments) {
     if (c.issueId !== id || sources.has(c.id) || !matches(c.authorship, "comment", c.id, c.sourceRevision))
@@ -87,7 +90,7 @@ interface Project extends Scope {
   confidenceThreshold: number;
 }
 
-export function buildWorkItemStart(project: Project, workType: WorkTypePackEntry, ticket: Ticket) {
+export function buildWorkItemStart(project: Project, workType: WorkTypePackEntry, ticket: Ticket, tryNumber = 1) {
   const {
     projectId,
     connectorInstanceId,
@@ -103,8 +106,11 @@ export function buildWorkItemStart(project: Project, workType: WorkTypePackEntry
     !project.allowedTeamIds.includes(ticket.teamId)
   )
     return err("outside_project");
+  if (!validateId(ticket.id) || !validateId(connectorInstanceId)) return err("invalid_source");
+  if (!Number.isSafeInteger(tryNumber) || tryNumber < 1) return err("invalid_try");
   const historySoftLimit = project.values["item.history_soft_limit"];
   if (
+    !validateProjectId(projectId) ||
     !Number.isFinite(threshold) ||
     threshold < 0 ||
     threshold > 1 ||
@@ -124,7 +130,7 @@ export function buildWorkItemStart(project: Project, workType: WorkTypePackEntry
   if (definition.requiredOutputs.length || definition.humanCheckpoints.length || definition.completionPredicates.length)
     return err("unsupported_completion");
   const digest = createHash("sha256")
-    .update(JSON.stringify([projectId, connectorInstanceId, ticket.id]))
+    .update(JSON.stringify([projectId, connectorInstanceId, ticket.id, tryNumber]))
     .digest("hex");
   const itemId = `item-${digest}`;
   if (!validateItemId(itemId)) return err("invalid_item_id");
