@@ -1,0 +1,207 @@
+import assert from "node:assert/strict";
+import {
+  type AcceptedRevision,
+  type GateAssessmentInput,
+  type ShipPlan,
+  type StageRequest,
+  validateStageRequest,
+} from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
+import type { CodeHostLiveFacts, CodeHostLiveFactsTarget } from "@acharapakha/factory-ports/code-host";
+import {
+  type AssessmentRecord,
+  type MergeSnapshot,
+  type ShipSnapshot,
+  type ShipSource,
+  type ShipStore,
+  shipActivities,
+} from "../src/activities/index.ts";
+
+export const head = "1".repeat(40);
+export const base = "2".repeat(40);
+export const merged = "3".repeat(40);
+const checkedAt = "2026-12-22T10:00:00.000Z";
+const labels = { untrusted: true, sensitive: false, uSources: ["text"], sSources: [] };
+const request = { projectId: "project", itemId: "item", traversalId: "traversal", stageId: "ship", requestId: "req" };
+assert.ok(validateStageRequest(request));
+export const stage: StageRequest = request;
+
+function destination(targetRef: string): ShipSource["destinations"]["push"] {
+  return {
+    targetRef,
+    connectorInstanceId: "host",
+    audience: "team",
+    reach: "outside",
+    shipping: true,
+    triggersExecutor: "unknown",
+    factsRevision: "config",
+    checkedAt,
+  };
+}
+
+function source(): ShipSource {
+  return {
+    repository: "repo",
+    repo: { owner: "org", name: "repo" },
+    branch: "topic",
+    baseBranch: "main",
+    baseRevision: base,
+    headRevision: head,
+    expectedOldRevision: null,
+    openPr: null,
+    prDigest: digest("pr"),
+    destinations: { push: destination("topic"), pr: destination("review"), merge: destination("base") },
+  };
+}
+
+function liveFacts(): CodeHostLiveFacts {
+  const unknown = { status: "unknown", reason: "missing_permission" } as const;
+  return {
+    checkedAtMs: 0,
+    repo_visibility: unknown,
+    audience: unknown,
+    triggers_executor: unknown,
+    integrations: unknown,
+    ref_state: { status: "known", state: "absent" },
+    branch_protection: unknown,
+    pr_state: { status: "not_applicable" },
+    checks_on_head: { status: "known", checks: { headSha: head, overall: "none", entries: [] } },
+    headIncludesBase: { status: "known", headSha: head, baseBranch: "main", baseSha: base, includesBase: true },
+  };
+}
+
+export class Store implements ShipStore {
+  source: ShipSource | null = source();
+  plans = new Map<string, ShipPlan>();
+  snapshot: ShipSnapshot | null = null;
+  records = new Map<string, AssessmentRecord>();
+  merge: MergeSnapshot | null = null;
+  saved: AcceptedRevision | null = null;
+  live = liveFacts();
+  targets: CodeHostLiveFactsTarget[] = [];
+  run = shipActivities(this, {
+    liveFacts: async (target) => {
+      this.targets.push(target);
+      return { ok: true, value: this.live };
+    },
+  });
+  async plan(input: StageRequest, build: (source: ShipSource | null) => ShipPlan) {
+    const plan = this.plans.get(input.requestId) ?? build(this.source);
+    this.plans.set(input.requestId, plan);
+    return plan;
+  }
+  async readGate() {
+    return this.snapshot;
+  }
+  async recordAssessment(record: AssessmentRecord) {
+    const id = record.assessment.assessmentId;
+    if (this.records.has(id)) assert.deepEqual(this.records.get(id), record);
+    this.records.set(id, structuredClone(record));
+  }
+  async readMerge() {
+    return this.merge;
+  }
+  async recordAccepted(_input: unknown, value: AcceptedRevision) {
+    this.saved ??= structuredClone(value);
+    return this.saved;
+  }
+}
+
+export async function fixture() {
+  const store = new Store();
+  const { proposal, mergeStepId } = await store.run["gate.planShip.v1"](stage);
+  const { scope, operationKey } = proposal;
+  const input: GateAssessmentInput = { scope: { ...scope }, operationKey, gateKind: "ship" };
+  assert.ok(store.source);
+  const diffDigest = digest("diff");
+  const snapshot: ShipSnapshot = {
+    source: store.source,
+    mirrorPath: "/mirror",
+    operation: { proposal, state: "planned", bindingDigest: digest("binding"), mergeDenied: false },
+    steps: proposal.steps.map(({ stepId, actionContract }) => ({
+      operationKey,
+      stepId,
+      action: actionContract,
+      targetRef: { system: "host", object: stepId, ...(stepId === "merge" ? { revision: base } : {}) },
+      audience: digest("audience"),
+      finalRepresentationDigest: digest(stepId),
+      artifactRevision: head,
+      conditions:
+        stepId === "merge"
+          ? [
+              { variant: "base_precondition", parameters: { base } },
+              { variant: "ci_green", parameters: { head } },
+            ]
+          : [],
+      observedAt: checkedAt,
+    })),
+    summary: {
+      repository: "repo",
+      headRevision: head,
+      baseRevision: base,
+      truncated: false,
+      commitCount: 1,
+      files: [{ path: "src/a.ts", status: "modified", additions: 1, deletions: 1, binary: false }],
+      diffRef: "diff",
+      diffDigest,
+      labels,
+    },
+    changeSet: { headRevision: head, labels },
+    policy: { version: "policy", protectedPaths: [], oneWayPaths: [] },
+    settings: { snapshotId: "settings", policy: "always_ask", mergePolicy: "ship_gate" },
+    validation: { status: "missing" },
+    declaredScope: { globs: ["src/**"], contractTests: [], evidenceRefs: [] },
+    steers: { status: "present", steers: [] },
+    amendments: [],
+    justifications: [],
+    actor: { actorId: "gate", instanceId: "instance", kind: "service" },
+    evidence: [
+      {
+        variant: "diff",
+        digest: diffDigest,
+        ref: {
+          projectId: stage.projectId,
+          id: "diff",
+          kind: "diff",
+          schemaId: "urn:factory:ship:ChangeSummary:1",
+          provenanceRef: "prov",
+          labels: { ...labels, sensitive: true, sSources: ["private"] },
+        },
+      },
+    ],
+  };
+  store.snapshot = snapshot;
+  const assess = (request = input) => store.run["gate.assess.v1"](request);
+  return { store, snapshot, assess, input, proposal, mergeStepId };
+}
+
+export async function completed() {
+  const { store, assess, proposal, mergeStepId } = await fixture();
+  const verdict = await assess();
+  assert.equal(verdict.variant, "owner_required");
+  const { approvalScope } = verdict;
+  const record = store.records.get(verdict.assessmentRef);
+  assert.ok(record?.bundle && store.source);
+  const { approvalId } = approvalScope;
+  const merge: MergeSnapshot = {
+    proposal,
+    source: store.source,
+    state: "complete",
+    approval: { tag: "consumed", scope: approvalScope },
+    assessment: record.assessment,
+    bundle: record.bundle,
+    approver: { actorId: "owner", kind: "human", instanceId: "instance" },
+    completion: {
+      stepId: mergeStepId,
+      approvalId,
+      headRevision: head,
+      baseBranch: "main",
+      mergedRevision: merged,
+      evidenceRef: "proof",
+      firstParent: base,
+    },
+  };
+  store.merge = merge;
+  const input = { scope: proposal.scope, operationKey: proposal.operationKey, approvalId, mergeStepId };
+  return { merge, store, input, accept: () => store.run["gate.recordAccepted.v1"](input) };
+}

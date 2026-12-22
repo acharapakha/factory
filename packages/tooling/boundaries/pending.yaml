@@ -235,8 +235,3 @@ settings:
   caller:
     - pipeline.snapshotActivated.v1
     - session.snapshotActivated.v1
-ship:
-  implementer:
-    - gate.assess.v1
-    - gate.planShip.v1
-    - gate.recordAccepted.v1

@@ -1,0 +1,102 @@
+import type {
+  AcceptedRevision,
+  ActorRef,
+  ApprovalEvidenceBundle,
+  ApprovalScope,
+  ChangeSummary,
+  Destination,
+  Digest,
+  EffectProposal,
+  GateAssessment,
+  GateAssessmentInput,
+  Labels,
+  OperationState,
+  RecordAcceptedInput,
+  ShipPlan,
+  StageRequest,
+  StepScopeFacts,
+} from "@acharapakha/factory-contracts";
+import type { GateFacts } from "@acharapakha/factory-domain/decisions";
+import type { ApprovalState } from "@acharapakha/factory-domain/policy";
+import type { CodeHostRepo } from "@acharapakha/factory-ports/code-host";
+
+/** Immutable inputs behind the proposal's target references. Null denotes a confirmed absence. */
+export interface ShipSource {
+  repository: string;
+  repo: CodeHostRepo;
+  branch: string;
+  baseBranch: string;
+  baseRevision: string;
+  headRevision: string;
+  expectedOldRevision: string | null;
+  openPr: number | null;
+  prDigest: Digest;
+  destinations: Record<"push" | "pr" | "merge", Omit<Destination, "effectClass">>;
+}
+
+/** One read of the current route and the broker's operation, in the requested project. */
+export interface ShipSnapshot {
+  source: ShipSource;
+  mirrorPath?: string;
+  operation: {
+    proposal: EffectProposal;
+    state: OperationState;
+    bindingDigest: Digest;
+    /** A denied merge after a verified push and PR may be diagnosed, never approved again. */
+    mergeDenied: boolean;
+  } | null;
+  steps: StepScopeFacts[];
+  summary: ChangeSummary | null;
+  changeSet: { headRevision: string; labels: Labels | null } | null;
+  policy: { version: string; protectedPaths: string[]; oneWayPaths: string[] } | null;
+  settings: { snapshotId: string; policy: GateFacts["policy"]; mergePolicy: GateFacts["mergePolicy"] } | null;
+  validation: GateFacts["validation"];
+  declaredScope: { globs: string[]; contractTests: string[]; evidenceRefs: string[] } | null;
+  steers: GateFacts["steers"];
+  amendments: GateFacts["amendments"];
+  justifications: GateFacts["justifications"];
+  actor: ActorRef;
+  /** Includes the diff and the labeled references for all other committed evidence. */
+  evidence: ApprovalEvidenceBundle["items"];
+}
+
+export interface AssessmentRecord {
+  assessment: GateAssessment;
+  /** Exact review bytes are the canonical JSON of this assessment before the approval link. */
+  review?: GateAssessment;
+  facts?: GateFacts;
+  bindingDigest?: Digest;
+  bundle?: ApprovalEvidenceBundle;
+  approvalScope?: ApprovalScope;
+}
+
+export interface MergeSnapshot {
+  proposal: EffectProposal;
+  source: ShipSource;
+  state: OperationState;
+  approval: ApprovalState;
+  approver: ActorRef;
+  assessment: GateAssessment;
+  bundle: ApprovalEvidenceBundle;
+  completion: {
+    evidenceRef: string;
+    stepId: string;
+    approvalId: string;
+    headRevision: string;
+    baseBranch: string;
+    mergedRevision: string;
+    firstParent?: string;
+  };
+  parent?: AcceptedRevision;
+}
+
+export interface ShipStore {
+  /** Verify the stage and pin the source and result by project and request ID on first use. */
+  plan(input: StageRequest, build: (source: ShipSource | null) => ShipPlan): Promise<ShipPlan>;
+  readGate(input: GateAssessmentInput): Promise<ShipSnapshot | null>;
+  /** Resolve only on commit or identical replay. */
+  recordAssessment(record: AssessmentRecord): Promise<void>;
+  readMerge(input: RecordAcceptedInput): Promise<MergeSnapshot | null>;
+  /** Insert if absent and return the persisted value, including on conflict. */
+  recordAccepted(input: RecordAcceptedInput, revision: AcceptedRevision): Promise<AcceptedRevision>;
+}

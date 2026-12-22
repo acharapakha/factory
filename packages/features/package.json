@@ -10,7 +10,8 @@
     "./human-desk/workflows": "./human-desk/src/workflows/index.ts",
     "./pipeline/workflows": "./pipeline/src/workflows/index.ts",
     "./session/activities/host": "./session/src/activities/host/index.ts",
-    "./session/workflows": "./session/src/workflows/index.ts"
+    "./session/workflows": "./session/src/workflows/index.ts",
+    "./ship/activities": "./ship/src/activities/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
