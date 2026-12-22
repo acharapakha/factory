@@ -26,6 +26,7 @@ export const items: Expansion = {
       { from_item: id, to_item: id, kind: id, cause: id },
       ["from_item", "to_item", "kind"],
       {
+        checks: ["((from_item)::text <> (to_item)::text)"],
         foreignKeys: ["from_item", "to_item"].map((field) => ({
           table: "items_projection",
           columns: key(field),
