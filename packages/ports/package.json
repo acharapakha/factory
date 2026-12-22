@@ -9,7 +9,11 @@
     "./secret-store": "./src/secret-store/index.ts",
     "./secret-store/conformance": "./src/secret-store/conformance.ts",
     "./worker-runtime": "./src/worker-runtime/index.ts",
-    "./worker-runtime/conformance": "./src/worker-runtime/conformance.ts"
+    "./worker-runtime/conformance": "./src/worker-runtime/conformance.ts",
+    "./lease-store": "./src/lease-store/index.ts",
+    "./lease-store/conformance": "./src/lease-store/conformance.ts",
+    "./resource-provider": "./src/resource-provider/index.ts",
+    "./resource-provider/conformance": "./src/resource-provider/conformance.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
