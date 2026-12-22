@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "noEmit": true, "typeRoots": ["../../../factory/node_modules/@types"] },
+  "include": ["**/*.ts"]
+}
