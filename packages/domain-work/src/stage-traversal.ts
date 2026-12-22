@@ -2,16 +2,19 @@
 // machines/stage_traversal.machine.json; the transition table is generated from it.
 
 import type { Id } from "@acharapakha/factory-contracts";
-import type { AssignmentId, Transition } from "@acharapakha/factory-kernel";
-import type { PlanRejection, TraversalRef, WorkEffect } from "./effects.ts";
-import { type Builder, type InvalidTransition, machine, type Next } from "./machine.ts";
 import {
-  type EventOf,
-  type FromOf,
+  type AssignmentId,
+  type Builders,
+  type InvalidTransition,
+  machine,
+  type Step,
+  type Transition,
+} from "@acharapakha/factory-kernel";
+import type { PlanRejection, TraversalRef, WorkEffect } from "./effects.ts";
+import {
   type StageTraversalGuard,
   type StageTraversalTransitionId,
   stageTraversalStep,
-  type ToOf,
 } from "./machines/stage_traversal.generated.ts";
 
 /** Fields of every state before exit; `fanOut` is the stage's: it plans its tasks before running them. */
@@ -74,15 +77,6 @@ const guards: Record<StageTraversalGuard, (s: StageState, e: StageEvent) => bool
     e.type === "runtime_revoked" && "componentDigests" in s && e.digests.some((d) => s.componentDigests.includes(d)),
 };
 
-type Build<K extends StageTraversalTransitionId> = Builder<
-  StageState,
-  StageEvent,
-  WorkEffect,
-  FromOf<K>,
-  EventOf<K>,
-  ToOf<K>
->;
-
 const stage = (s: Stage): Stage => ({ traversal: s.traversal, fanOut: s.fanOut });
 const select = (s: Stage): WorkEffect => ({ kind: "select_stage_runtime", traversal: s.traversal });
 
@@ -93,7 +87,7 @@ function resolved(s: Selecting, runtimeDigest: string): WorkEffect[] {
 }
 
 /** The revoked set is this traversal's: fence its runs first, then select again. */
-const reselect = (s: Selected): Next<Extract<StageState, { tag: "resolving_runtime" }>, WorkEffect> => ({
+const reselect = (s: Selected): Step<Extract<StageState, { tag: "resolving_runtime" }>, WorkEffect> => ({
   state: { tag: "resolving_runtime", ...stage(s), previousRuntimeDigest: s.runtimeDigest },
   effects: [{ kind: "fence_traversal_runs", traversal: s.traversal }, select(s)],
 });
@@ -102,7 +96,7 @@ const reselect = (s: Selected): Next<Extract<StageState, { tag: "resolving_runti
 function unaffected<S extends Extract<StageState, Selected>>(
   s: S,
   e: { readonly digests: readonly string[] },
-): Next<S, WorkEffect> {
+): Step<S, WorkEffect> {
   return {
     state: s,
     effects: [
@@ -114,7 +108,7 @@ function unaffected<S extends Extract<StageState, Selected>>(
   };
 }
 
-const build: { [K in StageTraversalTransitionId]: Build<K> } = {
+const build: Builders<StageState, StageEvent, WorkEffect, StageTraversalTransitionId> = {
   "pending.stage_entered.resolving_runtime": (s) => ({
     state: { ...s, tag: "resolving_runtime" },
     effects: [select(s)],

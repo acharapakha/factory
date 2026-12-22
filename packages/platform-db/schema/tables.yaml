@@ -1,1 +1,12 @@
-tables: {}
+tables:
+  schema_migrations:
+    owner: platform
+    scope: global
+    columns:
+      sequence: integer
+      checksum: digest
+      phase: smallint
+      reader_min: integer
+      reader_max: integer
+      status: smallint
+    key: [sequence]
