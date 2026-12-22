@@ -88,9 +88,10 @@ test("a split encoded login is confined to private quarantine", async () => {
 // Why: even a clean transcript must keep native IDs, tool data and text out of the public result.
 test("only the content sink receives clean transcript text", async () => {
   const { host, released } = fixture();
-  const result = await session.handleOutput(host, { kind: "transcript", events: events("hi", " 🌍") });
+  const result = await session.handleOutput(host, { kind: "transcript", events: events("hi", " ", "🌍") });
   assert.deepEqual(result, ok({ kind: "transcript", byteLength: 7 }));
   assert.deepEqual(released, [["transcript", Buffer.from("hi 🌍")]]);
+  assert.equal(released[0]?.[1].buffer.byteLength, 7);
 });
 
 // Why: reading the login only before collection misses refreshes during a write.
@@ -195,6 +196,12 @@ test("scanner failure quarantines the entire payload", async () => {
   assert.equal(bytes.toString(), "private");
 });
 
+// Why: exceeding the report limit still proves that the payload contains a held value.
+test("more matches than the scanner can report still confirm a leak", async () => {
+  const text = `${provider} `.repeat(EXACT_LIMITS.maxFindings + 1);
+  assert.equal((await blocked(output("journal", text), "exact_match")).toString(), text);
+});
+
 // Why: completion requires both the terminal record and clean EOF.
 test("truncated transcripts and bytes after a terminal record are withheld", async () => {
   async function* partial(): AsyncIterable<RuntimeEvent<RuntimeValues>> {
@@ -218,6 +225,23 @@ test("an interrupted artifact never releases a prefix or the exception", async (
   }
   for (const chunks of [[Buffer.from("par")], interrupted()]) {
     await blocked({ kind: "artifact", byteLength: 4, chunks }, "incomplete");
+  }
+});
+
+// Why: quarantine retains only the bytes received, even when the expected journal is large.
+test("a truncated journal has a backing buffer sized to the received bytes", async () => {
+  for (const prefix of ["", "part"]) {
+    const { host, released, quarantined, incidents } = fixture();
+    const result = await session.handleOutput(host, {
+      kind: "journal",
+      byteLength: EXACT_LIMITS.maxInputBytes,
+      chunks: prefix ? [Buffer.from(prefix.slice(0, -1)), Buffer.from(prefix.slice(-1))] : [],
+    });
+    assert.deepEqual(result, err({ kind: "incomplete" }));
+    assert.deepEqual(released, []);
+    assert.deepEqual(incidents, ["incomplete"]);
+    assert.deepEqual(quarantined, [Buffer.from(prefix)]);
+    assert.equal(quarantined[0]?.buffer.byteLength, Buffer.byteLength(prefix));
   }
 });
 
@@ -246,6 +270,44 @@ test("quarantine failure cannot suppress the incident", async () => {
   assert.deepEqual(result, err({ kind: "quarantine_failed" }));
   assert.deepEqual(incidents, ["exact_match"]);
   assert.deepEqual(released, []);
+});
+
+// Why: containment can fail after quarantine with an error that contains the held value.
+test("containment failure returns a fixed error after quarantine", async () => {
+  const { host, quarantined, incidents, released } = fixture();
+  const result = await session.handleOutput(
+    {
+      ...host,
+      contain: async (reason) => {
+        assert.deepEqual(quarantined, [Buffer.from(provider)]);
+        await host.contain(reason);
+        throw new Error(provider);
+      },
+    },
+    output("journal", provider),
+  );
+  assert.deepEqual(result, err({ kind: "containment_failed" }));
+  assert.deepEqual(incidents, ["exact_match"]);
+  assert.deepEqual(released, []);
+});
+
+// Why: a sink error on clean content must stay private and must not trigger containment.
+test("release failure returns a fixed error without quarantine or containment", async () => {
+  const { host, released, quarantined, incidents } = fixture();
+  const result = await session.handleOutput(
+    {
+      ...host,
+      release: async (kind, bytes) => {
+        await host.release(kind, bytes);
+        throw new Error(provider);
+      },
+    },
+    output("journal", "clean"),
+  );
+  assert.deepEqual(result, err({ kind: "release_failed" }));
+  assert.deepEqual(released, [["journal", Buffer.from("clean")]]);
+  assert.deepEqual(quarantined, []);
+  assert.deepEqual(incidents, []);
 });
 
 // Why: validating one read and returning another can put untrusted text in a fixed field.
