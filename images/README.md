@@ -9,13 +9,14 @@ The containers agent CLIs run in (P04 §7). `images/` is not a pnpm workspace.
 | `sandbox-claude` | Claude Code                                                                                                                   | version and integrity in `package-lock.json` (`npm ci`)                  | `DISABLE_AUTOUPDATER=1`                                              |
 | `sandbox-codex`  | Codex                                                                                                                         | version and integrity in `package-lock.json` (`npm ci`)                  | `check_for_update_on_startup = false` in the rewritten `config.toml` |
 
-- `sandbox-base/profile.json` is the container profile every image runs with: read-only root, `/tmp` tmpfs, all capabilities dropped, `no-new-privileges`, default seccomp, limits, one internal network per run with no resolver for outside names (Docker's embedded resolver still answers names on that network), the environment allowlist, the mount rule and the rewrite hook.
+- `sandbox-base/profile.json` is the container profile every image runs with: read-only root, `/tmp` tmpfs, all capabilities dropped, `no-new-privileges`, default seccomp, limits, one internal network per run with an isolated gateway (no host address on it) and no resolver for outside names (Docker's embedded resolver still answers names on that network), the environment allowlist, the mount rule and the rewrite hook.
 - No image contains a credential, a login or a session. The home, the workspace and the CA bundle are mounted per run.
+- `sandbox-claude` ships `/etc/claude-code/managed-mcp.json`: on the read-only root and exclusive, so an MCP server an agent plants in `~/.claude.json` or a workspace `.mcp.json` never loads.
 - `harness/` in each CLI image holds the config files `sandbox-entry` restores in `$HOME` before every process start.
 
 ```sh
 images/build.sh                         # builds all four as <name>:local; pushes nothing
-node --test images/test/sandbox.test.ts # starts each with the profile and checks it from inside
+node --test images/test/sandbox.test.ts # starts each with the profile and checks it from inside, against a host-side observer
 ```
 
 Bumping a CLI: edit `package.json`, then `npm install --package-lock-only --ignore-scripts` in that folder (Dependabot does this weekly). For agy, update the version and both sha512 values in its `Dockerfile` from `manifests/linux_amd64.json` and `manifests/linux_arm64.json`.

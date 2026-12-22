@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "factory": {
+      "type": "http",
+      "url": "${FACTORY_GATEWAY_URL}",
+      "headers": { "Authorization": "Bearer ${FACTORY_RUN_TOKEN}" }
+    }
+  }
+}

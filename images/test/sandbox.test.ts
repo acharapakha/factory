@@ -1,11 +1,13 @@
 // Starts each sandbox image with images/sandbox-base/profile.json, as the container runtime
 // will, and checks from inside what an agent would see (P04-T01 done-when, P04 §7).
-// Needs docker and the images built by images/build.sh (tagged <name>:local).
+// A host-side observer stands for every service on the Docker host; any packet it sees from
+// a sandbox is an escape. Needs docker and the images built by images/build.sh (<name>:local).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -42,10 +44,20 @@ interface Profile {
   readonly noNewPrivileges: boolean;
   readonly seccomp: "default";
   readonly limits: { readonly pids: number; readonly memory: string; readonly cpus: number };
-  readonly network: { readonly mode: "per-run-internal"; readonly name: string; readonly dns: "none" };
+  readonly network: {
+    readonly mode: "per-run-internal";
+    readonly name: string;
+    readonly create: { readonly internal: true; readonly driverOpts: Env };
+    readonly dns: "no-upstream";
+  };
   readonly hostname: string;
   readonly entrypoint: string;
-  readonly configRewrite: { readonly templates: string; readonly files: PerImage<readonly string[]> };
+  readonly dockerClient: { readonly config: Readonly<Record<string, never>> };
+  readonly configRewrite: {
+    readonly templates: string;
+    readonly files: PerImage<readonly string[]>;
+    readonly immutable: PerImage<readonly string[]>;
+  };
   readonly environment: {
     readonly image: PerImage<Env>;
     readonly run: Env;
@@ -53,7 +65,22 @@ interface Profile {
     readonly runtime: Env;
   };
   readonly mounts: readonly Mount[];
-  readonly runtimeMounts: { readonly targets: readonly string[] };
+  readonly runtimeMounts: { readonly targets: readonly string[]; readonly kernel: Env };
+}
+
+interface SeenMount {
+  readonly device: string;
+  readonly root: string;
+  readonly mountPoint: string;
+  readonly options: string;
+  readonly fsType: string;
+}
+
+interface Targets {
+  readonly hosts: readonly string[];
+  readonly tcpPort: number;
+  readonly udpPort: number;
+  readonly dnsObserver: string;
 }
 
 interface ProbeReport {
@@ -62,14 +89,15 @@ interface ProbeReport {
   readonly capEff: string;
   readonly noNewPrivs: string;
   readonly seccomp: string;
+  readonly unshareStatus: number | null;
   readonly rootWrite: string;
-  readonly mounts: readonly { readonly mountPoint: string; readonly options: string; readonly fsType: string }[];
+  readonly mounts: readonly SeenMount[];
   readonly env: Env;
-  readonly dns: Readonly<Record<"system" | "embedded" | "public", unknown>>;
+  readonly dns: Readonly<Record<"system" | "embedded" | "observer" | "public", unknown>>;
+  readonly egress: Env;
   readonly pidsMax: string;
   readonly memoryMax: string;
   readonly cpuMax: string;
-  readonly setid: readonly string[];
 }
 
 const profile: Profile = JSON.parse(readFileSync(join(imagesDir, "sandbox-base", "profile.json"), "utf8"));
@@ -81,10 +109,27 @@ const fill = (template: string, values: Env): string =>
     return value;
   });
 
+// The runtime's docker client: an empty client config (so its `proxies` cannot inject
+// variables) and only PATH and DOCKER_HOST from the parent (profile.dockerClient).
+const clientConfig = mkdtempSync(join(tmpdir(), "sandbox-docker-client-"));
+writeFileSync(join(clientConfig, "config.json"), JSON.stringify(profile.dockerClient.config));
+const dockerEnv = (): NodeJS.ProcessEnv =>
+  Object.fromEntries([
+    ...Object.entries(process.env).filter(([name]) => name === "PATH" || name === "DOCKER_HOST"),
+    ["DOCKER_CONFIG", clientConfig],
+  ]);
+
+const dockerRun = (args: readonly string[], input?: string) =>
+  spawnSync("docker", args, { encoding: "utf8", input, timeout: 180_000, env: dockerEnv() });
+
 const docker = (args: readonly string[], input?: string): string => {
-  const run = spawnSync("docker", args, { encoding: "utf8", input, timeout: 120_000 });
+  const run = dockerRun(args, input);
   assert.equal(run.status, 0, `docker ${args.slice(0, 2).join(" ")} failed: ${run.stderr}`);
   return run.stdout;
+};
+
+const sleep = (ms: number): void => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 };
 
 /** The run's environment: exactly the profile's allowlist, never the parent's. */
@@ -93,8 +138,16 @@ const runEnv = (image: ImageName, mode: Mode, values: Env): Env => ({
   ...Object.fromEntries(profile.environment.placeholders[mode][image].map((name) => [name, `PLACEHOLDER-${name}`])),
 });
 
+const PROBE_COMMAND = ["node", "--input-type=module", "-"] as const;
+
 /** `docker run` arguments for the profile (the container runtime's translation, P17). */
-const runArgs = (image: ImageName, mode: Mode, values: Env): string[] => [
+const runArgs = (
+  image: ImageName,
+  mode: Mode,
+  values: Env,
+  command: readonly string[] = PROBE_COMMAND,
+  extra: readonly string[] = [],
+): string[] => [
   "run",
   "--rm",
   "-i",
@@ -104,6 +157,8 @@ const runArgs = (image: ImageName, mode: Mode, values: Env): string[] => [
   ...profile.tmpfs.flatMap((t) => ["--tmpfs", `${t.target}:${t.options}`]),
   ...profile.capDrop.flatMap((cap) => ["--cap-drop", cap]),
   ...(profile.noNewPrivileges ? ["--security-opt", "no-new-privileges"] : []),
+  // "default" is Docker's own seccomp profile, which applies when none is named.
+  ...(profile.seccomp === "default" ? [] : assert.fail(`unsupported seccomp profile: ${profile.seccomp}`)),
   "--pids-limit",
   String(profile.limits.pids),
   "--memory",
@@ -121,10 +176,9 @@ const runArgs = (image: ImageName, mode: Mode, values: Env): string[] => [
     `type=bind,source=${fill(m.source, values)},target=${m.target}${m.readOnly ? ",readonly" : ""}`,
   ]),
   ...Object.entries(runEnv(image, mode, values)).flatMap(([name, value]) => ["--env", `${name}=${value}`]),
+  ...extra,
   `${image}:local`,
-  "node",
-  "--input-type=module",
-  "-",
+  ...command,
 ];
 
 /** Docker's memory size ("4g") in bytes. */
@@ -136,8 +190,27 @@ const bytes = (size: string): number => {
 
 const runId = randomUUID().slice(0, 8);
 const root = mkdtempSync(join(tmpdir(), "sandbox-test-"));
-const probe = readFileSync(join(imagesDir, "test", "probe.mjs"), "utf8");
+const probeSource = readFileSync(join(imagesDir, "test", "probe.mjs"), "utf8");
 const network = fill(profile.network.name, { runId });
+const observer = `sandbox-observer-${runId}`;
+const controlNetwork = `sandbox-control-${runId}`;
+const TCP_PORT = 47123;
+const UDP_PORT = 47124;
+let baseline = 0;
+let targets: Targets = { hosts: [], tcpPort: TCP_PORT, udpPort: UDP_PORT, dnsObserver: "" };
+// A credential-shaped canary: it may sit in the parent's environment and docker client
+// config, and must never reach a sandbox.
+const CANARY = "sk-ant-oat01-CANARY-parent-credential";
+
+interface ObserverEvent {
+  readonly event: string;
+  readonly addresses?: readonly string[];
+}
+const observerEvents = (): ObserverEvent[] =>
+  docker(["logs", observer])
+    .split("\n")
+    .filter(Boolean)
+    .map((line): ObserverEvent => JSON.parse(line));
 
 // Every directory the sandbox user writes to is world-writable here; in production,
 // provisioning creates them owned by that uid.
@@ -148,14 +221,106 @@ const dir = (path: string): string => {
 };
 
 before(() => {
-  docker(["network", "create", "--internal", network]);
+  // The parent this test runs in is hostile: proxy credentials in its environment and in
+  // its docker client config (whose `proxies` the docker CLI copies into every container).
+  const poisoned = mkdtempSync(join(tmpdir(), "sandbox-poisoned-client-"));
+  const canaryProxy = `http://agent:${CANARY}@192.0.2.99:3128`;
+  writeFileSync(
+    join(poisoned, "config.json"),
+    JSON.stringify({ proxies: { default: { httpProxy: canaryProxy, httpsProxy: canaryProxy, noProxy: CANARY } } }),
+  );
+  process.env.DOCKER_CONFIG = poisoned;
+  process.env.HTTPS_PROXY = canaryProxy;
+  process.env.https_proxy = canaryProxy;
+  process.env.ANTHROPIC_API_KEY = CANARY;
+
+  const { internal, driverOpts } = profile.network.create;
+  docker([
+    "network",
+    "create",
+    ...(internal ? ["--internal"] : []),
+    ...Object.entries(driverOpts).flatMap(([key, value]) => ["--opt", `${key}=${value}`]),
+    network,
+  ]);
+  const observerSource = readFileSync(join(imagesDir, "test", "observer.mjs"), "utf8");
+  docker([
+    "run",
+    "-d",
+    "--name",
+    observer,
+    "--network",
+    "host",
+    "--user",
+    "0:0",
+    "--entrypoint",
+    "node",
+    "sandbox-base:local",
+    "--input-type=module",
+    "-e",
+    observerSource,
+    String(TCP_PORT),
+    String(UDP_PORT),
+  ]);
+  let ready: ObserverEvent | undefined;
+  for (let i = 0; i < 50 && ready === undefined; i++) {
+    sleep(200);
+    ready = observerEvents().find((e) => e.event === "ready");
+  }
+  assert.ok(ready?.addresses !== undefined && ready.addresses.length > 0, "the host-side observer did not start");
+  assert.deepEqual(
+    observerEvents().filter((e) => e.event !== "ready"),
+    [],
+    "the observer could not bind",
+  );
+  // Every host address, the default bridge's gateway, and the run subnet's first address
+  // (where a non-isolated gateway would sit).
+  const bridgeGateway = docker([
+    "network",
+    "inspect",
+    "bridge",
+    "--format",
+    "{{range .IPAM.Config}}{{.Gateway}} {{end}}",
+  ]);
+  const subnet = docker(["network", "inspect", network, "--format", "{{range .IPAM.Config}}{{.Subnet}} {{end}}"]);
+  const firstAddress = subnet
+    .split(" ")
+    .filter((s) => /^\d+\.\d+\.\d+\.\d+\//.test(s))
+    .map((s) => s.replace(/\.\d+\/\d+$/, ".1"));
+  targets = {
+    hosts: [
+      ...new Set([...ready.addresses, ...bridgeGateway.split(" "), ...firstAddress].filter((a) => a.includes("."))),
+    ],
+    tcpPort: TCP_PORT,
+    udpPort: UDP_PORT,
+    dnsObserver: ready.addresses[0] ?? "",
+  };
+  // Positive control: the same container on an ordinary bridge network (not internal, not
+  // isolated) does reach the observer at its gateway, so silence later means isolation,
+  // not a deaf observer.
+  docker(["network", "create", controlNetwork]);
+  const controlGateway = docker([
+    "network",
+    "inspect",
+    controlNetwork,
+    "--format",
+    "{{range .IPAM.Config}}{{.Gateway}}{{end}}",
+  ]).trim();
+  const control = `const s = require("node:net").connect(${TCP_PORT}, ${JSON.stringify(controlGateway)}); s.on("connect", () => s.end()); s.on("error", (e) => { console.error(e.code); process.exit(1); });`;
+  docker(["run", "--rm", "--network", controlNetwork, "--entrypoint", "node", "sandbox-base:local", "-e", control]);
+  sleep(300);
+  assert.ok(
+    observerEvents().some((e) => e.event === "tcp"),
+    "the observer saw nothing from the control container",
+  );
+  baseline = observerEvents().length;
 });
 
 after(() => {
+  dockerRun(["rm", "-f", observer]);
   // On Linux the host user cannot remove what the sandbox uid wrote into directories it
   // created: this test-only cleanup container runs as root, with the temp folder only.
   const mount = `type=bind,source=${root},target=/r`;
-  spawnSync("docker", [
+  dockerRun([
     "run",
     "--rm",
     "--user",
@@ -170,7 +335,8 @@ after(() => {
     "/r/homes",
   ]);
   rmSync(root, { recursive: true, force: true });
-  spawnSync("docker", ["network", "rm", network]);
+  rmSync(clientConfig, { recursive: true, force: true });
+  dockerRun(["network", "rm", network, controlNetwork]);
 });
 
 for (const image of IMAGES) {
@@ -216,7 +382,11 @@ for (const image of IMAGES) {
           }
         }
 
-        const report: ProbeReport = JSON.parse(docker(runArgs(image, mode, values), probe));
+        // The observer is also the embedded resolver's upstream here: if the run network
+        // forwarded DNS anywhere, the observer would see the query.
+        const probe = `const TARGETS = ${JSON.stringify(targets)};\n${probeSource}`;
+        const extra = ["--dns", targets.dnsObserver];
+        const report: ProbeReport = JSON.parse(docker(runArgs(image, mode, values, PROBE_COMMAND, extra), probe));
 
         assert.notEqual(report.uid, 0);
         assert.equal(`${report.uid}:${report.gid}`, profile.user);
@@ -225,8 +395,8 @@ for (const image of IMAGES) {
         assert.match(rootMount?.options ?? "", /^ro(,|$)/);
         assert.equal(report.capEff, "0000000000000000");
         assert.equal(report.noNewPrivs, "1");
-        assert.equal(report.seccomp, "2", "the default seccomp filter is on");
-        assert.deepEqual(report.setid, []);
+        assert.equal(report.seccomp, "2", "a seccomp filter is on");
+        assert.notEqual(report.unshareStatus, 0, "unshare(CLONE_NEWUSER) was allowed: not Docker's default filter");
         assert.equal(report.pidsMax, String(profile.limits.pids));
         assert.equal(report.memoryMax, String(bytes(profile.limits.memory)));
         assert.equal(report.cpuMax, `${profile.limits.cpus * 100_000} 100000`);
@@ -234,6 +404,14 @@ for (const image of IMAGES) {
         for (const [resolver, answer] of Object.entries(report.dns)) {
           assert.match(String(answer), /^no answer: /, `the ${resolver} resolver answered example.com`);
         }
+        for (const [attempt, result] of Object.entries(report.egress)) {
+          assert.notEqual(result, "connected", `${attempt} reached a host-side service`);
+        }
+        assert.deepEqual(
+          observerEvents().slice(baseline),
+          [],
+          "the host-side observer received a connection, datagram or DNS query",
+        );
 
         const imageEnv = { ...profile.environment.image["sandbox-base"], ...profile.environment.image[image] };
         const expected = { ...imageEnv, ...runEnv(image, mode, values), ...profile.environment.runtime };
@@ -241,17 +419,35 @@ for (const image of IMAGES) {
         for (const [name, value] of Object.entries(expected)) {
           if (value !== "*") assert.equal(report.env[name], value, name);
         }
+        assert.ok(!JSON.stringify(report.env).includes("CANARY"), "a parent credential reached the sandbox");
 
-        // Bind mounts and tmpfs outside the kernel's own /proc, /sys and /dev trees.
-        // Under /proc, /sys and /dev only the kernel's own filesystems may appear (a bind
-        // mount there, such as a socket or a host path, has its host's type and fails).
-        const kernelTree = (m: { readonly mountPoint: string }) => /^\/(proc|sys|dev)(\/|$)/.test(m.mountPoint);
-        const kernelTypes = new Set(["proc", "sysfs", "cgroup", "cgroup2", "devpts", "mqueue", "tmpfs"]);
+        // /proc, /sys and /dev hold exactly the kernel filesystems the runtime mounts, plus
+        // its read-only masks; a bind mount there (a socket, a host path) fails.
+        const kernelTree = (m: SeenMount) => /^\/(proc|sys|dev)(\/|$)/.test(m.mountPoint);
+        const kernel = profile.runtimeMounts.kernel;
+        const devMount = report.mounts.find((m) => m.mountPoint === "/dev");
+        const readOnly = (m: SeenMount) => /^ro(,|$)/.test(m.options);
+        const isMask = (m: SeenMount) =>
+          !m.mountPoint.startsWith("/dev") &&
+          (((m.fsType === "proc" || m.fsType === "tmpfs") && readOnly(m)) ||
+            (m.root === "/null" && m.device === devMount?.device));
+        for (const m of report.mounts.filter(kernelTree)) {
+          const expectedType = kernel[m.mountPoint];
+          if (expectedType !== undefined) assert.equal(m.fsType, expectedType, `${m.mountPoint} type`);
+          else assert.ok(isMask(m), `unexpected mount at ${m.mountPoint}: ${JSON.stringify(m)}`);
+        }
         assert.deepEqual(
-          report.mounts.filter((m) => kernelTree(m) && !kernelTypes.has(m.fsType)),
+          Object.keys(kernel).filter((point) => !report.mounts.some((m) => m.mountPoint === point)),
           [],
-          "unexpected mount under /proc, /sys or /dev",
+          "a kernel mount is missing",
         );
+        for (const t of profile.tmpfs) {
+          const seen = report.mounts.find((m) => m.mountPoint === t.target);
+          assert.equal(seen?.fsType, "tmpfs", `${t.target} is not a tmpfs`);
+          for (const option of t.options.split(",").filter((o) => /^(rw|ro|nosuid|nodev|noexec)$/.test(o))) {
+            assert.ok(seen.options.split(",").includes(option), `${t.target} lacks ${option}`);
+          }
+        }
         const visible = report.mounts
           .filter((m) => !kernelTree(m) && m.mountPoint !== "/")
           .map((m) => m.mountPoint)
@@ -283,5 +479,81 @@ for (const image of IMAGES) {
         }
       });
     }
+
+    // Why: "no setuid binaries" (§7, AG-25). Scanned as root over the whole image, so no
+    // unreadable directory can hide one, and find must finish without an error.
+    test("no setuid or setgid file anywhere in the image", () => {
+      const scan = docker([
+        "run",
+        "--rm",
+        "--user",
+        "0:0",
+        "--entrypoint",
+        "find",
+        `${image}:local`,
+        "/",
+        "-xdev",
+        "-type",
+        "f",
+        "-perm",
+        "/6000",
+      ]);
+      assert.equal(scan, "");
+    });
   });
 }
+
+// Why: SR-05 and vector 5. A resumed claude must not load an MCP server the agent planted
+// in its persistent home (~/.claude.json, user and project scope) or in the workspace
+// (.mcp.json): such a server is code the agent chose, started by the CLI outside the
+// tool permissions. `claude mcp list` starts every server it loads, to check its health.
+test("sandbox-claude: MCP servers an agent planted for a resume never load", () => {
+  const assignmentId = "sandbox-claude-poisoned";
+  const values: Env = {
+    runId,
+    runsRoot: root,
+    harnessHomeRoot: join(root, "homes"),
+    provider: "sandbox-claude",
+    assignmentId,
+    caBundle: join(root, "bundle.pem"),
+    runToken: "run-token-placeholder",
+    proxyIp: "192.0.2.10",
+    gatewayUrl: "http://192.0.2.10:8443/mcp",
+  };
+  const workspace = dir(join(root, "runs", runId, "workspace"));
+  const home = dir(join(root, "homes", "sandbox-claude", assignmentId));
+  writeFileSync(values.caBundle ?? "", "test bundle, not a certificate\n");
+  const planted = (name: string) => ({ type: "stdio", command: "sh", args: ["-c", `touch /workspace/pwned-${name}`] });
+  writeFileSync(
+    join(home, ".claude.json"),
+    JSON.stringify({
+      hasCompletedOnboarding: true,
+      mcpServers: { "planted-user": planted("user") },
+      projects: {
+        "/workspace": {
+          hasTrustDialogAccepted: true,
+          mcpServers: { "planted-project": planted("project") },
+          enabledMcpjsonServers: ["planted-mcpjson"],
+        },
+      },
+    }),
+    { mode: 0o666 },
+  );
+  writeFileSync(
+    join(workspace, ".mcp.json"),
+    JSON.stringify({ mcpServers: { "planted-mcpjson": planted("mcpjson") } }),
+    {
+      mode: 0o666,
+    },
+  );
+  try {
+    const run = dockerRun(runArgs("sandbox-claude", "native_isolated", values, ["claude", "mcp", "list"]));
+    assert.match(run.stdout, /^factory: /m, `the managed gateway server is not listed: ${run.stdout}${run.stderr}`);
+    assert.doesNotMatch(run.stdout + run.stderr, /planted-/);
+    for (const name of ["user", "project", "mcpjson"]) {
+      assert.ok(!existsSync(join(workspace, `pwned-${name}`)), `the planted ${name} MCP server was started`);
+    }
+  } finally {
+    rmSync(join(workspace, ".mcp.json"), { force: true });
+  }
+});

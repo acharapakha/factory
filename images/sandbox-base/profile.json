@@ -18,21 +18,38 @@
     "cpus": 2
   },
   "network": {
-    "$comment": "One internal network per run; its only peer is the proxy, addressed by IP. No upstream resolver: Docker's embedded resolver answers only names on this network, and the proxy resolves everything else (SR-09).",
+    "$comment": "One network per run, created internal and with an isolated gateway: no address of the host is on it, so no host service is reachable, only the proxy (a peer, addressed by IP). No upstream resolver: Docker's embedded resolver answers only names on this network and forwards nothing; the proxy resolves everything else (SR-09).",
     "mode": "per-run-internal",
     "name": "sandbox-run-{runId}",
+    "create": {
+      "internal": true,
+      "driverOpts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
+        "com.docker.network.bridge.gateway_mode_ipv6": "isolated"
+      }
+    },
     "dns": "no-upstream"
   },
   "hostname": "sandbox",
   "entrypoint": "/usr/local/bin/sandbox-entry",
+  "dockerClient": {
+    "$comment": "The runtime calls the docker CLI with an empty client config (DOCKER_CONFIG) and only PATH and DOCKER_HOST in its environment, so client-side proxy settings and the parent's variables never reach a container.",
+    "config": {}
+  },
   "configRewrite": {
-    "$comment": "sandbox-entry restores each file under templates at the same path in $HOME before every process start, a resume included (SR-05). Security-relevant settings are also passed as CLI flags by the adapter.",
+    "$comment": "sandbox-entry restores each file under templates at the same path in $HOME before every process start, a resume included (SR-05). Files under immutable sit on the read-only root and take precedence: claude's managed MCP config is exclusive, so servers an agent adds to ~/.claude.json or a workspace .mcp.json never load. Security-relevant settings are also passed as CLI flags by the adapter.",
     "templates": "/etc/factory/harness",
     "files": {
       "sandbox-agy": [".gemini/config/mcp_config.json"],
       "sandbox-claude": [".claude/settings.json"],
       "sandbox-codex": [".codex/config.toml"],
       "sandbox-base": []
+    },
+    "immutable": {
+      "sandbox-agy": [],
+      "sandbox-base": [],
+      "sandbox-claude": ["/etc/claude-code/managed-mcp.json"],
+      "sandbox-codex": []
     }
   },
   "environment": {
@@ -98,7 +115,16 @@
     }
   ],
   "runtimeMounts": {
-    "$comment": "Files the container runtime always bind-mounts itself; no other mount may appear.",
-    "targets": ["/etc/hostname", "/etc/hosts", "/etc/resolv.conf"]
+    "$comment": "Mounts the container runtime makes itself; no other mount may appear. kernel: the exact kernel filesystems by mount point. Any other mount under /proc or /sys must be one of the runtime's read-only masks.",
+    "targets": ["/etc/hostname", "/etc/hosts", "/etc/resolv.conf"],
+    "kernel": {
+      "/proc": "proc",
+      "/dev": "tmpfs",
+      "/dev/pts": "devpts",
+      "/dev/mqueue": "mqueue",
+      "/dev/shm": "tmpfs",
+      "/sys": "sysfs",
+      "/sys/fs/cgroup": "cgroup2"
+    }
   }
 }

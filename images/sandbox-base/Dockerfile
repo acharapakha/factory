@@ -14,6 +14,7 @@ RUN apt-get update \
  && groupadd --gid 10001 sandbox \
  && useradd --uid 10001 --gid 10001 --home-dir /home/sandbox --create-home --shell /bin/bash sandbox \
  && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
+ && test -z "$(find / -xdev -type f -perm /6000)" \
  && mkdir -p /workspace /etc/factory/ca /etc/factory/harness \
  && chown sandbox:sandbox /workspace
 

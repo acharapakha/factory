@@ -8,6 +8,7 @@ COPY package.json package-lock.json /opt/codex/
 RUN npm ci --prefix /opt/codex --omit=dev --no-audit --no-fund --ignore-scripts \
  && npm cache clean --force \
  && ln -s /opt/codex/node_modules/.bin/codex /usr/local/bin/codex \
- && codex --version
+ && codex --version \
+ && test -z "$(find / -xdev -type f -perm /6000)"
 COPY harness/ /etc/factory/harness/
 USER 10001:10001

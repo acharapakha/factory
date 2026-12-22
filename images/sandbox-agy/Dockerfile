@@ -24,7 +24,8 @@ RUN case "$TARGETARCH" in \
  && chown -R root:root /opt/agy \
  && find /opt/agy -type f -perm /6000 -exec chmod a-s {} + \
  && ln -s /opt/agy/antigravity /usr/local/bin/agy \
- && AGY_CLI_DISABLE_AUTO_UPDATE=true agy --version
+ && AGY_CLI_DISABLE_AUTO_UPDATE=true agy --version \
+ && test -z "$(find / -xdev -type f -perm /6000)"
 COPY harness/ /etc/factory/harness/
 ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
 USER 10001:10001
