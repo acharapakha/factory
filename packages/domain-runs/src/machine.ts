@@ -1,7 +1,23 @@
 // The one shape every machine of this domain is built on: the generated table picks the
 // transition, a typed builder per transition id makes the next state and its effects.
 import { err, ok, type Transition } from "@acharapakha/factory-kernel";
-import type { EventOf, FromOf, ToOf } from "./machines/run.generated.ts";
+
+/** The state a transition id (`from.event.to`) leaves. */
+type FromOf<Id> = Id extends `${infer F}.${string}.${string}` ? F : never;
+/** The event a transition id fires on. */
+type EventOf<Id> = Id extends `${string}.${infer E}.${string}` ? E : never;
+/** The state a transition id enters (an id may end in `.when_<guard>`). */
+type ToOf<Id> = Id extends `${string}.${string}.${infer T}.when_${string}`
+  ? T
+  : Id extends `${string}.${string}.${infer T}`
+    ? T
+    : never;
+
+/** One union member per tag, so a builder can narrow a state type to it. */
+export type Each<T extends string, D> = T extends string ? D & { readonly tag: T } : never;
+
+/** One union member per event type, so a builder can narrow an event type to it. */
+export type EachType<T extends string, D = unknown> = T extends string ? D & { readonly type: T } : never;
 
 /** The rejection every machine returns for an event its state does not accept (or whose guards all fail). */
 export type InvalidTransition = "invalid_transition";

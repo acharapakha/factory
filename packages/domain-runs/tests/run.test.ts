@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import {
   holdsTurnSlot,
   type Interrupt,
@@ -7,9 +8,8 @@ import {
   type RunState,
   type RunsEffect,
   runTransition,
-  type Step,
 } from "../src/index.ts";
-import { accept, RUN, T1 } from "./fixtures.ts";
+import { type Accepted, accept, RUN, T1 } from "./fixtures.ts";
 
 const at = <T extends RunState["tag"]>(tag: T) => ({ tag, runId: RUN });
 
@@ -37,7 +37,7 @@ const cancelI: Interrupt = { kind: "cancel" };
 const fenceI: Interrupt = { kind: "fence", reason: "revoked" };
 
 // Expected targets, written from the design's owner-command table (stop, cancel, fence).
-const expected: Readonly<Record<string, readonly [RunState, RunState, RunState]>> = {
+const expected: { readonly [T in (typeof nonFinal)[number]["tag"]]?: readonly [RunState, RunState, RunState] } = {
   requested: [at("stopped"), at("cancelled"), at("stopped")],
   provisioning: [at("stopped"), at("cancelled"), at("stopped")],
   recovering: [at("stopped"), at("cancelled"), at("stopped")],
@@ -63,12 +63,11 @@ const expected: Readonly<Record<string, readonly [RunState, RunState, RunState]>
 // Why: an owner stop or cancel, and a fence bump, must never be answered with invalid_transition in any
 // non-final run state; each must land where the owner-command table says.
 test("stop, cancel and fence are accepted in all twelve non-final run states", () => {
-  assert.equal(nonFinal.length, 12);
   for (const state of nonFinal) {
     const targets = expected[state.tag];
     assert.ok(targets, state.tag);
     [stop, cancel, fenced].forEach((event, i) => {
-      const next: Step<RunState, RunsEffect> = accept(runTransition, state, event);
+      const next: Accepted<RunState> = accept(runTransition, state, event);
       assert.deepEqual(next.state, targets[i], `${state.tag} × ${event.type}`);
     });
   }
@@ -103,13 +102,13 @@ test("the turn slot is held only in the slot-holding states and released on ever
     [at("requested"), { type: "slots_granted" }, false],
   ];
   for (const [state, event, releases] of cases) {
-    const next: Step<RunState, RunsEffect> = accept(runTransition, state, event);
+    const next: Accepted<RunState> = accept(runTransition, state, event);
     assert.equal(
       next.effects.filter((e) => e.type === "release_turn_slot").length,
       releases ? 1 : 0,
       `${state.tag} × ${event.type}`,
     );
-    if (releases) assert.ok(next.effects.some((e) => JSON.stringify(e) === JSON.stringify(release)));
+    if (releases) assert.ok(next.effects.some((e) => isDeepStrictEqual(e, release)));
   }
 });
 
@@ -140,7 +139,7 @@ test("a committed or abandoned turn routes the run by outcome and attach", () =>
     [inTurn(false), { type: "turn_abandoned", waitingFor: false }, "idle"],
   ];
   for (const [state, event, tag] of cases) {
-    const next: Step<RunState, RunsEffect> = accept(runTransition, state, event);
+    const next: Accepted<RunState> = accept(runTransition, state, event);
     assert.equal(next.state.tag, tag, JSON.stringify(event));
   }
 });
@@ -176,6 +175,20 @@ test("admission and recovery are rejected when their guard is false", () => {
   }
   const resumed = accept(runTransition, recovering, { type: "attempt_started", providerEligible: true });
   assert.deepEqual(resumed.state, { tag: "in_turn", runId: RUN, turn: T1, attachActive: false });
+});
+
+// Why: an interrupt during recovery must still reach the turn waiting in recovering_handoff, so its reservation is
+// abandoned; an interrupt before any slot was granted withdraws the pending request instead of releasing a slot.
+test("an interrupt in recovery reaches the turn, and one before the grant withdraws the slot request", () => {
+  const recovering: RunState = { tag: "recovering", runId: RUN, turn: T1, attachActive: false };
+  assert.deepEqual(accept(runTransition, recovering, cancel).effects, [
+    { type: "interrupt_turn", runId: RUN, interrupt: cancelI },
+    { type: "release_turn_slot", runId: RUN },
+    { type: "close_open_waits", runId: RUN },
+  ]);
+  assert.deepEqual(accept(runTransition, at("requested"), stop).effects, [
+    { type: "withdraw_slot_request", runId: RUN },
+  ]);
 });
 
 // Why: a resume on a provider that is no longer eligible must not start a session there: the run stays

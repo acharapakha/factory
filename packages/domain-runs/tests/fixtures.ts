@@ -1,7 +1,7 @@
 // Typed test values, built through the contracts validators so no branded ID comes from an unchecked string.
 import { type Digest, validateDigest, validateFence, validateLogicalTurn } from "@acharapakha/factory-contracts";
 import type { Result } from "@acharapakha/factory-kernel";
-import type { Fence, LogicalTurn } from "../src/index.ts";
+import type { Fence, LogicalTurn, RunsEffect } from "../src/index.ts";
 
 export function fence(runId: string, attemptId: string, generation: number): Fence {
   const value: unknown = { runId, attemptId, generation };
@@ -36,3 +36,6 @@ export function accept<S, E, F>(
   if (!result.ok) throw new Error(`rejected ${JSON.stringify(event)} in ${JSON.stringify(state)}`);
   return result.value;
 }
+
+/** An accepted step of one of this domain's machines. */
+export type Accepted<S> = { readonly state: S; readonly effects: readonly RunsEffect[] };

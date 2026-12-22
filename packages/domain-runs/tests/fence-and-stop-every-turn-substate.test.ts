@@ -1,6 +1,7 @@
-// The scenario `fence-and-stop-every-turn-substate` (tooling-sim/scenarios) run on the typed machines, with every
-// guard computed from real data instead of forced. Each part is one interleaving of a fence bump, a stop or a
-// cancel with a turn; the expected states are the scenario's.
+// The scenario `fence-and-stop-every-turn-substate` (tooling-sim/scenarios) replayed on the typed machines: each
+// instance gets the scenario's events in the scenario's order, and every guard is computed from real data instead
+// of forced. The scenario is the acceptance sequence for this domain, so it is kept whole even where a step repeats
+// a unit test; how the interpreter orders calls across machines is the workflow's to test.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Result } from "@acharapakha/factory-kernel";

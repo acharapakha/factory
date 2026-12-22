@@ -1,7 +1,8 @@
 // The turn sub-machine inside the run's `in_turn`: bind a batch, present it, execute, checkpoint, hand off.
 import type { Id } from "@acharapakha/factory-contracts";
 import type { Transition } from "@acharapakha/factory-kernel";
-import { type Builders, type InvalidTransition, machine, type Step } from "./machine.ts";
+import type { LogicalTurnEvent } from "./logical-turn.ts";
+import { type Builders, type Each, type EachType, type InvalidTransition, machine, type Step } from "./machine.ts";
 import {
   type TurnExecutionGuard,
   type TurnExecutionTag,
@@ -26,9 +27,6 @@ type HandoffTag = Exclude<
   "binding_batch" | "presenting" | "executing" | "committing" | "limit_hit" | "recovering_handoff" | "stopping_handoff"
 >;
 
-/** One union member per tag, so a builder can narrow to it. */
-type Each<T extends string, D> = T extends string ? D & { readonly tag: T } : never;
-
 export type TurnExecutionState =
   | (Base & { readonly tag: "binding_batch" })
   | Each<"presenting" | "executing" | "committing", Batched>
@@ -43,27 +41,29 @@ export type TurnExecutionEvent =
   | { readonly type: "delivery_refused_by_policy"; readonly deliveryId: Id; readonly rule: Id }
   | { readonly type: "turn_committed"; readonly outcome: TurnOutcome }
   | { readonly type: "run_fenced"; readonly reason: FenceReason }
-  /** A new attempt took over: it continues `turn` (or a fresh one) under `fence`. */
+  /**
+   * A new attempt took over under `fence`, continuing `turn` (or a fresh one) the way recovery chose:
+   * `continuation` is the logical-turn event recovery applied.
+   */
   | {
       readonly type: "attempt_replaced";
       readonly turn: LogicalTurn;
       readonly fence: Fence;
-      readonly adoptedOrRehydrated: boolean;
+      readonly continuation: Exclude<LogicalTurnEvent["type"], "commit" | "stop_or_cancel" | "nothing_presented">;
     }
-  | {
-      readonly type:
-        | RecoveryCause
-        | "adapter_turn_started"
-        | "adapter_turn_completed"
-        | "adapter_turn_limit"
-        | "cmd_authorized_stop"
-        | "cmd_cancel"
-        | "attempt_superseded"
-        | "policy_wait_reset"
-        | "policy_failover_next_profile"
-        | "provider_down"
-        | "commit_retry";
-    };
+  | EachType<
+      | RecoveryCause
+      | "adapter_turn_started"
+      | "adapter_turn_completed"
+      | "adapter_turn_limit"
+      | "cmd_authorized_stop"
+      | "cmd_cancel"
+      | "attempt_superseded"
+      | "policy_wait_reset"
+      | "policy_failover_next_profile"
+      | "provider_down"
+      | "commit_retry"
+    >;
 
 const outcomeIs =
   (outcome: TurnOutcome) =>
@@ -75,7 +75,8 @@ const guards: { readonly [G in TurnExecutionGuard]: (s: TurnExecutionState, e: T
   end_or_max_steps: outcomeIs("continue"),
   waiting: outcomeIs("waiting_for"),
   approval_required: outcomeIs("approval_requested"),
-  adopted_staged_or_rehydrated: (_s, e) => e.type === "attempt_replaced" && e.adoptedOrRehydrated,
+  // A fresh session after a failover is a successor run, not a replaced attempt of this one.
+  adopted_staged_or_rehydrated: (_s, e) => e.type === "attempt_replaced" && e.continuation !== "failover_fresh_session",
 };
 
 type At<T extends TurnExecutionTag> = Extract<TurnExecutionState, { tag: T }>;
@@ -91,16 +92,14 @@ const abandonFor =
   (reason: "stop_or_cancel" | "nothing_presented") =>
   (s: Base): readonly RunsEffect[] => [{ type: "abandon_turn", turn: s.turn, reason }];
 
-const stopping =
-  (interrupt: (e: TurnExecutionEvent) => Interrupt) =>
-  (s: Base, e: TurnExecutionEvent): Out<"stopping_handoff"> => ({
-    state: { tag: "stopping_handoff", ...keep(s), interrupt: interrupt(e) },
-    effects: abandonFor("stop_or_cancel")(s),
-  });
-const onStop = stopping(() => ({ kind: "stop" }));
-const onCancel = stopping(() => ({ kind: "cancel" }));
+const stopping = (s: Base, interrupt: Interrupt): Out<"stopping_handoff"> => ({
+  state: { tag: "stopping_handoff", ...keep(s), interrupt },
+  effects: abandonFor("stop_or_cancel")(s),
+});
+const onStop = (s: Base): Out<"stopping_handoff"> => stopping(s, { kind: "stop" });
+const onCancel = (s: Base): Out<"stopping_handoff"> => stopping(s, { kind: "cancel" });
 const onFence = (s: Base, e: Extract<TurnExecutionEvent, { type: "run_fenced" }>): Out<"stopping_handoff"> =>
-  stopping(() => ({ kind: "fence", reason: e.reason }))(s, e);
+  stopping(s, { kind: "fence", reason: e.reason });
 
 const commit = (s: Batched): Out<"committing"> => ({
   state: { tag: "committing", ...keep(s), batchId: s.batchId },

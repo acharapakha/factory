@@ -7,11 +7,9 @@ import {
   type LogicalTurnState,
   logicalTurnTransition,
   type RunFenceState,
-  type RunsEffect,
   runFenceTransition,
-  type Step,
 } from "../src/index.ts";
-import { accept, digest, F1, fence, T1 } from "./fixtures.ts";
+import { type Accepted, accept, digest, F1, fence, T1 } from "./fixtures.ts";
 
 const reserved: LogicalTurnState = { tag: "reserved", turn: T1, fence: F1 };
 const live: RunFenceState = { tag: "live", fence: F1 };
@@ -35,14 +33,14 @@ test("a commit under a superseded or terminal fence leaves the turn reserved and
   const terminal: RunFenceState = { tag: "terminal", fence: F1 };
   const currents: readonly RunFenceState[] = [bumped, terminal];
   for (const current of currents) {
-    const next: Step<LogicalTurnState, RunsEffect> = accept(logicalTurnTransition, reserved, {
+    const next: Accepted<LogicalTurnState> = accept(logicalTurnTransition, reserved, {
       type: "commit",
       fence: F1,
       current,
       digest: digest("a"),
     });
     assert.deepEqual(next.state, reserved);
-    assert.deepEqual(next.effects, [{ type: "commit_refused", turn: T1, reason: "attempt_superseded" }]);
+    assert.deepEqual(next.effects, [{ type: "record_commit_refused", turn: T1, reason: "attempt_superseded" }]);
   }
 });
 
@@ -69,7 +67,7 @@ test("each abandoning continuation ends the turn abandoned with its reason", () 
     "nothing_presented",
   ];
   for (const reason of reasons) {
-    const next: Step<LogicalTurnState, RunsEffect> = accept(logicalTurnTransition, reserved, { type: reason });
+    const next: Accepted<LogicalTurnState> = accept(logicalTurnTransition, reserved, { type: reason });
     assert.deepEqual(next.state, { tag: "abandoned", turn: T1, reason });
   }
 });
@@ -110,7 +108,9 @@ test("run_fence bumps the generation and ends terminal on a successor", () => {
     attemptId: fence("r1", "att2", 1).attemptId,
   });
   assert.deepEqual(attempt.state, { tag: "live", fence: fence("r1", "att2", 2) });
-  assert.deepEqual(attempt.effects, [{ type: "fence_bumped", fence: fence("r1", "att2", 2), reason: "new_attempt" }]);
+  assert.deepEqual(attempt.effects, [
+    { type: "record_fence_bump", fence: fence("r1", "att2", 2), reason: "new_attempt" },
+  ]);
   const stopped = accept(runFenceTransition, attempt.state, { type: "fence_stop" });
   assert.deepEqual(stopped.state, { tag: "live", fence: fence("r1", "att2", 3) });
   const ended = accept(runFenceTransition, stopped.state, { type: "successor_created" });

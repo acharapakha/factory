@@ -2,14 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   type Interrupt,
-  type RunsEffect,
-  type Step,
   type TurnExecutionEvent,
   type TurnExecutionState,
   type TurnOutcome,
   turnExecutionTransition,
 } from "../src/index.ts";
-import { accept, F1, fence, T1, turn } from "./fixtures.ts";
+import { type Accepted, accept, F1, fence, T1, turn } from "./fixtures.ts";
 
 const base = { turn: T1, fence: F1 } as const;
 const BATCH = "batch-1";
@@ -35,7 +33,7 @@ const interrupts: readonly { readonly event: TurnExecutionEvent; readonly interr
 test("stop, cancel and fence end every non-final substate in stopping_handoff and abandon the turn", () => {
   for (const state of nonFinal) {
     for (const { event, interrupt } of interrupts) {
-      const next: Step<TurnExecutionState, RunsEffect> = accept(turnExecutionTransition, state, event);
+      const next: Accepted<TurnExecutionState> = accept(turnExecutionTransition, state, event);
       assert.deepEqual(next.state, { tag: "stopping_handoff", ...base, interrupt }, `${state.tag} × ${event.type}`);
       assert.deepEqual(next.effects, [{ type: "abandon_turn", turn: T1, reason: "stop_or_cancel" }]);
     }
@@ -69,7 +67,7 @@ test("a committed turn hands off by its outcome", () => {
   ];
   for (const [outcome, tag] of expected) {
     const state: TurnExecutionState = { tag: "committing", ...base, batchId: BATCH };
-    const next: Step<TurnExecutionState, RunsEffect> = accept(turnExecutionTransition, state, {
+    const next: Accepted<TurnExecutionState> = accept(turnExecutionTransition, state, {
       type: "turn_committed",
       outcome,
     });
@@ -89,8 +87,8 @@ test("an empty inbox abandons the reserved turn, waiting only when the objective
     assert.deepEqual(next.effects, [{ type: "abandon_turn", turn: T1, reason: "nothing_presented" }]);
 });
 
-// Why: a replacement attempt continues the turn only when it adopted the staged rows or rehydrated; when it did
-// neither, the sender is wrong and the event must be rejected rather than silently restart binding.
+// Why: a replacement attempt continues binding only when it adopted the turn or rehydrated; a fresh session after a
+// failover belongs to a successor run, so the sender is wrong and the event must be rejected, not silently restart.
 test("a replaced attempt binds again under its own fence, and only when it adopted or rehydrated", () => {
   const recovering: TurnExecutionState = { tag: "recovering_handoff", ...base, cause: "process_killed" };
   const f2 = fence("r1", "att2", 2);
@@ -99,14 +97,14 @@ test("a replaced attempt binds again under its own fence, and only when it adopt
     type: "attempt_replaced",
     turn: t2,
     fence: f2,
-    adoptedOrRehydrated: true,
+    continuation: "fresh_rehydration",
   });
   assert.deepEqual(resumed.state, { tag: "binding_batch", turn: t2, fence: f2 });
   const refused = turnExecutionTransition(recovering, {
     type: "attempt_replaced",
     turn: t2,
     fence: f2,
-    adoptedOrRehydrated: false,
+    continuation: "failover_fresh_session",
   });
   assert.equal(refused.ok ? "accepted" : refused.error.rejected, "invalid_transition");
 });

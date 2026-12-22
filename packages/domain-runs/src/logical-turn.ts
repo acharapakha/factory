@@ -1,7 +1,7 @@
 // The `turns` row of one logical turn: reserved before presentation, then committed or abandoned.
 import type { Digest } from "@acharapakha/factory-contracts";
 import type { Transition } from "@acharapakha/factory-kernel";
-import { type Builders, type InvalidTransition, machine } from "./machine.ts";
+import { type Builders, type EachType, type InvalidTransition, machine } from "./machine.ts";
 import {
   type LogicalTurnGuard,
   type LogicalTurnTransitionId,
@@ -20,11 +20,11 @@ export type LogicalTurnEvent =
   /** The checkpoint: `fence` is the committing attempt's, `current` the run fence read under its lock. */
   | { readonly type: "commit"; readonly fence: Fence; readonly current: RunFenceState; readonly digest: Digest }
   /** A new attempt of the same run, or a successor run, takes the turn over under its own fence. */
-  | {
-      readonly type: "adopt_native_resume" | "adopt_completed_journal" | "transfer_to_successor_native";
-      readonly fence: Fence;
-    }
-  | { readonly type: AbandonReason };
+  | EachType<
+      "adopt_native_resume" | "adopt_completed_journal" | "transfer_to_successor_native",
+      { readonly fence: Fence }
+    >
+  | EachType<AbandonReason>;
 
 const sameAttempt = (a: Fence, b: Fence): boolean => a.runId === b.runId && a.attemptId === b.attemptId;
 
@@ -62,7 +62,7 @@ const build: Builders<LogicalTurnState, LogicalTurnEvent, RunsEffect, LogicalTur
   }),
   "reserved.commit.reserved": (s) => ({
     state: s,
-    effects: [{ type: "commit_refused", turn: s.turn, reason: "attempt_superseded" }],
+    effects: [{ type: "record_commit_refused", turn: s.turn, reason: "attempt_superseded" }],
   }),
   "reserved.adopt_native_resume.reserved": adopt,
   "reserved.adopt_completed_journal.reserved": adopt,

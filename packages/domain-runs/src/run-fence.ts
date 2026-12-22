@@ -26,7 +26,7 @@ export function isCurrent(current: Fence, presented: Fence): boolean {
 
 function bump(fence: Fence, reason: FenceBumpReason, attemptId: AttemptId = fence.attemptId) {
   const next: Fence = { runId: fence.runId, attemptId, generation: fence.generation + 1 };
-  const effect: RunsEffect = { type: "fence_bumped", fence: next, reason };
+  const effect: RunsEffect = { type: "record_fence_bump", fence: next, reason };
   return { fence: next, effects: [effect] };
 }
 

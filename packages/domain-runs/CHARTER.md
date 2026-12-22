@@ -24,11 +24,11 @@ Entry `.` only.
 
 - `runTransition`, `turnExecutionTransition`, `logicalTurnTransition`, `runFenceTransition`: kernel `Transition<State, Event, RunsEffect, "invalid_transition">`, one per machine file, each driven by its generated table (`src/machines/*.generated.ts`, `sim gen`) and typed builders. An event a state does not accept, or whose guards are all false, returns `rejected: "invalid_transition"` with the state and event; it is never a silent no-op.
 - Guards are computed from the state and the event's data (`providerEligible`, `outcome`, `ownerInput`, the run fence read under its lock); a caller never passes a guard value.
-- `RunsEffect` is data: release the turn slot, forward an interrupt to the turn, release the attach view, close open waits, request a successor, run, commit or abandon a turn, record a refused delivery or a refused commit, record a fence bump. The interpreter executes them and feeds results back as events.
-- `holdsTurnSlot(tag)`: true for `provisioning`, `admitting`, `in_turn`, `recovering`, `stopping`. Every transition out of one of them into any other state emits `release_turn_slot`.
+- `RunsEffect` is data: release the turn slot or withdraw a pending slot request, forward an interrupt to the turn (from `in_turn` and `recovering`), release the attach view, close open waits, request a successor, run, commit or abandon a turn, record a refused delivery, a refused commit or a fence bump. The interpreter executes them and feeds results back as events.
+- `holdsTurnSlot(tag)`: true for `provisioning`, `admitting`, `in_turn`, `recovering`, `stopping`. Every transition out of one of them into any other state emits `release_turn_slot`. `admitting` holds the slot only from the grant, so the interpreter answers a release with no granted slot as a no-op.
 - `isCurrent(current: Fence, presented: Fence): boolean`: same run, attempt and generation.
 - Invariants: stop, cancel and `run_fenced` are accepted in every non-final run state and every non-final turn substate; an interrupted turn emits `abandon_turn` (`stop_or_cancel`); `logical_turn` has no edge out of `committed`; a later interrupt in `stopping` replaces the pending disposition; a failover is a new run linked to its predecessor, never a reused run.
-- Still to come, each with its own change: `recoveryPlan` and `continuation` (recovery after a crash mid-turn), `nextProfile`, `checkInDue`, `classifyRuntimeError`, and the typed code of `attach_session`, `credential_probe` and `provider_health` (their machine files and tables are already here).
+- Still to come, each with its own change: `recoveryPlan` and `continuation` (recovery after a crash mid-turn), `nextProfile` (the binding walk), `checkInDue`, `classifyRuntimeError`, session assemblies and runtime capabilities, and the typed code of `attach_session`, `credential_probe` and `provider_health` (their machine files and tables are already here).
 
 ## State
 

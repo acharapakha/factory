@@ -1,6 +1,6 @@
 // The run of an assignment: provisioning, admitted turns, waits, recovery, interrupts and how it ends.
 import type { RunId, Transition } from "@acharapakha/factory-kernel";
-import { type Builders, type InvalidTransition, machine, type Step } from "./machine.ts";
+import { type Builders, type Each, type EachType, type InvalidTransition, machine, type Step } from "./machine.ts";
 import { type RunGuard, type RunTag, type RunTransitionId, runStep } from "./machines/run.generated.ts";
 import type { FenceReason, Interrupt, LogicalTurn, RunsEffect, TurnOutcome } from "./types.ts";
 
@@ -10,8 +10,6 @@ export type RunFailure = "auth_isolation_unsupported" | "provision_failed" | "re
 interface Base {
   readonly runId: RunId;
 }
-/** One union member per tag, so a builder can narrow to it. */
-type Each<T extends string, D> = T extends string ? D & { readonly tag: T } : never;
 type PlainTag = Exclude<RunTag, "failed" | "admitting" | "in_turn" | "recovering" | "stopping">;
 
 export type RunState =
@@ -37,30 +35,29 @@ export type RunEvent =
       readonly ownerInput: boolean;
     }
   /** `providerEligible`: in the role's binding chain, schedulable, and no revoked digest in the assembly. */
-  | { readonly type: "attempt_started" | "resume_explicit"; readonly providerEligible: boolean }
+  | EachType<"attempt_started" | "resume_explicit", { readonly providerEligible: boolean }>
   | { readonly type: "run_fenced"; readonly reason: FenceReason }
-  | {
-      readonly type:
-        | RunFailure
-        | "slots_granted"
-        | "binding_exhausted"
-        | "sandbox_ready"
-        | "turn_limit"
-        | "turn_lost"
-        | "stop_authorized"
-        | "run_cancelled"
-        | "interrupt_confirmed"
-        | "approval_resolved"
-        | "approval_expired"
-        | "input_available"
-        | "ask_no_answer"
-        | "quota_reset"
-        | "failover_decided"
-        | "attach_interactive"
-        | "attach_released"
-        | "task_result_submitted"
-        | "successor_started";
-    };
+  | EachType<
+      | RunFailure
+      | "slots_granted"
+      | "binding_exhausted"
+      | "sandbox_ready"
+      | "turn_limit"
+      | "turn_lost"
+      | "stop_authorized"
+      | "run_cancelled"
+      | "interrupt_confirmed"
+      | "approval_resolved"
+      | "approval_expired"
+      | "input_available"
+      | "ask_no_answer"
+      | "quota_reset"
+      | "failover_decided"
+      | "attach_interactive"
+      | "attach_released"
+      | "task_result_submitted"
+      | "successor_started"
+    >;
 
 const SLOT_HOLDING: ReadonlySet<RunTag> = new Set<RunTag>([
   "provisioning",
@@ -101,15 +98,21 @@ const fail =
     effects: [],
   });
 
-const interruptOf = (e: RunEvent): Interrupt =>
-  e.type === "run_cancelled"
-    ? { kind: "cancel" }
-    : e.type === "run_fenced"
-      ? { kind: "fence", reason: e.reason }
-      : { kind: "stop" };
+type InterruptEvent = Extract<RunEvent, { type: "stop_authorized" | "run_cancelled" | "run_fenced" }>;
+
+function interruptOf(e: InterruptEvent): Interrupt {
+  switch (e.type) {
+    case "stop_authorized":
+      return { kind: "stop" };
+    case "run_cancelled":
+      return { kind: "cancel" };
+    case "run_fenced":
+      return { kind: "fence", reason: e.reason };
+  }
+}
 
 /** In a turn: the interrupt becomes the pending disposition and is forwarded to the turn sub-machine. */
-const toStopping = (s: Base, e: RunEvent): Step<Extract<RunState, { tag: "stopping" }>, RunsEffect> => {
+const toStopping = (s: Base, e: InterruptEvent): Step<Extract<RunState, { tag: "stopping" }>, RunsEffect> => {
   const interrupt = interruptOf(e);
   return {
     state: { tag: "stopping", runId: s.runId, interrupt },
@@ -117,10 +120,21 @@ const toStopping = (s: Base, e: RunEvent): Step<Extract<RunState, { tag: "stoppi
   };
 };
 /** Already stopping: a later interrupt replaces the pending disposition. */
-const restop = (s: Base, e: RunEvent): Step<Extract<RunState, { tag: "stopping" }>, RunsEffect> => ({
+const restop = (s: Base, e: InterruptEvent): Step<Extract<RunState, { tag: "stopping" }>, RunsEffect> => ({
   state: { tag: "stopping", runId: s.runId, interrupt: interruptOf(e) },
   effects: [],
 });
+
+/** In recovery the turn sub-machine waits in `recovering_handoff`: the interrupt reaches it and abandons the turn. */
+const interruptRecovery =
+  <T extends "stopped" | "cancelled">(tag: T) =>
+  (s: Base, e: InterruptEvent): Step<Base & { readonly tag: T }, RunsEffect> => ({
+    state: { tag, runId: s.runId },
+    effects: [{ type: "interrupt_turn", runId: s.runId, interrupt: interruptOf(e) }],
+  });
+
+/** Interrupted before a slot was granted: the pending request is withdrawn. */
+const withdraw = (s: Base): readonly RunsEffect[] => [{ type: "withdraw_slot_request", runId: s.runId }];
 
 const releaseAttach = (s: Base): readonly RunsEffect[] => [{ type: "release_attach", runId: s.runId }];
 
@@ -174,13 +188,13 @@ const build: Builders<RunState, RunEvent, RunsEffect, RunTransitionId> = {
   "awaiting_input.run_cancelled.cancelled": go("cancelled"),
   "awaiting_approval.run_cancelled.cancelled": go("cancelled"),
   "suspended.run_cancelled.cancelled": go("cancelled"),
-  "requested.stop_authorized.stopped": go("stopped"),
+  "requested.stop_authorized.stopped": go("stopped", withdraw),
   "provisioning.stop_authorized.stopped": go("stopped"),
-  "recovering.stop_authorized.stopped": go("stopped"),
+  "recovering.stop_authorized.stopped": interruptRecovery("stopped"),
   "attached.stop_authorized.stopped": go("stopped", releaseAttach),
-  "requested.run_cancelled.cancelled": go("cancelled"),
+  "requested.run_cancelled.cancelled": go("cancelled", withdraw),
   "provisioning.run_cancelled.cancelled": go("cancelled"),
-  "recovering.run_cancelled.cancelled": go("cancelled"),
+  "recovering.run_cancelled.cancelled": interruptRecovery("cancelled"),
   "attached.run_cancelled.cancelled": go("cancelled", releaseAttach),
   "idle.admit_requested.admitting": (s) => admit(s, false),
   "admitting.turn_reserved.in_turn": (s, e) => ({
@@ -199,14 +213,14 @@ const build: Builders<RunState, RunEvent, RunsEffect, RunTransitionId> = {
   // The provider is no longer eligible: no session starts on it; a successor is requested by role.
   "stopped.resume_explicit.stopped": go("stopped", (s) => [{ type: "request_successor", runId: s.runId }]),
   "in_turn.run_fenced.stopping": toStopping,
-  "requested.run_fenced.stopped": go("stopped"),
+  "requested.run_fenced.stopped": go("stopped", withdraw),
   "provisioning.run_fenced.stopped": go("stopped"),
   "admitting.run_fenced.stopped": go("stopped"),
   "idle.run_fenced.stopped": go("stopped"),
   "awaiting_input.run_fenced.stopped": go("stopped"),
   "awaiting_approval.run_fenced.stopped": go("stopped"),
   "suspended.run_fenced.stopped": go("stopped"),
-  "recovering.run_fenced.stopped": go("stopped"),
+  "recovering.run_fenced.stopped": interruptRecovery("stopped"),
   "attached.run_fenced.stopped": go("stopped", releaseAttach),
   "stopped.run_fenced.stopped": go("stopped"),
   "stopping.successor_started.superseded": go("superseded"),
@@ -220,7 +234,7 @@ const build: Builders<RunState, RunEvent, RunsEffect, RunTransitionId> = {
 function after(from: RunState, to: RunState): readonly RunsEffect[] {
   const effects: RunsEffect[] = [];
   if (holdsTurnSlot(from.tag) && !holdsTurnSlot(to.tag)) effects.push({ type: "release_turn_slot", runId: to.runId });
-  if (to.tag === "cancelled" && from.tag !== "cancelled") effects.push({ type: "close_open_waits", runId: to.runId });
+  if (to.tag === "cancelled") effects.push({ type: "close_open_waits", runId: to.runId });
   return effects;
 }
 
