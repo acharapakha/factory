@@ -58,7 +58,7 @@
     }
   },
   "environment": {
-    "$comment": "Allowlist only; the parent environment is never inherited, since every CLI passes it through to the agent's shell. A container's environment is exactly: image (base plus its own; '*' = any value) + run + placeholders[mode][image] (proxy_injected: variables whose placeholder values the proxy swaps for the real credential) + runtime (set by the container runtime itself).",
+    "$comment": "Allowlist only; the parent environment is never inherited, since every CLI passes it through to the agent's shell. A container's environment is exactly: image (base plus its own; '*' = any value) + run + placeholders[mode][image] + runtime (set by the container runtime itself). proxy_injected uses placeholder credentials and requires the CA bundle mount. In the native modes the bundle is optional; omit all three CA variables when it is not mounted. token_in_sandbox_exception allows the native Claude token only in sandbox-claude.",
     "image": {
       "sandbox-agy": {
         "AGY_CLI_DISABLE_AUTO_UPDATE": "true"
@@ -89,6 +89,12 @@
         "sandbox-base": [],
         "sandbox-agy": [],
         "sandbox-claude": [],
+        "sandbox-codex": []
+      },
+      "token_in_sandbox_exception": {
+        "sandbox-base": [],
+        "sandbox-agy": [],
+        "sandbox-claude": ["CLAUDE_CODE_OAUTH_TOKEN"],
         "sandbox-codex": []
       },
       "proxy_injected": {

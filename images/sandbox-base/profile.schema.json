@@ -1,0 +1,286 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sandbox container profile",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "user",
+    "readOnlyRootFilesystem",
+    "tmpfs",
+    "capDrop",
+    "noNewPrivileges",
+    "seccomp",
+    "limits",
+    "network",
+    "hostname",
+    "entrypoint",
+    "dockerClient",
+    "configRewrite",
+    "environment",
+    "mounts",
+    "runtimeMounts",
+    "exceptions"
+  ],
+  "properties": {
+    "$comment": { "type": "string" },
+    "version": { "const": 1 },
+    "user": { "const": "10001:10001" },
+    "readOnlyRootFilesystem": { "const": true },
+    "tmpfs": { "const": [{ "target": "/tmp", "options": "rw,nosuid,nodev,size=1g" }] },
+    "capDrop": { "const": ["ALL"] },
+    "noNewPrivileges": { "const": true },
+    "seccomp": { "const": "seccomp.json" },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pids", "memory", "cpus", "shm"],
+      "properties": {
+        "pids": { "type": "integer", "minimum": 1 },
+        "memory": { "$ref": "#/$defs/size" },
+        "cpus": { "type": "number", "exclusiveMinimum": 0 },
+        "shm": { "$ref": "#/$defs/size" }
+      }
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "name", "create", "dns"],
+      "properties": {
+        "$comment": { "type": "string" },
+        "mode": { "const": "per-run-internal" },
+        "name": { "const": "sandbox-run-{runId}" },
+        "create": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["internal", "driverOpts"],
+          "properties": {
+            "internal": { "const": true },
+            "driverOpts": {
+              "const": {
+                "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
+                "com.docker.network.bridge.gateway_mode_ipv6": "isolated"
+              }
+            }
+          }
+        },
+        "dns": { "const": "no-upstream" }
+      }
+    },
+    "hostname": { "const": "sandbox" },
+    "entrypoint": { "const": "/usr/local/bin/sandbox-entry" },
+    "dockerClient": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["config"],
+      "properties": {
+        "$comment": { "type": "string" },
+        "config": { "const": {} }
+      }
+    },
+    "configRewrite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["templates", "files", "immutable"],
+      "properties": {
+        "$comment": { "type": "string" },
+        "templates": { "const": "/etc/factory/harness" },
+        "files": { "$ref": "#/$defs/imagePaths" },
+        "immutable": { "$ref": "#/$defs/imagePaths" }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "run", "placeholders", "runtime"],
+      "properties": {
+        "$comment": { "type": "string" },
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sandbox-base", "sandbox-agy", "sandbox-claude", "sandbox-codex"],
+          "properties": {
+            "sandbox-base": {
+              "const": {
+                "HOME": "/home/sandbox",
+                "LANG": "C.UTF-8",
+                "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                "NODE_VERSION": "*"
+              }
+            },
+            "sandbox-agy": { "const": { "AGY_CLI_DISABLE_AUTO_UPDATE": "true" } },
+            "sandbox-claude": { "const": { "DISABLE_AUTOUPDATER": "1" } },
+            "sandbox-codex": { "const": {} }
+          }
+        },
+        "run": {
+          "const": {
+            "HTTPS_PROXY": "http://{runToken}@{proxyIp}:8080",
+            "HTTP_PROXY": "http://{runToken}@{proxyIp}:8080",
+            "NO_PROXY": "",
+            "NODE_EXTRA_CA_CERTS": "/etc/factory/ca/bundle.pem",
+            "SSL_CERT_FILE": "/etc/factory/ca/bundle.pem",
+            "CODEX_CA_CERTIFICATE": "/etc/factory/ca/bundle.pem",
+            "FACTORY_GATEWAY_URL": "{gatewayUrl}",
+            "FACTORY_RUN_TOKEN": "{runToken}"
+          }
+        },
+        "placeholders": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["native_isolated", "token_in_sandbox_exception", "proxy_injected"],
+          "properties": {
+            "native_isolated": {
+              "const": { "sandbox-base": [], "sandbox-agy": [], "sandbox-claude": [], "sandbox-codex": [] }
+            },
+            "token_in_sandbox_exception": {
+              "const": {
+                "sandbox-base": [],
+                "sandbox-agy": [],
+                "sandbox-claude": ["CLAUDE_CODE_OAUTH_TOKEN"],
+                "sandbox-codex": []
+              }
+            },
+            "proxy_injected": {
+              "const": {
+                "sandbox-base": [],
+                "sandbox-agy": [],
+                "sandbox-claude": ["CLAUDE_CODE_OAUTH_TOKEN"],
+                "sandbox-codex": ["CODEX_API_KEY"]
+              }
+            }
+          }
+        },
+        "runtime": { "const": { "HOSTNAME": "sandbox" } }
+      }
+    },
+    "mounts": {
+      "const": [
+        {
+          "source": "{runsRoot}/runs/{runId}/workspace",
+          "target": "/workspace",
+          "readOnly": false
+        },
+        {
+          "source": "{harnessHomeRoot}/{provider}/{assignmentId}",
+          "target": "/home/sandbox",
+          "readOnly": false
+        },
+        {
+          "source": "{caBundle}",
+          "target": "/etc/factory/ca/bundle.pem",
+          "readOnly": true
+        }
+      ]
+    },
+    "runtimeMounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["targets", "kernel", "masked", "readOnly"],
+      "properties": {
+        "$comment": { "type": "string" },
+        "targets": { "const": ["/etc/hostname", "/etc/hosts", "/etc/resolv.conf"] },
+        "kernel": {
+          "const": {
+            "/proc": "proc",
+            "/dev": "tmpfs",
+            "/dev/pts": "devpts",
+            "/dev/mqueue": "mqueue",
+            "/dev/shm": "tmpfs",
+            "/sys": "sysfs",
+            "/sys/fs/cgroup": "cgroup2"
+          }
+        },
+        "masked": { "type": "array", "$ref": "#/$defs/paths", "minItems": 1 },
+        "readOnly": { "type": "array", "$ref": "#/$defs/paths", "minItems": 1 }
+      }
+    },
+    "exceptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sandbox-agy"],
+      "properties": {
+        "$comment": { "type": "string" },
+        "sandbox-agy": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/exception" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "size": { "type": "string", "pattern": "^[1-9][0-9]*[kmg]$" },
+    "paths": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "imagePaths": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sandbox-base", "sandbox-agy", "sandbox-claude", "sandbox-codex"],
+      "properties": {
+        "sandbox-base": { "$ref": "#/$defs/paths" },
+        "sandbox-agy": { "$ref": "#/$defs/paths" },
+        "sandbox-claude": { "$ref": "#/$defs/paths" },
+        "sandbox-codex": { "$ref": "#/$defs/paths" }
+      }
+    },
+    "syscalls": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+    },
+    "syscallArgs": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["index", "value", "op"],
+        "properties": {
+          "index": { "type": "integer", "minimum": 0, "maximum": 5 },
+          "value": { "$ref": "#/$defs/argValue" },
+          "valueTwo": { "$ref": "#/$defs/argValue" },
+          "op": { "enum": ["SCMP_CMP_EQ", "SCMP_CMP_MASKED_EQ"] }
+        }
+      }
+    },
+    "argValue": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "exception": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason"],
+      "properties": {
+        "reason": { "type": "string", "pattern": "\\S" },
+        "seccompAllow": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["names"],
+          "properties": {
+            "names": { "$ref": "#/$defs/syscalls" },
+            "args": { "$ref": "#/$defs/syscallArgs" }
+          }
+        },
+        "seccompNarrow": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["names", "from", "to"],
+          "properties": {
+            "names": { "$ref": "#/$defs/syscalls" },
+            "from": { "$ref": "#/$defs/syscallArgs" },
+            "to": { "$ref": "#/$defs/syscallArgs" }
+          }
+        },
+        "appArmor": { "const": "sandbox-agy" },
+        "unmaskPaths": { "const": "/proc" }
+      },
+      "minProperties": 2,
+      "maxProperties": 2
+    }
+  }
+}
