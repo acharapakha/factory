@@ -82,28 +82,123 @@ test("each tier has its handling", () => {
 });
 
 const LEVEL = ["none", "action", "owner", "owner_step_up"];
-const TIER_LEVEL = { T0: "none", T1: "none", T2: "action", T3: "owner_step_up" } as const;
+const CELLS: Record<string, ConfidentialityCell> = { A: ALLOW, T: TAINTED, C: CHECK, F: FLOOR, R: RELEASE };
+const INTEGRITY: readonly IntegrityCell[] = [
+  { kind: "per_tier" },
+  { kind: "ship_policy" },
+  { kind: "integrity_floor" },
+];
+const APPROVAL: Record<string, string> = { n: "none", a: "action", o: "owner", s: "owner_step_up" };
 
-test("decide takes the stricter of tier, ship policy and floors, and only a floor asks for an untainted approver", () => {
-  const cells: ConfidentialityCell[] = [ALLOW, TAINTED, CHECK, FLOOR, RELEASE];
-  const integrity: IntegrityCell[] = [{ kind: "per_tier" }, { kind: "ship_policy" }, { kind: "integrity_floor" }];
-  for (const tier of ["T0", "T1", "T2", "T3"] as const)
-    for (const c of cells)
-      for (const i of integrity) {
+/**
+ * The exact approval per tier, confidentiality cell (row) and integrity cell (column: per tier, ship policy,
+ * integrity floor). Written out from the tier table and the two floors, not computed.
+ */
+const APPROVALS: Record<string, Record<string, string>> = {
+  T0: { A: "noo", T: "noo", C: "noo", F: "aoo", R: "aoo" },
+  T1: { A: "noo", T: "noo", C: "noo", F: "aoo", R: "aoo" },
+  T2: { A: "aoo", T: "aoo", C: "aoo", F: "aoo", R: "aoo" },
+  T3: { A: "sss", T: "sss", C: "sss", F: "sss", R: "sss" },
+};
+
+test("decide gives the exact approval for every tier and cell pair, and only a floor asks for an untainted approver", () => {
+  for (const [tier, rows] of Object.entries(APPROVALS))
+    for (const [code, columns] of Object.entries(rows))
+      INTEGRITY.forEach((i, col) => {
+        const c = CELLS[code];
+        assert.ok(c && (tier === "T0" || tier === "T1" || tier === "T2" || tier === "T3"));
         const d = decide(tier, c, i);
-        const at = (level: string) => LEVEL.indexOf(d.approval) >= LEVEL.indexOf(level);
         const where = `${tier} ${c.kind} ${i.kind}`;
-        assert.ok(at(TIER_LEVEL[tier]), `${where}: below the tier`);
-        const floor = c.kind === "confidentiality_floor" || i.kind === "integrity_floor";
-        assert.equal(d.untaintedApprover, floor, where);
-        if (floor || c.kind === "release_path") assert.ok(at("action"), `${where}: a floor needs an approval`);
-        if (i.kind !== "per_tier") assert.ok(at("owner"), `${where}: shipping goes to the owner, tainted or not`);
+        assert.equal(d.approval, APPROVAL[columns.charAt(col)], where);
+        assert.equal(d.untaintedApprover, c.kind === "confidentiality_floor" || i.kind === "integrity_floor", where);
         assert.equal(d.destinationCheck, c.kind === "destination_check", where);
         assert.equal(d.releasePath, c.kind === "release_path", where);
         assert.equal(d.tainted, c.kind === "allow" && c.tainted, where);
+      });
+});
+
+/**
+ * Every confidentiality cell by proposer, then shipping and delivery, over the four reaches in order. A allow,
+ * T allow shown tainted, C destination check, F confidentiality floor, R release path.
+ */
+const FULL_GRID: Record<string, Record<string, string>> = {
+  clean: {
+    "ship=no deliver=no": "AAAA",
+    "ship=no deliver=yes": "AAAA",
+    "ship=yes deliver=no": "AAAA",
+    "ship=yes deliver=yes": "AAAA",
+  },
+  U: {
+    "ship=no deliver=no": "AAAT",
+    "ship=no deliver=yes": "AAAT",
+    "ship=yes deliver=no": "AAAT",
+    "ship=yes deliver=yes": "AAAT",
+  },
+  S: {
+    "ship=no deliver=no": "AAAA",
+    "ship=no deliver=yes": "AAAR",
+    "ship=yes deliver=no": "AAAA",
+    "ship=yes deliver=yes": "AAAR",
+  },
+  US: {
+    "ship=no deliver=no": "ACFF",
+    "ship=no deliver=yes": "ACFF",
+    "ship=yes deliver=no": "AFFF",
+    "ship=yes deliver=yes": "AFFF",
+  },
+};
+
+test("every reach combined with shipping and context delivery gives the exact confidentiality cell", () => {
+  for (const [name, labels] of PROPOSERS)
+    for (const shipping of [false, true])
+      for (const deliversToContext of [false, true]) {
+        const key = `ship=${shipping ? "yes" : "no"} deliver=${deliversToContext ? "yes" : "no"}`;
+        REACHES.forEach((reach, i) => {
+          const expected = CELLS[FULL_GRID[name]?.[key]?.charAt(i) ?? ""];
+          assert.deepEqual(
+            confidentialityCell(labels, reach, { shipping, deliversToContext }),
+            expected,
+            `${name} ${key} ${reach}`,
+          );
+        });
       }
-  assert.deepEqual(decide("T1", ALLOW, { kind: "per_tier" }).approval, "none");
-  assert.deepEqual(decide("T0", CHECK, { kind: "per_tier" }).approval, "none", "the destination check needs no human");
+});
+
+const TIERS = ["T0", "T1", "T2", "T3"] as const;
+
+test("proposer and change-set taint combine independently, and adding taint never loosens a decision", () => {
+  const untainted: Labels[] = [CLEAN, S];
+  const taint = (l: Labels): Labels => (l.sensitive ? US : U);
+  for (const tier of TIERS)
+    for (const reach of REACHES)
+      for (const shipping of [false, true])
+        for (const deliversToContext of [false, true])
+          for (const proposer of [...untainted, U, US])
+            for (const changeSet of [...untainted, U, US]) {
+              const effect = { shipping, deliversToContext };
+              const run = (p: Labels, cs: Labels) =>
+                decide(tier, confidentialityCell(p, reach, effect), integrityCell(cs, shipping));
+              const base = run(proposer, changeSet);
+              const where = `${tier} ${reach} ship=${shipping} deliver=${deliversToContext} ${JSON.stringify([proposer, changeSet])}`;
+              // The change set alone decides the integrity floor, whatever the proposer.
+              assert.equal(
+                integrityCell(changeSet, shipping).kind === "integrity_floor",
+                shipping && changeSet.untrusted,
+                where,
+              );
+              for (const [p, cs] of [
+                [taint(proposer), changeSet],
+                [proposer, taint(changeSet)],
+                [taint(proposer), taint(changeSet)],
+              ] as const) {
+                const tainted = run(p, cs);
+                assert.ok(
+                  LEVEL.indexOf(tainted.approval) >= LEVEL.indexOf(base.approval),
+                  `${where}: approval loosened`,
+                );
+                assert.ok(tainted.untaintedApprover || !base.untaintedApprover, `${where}: floor dropped`);
+              }
+            }
 });
 
 test("over every effect class, a U and S proposer never dispatches above project_inert without an untainted approval", () => {

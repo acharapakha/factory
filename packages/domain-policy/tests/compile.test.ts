@@ -108,3 +108,67 @@ test("a rule that is not a plain relative glob protects every path instead of no
   for (const rule of ["/.github/**", "./.github/**", ".github/", "", " .github/**", ".github\\**", "a/../b"])
     assert.deepEqual(matchProtected(["README.md"], [rule]), [{ path: "README.md", rule }], JSON.stringify(rule));
 });
+
+test("protection holds across equivalent spellings: Unicode normalization, compatibility forms and case folding", () => {
+  const nfc = "caf\u00e9";
+  const nfd = "cafe\u0301";
+  for (const [rule, path] of [
+    [`**/${nfc}/**`, `docs/${nfd}/x.md`],
+    [`**/${nfd}/**`, `docs/${nfc}/x.md`],
+    ["**/CHARTER.md", "pkg/\uff23HARTER.md"], // fullwidth C
+    ["**/evals/**", "a/eval\u017f/x"], // long s folds to s
+    ["**/policy/**", "POLICY/x"],
+    ["**/CHARTER.md", "pkg/CHARTER.\u216Fd"], // Roman numeral M folds to m
+  ] as const) {
+    assert.deepEqual(matchProtected([path], [rule]), [{ path, rule }], JSON.stringify([rule, path]));
+  }
+  assert.equal(matchProtected(["x/k.json"], ["x/\u212a.json"]).length, 1, "Kelvin sign folds to k");
+});
+
+test("a path whose compatibility form is not plain is protected", () => {
+  for (const path of ["a\uff0f..\uff0f.github/x", "\uff0e\uff0e/x"])
+    assert.deepEqual(matchProtected([path], ["nothing-matches"]), [{ path, unnormalized: true }], JSON.stringify(path));
+});
+
+test("duplicate rules from different sources in different spellings are all kept and all protect", () => {
+  const values: PolicyValues = { ...RESOLVED, "policy.protected_paths": ["**/caf\u00e9/**", "**/CHARTER.md"] };
+  const floor: HardDenyFloor = { hardDeny: [], protectedPaths: ["**/cafe\u0301/**", "**/charter.md"] };
+  const c = compile(values, floor);
+  for (const rule of ["**/caf\u00e9/**", "**/cafe\u0301/**", "**/CHARTER.md", "**/charter.md"])
+    assert.ok(c.protectedPaths.includes(rule), JSON.stringify(rule));
+  for (const path of ["x/caf\u00e9/y", "x/cafe\u0301/y", "p/Charter.md"])
+    assert.ok(matchProtected([path], c.protectedPaths).length >= 2, JSON.stringify(path));
+});
+
+/** Every ordering of a list: small inputs, so all of them rather than a sample. */
+function permutations<T>(xs: readonly T[]): T[][] {
+  if (xs.length <= 1) return [[...xs]];
+  return xs.flatMap((x, i) => permutations([...xs.slice(0, i), ...xs.slice(i + 1)]).map((rest) => [x, ...rest]));
+}
+
+test("compile gives the same protection for every ordering and every split of entries between floor and values", () => {
+  const deny = ["d-1", "d-2", "d-3"];
+  const paths = ["**/a/**", "b.json", ".github/**", "**/CHARTER.md"];
+  const expected = compile(
+    { ...RESOLVED, "policy.hard_deny": deny, "policy.protected_paths": paths },
+    {
+      hardDeny: [],
+      protectedPaths: [],
+    },
+  );
+  for (const d of permutations(deny))
+    for (const p of permutations(paths))
+      for (let split = 0; split <= p.length; split++) {
+        const c = compile(
+          { ...RESOLVED, "policy.hard_deny": d.slice(split % 2), "policy.protected_paths": p.slice(split) },
+          { hardDeny: d.slice(0, (split % 2) + 1), protectedPaths: p.slice(0, split) },
+        );
+        assert.deepEqual(c.hardDeny, expected.hardDeny, JSON.stringify([d, split]));
+        assert.deepEqual(c.protectedPaths, expected.protectedPaths, JSON.stringify([p, split]));
+      }
+});
+
+test("a control character in a path does not hide it from a ** rule", () => {
+  for (const path of ["a\nb/CHARTER.md", "x/a\rb/policy/y", ".github/a\u2028b"])
+    assert.equal(matchProtected([path], DEFAULT_RULES).length, 1, JSON.stringify(path));
+});

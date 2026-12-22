@@ -53,28 +53,39 @@ function plain(path: string): boolean {
 const UNSUPPORTED = /[[\]{}!]|^\s|\s$/;
 
 /**
- * `**` spans segments, `*` and `?` stay within one; case is ignored. Undefined for a rule that is not a plain
- * relative glob (anchored, a directory form, empty segments, `..`) or uses unsupported syntax.
+ * One spelling for every equivalent one: compatibility normalization (fullwidth and other compatibility forms,
+ * composed and decomposed accents) and case folding. Neither depends on the locale. It only makes more paths
+ * match, so it can only widen protection.
  */
-function toRegExp(rule: string): RegExp | undefined {
-  if (!plain(rule) || UNSUPPORTED.test(rule)) return undefined;
+function fold(s: string): string {
+  return s.normalize("NFKC").toUpperCase().toLowerCase().normalize("NFKC");
+}
+
+/**
+ * `**` spans segments, `*` and `?` stay within one; the rule is folded to one spelling first (paths are too).
+ * Undefined for a rule that, as written or folded, is not a plain relative glob (anchored, a directory form,
+ * empty segments, `..`) or uses unsupported syntax.
+ */
+function toRegExp(written: string): RegExp | undefined {
+  const rule = fold(written);
+  if ([written, rule].some((r) => !plain(r) || UNSUPPORTED.test(r))) return undefined;
   let src = "";
   for (let i = 0; i < rule.length; i++) {
     const ch = rule.charAt(i);
     if (rule.startsWith("**/", i)) {
-      src += "(?:.*/)?";
+      src += "(?:[^]*/)?";
       i += 2;
     } else if (rule.startsWith("/**", i) && i + 3 === rule.length) {
-      src += "(?:/.*)?";
+      src += "(?:/[^]*)?";
       i += 2;
     } else if (rule.startsWith("**", i)) {
-      src += ".*";
+      src += "[^]*";
       i += 1;
     } else if (ch === "*") src += "[^/]*";
     else if (ch === "?") src += "[^/]";
     else src += ch.replace(/[.+^$()|\\]/g, "\\$&");
   }
-  return new RegExp(`^${src}$`, "i");
+  return new RegExp(`^${src}$`);
 }
 
 /**
@@ -85,11 +96,12 @@ export function matchProtected(paths: readonly string[], rules: readonly string[
   const compiled = rules.map((rule) => ({ rule, re: toRegExp(rule) }));
   const hits: ProtectedHit[] = [];
   for (const path of paths) {
-    if (!plain(path)) {
+    const folded = fold(path);
+    if (!plain(path) || !plain(folded)) {
       hits.push({ path, unnormalized: true });
       continue;
     }
-    for (const { rule, re } of compiled) if (re === undefined || re.test(path)) hits.push({ path, rule });
+    for (const { rule, re } of compiled) if (re === undefined || re.test(folded)) hits.push({ path, rule });
   }
   return hits;
 }

@@ -111,3 +111,22 @@ test("an adverse fact the declaration does not name still raises the reach", () 
     assert.equal(reachOf(bare, { destination: "inside", ...facts }), expected, JSON.stringify(facts));
   assert.equal(reachOf(bare, { destination: "inside" }), "project_inert");
 });
+
+test("checkDeclaration rejects a missing or malformed on_unknown or executor trigger", () => {
+  const push = byName("git_push");
+  const { triggers_executor: _, ...noTrigger } = push;
+  const manifests: [string, unknown][] = [
+    ["no triggers_executor", noTrigger],
+    ["no on_unknown", { ...push, triggers_executor: { probe: "p" } }],
+    ["null on_unknown", { ...push, triggers_executor: { probe: "p", on_unknown: null } }],
+    ["empty on_unknown", { ...push, triggers_executor: { probe: "p", on_unknown: "" } }],
+    ["upper-case on_unknown", { ...push, triggers_executor: { probe: "p", on_unknown: "OUTSIDE" } }],
+    ["list on_unknown", { ...push, triggers_executor: { probe: "p", on_unknown: ["outside"] } }],
+    ["triggers_executor a string", { ...push, triggers_executor: "project_active" }],
+  ];
+  for (const [why, manifest] of manifests) {
+    const r = checkDeclaration(JSON.parse(JSON.stringify(manifest)));
+    assert.equal(r.ok, false, why);
+    if (!r.ok) assert.ok(r.error.length > 0, `${why}: the refusal names a problem`);
+  }
+});
