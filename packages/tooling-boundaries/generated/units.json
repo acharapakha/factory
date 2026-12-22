@@ -44,6 +44,12 @@
       "package": "@acharapakha/factory-kernel"
     },
     {
+      "dir": "packages/platform-db",
+      "kind": "platform",
+      "name": "db",
+      "package": "@acharapakha/factory-platform-db"
+    },
+    {
       "dir": "packages/platform-fault-hook",
       "kind": "platform",
       "name": "fault-hook",
