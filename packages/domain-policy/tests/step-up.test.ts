@@ -88,6 +88,7 @@ test("final challenges refuse further answers", () => {
   );
   for (const state of closed) {
     refused({ ...answer, at: at(11000) }, "challenge_closed", state);
+    refused({ type: "verification_failed", error: locked }, "challenge_closed", state);
     refused({ type: "ttl_elapsed" }, "invalid_transition", state);
   }
 });
