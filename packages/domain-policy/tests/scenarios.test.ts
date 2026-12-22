@@ -69,11 +69,20 @@ function pending(step: StepFacts, broker: Broker): AuthorizationState {
 
 /** The broker matches the approved scope for the step and hands it to the waiting authorization. */
 function onApproved(a: AuthorizationState, approved: ApprovalState, broker: Broker) {
-  return auth(a, { type: "approved", approval: approved.scope, rows: broker.rows }, broker);
+  return auth(a, { type: "approved", approval: approved, rows: broker.rows }, broker);
 }
 
-function check(step: StepFacts, approvalState: ApprovalState, broker: Broker, overrides: Partial<FinalCheck> = {}) {
+/** The broker's final check for the request in `state`, bound to its operation, step and approval. */
+function check(
+  state: AuthorizationState,
+  approvalState: ApprovalState,
+  broker: Broker,
+  overrides: Partial<FinalCheck> = {},
+) {
+  if (state.tag !== "rechecking") assert.fail(`final check outside rechecking: ${state.tag}`);
+  const step = state.step;
   const base: FinalCheck = {
+    ...(state.invocation === undefined ? {} : { approvalId: state.invocation.approvalId }),
     operationId: "op-1",
     operationKey: step.operationKey,
     stepId: step.stepId,
@@ -108,13 +117,13 @@ function check(step: StepFacts, approvalState: ApprovalState, broker: Broker, ov
     "revocationClear",
     "approvalValid",
   ] as const;
-  return finalCheckEvent({ ...base, result: ok.every((f) => base[f]) ? base.result : "denied" });
+  return finalCheckEvent(state, { ...base, result: ok.every((f) => base[f]) ? base.result : "denied" });
 }
 
 /** dispatch_requested → final check → (if authorized) dispatch.started reserves → observed consumes. */
-function dispatch(a: AuthorizationState, step: StepFacts, approvalState: ApprovalState, broker: Broker) {
+function dispatch(a: AuthorizationState, approvalState: ApprovalState, broker: Broker) {
   let s = auth(a, { type: "dispatch_requested" }, broker);
-  s = auth(s, check(step, approvalState, broker), broker);
+  s = auth(s, check(s, approvalState, broker), broker);
   if (s.tag !== "authorized") return s;
   if (s.invocation !== undefined) broker.set(s.invocation.approvalId, s.invocation.stepScopeDigest, "reserved");
   return auth(s, { type: "effect_observed" }, broker);
@@ -134,7 +143,7 @@ test("retry-after-reauthorization: a reauthorized step keeps its consumed row; t
   let first = gate("apr-1", [PUSH_ENTRY, OPEN_PR_ENTRY]);
 
   let push = onApproved(pending(PUSH, broker), first, broker);
-  push = dispatch(push, PUSH, first, broker);
+  push = dispatch(push, first, broker);
   assert.equal(push.tag, "consumed");
   first = apr(first, { type: "step_consumed", rows: broker.rows });
   assert.equal(first.tag, "approved", "open_pr is still unused");
@@ -144,7 +153,7 @@ test("retry-after-reauthorization: a reauthorized step keeps its consumed row; t
   assert.deepEqual(matchStepScope(first.scope, PUSH, broker.rows), { ok: false, error: "at_limit" });
 
   let second = gate("apr-2", [PUSH_ENTRY]);
-  const retry = dispatch(onApproved(pending(PUSH, broker), second, broker), PUSH, second, broker);
+  const retry = dispatch(onApproved(pending(PUSH, broker), second, broker), second, broker);
   assert.equal(retry.tag, "consumed");
   second = apr(second, { type: "step_consumed", rows: broker.rows });
   assert.equal(broker.state("apr-1", PUSH_ENTRY.stepScopeDigest), "consumed", "the first row stays");
@@ -157,10 +166,10 @@ test("retry-after-reauthorization: a reauthorized step keeps its consumed row; t
     policyRevision: "policy-1",
     invocation: { approvalId: "apr-1", stepScopeDigest: PUSH_ENTRY.stepScopeDigest },
   };
-  const denied = dispatch(replay, PUSH, first, broker);
+  const denied = dispatch(replay, first, broker);
   assert.deepEqual(denied.tag === "denied" && denied.denial, { reason: "final_check_denied" });
 
-  const pr = dispatch(onApproved(pending(OPEN_PR, broker), first, broker), OPEN_PR, first, broker);
+  const pr = dispatch(onApproved(pending(OPEN_PR, broker), first, broker), first, broker);
   assert.equal(pr.tag, "consumed");
   first = apr(first, { type: "step_consumed", rows: broker.rows });
   assert.deepEqual([first.tag, second.tag], ["consumed", "consumed"]);
@@ -173,12 +182,12 @@ test("absence-after-observed: a release only before observation; a consumed invo
   const first = gate("apr-1", [PUSH_ENTRY]);
   let push = onApproved(pending(PUSH, broker), first, broker);
   push = auth(push, { type: "dispatch_requested" }, broker);
-  push = auth(push, check(PUSH, first, broker), broker);
+  push = auth(push, check(push, first, broker), broker);
   broker.set("apr-1", PUSH_ENTRY.stepScopeDigest, "reserved");
   push = auth(push, { type: "dispatch_ended_without_effect", reserved: true }, broker);
   assert.equal(push.tag, "allowed");
   assert.equal(broker.state("apr-1", PUSH_ENTRY.stepScopeDigest), "released");
-  push = dispatch(push, PUSH, first, broker);
+  push = dispatch(push, first, broker);
   assert.equal(push.tag, "consumed");
   assert.equal(broker.state("apr-1", PUSH_ENTRY.stepScopeDigest), "consumed");
   for (const type of ["dispatch_ended_without_effect", "dispatch_requested", "effect_observed"] as const) {
@@ -195,21 +204,24 @@ test("final-check-denial-reason: an unmet condition keeps the approval; any othe
   let gateApproval = gate("apr-1", [MERGE_ENTRY]);
   const merge = auth(onApproved(pending(MERGE, broker), gateApproval, broker), { type: "dispatch_requested" }, broker);
 
-  const red = authorize(merge, check(MERGE, gateApproval, broker, { conditionsSatisfied: false }));
+  const red = authorize(merge, check(merge, gateApproval, broker, { conditionsSatisfied: false }));
   assert.ok(red.ok);
   assert.deepEqual(red.value.state.tag === "denied" && red.value.state.denial, { reason: "condition_unmet" });
   assert.ok(!red.value.effects.some((e) => e.kind === "void_approval"), "the approval stands");
 
   const revoked = authorize(
     merge,
-    check(MERGE, gateApproval, broker, { conditionsSatisfied: false, revocationClear: false }),
+    check(merge, gateApproval, broker, { conditionsSatisfied: false, revocationClear: false }),
   );
   assert.ok(revoked.ok);
   assert.deepEqual(revoked.value.state.tag === "denied" && revoked.value.state.denial, {
     reason: "final_check_denied",
   });
 
-  const moved = authorize(merge, { type: "final_check_reassessment_required", policyRevision: "policy-2" });
+  const moved = authorize(
+    merge,
+    check(merge, gateApproval, broker, { result: "reassessment_required", policyRevision: "policy-2" }),
+  );
   assert.ok(moved.ok);
   assert.deepEqual(moved.value.effects, [{ kind: "void_approval", approvalId: "apr-1" }]);
   gateApproval = apr(gateApproval, { type: "digest_changed" });

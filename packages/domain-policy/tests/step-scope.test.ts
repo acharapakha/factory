@@ -64,6 +64,40 @@ test("an entry with a reserved or consumed row under this approval is at its lim
   }
 });
 
+// Why: matching is exact string equality on every field; no wildcard, prefix, case folding, Unicode
+// normalization or path resolution may widen a scope to a target it did not name.
+test("matching never widens: wildcards, prefixes, case, normalization and traversal do not match", () => {
+  const object = (o: string): StepFacts => ({ ...PUSH, targetRef: { ...PUSH.targetRef, object: o } });
+  const cafComposed = "refs/heads/caf\u00e9";
+  const composed = approvalScope({ steps: [{ ...PUSH_ENTRY, targetRef: { ...PUSH.targetRef, object: cafComposed } }] });
+  const wildcard = approvalScope({
+    steps: [{ ...PUSH_ENTRY, targetRef: { ...PUSH.targetRef, object: "refs/heads/*" } }],
+  });
+  const prefix = approvalScope({
+    steps: [{ ...PUSH_ENTRY, targetRef: { ...PUSH.targetRef, object: "refs/heads/task" } }],
+  });
+  const cases: readonly [ReturnType<typeof approvalScope>, StepFacts][] = [
+    [wildcard, PUSH],
+    [prefix, PUSH],
+    [scope, object("refs/heads/task-1/../main")],
+    [scope, object("refs/heads/TASK-1")],
+    [scope, object("refs/heads/task-1/")],
+    [scope, object(" refs/heads/task-1")],
+    [composed, object("refs/heads/cafe\u0301")],
+    [scope, { ...PUSH, stepId: "PUSH" }],
+    [scope, { ...PUSH, action: "push*" }],
+    [scope, { ...PUSH, targetRef: { ...PUSH.targetRef, system: "Git" } }],
+    [approvalScope({ steps: [] }), PUSH],
+  ];
+  for (const [s, step] of cases) {
+    assert.deepEqual(
+      matchStepScope(s, step, []),
+      { ok: false, error: "scope_mismatch" },
+      JSON.stringify(step.targetRef),
+    );
+  }
+});
+
 // Why: if two entries were ever the same step, picking one would be arbitrary; fail closed instead.
 test("two entries for the same step are a mismatch, not a choice", () => {
   const twice = approvalScope({ steps: [PUSH_ENTRY, { ...PUSH_ENTRY, stepScopeDigest: other }] });

@@ -177,6 +177,21 @@ test("approve: the digest, eligibility and T3 step-up each hold or refuse", () =
   );
 });
 
+// Why: approver facts arrive as data; a truthy non-boolean or a missing flag must not count as eligible or as a
+// verified step-up, and an unknown risk tier needs step-up like T3.
+test("approve: malformed approver flags and unknown tiers fail closed", () => {
+  const answer = (approver: unknown): ApprovalEvent =>
+    JSON.parse(JSON.stringify({ type: "approve", expectedDigest: SCOPE_DIGEST, approver }));
+  assert.equal(refusal(STATES.pending, answer({ eligible: "true", stepUpVerified: true })), "ineligible_approver");
+  assert.equal(refusal(STATES.pending, answer({ stepUpVerified: true })), "ineligible_approver");
+  const t3 = { tag: "pending", scope: approvalScope({ riskTier: "T3" }) } as const;
+  assert.equal(refusal(t3, answer({ eligible: true, stepUpVerified: 1 })), "step_up_required");
+  const unknownTier: ApprovalState = JSON.parse(
+    JSON.stringify({ tag: "pending", scope: { ...scope, riskTier: "T9" } }),
+  );
+  assert.equal(refusal(unknownTier, answer({ eligible: true })), "step_up_required");
+});
+
 // Why: only an action approval expires to deny; a gate has no time transition and must wait for its answer.
 test("ttl_elapsed expires an action approval and is refused for a gate", () => {
   for (const actionKind of ["ordinary", "release"] as const) {

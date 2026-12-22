@@ -74,8 +74,14 @@ type Approve = Extract<ApprovalEvent, { readonly type: "approve" }>;
 /** The first reason an answer cannot approve, or null when it can. */
 function approveRefusal(scope: ApprovalScope, e: Approve): Exclude<ApprovalRejection, "late_answer"> | null {
   if (e.expectedDigest !== scope.scopeDigest) return "digest_mismatch";
-  if (!e.approver.eligible) return "ineligible_approver";
-  if (scope.riskTier === "T3" && !e.approver.stepUpVerified) return "step_up_required";
+  if (e.approver.eligible !== true) return "ineligible_approver";
+  if (
+    scope.riskTier !== "T0" &&
+    scope.riskTier !== "T1" &&
+    scope.riskTier !== "T2" &&
+    e.approver.stepUpVerified !== true
+  )
+    return "step_up_required";
   return null;
 }
 
