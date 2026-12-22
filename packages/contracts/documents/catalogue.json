@@ -1079,7 +1079,7 @@
       "family": "security",
       "name": "EffectDeclaration",
       "major": 1,
-      "digest": "sha256:dfb479493a554062e8b423762f089e675b3d2cd9984c307eb9cfaa241a81ed15"
+      "digest": "sha256:b75ef123f9da34dabffc75da57a5f944837044f707b3621c078dad5b5e0982c2"
     },
     "urn:factory:security:FinalCheck:1": {
       "family": "security",
