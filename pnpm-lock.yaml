@@ -545,6 +545,9 @@ importers:
       '@acharapakha/factory-contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@acharapakha/factory-domain-releases':
+        specifier: workspace:*
+        version: link:../domain-releases
       '@acharapakha/factory-platform-fault-hook':
         specifier: workspace:*
         version: link:../platform-fault-hook
