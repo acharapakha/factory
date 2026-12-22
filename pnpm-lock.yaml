@@ -365,6 +365,8 @@ importers:
 
   packages/kernel: {}
 
+  packages/pack-core: {}
+
   packages/platform-agents-layout:
     dependencies:
       yaml:
