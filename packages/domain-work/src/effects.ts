@@ -72,6 +72,18 @@ export type WorkEffect =
   // Rule W: entering a wait gives back the turn slot and every run lease.
   | { readonly kind: "release_turn_slot"; readonly assignmentId: AssignmentId }
   | { readonly kind: "release_run_leases"; readonly assignmentId: AssignmentId }
+  | {
+      readonly kind: "hold_leases_for_verification";
+      readonly assignmentId: AssignmentId;
+      readonly runId: RunId;
+      readonly stepId: Id;
+    }
+  | {
+      readonly kind: "release_verification_leases";
+      readonly assignmentId: AssignmentId;
+      readonly stepId: Id;
+      readonly reason: "verification_done" | "task_cancelled";
+    }
   // Children and sibling machines.
   | { readonly kind: "cancel_task"; readonly assignmentId: AssignmentId }
   | { readonly kind: "cancel_run"; readonly runId: RunId }

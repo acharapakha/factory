@@ -9,6 +9,7 @@ import { fixtures } from "./fixtures.ts";
 import { frozen } from "./frozen.ts";
 import { freshness, settingsCheck } from "./generate.ts";
 import { HTTP_DOCUMENTS, httpCheck } from "./http.ts";
+import { PACK_DOCUMENTS, packsCheck } from "./packs.ts";
 import { profile } from "./profile.ts";
 import { TEMPORAL_DOCUMENTS, temporalCheck } from "./temporal.ts";
 import { TOOLS_DOCUMENTS, toolsCheck } from "./tools.ts";
@@ -69,6 +70,7 @@ export const DOCUMENT_SOURCES: readonly DocumentSource[] = [
   TOOLS_DOCUMENTS,
   HTTP_DOCUMENTS,
   TEMPORAL_DOCUMENTS,
+  PACK_DOCUMENTS,
 ];
 
 /** Registered checks, in run order. Later tickets add digest vectors and the rest. */
@@ -82,6 +84,7 @@ export const CHECKS: ReadonlyMap<string, Check> = new Map<string, Check>([
   ["events", eventsCheck],
   ["tools", toolsCheck],
   ["http", httpCheck],
+  ["packs", packsCheck],
   ["temporal", temporalCheck],
 ]);
 

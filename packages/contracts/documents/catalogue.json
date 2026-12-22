@@ -4192,6 +4192,56 @@
   ],
   "operations": [
     {
+      "operationId": "AcquireLease",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/leases",
+      "actors": ["run_gateway"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "POLICY_STORE_UNAVAILABLE",
+        "attempt_superseded"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:tools:LeaseAcquireInput:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "resultSchemaId": "urn:factory:tools:LeaseDisposition:1",
+      "inputDigest": "sha256:17e04f34c2820db7d2199a15c33b022095fb1fead7535ffbe332a7fa121db051",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
+      "resultDigest": "sha256:c87f468cf08bfb8ab18c3ed748c7ada6b1dab0a7b8c4d7b9fbbc600c86bcff59"
+    },
+    {
+      "operationId": "ForceReleaseLease",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/leases/{leaseId}/force-release",
+      "actors": ["human_owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "POLICY_STORE_UNAVAILABLE",
+        "attempt_superseded"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:tools:LeaseForceReleaseInput:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "resultSchemaId": "urn:factory:tools:LeaseStatus:1",
+      "inputDigest": "sha256:78d5b43601a98e7a639abe8c89a356da8e6847dded75549d3a76787daa3f8b68",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
+      "resultDigest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d"
+    },
+    {
       "operationId": "GetCommand",
       "method": "GET",
       "path": "/v1/projects/{projectId}/commands/{commandId}",
@@ -4209,6 +4259,28 @@
       "status": 200,
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "GetLeaseQueuePosition",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/leases/queue/{requestId}",
+      "actors": ["requesting_run", "resource_administrator"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "attempt_superseded"
+      ],
+      "status": 200,
+      "inputSchemaId": "urn:factory:tools:LeaseQueuePositionInput:1",
+      "outputSchemaId": "urn:factory:tools:QueuePosition:1",
+      "inputDigest": "sha256:8df1c9d3a22fcaeff634638280e82e95c703973cffed17a69418d81ef8cd5f4e",
+      "outputDigest": "sha256:764cc07ce8b7accb9f25623640c68af7d6473aa4e9e969ecc3429c47835e68e7"
     },
     {
       "operationId": "GetMachineCommand",
@@ -4281,6 +4353,127 @@
       "status": 200,
       "outputSchemaId": "urn:factory:evidence:WorkContext:1",
       "outputDigest": "sha256:4d7810f3264f402105314d14938f28108312e2117c1e79f38f49fe21b4d8e62b"
+    },
+    {
+      "operationId": "ListLeases",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/leases",
+      "actors": ["reader", "run_gateway"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "attempt_superseded"
+      ],
+      "status": 200,
+      "inputSchemaId": "urn:factory:tools:LeaseListInput:1",
+      "outputSchemaId": "urn:factory:tools:LeasePage:1",
+      "inputDigest": "sha256:b4ab8ac0504d902a4a1f6a9d86003a15b2d4b13ec9f959c80757328dbb972d70",
+      "outputDigest": "sha256:b1dfe6b171d9c29cc524f327d924d6366a3f02552fc2e8a0f0fc1f260c2be24b"
+    },
+    {
+      "operationId": "RegisterResource",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/resources",
+      "actors": ["resource_administrator"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "POLICY_STORE_UNAVAILABLE",
+        "quarantined"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:tools:ResourceRegisterInput:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "resultSchemaId": "urn:factory:tools:ResourceRef:1",
+      "inputDigest": "sha256:6258f47444b3444c175451edde65d6aec55d4d50cc21aa29b0ac650eb1db8aa2",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
+      "resultDigest": "sha256:86ec06d314b125025546fbb25b2674d96e4d78a7cf7173276337d93bd38f4a17"
+    },
+    {
+      "operationId": "ReleaseLease",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/leases/{leaseId}/release",
+      "actors": ["holding_run"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "POLICY_STORE_UNAVAILABLE",
+        "attempt_superseded"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:tools:LeaseReleaseInput:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "resultSchemaId": "urn:factory:tools:LeaseStatus:1",
+      "inputDigest": "sha256:6c4f6189680cefec4cbccc953ed1683b92e688b8a1a0586367a44b881da327f1",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
+      "resultDigest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d"
+    },
+    {
+      "operationId": "RenewLease",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/leases/{leaseId}/renew",
+      "actors": ["holding_run"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "POLICY_STORE_UNAVAILABLE",
+        "attempt_superseded"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:tools:LeaseRenewInput:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "resultSchemaId": "urn:factory:tools:LeaseStatus:1",
+      "inputDigest": "sha256:6401d0b24699bc9a33055c19f50efff2121f4495ac7ed22bab0806ec54d6b899",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
+      "resultDigest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d"
+    },
+    {
+      "operationId": "RetireResource",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/resources/{resourceId}/retire",
+      "actors": ["resource_administrator"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "POLICY_STORE_UNAVAILABLE"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:tools:ResourceRetireInput:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "resultSchemaId": "urn:factory:tools:ResourceStatus:1",
+      "inputDigest": "sha256:ee30f5d7219d6fd16f94fbc47afdd6d1f3dded52de15bfa51c0b35d6e87c5612",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
+      "resultDigest": "sha256:83f4fdd295b3dd2288a765e11fa15f43acc06d273f7e793dfee6c2b1f1b33c57"
     }
   ],
   "rules": [

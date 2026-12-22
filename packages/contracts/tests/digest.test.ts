@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { validateDigest, validatePackManifest, validateWorkTypePackEntry } from "@acharapakha/factory-contracts";
 import {
   type CommandReceiptKey,
   canonicalInstant,
@@ -16,10 +17,12 @@ import {
   EVIDENCE_NAMESPACE,
   type EvidenceKey,
   type EvidenceKeyInput,
+  effectiveWorkDefinitionDigest,
   evidenceKey,
   InvalidEvidenceKey,
   InvalidReceiptKey,
   type JsonValue,
+  packContentDigest,
   sortSet,
 } from "@acharapakha/factory-contracts/digest";
 import type { Instant } from "@acharapakha/factory-kernel";
@@ -269,5 +272,75 @@ test("evidenceKey matches the frozen evidence-key vectors, ignores clock/attempt
         labels: { untrusted: false, sensitive: true, uSources: [], sSources: [] },
       }),
     InvalidEvidenceKey,
+  );
+});
+
+function contentVector() {
+  const v = readJson(join(FIXTURES, "packs/v01-content.json"));
+  const input = field(v, "input");
+  const manifest = field(input, "manifest");
+  const files = field(input, "files");
+  assert.ok(validatePackManifest(manifest) && Array.isArray(files));
+  const entries = files.map((item: JsonValue) => {
+    const value = field(item, "value");
+    assert.ok(validateWorkTypePackEntry(value));
+    return { path: text(field(item, "path")), value };
+  });
+  return { manifest, entries, expected: field(field(v, "expect"), "digest") };
+}
+
+// Why: filesystem enumeration and set order must not change the digest shared by pack authors.
+test("pack content hashes the manifest and parsed files in path order", () => {
+  const { manifest, entries, expected } = contentVector();
+  assert.equal(packContentDigest(manifest, entries), expected);
+  manifest.contents.workTypes.reverse();
+  assert.equal(packContentDigest(manifest, entries), expected);
+  for (const { value } of entries) value.defaultBudget.warnPercent.reverse();
+  assert.equal(packContentDigest(manifest, entries), expected);
+  assert.throws(() => packContentDigest(manifest, [...entries, ...entries]));
+  assert.throws(() => packContentDigest(manifest, entries.slice(1)));
+});
+
+test("pack.yaml cannot be one of its own files", () => {
+  const { manifest, entries } = contentVector();
+  const first = entries[0];
+  assert.ok(first);
+  first.path = "pack.yaml";
+  manifest.contents.workTypes[0] = first.path;
+  assert.throws(() => packContentDigest(manifest, entries), /invalid pack file list/);
+});
+
+// Why: changing either archive or a resolved override must invalidate an admission record.
+test("the effective digest binds both archive pins and the entire effective entry", () => {
+  const v = readJson(join(FIXTURES, "packs/v01-effective.json"));
+  const input = field(v, "input");
+  const packArchiveDigest = field(input, "packArchiveDigest");
+  const corePackArchiveDigest = field(input, "corePackArchiveDigest");
+  const effectiveEntry: unknown = field(input, "effectiveEntry");
+  assert.ok(
+    validateDigest(packArchiveDigest) &&
+      validateDigest(corePackArchiveDigest) &&
+      validateWorkTypePackEntry(effectiveEntry),
+  );
+  const record = { packArchiveDigest, corePackArchiveDigest, effectiveEntry };
+  const expected = field(field(v, "expect"), "digest");
+  assert.equal(effectiveWorkDefinitionDigest(record), expected);
+  effectiveEntry.defaultBudget.warnPercent.reverse();
+  assert.equal(effectiveWorkDefinitionDigest(record), expected);
+  assert.deepEqual(effectiveEntry.defaultBudget.warnPercent, [200, 100, 50]);
+  const chain = ["a", "b"];
+  const bound = { ...effectiveEntry, settingsDefaults: { "project.bindings.{role}": { lead: { chain } } } };
+  const ordered = effectiveWorkDefinitionDigest({ ...record, effectiveEntry: bound });
+  chain.reverse();
+  assert.notEqual(effectiveWorkDefinitionDigest({ ...record, effectiveEntry: bound }), ordered);
+  assert.notEqual(effectiveWorkDefinitionDigest({ ...record, packArchiveDigest: corePackArchiveDigest }), expected);
+  assert.notEqual(effectiveWorkDefinitionDigest({ ...record, corePackArchiveDigest: packArchiveDigest }), expected);
+  assert.notEqual(
+    effectiveWorkDefinitionDigest({ ...record, effectiveEntry: { ...effectiveEntry, mergePolicy: "human_only" } }),
+    expected,
+  );
+  assert.throws(() => effectiveWorkDefinitionDigest({ ...record, packArchiveDigest: "sha256:bad" }));
+  assert.throws(() =>
+    effectiveWorkDefinitionDigest({ ...record, effectiveEntry: { ...effectiveEntry, stageBindings: [] } }),
   );
 });

@@ -205,6 +205,44 @@ function isPoint(p: Points): p is Point {
 }
 const pointsOf = (p: Points): readonly Point[] => (isPoint(p) ? [p] : p);
 
+/** A fixed key's property is its value schema; a template key's is a map of it. */
+const keyed =
+  (value: (k: Resolved) => JsonObject) =>
+  (k: Resolved): JsonObject =>
+    k.mapKey === undefined
+      ? value(k)
+      : {
+          type: "object",
+          "x-factory-map": { key: k.mapKey },
+          patternProperties: { [k.mapKey]: value(k) },
+          additionalProperties: false,
+        };
+
+/** Reuse the generator's value schemas, including map keys, for pack defaults. */
+export function packSettings(root: string, ajv: Ajv2020) {
+  const catalogue = readCatalogue(root);
+  if (!("keys" in catalogue)) throw new Error(catalogue.what);
+  const findings: Finding[] = [];
+  const keys = resolveKeys(catalogue, findings);
+  if (findings.length > 0) throw new Error(findings.map((f) => f.what).join(", "));
+  const schema = keyed((k) => schemaOf(k.entry.type));
+  const byName = new Map(keys.map((k) => [k.name, k]));
+  if (byName.size !== keys.length) throw new Error("duplicate settings key");
+  const validators = new Map<string, ValidateFunction>();
+  const setting = (name: string, value: unknown, group?: "policy" | "work"): boolean => {
+    const key = byName.get(name);
+    if (!key || key.entry.pending) return false;
+    const layer = group === undefined ? "work_type" : "project";
+    const entry = key.entry;
+    if (rank(entry.max_layer) < rank(layer) || rank(entry.min_layer ?? "machine") > rank(layer)) return false;
+    if (group !== undefined && (entry.group !== group || entry.machine_settable !== (group === "work"))) return false;
+    const validate = validators.get(name) ?? ajv.compile(schema(key));
+    validators.set(name, validate);
+    return validate(value);
+  };
+  return { setting, settingDefault: (name: string) => byName.get(name)?.default };
+}
+
 /** The JSON Schema of a value of the type (published form). */
 function schemaOf(t: KeyType): JsonObject {
   if (t === "boolean") return { type: "boolean" };
@@ -529,18 +567,6 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
     enumOf("SettingsKey", "A key of the settings catalogue; a template key names the whole map.", all),
   );
 
-  /** A fixed key's property is its value schema; a template key's is a map of it. */
-  const keyed =
-    (value: (k: Resolved) => JsonObject) =>
-    (k: Resolved): JsonObject =>
-      k.mapKey === undefined
-        ? value(k)
-        : {
-            type: "object",
-            "x-factory-map": { key: k.mapKey },
-            patternProperties: { [k.mapKey]: value(k) },
-            additionalProperties: false,
-          };
   const valueTs = (k: Resolved, im: Imports): string => tsOf(k.entry.type, im);
   out.push(
     record(
