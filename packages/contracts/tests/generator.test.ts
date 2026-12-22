@@ -88,6 +88,43 @@ test("each profile rule fails its own fixture and nothing else", () => {
   }
 });
 
+// Why: a new set must be sorted for pack digests, while ordered arrays must stay ordered.
+test("the generator collects set fields from pack schemas and WorkDefinition", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "contracts-pack-sets-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const [family, name] of [
+    ["packs", "Example"],
+    ["work", "WorkDefinition"],
+  ] as const) {
+    const folder = join(dir, "schemas", family);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+      join(folder, `${name}.schema.yaml`),
+      `$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:${family}:${name}:1
+title: ${name}
+description: Nested set and ordered fields.
+type: object
+additionalProperties: false
+properties:
+  ordered:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      properties:
+        ${family}Set: { type: array, uniqueItems: true, x-factory-set: true, items: { type: string } }
+`,
+    );
+  }
+  const generated = run(["generate", "--root", dir]);
+  assert.equal(generated.code, 0, generated.err);
+  const fields = readFileSync(join(dir, "documents/pack-sets.ts"), "utf8");
+  assert.match(fields, /"packsSet"/);
+  assert.match(fields, /"workSet"/);
+  assert.doesNotMatch(fields, /"ordered"/);
+});
+
 // Why: the wire key pattern is checked at runtime, but callers must not be able to mutate a map.
 test("a declared map generates a readonly record", () => {
   withCopyOfSet((dir) => {

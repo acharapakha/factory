@@ -2,6 +2,7 @@
 // workflow and domain code, which may import ".", cannot reach node:crypto through it.
 
 import { createHash } from "node:crypto";
+import { PACK_SETS } from "../documents/pack-sets.ts";
 import type { PackManifest, WorkTypePackEntry } from "../generated/index.ts";
 import type { CommandReceiptKey } from "../generated/types/commands/CommandReceiptKey.ts";
 import type { Digest } from "../generated/types/common/Digest.ts";
@@ -169,32 +170,6 @@ export function commandKey(key: CommandReceiptKey): string {
   }
   return uuidV5(COMMAND_KEY_NAMESPACE, canonicalJson(snapshot));
 }
-
-// Array fields marked x-factory-set in the pack schemas and WorkDefinition. The other
-// arrays (including stage bindings, edges and provider chains) retain their order.
-const PACK_SETS = new Set([
-  "roles",
-  "policyPresets",
-  "workTypes",
-  "commonSkills",
-  "commonTools",
-  "hardDenyFloor",
-  "defaultTrustSources",
-  "distinctProviderFrom",
-  "modes",
-  "skills",
-  "tools",
-  "permittedEffectClasses",
-  "extraHardDeny",
-  "workTypeSkills",
-  "workTypeTools",
-  "policy.hard_deny",
-  "warnPercent",
-  "allowedDetourRoles",
-  "gates",
-  "completionPredicates",
-  "linkedAdmissionRules",
-]);
 
 function normalizePack(value: JsonValue, field = ""): JsonValue {
   if (Array.isArray(value)) {

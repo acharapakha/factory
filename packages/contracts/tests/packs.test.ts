@@ -27,16 +27,20 @@ function write(file: string, value: unknown) {
   writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
 }
 
+// A new external write without a tested tier leaves a required denial missing in the CLI check.
+const externalTiers = {
+  git_push: "T1",
+  open_pr: "T1",
+  update_pr: "T1",
+  merge: "T3",
+  deploy: "T3",
+  plan_publication: "T1",
+  artifact_publish: "T2",
+  tracker_update: "T1",
+  release: "T3",
+} as const;
 const denies = [
-  "effect:git_push",
-  "effect:open_pr",
-  "effect:update_pr",
-  "effect:merge",
-  "effect:deploy",
-  "effect:plan_publication",
-  "effect:artifact_publish",
-  "effect:tracker_update",
-  "effect:release",
+  ...Object.keys(externalTiers).map((effect) => `effect:${effect}`),
   "tool:propose_git_push",
   "tool:propose_open_pr",
   "tool:propose_deploy",
@@ -349,6 +353,20 @@ test("a writable detour cannot bypass an empty stage ceiling with propose_edit",
   assert.match(result.out, /pack-detour-roles/);
 });
 
+// Why: selecting a widening preset as the default would bypass the project decision.
+test("common defaults cannot select a preset that widens supervised", (t) => {
+  const { defaults, pack, save, run } = setup(t);
+  defaults.defaultPolicyPreset = "standard";
+  save();
+  const result = run("check-pack", pack);
+  assert.equal(result.code, 1, result.err || result.out);
+  assert.match(result.out, /pack-preset-floors pack-core\/defaults\/common.yaml:\/defaultPolicyPreset/);
+  defaults.defaultPolicyPreset = "restricted";
+  save();
+  const tighter = run("check-pack", pack);
+  assert.equal(tighter.code, 0, tighter.err || tighter.out);
+});
+
 // Why: one widening must not hide another, including a change to the supervised preset itself.
 test("preset ceilings cover both settings groups and the stricter preset floors", (t) => {
   const { preset, observe, restricted, pack, save, run } = setup(t);
@@ -394,12 +412,25 @@ test("even standard cannot lower effect tiers or override an unknown effect", (t
     assert.ok(result.out.includes(`standard.yaml:/tierOverrides/${effect}`), result.out);
 });
 
-test("known effects may keep their tier or tighten it", (t) => {
-  const { standard, pack, save, run } = setup(t);
-  standard.tierOverrides = { git_push: "T3", merge: "T3", deploy: "T3", open_pr: "T2" };
+test("every external write effect and tombstone accepts its baseline tier", (t) => {
+  const { preset, standard, pack, save, run } = setup(t);
+  preset.tierOverrides = {};
+  standard.tierOverrides = { ...externalTiers, tombstone: "T3" };
   save();
   const result = run("check-pack", pack);
   assert.equal(result.code, 0, result.err || result.out);
+
+  standard.tierOverrides = { open_pr: "T2", artifact_publish: "T3" };
+  save();
+  const tighter = run("check-pack", pack);
+  assert.equal(tighter.code, 0, tighter.err || tighter.out);
+
+  standard.tierOverrides = { merge: "T2", deploy: "T2", artifact_publish: "T1", release: "T2", tombstone: "T2" };
+  save();
+  const lower = run("check-pack", pack);
+  assert.equal(lower.code, 1, lower.err || lower.out);
+  for (const effect of Object.keys(standard.tierOverrides))
+    assert.ok(lower.out.includes(`standard.yaml:/tierOverrides/${effect}`), lower.out);
 });
 
 // Why: an owner decision is enforced at the gate of the stage that can actually merge.

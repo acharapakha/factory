@@ -124,6 +124,11 @@ const EFFECT_TIERS = new Map<string, Tier>([
   ["update_pr", "T1"],
   ["merge", "T3"],
   ["deploy", "T3"],
+  ["plan_publication", "T1"],
+  ["artifact_publish", "T2"],
+  ["tracker_update", "T1"],
+  ["release", "T3"],
+  ["tombstone", "T3"],
 ]);
 
 function checkPreset(preset: PolicyPreset, supervised: PolicyPreset | undefined, catalogue: Catalogue, report: Report) {
@@ -188,17 +193,14 @@ export function checkPackRules(
 ): string[] {
   const core = packs.find((p) => p.folder === "pack-core" && p.manifest.kind === "core");
   const roles = new Map<string, RoleDefinition>();
-  const presets: string[] = [];
-  let supervised: PolicyPreset | undefined;
+  const presets: PolicyPreset[] = [];
   let defaults: CommonPackDefaults | undefined;
   for (const { value } of core?.files ?? []) {
     if ("roleId" in value) roles.set(value.roleId, value);
-    if ("presetId" in value) {
-      presets.push(value.presetId);
-      if (value.presetId === "supervised") supervised = value;
-    }
+    if ("presetId" in value) presets.push(value);
     if ("commonTools" in value) defaults = value;
   }
+  const supervised = presets.find((p) => p.presetId === "supervised");
   const floor = new Set(defaults?.hardDenyFloor);
   const checkEffects = (effects: readonly string[], path: string, report: Report, readOnly = false) => {
     if (effects.some((effect) => readOnly || floor.has(`effect:${effect}`)))
@@ -254,7 +256,10 @@ export function checkPackRules(
         !defaults ||
         roles.size !== 5 ||
         manifest.contents.roles?.length !== roles.size ||
-        !sameMembers(presets, ["observe", "restricted", "supervised", "standard"])
+        !sameMembers(
+          presets.map((p) => p.presetId),
+          ["observe", "restricted", "supervised", "standard"],
+        )
       )
         header(
           "pack-core-complete",
@@ -273,6 +278,13 @@ export function checkPackRules(
     for (const { path, value } of files) {
       const report = at(folder, path);
       if ("commonTools" in value) {
+        if (presets.some((p) => p.presetId === value.defaultPolicyPreset && p.widenRelativeToSupervised))
+          report(
+            "pack-preset-floors",
+            "/defaultPolicyPreset",
+            "the default preset widens supervised",
+            "Choose supervised or a stricter preset",
+          );
         for (const deny of MANDATORY_HARD_DENY_FLOOR)
           if (!floor.has(deny))
             report("pack-floor-complete", "/hardDenyFloor", `missing ${deny}`, "Restore the mandatory denial");

@@ -20,10 +20,32 @@ import {
   type PackFile,
 } from "../src/rules-pack.ts";
 import type { Finding } from "./checks.ts";
+import { type DocumentSource, formatText } from "./documents.ts";
 import { expand, validatorAjv } from "./generate.ts";
 import { isJson, isObject, type Json, type JsonObject, loadSchemas, subschemas } from "./schemas.ts";
 import { packSettings } from "./settings.ts";
 import { CATALOGUE_FILE, loadTools, TOOLS_FILE } from "./tools.ts";
+
+// Both pack digests sort set fields by name, including those in the embedded work definition.
+export const PACK_DOCUMENTS: DocumentSource = {
+  source: "schemas/packs",
+  build(root) {
+    const { schemas, findings } = loadSchemas(root);
+    const fields = new Set<string>();
+    function collect(node: JsonObject) {
+      if (isObject(node.properties))
+        for (const [name, field] of Object.entries(node.properties))
+          if (isObject(field) && field["x-factory-set"] === true) fields.add(name);
+      for (const [, child] of subschemas(node, "")) collect(child);
+    }
+    for (const { family, name, schema } of schemas)
+      if (family === "packs" || (family === "work" && name === "WorkDefinition")) collect(schema);
+    const file = "documents/pack-sets.ts";
+    const source = `// Generated from x-factory-set annotations. Do not edit.
+export const PACK_SETS: ReadonlySet<string> = new Set(${JSON.stringify([...fields].sort())});`;
+    return { findings, documents: new Map([[file, formatText(source, file)]]) };
+  },
+};
 
 function reporter(out: Finding[], file: string) {
   return (rule: string, path: string, what: string, fix: string) => {
