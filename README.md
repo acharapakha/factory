@@ -26,7 +26,9 @@ Develop with Node 26 (`.nvmrc`) and pnpm: `pnpm install`, then `pnpm run lint`, 
 
 - `pnpm stack:up` starts them and waits until each is healthy.
 - `pnpm stack:check` proves each one works.
-- `pnpm stack:down` stops them; add `--volumes` to delete the local data too.
+- `pnpm stack:logs` tails or prints container logs (pass a service name to filter).
+- `pnpm stack:down` stops and removes containers and networks while keeping data volumes.
+- `pnpm stack:reset` stops and removes the project's containers, networks, volumes and `deploy/local/.runtime/<project>/`.
 
 The defaults need no setup. Once it is up: Temporal UI at <http://localhost:8080>, Jaeger at <http://localhost:16686>, OTLP at `localhost:4317` (gRPC) and `localhost:4318` (HTTP).
 
