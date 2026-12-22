@@ -40,6 +40,7 @@
     "yaml": "2.9.1"
   },
   "devDependencies": {
-    "@acharapakha/factory-testkit": "workspace:*"
+    "@acharapakha/factory-testkit": "workspace:*",
+    "@temporalio/workflow": "^1.28.0"
   }
 }
