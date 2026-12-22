@@ -317,7 +317,7 @@
       "family": "evidence",
       "name": "Citation",
       "major": 1,
-      "digest": "sha256:d9a9b45077ef78e4ba60a92879d59300c8e64f725a0f89445be32881caac404f"
+      "digest": "sha256:3d119e41d635342f975bde3e7395dc825d01825d2d339376f011917929f5fe9e"
     },
     "urn:factory:evidence:EntryStanding:1": {
       "family": "evidence",
@@ -359,7 +359,7 @@
       "family": "evidence",
       "name": "LedgerEntryView",
       "major": 1,
-      "digest": "sha256:00ad88b14f0d75ac7ef013309a06a2e81fa21b208f46384457130a15e1fe31da"
+      "digest": "sha256:c38f917a2144484d80db496eae1569e37222064744a662848c8b8f4d4f5ebcf5"
     },
     "urn:factory:evidence:Observation:1": {
       "family": "evidence",

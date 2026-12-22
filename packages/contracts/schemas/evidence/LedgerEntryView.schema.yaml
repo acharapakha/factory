@@ -37,4 +37,5 @@ properties:
         producer: { $ref: "urn:factory:common:ActorRef:1" }
         observedAt: { $ref: "urn:factory:common:Instant:1" }
         citationId: { $ref: "urn:factory:common:Id:1" }
+        checkId: { $ref: "urn:factory:common:Id:1" }
   labels: { $ref: "urn:factory:common:Labels:1" }

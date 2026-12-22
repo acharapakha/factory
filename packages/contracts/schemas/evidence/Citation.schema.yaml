@@ -20,7 +20,10 @@ required:
   - provenanceRef
 properties:
   citationId: { $ref: "urn:factory:common:Id:1" }
-  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  projectId:
+    description: The project the citation belongs to, or the reserved _instance tenant for machine-scope citations.
+    type: string
+    pattern: "^(_instance|[A-Za-z0-9][A-Za-z0-9._:~-]{0,127})$"
   kind: { type: string, enum: [owner_verbatim, quoted_third_party] }
   channel: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
   text: { type: string, minLength: 1, pattern: "^[^\\u0000]+$" }

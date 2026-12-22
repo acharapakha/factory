@@ -226,6 +226,10 @@ test("new evidence and tool read schemas validate well-formed values and WorkCon
   };
   assert.equal(validateCitation(citation), true);
   assert.equal(validateCitation({ ...citation, text: "has\u0000nul" }), false);
+  // Machine-scope citations belong to the reserved _instance tenant; other shapes do not.
+  assert.equal(validateCitation({ ...citation, projectId: "_instance" }), true);
+  assert.deepEqual(contracts.checkRules({ ...citation, projectId: "_instance" }), []);
+  assert.equal(validateCitation({ ...citation, projectId: "_other" }), false);
 
   const summary = {
     summaryId: "sum-1",
@@ -241,6 +245,7 @@ test("new evidence and tool read schemas validate well-formed values and WorkCon
     provenanceRef: "prov-1",
   };
   assert.equal(validateWorkSummary(summary), true);
+  assert.equal(validateWorkSummary({ ...summary, projectId: "_instance" }), false);
 
   const entryView = {
     ref: makeRef("ledger_entry", "ev-1"),
@@ -1231,4 +1236,463 @@ test("evidence-basis and schemas require evidence on reported entries and non-bl
       }),
     InvalidEvidenceKey,
   );
+});
+
+// Why: a human owner entering their own decision, claim or correction with owner basis is a valid reported
+// observation, while disallowed kinds (interpretation, fact) and delegated humans remain rejected.
+test("observation-origin permits reported owner-basis observations from human owners for allowed kinds", () => {
+  const makeOwnerObservation = (data: contracts.EvidenceBody, producer: contracts.ActorRef = ACTOR_OWNER) => ({
+    projectId: PROJ_1,
+    evidenceId: "ev-50",
+    producer,
+    causation: { variant: "request" as const, requestId: "req-1", correlationId: "corr-1" },
+    observedAt: "2026-12-22T10:00:00.000Z",
+    schemaId: "urn:factory:evidence:EvidenceBody:1",
+    digest: `sha256:${"a".repeat(64)}` as const,
+    classification: "reported" as const,
+    content: {
+      schemaId: "urn:factory:evidence:EvidenceBody:1",
+      value: { variant: "inline" as const, data },
+      labels: CLEAN_LABELS,
+      provenanceRef: "prov-1",
+      disclosureScopeRef: "ds-1",
+    },
+  });
+
+  const ownerDecision = makeOwnerObservation({
+    variant: "decision",
+    statement: "Keep append-only entries.",
+    basis: { variant: "owner", citationId: "cite-1" },
+    rationale: "Owner directive.",
+    evidence: [],
+  });
+  assert.deepEqual(contracts.checkRules(ownerDecision), []);
+
+  const ownerClaim = makeOwnerObservation({
+    variant: "claim",
+    statement: "Production is frozen.",
+    basis: { variant: "owner", citationId: "cite-1" },
+    evidence: [],
+  });
+  assert.deepEqual(contracts.checkRules(ownerClaim), []);
+
+  const ownerCorrection = makeOwnerObservation({
+    variant: "correction",
+    statement: "Use append-only entries.",
+    basis: { variant: "owner", citationId: "cite-1" },
+    reason: "Clarifies the original rule.",
+    follows: { entryId: "ev-1", relation: "replaces" },
+    evidence: [],
+  });
+  assert.deepEqual(contracts.checkRules(ownerCorrection), []);
+
+  const ownerInterpretation = makeOwnerObservation({
+    variant: "interpretation",
+    statement: "Interpreted text.",
+    basis: { variant: "owner", citationId: "cite-1" },
+    citationId: "cite-1",
+    quote: "text",
+    evidence: [],
+  });
+  assert.deepEqual(
+    contracts.checkRules(ownerInterpretation).map((v) => v.rule),
+    ["observation-origin"],
+  );
+
+  const delegatedOwner = makeOwnerObservation(
+    {
+      variant: "decision",
+      statement: "Delegated decision.",
+      basis: { variant: "owner", citationId: "cite-1" },
+      rationale: "Acted on behalf of owner.",
+      evidence: [],
+    },
+    { ...ACTOR_OWNER, onBehalfOf: "owner-2" },
+  );
+  assert.deepEqual(
+    contracts.checkRules(delegatedOwner).map((v) => v.rule),
+    ["observation-origin"],
+  );
+});
+
+// Why: only an owner_verbatim citation authored by a human owner may substantiate owner authority or
+// user_confirmed/accepted standing; third-party text and run/machine-authored citations never do.
+test("owner citations require human authorship and third-party citations never substantiate user_confirmed", () => {
+  const untrustedLabels: contracts.Labels = {
+    untrusted: true,
+    sensitive: false,
+    uSources: ["prov-2"],
+    sSources: [],
+  };
+  const ownerCitation: contracts.Citation = {
+    citationId: "cite-owner-1",
+    projectId: PROJ_1,
+    kind: "owner_verbatim",
+    channel: "cli",
+    text: "Confirm this decision.",
+    textDigest: `sha256:${"d".repeat(64)}`,
+    receivedAt: "2026-12-22T10:00:00.000Z",
+    actor: ACTOR_OWNER,
+    labels: CLEAN_LABELS,
+    provenanceRef: "prov-1",
+  };
+  const thirdPartyCitation: contracts.Citation = {
+    ...ownerCitation,
+    kind: "quoted_third_party",
+    channel: "tracker",
+    actor: { instanceId: "inst-1", actorId: "linear-1", kind: "connector" },
+    labels: untrustedLabels,
+    provenanceRef: "prov-2",
+  };
+
+  assert.deepEqual(contracts.checkRules(ownerCitation), []);
+  assert.ok(
+    contracts.checkRules({ ...ownerCitation, actor: ACTOR_RUN }).length > 0,
+    "owner_verbatim citation authored by a run must be rejected",
+  );
+  assert.ok(
+    contracts.checkRules({
+      ...ownerCitation,
+      actor: { instanceId: "inst-1", actorId: "svc-1", kind: "service" },
+    }).length > 0,
+    "owner_verbatim citation authored by a service must be rejected",
+  );
+  assert.ok(
+    contracts.checkRules({
+      ...ownerCitation,
+      actor: { ...ACTOR_OWNER, onBehalfOf: "owner-2" },
+    }).length > 0,
+    "owner_verbatim citation authored by a delegated human must be rejected",
+  );
+
+  const confirmedDecision: contracts.LedgerEntryView = {
+    ref: { ...makeRef("ledger_entry", "ev-60"), labels: untrustedLabels },
+    body: {
+      variant: "decision",
+      statement: "Fold entry standing over follow-up entries.",
+      basis: { variant: "reported" },
+      rationale: "Preserves append-only history.",
+      evidence: [{ variant: "citation", citationId: "cite-owner-1", quote: "Confirm this decision." }],
+    },
+    producer: ACTOR_RUN,
+    observedAt: "2026-12-22T10:01:00.000Z",
+    committedAt: "2026-12-22T10:01:02.000Z",
+    standing: "user_confirmed",
+    disputed: false,
+    followUps: [
+      {
+        entryId: "ev-61",
+        relation: "confirms",
+        authority: "owner",
+        effective: true,
+        producer: ACTOR_OWNER,
+        observedAt: "2026-12-22T10:03:00.000Z",
+        citationId: "cite-owner-1",
+      },
+    ],
+    labels: untrustedLabels,
+  };
+
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", { entries: [confirmedDecision], citations: [ownerCitation] }).ok,
+    true,
+  );
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", { entries: [confirmedDecision], citations: [thirdPartyCitation] }).ok,
+    false,
+    "quoted_third_party citation must not substantiate user_confirmed via follow-up",
+  );
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", {
+      entries: [confirmedDecision],
+      citations: [{ ...ownerCitation, actor: ACTOR_RUN }],
+    }).ok,
+    false,
+    "run-authored owner_verbatim citation must not substantiate user_confirmed",
+  );
+
+  const ownerBirthDecision: contracts.LedgerEntryView = {
+    ...confirmedDecision,
+    body: {
+      variant: "decision",
+      statement: "Keep append-only entries.",
+      basis: { variant: "owner", citationId: "cite-owner-1" },
+      rationale: "Owner directive.",
+      evidence: [],
+    },
+    producer: ACTOR_OWNER,
+    standing: "user_confirmed",
+    followUps: [],
+  };
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", { entries: [ownerBirthDecision], citations: [thirdPartyCitation] })
+      .ok,
+    false,
+    "quoted_third_party citation must not substantiate owner birth basis",
+  );
+
+  const acceptedSuggestion: contracts.LedgerEntryView = {
+    ...confirmedDecision,
+    body: {
+      variant: "suggestion",
+      statement: "Add a cache metric.",
+      reason: "Makes cold starts visible.",
+      evidence: [],
+    },
+    standing: "accepted",
+  };
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", { entries: [acceptedSuggestion], citations: [thirdPartyCitation] })
+      .ok,
+    false,
+    "quoted_third_party citation must not substantiate accepted suggestion",
+  );
+});
+
+// Why: standing "verified" must require either a trusted verified birth basis or an effective trusted
+// confirmation backed by a passed check of the target entry.
+test("entry-standing requires verified birth or effective trusted confirmation with a passed target check for verified", () => {
+  const trustedService: contracts.ActorRef = { instanceId: "inst-1", actorId: "checker-1", kind: "service" };
+
+  const unverifiedClaimAsVerified: contracts.LedgerEntryView = {
+    ref: makeRef("ledger_entry", "ev-70"),
+    body: {
+      variant: "claim",
+      statement: "Build succeeded.",
+      basis: { variant: "unverified", verifyBy: "Run CI check." },
+      evidence: [],
+    },
+    producer: ACTOR_RUN,
+    observedAt: "2026-12-22T10:00:00.000Z",
+    committedAt: "2026-12-22T10:00:01.000Z",
+    standing: "verified",
+    disputed: false,
+    followUps: [],
+    labels: CLEAN_LABELS,
+  };
+  assert.deepEqual(
+    contracts.checkRules(unverifiedClaimAsVerified).map((v) => v.rule),
+    ["entry-standing"],
+  );
+
+  // Trusted confirmation without a checkId cannot promote to verified.
+  const trustedConfirmNoCheck: contracts.LedgerEntryView = {
+    ...unverifiedClaimAsVerified,
+    followUps: [
+      {
+        entryId: "ev-71",
+        relation: "confirms",
+        authority: "trusted",
+        effective: true,
+        producer: trustedService,
+        observedAt: "2026-12-22T10:01:00.000Z",
+      },
+    ],
+  };
+  assert.deepEqual(
+    contracts.checkRules(trustedConfirmNoCheck).map((v) => v.rule),
+    ["entry-standing"],
+  );
+
+  // Trusted verified birth passes.
+  const verifiedBirth: contracts.LedgerEntryView = {
+    ...unverifiedClaimAsVerified,
+    body: {
+      variant: "claim",
+      statement: "Build succeeded.",
+      basis: { variant: "verified", checkId: "chk-70" },
+      evidence: [],
+    },
+    producer: trustedService,
+    standing: "verified",
+    followUps: [],
+  };
+  assert.deepEqual(contracts.checkRules(verifiedBirth), []);
+
+  // Effective trusted confirmation with a checkId passes standalone.
+  const trustedCheckFollowUp: contracts.LedgerEntryView["followUps"][number] = {
+    entryId: "ev-72",
+    relation: "confirms",
+    authority: "trusted",
+    effective: true,
+    producer: trustedService,
+    observedAt: "2026-12-22T10:01:00.000Z",
+    checkId: "chk-70",
+  };
+  const trustedConfirmWithCheck: contracts.LedgerEntryView = {
+    ...unverifiedClaimAsVerified,
+    followUps: [trustedCheckFollowUp],
+  };
+  assert.deepEqual(contracts.checkRules(trustedConfirmWithCheck), []);
+
+  // Non-trusted producer claiming authority: trusted with checkId is rejected.
+  assert.ok(
+    contracts
+      .checkRules({
+        ...trustedConfirmWithCheck,
+        followUps: [{ ...trustedCheckFollowUp, producer: ACTOR_RUN }],
+      })
+      .some((v) => v.rule === "entry-standing"),
+  );
+
+  // Inside EvidenceView, a check fact must be a passed trusted fact targeting this entry.
+  const passedCheckBody: Extract<contracts.EvidenceBody, { variant: "fact" }> = {
+    variant: "fact",
+    statement: "CI check passed.",
+    factType: "ci_check",
+    subjectId: "ev-70",
+    outcome: "passed",
+    evidence: [],
+  };
+  const passedCheckFact: contracts.LedgerEntryView = {
+    ref: makeRef("ledger_entry", "chk-70"),
+    body: passedCheckBody,
+    producer: trustedService,
+    observedAt: "2026-12-22T10:00:30.000Z",
+    committedAt: "2026-12-22T10:00:31.000Z",
+    disputed: false,
+    followUps: [],
+    labels: CLEAN_LABELS,
+  };
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", {
+      entries: [trustedConfirmWithCheck, passedCheckFact],
+      citations: [],
+    }).ok,
+    true,
+  );
+
+  // Failed check fact does not support verified.
+  const failedCheckFact: contracts.LedgerEntryView = {
+    ...passedCheckFact,
+    body: { ...passedCheckBody, outcome: "failed" },
+  };
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", {
+      entries: [trustedConfirmWithCheck, failedCheckFact],
+      citations: [],
+    }).ok,
+    false,
+  );
+
+  // Passed check fact targeting a different entry does not support verified.
+  const wrongTargetCheckFact: contracts.LedgerEntryView = {
+    ...passedCheckFact,
+    body: { ...passedCheckBody, subjectId: "other-entry" },
+  };
+  assert.equal(
+    contracts.validateToolOutput("evidence_read", {
+      entries: [trustedConfirmWithCheck, wrongTargetCheckFact],
+      citations: [],
+    }).ok,
+    false,
+  );
+});
+
+// Why: standing must follow the last effective transition in ledger order rather than any matching follow-up;
+// walking every order of confirm, refute, correct, and withdraw up to length three proves the fold matches the
+// entry-standing transition table and rejects every other standing.
+test("entry-standing derives standing in ledger order across all orders of confirm, refute, correct and withdraw up to length 3", () => {
+  const trustedService: contracts.ActorRef = { instanceId: "inst-1", actorId: "checker-1", kind: "service" };
+  type FollowUp = contracts.LedgerEntryView["followUps"][number];
+  type Op = "confirm" | "refute" | "correct" | "withdraw";
+  const OPS: readonly Op[] = ["confirm", "refute", "correct", "withdraw"];
+  const ALL_STANDINGS: readonly contracts.EntryStanding[] = [
+    "unverified",
+    "reported",
+    "verified",
+    "user_confirmed",
+    "pending",
+    "accepted",
+    "rejected",
+    "refuted",
+    "superseded",
+  ];
+
+  const makeFollowUp = (op: Op, index: number): FollowUp => {
+    const base = {
+      entryId: `fu-${index}`,
+      effective: true,
+      observedAt: `2026-12-22T10:0${index}:00.000Z`,
+    };
+    switch (op) {
+      case "confirm":
+        return { ...base, relation: "confirms", authority: "owner", producer: ACTOR_OWNER, citationId: "cite-1" };
+      case "refute":
+        return {
+          ...base,
+          relation: "refutes",
+          authority: "trusted",
+          producer: trustedService,
+          checkId: `chk-${index}`,
+        };
+      case "correct":
+        return { ...base, relation: "replaces", authority: "owner", producer: ACTOR_OWNER, citationId: "cite-1" };
+      case "withdraw":
+        return { ...base, relation: "refutes", authority: "owner", producer: ACTOR_OWNER, citationId: "cite-1" };
+    }
+  };
+
+  // Independent oracle from the entry_standing transition table (starting from unverified).
+  const expectedStanding = (seq: readonly Op[]): contracts.EntryStanding => {
+    let state: contracts.EntryStanding = "unverified";
+    for (const op of seq) {
+      if (state === "refuted" || state === "superseded") continue;
+      if (op === "confirm") {
+        if (state === "unverified") state = "user_confirmed";
+      } else if (op === "refute") {
+        // Trusted failed check refutes unverified, never user_confirmed.
+        if (state === "unverified") state = "refuted";
+      } else if (op === "correct") {
+        state = "superseded";
+      } else if (op === "withdraw") {
+        // Owner rejection refutes any non-final state, including user_confirmed.
+        state = "refuted";
+      }
+    }
+    return state;
+  };
+
+  const baseClaim: contracts.LedgerEntryView = {
+    ref: makeRef("ledger_entry", "ev-80"),
+    body: {
+      variant: "claim",
+      statement: "Cache is warm.",
+      basis: { variant: "unverified", verifyBy: "Check cache metrics." },
+      evidence: [],
+    },
+    producer: ACTOR_RUN,
+    observedAt: "2026-12-22T10:00:00.000Z",
+    committedAt: "2026-12-22T10:00:01.000Z",
+    standing: "unverified",
+    disputed: false,
+    followUps: [],
+    labels: CLEAN_LABELS,
+  };
+
+  const sequences: Op[][] = [[]];
+  for (const a of OPS) {
+    sequences.push([a]);
+    for (const b of OPS) {
+      sequences.push([a, b]);
+      for (const c of OPS) sequences.push([a, b, c]);
+    }
+  }
+
+  for (const seq of sequences) {
+    const followUps = seq.map((op, i) => makeFollowUp(op, i + 1));
+    const want = expectedStanding(seq);
+    assert.deepEqual(
+      contracts.checkRules({ ...baseClaim, standing: want, followUps }),
+      [],
+      `sequence [${seq.join(", ")}] should accept derived standing ${want}`,
+    );
+    for (const other of ALL_STANDINGS) {
+      if (other === want) continue;
+      assert.ok(
+        contracts.checkRules({ ...baseClaim, standing: other, followUps }).some((v) => v.rule === "entry-standing"),
+        `sequence [${seq.join(", ")}] must reject standing ${other} (expected ${want})`,
+      );
+    }
+  }
 });

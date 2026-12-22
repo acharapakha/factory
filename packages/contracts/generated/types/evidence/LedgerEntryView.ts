@@ -25,6 +25,7 @@ export interface LedgerEntryView {
     producer: ActorRef;
     observedAt: Instant;
     citationId?: Id;
+    checkId?: Id;
   }[];
   labels: Labels;
 }

@@ -464,7 +464,8 @@ function bodyOriginViolations(
     if (!RUN_REPORTABLE_VARIANTS.has(variant)) {
       return violation(`a reported observation cannot carry a ${variant} body`);
     }
-    if (basisVariant !== undefined && !RUN_REPORTABLE_BASES.has(basisVariant)) {
+    const ownerReport = basisVariant === "owner" && isHumanOwner(producer) && TRUSTED_OR_OWNER_VARIANTS.has(variant);
+    if (basisVariant !== undefined && !RUN_REPORTABLE_BASES.has(basisVariant) && !ownerReport) {
       return violation(`a reported observation cannot carry basis ${String(basisVariant)}`);
     }
   } else if (classification === "observed") {
@@ -529,6 +530,14 @@ function observationOrigin(node: Readonly<Record<string, unknown>>, path: string
   if (isLedgerEntryView(node) && isRecord(node.body) && isRecord(node.producer)) {
     return bodyOriginViolations(node.producer, node.body, path, undefined);
   }
+  if (
+    typeof node.citationId === "string" &&
+    typeof node.text === "string" &&
+    node.kind === "owner_verbatim" &&
+    !isHumanOwner(node.actor)
+  ) {
+    return [{ rule: "observation-origin", path, what: "an owner_verbatim citation must be authored by a human owner" }];
+  }
   return [];
 }
 
@@ -580,75 +589,256 @@ function isHumanOwner(actor: unknown): boolean {
   return isRecord(actor) && actor.kind === "human" && actor.onBehalfOf === undefined;
 }
 
-/** Whether a follow-up list contains an effective confirmation by a human owner with a citation. */
-function hasEffectiveOwnerConfirmation(followUps: readonly unknown[]): boolean {
-  return followUps.some(
-    (f) =>
-      isRecord(f) &&
-      f.relation === "confirms" &&
-      f.authority === "owner" &&
-      f.effective === true &&
-      typeof f.citationId === "string" &&
-      isHumanOwner(f.producer),
-  );
+/** Whether a citation record is an owner_verbatim citation authored by a human owner. */
+function isOwnerVerbatimCitation(citation: Readonly<Record<string, unknown>>): boolean {
+  return citation.kind === "owner_verbatim" && isHumanOwner(citation.actor);
+}
+
+type RecordedStanding =
+  | "unverified"
+  | "reported"
+  | "verified"
+  | "user_confirmed"
+  | "pending"
+  | "accepted"
+  | "rejected"
+  | "refuted"
+  | "superseded";
+
+const FINAL_STANDINGS: ReadonlySet<RecordedStanding> = new Set(["accepted", "rejected", "refuted", "superseded"]);
+
+interface StandingLookup {
+  readonly citationsById?: ReadonlyMap<string, Readonly<Record<string, unknown>>>;
+  readonly entriesById?: ReadonlyMap<string, Readonly<Record<string, unknown>>>;
+}
+
+/** Whether a citation ID, if resolved on the page, is an owner_verbatim citation authored by a human owner. */
+function isValidOwnerCitation(
+  citationId: string,
+  citationsById: ReadonlyMap<string, Readonly<Record<string, unknown>>> | undefined,
+): boolean {
+  const cited = citationsById?.get(citationId);
+  return cited === undefined || isOwnerVerbatimCitation(cited);
+}
+
+/** Whether a check ID, if resolved on the page, is a trusted machine fact with the required outcome and target. */
+function isValidCheckFact(
+  checkId: string,
+  targetId: string | undefined,
+  outcome: "passed" | "failed",
+  entriesById: ReadonlyMap<string, Readonly<Record<string, unknown>>> | undefined,
+): boolean {
+  const checkEntry = entriesById?.get(checkId);
+  if (checkEntry === undefined) return true;
+  if (!isRecord(checkEntry.body) || !isRecord(checkEntry.producer)) return false;
+  if (checkEntry.body.variant !== "fact" || !isTrustedMachine(checkEntry.producer)) return false;
+  if (checkEntry.body.outcome !== outcome) return false;
+  return targetId === undefined || checkEntry.body.subjectId === targetId;
+}
+
+/**
+ * Derive a non-fact ledger entry's standing by folding its birth basis and effective follow-ups in ledger order
+ * under the entry_standing transition table. Returns undefined for facts or entries whose birth cannot be derived.
+ */
+function deriveStanding(
+  entry: Readonly<Record<string, unknown>>,
+  lookup: StandingLookup = {},
+): RecordedStanding | undefined {
+  const { body, producer, followUps } = entry;
+  if (!isRecord(body) || !isRecord(producer) || !Array.isArray(followUps)) return undefined;
+  const variant = body.variant;
+  if (variant === "fact") return undefined;
+
+  let state: RecordedStanding;
+  if (variant === "suggestion") {
+    state = "pending";
+  } else if (isRecord(body.basis)) {
+    const basisVariant = body.basis.variant;
+    if (basisVariant === "unverified") {
+      state = "unverified";
+    } else if (basisVariant === "reported") {
+      state = "reported";
+    } else if (basisVariant === "verified") {
+      if (
+        !isTrustedMachine(producer) ||
+        typeof body.basis.checkId !== "string" ||
+        !isValidCheckFact(body.basis.checkId, undefined, "passed", lookup.entriesById)
+      ) {
+        return undefined;
+      }
+      state = "verified";
+    } else if (basisVariant === "owner") {
+      if (
+        !isHumanOwner(producer) ||
+        typeof body.basis.citationId !== "string" ||
+        !isValidOwnerCitation(body.basis.citationId, lookup.citationsById)
+      ) {
+        return undefined;
+      }
+      state = "user_confirmed";
+    } else {
+      return undefined;
+    }
+  } else {
+    return undefined;
+  }
+
+  const targetId = isRef(entry.ref) && typeof entry.ref.id === "string" ? entry.ref.id : undefined;
+  const targetIsAgent = !isHumanOwner(producer) && !isTrustedMachine(producer);
+
+  for (const f of followUps) {
+    if (FINAL_STANDINGS.has(state)) break;
+    if (!isRecord(f) || f.effective !== true) continue;
+    const { relation, authority } = f;
+    if (authority === "owner") {
+      if (
+        !isHumanOwner(f.producer) ||
+        typeof f.citationId !== "string" ||
+        !isValidOwnerCitation(f.citationId, lookup.citationsById)
+      ) {
+        continue;
+      }
+      if (relation === "confirms") {
+        if (state === "pending") state = "accepted";
+        else if (state === "unverified" || state === "reported" || state === "verified") state = "user_confirmed";
+      } else if (relation === "refutes") {
+        state = state === "pending" ? "rejected" : "refuted";
+      } else if (relation === "replaces") {
+        state = "superseded";
+      }
+    } else if (authority === "trusted") {
+      if (!isRecord(f.producer) || !isTrustedMachine(f.producer)) continue;
+      if (relation === "confirms") {
+        if (typeof f.checkId === "string") {
+          if (
+            isValidCheckFact(f.checkId, targetId, "passed", lookup.entriesById) &&
+            (state === "unverified" || state === "reported")
+          ) {
+            state = "verified";
+          }
+        } else if (state === "unverified") {
+          state = "reported";
+        }
+      } else if (relation === "refutes") {
+        if (
+          typeof f.checkId === "string" &&
+          isValidCheckFact(f.checkId, targetId, "failed", lookup.entriesById) &&
+          (state === "unverified" || state === "reported" || state === "verified")
+        ) {
+          state = "refuted";
+        }
+      } else if (relation === "replaces") {
+        if (state !== "user_confirmed") state = "superseded";
+      }
+    } else if (authority === "agent") {
+      if (relation === "confirms") {
+        if (state === "unverified") state = "reported";
+      } else if (relation === "replaces") {
+        if (targetIsAgent && (state === "unverified" || state === "reported" || state === "pending")) {
+          state = "superseded";
+        }
+      }
+    }
+  }
+  return state;
 }
 
 /**
  * Standing consistency on read ledger entries (standalone or on EvidenceView pages) and briefing entries:
- * machine facts have no standing while every other entry kind carries one; `accepted` is only for suggestions;
- * `user_confirmed` requires an owner birth basis by a human or an effective cited confirmation by a human; and
- * `confirmedBy` on briefings must name a human confirmer.
+ * machine facts have no standing while every other entry kind carries the standing derived by folding its
+ * birth basis and effective follow-ups in ledger order; owner citations must be owner_verbatim by a human;
+ * and `confirmedBy` on briefings must name a human confirmer.
  */
 function entryStanding(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   const out: RuleViolation[] = [];
-  if (isLedgerEntryView(node) && isRecord(node.body) && Array.isArray(node.followUps)) {
+  if (isLedgerEntryView(node) && isRecord(node.body) && isRecord(node.producer) && Array.isArray(node.followUps)) {
     const { body, standing, followUps } = node;
     const variant = body.variant;
     if (variant === "fact" && standing !== undefined) {
       out.push({ rule: "entry-standing", path, what: "a fact entry has no standing" });
     } else if (variant !== "fact" && standing === undefined) {
       out.push({ rule: "entry-standing", path, what: `a ${String(variant)} entry has no standing` });
-    }
-    if (standing === "accepted") {
-      if (variant !== "suggestion") {
+    } else if (variant !== "fact" && bodyOriginViolations(node.producer, body, path, undefined).length === 0) {
+      const derived = deriveStanding(node);
+      if (derived !== undefined && standing !== derived) {
         out.push({
           rule: "entry-standing",
           path,
-          what: `standing accepted is only for suggestions, not ${String(variant)}`,
+          what: `standing ${String(standing)} does not match derived standing ${derived}`,
         });
-      } else if (!hasEffectiveOwnerConfirmation(followUps)) {
-        out.push({
-          rule: "entry-standing",
-          path,
-          what: "an accepted suggestion requires an effective owner confirmation with a citation by a human",
-        });
-      }
-    } else if (standing === "user_confirmed") {
-      if (variant === "suggestion") {
-        out.push({ rule: "entry-standing", path, what: "a suggestion cannot have standing user_confirmed" });
-      } else {
-        const ownerBirth =
-          isRecord(body.basis) &&
-          body.basis.variant === "owner" &&
-          typeof body.basis.citationId === "string" &&
-          isHumanOwner(node.producer);
-        if (!ownerBirth && !hasEffectiveOwnerConfirmation(followUps)) {
-          out.push({
-            rule: "entry-standing",
-            path,
-            what: "user_confirmed requires an owner basis by a human or an effective owner confirmation with a citation by a human",
-          });
-        }
       }
     }
     followUps.forEach((f: unknown, i) => {
-      if (!isRecord(f) || f.authority !== "owner") return;
-      if (!isHumanOwner(f.producer) || typeof f.citationId !== "string") {
+      if (!isRecord(f)) return;
+      if (f.authority === "owner" && (!isHumanOwner(f.producer) || typeof f.citationId !== "string")) {
         out.push({
           rule: "entry-standing",
           path: `${path}/followUps/${i}`,
           what: "an owner follow-up requires a human producer and a citationId",
         });
+      } else if (f.authority === "trusted" && (!isRecord(f.producer) || !isTrustedMachine(f.producer))) {
+        out.push({
+          rule: "entry-standing",
+          path: `${path}/followUps/${i}`,
+          what: "a trusted follow-up requires a direct trusted machine producer",
+        });
+      }
+    });
+  }
+  if (Array.isArray(node.entries) && Array.isArray(node.citations)) {
+    const citationsById = new Map<string, Readonly<Record<string, unknown>>>();
+    for (const c of node.citations) {
+      if (isRecord(c) && typeof c.citationId === "string") citationsById.set(c.citationId, c);
+    }
+    const entriesById = new Map<string, Readonly<Record<string, unknown>>>();
+    for (const e of node.entries) {
+      if (isRecord(e) && isRef(e.ref) && typeof e.ref.id === "string") entriesById.set(e.ref.id, e);
+    }
+    node.entries.forEach((entry: unknown, i) => {
+      if (!isRecord(entry) || !isLedgerEntryView(entry) || !isRecord(entry.body) || !isRecord(entry.producer)) return;
+      const where = `${path}/entries/${i}`;
+      let badRef = false;
+      if (isRecord(entry.body.basis) && entry.body.basis.variant === "owner") {
+        const cid = entry.body.basis.citationId;
+        const cited = typeof cid === "string" ? citationsById.get(cid) : undefined;
+        if (cited !== undefined && !isOwnerVerbatimCitation(cited)) {
+          badRef = true;
+          out.push({
+            rule: "entry-standing",
+            path: where,
+            what: `owner basis names citation ${String(cid)}, which is not an owner_verbatim citation authored by a human owner`,
+          });
+        }
+      }
+      if (Array.isArray(entry.followUps)) {
+        entry.followUps.forEach((f: unknown, j) => {
+          if (!isRecord(f) || f.authority !== "owner" || typeof f.citationId !== "string") return;
+          const cited = citationsById.get(f.citationId);
+          if (cited !== undefined && !isOwnerVerbatimCitation(cited)) {
+            badRef = true;
+            out.push({
+              rule: "entry-standing",
+              path: `${where}/followUps/${j}`,
+              what: `owner follow-up names citation ${f.citationId}, which is not an owner_verbatim citation authored by a human owner`,
+            });
+          }
+        });
+      }
+      if (
+        !badRef &&
+        entry.body.variant !== "fact" &&
+        entry.standing !== undefined &&
+        bodyOriginViolations(entry.producer, entry.body, where, undefined).length === 0
+      ) {
+        const standalone = deriveStanding(entry);
+        const resolved = deriveStanding(entry, { citationsById, entriesById });
+        if (entry.standing === standalone && entry.standing !== resolved) {
+          out.push({
+            rule: "entry-standing",
+            path: where,
+            what: `standing ${String(entry.standing)} does not match derived standing ${String(resolved)} against page references`,
+          });
+        }
       }
     });
   }
