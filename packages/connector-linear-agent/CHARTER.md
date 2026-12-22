@@ -48,7 +48,7 @@ Look, write once, look again in a separate process. If the wanted state is alrea
 - A new ticket or comment needs a marker, or a lost one could not be found again.
 - Linear's answer to the write must name the ID of the object that the second look finds. Answers in which Linear contradicts itself are not searched for: the two tickets of a relation that disagree about it, or a wrong title or key beside the right ID.
 - Texts are compared as parsed Markdown, so escapes, list signs and empty lines do not count, and code does.
-- Linear keeps the hidden marker of a comment unchanged, on its own last line. For descriptions this is not proven yet. If Linear changed it there, creating a ticket would stay ambiguous; the `plain` format uses a visible marker.
+- Linear keeps the hidden marker of a comment and of a ticket description unchanged, on its own last line. The `plain` format uses a visible marker.
 - This connector has not made a real write yet.
 - Text that is both untrusted and sensitive is refused if it holds HTML, an image, a link outside the allowed hosts, or anything that the parser and Linear might read differently. With the plain fallback only its words are kept.
 - A search for a marker stops when a ticket comes twice or a given total changes. Linear's lists give no total today, so a ticket that Linear leaves out of a list is not noticed.
