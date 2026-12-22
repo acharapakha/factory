@@ -20,7 +20,6 @@ import {
   isTimeout,
   lookupBranchRef,
   matchesFullName,
-  matchesUrl,
   type ReadSession,
 } from "./facts.ts";
 import { ok, record, unavailable } from "./http.ts";
@@ -38,10 +37,7 @@ export function validMerge(r: ProbeMergeRequest) {
     r.expectedHeadSha.length === r.expectedBaseSha.length &&
     branch(r.expectedBaseRef) &&
     validDigest(r.expectedPrRepresentationDigest) &&
-    (r.mergeMethod === undefined ||
-      r.mergeMethod === "merge" ||
-      r.mergeMethod === "squash" ||
-      r.mergeMethod === "rebase")
+    (r.mergeMethod === undefined || r.mergeMethod === "merge" || r.mergeMethod === "squash")
   );
 }
 
@@ -178,54 +174,6 @@ export async function probePr(s: ReadSession, req: ProbePrRequest, now: () => nu
     : { ok: true, result: { variant: "present_matching", targetId, evidence } };
 }
 
-// The rebase starts one PR commit count back from the tip. If the chain is
-// shorter, the approved base is wrong and the actual base is outside the comparison.
-async function findRebaseBase(s: ReadSession, base: string, tip: string, firstParent: string, count: unknown) {
-  if (!isPositiveInt(count)) return malformed();
-  if (count === 1) return ok(firstParent);
-  if (firstParent === base) return ok(undefined);
-  const path = `/compare/${base}...${tip}`;
-  const result = await s.get(s.repoUrl + path);
-  if (!result.ok) return result;
-  const { body } = result.value;
-  if (
-    !record(body) ||
-    !matchesUrl(body.url, s.repoUrl, path) ||
-    !record(body.base_commit) ||
-    body.base_commit.sha !== base ||
-    !record(body.merge_base_commit) ||
-    body.merge_base_commit.sha !== base ||
-    body.status !== "ahead" ||
-    body.behind_by !== 0 ||
-    !Array.isArray(body.commits) ||
-    body.commits.length < 2 ||
-    body.commits.length !== body.ahead_by ||
-    (body.total_commits !== undefined && body.total_commits !== body.commits.length)
-  )
-    return malformed();
-  let previous = base;
-  let actualBase: string | undefined;
-  const seen = new Set([base]);
-  for (const [index, commit] of body.commits.entries()) {
-    if (index === body.commits.length - count) actualBase = previous;
-    if (
-      !record(commit) ||
-      !sha(commit.sha) ||
-      commit.sha.length !== tip.length ||
-      seen.has(commit.sha) ||
-      !Array.isArray(commit.parents) ||
-      commit.parents.length !== 1 ||
-      !record(commit.parents[0]) ||
-      commit.parents[0].sha !== previous ||
-      (commit.sha === tip && previous !== firstParent)
-    )
-      return malformed();
-    seen.add(commit.sha);
-    previous = commit.sha;
-  }
-  return previous === tip ? ok(actualBase) : malformed();
-}
-
 export async function probeMerge(
   s: ReadSession,
   req: ProbeMergeRequest,
@@ -270,29 +218,20 @@ export async function probeMerge(
   if (!validParent(first)) return failure("invalid_response");
   const firstParentSha = first.sha;
   const { mergeMethod } = req;
-  let baseSha: string | undefined = firstParentSha;
   if (body.parents.length === 2 && (mergeMethod === "merge" || mergeMethod === undefined)) {
     if (!validParent(second)) return failure("invalid_response");
     if (second.sha !== expectedHeadSha)
       mismatches.push({ field: "headSha", expected: expectedHeadSha, actual: second.sha });
-  } else if (body.parents.length === 1 && mergeMethod !== "merge") {
-    if (mergeMethod === undefined && firstParentSha !== expectedBaseSha) return failure("invalid_response");
-    if (mergeMethod === "rebase") {
-      const proof = await findRebaseBase(s, expectedBaseSha, mergeCommitSha, firstParentSha, raw.commits);
-      if (!proof.ok) return probeError(proof.error);
-      baseSha = proof.value;
-    }
-  } else return failure("invalid_response");
-  if (baseSha !== expectedBaseSha) {
-    mismatches.push({ field: "baseSha", expected: expectedBaseSha, actual: baseSha ?? "unknown" });
-    if (mergeMethod !== "rebase")
-      mismatches.push({ field: "firstParentSha", expected: expectedBaseSha, actual: firstParentSha });
+  } else if (body.parents.length !== 1 || mergeMethod === "merge") return failure("invalid_response");
+  if (firstParentSha !== expectedBaseSha) {
+    mismatches.push({ field: "baseSha", expected: expectedBaseSha, actual: firstParentSha });
+    mismatches.push({ field: "firstParentSha", expected: expectedBaseSha, actual: firstParentSha });
   }
   const evidence = {
     probe,
     observedAtMs: now(),
     ...snapshot(pr),
-    ...(baseSha && { baseSha }),
+    baseSha: firstParentSha,
     merged: true,
     mergeCommitSha,
     firstParentSha,

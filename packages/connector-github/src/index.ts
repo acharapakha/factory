@@ -143,6 +143,10 @@ function encode(value: unknown) {
   return Buffer.from(JSON.stringify(value)).toString("base64url");
 }
 
+/**
+ * Supports merge and squash. Both mergePr and probeMerge refuse rebase because
+ * the merged commit cannot prove which base the replay started from.
+ */
 export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
   const { appId, installationId, auth, now = Date.now, maxPages = 20 } = options;
   const base = configuration(options);

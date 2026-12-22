@@ -18,7 +18,7 @@ import {
   type OpenReadSession,
   type ReadSession,
 } from "./facts.ts";
-import { invalid, ok, record } from "./http.ts";
+import { fail, invalid, ok, record } from "./http.ts";
 import { mergeGuard, prepareMerge } from "./merge.ts";
 import { operationMarker } from "./operation.ts";
 import { branch, decodePr, provenance, prUrl, readPr, readWith, sha, validTarget } from "./pr-read.ts";
@@ -26,6 +26,8 @@ import { failure, history, probeError, probeMerge, probePr, validDigest, validOp
 import { verifyGuard } from "./protection.ts";
 import { normalizePrText, prRepresentationDigest } from "./render.ts";
 import { ambiguous, type OpenWriter, precondition, violation, type Writer, writeWith } from "./write.ts";
+
+const rebaseRefusal = "The GitHub connector cannot verify the base of a rebase. Use merge or squash.";
 
 function manifest(): CodeHostEffectDeclaration[] {
   const probes = {
@@ -204,6 +206,8 @@ export function pullOperations(
     },
     async mergePr(input) {
       const req = { ...input, repo: { ...input?.repo } };
+      if (req.mergeMethod === "rebase")
+        return fail({ kind: "unsupported", capability: "rebase", reason: rebaseRefusal });
       if (!validPolicy(req)) return invalid("mergePolicy");
       const denied = mergeGuard(req);
       if (denied) return denied;
@@ -216,6 +220,8 @@ export function pullOperations(
     },
     async probeMerge(req) {
       if (!req) return failure("invalid_spec");
+      if (req.mergeMethod === "rebase")
+        return { ok: false, failure: { code: "invalid_spec", retryable: false, reason: rebaseRefusal } };
       return probe(req.repo, (s) => probeMerge(s, req, now));
     },
     async verifyPocBranchProtection(repo, policy) {

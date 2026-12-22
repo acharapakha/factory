@@ -146,7 +146,6 @@ function open() {
     return {
       ...metadata,
       ...pr,
-      commits: 1,
       number,
       id: number + 10,
       url: `${root}/pulls/${number}`,
@@ -166,7 +165,13 @@ function open() {
     appId: "12",
     installationId: "34",
     now: () => Date.parse(instant),
-    auth: { getPrivateKey: async () => credential(pem), getWebhookSecret: async () => credential(secret) },
+    auth: {
+      getPrivateKey: async () => {
+        calls.push("getPrivateKey");
+        return credential(pem);
+      },
+      getWebhookSecret: async () => credential(secret),
+    },
     gitExec: async ({ args }) => {
       if (args[0] === "init") return { code: 0, stdout: "" };
       const spec = args.at(-1) ?? "";
@@ -828,8 +833,6 @@ for (const [mergeMethod, parents] of [
   ["merge", [baseSha]],
   ["merge", [baseSha, thirdSha]],
   ["merge", [baseSha, nextSha, thirdSha]],
-  ["rebase", [baseSha, nextSha]],
-  ["rebase", [thirdSha]],
 ] as const) {
   test(`${mergeMethod} stays ambiguous with unexpected parents ${parents.map((p) => p[0]).join(",")}`, async () => {
     const h = seeded();
@@ -841,82 +844,50 @@ for (const [mergeMethod, parents] of [
   });
 }
 
-// Why: an intervening squash on main also produces a linear chain.
-for (const fault of [
-  "none",
-  "moved base",
-  "short chain",
-  "missing count",
-  "truncated",
-  "gap",
-  "nonlinear",
-  "wrong tip",
-  "wrong parent",
-  "unavailable",
-]) {
-  const scenario = fault === "none" ? "requires an explicit method for a multi-commit chain" : `rejects: ${fault}`;
-  test(`rebase ${scenario}`, async () => {
+// Why: the PR commit count cannot prove which commits a rebase replayed.
+test("mergePr refuses rebase before authentication or dispatch", async () => {
+  const h = seeded();
+  const result = await h.host.mergePr({ ...merge, mergeMethod: "rebase" });
+  assert.ok(!result.ok && result.error.kind === "unsupported");
+  assert.equal(result.error.capability, "rebase");
+  assert.match(result.error.reason, /rebase/i);
+  assert.deepEqual(h.calls, []);
+});
+
+test("probeMerge refuses rebase without authentication or retry", async () => {
+  const h = seeded();
+  const result = await h.host.probeMerge({ ...merge, mergeMethod: "rebase" });
+  assert.ok(!result.ok && result.failure.code === "invalid_spec");
+  assert.equal(result.failure.retryable, false);
+  assert.match(result.failure.reason, /rebase/i);
+  assert.deepEqual(h.calls, []);
+});
+
+// Why: without a method, the first parent must prove the base and a second parent must prove the head.
+for (const [parents, mismatch] of [
+  [[baseSha], undefined],
+  [[thirdSha], "baseSha"],
+  [[baseSha, nextSha], undefined],
+  [[thirdSha, nextSha], "baseSha"],
+  [[baseSha, thirdSha], "headSha"],
+] as const) {
+  test(`probeMerge without a method checks parents ${parents.map((p) => p[0]).join(",")}`, async () => {
     const h = seeded();
-    const commits = fault === "short chain" ? 3 : fault === "missing count" ? undefined : 2;
-    h.overrides.set("GET /pulls/1", () => json({ ...h.pull(1), commits }));
-    h.overrides.set(`GET /git/commits/${mergedSha}`, () => json({ sha: mergedSha, parents: [{ sha: secondSha }] }));
-    const path = `/compare/${baseSha}...${mergedSha}`;
-    const intermediate = fault === "wrong parent" ? thirdSha : secondSha;
-    const start = fault === "moved base" ? thirdSha : baseSha;
-    h.overrides.set(`GET ${path}`, () =>
-      fault === "unavailable"
-        ? missing()
-        : json({
-            url: root + path,
-            status: "ahead",
-            base_commit: { sha: baseSha },
-            merge_base_commit: { sha: baseSha },
-            ahead_by: fault === "truncated" || fault === "moved base" ? 3 : 2,
-            behind_by: 0,
-            commits: [
-              ...(fault === "moved base" ? [{ sha: thirdSha, parents: [{ sha: baseSha }] }] : []),
-              {
-                sha: intermediate,
-                parents:
-                  fault === "nonlinear"
-                    ? [{ sha: baseSha }, { sha: nextSha }]
-                    : [{ sha: fault === "gap" ? nextSha : start }],
-              },
-              { sha: fault === "wrong tip" ? thirdSha : mergedSha, parents: [{ sha: intermediate }] },
-            ],
-          }),
+    await h.mutateRemotePr(1, { merged: true, mergeCommitSha: mergedSha });
+    h.overrides.set(`GET /git/commits/${mergedSha}`, () =>
+      json({ sha: mergedSha, parents: parents.map((sha) => ({ sha })) }),
     );
     const { mergeMethod: _, ...approval } = merge;
-    const rebase = { ...approval, mergeMethod: "rebase" } as const;
-    const result = await h.host.mergePr(rebase);
-    const proof = await h.host.probeMerge(rebase);
-    if (fault === "none") {
-      assert.equal(value(result).firstParentSha, secondSha);
-      assert.ok(proof.ok && proof.result.variant === "present_matching");
-      assert.equal(proof.result.evidence.firstParentSha, secondSha);
-      const unknown = await h.host.probeMerge(approval);
-      assert.equal(unknown.ok, false, "without a method the base is unprovable");
-    } else if (fault === "moved base" || fault === "short chain") {
-      assert.ok(proof.ok && proof.result.variant === "present_conflicting");
-      assert.ok(proof.result.difference.mismatches.some((m) => m.field === "baseSha"));
-      assert.equal(proof.result.evidence.baseSha, fault === "moved base" ? thirdSha : undefined);
-      assert.ok(!result.ok && result.error.kind === "ambiguous");
-    } else {
-      assert.ok(!result.ok && result.error.kind === "ambiguous");
-      assert.equal(proof.ok, false);
-    }
+    const proof = await h.host.probeMerge(approval);
+    assert.ok(proof.ok);
+    assert.equal(proof.result.evidence.firstParentSha, parents[0]);
+    assert.equal(proof.result.evidence.baseSha, parents[0]);
+    if (mismatch) {
+      assert.equal(proof.result.variant, "present_conflicting");
+      assert.ok(proof.result.difference.mismatches.some((m) => m.field === mismatch && m.actual === thirdSha));
+    } else assert.equal(proof.result.variant, "present_matching");
   });
 }
-
-// Why: even a direct parent proves a rebase only for a one-commit PR.
-test("rebase checks the PR count when the merged commit directly follows the approved base", async () => {
-  const h = seeded();
-  const approval = { ...merge, mergeMethod: "rebase" } as const;
-  assert.equal(value(await h.host.mergePr(approval)).firstParentSha, baseSha);
-  h.overrides.set("GET /pulls/1", () => json({ ...h.pull(1), commits: 2 }));
-  const proof = await h.host.probeMerge(approval);
-  assert.equal(proof.ok && proof.result.variant, "present_conflicting");
-});
 
 // Why: the operation survives footer edits, but only a terminal marker can be excluded from the digest.
 test("locates a moved marker without accepting the edited representation", async () => {
