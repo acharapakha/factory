@@ -462,7 +462,7 @@ operations:
   - operationId: ListLeases
     method: GET
     path: /v1/projects/{projectId}/leases
-    actors: [run_gateway]
+    actors: [reader, run_gateway]
     scope: project
     idempotency: R
     problems:
@@ -482,7 +482,7 @@ operations:
   - operationId: GetLeaseQueuePosition
     method: GET
     path: /v1/projects/{projectId}/leases/queue/{requestId}
-    actors: [requesting_run]
+    actors: [requesting_run, resource_administrator]
     scope: project
     idempotency: R
     problems:

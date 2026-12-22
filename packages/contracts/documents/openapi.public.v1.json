@@ -732,7 +732,7 @@
             }
           }
         },
-        "x-factory-actors": ["run_gateway"],
+        "x-factory-actors": ["reader", "run_gateway"],
         "x-factory-scope": "project",
         "x-factory-idempotency": "R",
         "x-factory-problems": [
@@ -847,7 +847,7 @@
             }
           }
         },
-        "x-factory-actors": ["requesting_run"],
+        "x-factory-actors": ["requesting_run", "resource_administrator"],
         "x-factory-scope": "project",
         "x-factory-idempotency": "R",
         "x-factory-problems": [

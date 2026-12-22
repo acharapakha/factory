@@ -167,13 +167,18 @@ test("lease and resource operations share tool contracts and keep privileged com
     ["ReleaseLease", "lease_release", "holding_run", "run"],
     ["ForceReleaseLease", "lease_force_release", "human_owner", "human"],
   ] as const;
+  // People follow these two over HTTP. The matching tools stay for runs only.
+  const people: Readonly<Record<string, string[]>> = {
+    ListLeases: ["reader", "run_gateway"],
+    GetLeaseQueuePosition: ["requesting_run", "resource_administrator"],
+  };
   const httpOnly = ["unauthenticated", "invalid_request", "unsupported_version", "client_too_old"];
   for (const [operationId, name, actor, audience] of pairs) {
     const operation = declarations.find((entry) => entry.operationId === operationId);
     const tool = tools.find((entry) => entry.name === name);
     assert.ok(operation && tool, operationId);
     assert.equal(operation.pending, undefined, operationId);
-    assert.deepEqual(operation.actors, [actor], operationId);
+    assert.deepEqual(operation.actors, people[operationId] ?? [actor], operationId);
     assert.equal(tool.audience, audience, name);
     assert.deepEqual(tool.actors, [audience === "run" ? "run" : "human"], name);
     assert.equal(operation.inputSchemaId, tool.inputSchemaId, operationId);
