@@ -4,7 +4,8 @@ title: TurnAbandonDisposition
 $comment: >-
   lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
 description: >-
-  The result of session.abandonTurn.v1: the turn is abandoned (a replay returns the same answer), or it was already committed, which has no way back.
+  The result of session.abandonTurn.v1. A replay returns the same disposition. If the turn was already
+  committed, checkpointId names its stored checkpoint so session.readTurn.v1 can read it with logicalTurn.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
@@ -17,7 +18,8 @@ oneOf:
       event: { $ref: "urn:factory:session:TurnAbandonEvent:1" }
   - type: object
     additionalProperties: false
-    required: [variant, logicalTurn]
+    required: [variant, logicalTurn, checkpointId]
     properties:
       variant: { const: already_committed }
       logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+      checkpointId: { $ref: "urn:factory:common:Id:1" }

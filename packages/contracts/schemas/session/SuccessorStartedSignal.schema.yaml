@@ -1,0 +1,21 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:SuccessorStartedSignal:1
+title: SuccessorStartedSignal
+$comment: "lifecycle: draft."
+description: >-
+  The owning WorkItemWorkflow confirms it started successorRunId for this assignment. The receiving
+  RunWorkflow is the old run named by runId, which must differ from successorRunId.
+  In idle, stopping or stopped it applies successor_started,
+  finishes any pending cleanup and returns the successorRunId in its superseded outcome.
+  Confirmation of the same old and new run pair is a repeat with no further effect. A conflicting
+  repeat cannot change the confirmed successor. Ignore a late confirmation after the old run has
+  reached a final state. Ignore foreign confirmations from a workflow other than the owning
+  WorkItemWorkflow or for another project, assignment or old run.
+type: object
+additionalProperties: false
+required: [projectId, assignmentId, runId, successorRunId]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  successorRunId: { $ref: "urn:factory:common:RunId:1" }

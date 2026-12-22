@@ -1,0 +1,7 @@
+{
+  "value": {
+    "variant": "superseded",
+    "runId": "run-1",
+    "cause": "failover_decided"
+  }
+}

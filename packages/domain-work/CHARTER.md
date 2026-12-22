@@ -4,7 +4,8 @@ name: work
 purpose: The rules of a work item's life, from intake record through its graph of stages and tasks to its outcome.
 owner: core
 imports: [kernel, contracts]
-external: []
+external:
+  - { name: yaml, verdict: direct, reason: "read work-type packs in tests", dev: true }
 entries: ["."]
 machines: [intake_record, item, stage_traversal, task, follow_up, check_in_trigger, check_in_action]
 ---

@@ -89,6 +89,7 @@ pipeline:
     - pipeline.runtimeRevoked.v1
     - pipeline.snapshotActivated.v1
     - pipeline.spawnRequested.v1
+    - pipeline.successorRequested.v1
     - pipeline.validatorRequested.v1
   caller:
     - approval.request.v1
@@ -130,6 +131,7 @@ pipeline:
     - session.runCommand.v1
     - session.runFenced.v1
     - session.spawnResolved.v1
+    - session.successorStarted.v1
     - settings.recordItemExtension.v1
     - settings.snapshot.v1
   receiver:
@@ -149,6 +151,7 @@ pipeline:
     - pipeline.runtimeRevoked.v1
     - pipeline.snapshotActivated.v1
     - pipeline.spawnRequested.v1
+    - pipeline.successorRequested.v1
     - pipeline.validatorRequested.v1
 projects:
   implementer:
@@ -261,6 +264,7 @@ session:
     - session.runTurn.v1
     - session.snapshotActivated.v1
     - session.spawnResolved.v1
+    - session.successorStarted.v1
     - session.teardown.v1
   caller:
     - checkIn.assess.v1
@@ -274,6 +278,7 @@ session:
     - pipeline.checkInDue.v1
     - pipeline.checkInTurnClosed.v1
     - pipeline.spawnRequested.v1
+    - pipeline.successorRequested.v1
     - recovery.ingestJournal.v1
     - releases.resolveRuntime.v1
     - scheduling.admit.v1
@@ -303,6 +308,7 @@ session:
     - session.runFenced.v1
     - session.snapshotActivated.v1
     - session.spawnResolved.v1
+    - session.successorStarted.v1
 settings:
   implementer:
     - settings.recordItemExtension.v1

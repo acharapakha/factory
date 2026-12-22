@@ -8,6 +8,7 @@ import type { OwnerCommand } from "../types/pipeline/OwnerCommand.ts";
 import type { OwnerCommandDisposition } from "../types/pipeline/OwnerCommandDisposition.ts";
 import type { PipelineApprovalResolved } from "../types/pipeline/PipelineApprovalResolved.ts";
 import type { SpawnRequestedSignal } from "../types/pipeline/SpawnRequestedSignal.ts";
+import type { SuccessorRequestedSignal } from "../types/pipeline/SuccessorRequestedSignal.ts";
 import type { TransitionRecordReceipt } from "../types/pipeline/TransitionRecordReceipt.ts";
 import type { TransitionRecordRequest } from "../types/pipeline/TransitionRecordRequest.ts";
 
@@ -26,5 +27,6 @@ export declare const validateOwnerCommand: Validator<OwnerCommand>;
 export declare const validateOwnerCommandDisposition: Validator<OwnerCommandDisposition>;
 export declare const validatePipelineApprovalResolved: Validator<PipelineApprovalResolved>;
 export declare const validateSpawnRequestedSignal: Validator<SpawnRequestedSignal>;
+export declare const validateSuccessorRequestedSignal: Validator<SuccessorRequestedSignal>;
 export declare const validateTransitionRecordReceipt: Validator<TransitionRecordReceipt>;
 export declare const validateTransitionRecordRequest: Validator<TransitionRecordRequest>;

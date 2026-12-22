@@ -456,6 +456,12 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "requestIdentity",
   },
   {
+    id: "pipeline.successorRequested.v1",
+    kind: "signal",
+    callers: ["session.RunWorkflow"],
+    identity: "commandKey",
+  },
+  {
     id: "pipeline.validatorRequested.v1",
     kind: "signal",
     callers: ["checkIn.dispatcher"],
@@ -817,6 +823,12 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
   },
   {
     id: "session.spawnResolved.v1",
+    kind: "signal",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "none",
+  },
+  {
+    id: "session.successorStarted.v1",
     kind: "signal",
     callers: ["pipeline.WorkItemWorkflow"],
     identity: "none",
