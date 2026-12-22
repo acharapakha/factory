@@ -27,14 +27,23 @@ import type { Unit } from "./workspace.ts";
 /**
  * C7: the real workflow bundle. Each feature's workflow zone is bundled with Temporal's own
  * bundler, and every module webpack put in the bundle must be on the feature's allowlist:
- * its own workflow files, the units its charter's `workflow.imports` names, and the
- * `@temporalio/workflow` closure. The bundler's own guard only names the Node built-ins a
- * package pulls in, misses a pure-JavaScript client, and `ignoreModules` turns it off; so C7
- * also fails on any file that names `ignoreModules`.
+ * its own workflow files, the units its charter's `workflow.imports` names, the
+ * `@temporalio/workflow` closure, and exact runtime files if it imports contracts.
+ * The bundler's own guard only names the Node built-ins a package pulls in, misses a
+ * pure-JavaScript client, and `ignoreModules` turns it off; so C7 also fails on any
+ * file that names `ignoreModules`.
  */
 
-/** The packages a workflow bundle may hold besides workspace units: `@temporalio/workflow` and its dependencies. */
+/** The SDK and its dependencies, allowed by package name. */
 export const SDK_CLOSURE: readonly string[] = ["@temporalio/workflow", "@temporalio/common", "nexus-rpc", "ms", "long"];
+
+/** The third-party files webpack reaches from the contracts root. */
+const CONTRACTS_RUNTIME_FILES: readonly string[] = [
+  "ajv/dist/runtime/equal.js",
+  "ajv/dist/runtime/ucs2length.js",
+  "canonicalize/lib/canonicalize.js",
+  "fast-deep-equal/index.js",
+];
 
 /** Where the allowlists are generated, from the workspace root. */
 export const ALLOWLISTS_DIR = "packages/tooling-boundaries/generated/allowlists";
@@ -44,6 +53,8 @@ export interface Allowlist {
   /** Path prefixes from the workspace root: the zone itself, then each imported unit. */
   readonly workspace: readonly string[];
   readonly packages: readonly string[];
+  /** Exact file paths relative to their enclosing node_modules directory. */
+  readonly files: readonly string[];
 }
 
 const zoneDir = (unit: Unit): string => `${unit.dir}/src/workflows/`;
@@ -68,16 +79,19 @@ function declaredImports(
   });
 }
 
-/** The allowlist of a feature: its zone, the kernel, contracts and domains its charter's `workflow.imports` names, and the SDK closure. */
+/** The feature's workflow zone, declared imports and third-party allowances. */
 export function allowlistFor(
   feature: Unit,
   charter: CharterFrontMatter | undefined,
   units: readonly Unit[],
 ): Allowlist {
-  const dirs = declaredImports(feature, charter, units).flatMap(({ unit, allowed }) =>
-    allowed && unit !== undefined ? [`${unit.dir}/`] : [],
-  );
-  return { workspace: [zoneDir(feature), ...new Set(dirs)].sort(), packages: [...SDK_CLOSURE].sort() };
+  const imports = declaredImports(feature, charter, units).filter(({ allowed }) => allowed);
+  const dirs = imports.flatMap(({ unit }) => (unit === undefined ? [] : [`${unit.dir}/`]));
+  return {
+    workspace: [zoneDir(feature), ...new Set(dirs)].sort(),
+    packages: [...SDK_CLOSURE].sort(),
+    files: imports.some(({ name }) => name === "contracts") ? CONTRACTS_RUNTIME_FILES : [],
+  };
 }
 
 const isFeature = (unit: Unit): boolean => unit.placement.ok && unit.placement.kind === "feature";
@@ -478,12 +492,14 @@ function ignoreModulesFindings(root: string): Finding[] {
   );
 }
 
-/** The package a resolved file belongs to, from its last `node_modules/` segment. */
-function packageOf(path: string): string | undefined {
+/** The package and file relative to the resolved path's last `node_modules/` segment. */
+function installedFile(path: string): { name: string; file: string } | undefined {
   const at = path.lastIndexOf("/node_modules/");
   if (at < 0) return undefined;
-  const [first, second] = path.slice(at + "/node_modules/".length).split("/");
-  return first?.startsWith("@") === true && second !== undefined ? `${first}/${second}` : first;
+  const file = path.slice(at + "/node_modules/".length);
+  const [first = "", second] = file.split("/");
+  const name = first.startsWith("@") && second !== undefined ? `${first}/${second}` : first;
+  return { name, file };
 }
 
 const WORKER = fileURLToPath(new URL("./bundle-worker.ts", import.meta.url));
@@ -751,10 +767,15 @@ async function bundleFindings(root: string, units: readonly Unit[]): Promise<Fin
       const rel = relative(top, module).split(sep).join("/");
       // A package is a file in the root's install or outside the tree (this tool's own install,
       // for a fixture copy). A node_modules folder inside a unit is judged as workspace code.
-      const name =
-        rel.startsWith("node_modules/") || rel.startsWith("../") ? packageOf(module.split(sep).join("/")) : undefined;
-      if (name !== undefined) {
-        if (!allow.packages.includes(name)) outside.add(`package ${name}`);
+      const installed =
+        rel.startsWith("node_modules/") || rel.startsWith("../")
+          ? installedFile(module.split(sep).join("/"))
+          : undefined;
+      if (installed !== undefined) {
+        const { name, file } = installed;
+        if (CONTRACTS_RUNTIME_FILES.some((path) => path.startsWith(`${name}/`))) {
+          if (!allow.files.includes(file)) outside.add(file);
+        } else if (!allow.packages.includes(name)) outside.add(`package ${name}`);
         continue;
       }
       // The bundler writes its entry point next to the workflows file.
@@ -773,7 +794,7 @@ async function bundleFindings(root: string, units: readonly Unit[]): Promise<Fin
       const identifier = rest.join(" ");
       if (kind === "RawModule" && identifier.startsWith("ignored|")) {
         const [, context = "", request = ""] = identifier.split("|");
-        const sdk = packageOf(context.split(sep).join("/"));
+        const sdk = installedFile(context.split(sep).join("/"))?.name;
         if (sdk !== undefined && allow.packages.includes(sdk) && SDK_IGNORED.includes(request)) continue;
         outside.add(`the ignored module ${request}`);
         continue;

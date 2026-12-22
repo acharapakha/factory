@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -361,6 +362,54 @@ test("bundle runs C7 alone and check leaves it out", () => {
     );
     assert.match(bundle.stdout, /^boundaries failed: C7 failed$/m);
     assert.doesNotMatch(boundaries("check", "--root", dir).stdout, /C7/);
+  });
+});
+
+test("C7 allows only the contracts runtime files and only for a charter that imports contracts", () => {
+  withCopy(join(FIXTURES, "clean"), (dir) => {
+    const overlay = join(FIXTURES, "fx-bundle-contracts-runtime/tree");
+    cpSync(join(overlay, "packages/feature-flow/CHARTER.md"), join(dir, "packages/feature-flow/CHARTER.md"));
+    const installed = join(PACKAGE, "../contracts");
+    const contracts = join(dir, "packages/contracts");
+    for (const path of ["package.json", "src", "generated", "documents"]) {
+      cpSync(join(installed, path), join(contracts, path), { recursive: true });
+    }
+    mkdirSync(join(dir, "node_modules"), { recursive: true });
+    for (const name of ["ajv", "canonicalize"]) {
+      symlinkSync(join(installed, "node_modules", name), join(dir, "node_modules", name), "dir");
+    }
+
+    writeFileSync(
+      join(dir, "packages/feature-flow/src/workflows/index.ts"),
+      'export { validateId as flow } from "@acharapakha/factory-contracts";\n',
+    );
+    const root = boundaries("bundle", "--root", dir);
+    assert.equal(root.status, 0, root.stdout);
+
+    cpSync(overlay, dir, { recursive: true });
+    const refused = boundaries("bundle", "--root", dir);
+    assert.equal(refused.status, 1, refused.stdout);
+    assert.match(
+      refused.stdout,
+      /C7 module-not-allowed packages\/feature-flow\/.* holds ajv\/dist\/compile\/index\.js,/,
+    );
+    assert.match(
+      refused.stdout,
+      /C7 module-not-allowed packages\/feature-pipeline\/.* holds ajv\/dist\/runtime\/equal\.js,/,
+    );
+
+    const generated = boundaries("generate", "--root", dir);
+    assert.equal(generated.status, 0, generated.stderr);
+    const allowlists = join(dir, "packages/tooling-boundaries/generated/allowlists");
+    const files = (feature: string): unknown =>
+      JSON.parse(readFileSync(join(allowlists, `${feature}.json`), "utf8")).files;
+    assert.deepEqual(files("flow"), [
+      "ajv/dist/runtime/equal.js",
+      "ajv/dist/runtime/ucs2length.js",
+      "canonicalize/lib/canonicalize.js",
+      "fast-deep-equal/index.js",
+    ]);
+    assert.deepEqual(files("pipeline"), []);
   });
 });
 
