@@ -41,7 +41,7 @@
     "$comment": "sandbox-entry restores each file under templates at the same path in $HOME before every process start, a resume included, so an agent cannot change its CLI's sandbox or permission config. Files under immutable sit on the read-only root and win over anything an agent can write: claude's managed MCP config is exclusive, its managed settings turn hooks off, and its wrapper loads no user, project or local settings file (--setting-sources \"\"). Security-relevant settings are also passed as CLI flags by the adapter.",
     "templates": "/etc/factory/harness",
     "files": {
-      "sandbox-agy": [".gemini/config/mcp_config.json"],
+      "sandbox-agy": [".gemini/config/mcp_config.json", ".gemini/antigravity-cli/settings.json"],
       "sandbox-claude": [".claude/settings.json"],
       "sandbox-codex": [".codex/config.toml"],
       "sandbox-base": []
@@ -160,6 +160,10 @@
       {
         "seccompAllow": { "names": ["mount"] },
         "reason": "Inside its new namespaces the sandbox server makes / private and mounts a tmpfs and a fresh proc; without mount agy logs 'mount / private: operation not permitted'. With every capability dropped, a mount in the container's own namespaces still fails; only one in a namespace the caller owns succeeds. Not narrowed by flags: the flags agy uses per command are not measured without a login."
+      },
+      {
+        "appArmor": "sandbox-agy",
+        "reason": "On a host with AppArmor, Docker's default profile denies every mount (EACCES, measured on an Ubuntu CI runner), so agy's sandbox cannot start. sandbox-agy/apparmor is that default profile with only `deny mount,` turned into `mount,`; the host loads it before a run. Not narrowed by filesystem type, like the seccomp rule: the mounts agy makes per command are not measured without a login. Docker ignores the option on a host without AppArmor."
       },
       {
         "systemPaths": "unconfined",

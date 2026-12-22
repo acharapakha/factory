@@ -153,6 +153,7 @@ process.stdout.write(
     seccomp: status.Seccomp,
     keyctl: syscall(SYSCALLS.keyctl, "0, -3, 0"),
     seccompMarker: syscall(SYSCALLS.remap, "0, 0, 0, 0, 0"),
+    appArmor: read("/proc/self/attr/apparmor/current"),
     namespaces,
     // Entries in each tmpfs under /proc and /sys (a mask must be empty).
     maskEntries: Object.fromEntries(

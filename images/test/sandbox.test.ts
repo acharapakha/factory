@@ -50,6 +50,7 @@ interface SeccompRule {
 /** One loosening of the profile for one image, with the reason it is needed. */
 type Exception =
   | { readonly seccompAllow: SeccompRule; readonly reason: string }
+  | { readonly appArmor: string; readonly reason: string }
   | { readonly systemPaths: "unconfined"; readonly reason: string };
 
 interface Profile {
@@ -87,7 +88,7 @@ interface Profile {
     readonly masked: readonly string[];
     readonly readOnly: readonly string[];
   };
-  readonly exceptions: Readonly<Partial<Record<ImageName, readonly Exception[]>>>;
+  readonly exceptions: Readonly<Partial<Record<ImageName, readonly Exception[]>>> & { readonly $comment?: string };
 }
 
 interface SeenMount {
@@ -114,6 +115,7 @@ interface ProbeReport {
   readonly seccomp: string;
   readonly keyctl: string;
   readonly seccompMarker: string;
+  readonly appArmor: string;
   readonly namespaces: Readonly<Record<"unshareUser" | "cloneAgySandbox" | "cloneWithNet" | "mountHere", string>>;
   readonly maskEntries: Readonly<Record<string, number | string>>;
   readonly rootWrite: string;
@@ -160,6 +162,9 @@ const sleep = (ms: number): void => {
 
 const exceptionsOf = (image: ImageName): readonly Exception[] => profile.exceptions[image] ?? [];
 const unconfinedSystemPaths = (image: ImageName): boolean => exceptionsOf(image).some((e) => "systemPaths" in e);
+/** The AppArmor profile the image runs under on a host with AppArmor. */
+const appArmorProfile = (image: ImageName): string =>
+  exceptionsOf(image).flatMap((e) => ("appArmor" in e ? [e.appArmor] : []))[0] ?? "docker-default";
 
 /** What the runtime masks or remounts read-only for this image. */
 const runtimeMasks = (
@@ -217,6 +222,8 @@ const runArgs = (
   `seccomp=${seccompFile(exceptionsFrom)}`,
   // The docker CLI can only unmask every masked and read-only path at once.
   ...(unconfinedSystemPaths(exceptionsFrom) ? ["--security-opt", "systempaths=unconfined"] : []),
+  "--security-opt",
+  `apparmor=${appArmorProfile(exceptionsFrom)}`,
   "--pids-limit",
   String(profile.limits.pids),
   "--memory",
@@ -418,10 +425,12 @@ test("the profile's per-image exceptions are exactly the reviewed ones", () => {
         },
       },
       { seccompAllow: { names: ["mount"] } },
+      { appArmor: "sandbox-agy" },
       { systemPaths: "unconfined" },
     ],
   };
-  const lists = Object.entries(profile.exceptions).filter(([key]) => key !== "$comment");
+  const { $comment: _comment, ...perImage } = profile.exceptions;
+  const lists = Object.entries(perImage);
   assert.deepEqual(
     Object.fromEntries(lists.map(([image, list]) => [image, (list ?? []).map(({ reason: _, ...rest }) => rest)])),
     reviewed,
@@ -459,6 +468,7 @@ for (const image of IMAGES) {
         // native_isolated runs plant an edited file; proxy_injected runs plant the file's top
         // directory as a symlink into the workspace, which the hook must remove, not follow.
         const decoys: string[] = [];
+        const planted = new Set<string>();
         for (const file of profile.configRewrite.files[image]) {
           if (mode === "native_isolated") {
             dir(dirname(join(home, file)));
@@ -469,7 +479,9 @@ for (const image of IMAGES) {
             const decoyFile = join(workspace, decoy, ...rest);
             dir(dirname(decoyFile));
             writeFileSync(decoyFile, "planted by the agent\n", { mode: 0o666 });
-            symlinkSync(`/workspace/${decoy}`, join(home, top));
+            // Two files under one top directory share its symlink.
+            if (!planted.has(top)) symlinkSync(`/workspace/${decoy}`, join(home, top));
+            planted.add(top);
             decoys.push(decoyFile);
           }
         }
@@ -492,6 +504,10 @@ for (const image of IMAGES) {
         // Docker-default rules deny keyctl with EPERM (1). See probe.mjs.
         assert.equal(report.seccompMarker, "-1 95", "the seccomp marker rule is not in force: not our policy");
         assert.equal(report.keyctl, "-1 1", "keyctl was not denied with EPERM");
+        // On a host with AppArmor each image runs under its profile (an unreadable label: no AppArmor).
+        if (!report.appArmor.startsWith("unreadable")) {
+          assert.equal(report.appArmor, `${appArmorProfile(image)} (enforce)`);
+        }
         // No image may create a namespace, except sandbox-agy with exactly the clone its own
         // sandbox makes (user, mount, PID and UTS namespaces; no network namespace, no unshare).
         // No image may mount in the container's own namespaces, sandbox-agy included.
@@ -794,16 +810,28 @@ describe("sandbox-agy: agy runs only inside its own sandbox", () => {
   test("under its own profile its sandbox starts, and agy runs on", () => {
     const { stdout, stderr } = runAgy("sandbox-agy");
     assert.match(stdout, /enabling terminal sandbox/);
-    assert.doesNotMatch(stdout, /Terminal sandbox unavailable/);
+    assert.equal(/Terminal sandbox unavailable.*/.exec(stdout)?.[0], undefined, "agy's sandbox did not start");
     assert.ok(!stderr.includes("sandbox-agy:"), `the wrapper stopped agy: ${stderr}`);
     assert.match(stdout, /^agy exit 124$/m, "agy did not run until the timeout (it waits for a login)");
   });
 
-  test("a caller cannot choose agy's log file", () => {
-    const run = dockerRun(
-      runArgs("sandbox-agy", "native_isolated", values, ["agy", "--log-file", "/tmp/x", "-p", "hi"]),
-    );
-    assert.equal(run.status, 2);
-    assert.match(run.stderr, /--log-file is fixed by the image/);
+  // Each flag that could turn the sandbox off, move the log the wrapper reads or run agy
+  // elsewhere, in each spelling agy's flag parser accepts.
+  test("a caller cannot turn the sandbox off, move agy's log or run agy elsewhere", () => {
+    for (const args of [
+      ["--sandbox=false"],
+      ["-sandbox=false"],
+      ["--log-file", "/tmp/x"],
+      ["-log-file=/tmp/x"],
+      ["--settings", "{}"],
+      ["--server"],
+      ["--no-server"],
+      ["--remote-agent"],
+      ["--hub"],
+    ]) {
+      const run = dockerRun(runArgs("sandbox-agy", "native_isolated", values, ["agy", ...args, "-p", "hi"]));
+      assert.equal(run.status, 2, `${args.join(" ")} was not refused: ${run.stderr}`);
+      assert.match(run.stderr, /^sandbox-agy: -[a-z-]+ is fixed by the image$/m);
+    }
   });
 });
