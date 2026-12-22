@@ -78,6 +78,8 @@ export interface TemporalDeclaration {
     | "workflowEffectSeq"
     | "attemptId"
     | "fence"
+    | "fenceAndBatchId"
+    | "fenceAndReplacesBatchId"
     | "deliveryId"
     | "requestIdentity"
     | "none";

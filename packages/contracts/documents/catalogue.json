@@ -725,7 +725,7 @@
       "family": "messaging",
       "name": "BatchRequest",
       "major": 1,
-      "digest": "sha256:5fa8ae767a020d8bb253ec6d82159603d548898e96a6ec1b2edd3c0dfd3d1021"
+      "digest": "sha256:6bad952c6ba92a951a257ef2cabdf9e0bf52a1d5511b90d1c3e16918832ac0e8"
     },
     "urn:factory:messaging:BoundBatch:1": {
       "family": "messaging",
@@ -761,7 +761,7 @@
       "family": "messaging",
       "name": "MailboxScanRequest",
       "major": 1,
-      "digest": "sha256:ae2d7c86fb64f977ffc24ea59a20fce015b007551be44cb19416e72cdcc0c114"
+      "digest": "sha256:b8e0ab7519c2144bc9dd1675e0b390b8f964143ff15f2d8cec81d54cd1135dbd"
     },
     "urn:factory:messaging:Message:1": {
       "family": "messaging",
@@ -785,13 +785,13 @@
       "family": "messaging",
       "name": "PresentationDisposition",
       "major": 1,
-      "digest": "sha256:b7651fe2d5ce6f38177b3af476d3cd9a2551388f2c44a87907a364f7209eab3a"
+      "digest": "sha256:e6ebdc9dd04323f5dda57262282eecda769f22904c64ae9c62caa47e638b8cc2"
     },
     "urn:factory:messaging:PresentationRequest:1": {
       "family": "messaging",
       "name": "PresentationRequest",
       "major": 1,
-      "digest": "sha256:a76b827d5dc01c221030129f3a2d90e5e4178ff6c52a638b3a184c7c9f646976"
+      "digest": "sha256:f0c09088be10b627d87c22b72945c8725f8bd535258f583b3d2e7ebe3839c329"
     },
     "urn:factory:messaging:PublishOwnerDisposition:1": {
       "family": "messaging",
@@ -1259,7 +1259,7 @@
       "family": "releases",
       "name": "RuntimeResolution",
       "major": 1,
-      "digest": "sha256:e1bfd53542eb600db338350e7946c3574ecd119b247855c21adc6948f215fbfb"
+      "digest": "sha256:d5841d07fccd3d48e2b9da016b3704a58e54a57ad129896b78fa63c871d22566"
     },
     "urn:factory:releases:SelectionCommit:1": {
       "family": "releases",
@@ -1667,7 +1667,7 @@
       "family": "session",
       "name": "AssemblyRequest",
       "major": 1,
-      "digest": "sha256:5bbfdc67addb103ca3f03fd3b9ca2d0499f5767f10cbac01d637b49bb0c33f9b"
+      "digest": "sha256:37c3e2fe59f76aee29b36416ed659c1e408af3074ffca4bf66bbc48c180d0015"
     },
     "urn:factory:session:AttemptRequest:1": {
       "family": "session",
@@ -1709,7 +1709,7 @@
       "family": "session",
       "name": "JournalRef",
       "major": 1,
-      "digest": "sha256:b72e624745b9ff09aba88150dd585558c7d4198d83458fc4ab4fcfa49248d12e"
+      "digest": "sha256:d5185cf63dc9d3473cd15fcfc1bcfebdec9507e6120e1e807d3ee0ff3e118f3f"
     },
     "urn:factory:session:JournalRequest:1": {
       "family": "session",
@@ -1727,7 +1727,7 @@
       "family": "session",
       "name": "PrepareCommitRequest",
       "major": 1,
-      "digest": "sha256:65142f69b3d29e44d0bc78290e54f81ad07e4ea2d3d1b62944f07959908a3c34"
+      "digest": "sha256:34c36621046ee403a52f0e36299fed45dcfe16adc83f5eaf80d2b329515a6bbd"
     },
     "urn:factory:session:ProvisionDisposition:1": {
       "family": "session",
@@ -2885,12 +2885,12 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:messaging:BatchRequest:1",
-      "inputDigest": "sha256:5fa8ae767a020d8bb253ec6d82159603d548898e96a6ec1b2edd3c0dfd3d1021",
+      "inputDigest": "sha256:6bad952c6ba92a951a257ef2cabdf9e0bf52a1d5511b90d1c3e16918832ac0e8",
       "output": ["urn:factory:messaging:BoundBatch:1"],
       "outputDigests": {
         "urn:factory:messaging:BoundBatch:1": "sha256:20b3dba2cbc42d4a65c3776fecc71ddfc8b67ea14ab029d13dae56751364b48b"
       },
-      "identity": "logicalTurn",
+      "identity": "fenceAndReplacesBatchId",
       "authority": "activeAttempt",
       "evidence": ["BatchBound"],
       "failures": ["invalid_request", "attempt_superseded", "IDEMPOTENCY_CONFLICT"],
@@ -2905,12 +2905,12 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:messaging:PresentationRequest:1",
-      "inputDigest": "sha256:a76b827d5dc01c221030129f3a2d90e5e4178ff6c52a638b3a184c7c9f646976",
+      "inputDigest": "sha256:f0c09088be10b627d87c22b72945c8725f8bd535258f583b3d2e7ebe3839c329",
       "output": ["urn:factory:messaging:PresentationDisposition:1"],
       "outputDigests": {
-        "urn:factory:messaging:PresentationDisposition:1": "sha256:b7651fe2d5ce6f38177b3af476d3cd9a2551388f2c44a87907a364f7209eab3a"
+        "urn:factory:messaging:PresentationDisposition:1": "sha256:e6ebdc9dd04323f5dda57262282eecda769f22904c64ae9c62caa47e638b8cc2"
       },
-      "identity": "logicalTurn",
+      "identity": "fenceAndBatchId",
       "authority": "activeAttempt",
       "evidence": ["MessagePresented"],
       "failures": [
@@ -2992,7 +2992,7 @@
       "callers": ["session.RunWorkflow", "recovery.ReconcileWorkflow"],
       "receivers": [],
       "input": "urn:factory:messaging:MailboxScanRequest:1",
-      "inputDigest": "sha256:ae2d7c86fb64f977ffc24ea59a20fce015b007551be44cb19416e72cdcc0c114",
+      "inputDigest": "sha256:b8e0ab7519c2144bc9dd1675e0b390b8f964143ff15f2d8cec81d54cd1135dbd",
       "output": ["urn:factory:messaging:MailboxScanDisposition:1"],
       "outputDigests": {
         "urn:factory:messaging:MailboxScanDisposition:1": "sha256:0b8bef5b40dbb21ba10086a5cbf8ec53996ccec8808d9b058b201a3624e68b91"
@@ -3677,7 +3677,7 @@
       "inputDigest": "sha256:705c4beee5723243d64289b357877ed207d4136d5f0a167f72a057041624b70a",
       "output": ["urn:factory:releases:RuntimeResolution:1"],
       "outputDigests": {
-        "urn:factory:releases:RuntimeResolution:1": "sha256:e1bfd53542eb600db338350e7946c3574ecd119b247855c21adc6948f215fbfb"
+        "urn:factory:releases:RuntimeResolution:1": "sha256:d5841d07fccd3d48e2b9da016b3704a58e54a57ad129896b78fa63c871d22566"
       },
       "identity": "none",
       "authority": "workflowControl",
@@ -4129,12 +4129,12 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:PrepareCommitRequest:1",
-      "inputDigest": "sha256:65142f69b3d29e44d0bc78290e54f81ad07e4ea2d3d1b62944f07959908a3c34",
+      "inputDigest": "sha256:34c36621046ee403a52f0e36299fed45dcfe16adc83f5eaf80d2b329515a6bbd",
       "output": ["urn:factory:messaging:TurnCommit:1"],
       "outputDigests": {
         "urn:factory:messaging:TurnCommit:1": "sha256:f3e32c232fc31d88ac084e9aef6004cfa3b75ef358330a8a54b3acc532f5c5bb"
       },
-      "identity": "logicalTurn",
+      "identity": "fence",
       "authority": "activeAttempt",
       "evidence": [],
       "failures": ["invalid_request", "attempt_superseded", "IDEMPOTENCY_CONFLICT", "transcript_expired"],
@@ -4178,7 +4178,7 @@
       "inputDigest": "sha256:4bffef3745d8205907e08b25fe0bd7e2fed8108f8c424d9788d6779f87593517",
       "output": ["urn:factory:session:JournalRef:1"],
       "outputDigests": {
-        "urn:factory:session:JournalRef:1": "sha256:b72e624745b9ff09aba88150dd585558c7d4198d83458fc4ab4fcfa49248d12e"
+        "urn:factory:session:JournalRef:1": "sha256:d5185cf63dc9d3473cd15fcfc1bcfebdec9507e6120e1e807d3ee0ff3e118f3f"
       },
       "identity": "none",
       "authority": "workflowControl",
@@ -4215,13 +4215,13 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:AssemblyRequest:1",
-      "inputDigest": "sha256:5bbfdc67addb103ca3f03fd3b9ca2d0499f5767f10cbac01d637b49bb0c33f9b",
+      "inputDigest": "sha256:37c3e2fe59f76aee29b36416ed659c1e408af3074ffca4bf66bbc48c180d0015",
       "output": ["urn:factory:session:AssemblyReceipt:1", "urn:factory:session:AssemblyRefusal:1"],
       "outputDigests": {
         "urn:factory:session:AssemblyReceipt:1": "sha256:41e1d8378a05d02f9463b0fd8ddaa2f2c96be9edd83f5ab899ee425a65cbc894",
         "urn:factory:session:AssemblyRefusal:1": "sha256:31c345027b6e6f73eabbe4b910e000e32e4984c06885be84d3bd225846b395d0"
       },
-      "identity": "attemptId",
+      "identity": "fence",
       "authority": "activeAttempt",
       "evidence": ["SessionAssembled"],
       "failures": [

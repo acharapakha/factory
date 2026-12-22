@@ -2,19 +2,21 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:releases:RuntimeResolution:1
 title: RuntimeResolution
 description: >-
-  The result of resolving a runtime. The two parked reasons stay distinct in responses, status and history:
-  runtime_revoked is a lost runtime while a substitute or reassessment is sought; MIGRATION_REQUIRED is an item
-  that cannot go on without changing its pinned semantics.
+  Return the manifest reference with the selection revision used to resolve it. Resolve again after
+  stale_revision. The parked reasons stay distinct in responses, status and history. runtime_revoked
+  means a lost runtime awaits substitution or reassessment. MIGRATION_REQUIRED means the item cannot
+  continue without changing its pinned semantics.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
   - type: object
     additionalProperties: false
-    required: [variant, stageRuntimeRef, runtimeManifestRef]
+    required: [variant, stageRuntimeRef, runtimeManifestRef, selectionRevision]
     properties:
       variant: { const: resolved }
       stageRuntimeRef: { $ref: "urn:factory:common:Id:1" }
       runtimeManifestRef: { $ref: "urn:factory:common:Id:1" }
+      selectionRevision: { type: integer, minimum: 0, maximum: 9007199254740991 }
   - type: object
     additionalProperties: false
     required: [variant, reason, evidenceRef]

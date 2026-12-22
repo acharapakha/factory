@@ -1,13 +1,14 @@
 import type { Id } from "../common/Id.ts";
 
 /**
- * The result of resolving a runtime. The two parked reasons stay distinct in responses, status and history: runtime_revoked is a lost runtime while a substitute or reassessment is sought; MIGRATION_REQUIRED is an item that cannot go on without changing its pinned semantics.
+ * Return the manifest reference with the selection revision used to resolve it. Resolve again after stale_revision. The parked reasons stay distinct in responses, status and history. runtime_revoked means a lost runtime awaits substitution or reassessment. MIGRATION_REQUIRED means the item cannot continue without changing its pinned semantics.
  */
 export type RuntimeResolution =
   | {
       variant: "resolved";
       stageRuntimeRef: Id;
       runtimeManifestRef: Id;
+      selectionRevision: number;
     }
   | {
       variant: "parked";

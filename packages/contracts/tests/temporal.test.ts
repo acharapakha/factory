@@ -315,14 +315,14 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
-    identity: "logicalTurn",
+    identity: "fenceAndReplacesBatchId",
   },
   {
     id: "messaging.present.v1",
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
-    identity: "logicalTurn",
+    identity: "fenceAndBatchId",
   },
   {
     id: "messaging.publishOwner.v1",
@@ -746,7 +746,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
-    identity: "logicalTurn",
+    identity: "fence",
   },
   {
     id: "session.provision.v1",
@@ -774,7 +774,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["session.RunWorkflow"],
-    identity: "attemptId",
+    identity: "fence",
   },
   {
     id: "session.recordTransition.v1",
@@ -943,7 +943,6 @@ test("the catalogue distinguishes a pending assessment from conflicting messagin
   const failures = (id: string) => declarations.find((d) => d.id === id)?.failures;
   assert.ok(failures("checkIn.assess.v1")?.includes("validator_pending"));
   assert.equal(HTTP_STATUS.validator_pending, 503);
-  assert.ok(failures("messaging.bindBatch.v1")?.includes("IDEMPOTENCY_CONFLICT"));
   assert.ok(failures("messaging.resolveWait.v1")?.includes("IDEMPOTENCY_CONFLICT"));
 });
 
@@ -954,16 +953,31 @@ test("runTurn declares turn_lost as a shared service failure", () => {
   assert.equal(HTTP_STATUS.turn_lost, 503);
 });
 
+test("receipts and refusals share the assembly fence identity", () => {
+  const { declarations } = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
+  const assembly = declarations.find((d) => d.id === "session.recordAssembly.v1");
+  assert.equal(assembly?.identity, "fence");
+  assert.deepEqual(assembly.output, ["urn:factory:session:AssemblyReceipt:1", "urn:factory:session:AssemblyRefusal:1"]);
+});
+
+test("fenced retries distinguish superseded attempts from conflicting input", () => {
+  const { declarations } = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
+  for (const id of ["session.recordAssembly", "session.prepareCommit", "messaging.bindBatch", "messaging.present"]) {
+    const decl = declarations.find((d) => d.id === `${id}.v1`);
+    assert.ok(decl, id);
+    assert.ok(decl.failures.includes("attempt_superseded"), id);
+    assert.ok(decl.failures.includes("IDEMPOTENCY_CONFLICT"), id);
+  }
+});
+
 // Reusing an attempt, admission or turn identity with different arguments must be distinguishable from a retry.
 test("run writes declare conflicting replay", () => {
   const { declarations } = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
   for (const id of [
-    "session.recordAssembly",
     "session.provision",
     "session.bindRunToken",
     "session.reserveTurn",
     "session.abandonTurn",
-    "session.prepareCommit",
     "session.runTurn",
     "scheduling.admit",
     "scheduling.release",

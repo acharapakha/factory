@@ -15,5 +15,5 @@
     "phase": "started",
     "resumeRef": "native-1"
   },
-  "rejectedBy": "turn-journal"
+  "rejectedBy": "schema"
 }

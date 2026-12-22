@@ -2,7 +2,7 @@ import type { Id } from "../common/Id.ts";
 import type { RefusedDelivery } from "../messaging/RefusedDelivery.ts";
 
 /**
- * The result of messaging.present.v1: the deliveries presented and those stripped before presentation, an objective alone, or nothing presented. Strip flags record confirmed revocation. When the objective is stripped, withhold its content and retain its opaque ID on the bound batch. The workflow rebinds when no safe objective remains.
+ * Strip flags record confirmed revocation. Withhold stripped objective content and retain its opaque ID on the batch. To rebind, pass this batch ID as replacesBatchId. Return nothing_presented if no safe objective remains. Never invoke the model without safe input.
  */
 export type PresentationDisposition =
   | {

@@ -2,6 +2,7 @@
   "value": {
     "variant": "resolved",
     "stageRuntimeRef": "sr-1",
-    "runtimeManifestRef": "rm-1"
+    "runtimeManifestRef": "rm-1",
+    "selectionRevision": 1
   }
 }

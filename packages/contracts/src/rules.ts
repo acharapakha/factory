@@ -1872,11 +1872,6 @@ function historyFault(fences: readonly unknown[]): string | undefined {
  * superseded run that adopted the row could publish under a fence that is no longer current.
  */
 function fenceRules(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
-  if (typeof node.attemptId === "string" && isRecord(node.fence) && node.fence.attemptId !== node.attemptId) {
-    return [
-      { rule: "fence-advances", path: `${path}/fence/attemptId`, what: "fence must belong to the named attempt" },
-    ];
-  }
   if (typeof node.runId === "string" && isRecord(node.fence) && node.fence.runId !== node.runId) {
     return [{ rule: "fence-advances", path: `${path}/fence/runId`, what: "fence must belong to the named run" }];
   }
@@ -2838,15 +2833,6 @@ function runTransitionBound(node: Readonly<Record<string, unknown>>, path: strin
 function journalRules(node: Readonly<Record<string, unknown>>): RuleViolation[] {
   if (node.variant !== "found") return [];
   const fail = (field: string, what: string): RuleViolation[] => [{ rule: "turn-journal", path: `/${field}`, what }];
-  if (node.kind === "evidence") {
-    for (const field of ["fence", "batchId", "phase", "resumeRef", "result", "loss"]) {
-      if (node[field] !== undefined) return fail(field, "execution details belong only to turn journals");
-    }
-    return [];
-  }
-  for (const field of ["logicalTurn", "fence", "batchId", "phase"]) {
-    if (node[field] === undefined) return fail(field, "a turn journal needs its original execution details");
-  }
   if ((node.phase === "lost") !== (node.loss !== undefined)) return fail("loss", "only a lost turn has fault details");
   if (isRecord(node.loss) && node.loss.journalId !== undefined && node.loss.journalId !== node.journalId)
     return fail("loss/journalId", "fault names another journal");

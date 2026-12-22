@@ -88,6 +88,8 @@
         "workflowEffectSeq",
         "attemptId",
         "fence",
+        "fenceAndBatchId",
+        "fenceAndReplacesBatchId",
         "deliveryId",
         "requestIdentity",
         "none"

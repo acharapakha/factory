@@ -19,5 +19,5 @@
     "batchId": "batch-1",
     "resumeRef": "native-1"
   },
-  "rejectedBy": "turn-journal"
+  "rejectedBy": "schema"
 }

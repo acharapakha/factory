@@ -4,17 +4,17 @@ title: JournalRef
 $comment: "lifecycle: draft."
 description: >-
   A found turn journal includes its original fence, batch and phase, a resume reference when confirmed and
-  the checked projection for a sealed completion or limit. The envelope supplies the digest. Evidence
-  journals carry no turn execution details.
+  the checked projection for a sealed completion or limit. The envelope supplies the digest. A missing journal
+  still identifies the requested turn.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
   - type: object
     additionalProperties: false
-    required: [variant, kind, projectId, runId, journalId, digest]
+    required: [variant, kind, projectId, runId, logicalTurn, fence, batchId, phase, journalId, digest]
     properties:
       variant: { const: found }
-      kind: { type: string, enum: [turn, evidence] }
+      kind: { const: turn }
       projectId: { $ref: "urn:factory:common:ProjectId:1" }
       runId: { $ref: "urn:factory:common:RunId:1" }
       logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
@@ -28,10 +28,10 @@ oneOf:
       digest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
   - type: object
     additionalProperties: false
-    required: [variant, kind, projectId, runId]
+    required: [variant, kind, projectId, runId, logicalTurn]
     properties:
       variant: { const: missing }
-      kind: { type: string, enum: [turn, evidence] }
+      kind: { const: turn }
       projectId: { $ref: "urn:factory:common:ProjectId:1" }
       runId: { $ref: "urn:factory:common:RunId:1" }
       logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }

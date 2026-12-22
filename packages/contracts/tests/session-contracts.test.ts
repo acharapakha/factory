@@ -191,3 +191,71 @@ test("recovery prepares the published command under the replacement fence", asyn
   });
   assert.deepEqual(await call("session.prepareCommit.v1", command)(input), command);
 });
+
+test("reselection gets the manifest and its revision together from runtime resolution", async () => {
+  const scope = fixture("releases/ResolutionScope/session");
+  const refs = { variant: "resolved", stageRuntimeRef: "sr-2", runtimeManifestRef: "rm-2" };
+  const resolved = { ...refs, selectionRevision: 2 };
+  assert.deepEqual(await call("releases.resolveRuntime.v1", resolved)(scope), resolved);
+  await assert.rejects(call("releases.resolveRuntime.v1", refs)(scope), { code: "contract_violation" });
+  const selection = { runtimeManifestRef: resolved.runtimeManifestRef, selectionRevision: resolved.selectionRevision };
+  assert.ok(
+    validateContract("urn:factory:scheduling:ProfileChoiceRequest:1", {
+      ...fixture("scheduling/ProfileChoiceRequest/base"),
+      ...selection,
+    }).ok,
+  );
+  assert.ok(validateContract("urn:factory:session:AssemblyRequest:1", { ...request, ...selection }).ok);
+});
+
+test("assembly gets the run and attempt only from the fence", async () => {
+  const run = call("session.recordAssembly.v1", receipt);
+  assert.deepEqual(await run(request), receipt);
+  for (const field of ["runId", "attemptId"] as const) {
+    await assert.rejects(run({ ...request, [field]: fence[field] }), { code: "invalid_request" });
+  }
+});
+
+test("rebinding a stripped objective under the same fence requires a new batch ID", async () => {
+  const bound = fixture("messaging/BoundBatch/objective-only");
+  const stripped = fixture("messaging/PresentationDisposition/objective-only");
+  assert.deepEqual(
+    await call("messaging.present.v1", stripped)({ logicalTurn: turn, fence, batchId: bound.batchId }),
+    stripped,
+  );
+  const rebind = { logicalTurn: turn, fence, objectiveRef: bound.objectiveRef, replacesBatchId: stripped.batchId };
+  const replacement = { ...bound, batchId: "batch-2" };
+  assert.deepEqual(await call("messaging.bindBatch.v1", replacement)(rebind), replacement);
+  await assert.rejects(call("messaging.bindBatch.v1", bound)(rebind), { code: "contract_violation" });
+});
+
+test("a dead run can find pending deliveries to redirect without a reservation", async () => {
+  const scan = { variant: "dead_run", projectId: "proj-1", runId: "run-1" };
+  const pending = { pendingDeliveryIds: ["dl-1"], wakeupsReissued: 0, abandonedStagedRequests: [] };
+  const read = call("messaging.scanMailbox.v1", pending);
+  assert.deepEqual(await read(scan), pending);
+  await assert.rejects(read({ ...scan, fence }), { code: "invalid_request" });
+  await assert.rejects(read({ variant: scan.variant, projectId: scan.projectId }), { code: "invalid_request" });
+  const redirect = { projectId: scan.projectId, deadRunId: scan.runId, deliveryId: pending.pendingDeliveryIds[0] };
+  const held = fixture("messaging/DeliveryDisposition/held");
+  assert.deepEqual(await call("messaging.redirect.v1", held)(redirect), held);
+});
+
+test("readJournal rejects unrelated evidence even when the run matches", async () => {
+  const input = fixture("session/JournalRequest/basic");
+  const { projectId, runId, journalId, digest } = fixture("session/JournalRef/found");
+  const evidence = { variant: "found", kind: "evidence", projectId, runId, journalId, digest };
+  await assert.rejects(call("session.readJournal.v1", evidence)(input), { code: "contract_violation" });
+  const disguised = { ...fixture("session/JournalRef/found"), kind: "evidence" };
+  await assert.rejects(call("session.readJournal.v1", disguised)(input), { code: "contract_violation" });
+});
+
+test("a missing journal must name the requested turn", async () => {
+  const input = fixture("session/JournalRequest/basic");
+  const missing = { variant: "missing", kind: "turn", projectId: input.projectId, runId: input.runId };
+  await assert.rejects(call("session.readJournal.v1", missing)(input), { code: "contract_violation" });
+  const match = { ...missing, logicalTurn: turn };
+  assert.deepEqual(await call("session.readJournal.v1", match)(input), match);
+  const other = { ...missing, logicalTurn: { ...turn, logicalTurnSeq: 8 } };
+  await assert.rejects(call("session.readJournal.v1", other)(input), { code: "contract_violation" });
+});
