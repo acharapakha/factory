@@ -248,6 +248,16 @@ function checkTables(
       );
   }
 
+  // Checked before any early return: the name is reserved whether or not the registry exists yet.
+  for (const { file, charter } of all) {
+    if (charter.kind === "feature" && charter.name === PLATFORM)
+      add(
+        "tables-drift",
+        file,
+        `a feature may not be named ${PLATFORM}: the registry uses it for platform-appended tables. Rename the feature`,
+      );
+  }
+
   const path = join(root, REGISTRY);
   if (!existsSync(path)) {
     for (const { file, charter } of all) {
@@ -269,12 +279,6 @@ function checkTables(
         "tables-drift",
         file,
         `a ${charter.kind} unit declares owns or co_writes, but only features own or co-write tables. Move them to the owning feature`,
-      );
-    if (charter.kind === "feature" && charter.name === PLATFORM)
-      add(
-        "tables-drift",
-        file,
-        `a feature may not be named ${PLATFORM}: the registry uses it for platform-appended tables. Rename the feature`,
       );
     if (charter.kind === "feature") {
       const registered = [...registry.owners].filter(([, owner]) => owner === charter.name).map(([t]) => t);
