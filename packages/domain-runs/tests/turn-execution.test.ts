@@ -124,6 +124,16 @@ test("a new attempt that adopts a completed journal checkpoints at once and neve
   assert.deepEqual(adopted.effects, [{ type: "commit_turn", turn: T1, fence: f2 }]);
 });
 
+// Why: once the result is stored, or while the database is down at the checkpoint, the commit is an ordinary retried
+// call: no new attempt and no fence bump, or a working turn would be superseded for nothing.
+test("a commit that has not finished is retried under the same fence", () => {
+  const committing: TurnExecutionState = { tag: "committing", turn: T1, fence: F1 };
+  assert.deepEqual(accept(turnExecutionTransition, committing, { type: "commit_retry" }), {
+    state: committing,
+    effects: [{ type: "commit_turn", turn: T1, fence: F1 }],
+  });
+});
+
 // Why: the rejection path is shared by every machine; one event a state does not accept must come back as
 // invalid_transition with the state and event, never as a silent no-op.
 test("an event the substate does not accept is rejected", () => {

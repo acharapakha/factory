@@ -1,4 +1,4 @@
-// Cross-field rules of the releases, intake, work and publication families. Pure functions over a value that has
+// Cross-field rules of the releases, intake, work, publication and packs families. Pure functions over a value that has
 // already passed its schema check; `checkRules` in rules.ts runs them on every object inside a value. The work-*
 // rules are the pack validator for a WorkDefinition.
 
@@ -27,6 +27,8 @@ export const WORK_RULES = [
   "lineage-grant-bound",
   "publication-mapping-bound",
   "publication-readiness",
+  "pack-manifest-kind",
+  "pack-preset-widening",
 ] as const;
 type WorkRule = (typeof WORK_RULES)[number];
 type Node = Readonly<Record<string, unknown>>;
@@ -864,6 +866,42 @@ function publicationReadiness(node: Node, path: string): Violation[] {
   return out;
 }
 
+/** A manifest's compatibility range and common defaults path belong to opposite pack kinds. */
+function packManifestKind(node: Node, path: string): Violation[] {
+  const { kind, contents } = node;
+  if (typeof node.packId !== "string" || !isRecord(contents) || (kind !== "core" && kind !== "work_type")) return [];
+  const out: Violation[] = [];
+  if ((node.requiresCorePack !== undefined) !== (kind === "work_type")) {
+    out.push({
+      rule: "pack-manifest-kind",
+      path: `${path}/requiresCorePack`,
+      what: "requiresCorePack must be present on work_type packs only",
+    });
+  }
+  if ((contents.commonDefaults !== undefined) !== (kind === "core")) {
+    out.push({
+      rule: "pack-manifest-kind",
+      path: `${path}/contents/commonDefaults`,
+      what: "commonDefaults must be present on core packs only",
+    });
+  }
+  return out;
+}
+
+/** Only the standard preset widens relative to supervised. */
+function packPresetWidening(node: Node, path: string): Violation[] {
+  const { presetId, widenRelativeToSupervised } = node;
+  if (typeof presetId !== "string" || typeof widenRelativeToSupervised !== "boolean") return [];
+  if (widenRelativeToSupervised === (presetId === "standard")) return [];
+  return [
+    {
+      rule: "pack-preset-widening",
+      path: `${path}/widenRelativeToSupervised`,
+      what: "widenRelativeToSupervised must be true for standard and false for every other preset",
+    },
+  ];
+}
+
 /** Every rule of this file, on one object; `meter` counts the graph rules' steps. */
 export function workRules(node: Node, path: string, meter: RuleMeter = { steps: 0 }): RuleViolation[] {
   return [
@@ -884,5 +922,7 @@ export function workRules(node: Node, path: string, meter: RuleMeter = { steps: 
     ...lineageGrantBound(node, path),
     ...publicationMapping(node, path),
     ...publicationReadiness(node, path),
+    ...packManifestKind(node, path),
+    ...packPresetWidening(node, path),
   ];
 }
