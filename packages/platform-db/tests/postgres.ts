@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
+import { aProjectPair } from "@acharapakha/factory-testkit";
 import { Client, DatabaseError } from "pg";
 import { readiness } from "../src/index.ts";
 import { type Expansion, migrationPlan } from "../src/migrate.ts";
 
-const p1 = "10000000-0000-4000-8000-000000000001";
-const p2 = "20000000-0000-4000-8000-000000000002";
+const [first, second] = aProjectPair();
+const p1 = first.turn.projectId;
+const p2 = second.turn.projectId;
 const connection = { host: "127.0.0.1", port: Number(process.env.POSTGRES_PORT), database: "factory" };
 const password = (role: string) => {
   const value = process.env[`${role.toUpperCase()}_PASSWORD`];
@@ -99,20 +101,30 @@ test("raw service SQL enforces visibility, write checks and complete references"
     await owner.end();
   });
   await owner.query("insert into public.projects values ($1),($2)", [p1, p2]);
-  for (const [project, id] of [
-    [p1, 1],
-    [p2, 2],
-  ] as const) {
+  for (const {
+    turn: { projectId: project },
+    canary: id,
+  } of [first, second]) {
     await owner.query("begin");
     await owner.query("select set_config('app.project_id',$1,true)", [project]);
     await owner.query("insert into public.attempts values ($1,1,1,1),($1,2,1,$2)", [project, id]);
     if (project === p2) await owner.query("insert into public.attempts values ($1,3,1,1)", [p2]);
     await owner.query("insert into public.protected_rows values ($1,$2)", [project, id]);
     await owner.query("commit");
+  }
+  for (const {
+    turn: { projectId: project },
+    canary: id,
+  } of [first, second]) {
     await app.query("begin");
     await app.query("select set_config('app.project_id',$1,true)", [project]);
     await app.query("insert into public.turns values ($1,1,1,1)", [project]);
     assert.deepEqual((await app.query("select * from public.visible_rows")).rows, [{ id }]);
+    const visible = (id: number) => app.query("select id from public.visible_rows where id=$1", [id]);
+    const foreignId = project === p1 ? second.canary : first.canary;
+    const missing = await visible(0);
+    assert.deepEqual(missing.rows, []);
+    assert.deepEqual((await visible(foreignId)).rows, missing.rows);
     assert.deepEqual((await app.query("select project_id from public.turns")).rows, [{ project_id: project }]);
     await app.query("commit");
   }
@@ -122,6 +134,11 @@ test("raw service SQL enforces visibility, write checks and complete references"
     assert.deepEqual((await client.query("select * from public.turns")).rows, []);
     assert.deepEqual((await client.query("select * from public.visible_rows")).rows, []);
   }
+  await worker.query("begin");
+  await worker.query("select set_config('app.project_id','',true)");
+  assert.deepEqual((await worker.query("select * from public.turns")).rows, []);
+  assert.deepEqual((await worker.query("select * from public.visible_rows")).rows, []);
+  await worker.query("rollback");
   const denied = async (sql: string, code: string, project?: string) => {
     await worker.query("begin");
     if (project) await worker.query("select set_config('app.project_id',$1,true)", [project]);

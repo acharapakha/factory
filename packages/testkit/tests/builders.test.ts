@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkRules, validateFence, validateLogicalTurn, validateTurnCommit } from "@acharapakha/factory-contracts";
-import { aFence, aLogicalTurn, aTurnCommit } from "@acharapakha/factory-testkit";
+import { aFence, aLogicalTurn, aProjectPair, aTurnCommit } from "@acharapakha/factory-testkit";
 
 // Why: a test built on a builder must start from a value the contract accepts, so it fails only for its own reason.
 test("each builder's default value passes its schema and every rule", () => {
@@ -39,4 +39,14 @@ test("a builder throws on an override the contract rejects", () => {
       }),
     /staged-in-turn/,
   );
+});
+
+// Why: identical local turns with different project IDs and canaries expose a dropped project predicate.
+test("a project pair shares local IDs but has distinct project IDs and canaries", () => {
+  const [first, second] = aProjectPair();
+  assert.ok(validateLogicalTurn(first.turn));
+  assert.ok(validateLogicalTurn(second.turn));
+  assert.notEqual(first.turn.projectId, second.turn.projectId);
+  assert.notEqual(first.canary, second.canary);
+  assert.deepEqual({ ...first.turn, projectId: second.turn.projectId }, second.turn);
 });
