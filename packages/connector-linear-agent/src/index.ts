@@ -75,7 +75,10 @@ const DECLARATIONS: readonly WorkSourceEffectDeclaration[] = [
 ];
 
 /** Creates a work source bound to one workspace and its allowed teams. */
-export function linearAgentWorkSource(options: LinearAgentOptions): WorkSource & { dispose(): Promise<void> } {
+export function linearAgentWorkSource(given: LinearAgentOptions): WorkSource & { dispose(): Promise<void> } {
+  // Everything a caller hands in is copied once at the entry, so changing it later changes nothing here.
+  const { now = Date.now, run = runAgentProcess, ...settings } = given;
+  const options = structuredClone(settings);
   const { organization, allowedTeamIds } = options;
   if (options.instanceId === "") throw new Error("linearAgentWorkSource: instanceId is empty");
   if (![organization.id, organization.slug, options.agent.plugin, options.agent.server].every((v) => ID.test(v))) {
@@ -84,8 +87,7 @@ export function linearAgentWorkSource(options: LinearAgentOptions): WorkSource &
   if (allowedTeamIds.length < 1 || allowedTeamIds.length > 10 || !allowedTeamIds.every((team) => ID.test(team))) {
     throw new Error("linearAgentWorkSource: between 1 and 10 team IDs are needed");
   }
-  const now = options.now ?? Date.now;
-  const agent = linearAgent(options.agent, options.timeoutMs ?? 60_000, now, options.run ?? runAgentProcess);
+  const agent = linearAgent(options.agent, options.timeoutMs ?? 60_000, now, run);
   const reader = ticketReader(agent, options);
   const writer = ticketWriter(agent, reader);
 
@@ -136,7 +138,7 @@ export function linearAgentWorkSource(options: LinearAgentOptions): WorkSource &
 
     render(destination, payload, labels) {
       try {
-        return { ok: true, value: render(destination, payload, labels) };
+        return { ok: true, value: render(...structuredClone([destination, payload, labels] as const)) };
       } catch (error) {
         if (error instanceof Fault) return { ok: false, error: error.error };
         throw error;
@@ -167,10 +169,11 @@ export function linearAgentWorkSource(options: LinearAgentOptions): WorkSource &
         return { teamVisibility, audience, integrations: "unknown", checkedAtMs: now() };
       }),
 
-    getIssue: (ref) => attempt(() => reader.readIssue(ref)),
+    getIssue: (ref) => attempt(async () => reader.readIssue(structuredClone(ref))),
 
-    listIssues: (query) =>
+    listIssues: (given) =>
       attempt(async () => {
+        const query = structuredClone(given);
         const teams = (query.teamIds ?? allowedTeamIds).map(reader.requireTeam);
         const { projectId, stateIds, markerPrefix, limit } = query;
         if (limit !== undefined && !(Number.isSafeInteger(limit) && limit >= 1 && limit <= 50)) {
@@ -210,7 +213,8 @@ export function linearAgentWorkSource(options: LinearAgentOptions): WorkSource &
 
     authenticateWebhook: noWebhooks,
     resolveWebhookScope: noWebhooks,
-    pollChanges: (cursor) => attempt(() => pollChanges(agent, reader, allowedTeamIds, now, cursor)),
+    pollChanges: (cursor) =>
+      attempt(async () => pollChanges(agent, reader, allowedTeamIds, now, structuredClone(cursor))),
 
     createIssue: ({ rendered, clientIssueId }) =>
       attempt(async () => writer.createIssue(approved(rendered, "create_issue"), clientIssueId)),
@@ -219,7 +223,7 @@ export function linearAgentWorkSource(options: LinearAgentOptions): WorkSource &
     createComment: ({ rendered }) => attempt(async () => writer.createComment(approved(rendered, "comment"))),
     createBlockingRelation: ({ issueId, relatedIssueId, clientRelationId }) =>
       attempt(() => writer.createRelation(issueId, relatedIssueId, clientRelationId)),
-    probe: (query) => attempt(() => probe(reader, allowedTeamIds, now, query)),
+    probe: (query) => attempt(async () => probe(reader, allowedTeamIds, now, structuredClone(query))),
 
     dispose: () => agent.dispose(),
   };

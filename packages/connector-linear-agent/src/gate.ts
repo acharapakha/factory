@@ -1,6 +1,6 @@
 // Decides about each tool call before it runs. Claude Code starts this file as a hook, with the tool's name, the
-// digest of its arguments and a file that does not exist yet. The first exact call creates the file and passes;
-// every other call is refused. Whatever goes wrong here is a refusal too.
+// digest of its arguments and a file that does not exist yet. The first exact call creates the file and is allowed.
+// Nothing else allows a call, so without this file's word, or when anything goes wrong here, it is refused.
 
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -22,18 +22,21 @@ export function canonical(value: unknown): string {
 }
 export const digest = (args: unknown): string => createHash("sha256").update(canonical(args)).digest("hex");
 
-/** Throws unless this is the first call of the one tool with the exact arguments. */
-export function admit(hookInput: string, tool: string, expected: string, onceFile: string): void {
+const ALLOW = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" } };
+
+/** Returns the permission for the first call of the one tool with the exact arguments, and throws for any other. */
+function admit(hookInput: string, tool: string, expected: string, onceFile: string): string {
   const call: { tool_name?: unknown; tool_input?: unknown } = JSON.parse(hookInput);
-  if (call.tool_name === LOADER) return;
+  if (call.tool_name === LOADER) return "";
   if (call.tool_name !== tool || digest(call.tool_input) !== expected) throw new Error("this is not the given call");
   writeFileSync(onceFile, "", { flag: "wx" });
+  return JSON.stringify(ALLOW);
 }
 
 if (import.meta.main) {
   try {
     const [tool = "", expected = "", onceFile = ""] = process.argv.slice(2);
-    admit(await text(process.stdin), tool, expected, onceFile);
+    process.stdout.write(admit(await text(process.stdin), tool, expected, onceFile));
   } catch {
     process.stderr.write("Refused: only the one given call may run, once. Stop now.");
     process.exitCode = REFUSED;

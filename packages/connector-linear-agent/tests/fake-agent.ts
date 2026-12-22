@@ -312,7 +312,7 @@ export class FakeLinear {
 
   readonly run = async (command: AgentCommand): Promise<AgentReply> => {
     this.commands.push(command);
-    const allowed = command.args[command.args.indexOf("--allowedTools") + 1] ?? "";
+    const allowed = /^Load the tool ([^,]+),/.exec(command.input)?.[1] ?? "";
     const tool = allowed.slice(TOOL_PREFIX.length);
     const args: Json = JSON.parse(command.input.slice(command.input.indexOf("\n{") + 1));
     const write = WRITE_TOOLS.includes(tool);
@@ -373,15 +373,16 @@ export class FakeLinear {
   };
 }
 
-/** Runs the hook of the command as Claude Code does. Without `real`, it only leaves the trace of a passed call. */
+/** Allows only what the command's rules or its hook allow, as Claude Code does. Without `real` the hook is not run. */
 function passes(command: AgentCommand, { tool, args }: Call, real: boolean): boolean {
   const settings = obj(JSON.parse(command.args[command.args.indexOf("--settings") + 1] ?? "{}"));
-  if (settings.hooks === undefined) return true;
+  if (settings.hooks === undefined) return command.args.includes("--allowedTools");
   const hook = obj(arr(obj(arr(obj(settings.hooks).PreToolUse)[0]).hooks)[0]);
   const hookArgs = arr(hook.args).map(text);
   if (real) {
     const input = JSON.stringify({ tool_name: TOOL_PREFIX + tool, tool_input: args });
-    return spawnSync(text(hook.command), hookArgs, { input }).status === 0;
+    const { status, stdout } = spawnSync(text(hook.command), hookArgs, { input, encoding: "utf8" });
+    return status === 0 && stdout.includes('"permissionDecision":"allow"');
   }
   writeFileSync(hookArgs.at(-1) ?? "", "");
   return true;

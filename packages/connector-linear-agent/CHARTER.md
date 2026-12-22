@@ -33,9 +33,9 @@ Implements the `work-source` port without a Linear app or key. Each call starts 
 ## What the agent can do
 
 - It starts in a new empty folder, with a fixed environment and without settings files, skills, project instructions or other integrations. Its only built-in tool loads tool descriptions.
-- Each process may use exactly one Linear tool. Everything else is denied without a prompt. A write process has one write tool and no read tool. The process that confirms the write has one read tool.
-- **The gate** (`src/gate.ts`) checks every call before it runs. It is a Claude Code hook that is passed only to this process. It knows the tool's name and a digest of the exact arguments. The first exact call creates a file in the call's own folder and passes. A second call, another tool or a changed argument is refused, and so is every call when the gate itself fails.
-- A call whose gate did not run is a failure. A read goes before every write, so a Claude Code version without this kind of hook never gets to write. It needs 2.1.295 or later.
+- Each process may use exactly one Linear tool. Everything else is denied without a prompt. A write process is for one write tool and no read tool. The process that confirms the write is for one read tool.
+- **The gate** (`src/gate.ts`) checks every call before it runs. It is a Claude Code hook that is passed only to this process. It knows the tool's name and a digest of the exact arguments. The first exact call creates a file in the call's own folder and is allowed. A second call, another tool or a changed argument is refused.
+- Only the gate allows a Linear call; no permission rule does. If the gate is skipped or fails, the call is denied. A read goes before every write, so where the gate does not work, no write is even tried. It needs Claude Code 2.1.295 or later.
 - The task is fixed text and one line of JSON on stdin.
 - The connector uses the tool's own result from the event stream, never the model's words. The stream must hold one start, one exact call, its result and one successful end, in that order. A result with a wrong, extra, missing or cut field, or a page that does not match its own counts, is a failure.
 - Hooks inside the named plugin cannot be switched off. If one starts during a session, the call fails; another `PreToolUse` hook is not noticed. Name only a plugin that you trust.
@@ -44,13 +44,14 @@ Implements the `work-source` port without a Linear app or key. Each call starts 
 
 Look, write once, look again in a separate process. If the wanted state is already there, nothing is sent. Anything unclear after the write is `ambiguous_uncertain`, and the write is not repeated. `probe` finds out what happened.
 
-- Writes to the same ticket, or with the same target and marker, wait for each other inside one connector. Two processes do not see each other: there the factory's own effect record prevents a second dispatch.
+- Writes to the same ticket, or with the same target and marker, wait for each other inside one connector. Two processes do not see each other: there the factory's own effect record prevents a second dispatch. Equal requests that are under way at the same time share one run and its outcome, also an unclear one.
 - A new ticket or comment needs a marker, or a lost one could not be found again.
-- Linear's answer to the write must name the object that the second look finds.
+- Linear's answer to the write must name the ID of the object that the second look finds. Answers in which Linear contradicts itself are not searched for: the two tickets of a relation that disagree about it, or a wrong title or key beside the right ID.
 - Texts are compared as parsed Markdown, so escapes, list signs and empty lines do not count, and code does.
 - Linear keeps the hidden marker of a comment unchanged, on its own last line. For descriptions this is not proven yet. If Linear changed it there, creating a ticket would stay ambiguous; the `plain` format uses a visible marker.
 - This connector has not made a real write yet.
 - Text that is both untrusted and sensitive is refused if it holds HTML, an image, a link outside the allowed hosts, or anything that the parser and Linear might read differently. With the plain fallback only its words are kept.
+- A search for a marker stops when a ticket comes twice or a given total changes. Linear's lists give no total today, so a ticket that Linear leaves out of a list is not noticed.
 
 ## What it cannot give
 

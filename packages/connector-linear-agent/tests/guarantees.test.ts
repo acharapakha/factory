@@ -86,7 +86,24 @@ describe("the gate in front of every call", () => {
     assert.equal(fake.mutations, 0);
   });
 
-  // Why: Claude Code obeys only the exit code of the real script.
+  // Why: a hook that is skipped just for the write must leave the agent without any permission.
+  test("a write whose gate is skipped is not permitted", async () => {
+    const { fake, source, issue, comment } = open();
+    const ungated = linearAgentWorkSource({
+      ...agentOptions(fake),
+      run: (command) => {
+        const args = command.args.map((arg) =>
+          command.input.includes("PostComment") && arg.includes("PreToolUse") ? "{}" : arg,
+        );
+        return fake.run({ ...command, args });
+      },
+    });
+    const rendered = value(render(source, comment()));
+    assert.equal(errorKind(await ungated.createComment({ rendered })), "ambiguous_uncertain");
+    assert.equal(issue.comments.length, 0);
+  });
+
+  // Why: Claude Code obeys only the exit code and the decision of the real script.
   test("the script passes the exact call once, in any key order, and refuses all else", async () => {
     const { fake, source, issue } = open();
     value(await source.getIssue({ kind: "id", id: issue.id }));
@@ -162,6 +179,100 @@ describe("what a write may rely on", () => {
     assert.equal(fake.relations.length, 1);
   });
 
+  // Why: a second look of the same request, just after an unclear first one, would post again.
+  test("equal requests at the same time share an unclear outcome", async () => {
+    const { fake, source, issue, comment } = open();
+    fake.tamper = ({ tool, answer }) => {
+      if (isWrite(tool) || fake.mutations === 0) return {};
+      const copy = JSON.parse(JSON.stringify(answer));
+      for (const entity of copy.entities) {
+        entity.comments = { page: { offset: 0, count: 0, totalCount: 0, hasMore: false }, items: [] };
+      }
+      return { answer: copy };
+    };
+    const rendered = value(render(source, comment()));
+    const both = await Promise.all([source.createComment({ rendered }), source.createComment({ rendered })]);
+    assert.deepEqual(both.map(errorKind), ["ambiguous_uncertain", "ambiguous_uncertain"]);
+    assert.equal(issue.comments.length, 1);
+  });
+
+  // Why: a reply under the ID of the marked comment would take its place, and the comment would be posted again.
+  test("a reply that repeats a comment's ID stops the write", async () => {
+    const { fake, source, issue, comment } = open();
+    const marked = fake.addComment(issue.id, "Note\n\n<!-- factory:key=k -->");
+    const [first] = issue.comments;
+    assert.ok(first !== undefined);
+    const { replies: _none, ...reply } = first;
+    fake.addComment(issue.id, "Thread", { replies: [{ ...reply, id: marked, body: "Other" }] });
+    const rendered = value(render(source, comment()));
+    assert.equal(errorKind(await source.createComment({ rendered })), "ambiguous_uncertain");
+    assert.equal(fake.mutations, 0);
+  });
+
+  // Why: a total that shrinks between pages can hide the ticket that was already made.
+  test("a list that changes while it is searched stops the write", async () => {
+    const { fake, source } = open();
+    for (let i = 0; i < 11; i += 1) fake.addIssue({ teamId: TEAM, title: `T${i}`, description: `factory:key=k${i}` });
+    fake.addIssue({ teamId: TEAM, title: "New", description: "<!-- factory:key=k -->" });
+    fake.tamper = ({ answer }) => {
+      const copy = JSON.parse(JSON.stringify(answer));
+      if (copy.issues === undefined) return {};
+      if (copy.page.offset > 0) copy.issues.pop();
+      copy.page = { ...copy.page, count: copy.issues.length, totalCount: copy.page.offset > 0 ? 11 : 12 };
+      return { answer: copy };
+    };
+    const create = { kind: "create_issue", teamId: TEAM, title: "New", description: "", markerKey: "k" } as const;
+    const rendered = value(render(source, create));
+    assert.equal(errorKind(await source.createIssue({ rendered })), "ambiguous_uncertain");
+    assert.equal(fake.mutations, 0);
+  });
+
+  // Why: Linear may escape any sign in a key, and a search for the unescaped key misses the ticket.
+  test("a ticket is found by its marker however the key is escaped", async () => {
+    const { fake, source } = open();
+    const made = fake.addIssue({ teamId: TEAM, title: "New", description: "[factory:key=k\\.1\\-a]" });
+    const create = { kind: "create_issue", teamId: TEAM, title: "New", description: "", markerKey: "k.1-a" } as const;
+    const rendered = value(render(source, create, CLEAN, { format: "plain" }));
+    assert.equal(value(await source.createIssue({ rendered })).issueId, made.id);
+  });
+
+  // Why: an array that the caller extends later would let a write under way reach another team.
+  test("the allowed teams are fixed when the connector is made", async () => {
+    const fake = new FakeLinear();
+    const allowedTeamIds = [TEAM];
+    const source = linearAgentWorkSource({ ...agentOptions(fake), allowedTeamIds });
+    const foreign = fake.addIssue({ teamId: TEAM_2, title: "Foreign" });
+    const started = `${TEAM_2.slice(-2)}-started`;
+    const pending = source.updateIssueStatus({ issueId: foreign.id, stateId: started });
+    allowedTeamIds.push(TEAM_2);
+    assert.equal(errorKind(await pending), "not_found");
+  });
+
+  // Why: a query that changes while the ticket is read would confirm another request than the one asked about.
+  test("a probe answers the query as it was asked", async () => {
+    const { source, issue } = open();
+    const query = { kind: "issue_state" as const, issueId: issue.id, expectedStateId: `${TEAM.slice(-2)}-started` };
+    const probed = source.probe(query);
+    query.expectedStateId = issue.stateId;
+    assert.equal(value(await probed).variant, "present_conflicting");
+  });
+
+  // Why: with one marker in the text and another in the fields, the comment is never found and is posted again.
+  test("a payload is read once", () => {
+    const { source, issue } = open();
+    const keys = ["first", "later", "later"];
+    const payload = {
+      kind: "comment" as const,
+      issueId: issue.id,
+      body: "Note",
+      get markerKey() {
+        return keys.shift() ?? "last";
+      },
+    };
+    const { renderedFields } = value(render(source, payload));
+    assert.ok(renderedFields.kind === "comment" && renderedFields.body.includes(`key=${renderedFields.markerKey} `));
+  });
+
   // Why: a page that leaves the marked comment out reads as "not written yet", and the write is repeated.
   test("an incomplete or repeated page stops the write before it is sent", async () => {
     for (const change of [
@@ -191,6 +302,11 @@ describe("what a write may rely on", () => {
     const expectedRendered = value(render(source, payload));
     const mapped = await source.probe({ kind: "issue", mappedExternalId: foreign.id, expectedRendered });
     assert.equal(value(mapped).variant, "present_conflicting");
+    // The team of the expected ticket limits the search as if it had been named.
+    const own = fake.addIssue({ teamId: TEAM, title: "New", description: text });
+    const probed = value(await source.probe({ kind: "issue", markerKey: "k", expectedRendered }));
+    assert.deepEqual([probed.variant, "targetId" in probed && probed.targetId], ["present_matching", own.id]);
+    fake.issues.delete(own.id);
     fake.ignoreTeams = true;
     const receipt = value(await source.createIssue({ rendered: expectedRendered }));
     assert.equal(receipt.teamId, TEAM);
@@ -251,6 +367,8 @@ describe("how text is judged", () => {
       "[x][ref]\n\n[ref]: https://outside.example/",
       "[x](https://ok.example.outside.example/)",
       "[x](https://ok.example\\@outside.example/)",
+      "[x](https://ok.example&#46;outside.example/)",
+      "[x](https:ok.example/)",
       "| a |\n| - |\n| https://outside.example |",
       "www.outside.example",
       "a <b>bold</b> word",
@@ -258,6 +376,9 @@ describe("how text is judged", () => {
       "a \u0000 b",
     ]) {
       assert.equal(errorKind(render(source, comment(text), GUARDED, strict)), "unsafe_content", text);
+    }
+    for (const url of ["https://ok.example?x=1", "https://OK.example/path", "https://ok.example:443/a"]) {
+      assert.equal(errorKind(render(source, comment(`[doc](${url}) ${url}`), GUARDED, strict)), "success", url);
     }
     const fine = "# Plan\n\n- **one** [doc](https://ok.example/doc)\n- `a.b` and https://ok.example/x, 1 < 2";
     assert.equal(bodyOf(render(source, comment(fine), GUARDED, strict)), `${fine}\n\n<!-- factory:key=k -->`);
@@ -291,6 +412,15 @@ describe("how text is judged", () => {
     assert.equal(await update("```\na\n\nb\n```", "```\na\nb\n```"), 1);
     assert.equal(await update("[a](https://x.example/1)", "[a](https://x.example/2)"), 1);
     assert.equal(await update("![a](https://x.example/1)", "![a](https://x.example/2)"), 1);
+  });
+
+  // Why: Linear escapes signs of a visible marker, and then the parser no longer reads it as the same text.
+  test("an escaped marker still confirms its comment", async () => {
+    const { fake, source, comment } = open();
+    fake.store = (text) => text.replace(/[[\]_]/g, "\\$&");
+    const rendered = value(render(source, comment("Note", "_k_"), CLEAN, { format: "plain" }));
+    const receipt = value(await source.createComment({ rendered }));
+    assert.equal(value(await source.createComment({ rendered })).commentId, receipt.commentId);
   });
 
   // Why: an unknown name comes from outside, and errors go into logs.

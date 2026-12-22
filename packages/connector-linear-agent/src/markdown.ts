@@ -7,7 +7,10 @@ import { Lexer, lexer, type Token, type Tokens, walkTokens } from "marked";
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 /** The start of a tag, image, link or address in text where the parser found none. */
 const UNCLEAR = /<[^\s=]|!\[|\]\(|\]\[|\/\//;
-const SCHEME = "https://";
+/** An address that every reader takes apart in the same way. */
+const PLAIN_URL = /^https:\/\/[^/\\\s<>][^\\\s<>]*$/i;
+/** A last line that is a marker, once its escapes are gone. */
+const MARKER_LINE = /^(<!-- factory:key=\S+ -->|\[factory:key=\S+\])$/;
 
 const isLink = (token: Token): token is Tokens.Link => token.type === "link";
 const isList = (token: Token): token is Tokens.List => token.type === "list";
@@ -16,9 +19,7 @@ const childrenOf = (token: Token): Token[] | undefined => ("tokens" in token ? t
 const textOf = (token: Token): string => ("text" in token && typeof token.text === "string" ? token.text : token.raw);
 
 const linkAllowed = (url: string, hosts: readonly string[] | undefined): boolean =>
-  hosts === undefined
-    ? url.startsWith(SCHEME)
-    : hosts.some((host) => url === SCHEME + host || url.startsWith(`${SCHEME}${host}/`));
+  PLAIN_URL.test(url) && URL.canParse(url) && (hosts === undefined || hosts.includes(new URL(url).hostname));
 
 /** Whether the text has no HTML, image, control character or link outside the allowed hosts, and nothing unclear. */
 export function isSafe(text: string, hosts: readonly string[] | undefined): boolean {
@@ -28,7 +29,7 @@ export function isSafe(text: string, hosts: readonly string[] | undefined): bool
     else if (isLink(token)) safe &&= linkAllowed(token.href, hosts);
     else if (childrenOf(token) === undefined && !isList(token) && !isTable(token)) {
       // The text of an allowed bare link is the link itself.
-      const rest = linkAllowed(token.raw, hosts) ? token.raw.slice(SCHEME.length) : token.raw;
+      const rest = linkAllowed(token.raw, hosts) ? token.raw.slice("https://".length) : token.raw;
       safe &&= !UNCLEAR.test(rest);
     }
   });
@@ -86,8 +87,17 @@ function outline(tokens: readonly Token[]): readonly unknown[] {
   return out;
 }
 
-export const sameText = (one: string, other: string): boolean =>
-  JSON.stringify(outline(lexer(one.trim()))) === JSON.stringify(outline(lexer(other.trim())));
+/** The marker is no Markdown of the author, so it is compared by itself. */
+function meaning(text: string): string {
+  const lines = text.trim().split("\n");
+  const last = (lines.at(-1) ?? "").replaceAll("\\", "");
+  const marked = MARKER_LINE.test(last);
+  return JSON.stringify([
+    marked ? last : null,
+    outline(lexer((marked ? lines.slice(0, -1) : lines).join("\n").trim())),
+  ]);
+}
+export const sameText = (one: string, other: string): boolean => meaning(one) === meaning(other);
 
 /** Looks in the raw text without escapes: a marker that is spelled oddly must still be found. */
 export function hasMarker(text: string, key: string): boolean {

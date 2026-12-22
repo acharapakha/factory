@@ -39,7 +39,7 @@ export async function probe(
       const wanted = query.expectedRendered && approved(query.expectedRendered, "create_issue");
       const teamId = query.teamId ?? wanted?.teamId;
       if (wanted !== undefined && wanted.teamId !== teamId) throw invalid("expectedRendered", "is for another team");
-      const teams = query.teamId === undefined ? allowedTeamIds : [reader.requireTeam(query.teamId)];
+      const teams = teamId === undefined ? allowedTeamIds : [reader.requireTeam(teamId)];
       let found: readonly WorkSourceIssue[];
       if (query.mappedExternalId !== undefined) {
         found = [await reader.readIssue({ kind: "id", id: query.mappedExternalId })];

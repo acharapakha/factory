@@ -101,20 +101,21 @@ export function ticketReader(agent: LinearAgent, { instanceId, organization, all
   /** Reads the pages that follow `first`, and puts replies next to the comments they answer. */
   async function allComments(issueId: string, first: RawComments): Promise<readonly WorkSourceComment[]> {
     const found = new Map<string, WorkSourceComment>();
-    const threads = new Set<string>();
+    let threads = 0;
     let current = first;
     for (let pages = 1; ; pages += 1) {
       const { page, items } = current;
-      if (page.offset !== threads.size || page.totalCount !== first.page.totalCount)
-        throw malformed("wrong comment page");
+      if (page.offset !== threads || page.totalCount !== first.page.totalCount) throw malformed("wrong comment page");
       for (const raw of items) {
-        if (threads.has(raw.id)) throw malformed("a comment came twice");
-        threads.add(raw.id);
-        for (const item of [raw, ...raw.replies]) found.set(item.id, toComment(issueId, item));
+        threads += 1;
+        for (const item of [raw, ...raw.replies]) {
+          if (found.has(item.id)) throw malformed("a comment came twice");
+          found.set(item.id, toComment(issueId, item));
+        }
       }
       if (!page.hasMore) return [...found.values()];
       if (pages === MAX_PAGES || items.length === 0) throw malformed("too many comments");
-      current = await readComments(issueId, threads.size);
+      current = await readComments(issueId, threads);
     }
   }
 
@@ -251,21 +252,23 @@ export function ticketReader(agent: LinearAgent, { instanceId, organization, all
     const { issues, page } = decodeIssuePage(await agent.read("ListIssues", args));
     const next = nextSkip(page, issues.length, skip);
     const wanted = issues.filter((item) => inScope(item) && teams.includes(item.team.id));
-    return { issues: await Promise.all(wanted.map(toIssue)), next };
+    return { issues: await Promise.all(wanted.map(toIssue)), next, total: page.totalCount };
   }
 
   const markerFilter = (prefix: string): Arguments => ({
-    // Linear may store `_` as `\_`, so only the part before it is searched; the exact match is made here.
-    description: { $contains: `factory:key=${prefix.split("_")[0]}` },
+    // Linear may store `_` as `\_`, so only the part before any sign is searched; the exact match is made here.
+    description: { $contains: `factory:key=${prefix.split(/[^A-Za-z0-9]/)[0]}` },
   });
 
   async function findByMarker(key: string, teams: readonly string[]): Promise<readonly WorkSourceIssue[]> {
     const read = new Map<string, WorkSourceIssue>();
+    const totals = new Set<number | undefined>();
     let next: string | null = "0";
     for (let pages = 0; next !== null; pages += 1) {
       if (pages === MAX_PAGES) throw malformed("too many tickets with this marker");
       const page = await issuePage(teams, markerFilter(key), Number(next), true);
       if (page.issues.some((issue) => read.has(issue.id))) throw malformed("a ticket came twice");
+      if (totals.add(page.total).size > 1) throw malformed("the list changed while it was read");
       for (const issue of page.issues) read.set(issue.id, issue);
       next = page.next;
     }

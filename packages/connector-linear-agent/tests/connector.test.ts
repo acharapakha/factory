@@ -36,7 +36,9 @@ function value<T>(result: WorkSourceResult<T>): T {
 }
 const errorKind = (result: WorkSourceResult<unknown>) => (result.ok ? "success" : result.error.kind);
 
-const allowed = (args: readonly string[]) => args.slice(args.indexOf("--allowedTools") + 1);
+/** The tool that the command's gate lets through. */
+const gated = ({ args }: { readonly args: readonly string[] }): string =>
+  JSON.parse(args[args.indexOf("--settings") + 1] ?? "").hooks.PreToolUse[0].hooks[0].args[1];
 
 describe("what the agent may do", () => {
   // Why: everything the owner has on the machine is reachable for an agent that starts with one flag missing.
@@ -73,8 +75,8 @@ describe("what the agent may do", () => {
       "--system-prompt",
       "You make one Linear tool call and stop.",
     ]);
-    assert.equal(command.args[at + 2], "--allowedTools");
-    assert.equal(command.args.length, at + 4);
+    // No rule allows a tool: only the gate can.
+    assert.equal(command.args.length, at + 2);
     const { hooks, ...limits } = JSON.parse(command.args[at + 1] ?? "");
     assert.deepEqual(limits, { allowedMcpServers: [{ serverUrl: "https://mcp.linear.app/mcp" }] });
     assert.deepEqual(Object.keys(hooks), ["PreToolUse"]);
@@ -134,9 +136,9 @@ describe("what the agent may do", () => {
     for (const write of writes) {
       const before = fake.commands.length;
       assert.equal(errorKind(await write()), "success");
-      const tools = fake.commands.slice(before).map(({ args }) => allowed(args));
-      assert.ok(tools.every((list) => list.length === 1 && list[0]?.startsWith(TOOL_PREFIX)));
-      const written = tools.map(([tool]) => WRITE_TOOLS.includes(tool?.slice(TOOL_PREFIX.length) ?? ""));
+      const tools = fake.commands.slice(before).map(gated);
+      assert.ok(tools.every((tool) => tool.startsWith(TOOL_PREFIX)));
+      const written = tools.map((tool) => WRITE_TOOLS.includes(tool.slice(TOOL_PREFIX.length)));
       // One look before, one write, one look after.
       assert.deepEqual(written, [false, true, false]);
     }
@@ -154,7 +156,7 @@ describe("what the agent may do", () => {
       ),
     );
     value(await source.createComment({ rendered: comment }));
-    const write = fake.commands.find(({ args }) => allowed(args)[0] === `${TOOL_PREFIX}PostComment`);
+    const write = fake.commands.find((command) => gated(command) === `${TOOL_PREFIX}PostComment`);
     assert.ok(write !== undefined);
     assert.ok(!write.args.join(" ").includes("Ignore"));
     const [fixed, data, ...rest] = write.input.split("\n");
@@ -224,6 +226,10 @@ describe("how an answer is judged", () => {
     type: "user",
     message: { content: [{ type: "tool_result", tool_use_id, content: "{}" }] },
   });
+  const asImage = (event: Json): Json =>
+    JSON.parse(JSON.stringify(event), (key, item) =>
+      key === "content" && typeof item === "string" ? [{ type: "image", text: item }] : item,
+    );
   const wrong: readonly [string, Tamper, string][] = [
     ["an extra field", edit('"trashed":false', '"trashed":false,"note":"x"'), "malformed_payload"],
     ["a missing field", edit('"trashed":false,', ""), "malformed_payload"],
@@ -263,6 +269,8 @@ describe("how an answer is judged", () => {
       stream((all) => [...all.slice(0, 5), use("server_tool_use"), ...all.slice(5)]),
       "malformed_payload",
     ],
+    ["a result that is not text", stream((all) => all.map(asImage)), "malformed_payload"],
+    ["an unclear error mark", edited('"tool_use_id":"t1"', '"tool_use_id":"t1","is_error":"true"'), "unavailable"],
     [
       "a second call",
       stream((all) => [...all.slice(0, 5), use("tool_use"), result("t2"), ...all.slice(5)]),

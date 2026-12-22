@@ -65,7 +65,10 @@ export function checkSurroundings(events: readonly Fields[], { prefix, serverNam
 function resultText(content: unknown): string {
   if (typeof content === "string") return content;
   return list(content)
-    .map((part) => (isRecord(part) && typeof part.text === "string" ? part.text : ""))
+    .map((part) => {
+      if (isRecord(part) && part.type === "text" && typeof part.text === "string") return part.text;
+      throw malformed("Linear's result is not text");
+    })
     .join("");
 }
 
@@ -113,6 +116,7 @@ export function answerOf(events: readonly Fields[], { name, args }: Expected): s
   if (phase !== "ended") throw unavailable("the agent did not finish its task");
   if (waiting.size > 0) throw malformed("a call has no result");
   if (answer === undefined) throw unavailable("the agent did not call Linear");
-  if (answer.is_error === true) throw unavailable("Linear or the agent's permissions refused the call");
+  if (answer.is_error !== undefined && answer.is_error !== false)
+    throw unavailable("Linear or the agent's permissions refused the call");
   return resultText(answer.content);
 }

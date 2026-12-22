@@ -81,7 +81,7 @@ export function linearAgent(settings: AgentSettings, timeoutMs: number, now: () 
     const onceFile = join(cwd, "called");
     const reply = await run({
       file: settings.executable,
-      args: [...fixedArgs, "--settings", settingsJson(name, args, onceFile), "--allowedTools", name],
+      args: [...fixedArgs, "--settings", settingsJson(name, args, onceFile)],
       env: agentEnv(),
       cwd,
       input:

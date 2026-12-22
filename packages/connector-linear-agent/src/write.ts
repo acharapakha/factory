@@ -10,6 +10,7 @@ import {
 import type { Arguments, LinearAgent, WriteTool } from "./agent.ts";
 import { decodeWrittenComment, decodeWrittenIssue } from "./answers.ts";
 import { Fault, invalid, notFound, unsupported } from "./fault.ts";
+import { canonical } from "./gate.ts";
 import { hasMarker, sameText } from "./markdown.ts";
 import { id, type TicketReader } from "./tickets.ts";
 
@@ -60,6 +61,17 @@ interface Step<T, S> {
   readonly dispatch: (seen: S) => readonly [WriteTool, Arguments];
   /** Whether Linear's answer to the write names what the second look found. */
   readonly names: (answer: unknown, receipt: T) => boolean;
+}
+
+/** Gives equal requests that are under way at the same time one run and one outcome, also an unclear one. */
+function shared<A extends readonly unknown[], T>(work: (...args: A) => Promise<T>): (...args: A) => Promise<T> {
+  const running = new Map<string, Promise<T>>();
+  return (...args) => {
+    const key = canonical(args);
+    const run = running.get(key) ?? work(...args).finally(() => running.delete(key));
+    running.set(key, run);
+    return run;
+  };
 }
 
 export function ticketWriter(agent: LinearAgent, reader: TicketReader) {
@@ -147,7 +159,7 @@ export function ticketWriter(agent: LinearAgent, reader: TicketReader) {
     });
 
   return {
-    async createIssue(fields: RenderedCreateIssueFields, clientIssueId?: string) {
+    createIssue: shared(async (fields: RenderedCreateIssueFields, clientIssueId?: string) => {
       noClientId(clientIssueId, "clientIssueId");
       const team = reader.requireTeam(fields.teamId);
       const marker = requireMarker(fields.markerKey);
@@ -179,18 +191,19 @@ export function ticketWriter(agent: LinearAgent, reader: TicketReader) {
           },
         ],
       });
-    },
+    }),
 
-    async updateIssue({ kind: _kind, issueId, markerKey: _marker, ...wanted }: RenderedUpdateIssueFields) {
+    updateIssue: shared(async ({ kind: _kind, issueId, markerKey: _marker, ...wanted }: RenderedUpdateIssueFields) => {
       if (Object.keys(wanted).length === 0) throw invalid("rendered", "changes nothing");
       for (const label of wanted.labelIds ?? []) id(label, "labelIds");
       return changeIssue("updateIssue", issueId, wanted);
-    },
+    }),
 
-    updateIssueStatus: async (issueId: string, stateId: string) =>
+    updateIssueStatus: shared(async (issueId: string, stateId: string) =>
       changeIssue("updateIssueStatus", issueId, { stateId: id(stateId, "stateId") }),
+    ),
 
-    async createComment(fields: RenderedCommentFields) {
+    createComment: shared(async (fields: RenderedCommentFields) => {
       const marker = requireMarker(fields.markerKey);
       const issueId = id(fields.issueId, "issueId");
       return writeOnce({
@@ -213,9 +226,9 @@ export function ticketWriter(agent: LinearAgent, reader: TicketReader) {
         },
         dispatch: () => ["PostComment", { body: fields.body, target: { type: "Issue", id: issueId } }],
       });
-    },
+    }),
 
-    async createRelation(issueId: string, relatedIssueId: string, clientRelationId?: string) {
+    createRelation: shared(async (issueId: string, relatedIssueId: string, clientRelationId?: string) => {
       const targets = [id(issueId, "issueId"), id(relatedIssueId, "relatedIssueId")];
       if (issueId === relatedIssueId) throw invalid("relatedIssueId", "is the same ticket");
       noClientId(clientRelationId, "clientRelationId");
@@ -234,6 +247,6 @@ export function ticketWriter(agent: LinearAgent, reader: TicketReader) {
         },
         dispatch: () => ["UpdateIssue", { issue: { id: issueId }, issueRelations: [{ isBlocking: relatedIssueId }] }],
       });
-    },
+    }),
   };
 }
