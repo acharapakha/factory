@@ -15,18 +15,20 @@
 # - machine_settable: false for every policy key, which then never has max_layer: machine.
 # - widen_gate: none | t3 | t3_citation.
 # - apply: ordered keys (min, restrict) give { tighten, loosen }; union_deny gives { tighten } (entries
-#   are never removed); unordered keys give one apply point.
+#   are never removed); unordered keys give one apply point, or { at, when: [{ key, equals, at }] } when
+#   the point depends on another key's value.
 # - widenable: a policy key that a project may widen through policy.widen.{ruleId}.
 # - min_layer: optional floor; only layers from min_layer up to max_layer may set the key.
-# - pending: a proposed key, not yet confirmed; documentation only, nothing reads it.
+# - pending: a proposed key, not yet approved: checked like any other, but not published in the
+#   generated contracts.
 
 params:
   provider: { members: [claude, codex, agy] }
-  id: { pattern: "[a-z][a-z0-9_-]{0,63}" }
-  kind: { pattern: "[a-z][a-z0-9_-]{0,63}" }
-  role: { pattern: "[a-z][a-z0-9_-]{0,63}" }
-  ruleId: { pattern: "[a-z][a-z0-9_-]{0,63}" }
-  edge: { pattern: "[a-z][a-z0-9_-]{0,63}" }
+  id: { pattern: "(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63}" }
+  kind: { pattern: "(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63}" }
+  role: { pattern: "(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63}" }
+  ruleId: { pattern: "(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63}" }
+  edge: { pattern: "(?!(?:constructor|prototype)(?![a-z0-9_-]))[a-z][a-z0-9_-]{0,63}" }
 
 constraints:
   - { key: channel.staging_retention, at_least: contracts.retry_horizon }
@@ -40,7 +42,7 @@ keys:
     max_layer: project
     machine_settable: true
     widen_gate: none
-    apply: next_stage
+    apply: { at: next_stage, when: [{ key: runtime.resolve_at, equals: session, at: next_session }] }
   - key: project.skills.source
     group: releases
     type: { ref: urn:factory:common:Id:1 }

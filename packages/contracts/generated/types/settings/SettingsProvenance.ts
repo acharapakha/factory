@@ -124,6 +124,4 @@ export interface SettingsProvenance {
   "auth.allow_token_in_sandbox.agy": SettingsKeyProvenance;
   "decide.hosted.enabled": SettingsKeyProvenance;
   "policy.widen.{ruleId}": { [key: string]: SettingsKeyProvenance };
-  "contracts.retry_horizon": SettingsKeyProvenance;
-  "channel.staging_retention": SettingsKeyProvenance;
 }

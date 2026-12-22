@@ -1,0 +1,11 @@
+params: {}
+keys:
+  - key: a.b
+    group: capacity
+    type: boolean
+    default: false
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: { at: next_stage, when: [{ key: a.missing, equals: session, at: next_session }] }

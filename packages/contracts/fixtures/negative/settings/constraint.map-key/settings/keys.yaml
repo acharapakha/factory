@@ -1,5 +1,5 @@
 params:
-  id: { pattern: "[a-z]+" }
+  id: { pattern: "x[0-9]+" }
 constraints:
   - { key: "a.hold.{id}", at_least: a.horizon }
 keys:

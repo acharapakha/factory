@@ -12,3 +12,4 @@ export {
   type RuleName,
   type RuleViolation,
 } from "./rules.ts";
+export { settingsApplyPoint } from "./settings.ts";

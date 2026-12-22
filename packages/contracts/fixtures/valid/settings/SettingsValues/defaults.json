@@ -180,8 +180,6 @@
     "auth.allow_token_in_sandbox.codex": false,
     "auth.allow_token_in_sandbox.agy": false,
     "decide.hosted.enabled": false,
-    "policy.widen.{ruleId}": {},
-    "contracts.retry_horizon": "7d",
-    "channel.staging_retention": "30d"
+    "policy.widen.{ruleId}": {}
   }
 }

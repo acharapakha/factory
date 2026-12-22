@@ -1,0 +1,10 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "project.bindings.{role}": {
+      "constructor": {
+        "chain": ["claude"]
+      }
+    }
+  }
+}

@@ -138,6 +138,4 @@ export interface SettingsValues {
   "auth.allow_token_in_sandbox.agy": boolean;
   "decide.hosted.enabled": boolean;
   "policy.widen.{ruleId}": { [key: string]: PolicyWidenDelta };
-  "contracts.retry_horizon": Duration;
-  "channel.staging_retention": Duration;
 }

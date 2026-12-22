@@ -121,6 +121,4 @@ export type SettingsKey =
   | "auth.allow_token_in_sandbox.codex"
   | "auth.allow_token_in_sandbox.agy"
   | "decide.hosted.enabled"
-  | "policy.widen.{ruleId}"
-  | "contracts.retry_horizon"
-  | "channel.staging_retention";
+  | "policy.widen.{ruleId}";

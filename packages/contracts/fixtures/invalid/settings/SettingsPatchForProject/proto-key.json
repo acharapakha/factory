@@ -1,0 +1,6 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "__proto__": { "research.sensitive_web": "allow" }
+  }
+}

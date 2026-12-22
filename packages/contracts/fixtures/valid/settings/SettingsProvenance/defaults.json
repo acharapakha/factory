@@ -742,18 +742,6 @@
       "mergeRule": "override",
       "widenGate": "t3_citation"
     },
-    "policy.widen.{ruleId}": {},
-    "contracts.retry_horizon": {
-      "layer": "defaults",
-      "revision": 0,
-      "mergeRule": "override",
-      "widenGate": "none"
-    },
-    "channel.staging_retention": {
-      "layer": "defaults",
-      "revision": 0,
-      "mergeRule": "override",
-      "widenGate": "none"
-    }
+    "policy.widen.{ruleId}": {}
   }
 }

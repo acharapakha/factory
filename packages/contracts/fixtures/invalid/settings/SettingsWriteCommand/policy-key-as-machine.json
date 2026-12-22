@@ -1,0 +1,13 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "commandId": "cmd-1",
+    "layer": "machine",
+    "scopeId": "p-1",
+    "expectedRevision": 3,
+    "patch": {
+      "policy.hard_deny": []
+    },
+    "stepUpProof": "stepup-1"
+  }
+}

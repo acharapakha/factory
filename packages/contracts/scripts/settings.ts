@@ -50,7 +50,15 @@ interface Fields {
 }
 type Point = (typeof APPLY_POINTS)[number];
 type Points = Point | readonly Point[];
-type Apply = Point | { readonly tighten: Points; readonly loosen?: Points };
+interface Condition {
+  readonly key: string;
+  readonly equals: string;
+  readonly at: Point;
+}
+type Apply =
+  | Point
+  | { readonly at: Point; readonly when: readonly Condition[] }
+  | { readonly tighten: Points; readonly loosen?: Points };
 
 interface KeyEntry {
   readonly key: string;
@@ -109,6 +117,17 @@ function finding(rule: string, what: string, fix: string): Finding {
   return { check: "settings", rule, file: KEYS_FILE, what, fix };
 }
 
+/** Names a map key must never take: Object.prototype's own members, and prototype. */
+const RESERVED = [...Object.getOwnPropertyNames(Object.prototype), "prototype"];
+
+function matchesWhole(pattern: string, name: string): boolean {
+  try {
+    return new RegExp(`^(?:${pattern})$`, "u").test(name);
+  } catch {
+    return false; // pattern-invalid reports it
+  }
+}
+
 /** Expands closed params; reports unknown params and a mix of closed and open ones. */
 function resolveKeys(catalogue: Catalogue, out: Finding[]): Resolved[] {
   const resolved: Resolved[] = [];
@@ -122,6 +141,19 @@ function resolveKeys(catalogue: Catalogue, out: Finding[]): Resolved[] {
           "template-params",
           `${entry.key} uses ${unknown.map((n) => `{${n}}`).join(", ")}, which params does not declare`,
           "Declare the param under params, or fix its name",
+        ),
+      );
+      continue;
+    }
+    const reserved = params.flatMap((p, i) =>
+      p !== undefined && "pattern" in p && RESERVED.some((r) => matchesWhole(p.pattern, r)) ? [names[i]] : [],
+    );
+    if (reserved.length > 0) {
+      out.push(
+        finding(
+          "template-params",
+          `${entry.key}: the pattern of {${reserved.join("}, {")}} admits an Object.prototype name, which a map lookup would confuse with an inherited member`,
+          "Exclude the reserved names with a lookahead, e.g. (?!(?:constructor|prototype)(?![a-z0-9_-]))",
         ),
       );
       continue;
@@ -332,7 +364,7 @@ function checkEntry(e: KeyEntry, catalogue: Catalogue, out: Finding[]): void {
   const ordered = e.merge === "min" || e.merge === "restrict";
   const apply = e.apply;
   const fits =
-    typeof apply === "string"
+    typeof apply === "string" || "at" in apply
       ? !ordered && e.merge !== "union_deny"
       : e.merge === "union_deny"
         ? apply.loosen === undefined
@@ -342,7 +374,7 @@ function checkEntry(e: KeyEntry, catalogue: Catalogue, out: Finding[]): void {
       finding(
         "apply-kind",
         `${e.key} (merge ${e.merge}) declares apply that does not match its kind`,
-        "min and restrict take { tighten, loosen }; union_deny takes { tighten }; override and set_union_minus_deny take one apply point",
+        "min and restrict take { tighten, loosen }; union_deny takes { tighten }; override and set_union_minus_deny take one apply point, or { at, when }",
       ),
     );
   }
@@ -523,8 +555,9 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
   const patchTs = (k: Resolved, im: Imports): string =>
     `${im.local("SettingsValues")}[${lit(k.name)}]${k.mapKey === undefined ? "" : `[${tsMapKey(k.arity)}]`} | null`;
   const patchValue = (k: Resolved): JsonObject => nullable(schemaOf(k.entry.type));
-  // SettingsPatch is a type only: on the wire a patch is always one layer's (SettingsWriteCommand), and a
-  // schema of its own would add another copy of every key's check to the generated validators.
+  // Each key's patch check is written once, in SettingsPatch; a layer's patch refers to it and only
+  // limits which keys may appear. Seven inline copies of every check would make the validator module
+  // several times larger.
   const anyLayer = record(
     "SettingsPatch",
     "A change to settings at any layer: each key optional, null unsets it at that layer. On the wire a patch is always one layer's: SettingsPatchFor<L>.",
@@ -533,6 +566,7 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
     patchTs,
     false,
   );
+  out.push({ ...anyLayer, module: PATCH_MODULE });
   for (const layer of WRITABLE) {
     const members = keys.filter(
       (k) =>
@@ -540,15 +574,18 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
         rank(k.entry.min_layer ?? "machine") <= rank(layer) &&
         (layer !== "machine" || k.entry.machine_settable),
     );
+    const r = record(
+      patchName(layer),
+      `A change to the ${layer} layer: only keys whose max_layer is ${layer} or above (and min_layer, if set, at or below)${layer === "machine" ? ", and no policy key" : ""}; null unsets a key.`,
+      members,
+      () => ({}),
+      patchTs,
+      false,
+    );
+    const { properties: _checkedBySettingsPatch, additionalProperties: _closed, ...head } = r.schema;
     out.push({
-      ...record(
-        patchName(layer),
-        `A change to the ${layer} layer: only keys whose max_layer is ${layer} or above (and min_layer, if set, at or below)${layer === "machine" ? ", and no policy key" : ""}; null unsets a key.`,
-        members,
-        keyed(patchValue),
-        patchTs,
-        false,
-      ),
+      ...r,
+      schema: { ...head, $ref: urn("SettingsPatch"), propertyNames: { enum: members.map((k) => k.name) } },
       module: PATCH_MODULE,
     });
   }
@@ -662,10 +699,14 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
   const metaOf = (k: Resolved): string => {
     const a = k.entry.apply;
     const pts = (p: Points): string => `[${pointsOf(p).map(lit).join(", ")}]`;
+    const when = (cs: readonly Condition[]): string =>
+      `[${cs.map((c) => `{ key: ${lit(c.key)}, equals: ${lit(c.equals)}, at: ${lit(c.at)} }`).join(", ")}]`;
     const apply =
       typeof a === "string"
         ? `{ at: ${lit(a)} }`
-        : `{ tighten: ${pts(a.tighten)}${a.loosen === undefined ? "" : `, loosen: ${pts(a.loosen)}`} }`;
+        : "at" in a
+          ? `{ at: ${lit(a.at)}, when: ${when(a.when)} }`
+          : `{ tighten: ${pts(a.tighten)}${a.loosen === undefined ? "" : `, loosen: ${pts(a.loosen)}`} }`;
     return (
       `  ${lit(k.name)}: { merge: ${lit(k.entry.merge)}, maxLayer: ${lit(k.entry.max_layer)}, ` +
       (k.entry.min_layer === undefined ? "" : `minLayer: ${lit(k.entry.min_layer)}, `) +
@@ -705,7 +746,11 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
     "  /** Ordered keys apply a tightening and a loosening at their own points; union_deny only tightens. */\n" +
     "  readonly apply:\n" +
     "    | { readonly tighten: readonly SettingsApplyPoint[]; readonly loosen?: readonly SettingsApplyPoint[] }\n" +
-    "    | { readonly at: SettingsApplyPoint };\n" +
+    "    | {\n" +
+    "        readonly at: SettingsApplyPoint;\n" +
+    "        /** The first condition whose key holds `equals` replaces `at` with its own point. */\n" +
+    "        readonly when?: readonly { readonly key: SettingsKey; readonly equals: string; readonly at: SettingsApplyPoint }[];\n" +
+    "      };\n" +
     "}\n\n" +
     "/** The catalogue's attributes of every key. */\n" +
     `export const settingsKeyMeta = {\n${keys.map(metaOf).join("")}} as const satisfies { readonly [K in SettingsKey]: SettingsKeyMeta };\n\n` +
@@ -715,10 +760,7 @@ function emit(keys: readonly Resolved[], catalogue: Catalogue): { schemas: Emitt
       .join("")}] as const satisfies readonly { readonly key: SettingsKey; readonly atLeast: SettingsKey }[];\n`;
   return {
     schemas: out,
-    files: new Map([
-      ["settings/keys.ts", meta],
-      ["types/settings/SettingsPatch.ts", anyLayer.ts],
-    ]),
+    files: new Map([["settings/keys.ts", meta]]),
   };
 }
 
@@ -797,6 +839,24 @@ export function loadSettings(root: string, published: readonly Authored[]): Sett
   }
 
   const byName = new Map(keys.map((k) => [k.name, k]));
+  for (const k of keys) {
+    const a = k.entry.apply;
+    if (typeof a === "string" || !("at" in a)) continue;
+    for (const c of a.when) {
+      const on = byName.get(c.key);
+      const t = on?.entry.type;
+      const members = t !== undefined && typeof t === "object" && "enum" in t ? t.enum : undefined;
+      if (on === undefined || on.mapKey !== undefined || on.entry.pending === true || !members?.includes(c.equals)) {
+        out.push(
+          finding(
+            "apply-condition",
+            `${k.name} applies at ${c.at} when ${c.key} is ${c.equals}, but that is not a value of a fixed, published enum key`,
+            "Name a fixed enum key of the catalogue and one of its members",
+          ),
+        );
+      }
+    }
+  }
   for (const c of catalogue.constraints ?? []) {
     const [a, b] = [byName.get(c.key), byName.get(c.at_least)];
     const [ma, mb] = [durationMs(a?.default), durationMs(b?.default)];
@@ -835,7 +895,13 @@ export function loadSettings(root: string, published: readonly Authored[]): Sett
     return { ...EMPTY, findings: [none] };
   }
 
-  const { schemas, files } = emit(keys, catalogue);
+  // A pending key is checked above but not published: it is not a contract until approved.
+  const approved = keys.filter((k) => k.entry.pending !== true);
+  const pendingNames = new Set(keys.filter((k) => k.entry.pending === true).map((k) => k.name));
+  const { schemas, files } = emit(approved, {
+    ...catalogue,
+    constraints: (catalogue.constraints ?? []).filter((c) => !pendingNames.has(c.key) && !pendingNames.has(c.at_least)),
+  });
   const authored: Authored[] = schemas.map((s) => ({
     file: KEYS_FILE,
     family: "settings",

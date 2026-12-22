@@ -1,4 +1,5 @@
 import type { ErrorObject } from "ajv";
+import type { SettingsPatch } from "../types/settings/SettingsPatch.ts";
 import type { SettingsPatchForMachine } from "../types/settings/SettingsPatchForMachine.ts";
 import type { SettingsPatchForProject } from "../types/settings/SettingsPatchForProject.ts";
 import type { SettingsPatchForRole } from "../types/settings/SettingsPatchForRole.ts";
@@ -14,6 +15,7 @@ interface Validator<T> {
   errors?: ErrorObject[] | null;
 }
 
+export declare const validateSettingsPatch: Validator<SettingsPatch>;
 export declare const validateSettingsPatchForMachine: Validator<SettingsPatchForMachine>;
 export declare const validateSettingsPatchForProject: Validator<SettingsPatchForProject>;
 export declare const validateSettingsPatchForRole: Validator<SettingsPatchForRole>;

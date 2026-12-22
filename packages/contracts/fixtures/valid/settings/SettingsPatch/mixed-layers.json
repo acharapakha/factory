@@ -1,0 +1,7 @@
+{
+  "value": {
+    "machine.parallelism.max_sessions": 20,
+    "policy.cache_max_age": "20s",
+    "leases.max_wait_hold": null
+  }
+}

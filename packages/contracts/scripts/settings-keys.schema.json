@@ -89,6 +89,29 @@
           "oneOf": [
             { "$ref": "#/$defs/point" },
             {
+              "description": "One apply point, replaced by the first condition whose key holds the given value",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["at", "when"],
+              "properties": {
+                "at": { "$ref": "#/$defs/point" },
+                "when": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["key", "equals", "at"],
+                    "properties": {
+                      "key": { "type": "string" },
+                      "equals": { "type": "string" },
+                      "at": { "$ref": "#/$defs/point" }
+                    }
+                  }
+                }
+              }
+            },
+            {
               "type": "object",
               "additionalProperties": false,
               "required": ["tighten"],

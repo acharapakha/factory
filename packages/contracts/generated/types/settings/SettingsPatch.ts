@@ -130,6 +130,4 @@ export interface SettingsPatch {
   "auth.allow_token_in_sandbox.agy"?: SettingsValues["auth.allow_token_in_sandbox.agy"] | null;
   "decide.hosted.enabled"?: SettingsValues["decide.hosted.enabled"] | null;
   "policy.widen.{ruleId}"?: { [key: string]: SettingsValues["policy.widen.{ruleId}"][string] | null };
-  "contracts.retry_horizon"?: SettingsValues["contracts.retry_horizon"] | null;
-  "channel.staging_retention"?: SettingsValues["channel.staging_retention"] | null;
 }

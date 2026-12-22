@@ -1,0 +1,8 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "constructor": {
+      "research.sensitive_web": "deny"
+    }
+  }
+}

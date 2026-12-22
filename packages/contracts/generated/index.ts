@@ -64,6 +64,7 @@ export type { SettingsApplyPoint } from "./types/settings/SettingsApplyPoint.ts"
 export type { SettingsKey } from "./types/settings/SettingsKey.ts";
 export type { SettingsKeyProvenance } from "./types/settings/SettingsKeyProvenance.ts";
 export type { SettingsLayer } from "./types/settings/SettingsLayer.ts";
+export type { SettingsPatch } from "./types/settings/SettingsPatch.ts";
 export type { SettingsPatchForMachine } from "./types/settings/SettingsPatchForMachine.ts";
 export type { SettingsPatchForProject } from "./types/settings/SettingsPatchForProject.ts";
 export type { SettingsPatchForRole } from "./types/settings/SettingsPatchForRole.ts";
@@ -160,6 +161,7 @@ export {
   validateSettingsValues,
 } from "./validators/settings.js";
 export {
+  validateSettingsPatch,
   validateSettingsPatchForMachine,
   validateSettingsPatchForProject,
   validateSettingsPatchForRole,

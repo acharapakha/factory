@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import {
@@ -14,6 +14,7 @@ import {
   type SettingsPatchForProject,
   type SettingsPatchForStage,
   type SettingsPatchForUser,
+  settingsApplyPoint,
   settingsKeyMeta,
   validatePolicyWidenDelta,
   validateSettingsPatchForMachine,
@@ -51,6 +52,7 @@ function rules(root: string): { code: number | null; rules: string[] } {
 test("each settings rule fails its own fixture and nothing else", () => {
   const dirs = readdirSync(NEGATIVE).sort();
   assert.deepEqual([...new Set(dirs.map((d) => d.split(".")[0]))].sort(), [
+    "apply-condition",
     "apply-kind",
     "constraint",
     "default-form",
@@ -141,4 +143,31 @@ test("the key metadata carries the design's gates and apply points", () => {
   assert.equal(settingsKeyMeta["policy.widen.{ruleId}"].machineSettable, false);
   assert.equal(settingsKeyMeta["policy.widen.{ruleId}"].minLayer, "project");
   assert.equal(settingsKeyMeta["auth.allow_token_in_sandbox.claude"].widenGate, "t3_citation");
+});
+
+// Why: a key proposed but not yet approved must not become a contract that producers can send or
+// consumers must handle; the catalogue still checks it.
+test("a pending key is checked but not published", () => {
+  assert.equal(Object.hasOwn(settingsKeyMeta, "contracts.retry_horizon"), false);
+  // @ts-expect-error contracts.retry_horizon is pending, so no patch accepts it
+  const pending: SettingsPatchForMachine = { "contracts.retry_horizon": "7d" };
+  assert.deepEqual(pending, rejected("SettingsPatchForMachine", "pending-key"));
+});
+
+// Why: project.skills.follow takes effect at the next stage, or at the next session when runtimes
+// resolve per session; a consumer that always waits for the stage applies it late.
+test("a conditional apply point follows the value it depends on", () => {
+  assert.equal(settingsApplyPoint("project.skills.follow", { "runtime.resolve_at": "stage" }), "next_stage");
+  assert.equal(settingsApplyPoint("project.skills.follow", { "runtime.resolve_at": "session" }), "next_session");
+  assert.equal(settingsApplyPoint("runtime.resolve_at", { "runtime.resolve_at": "session" }), "new_items");
+  // Ordered keys apply a tightening and a loosening at different points, so they have no single point.
+  assert.equal(settingsApplyPoint("policy.cache_max_age", { "runtime.resolve_at": "stage" }), undefined);
+});
+
+// Why: Biome skips a file over 1 MiB, so an oversized validator module goes unformatted and unlinted.
+test("each settings validator module stays under 1 MiB", () => {
+  for (const module of ["settings.js", "settings-patch.js"]) {
+    const size = statSync(join(PACKAGE, "generated", "validators", module)).size;
+    assert.ok(size < 1024 * 1024, `${module} is ${size} bytes`);
+  }
 });

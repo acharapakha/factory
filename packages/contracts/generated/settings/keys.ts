@@ -82,7 +82,15 @@ export interface SettingsKeyMeta {
   /** Ordered keys apply a tightening and a loosening at their own points; union_deny only tightens. */
   readonly apply:
     | { readonly tighten: readonly SettingsApplyPoint[]; readonly loosen?: readonly SettingsApplyPoint[] }
-    | { readonly at: SettingsApplyPoint };
+    | {
+        readonly at: SettingsApplyPoint;
+        /** The first condition whose key holds `equals` replaces `at` with its own point. */
+        readonly when?: readonly {
+          readonly key: SettingsKey;
+          readonly equals: string;
+          readonly at: SettingsApplyPoint;
+        }[];
+      };
 }
 
 /** The catalogue's attributes of every key. */
@@ -92,7 +100,7 @@ export const settingsKeyMeta = {
     maxLayer: "project",
     widenGate: "none",
     machineSettable: true,
-    apply: { at: "next_stage" },
+    apply: { at: "next_stage", when: [{ key: "runtime.resolve_at", equals: "session", at: "next_session" }] },
   },
   "project.skills.source": {
     merge: "override",
@@ -928,23 +936,10 @@ export const settingsKeyMeta = {
     machineSettable: false,
     apply: { at: "next_session" },
   },
-  "contracts.retry_horizon": {
-    merge: "override",
-    maxLayer: "machine",
-    widenGate: "none",
-    machineSettable: true,
-    apply: { at: "next_dispatch" },
-  },
-  "channel.staging_retention": {
-    merge: "override",
-    maxLayer: "machine",
-    widenGate: "none",
-    machineSettable: true,
-    apply: { at: "next_dispatch" },
-  },
 } as const satisfies { readonly [K in SettingsKey]: SettingsKeyMeta };
 
 /** Cross-key constraints: the value of `key` is never shorter than the value of `atLeast`. */
-export const settingsConstraints = [
-  { key: "channel.staging_retention", atLeast: "contracts.retry_horizon" },
-] as const satisfies readonly { readonly key: SettingsKey; readonly atLeast: SettingsKey }[];
+export const settingsConstraints = [] as const satisfies readonly {
+  readonly key: SettingsKey;
+  readonly atLeast: SettingsKey;
+}[];

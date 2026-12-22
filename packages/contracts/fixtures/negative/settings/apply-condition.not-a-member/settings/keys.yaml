@@ -1,0 +1,20 @@
+params: {}
+keys:
+  - key: a.mode
+    group: capacity
+    type: { enum: [stage, session] }
+    default: stage
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: new_items
+  - key: a.b
+    group: capacity
+    type: boolean
+    default: false
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: { at: next_stage, when: [{ key: a.mode, equals: never, at: next_session }] }
