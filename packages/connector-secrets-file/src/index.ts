@@ -58,6 +58,8 @@ const ok = <T>(value: T): Outcome<T> => ({ ok: true, value });
 const fail = (error: SecretStoreError): Outcome<never> => ({ ok: false, error });
 const insecure = (path: string, reason: string): Outcome<never> => fail({ kind: "insecure", path, reason });
 
+/** A leading dot keeps it outside the name grammar: never listed, never a secret's file. */
+const temporaryName = (): string => `.tmp-${randomBytes(12).toString("hex")}`;
 const octal = (mode: number): string => `0${(mode & 0o777).toString(8).padStart(3, "0")}`;
 const codeOf = (error: unknown): string | undefined =>
   error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
@@ -111,6 +113,18 @@ export function fileSecretStore(options: FileSecretStoreOptions): SecretStore {
     }
   }
 
+  /**
+   * Folder creation runs one call at a time per store, so no call of this store sees a folder
+   * between its mkdir and its chmod. Another process creating the same folder under a umask that
+   * strips owner bits can still see it early; that call is refused as `insecure`, never served.
+   */
+  let creating: Promise<unknown> = Promise.resolve();
+  function creatingFolders(segments: readonly string[], uid: number): Promise<Outcome<boolean>> {
+    const run = creating.then(() => checkFolders(segments, true, uid));
+    creating = run.catch(() => undefined);
+    return run;
+  }
+
   /** Checks each folder of `segments` below the root; creates missing ones when `create`. */
   async function checkFolders(segments: readonly string[], create: boolean, uid: number): Promise<Outcome<boolean>> {
     for (let depth = 1; depth <= segments.length; depth += 1) {
@@ -126,9 +140,14 @@ export function fileSecretStore(options: FileSecretStoreOptions): SecretStore {
           await mkdir(path, { mode: DIR_MODE });
           // mkdir applies the umask; the mode must be exact.
           await chmod(path, DIR_MODE);
-          stats = await lstat(path);
         } catch (made) {
-          return ioError(null, made);
+          // Another process made it first: it is checked below like any folder.
+          if (codeOf(made) !== "EEXIST") return ioError(null, made);
+        }
+        try {
+          stats = await lstat(path);
+        } catch (after) {
+          return ioError(null, after);
         }
       }
       const checked = checkStats(stats, relative, "dir", uid);
@@ -168,7 +187,7 @@ export function fileSecretStore(options: FileSecretStoreOptions): SecretStore {
     } catch (error) {
       return ioError(name, error);
     } finally {
-      await handle.close();
+      await handle.close().catch(() => undefined);
     }
   }
 
@@ -177,7 +196,7 @@ export function fileSecretStore(options: FileSecretStoreOptions): SecretStore {
     if (!parsed.ok) return parsed;
     const uid = await checkRoot();
     if (!uid.ok) return uid;
-    const folders = await checkFolders(parsed.value.folders, true, uid.value);
+    const folders = await creatingFolders(parsed.value.folders, uid.value);
     if (!folders.ok) return folders;
     const target = join(root, name);
     try {
@@ -187,9 +206,8 @@ export function fileSecretStore(options: FileSecretStoreOptions): SecretStore {
     } catch (error) {
       if (codeOf(error) !== "ENOENT") return ioError(name, error);
     }
-    // A leading dot keeps it outside the name grammar: never listed, never a name's file.
     const folder = join(root, ...parsed.value.folders);
-    const temporary = join(folder, `.tmp-${randomBytes(12).toString("hex")}`);
+    const temporary = join(folder, temporaryName());
     const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
     try {
       const handle = await open(
@@ -211,12 +229,13 @@ export function fileSecretStore(options: FileSecretStoreOptions): SecretStore {
       return ioError(name, error);
     }
     try {
-      // The rename itself is durable once the folder is synced.
+      // The rename itself is durable once the folder is synced. A failure here is still `io`,
+      // though the new value is in place: the port promises old-or-new after any failure.
       const dir = await open(folder, constants.O_RDONLY);
       try {
         await dir.sync();
       } finally {
-        await dir.close();
+        await dir.close().catch(() => undefined);
       }
     } catch (error) {
       return ioError(name, error);

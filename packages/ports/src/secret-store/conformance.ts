@@ -142,9 +142,10 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
       const store = await fresh();
       const size = 256 * 1024;
       const candidates = Array.from({ length: 8 }, (_, index) => new Uint8Array(size).fill(index + 1));
-      const results = await Promise.all(candidates.map((candidate) => store.put("race", candidate)));
+      // A nested name whose folders do not exist yet: their creation races too.
+      const results = await Promise.all(candidates.map((candidate) => store.put("race/a/b", candidate)));
       for (const result of results) value(result);
-      const stored = value(await store.get("race")).reveal();
+      const stored = value(await store.get("race/a/b")).reveal();
       assert.equal(stored.length, size);
       const first = stored[0];
       assert.ok(first !== undefined && first >= 1 && first <= candidates.length);
@@ -152,7 +153,31 @@ export function secretStoreConformance(label: string, open: () => Promise<Confor
         stored.every((byte) => byte === first),
         "the stored value mixes writers",
       );
-      assert.deepEqual(value(await store.list()), ["race"]);
+      assert.deepEqual(value(await store.list()), ["race/a/b"]);
+    });
+
+    // Why: a reader racing a writer (the proxy reading a token while it is refreshed) must get a whole value, old or new.
+    test("a get during a put sees the old value or the new one, never part of either", async () => {
+      const store = await fresh();
+      const size = 1024 * 1024;
+      const older = new Uint8Array(size).fill(1);
+      const newer = new Uint8Array(size).fill(2);
+      value(await store.put("token", older));
+      let writing = true;
+      const writer = (async () => {
+        for (let round = 0; round < 10; round += 1) value(await store.put("token", round % 2 === 0 ? newer : older));
+        writing = false;
+      })();
+      const seen: number[] = [];
+      while (writing) {
+        const read = value(await store.get("token")).reveal();
+        assert.equal(read.length, size, "a get saw a partial value");
+        const first = read[0];
+        assert.ok((first === 1 || first === 2) && read.every((byte) => byte === first), "a get saw a mixed value");
+        seen.push(first);
+      }
+      await writer;
+      assert.ok(seen.length > 0);
     });
 
     // Why: a secret that reaches a log line, an error or a serialised object must show a placeholder, not the value.

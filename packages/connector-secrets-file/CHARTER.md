@@ -27,7 +27,8 @@ Reads and writes secrets as permission-checked local files. It implements the `s
   - the root and every folder below it must be mode 0700 and every secret file 0600, owned by `owner`;
   - a link anywhere on the path, or a file where a folder belongs (or the reverse), is refused;
   - every folder above the root must be owned by `owner` or the superuser and not writable by others, unless sticky (as `/tmp` is): otherwise another user could swap the root for a link between two checks.
-- `put` creates missing folders 0700, writes a temporary file 0600 (opened exclusively, never through a link) beside the target, syncs it, and renames it over the target, so concurrent calls end with one complete file. Temporary names start with a dot and are never listed.
+- `put` creates missing folders 0700, writes a temporary file 0600 (opened exclusively, never through a link) beside the target, syncs it, and renames it over the target, so concurrent calls end with one complete file. Temporary names start with a dot and are never listed; a crash can leave one behind (0600, never read), for the operator to remove. A folder is created one call at a time per store and made exactly 0700 before any call of the store uses it.
+- Only mode bits and owners are checked: access control lists are out of scope; the operator provisions the root without them.
 - `get` opens without following links and checks the opened file, so the checks hold for what is read.
 - Errors are the port's error union and carry names, relative paths and system error codes, never a value. The connector writes no logs.
 - Platforms without POSIX modes and owners fail every call as `unsupported`.

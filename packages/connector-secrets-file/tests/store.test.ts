@@ -60,7 +60,9 @@ describe("connector-secrets-file", () => {
     // A umask that strips owner bits: modes must be exact anyway.
     const umask = process.umask(0o277);
     try {
-      await Promise.all([1, 2, 3].map((n) => store.put("provider/claude/main", `value-${n}`)));
+      // Concurrent, and the folders do not exist yet: every call must still succeed.
+      for (const result of await Promise.all([1, 2, 3].map((n) => store.put("provider/claude/main", `value-${n}`))))
+        succeeded(result);
     } finally {
       process.umask(umask);
     }
@@ -99,6 +101,7 @@ describe("connector-secrets-file", () => {
   });
 
   // Why: files owned by another user may have been planted or be readable by them; only the service user's are trusted.
+  // Changing an owner needs the superuser, so this reaches the root's check; folders and files share the same check.
   test("storage owned by another user is refused", async () => {
     const dir = root();
     const uid = process.geteuid?.() ?? 0;

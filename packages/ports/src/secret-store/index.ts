@@ -54,7 +54,8 @@ export interface SecretStore {
   /**
    * Stores `value` under `name`, replacing any earlier value. Atomic: a reader, or a crash,
    * sees the old value or the new one, never a mix or a partial value. When calls race, the
-   * stored value is exactly one of theirs. A string is stored as its UTF-8 bytes.
+   * stored value is exactly one of theirs. After a failure the stored value is the old one or the
+   * new one: an `io` error does not prove nothing was stored. A string is stored as its UTF-8 bytes.
    */
   put(name: SecretName, value: Uint8Array | string): Promise<SecretStoreResult<void>>;
   /** Every stored name, sorted; never a value. */
