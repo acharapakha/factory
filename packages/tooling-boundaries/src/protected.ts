@@ -23,6 +23,11 @@ export const PROTECTED_GLOBS = [
   "packages/contracts/src/rules-pack.ts",
   "packages/pack-core/**",
   "scripts/public-text.ts",
+  "scripts/isolation.ts",
+  "scripts/isolation-reporter.ts",
+  "packages/testkit/src/isolation-manifest.ts",
+  "packages/platform-db/tests/postgres.sh",
+  "packages/platform-db/tests/postgres.ts",
   ".github/**",
   "evals/**",
 ] as const;
