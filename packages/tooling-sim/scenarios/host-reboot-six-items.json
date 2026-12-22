@@ -132,6 +132,7 @@
     {
       "i": "lease",
       "e": "reset_verified",
+      "g": { "reset_attempt_and_revocation_verified": true },
       "expect": "available"
     },
     {

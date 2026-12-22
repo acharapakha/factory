@@ -139,10 +139,12 @@ test("protected lists the changed protected paths and the generated diff, and no
     // CODEOWNERS' ** crosses dot-folders, so the summary must too.
     write(dir, ".agents/beta/CHARTER.md", "new\n");
     write(dir, "packages/tooling-boundaries/generated/biome.purity.json", '{"rules":2}\n```\n');
+    write(dir, "packages/tooling-boundaries/pending.yaml", "{}\n");
     commitAll(dir, "change");
 
     const run = boundaries("protected", "--base", base, "--root", dir);
     assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /^packages\/tooling-boundaries\/pending\.yaml$/m);
     assert.match(run.stdout, /^packages\/domain-alpha\/CHARTER\.md$/m);
     assert.match(run.stdout, /^packages\/domain-policy\/src\/index\.ts$/m);
     assert.match(run.stdout, /^packages\/pack-core\/pack\.yaml$/m);

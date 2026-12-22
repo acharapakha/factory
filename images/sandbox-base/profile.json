@@ -1,5 +1,5 @@
 {
-  "$comment": "Container profile for every sandbox image, with the per-image exceptions at the end. The container runtime translates it; images/test/sandbox.test.ts checks each image against it. {placeholders} are filled per run. Nothing here is a credential.",
+  "$comment": "Container profile for every sandbox image, with the per-image exceptions at the end. The container runtime translates it and images/test/sandbox.test.ts checks each image against it. Braced fields are filled per run. For native_isolated and token_in_sandbox_exception, nativeLoginTargets names destinations relative to the mounted home. Session provisioning copies only verified login files per run. Nothing here is a credential.",
   "version": 1,
   "user": "10001:10001",
   "readOnlyRootFilesystem": true,
@@ -33,12 +33,20 @@
   },
   "hostname": "sandbox",
   "entrypoint": "/usr/local/bin/sandbox-entry",
+  "providerLaunch": {
+    "sandbox-claude": "/usr/local/bin/claude",
+    "sandbox-codex": "/usr/local/bin/codex"
+  },
+  "nativeLoginTargets": {
+    "sandbox-codex": { "file": ".codex/auth.json" },
+    "sandbox-agy": { "directories": [".gemini/antigravity-cli", ".config/antigravity"] }
+  },
   "dockerClient": {
     "$comment": "The runtime calls the docker CLI with an empty client config (DOCKER_CONFIG) and only PATH and DOCKER_HOST in its environment, so client-side proxy settings and the parent's variables never reach a container.",
     "config": {}
   },
   "configRewrite": {
-    "$comment": "sandbox-entry restores each file under templates at the same path in $HOME before every process start, a resume included, so an agent cannot change its CLI's sandbox or permission config. Files under immutable sit on the read-only root and win over anything an agent can write: claude's managed MCP config is exclusive, its managed settings turn hooks off, and its wrapper loads no user, project or local settings file (--setting-sources \"\"). Security-relevant settings are also passed as CLI flags by the adapter.",
+    "$comment": "On base and agy, sandbox-entry restores templates under $HOME, unsets PWD and executes the command. On Claude and Codex that same helper is /usr/local/bin/sandbox-rewrite. Their sandbox-entry accepts only the providerLaunch path or its basename and runs the helper with the absolute wrapper path. Use sandbox-entry for every CLI launch and resume. The wrapper fixes web tools off and unsets PWD again. For a runner-owned Node keeper only, select sandbox-rewrite as the container entrypoint and pass the fixed node -e command as Cmd. Prefix the fixed readiness exec with sandbox-rewrite too. Never let a caller supply these commands or select the helper. Files under immutable sit on the read-only root. Claude's managed MCP config is exclusive, hooks are off and the wrapper disables user, project and local settings sources.",
     "templates": "/etc/factory/harness",
     "files": {
       "sandbox-agy": [".gemini/config/mcp_config.json", ".gemini/antigravity-cli/settings.json"],
@@ -54,11 +62,11 @@
         "/etc/claude-code/managed-settings.json",
         "/usr/local/bin/claude"
       ],
-      "sandbox-codex": []
+      "sandbox-codex": ["/usr/local/bin/codex"]
     }
   },
   "environment": {
-    "$comment": "Allowlist only; the parent environment is never inherited, since every CLI passes it through to the agent's shell. A container's environment is exactly: image (base plus its own; '*' = any value) + run + placeholders[mode][image] + runtime (set by the container runtime itself). proxy_injected uses placeholder credentials and requires the CA bundle mount. In the native modes the bundle is optional; omit all three CA variables when it is not mounted. token_in_sandbox_exception allows the native Claude token only in sandbox-claude.",
+    "$comment": "Allowlist only; the parent environment is never inherited, since every CLI passes it through to the agent's shell. A container's environment is exactly: image (base plus its own; '*' = any value) + run + credentials[mode][image] + runtime (set by the container runtime itself). proxy_injected uses placeholder credentials and requires the CA bundle mount. In the native modes the bundle is optional; omit all three CA variables when it is not mounted. token_in_sandbox_exception allows the native Claude token only in sandbox-claude.",
     "image": {
       "sandbox-agy": {
         "AGY_CLI_DISABLE_AUTO_UPDATE": "true"
@@ -84,7 +92,7 @@
       "FACTORY_GATEWAY_URL": "{gatewayUrl}",
       "FACTORY_RUN_TOKEN": "{runToken}"
     },
-    "placeholders": {
+    "credentials": {
       "native_isolated": {
         "sandbox-base": [],
         "sandbox-agy": [],

@@ -39,7 +39,7 @@ export function createClient(options: ClientOptions) {
       return request("/versions", "GET", 200, validateVersionsResponse, call);
     },
     async getWorkContext(id: string, depth: WorkContext["depth"], call?: CallOptions) {
-      if (!Number.isInteger(depth) || depth < 0 || depth > 16) throw new TypeError("Invalid request");
+      if (!["summary", "decisions", "full"].includes(depth)) throw new TypeError("Invalid request");
 
       return request(
         `/v1/projects/${segment(projectId)}/work/${segment(id)}/context?depth=${depth}`,
