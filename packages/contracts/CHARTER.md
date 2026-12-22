@@ -62,4 +62,4 @@ What crosses every boundary of the factory: JSON Schema 2020-12 shapes, the Open
 
 ## State
 
-Each declaration moves `draft → published → deprecated → retired` under the compatibility rules; the lifecycle is checked in CI, not at runtime.
+Each declaration moves `draft → published → deprecated → (internal_only →) historical_only → retired` under the compatibility rules; the lifecycle is checked in CI, not at runtime. The machine is `machines/contract_lifecycle.machine.json`, with its generated table in `src/machines/` (`sim gen`).

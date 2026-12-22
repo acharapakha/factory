@@ -1,0 +1,19 @@
+{
+  "description": "Outbox row, wake kind",
+  "initial": "pending",
+  "states": ["pending", "published"],
+  "final": ["published"],
+  "events": ["relay_published", "stale"],
+  "transitions": [
+    {
+      "from": "pending",
+      "event": "relay_published",
+      "to": "published"
+    },
+    {
+      "from": "pending",
+      "event": "stale",
+      "to": "pending"
+    }
+  ]
+}

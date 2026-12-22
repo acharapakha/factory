@@ -1,0 +1,34 @@
+{
+  "description": "Outbox row, dispatch kind",
+  "initial": "pending",
+  "states": ["pending", "delivered", "dead"],
+  "final": ["delivered", "dead"],
+  "events": ["relay_delivered", "duplicate_rejected", "contract_validation_failed", "stale", "target_rejected"],
+  "transitions": [
+    {
+      "from": "pending",
+      "event": "relay_delivered",
+      "to": "delivered"
+    },
+    {
+      "from": "pending",
+      "event": "duplicate_rejected",
+      "to": "delivered"
+    },
+    {
+      "from": "pending",
+      "event": "contract_validation_failed",
+      "to": "dead"
+    },
+    {
+      "from": "pending",
+      "event": "stale",
+      "to": "pending"
+    },
+    {
+      "from": "pending",
+      "event": "target_rejected",
+      "to": "delivered"
+    }
+  ]
+}

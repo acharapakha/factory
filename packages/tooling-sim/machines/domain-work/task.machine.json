@@ -1,0 +1,248 @@
+{
+  "description": "Task (assignment)",
+  "initial": "pending",
+  "states": [
+    "pending",
+    "ready",
+    "running",
+    "waiting_capacity",
+    "waiting_lease",
+    "waiting_answer",
+    "waiting_approval",
+    "waiting_human_step",
+    "waiting_linked_item",
+    "waiting_quota",
+    "waiting_credential",
+    "done",
+    "failed",
+    "cancelled"
+  ],
+  "final": ["done", "failed", "cancelled"],
+  "events": [
+    "deps_satisfied",
+    "run_started",
+    "slot_unavailable",
+    "lease_queued",
+    "ask_sent",
+    "approval_opened",
+    "human_step_opened",
+    "spawn_edge_taken",
+    "binding_exhausted",
+    "no_credential",
+    "slots_granted",
+    "lease_granted",
+    "answer",
+    "no_answer",
+    "approved",
+    "denied",
+    "expired",
+    "human_step_done",
+    "human_step_cancelled",
+    "linked_resumed",
+    "quota_reset",
+    "failover_decided",
+    "credential_provided",
+    "result_accepted",
+    "failed_after_retries",
+    "task_cancelled",
+    "linked_superseded",
+    "linked_ended_unresolved"
+  ],
+  "transitions": [
+    {
+      "from": "pending",
+      "event": "deps_satisfied",
+      "to": "ready"
+    },
+    {
+      "from": "ready",
+      "event": "run_started",
+      "to": "running"
+    },
+    {
+      "from": "running",
+      "event": "slot_unavailable",
+      "to": "waiting_capacity"
+    },
+    {
+      "from": "running",
+      "event": "lease_queued",
+      "to": "waiting_lease"
+    },
+    {
+      "from": "running",
+      "event": "ask_sent",
+      "to": "waiting_answer"
+    },
+    {
+      "from": "running",
+      "event": "approval_opened",
+      "to": "waiting_approval"
+    },
+    {
+      "from": "running",
+      "event": "human_step_opened",
+      "to": "waiting_human_step"
+    },
+    {
+      "from": "running",
+      "event": "spawn_edge_taken",
+      "to": "waiting_linked_item"
+    },
+    {
+      "from": "running",
+      "event": "binding_exhausted",
+      "to": "waiting_quota"
+    },
+    {
+      "from": "running",
+      "event": "no_credential",
+      "to": "waiting_credential"
+    },
+    {
+      "from": "waiting_capacity",
+      "event": "slots_granted",
+      "to": "ready"
+    },
+    {
+      "from": "waiting_lease",
+      "event": "lease_granted",
+      "to": "ready"
+    },
+    {
+      "from": "waiting_answer",
+      "event": "answer",
+      "to": "ready"
+    },
+    {
+      "from": "waiting_answer",
+      "event": "no_answer",
+      "to": "ready"
+    },
+    {
+      "from": "waiting_approval",
+      "event": "approved",
+      "to": "ready"
+    },
+    {
+      "from": "waiting_approval",
+      "event": "denied",
+      "to": "ready"
+    },
+    {
+      "from": "waiting_approval",
+      "event": "expired",
+      "to": "ready"
+    },
+    {
+      "from": "waiting_human_step",
+      "event": "human_step_done",
+      "to": "ready"
+    },
+    {
+      "from": "waiting_human_step",
+      "event": "human_step_cancelled",
+      "to": "ready"
+    },
+    {
+      "from": "waiting_linked_item",
+      "event": "linked_resumed",
+      "to": "ready"
+    },
+    {
+      "from": "waiting_quota",
+      "event": "quota_reset",
+      "to": "ready"
+    },
+    {
+      "from": "waiting_quota",
+      "event": "failover_decided",
+      "to": "ready"
+    },
+    {
+      "from": "waiting_credential",
+      "event": "credential_provided",
+      "to": "ready"
+    },
+    {
+      "from": "waiting_credential",
+      "event": "human_step_done",
+      "to": "ready"
+    },
+    {
+      "from": "running",
+      "event": "result_accepted",
+      "to": "done"
+    },
+    {
+      "from": "running",
+      "event": "failed_after_retries",
+      "to": "failed"
+    },
+    {
+      "from": "pending",
+      "event": "task_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "ready",
+      "event": "task_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "running",
+      "event": "task_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "waiting_capacity",
+      "event": "task_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "waiting_lease",
+      "event": "task_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "waiting_answer",
+      "event": "task_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "waiting_approval",
+      "event": "task_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "waiting_human_step",
+      "event": "task_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "waiting_linked_item",
+      "event": "task_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "waiting_quota",
+      "event": "task_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "waiting_credential",
+      "event": "task_cancelled",
+      "to": "cancelled"
+    },
+    {
+      "from": "waiting_linked_item",
+      "event": "linked_superseded",
+      "to": "done"
+    },
+    {
+      "from": "waiting_linked_item",
+      "event": "linked_ended_unresolved",
+      "to": "failed"
+    }
+  ]
+}

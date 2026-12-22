@@ -1,0 +1,36 @@
+{
+  "description": "Removing a provider from a binding, and the provider's lifecycle in it",
+  "initial": "active",
+  "states": ["active", "draining", "stopping", "updated"],
+  "final": ["updated"],
+  "events": ["removal_committed", "all_runs_terminal", "all_fenced_and_asks_redirected", "stop_now_requested"],
+  "transitions": [
+    {
+      "from": "active",
+      "event": "removal_committed",
+      "to": "draining",
+      "guard": "chain_nonempty_and_drain"
+    },
+    {
+      "from": "active",
+      "event": "removal_committed",
+      "to": "stopping",
+      "guard": "chain_nonempty_and_stop_now"
+    },
+    {
+      "from": "draining",
+      "event": "all_runs_terminal",
+      "to": "updated"
+    },
+    {
+      "from": "stopping",
+      "event": "all_fenced_and_asks_redirected",
+      "to": "updated"
+    },
+    {
+      "from": "draining",
+      "event": "stop_now_requested",
+      "to": "stopping"
+    }
+  ]
+}

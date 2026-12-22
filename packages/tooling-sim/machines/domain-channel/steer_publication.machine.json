@@ -1,0 +1,39 @@
+{
+  "description": "Steer publication dimension",
+  "initial": "drafted",
+  "states": ["drafted", "confirmed", "abandoned", "posted", "held_stale"],
+  "final": ["posted", "abandoned"],
+  "events": ["owner_confirm", "owner_discard", "post", "stale_relay_detected"],
+  "transitions": [
+    {
+      "from": "drafted",
+      "event": "owner_confirm",
+      "to": "confirmed"
+    },
+    {
+      "from": "drafted",
+      "event": "owner_discard",
+      "to": "abandoned"
+    },
+    {
+      "from": "confirmed",
+      "event": "post",
+      "to": "posted"
+    },
+    {
+      "from": "drafted",
+      "event": "stale_relay_detected",
+      "to": "held_stale"
+    },
+    {
+      "from": "held_stale",
+      "event": "owner_confirm",
+      "to": "confirmed"
+    },
+    {
+      "from": "held_stale",
+      "event": "owner_discard",
+      "to": "abandoned"
+    }
+  ]
+}

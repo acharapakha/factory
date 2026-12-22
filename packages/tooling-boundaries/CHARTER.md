@@ -57,3 +57,5 @@ Reads every `CHARTER.md` and the contract declarations, generates the committed 
 ## State
 
 The gate run: `checking → passed | failed` for `check`, `proving → passed | failed` for `fixtures`. `check` regenerates in memory and C2 fails on any difference, rather than running a separate `generating` step. Nothing is stored between runs.
+
+A boundary change, the process this unit gates, is the machine `machines/boundary_change.machine.json`, with its generated table in `src/machines/` (`sim gen`).

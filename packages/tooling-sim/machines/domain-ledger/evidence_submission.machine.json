@@ -1,0 +1,76 @@
+{
+  "description": "Evidence submission",
+  "initial": "allocated",
+  "states": ["allocated", "committed", "conflict", "buffered", "unavailable", "rejected"],
+  "final": ["committed", "conflict", "rejected"],
+  "events": [
+    "commit_ok",
+    "same_id_same_digest_stored",
+    "same_id_other_digest",
+    "db_down_journal_ok",
+    "db_down_same_journalled_same_digest",
+    "db_down_same_journalled_other_digest",
+    "db_down_journal_failing",
+    "ingest_ok",
+    "ingest_other_digest",
+    "caller_retry_same_identity",
+    "ingest_rejected"
+  ],
+  "transitions": [
+    {
+      "from": "allocated",
+      "event": "commit_ok",
+      "to": "committed"
+    },
+    {
+      "from": "allocated",
+      "event": "same_id_same_digest_stored",
+      "to": "committed"
+    },
+    {
+      "from": "allocated",
+      "event": "same_id_other_digest",
+      "to": "conflict"
+    },
+    {
+      "from": "allocated",
+      "event": "db_down_journal_ok",
+      "to": "buffered"
+    },
+    {
+      "from": "allocated",
+      "event": "db_down_same_journalled_same_digest",
+      "to": "buffered"
+    },
+    {
+      "from": "allocated",
+      "event": "db_down_same_journalled_other_digest",
+      "to": "conflict"
+    },
+    {
+      "from": "allocated",
+      "event": "db_down_journal_failing",
+      "to": "unavailable"
+    },
+    {
+      "from": "buffered",
+      "event": "ingest_ok",
+      "to": "committed"
+    },
+    {
+      "from": "buffered",
+      "event": "ingest_other_digest",
+      "to": "conflict"
+    },
+    {
+      "from": "unavailable",
+      "event": "caller_retry_same_identity",
+      "to": "allocated"
+    },
+    {
+      "from": "buffered",
+      "event": "ingest_rejected",
+      "to": "rejected"
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "description": "Settings revision",
+  "initial": "draft_patch",
+  "states": ["draft_patch", "rejected", "awaiting_step_up", "validating_concurrency", "committed"],
+  "final": ["committed", "rejected"],
+  "events": ["draft_checked", "step_up_result", "concurrency_checked"],
+  "transitions": [
+    {
+      "from": "draft_patch",
+      "event": "draft_checked",
+      "to": "rejected",
+      "guard": "agent_or_invalid_or_floor"
+    },
+    {
+      "from": "draft_patch",
+      "event": "draft_checked",
+      "to": "awaiting_step_up",
+      "guard": "any_key_widen_gated"
+    },
+    {
+      "from": "draft_patch",
+      "event": "draft_checked",
+      "to": "validating_concurrency"
+    },
+    {
+      "from": "awaiting_step_up",
+      "event": "step_up_result",
+      "to": "validating_concurrency",
+      "guard": "step_up_and_grant_verified"
+    },
+    {
+      "from": "awaiting_step_up",
+      "event": "step_up_result",
+      "to": "rejected"
+    },
+    {
+      "from": "validating_concurrency",
+      "event": "concurrency_checked",
+      "to": "rejected",
+      "guard": "revision_mismatch_or_empty_binding"
+    },
+    {
+      "from": "validating_concurrency",
+      "event": "concurrency_checked",
+      "to": "committed"
+    }
+  ]
+}

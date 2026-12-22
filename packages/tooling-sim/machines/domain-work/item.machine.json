@@ -1,0 +1,155 @@
+{
+  "description": "Work item",
+  "initial": "received",
+  "states": [
+    "received",
+    "triaging",
+    "ready",
+    "awaiting_type",
+    "running",
+    "paused",
+    "parked_migration",
+    "parked_runtime",
+    "delivered",
+    "failed",
+    "closed",
+    "cancelled"
+  ],
+  "final": ["closed", "failed", "cancelled"],
+  "events": [
+    "triage_started",
+    "type_proposed",
+    "type_confirmed",
+    "pipeline_started",
+    "human_pause",
+    "checkin_stop",
+    "human_resume",
+    "pipeline_completed",
+    "pipeline_stopped",
+    "observe_window_elapsed",
+    "human_cancel",
+    "migration_required",
+    "runtime_unavailable",
+    "migration_completed",
+    "runtime_available"
+  ],
+  "transitions": [
+    {
+      "from": "received",
+      "event": "triage_started",
+      "to": "triaging"
+    },
+    {
+      "from": "triaging",
+      "event": "type_proposed",
+      "to": "ready",
+      "guard": "confident"
+    },
+    {
+      "from": "triaging",
+      "event": "type_proposed",
+      "to": "awaiting_type"
+    },
+    {
+      "from": "awaiting_type",
+      "event": "type_confirmed",
+      "to": "ready"
+    },
+    {
+      "from": "ready",
+      "event": "pipeline_started",
+      "to": "running"
+    },
+    {
+      "from": "running",
+      "event": "human_pause",
+      "to": "paused"
+    },
+    {
+      "from": "running",
+      "event": "checkin_stop",
+      "to": "paused"
+    },
+    {
+      "from": "paused",
+      "event": "human_resume",
+      "to": "running"
+    },
+    {
+      "from": "running",
+      "event": "pipeline_completed",
+      "to": "delivered",
+      "guard": "outcomes_complete"
+    },
+    {
+      "from": "running",
+      "event": "pipeline_stopped",
+      "to": "failed"
+    },
+    {
+      "from": "delivered",
+      "event": "observe_window_elapsed",
+      "to": "closed"
+    },
+    {
+      "from": "received",
+      "event": "human_cancel",
+      "to": "cancelled"
+    },
+    {
+      "from": "triaging",
+      "event": "human_cancel",
+      "to": "cancelled"
+    },
+    {
+      "from": "awaiting_type",
+      "event": "human_cancel",
+      "to": "cancelled"
+    },
+    {
+      "from": "ready",
+      "event": "human_cancel",
+      "to": "cancelled"
+    },
+    {
+      "from": "running",
+      "event": "human_cancel",
+      "to": "cancelled"
+    },
+    {
+      "from": "paused",
+      "event": "human_cancel",
+      "to": "cancelled"
+    },
+    {
+      "from": "running",
+      "event": "migration_required",
+      "to": "parked_migration"
+    },
+    {
+      "from": "running",
+      "event": "runtime_unavailable",
+      "to": "parked_runtime"
+    },
+    {
+      "from": "parked_migration",
+      "event": "migration_completed",
+      "to": "running"
+    },
+    {
+      "from": "parked_runtime",
+      "event": "runtime_available",
+      "to": "running"
+    },
+    {
+      "from": "parked_migration",
+      "event": "human_cancel",
+      "to": "cancelled"
+    },
+    {
+      "from": "parked_runtime",
+      "event": "human_cancel",
+      "to": "cancelled"
+    }
+  ]
+}

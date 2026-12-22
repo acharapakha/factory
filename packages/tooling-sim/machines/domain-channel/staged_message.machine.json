@@ -1,0 +1,52 @@
+{
+  "description": "Staged message: submission and publication",
+  "initial": "allocated",
+  "states": ["allocated", "staged", "posted", "abandoned"],
+  "final": ["posted", "abandoned"],
+  "events": [
+    "staged_insert",
+    "adopt",
+    "commit_promote",
+    "fresh_rehydration",
+    "regenerated_turn",
+    "failover_new_run",
+    "stop_or_cancel"
+  ],
+  "transitions": [
+    {
+      "from": "allocated",
+      "event": "staged_insert",
+      "to": "staged"
+    },
+    {
+      "from": "staged",
+      "event": "adopt",
+      "to": "staged"
+    },
+    {
+      "from": "staged",
+      "event": "commit_promote",
+      "to": "posted"
+    },
+    {
+      "from": "staged",
+      "event": "fresh_rehydration",
+      "to": "abandoned"
+    },
+    {
+      "from": "staged",
+      "event": "regenerated_turn",
+      "to": "abandoned"
+    },
+    {
+      "from": "staged",
+      "event": "failover_new_run",
+      "to": "abandoned"
+    },
+    {
+      "from": "staged",
+      "event": "stop_or_cancel",
+      "to": "abandoned"
+    }
+  ]
+}

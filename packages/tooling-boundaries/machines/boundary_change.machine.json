@@ -1,0 +1,56 @@
+{
+  "description": "A change to a unit boundary, from proposal to merge",
+  "initial": "proposed",
+  "states": ["proposed", "regenerated", "rejected", "gated", "enforced"],
+  "final": ["enforced", "rejected"],
+  "events": ["generate", "owner_declines", "boundaries_job", "codeowners_approval", "commit_pushed"],
+  "transitions": [
+    {
+      "from": "proposed",
+      "event": "generate",
+      "to": "regenerated",
+      "guard": "diff_empty"
+    },
+    {
+      "from": "proposed",
+      "event": "generate",
+      "to": "rejected"
+    },
+    {
+      "from": "proposed",
+      "event": "owner_declines",
+      "to": "rejected"
+    },
+    {
+      "from": "regenerated",
+      "event": "boundaries_job",
+      "to": "gated",
+      "guard": "all_checks_pass"
+    },
+    {
+      "from": "regenerated",
+      "event": "boundaries_job",
+      "to": "rejected"
+    },
+    {
+      "from": "regenerated",
+      "event": "owner_declines",
+      "to": "rejected"
+    },
+    {
+      "from": "gated",
+      "event": "codeowners_approval",
+      "to": "enforced"
+    },
+    {
+      "from": "gated",
+      "event": "owner_declines",
+      "to": "rejected"
+    },
+    {
+      "from": "gated",
+      "event": "commit_pushed",
+      "to": "proposed"
+    }
+  ]
+}

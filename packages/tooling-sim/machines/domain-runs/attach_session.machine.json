@@ -1,0 +1,45 @@
+{
+  "description": "Owner attaching to a run's session, read-only or interactive",
+  "initial": "detached",
+  "states": ["detached", "read_only", "interactive"],
+  "final": [],
+  "events": ["attach", "disconnect", "request_interactive", "owner_instruction", "detach", "run_ended"],
+  "transitions": [
+    {
+      "from": "detached",
+      "event": "attach",
+      "to": "read_only"
+    },
+    {
+      "from": "read_only",
+      "event": "disconnect",
+      "to": "detached"
+    },
+    {
+      "from": "read_only",
+      "event": "request_interactive",
+      "to": "interactive",
+      "guard": "interactive_tier_authorized"
+    },
+    {
+      "from": "interactive",
+      "event": "owner_instruction",
+      "to": "interactive"
+    },
+    {
+      "from": "interactive",
+      "event": "detach",
+      "to": "detached"
+    },
+    {
+      "from": "read_only",
+      "event": "run_ended",
+      "to": "detached"
+    },
+    {
+      "from": "interactive",
+      "event": "run_ended",
+      "to": "detached"
+    }
+  ]
+}

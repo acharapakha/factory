@@ -1,0 +1,92 @@
+{
+  "description": "Approval of one or more effect step scopes",
+  "initial": "pending",
+  "states": ["pending", "approved", "denied", "expired", "voided", "consumed"],
+  "final": ["denied", "expired", "voided", "consumed"],
+  "events": [
+    "approve",
+    "deny",
+    "ttl_elapsed",
+    "digest_changed",
+    "policy_tightened",
+    "revoked",
+    "item_cancelled",
+    "step_consumed",
+    "target_changed"
+  ],
+  "transitions": [
+    {
+      "from": "pending",
+      "event": "approve",
+      "to": "approved",
+      "guard": "eligible_approver_with_step_up"
+    },
+    {
+      "from": "pending",
+      "event": "deny",
+      "to": "denied"
+    },
+    {
+      "from": "pending",
+      "event": "ttl_elapsed",
+      "to": "expired",
+      "guard": "kind_action"
+    },
+    {
+      "from": "pending",
+      "event": "digest_changed",
+      "to": "voided"
+    },
+    {
+      "from": "pending",
+      "event": "policy_tightened",
+      "to": "voided"
+    },
+    {
+      "from": "pending",
+      "event": "revoked",
+      "to": "voided"
+    },
+    {
+      "from": "pending",
+      "event": "item_cancelled",
+      "to": "voided"
+    },
+    {
+      "from": "approved",
+      "event": "step_consumed",
+      "to": "approved",
+      "guard": "scopes_remain"
+    },
+    {
+      "from": "approved",
+      "event": "step_consumed",
+      "to": "consumed"
+    },
+    {
+      "from": "approved",
+      "event": "digest_changed",
+      "to": "voided"
+    },
+    {
+      "from": "approved",
+      "event": "target_changed",
+      "to": "voided"
+    },
+    {
+      "from": "approved",
+      "event": "revoked",
+      "to": "voided"
+    },
+    {
+      "from": "approved",
+      "event": "item_cancelled",
+      "to": "voided"
+    },
+    {
+      "from": "approved",
+      "event": "policy_tightened",
+      "to": "voided"
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "description": "Decision backend selection",
+  "initial": "precheck",
+  "states": [
+    "precheck",
+    "decided",
+    "evaluating_local",
+    "checking_taint_advisory",
+    "checking_hosted",
+    "abstained_or_escalated",
+    "checking_hosted_reach",
+    "evaluating_hosted"
+  ],
+  "final": ["decided", "abstained_or_escalated"],
+  "events": ["precheck_done", "local_result", "hosted_config", "reach_checked", "hosted_result", "taint_checked"],
+  "transitions": [
+    {
+      "from": "precheck",
+      "event": "precheck_done",
+      "to": "decided",
+      "guard": "deterministic_rule_fires"
+    },
+    {
+      "from": "precheck",
+      "event": "precheck_done",
+      "to": "evaluating_local"
+    },
+    {
+      "from": "evaluating_local",
+      "event": "local_result",
+      "to": "checking_taint_advisory",
+      "guard": "confident_and_no_quorum"
+    },
+    {
+      "from": "evaluating_local",
+      "event": "local_result",
+      "to": "checking_hosted"
+    },
+    {
+      "from": "checking_hosted",
+      "event": "hosted_config",
+      "to": "abstained_or_escalated",
+      "guard": "hosted_disabled"
+    },
+    {
+      "from": "checking_hosted",
+      "event": "hosted_config",
+      "to": "checking_hosted_reach"
+    },
+    {
+      "from": "checking_hosted_reach",
+      "event": "reach_checked",
+      "to": "abstained_or_escalated",
+      "guard": "outside_and_U_and_S"
+    },
+    {
+      "from": "checking_hosted_reach",
+      "event": "reach_checked",
+      "to": "evaluating_hosted"
+    },
+    {
+      "from": "evaluating_hosted",
+      "event": "hosted_result",
+      "to": "checking_taint_advisory",
+      "guard": "agree_or_confident"
+    },
+    {
+      "from": "evaluating_hosted",
+      "event": "hosted_result",
+      "to": "abstained_or_escalated"
+    },
+    {
+      "from": "checking_taint_advisory",
+      "event": "taint_checked",
+      "to": "abstained_or_escalated",
+      "guard": "tainted_integrity_gate"
+    },
+    {
+      "from": "checking_taint_advisory",
+      "event": "taint_checked",
+      "to": "decided"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "description": "Reconciler pass",
+  "initial": "scheduled",
+  "states": ["scheduled", "scanning", "consistent", "divergent", "flagged"],
+  "final": ["consistent", "flagged"],
+  "events": ["start", "no_differences", "differences", "divergence_recorded"],
+  "transitions": [
+    {
+      "from": "scheduled",
+      "event": "start",
+      "to": "scanning"
+    },
+    {
+      "from": "scanning",
+      "event": "no_differences",
+      "to": "consistent"
+    },
+    {
+      "from": "scanning",
+      "event": "differences",
+      "to": "divergent"
+    },
+    {
+      "from": "divergent",
+      "event": "divergence_recorded",
+      "to": "flagged"
+    }
+  ]
+}
