@@ -33,6 +33,7 @@ interface HostFiles {
   isSocket(path: string): Promise<boolean>;
   readdir(path: string): Promise<string[]>;
   readFile(path: string): Promise<string>;
+  readAcl?(path: string): Promise<string>;
 }
 
 export interface DockerEngineOptions {
@@ -325,3 +326,8 @@ export function client(options: DockerEngineOptions, socketPath: string) {
   return { call, startExec };
 }
 export type Client = ReturnType<typeof client>;
+
+export async function connect(options: DockerEngineOptions): Promise<Outcome<Client>> {
+  const socket = await resolveSocket(options).catch(transportFailure);
+  return socket.ok ? ok(client(options, socket.value)) : socket;
+}
