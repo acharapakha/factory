@@ -1,0 +1,18 @@
+id: lease.release.v1
+kind: activity
+execution: control
+owner: resources
+callers:
+  - session.RunWorkflow
+  - humanDesk.HumanStepWorkflow
+input: urn:factory:resources:LeaseReleaseRequest:1
+output: urn:factory:resources:LeaseReleaseDisposition:1
+identity: none
+authority: activeAttempt
+evidence:
+  - LeaseReleased
+failures:
+  - invalid_request
+  - attempt_superseded
+lifecycle: draft
+version: 1.0.0

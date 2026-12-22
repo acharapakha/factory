@@ -1,0 +1,16 @@
+id: remediation.verifyRotation.v1
+kind: activity
+execution: control
+owner: remediation
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:remediation:RotationVerificationRequest:1
+output: urn:factory:remediation:RemediationDisposition:1
+identity: none
+authority: workflowControl
+evidence:
+  - RotationVerified
+failures:
+  - invalid_request
+lifecycle: draft
+version: 1.0.0

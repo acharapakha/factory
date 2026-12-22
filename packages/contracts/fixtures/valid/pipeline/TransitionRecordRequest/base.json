@@ -1,0 +1,13 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "fromState": "admitted",
+    "toState": "running",
+    "causation": {
+      "variant": "command",
+      "commandId": "cmd-1",
+      "correlationId": "cor-1"
+    }
+  }
+}

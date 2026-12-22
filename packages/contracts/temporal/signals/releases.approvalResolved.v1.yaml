@@ -1,0 +1,15 @@
+id: releases.approvalResolved.v1
+kind: signal
+owner: promotion
+callers:
+  - humanDesk.dispatcher
+receivers:
+  - promotion.PromotionWorkflow
+input: urn:factory:releases:ApprovalResolved:1
+identity: operationKey
+authority: authenticatedDispatcher
+evidence:
+  - ApprovalResolved
+failures: []
+lifecycle: draft
+version: 1.0.0

@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:TransitionRecordRequest:1
+title: TransitionRecordRequest
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Input to pipeline.recordTransition.v1: record one state transition of a work item with its causation.
+type: object
+additionalProperties: false
+required: [projectId, itemId, fromState, toState, causation]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  fromState: { type: string, minLength: 1, maxLength: 64 }
+  toState: { type: string, minLength: 1, maxLength: 64 }
+  causation: { $ref: "urn:factory:common:Causation:1" }
