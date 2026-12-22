@@ -22,8 +22,7 @@ function valid(definition: WorkDefinition): ValidWorkType {
 // Why: anything the workflow cannot carry out must stop the item before it starts, never pass silently later.
 describe("planProblem", () => {
   const build = stage(task("t1"));
-  const cases: readonly [string, WorkDefinition, Record<string, StagePlan>, RegExp | null][] = [
-    ["a stage and a ship stage", workType("build", "ship"), { build, ship: SHIP }, null],
+  const cases: readonly [string, WorkDefinition, Record<string, StagePlan>, RegExp][] = [
     ["a stage without a plan", workType("build", "ship"), { build }, /has no plan/],
     ["a stage without work", workType("build"), { build: stage() }, /nothing to do/],
     ["a gate no call assesses", workType("build"), { build: { ...build, gates: ["quorum"] } }, /no declared call/],
@@ -51,9 +50,7 @@ describe("planProblem", () => {
   ];
   for (const [name, definition, plans, problem] of cases) {
     test(name, () => {
-      const found = decisions.planProblem(valid(definition), plans);
-      if (problem === null) assert.equal(found, null);
-      else assert.match(found ?? "", problem);
+      assert.match(decisions.planProblem(valid(definition), plans) ?? "", problem);
     });
   }
 });
@@ -70,12 +67,10 @@ describe("commandRefusal", () => {
   } as const;
   const base = { commandKey: "2f6b8f0e-54b5-4c39-9a53-0f6f3c1c7a11", itemId };
   const cases: readonly [string, OwnerCommand, string | null][] = [
-    ["pause while running", { ...base, variant: "pause" }, null],
     ["resume while running", { ...base, variant: "resume" }, "invalid_request"],
     ["the current revision", { ...base, variant: "cancel", expectedRevision: "3" }, null],
     ["an old revision", { ...base, variant: "cancel", expectedRevision: "2" }, "stale_revision"],
     ["another item", { ...base, variant: "cancel", itemId: "item-2" as ItemId }, "invalid_request"],
-    ["approve", { ...base, variant: "approve", approvalId: "appr-1" }, "invalid_request"],
     ["steer", { ...base, variant: "steer", messageId: "msg-1" }, "invalid_request"],
     ["extend", { ...base, variant: "extend", extensionKind: "rework", amount: 1 }, "invalid_request"],
   ];

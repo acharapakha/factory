@@ -4,10 +4,25 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { LeaseReleaseActivityInput, ReleaseRevoked, RunStart } from "@acharapakha/factory-contracts";
+import { ApplicationFailure } from "@temporalio/workflow";
 import { WORK_ITEM_CURSOR_QUERY, type WorkflowCursor, type WorkItemSnapshot } from "../src/workflows/index.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { AT, DIGEST, type Item, intakeSignal, Lab, OTHER_DIGEST, PROJECT, SHIP, stage, task } from "./harness.ts";
+import {
+  AT,
+  approvalScope,
+  DIGEST,
+  type Item,
+  intakeSignal,
+  Lab,
+  OTHER_DIGEST,
+  PROJECT,
+  RELEASED,
+  SHIP,
+  stage,
+  task,
+} from "./harness.ts";
 
+const SETUP = { variant: "agent_request", preparationRef: "0b8f6a52-6a0b-4c1c-9d3e-2f1a7c5b9e10" } as const;
 const releases = (item: Item) =>
   (item.inputs("lease.release.v1") as LeaseReleaseActivityInput[]).map(({ reason }) => reason).sort();
 const running = (count: number) => (state: WorkItemSnapshot) => state.heldTurnSlots === count;
@@ -119,6 +134,8 @@ describe("WorkItemWorkflow", () => {
         await item.endStep("hs-1");
         const again = await item.until("running again", running(1));
         assert.deepEqual(again.runs, before.runs);
+        // The desk's own request can still be on its way; the step is over, so it must not start another wait.
+        await item.signal("pipeline.humanStepRequested.v1", { stepId: "hs-1", assignmentId: "t1" });
         await item.finishRun("t1");
         assert.equal((await item.result()).item.tag, "closed");
         assert.deepEqual(releases(item), ["run_ended", "run_enters_wait"]);
@@ -131,10 +148,46 @@ describe("WorkItemWorkflow", () => {
         await item.until("running", running(1));
         await item.closeStep("hs-early", "t1");
         await item.signal("pipeline.humanStepRequested.v1", { stepId: "hs-early", assignmentId: "t1" });
-        await item.until("waited and running", (s) => running(1)(s) && releases(item).length > 0);
-        await item.endStep("hs-early");
         await item.finishRun("t1");
         assert.equal((await item.result()).item.tag, "closed");
+      });
+    });
+
+    // Why: a run may end before the desk answers its setup request. Its task must still wait for the human.
+    test("a run that ends during its setup request does not skip the human step", async () => {
+      const desk = Promise.withResolvers<{ stepId: string; state: "with_human" }>();
+      const setup = { ...task("t1"), humanSetup: SETUP };
+      await lab.item(
+        { stagePlans: { build: stage(setup) } },
+        { "humanDesk.requestStep.v1": () => desk.promise },
+        async (item) => {
+          const { runs } = await item.until("asked", () => item.inputs("humanDesk.requestStep.v1").length === 1);
+          while ((await item.child(`run/${Object.keys(runs)[0]}`)) !== "COMPLETED");
+          desk.resolve({ stepId: "hs-setup", state: "with_human" });
+          await item.until("waiting", ({ tasks }) => JSON.stringify(tasks).includes("hs-setup"));
+          await item.closeStep("hs-setup", "t1");
+          await item.endStep("hs-setup");
+          assert.equal((await item.result()).item.tag, "closed");
+        },
+      );
+    });
+
+    // Why: when the workflow itself fails, one task's failed cleanup must not leave another's leases held or be hidden.
+    test("a failed cleanup of one task does not stop the others and is reported", async () => {
+      const refuse = (type: string) => ApplicationFailure.nonRetryable(`${type} happened`, type);
+      let released = 0;
+      const fakes: Fakes = {
+        "humanDesk.requestStep.v1": () => Promise.reject(refuse("access_denied")),
+        "lease.release.v1": async () => {
+          released += 1;
+          if (released === 1) throw refuse("attempt_superseded");
+          return RELEASED;
+        },
+      };
+      const plan = stage(task("t1", "held"), { ...task("t2", "held"), humanSetup: SETUP });
+      await lab.item({ stagePlans: { build: plan } }, fakes, async (item) => {
+        await assert.rejects(item.result(), (error: Error) => /t1.*attempt_superseded/.test(String(error.cause)));
+        assert.deepEqual(releases(item), ["task_cancelled", "task_cancelled"]);
       });
     });
 
@@ -142,7 +195,7 @@ describe("WorkItemWorkflow", () => {
     test("a refused setup step is kept and the task goes on", async () => {
       const setup = {
         ...task("t1"),
-        humanSetup: { variant: "agent_request", preparationRef: "0b8f6a52-6a0b-4c1c-9d3e-2f1a7c5b9e10" },
+        humanSetup: SETUP,
       } as const;
       await lab.item({ stagePlans: { build: stage(setup) } }, {}, async (item) => {
         assert.equal((await item.result()).item.tag, "closed");
@@ -244,12 +297,17 @@ describe("WorkItemWorkflow", () => {
       const key = crypto.randomUUID();
       const migration = { variant: "request_migration", targetManifestRef: "man-2", planRef: "plan-1" } as const;
       const answer = await item.command(migration, key);
+      await item.command({ ...migration, targetManifestRef: "man-3" });
       const { effectSeq } = await item.query<WorkflowCursor>(WORK_ITEM_CURSOR_QUERY);
       await item.finishRun("t1");
       const parked = await item.until("parked", ({ item: now }) => now.tag === "parked_migration");
       assert.equal(parked.continuedRuns, 1);
       assert.ok(parked.effectSeq > effectSeq);
-      assert.equal(item.inputs("releases.checkMigration.v1").length, 1);
+      const checked = item.inputs("releases.checkMigration.v1") as { targetManifestRef: string }[];
+      assert.deepEqual(
+        checked.map(({ targetManifestRef }) => targetManifestRef),
+        ["man-2", "man-3"],
+      );
       assert.deepEqual(await item.command(migration, key), answer);
       await item.command({ variant: "cancel" });
       assert.equal((await item.result()).item.tag, "cancelled");
@@ -289,11 +347,32 @@ describe("WorkItemWorkflow", () => {
       await item.signal("pipeline.runtimeRevoked.v1", revocation);
       const [old] = Object.keys(before.runs);
       const after = await item.until("restarted", (s) => running(1)(s) && !Object.hasOwn(s.runs, old ?? ""));
+      const toOld = (await item.sent()).filter(({ to }) => to === `run/${old}`);
+      assert.partialDeepStrictEqual(toOld, [
+        { name: "session.runFenced.v1", payload: { reason: "revoked", causeRef: "revo-1" } },
+        { name: "session.runCommand.v1", payload: { kind: "cancel", causeRef: "revo-1" } },
+      ]);
       assert.equal(after.previousRuntime, "rt-2");
       assert.equal(await item.child(`run/${old}`), "COMPLETED");
       await item.finishRun("t2");
       assert.equal((await item.result()).item.tag, "closed");
       assert.deepEqual(releases(item), ["run_ended", "run_ended", "task_cancelled"]);
+    });
+  });
+
+  // Why: a pause must not let a revoked run's result count: it is fenced and ended at once, not after the resume.
+  test("a revocation while paused rejects the result of the revoked run", async () => {
+    await lab.item({ stagePlans: { build: stage(task("t1", "held")) } }, {}, async (item) => {
+      await item.until("running", running(1));
+      await item.command({ variant: "pause" });
+      await item.signal("pipeline.runtimeRevoked.v1", revocation);
+      await item.finishRun("t1");
+      await item.until("the run closed", ({ runs }) => Object.keys(runs).length === 0);
+      await item.command({ variant: "resume" });
+      const { tasks } = await item.until("restarted or over", (s) => s.item.tag !== "running" || running(1)(s));
+      assert.equal(Object.values(tasks)[0]?.tag, "running");
+      await item.finishRun("t1");
+      assert.equal((await item.result()).item.tag, "closed");
     });
   });
 
@@ -370,11 +449,31 @@ describe("WorkItemWorkflow", () => {
       await lab.item({ stagePlans: stages }, {}, async (item) => {
         await item.until("approval pending", approvalPending);
         await item.signal("pipeline.runtimeRevoked.v1", revocation);
-        await item.until("asked again", () => item.inputs("approval.request.v1").length === 2);
+        await item.until("asked again", ({ approval }) => approval?.approvalId === "appr-1-next");
         assert.equal(item.inputs("releases.resolveRuntime.v1").length, 2);
-        assert.equal(item.inputs("effect.dispatch.v1").length, 0);
         await item.resolveApproval("approved");
+        assert.equal((await item.state()).approval?.state, "pending");
+        await item.resolveApproval("approved", { approvalId: "appr-1-next" });
         assert.equal((await item.result()).item.tag, "closed");
+      });
+    });
+
+    // Why: the contract only bars the last approval. An older void one must not come back to life either.
+    test("an approval that was void once is never asked for again", async () => {
+      const ids = ["appr-1", "appr-2", "appr-1"];
+      const assess = async () =>
+        ({
+          variant: "owner_required",
+          assessmentRef: "assess-1",
+          reasons: ["one_way_door"],
+          approvalScope: approvalScope(ids.shift() ?? "appr-9"),
+        }) as const;
+      await lab.item({ stagePlans: { ship: SHIP } }, { "gate.assess.v1": assess as never }, async (item) => {
+        for (const approvalId of ["appr-1", "appr-2"]) {
+          await item.until("pending", ({ approval }) => approval?.approvalId === approvalId);
+          await item.resolveApproval("voided", { approvalId, voidCause: "target_changed" });
+        }
+        assert.equal((await item.result()).lastEscalation, "approval_reused");
       });
     });
 
@@ -423,6 +522,27 @@ describe("WorkItemWorkflow", () => {
         fakes: {
           "effect.probe.v1": async () =>
             ({ variant: "present_conflicting", targetRef: "tgt-1", differenceRef: "diff-1" }) as const,
+        },
+        reason: "operation_needs_owner",
+      },
+      {
+        name: "the probe proves another target",
+        fakes: {
+          "effect.probe.v1": async () => ({ variant: "present_matching", targetRef: "tgt-2", evidenceRef: "ev-1" }),
+        },
+        reason: "operation_needs_owner",
+      },
+      {
+        name: "the reconciliation is of another step",
+        fakes: {
+          "effect.dispatch.v1": async () => Promise.reject(new Error("connection lost")),
+          "effect.reconcile.v1": async ({ operationId }) => ({
+            operationId,
+            stepId: "other",
+            receiptState: "verified",
+            observationRefs: [],
+            completionEvidenceRef: "ev-probe",
+          }),
         },
         reason: "operation_needs_owner",
       },

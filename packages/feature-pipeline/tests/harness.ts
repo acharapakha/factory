@@ -27,7 +27,7 @@ import {
   type WorkItemSnapshot,
   type WorkItemStart,
 } from "../src/workflows/index.ts";
-import { checkHistories, contractChecked, type Fakes } from "./contract-checks.ts";
+import { checkHistories, contractChecked, type Fakes, type Sent, sentSignals } from "./contract-checks.ts";
 
 export const PROJECT = "proj-1" as ProjectId;
 export const DIGEST: Digest = `sha256:${"a".repeat(64)}`;
@@ -160,6 +160,14 @@ const COMPONENT = {
   contractRefs: ["c-1"],
 };
 
+export const RELEASED = {
+  releasedLeaseIds: [],
+  alreadyReleasedLeaseIds: [],
+  heldForVerificationLeaseIds: [],
+  cancelledRequestIds: [],
+  quarantinedResourceIds: [],
+};
+
 /** The answers of a healthy factory. The broker's receipts are `observed`: only a probe verifies. */
 function healthy(): Fakes {
   let revision = 0;
@@ -187,13 +195,7 @@ function healthy(): Fakes {
     }),
     "releases.checkMigration.v1": async () => ({ variant: "migration_required", evidenceRef: "ev-1" }),
     "pipeline.recordTransition.v1": async ({ itemId }) => ({ itemId, revision: ++revision, recordedAt: AT }),
-    "lease.release.v1": async () => ({
-      releasedLeaseIds: [],
-      alreadyReleasedLeaseIds: [],
-      heldForVerificationLeaseIds: [],
-      cancelledRequestIds: [],
-      quarantinedResourceIds: [],
-    }),
+    "lease.release.v1": async () => RELEASED,
     "humanDesk.requestStep.v1": async () => ({ refused: true, reason: "unsupported_step" }),
     "effect.propose.v1": async () => ({
       proposalId: "prop-1",
@@ -424,6 +426,11 @@ export class Item {
   /** Ends the step's own workflow; while one is open the shared test server skips no time. */
   endStep(stepId: string): Promise<void> {
     return this.#env.client.workflow.getHandle(`hs/${stepId}`).signal("test.finish");
+  }
+
+  /** The signals the item sent so far, in order. */
+  async sent(): Promise<Sent[]> {
+    return sentSignals(await this.#handle.fetchHistory());
   }
 
   /** How the child ended, or "open". */

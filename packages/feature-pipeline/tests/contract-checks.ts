@@ -64,6 +64,20 @@ function valid(schemaId: string | undefined, value: unknown, what: string): void
   assert.ok(result.ok, `${what}: ${JSON.stringify([result.schemaErrors, result.violations])}`);
 }
 
+export interface Sent {
+  readonly to: string;
+  readonly name: string;
+  readonly payload: unknown;
+}
+
+export function sentSignals(history: History): Sent[] {
+  return (history.events ?? []).flatMap(({ signalExternalWorkflowExecutionInitiatedEventAttributes: sent }) =>
+    sent
+      ? [{ to: sent.workflowExecution?.workflowId ?? "", name: sent.signalName ?? "", payload: first(sent.input) }]
+      : [],
+  );
+}
+
 /** Checks children and signals of every run in the chain that ends at `workflowId`, and replays each run. */
 export async function checkHistories(
   client: TestWorkflowEnvironment["client"]["workflow"],

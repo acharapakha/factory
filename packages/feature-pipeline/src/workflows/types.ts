@@ -3,16 +3,15 @@
 
 import type {
   EffectProposal,
-  HumanStepClosedSignal,
   HumanStepRefusal,
   HumanStepRequest,
+  HumanStepRequestedSignal,
   Id,
   MigrationDisposition,
   MigrationRequest,
   OwnerCommand,
   OwnerCommandDisposition,
   PipelineApprovalResolved,
-  ReleaseRevoked,
   StageBinding,
   WorkDefinition,
 } from "@acharapakha/factory-contracts";
@@ -108,14 +107,15 @@ export interface WorkItemState extends ItemConfig {
   runs: Record<RunId, AssignmentId>;
   /** The run a revocation ended, which the assignment's next run succeeds. */
   revokedRuns: Record<AssignmentId, RunId>;
-  /** Closures that arrived before the request for their step. */
-  earlyClosures: HumanStepClosedSignal[];
+  /** The human steps already closed for an assignment: a late or repeated request for one starts no wait. */
+  closedSteps: HumanStepRequestedSignal[];
   approval: Approval | null;
   /** The effect operation of the current ship stage. */
   operation: OperationPlan | null;
-  revocations: ReleaseRevoked[];
-  /** A migration asked for; without a target the item parks. */
-  migration: { readonly target: MigrationTarget | null } | null;
+  /** Every approval ever asked for. None is asked for or accepted a second time, whatever became of it. */
+  usedApprovals: { readonly operationKey: Id; readonly approvalId: Id }[];
+  /** The migrations asked for since the last stage boundary; null is one without a target, which parks the item. */
+  migrations: (MigrationTarget | null)[];
   lastMigration: MigrationDisposition | null;
   /** Every owner command by its key, reserved when it arrives; `answer` is null until it ran. */
   commands: Record<string, { readonly command: OwnerCommand; readonly answer: OwnerCommandDisposition | null }>;

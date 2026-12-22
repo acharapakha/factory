@@ -7,6 +7,7 @@ import type {
   Id,
   OwnerCommand,
   OwnerCommandDisposition,
+  ReleaseRevoked,
   RunCommandSignal,
   RunOutcome,
 } from "@acharapakha/factory-contracts";
@@ -36,6 +37,16 @@ import type { WorkItemState } from "./types.ts";
 /** Thrown at a wait once the item has ended, to leave whatever was going on. */
 export class ItemEnded extends Error {}
 
+/** Thrown at a wait once the stage's runtime was revoked, so nothing done under it goes on. */
+export class RuntimeRevoked extends Error {}
+
+/**
+ * The order in which jobs that wait together run, whatever order they arrived in: what stops work, then what
+ * people did, then what runs report. So no result counts that a revocation or a cancel should have ended.
+ */
+const RANKS = ["first", "step", "result"] as const;
+type Rank = (typeof RANKS)[number];
+
 /** Why a run or an item is being stopped: the owner's command, or the workflow itself. */
 type Cause = { readonly commandKey: string; readonly reason?: Id } | { readonly causeRef: Id };
 
@@ -59,7 +70,9 @@ export class ItemRun {
   });
   /** The last intake signal not yet assessed. */
   intakeSignal: BoundIntakeSignal | null = null;
-  readonly #inbox: (() => Promise<void>)[] = [];
+  readonly #inbox: { readonly rank: Rank; readonly job: () => Promise<void> }[] = [];
+  /** A revocation took the stage back to selecting its runtime, and the traversal has not yet noticed. */
+  #revoked = false;
 
   constructor(state: WorkItemState) {
     this.state = state;
@@ -74,15 +87,23 @@ export class ItemRun {
 
   // Waiting
 
-  post(job: () => Promise<void>): void {
-    this.#inbox.push(job);
+  post(rank: Rank, job: () => Promise<void>): void {
+    this.#inbox.push({ rank, job });
+  }
+
+  #nextJob(): (() => Promise<void>) | undefined {
+    for (const rank of RANKS) {
+      const at = this.#inbox.findIndex((waiting) => waiting.rank === rank);
+      if (at >= 0) return this.#inbox.splice(at, 1)[0]?.job;
+    }
+    return undefined;
   }
 
   /** Runs jobs until `done` holds with none left, or `ms` passed. */
   async settle(done: () => boolean, ms?: number): Promise<void> {
     const until = ms === undefined ? null : Date.now() + ms;
     for (;;) {
-      const job = this.#inbox.shift();
+      const job = this.#nextJob();
       if (job !== undefined) {
         await job();
         continue;
@@ -93,10 +114,13 @@ export class ItemRun {
     }
   }
 
-  /** `settle` for a living item: throws `ItemEnded` once it has ended. */
+  /** `settle` for work in progress: throws `ItemEnded` or `RuntimeRevoked` once it must not go on. */
   async waitUntil(done: () => boolean, ms?: number): Promise<void> {
-    await this.settle(() => hasEnded(this.state.item) || done(), ms);
+    await this.settle(() => hasEnded(this.state.item) || this.#revoked || done(), ms);
     if (hasEnded(this.state.item)) throw new ItemEnded();
+    if (!this.#revoked) return;
+    this.#revoked = false;
+    throw new RuntimeRevoked();
   }
 
   /** Awaits a call while jobs still run, so an outage behind it cannot hold up an owner's cancel. */
@@ -155,11 +179,14 @@ export class ItemRun {
     const after = moved.value.state;
     tasks[assignmentId] = after;
     // The run is told first, so an outage of the leases cannot keep it working.
-    await this.#perform(moved.value.effects, cause);
-    if (before.tag === "waiting_human_step" && after.tag === "cancelled")
-      await this.#withdraw(before.stepId, assignmentId);
-    const release = leaseRelease(before, after, this.#verificationHoldMs());
-    if (release !== null) await this.call.releaseLeases(release);
+    try {
+      await this.#perform(moved.value.effects, cause);
+      if (before.tag === "waiting_human_step" && after.tag === "cancelled")
+        await this.#withdraw(before.stepId, assignmentId);
+    } finally {
+      const release = leaseRelease(before, after, this.#verificationHoldMs());
+      if (release !== null) await this.call.releaseLeases(release);
+    }
     return true;
   }
 
@@ -221,16 +248,47 @@ export class ItemRun {
 
   // Runs
 
-  /** Ends every task that has not ended, and through it its run, leases and human step. */
+  /** Ends every task that has not ended, and through it its run, leases and human step. Each is tried; then failures throw. */
   async cancelTasks(causeRef: Id): Promise<void> {
+    const failed: string[] = [];
     for (const { assignmentId } of this.taskStates()) {
-      await this.task(assignmentId, { type: "task_cancelled" }, { causeRef });
+      try {
+        await this.task(assignmentId, { type: "task_cancelled" }, { causeRef });
+      } catch (error) {
+        failed.push(`${assignmentId} (${reasonOf(error)})`);
+      }
     }
+    if (failed.length > 0)
+      throw ApplicationFailure.nonRetryable(`cleanup failed for ${failed.join(", ")}`, "cleanup_failed");
   }
 
   /** Every run child has closed. A stage is not left before, so no run outlives its owner. */
   joinRuns(): Promise<void> {
     return this.waitUntil(() => this.openRuns().length === 0);
+  }
+
+  /**
+   * Applies a revocation as soon as it is known, also while paused: the runs are fenced, then cancelled with their
+   * tasks, so no result of theirs counts. Between stages, and once a ship step may have been sent, it changes
+   * nothing: the next selection sees it, and an effect that has begun must be brought to its end.
+   */
+  async revoke({ revocationId, affectedManifestRefs }: ReleaseRevoked): Promise<void> {
+    const { stage, operation } = this.state;
+    if (stage === null || stage.tag === "pending" || stage.tag === "exited" || hasEnded(this.state.item)) return;
+    if (operation !== null && operation.tag !== "planned") return;
+    if (stage.tag !== "blocked_runtime") {
+      const { tag } = await this.stage({ type: "runtime_revoked", digests: affectedManifestRefs });
+      if (tag !== "resolving_runtime") return;
+    }
+    this.#revoked = true;
+    this.state.approval = null;
+    this.state.operation = null;
+    for (const [runId] of this.openRuns()) await this.fenceRun(runId, revocationId);
+    for (const task of this.taskStates()) {
+      if ("runId" in task && task.runId !== null)
+        this.state.revokedRuns = { ...this.state.revokedRuns, [task.assignmentId]: task.runId };
+    }
+    await this.cancelTasks(revocationId);
   }
 
   taskStates(): TaskState[] {
@@ -244,8 +302,8 @@ export class ItemRun {
   /** Follows a started child to its end; whatever that is, the run is closed once. */
   follow(runId: RunId, result: Promise<unknown>): void {
     result.then(
-      (outcome) => this.post(() => this.#closeRun(runId, outcome as RunOutcome)),
-      () => this.post(() => this.#closeRun(runId, null)),
+      (outcome) => this.post("result", () => this.#closeRun(runId, outcome as RunOutcome)),
+      () => this.post("result", () => this.#closeRun(runId, null)),
     );
   }
 
@@ -288,7 +346,7 @@ export class ItemRun {
 
   /** A task waits for a step: the step's workflow runs (this item may be its second waiter) and the task waits. */
   async openHumanStep(stepId: Id, assignmentId: AssignmentId): Promise<void> {
-    if (this.#waitsFor(assignmentId, stepId)) return;
+    if (this.#waitsFor(assignmentId, stepId) || this.#isClosed(assignmentId, stepId)) return;
     const { projectId, itemId, runs, tasks } = this.state;
     this.state.effectSeq += 1;
     try {
@@ -309,21 +367,20 @@ export class ItemRun {
     }
     const verificationHold = this.#verificationHoldMs() !== undefined;
     const waits = await this.task(assignmentId, { type: "human_step_opened", stepId, verificationHold });
-    if (!waits) return this.#withdraw(stepId, assignmentId);
-    const early = this.state.earlyClosures.find((c) => c.assignmentId === assignmentId && c.outcome.stepId === stepId);
-    if (early === undefined) return;
-    this.state.earlyClosures = this.state.earlyClosures.filter((closed) => closed !== early);
-    await this.closeHumanStep(early);
+    if (!waits) await this.#withdraw(stepId, assignmentId);
   }
 
   async closeHumanStep(closed: HumanStepClosedSignal): Promise<void> {
     const { assignmentId, outcome } = closed;
-    const { tasks } = this.state;
-    if (this.#waitsFor(assignmentId, outcome.stepId)) {
-      await this.task(assignmentId, { type: outcome.variant === "done" ? "human_step_done" : "human_step_cancelled" });
-    } else if (tasks[assignmentId]?.tag === "running") {
-      this.state.earlyClosures.push(closed);
-    }
+    const { stepId } = outcome;
+    if (this.#isClosed(assignmentId, stepId)) return;
+    this.state.closedSteps.push({ assignmentId, stepId });
+    if (!this.#waitsFor(assignmentId, stepId)) return;
+    await this.task(assignmentId, { type: outcome.variant === "done" ? "human_step_done" : "human_step_cancelled" });
+  }
+
+  #isClosed(assignmentId: AssignmentId, stepId: Id): boolean {
+    return this.state.closedSteps.some((closed) => closed.assignmentId === assignmentId && closed.stepId === stepId);
   }
 
   #waitsFor(assignmentId: AssignmentId, stepId: Id): boolean {
@@ -344,7 +401,7 @@ export class ItemRun {
     const key = command.commandKey;
     if (commands[key] === undefined) {
       commands[key] = { command, answer: null };
-      this.post(async () => {
+      this.post("first", async () => {
         commands[key] = { command, answer: await this.#execute(command) };
       });
     }
@@ -385,10 +442,16 @@ export class ItemRun {
         return this.item({ type: "human_cancel", openTasks }, cause);
       }
       case "request_migration":
-        state.migration = { target: { targetManifestRef: command.targetManifestRef, planRef: command.planRef } };
+        state.migrations.push({ targetManifestRef: command.targetManifestRef, planRef: command.planRef });
         return;
     }
   }
+}
+
+/** The innermost message: the SDK wraps a failed call in one that only says so. */
+export function reasonOf(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  return error.cause instanceof Error ? reasonOf(error.cause) : error.message;
 }
 
 function isNotFound(error: unknown): boolean {

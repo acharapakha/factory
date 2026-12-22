@@ -22,13 +22,7 @@ const MAX_VOIDS = 3;
 
 const now = () => Date.now() as Instant;
 
-/** `revoked` once the stage's runtime was revoked before any step was dispatched. */
-export async function ship(
-  run: ItemRun,
-  scope: Scope,
-  shipOperation: ShipOperation,
-  runtimeRevoked: () => Promise<boolean>,
-): Promise<GateExit | "revoked"> {
+export async function ship(run: ItemRun, scope: Scope, shipOperation: ShipOperation): Promise<GateExit> {
   const { state } = run;
   const { mergeStepId, ...operation } = shipOperation;
   const escalated = (reason: string, findingId: Id = operation.operationKey): GateExit => ({
@@ -36,13 +30,11 @@ export async function ship(
     findingId,
     reason,
   });
-  let previousApprovalId: Id | undefined;
   let voids = 0;
   while (voids < MAX_VOIDS) {
     state.approval = null;
     state.operation = null;
     await run.running();
-    if (await runtimeRevoked()) return "revoked";
 
     const proposed: ProposalReceipt | null = await run.during(
       orNull(run.call.proposeEffect({ commandId: newCommandId(), scope, ...operation })),
@@ -51,6 +43,7 @@ export async function ship(
     if (!allowed || proposed.operationId === undefined) return escalated("proposal_not_allowed", proposed?.proposalId);
 
     const { operationKey } = operation;
+    const previousApprovalId = state.usedApprovals.findLast((used) => used.operationKey === operationKey)?.approvalId;
     const verdict = await run.during(
       orNull(
         run.call.assessGate({
@@ -67,6 +60,10 @@ export async function ship(
 
     // Set before the request: the answer may arrive before the request returns.
     const { approvalId, scopeDigest } = decision.scope;
+    if (state.usedApprovals.some((used) => used.approvalId === approvalId)) {
+      return escalated("approval_reused", approvalId);
+    }
+    state.usedApprovals.push({ operationKey, approvalId });
     state.approval = { approvalId, scopeDigest, state: "pending" };
     const opened = await run.during(
       orNull(
@@ -82,19 +79,13 @@ export async function ship(
     if (opened?.approvalId !== approvalId || opened.scopeDigest !== scopeDigest) {
       return escalated("approval_mismatch", approvalId);
     }
-    while (state.approval?.state === "pending") {
-      await run.waitUntil(() => state.approval?.state !== "pending" || state.revocations.length > 0);
-      if (await runtimeRevoked()) return "revoked";
-    }
+    await run.waitUntil(() => state.approval?.state !== "pending");
     switch (state.approval?.state) {
       case "denied":
         return { result: "finding", findingId: approvalId, kind: "rejected" };
       case "expired":
         return escalated("approval_expired", approvalId);
       case "approved": {
-        // The item may have been paused since; a revocation still counts until the first dispatch.
-        await run.running();
-        if (await runtimeRevoked()) return "revoked";
         const end = await dispatchAll(run, scope, shipOperation, {
           operationId: proposed.operationId,
           approvalId,
@@ -110,9 +101,8 @@ export async function ship(
     }
     // Voided, or used up before anything was sent. A revocation is not the operation's fault, so it is free.
     if (state.approval?.voidCause !== "revoked") voids += 1;
-    previousApprovalId = approvalId;
   }
-  return escalated("approval_voided_repeatedly", previousApprovalId);
+  return escalated("approval_voided_repeatedly");
 }
 
 interface Authority {
@@ -150,7 +140,8 @@ async function dispatchAll(
     const stepId = next.stepKey;
     const digest = authority.digestOf(stepId);
     const lost = plan.tag === "planned" ? "not_started" : "approval_lost_midway";
-    if (state.approval?.state !== "approved" || digest === undefined) return lost;
+    const targetRef = operation.steps.find((step) => step.stepId === stepId)?.targetRef;
+    if (state.approval?.state !== "approved" || digest === undefined || targetRef === undefined) return lost;
     // Not `during`: a cancel must not leave between the dispatch and what is known of it.
     const answer = await orNull(
       run.call.dispatchStep({
@@ -166,17 +157,17 @@ async function dispatchAll(
     const events = dispatchEvents(matches ? answer.receiptState : null, now());
     if (events.length === 0) return lost;
     for (const event of events) apply(stepId, event);
-    await prove(run, scope, operationId, stepId, () => plan, apply);
+    await prove(run, scope, operationId, { stepId, targetRef }, () => plan, apply);
   }
   return "complete";
 }
 
-/** Probes a dispatched step until it is verified or only the owner can say. */
+/** Probes a dispatched step until it is verified or only the owner can say. Only an answer about it counts. */
 async function prove(
   run: ItemRun,
   scope: Scope,
   operationId: Id,
-  stepId: Id,
+  { stepId, targetRef }: Pick<ShipOperation["steps"][number], "stepId" | "targetRef">,
   plan: () => OperationPlan,
   apply: (stepId: Id, event: StepEvent) => Instant | null,
 ): Promise<void> {
@@ -186,8 +177,9 @@ async function prove(
     const probed = await run.during(orNull(run.call.probeStep({ operationId, stepId, scope, from: receipt.tag })));
     const at = now();
     // The workflow is not told the effect's settle time, so no absence counts as proof and nothing is sent twice.
+    const ours = probed !== null && (!("targetRef" in probed) || probed.targetRef === targetRef);
     let outcome = classifyProbe(
-      probed ?? { code: "probe_failed", retryable: true },
+      ours ? probed : { code: "no_probe_of_this_target", retryable: true },
       { absenceAuthoritativeAfter: "never" },
       { lastDispatchAt: receipt.lastDispatchAt, observedAt: at },
     );
@@ -206,7 +198,9 @@ async function prove(
         reconcileAttempt: receipt.missedProbes + 1,
       };
       const settled = await run.during(orNull(run.call.reconcileStep(settle)));
-      if (settled?.receiptState !== "verified") outcome = "probe_absent_nonauth_or_unavailable";
+      const proven =
+        settled?.receiptState === "verified" && settled.operationId === operationId && settled.stepId === stepId;
+      if (!proven) outcome = "probe_absent_nonauth_or_unavailable";
     }
     const event: StepEvent =
       outcome === "probe_absent_authoritative" || outcome === "probe_absent_nonauth_or_unavailable"
