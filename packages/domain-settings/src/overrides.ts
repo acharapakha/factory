@@ -1,14 +1,15 @@
 import * as C from "@acharapakha/factory-contracts";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
-import { collectUnique, isPlainObject, validateBindingChains } from "./bindings.ts";
-import { clonePlain, deepFreeze, deepSame, MANDATORY_FLOOR_IDS } from "./resolve.ts";
+import { validateBindingChains } from "./bindings.ts";
+import { clonePlain, collectUnique, deepFreeze, deepSame, isPlainObject } from "./plain.ts";
+import { MANDATORY_FLOOR_IDS } from "./resolve.ts";
 
 export type CorePack = {
   readonly common: C.CommonPackDefaults;
   readonly roles: readonly C.RoleDefinition[];
   readonly presets: readonly C.PolicyPreset[];
   readonly tools?: readonly C.ToolCatalogueEntry[];
-  readonly knownWorkTypeIds?: readonly string[];
+  readonly knownWorkTypeIds: readonly string[];
 };
 export type ProjectOverrides = Partial<C.SettingsValues>;
 export type OverrideConflict = { readonly path: string; readonly rule: string; readonly what: string };
@@ -69,6 +70,7 @@ export function validatePackOverrides(
   )
     return fail("/corePack", "pack-core-complete", "core");
   if (!tools) return fail("/corePack/tools", "pack-tools-exist", "tools");
+  if (!Array.isArray(core.knownWorkTypeIds)) return fail("/corePack/knownWorkTypeIds", "unknown-work-type", "list");
   if (
     !isPlainObject(ov) ||
     Object.values(ov).some((v) => v === null || (isPlainObject(v) && Object.values(v).includes(null)))
@@ -90,7 +92,7 @@ export function validatePackOverrides(
     const p = `/work_type.{id}.loop_caps.{edge}/${k}`;
     const edge = eid !== undefined ? byId.get(eid) : undefined;
     if (!isPos(cap) || !wt || !eid || ex !== undefined) bad(p, "work-edges", k);
-    else if (core.knownWorkTypeIds && !core.knownWorkTypeIds.includes(wt)) bad(p, "unknown-work-type", wt);
+    else if (!core.knownWorkTypeIds.includes(wt)) bad(p, "unknown-work-type", wt);
     else if (wt === entry.definition.typeId && (edge?.cap === undefined || edge.onCap === undefined))
       bad(p, "work-edges", eid);
     else if (wt === entry.definition.typeId) caps.set(eid, cap);
@@ -138,7 +140,7 @@ export function validatePackOverrides(
   }
   if (Object.hasOwn(ov, "project.bindings.{role}")) {
     const bc = validateBindingChains({
-      bindings: ov["project.bindings.{role}"] ?? {},
+      bindings: { ...entry.settingsDefaults?.["project.bindings.{role}"], ...ov["project.bindings.{role}"] },
       profiles: ov["user.model_profiles.{id}"] ?? {},
       requiredRoles: rolesOf(entry),
       roles: core.roles,

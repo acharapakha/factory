@@ -14,7 +14,7 @@ Decides when a project changes lifecycle state, when an enrollment can be select
 
 ## Boundary
 
-- **Owns:** the project lifecycle, candidate enrollment, pack override revalidation, settings revision, apply obligation and provider binding removal machines, plus pure layer resolution, ordered value comparison, provenance and explanation, directional diffs, role binding chain and provider removal validation, and work-type pack override validation and composition.
+- **Owns:** the project lifecycle, candidate enrollment, pack override revalidation, settings revision, apply obligation and provider binding removal machines, plus pure layer resolution, provenance and explanation, directional diffs, role binding chain and provider removal validation, and work-type pack override validation and composition.
 - **May import:** `kernel` and `contracts`. The domain is pure. Callers authenticate, deduplicate and supply facts read under the appropriate locks. Callers execute effects and persist dispositions.
 - Credentials, proof validation, storage, and release validation belong to their respective owners.
 
@@ -24,10 +24,10 @@ Decides when a project changes lifecycle state, when an enrollment can be select
 - `openEnrollment` starts a candidate generation from its registered credential purposes. Enrollment events and effects carry only metadata. A stale publication emits its refusal alongside the recheck. Selection retires the prior generation in the caller’s publication transaction.
 - Archive requires a fresh proof, matching version and no outstanding work. Its effects belong to a single archive transaction, including route invalidation when selected generations are disabled.
 - A pack check is tied to a promotion and settings revision. Replacing, editing or cancelling the candidate invalidates its previous check.
-- `applyLayerPatch` applies and validates a single layer's patch (including unsets and non-removable `union_deny` checks). `resolve` merges the eight layers against the pack and host baselines, validates role binding chains, preset widening deltas and floors, and returns immutable `SettingsValues`, `SettingsProvenance` and per-path contributions.
+- `applyLayerPatch` applies and validates a single layer's patch (including unsets and non-removable `union_deny` checks). `resolve` merges the eight layers against the pack and host baselines, validates role binding chains, preset widening deltas, floors and the resolved machine's providers, and returns immutable `SettingsValues`, `SettingsProvenance` and per-path contributions. Every layer that names a preset sets that preset's values too, and the strictest wins per key by `compareSettings` in `contracts`. Two restrictions without a common value fail. A role keeps the providers and the `distinct_provider_from` that the layers up to the project gave it.
 - `diff` computes typed `KeyChange` entries between two resolved snapshots with direction (`tighten`, `loosen`, `mixed`, `unordered`) and apply points. `explain` reports a concrete path's resolved value, decisive provenance, contributing and overridden layers, proof requirement and notes without exposing citation text.
-- `validateBindingChange` compares old and new role binding chains across their profile maps, rejects empty required bindings, invalid chains, unsatisfiable provider diversity or reintroduced providers, and starts `binding_removal` only when removed providers have live runs.
-- `validatePackOverrides` checks project settings overrides against a `WorkTypePackEntry` and core pack without dropping unknown edge caps or violating tool, role or transition rules, returning a nominal `ValidatedOverrides` token that `applyWorkTypeOverrides` composes into a validated `WorkTypePackEntry`.
+- `validateBindingChange` compares old and new role binding chains with their profiles and host providers (a provider turned off on the host counts as removed), reports roles whose selection changed, rejects empty required bindings, invalid chains, unsatisfiable provider diversity or reintroduced providers, and starts `binding_removal` only when removed providers have live runs.
+- `validatePackOverrides` checks project settings overrides against a `WorkTypePackEntry` (its own bindings included) and core pack, whose `knownWorkTypeIds` is required, without dropping unknown edge caps or violating tool, role or transition rules, returning a nominal `ValidatedOverrides` token that `applyWorkTypeOverrides` composes into a validated `WorkTypePackEntry`.
 
 ## State
 

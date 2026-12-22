@@ -102,6 +102,26 @@ test("a direct project write looser than the baseline needs a matching widen del
   assert.deepEqual(rules(checkSettingsWrite(removed, stored)), ["loosened_without_widen"], "a removed one does not");
 });
 
+// Why: two values that restrict in different ways have no order, so switching between them gives up a restriction and
+// needs the same delta as any loosening; a mode that only restricts needs none.
+test("a project write to an independent restriction needs a widen delta", () => {
+  const ctx = {
+    ...CTX,
+    baseline: {
+      "ci.tainted_mode": "after_approval",
+      "policy.research.mode": "code_first",
+      "research.sensitive_web": "release",
+    },
+  } as const;
+  const loosened = ["loosened_without_widen"];
+  assert.deepEqual(rules(checkSettingsWrite(project({ "ci.tainted_mode": "restricted_runner" }), ctx)), loosened);
+  assert.deepEqual(rules(checkSettingsWrite(project({ "research.sensitive_web": "trusted_origins" }), ctx)), loosened);
+  assert.deepEqual(checkSettingsWrite(project({ "ci.tainted_mode": "deny" }), ctx), []);
+  assert.deepEqual(checkSettingsWrite(project({ "policy.research.mode": "web_only" }), ctx), []);
+  const codeOnly = { ...ctx, baseline: { "policy.research.mode": "code_only" } } as const;
+  assert.deepEqual(rules(checkSettingsWrite(project({ "policy.research.mode": "web_only" }), codeOnly)), loosened);
+});
+
 // Why: an unknown baseline cannot show a write is not a loosening, so it fails closed.
 test("a widenable key without a baseline counts as loosened", () => {
   assert.deepEqual(rules(checkSettingsWrite(project({ "taint.pinned_dependencies": "untrusted" }), CTX)), [
@@ -426,6 +446,9 @@ test("durations compare exactly past the safe integer range", () => {
   const ctx = { ...CTX, below: { "leases.max_wait_hold": "9007199254740992ms" } };
   assert.deepEqual(rules(checkSettingsWrite(stage("9007199254740993ms"), ctx)), ["loosened_above_project"]);
   assert.deepEqual(checkSettingsWrite(stage("9007199254740992ms"), ctx), []);
+  // A month has no fixed length, so days cannot be shown to be shorter.
+  const month = { ...CTX, below: { "leases.max_wait_hold": "1mo" } };
+  assert.deepEqual(rules(checkSettingsWrite(stage("1d"), month)), ["loosened_above_project"]);
 });
 
 // Why: stored prior values must belong to the written layer, and a user-only switch below the user layer

@@ -1,4 +1,29 @@
-export * from "./bindings.ts";
+export {
+  type BindingChange,
+  type BindingDelta,
+  type BindingError,
+  type BindingRemovalContext,
+  type BindingRemovalEffect,
+  type BindingRemovalEvent,
+  type BindingRemovalMode,
+  type BindingRemovalState,
+  bindingRemovalTransition,
+  type HostProviderMap,
+  type LiveRoleRun,
+  type ModelProfileMap,
+  type ProviderId,
+  type RoleBindingMap,
+  type RoleRemovalPlan,
+  type RoleUse,
+  type SettingsApplyEvent,
+  type SettingsApplyState,
+  type SettingsRevisionEvent,
+  type SettingsRevisionRejection,
+  type SettingsRevisionState,
+  settingsApplyTransition,
+  settingsRevisionTransition,
+  validateBindingChange,
+} from "./bindings.ts";
 export {
   type EnrollmentEffect,
   type EnrollmentEvent,
@@ -6,7 +31,14 @@ export {
   enrollmentTransition,
   openEnrollment,
 } from "./enrollment.ts";
-export * from "./overrides.ts";
+export {
+  applyWorkTypeOverrides,
+  type CorePack,
+  type OverrideConflict,
+  type ProjectOverrides,
+  type ValidatedOverrides,
+  validatePackOverrides,
+} from "./overrides.ts";
 export {
   type PackOverrideAttempt,
   type PackOverrideEvent,
@@ -14,4 +46,21 @@ export {
   packOverrideTransition,
 } from "./pack-override.ts";
 export { type ProjectEffect, type ProjectEvent, type ProjectState, projectTransition } from "./project.ts";
-export * from "./resolve.ts";
+export {
+  applyLayerPatch,
+  type ChangeDirection,
+  diff,
+  type Explanation,
+  explain,
+  type HostDefaultsInput,
+  type KeyChange,
+  type KeyPath,
+  type LayerContribution,
+  type LayerInput,
+  type PackDefaultsInput,
+  type ResolutionInputs,
+  type Resolved,
+  resolve,
+  type SessionOverridesInput,
+  type SettingsError,
+} from "./resolve.ts";

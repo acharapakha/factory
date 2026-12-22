@@ -14,7 +14,7 @@ import {
   settingsRevisionTransition,
   validateBindingChange,
 } from "../src/index.ts";
-import { accept, CORE_ROLES, refusal } from "./fixtures.ts";
+import { accept, CORE_ROLES, HOST_DEFAULTS, refusal } from "./fixtures.ts";
 
 const mkP = (provider: "claude" | "codex", modelClass: ModelProfileMap[string]["modelClass"], effort = "high") => ({
   provider,
@@ -31,6 +31,13 @@ const PROFILES: ModelProfileMap = {
   ca: mkP("claude", "deep_reasoning"),
   xa: mkP("codex", "deep_reasoning"),
 };
+const HOSTS = HOST_DEFAULTS.providers;
+const OFF = { adapter: "disabled", image: "disabled" };
+const snap = (bindings: RoleBindingMap, profiles = PROFILES, hostProviders = HOSTS): BindingChange["before"] => ({
+  bindings,
+  profiles,
+  hostProviders,
+});
 const stepRev = (s: SettingsRevisionState, e: SettingsRevisionEvent): SettingsRevisionState =>
   accept(settingsRevisionTransition, s, e).state;
 
@@ -113,23 +120,8 @@ test("settingsApplyTransition classifies live versus queued obligations and enfo
     assert.equal(refusal(settingsApplyTransition, s, { type: "apply_point_reached" })?.rejected, "invalid_transition");
 });
 
-// Why: removing a provider with stop_now while runs are live commits the revision, applies live exclusion, fences once per affected item and finishes only after fencing and ask redirection complete.
-test("replays provider removal with stop_now and drain escalation across the settings machines", () => {
-  const r1 = stepRev(
-    { tag: "draft_patch" },
-    { type: "draft_checked", actorKind: "owner", valid: true, floorValid: true, widenGate: "none" },
-  );
-  assert.deepEqual(
-    stepRev(r1, { type: "concurrency_checked", revisionMatches: true, activeBindingsNonEmpty: true, nextRevision: 5 }),
-    { tag: "committed", revision: 5 },
-  );
-  const app = accept(
-    settingsApplyTransition,
-    { tag: "pending", key: "project.bindings.{role}", point: "next_session" },
-    { type: "apply_classified", direction: "tighten" },
-  );
-  assert.equal(app.state.tag, "applied_live");
-
+// Why: removing a provider with stop_now while runs are live fences once per affected item and finishes only after fencing and ask redirection complete; a drain can still be escalated.
+test("bindingRemovalTransition fences on stop_now, drains by default and escalates", () => {
   const active: BindingRemovalState = {
     tag: "active",
     role: "lead",
@@ -171,18 +163,12 @@ test("replays provider removal with stop_now and drain escalation across the set
 
 // Why: reordering profiles or dropping one of two profiles on the same provider changes selection only, and removing a provider with zero affected runs commits directly with no removal machine.
 test("validateBindingChange distinguishes same-provider selection edits, zero-run removals and live-run removals", () => {
-  const before = {
-    bindings: { lead: { chain: ["c1", "c2", "x1"] }, architect: { chain: ["ca"] } },
-    profiles: PROFILES,
-  };
+  const before = snap({ lead: { chain: ["c1", "c2", "x1"] }, architect: { chain: ["ca"] } });
   const runOn = (provider: "claude" | "codex"): readonly RoleUse[] => [
     { role: "lead", runs: [{ runId: "r1", itemId: "i1", provider }] },
   ];
   const changeTo = (bindings: RoleBindingMap, uses: readonly RoleUse[], mode?: "drain" | "stop_now") =>
-    validateBindingChange(
-      { before, after: { bindings, profiles: PROFILES }, ...(mode ? { mode } : {}), roles: CORE_ROLES },
-      uses,
-    );
+    validateBindingChange({ before, after: snap(bindings), ...(mode ? { mode } : {}), roles: CORE_ROLES }, uses);
 
   const reord = changeTo({ lead: { chain: ["x1", "c2"] }, architect: { chain: ["ca"] } }, runOn("claude"));
   assert.ok(reord.ok);
@@ -209,16 +195,14 @@ test("validateBindingChange distinguishes same-provider selection edits, zero-ru
 
 // Why: invalid chains, empty required bindings, model-class mismatches, unsatisfiable diversity and reintroduced providers in narrower scopes must fail closed before commit.
 test("validateBindingChange rejects broken chains, empty required roles, unsatisfiable diversity and reintroduced providers", () => {
-  const base = { bindings: { lead: { chain: ["c1", "x1"] } }, profiles: PROFILES };
-  const off = { adapter: "disabled", image: "disabled" };
-  const hostOff = { claude: { adapter: "claude", image: "img:1" }, codex: off, agy: off };
+  const base = snap({ lead: { chain: ["c1", "x1"] } });
   const tri: RoleBindingMap = {
     lead: { chain: ["c1", "x1"], distinct_provider_from: "validator" },
     validator: { chain: ["cr", "xr"], distinct_provider_from: "architect" },
     architect: { chain: ["ca", "xa"], distinct_provider_from: "lead" },
   };
   const reAdd: Partial<BindingChange> = {
-    before: { bindings: { lead: { chain: ["c1"] } }, profiles: PROFILES },
+    before: snap({ lead: { chain: ["c1"] } }),
     projectBindings: { lead: { chain: ["c1", "c2"] } },
   };
   const rows: readonly [string, RoleBindingMap, readonly RoleUse[], string, Partial<BindingChange>?][] = [
@@ -229,7 +213,7 @@ test("validateBindingChange rejects broken chains, empty required roles, unsatis
       { lead: { chain: ["x1"] } },
       [{ role: "lead" }],
       "EMPTY_ACTIVE_BINDING",
-      { hostProviders: hostOff },
+      { after: snap({ lead: { chain: ["x1"] } }, PROFILES, { ...HOSTS, codex: OFF }) },
     ],
     ["duplicate", { lead: { chain: ["c1", "c1"] } }, [], "DUPLICATE_PROFILE"],
     ["unknown profile", { lead: { chain: ["missing"] } }, [], "UNKNOWN_PROFILE"],
@@ -243,20 +227,31 @@ test("validateBindingChange rejects broken chains, empty required roles, unsatis
       "UNSATISFIABLE_DIVERSITY",
     ],
     ["3-role triangle", tri, [], "UNSATISFIABLE_DIVERSITY"],
+    [
+      "project distinction left out",
+      { lead: { chain: ["c1"] }, validator: { chain: ["cr"] } },
+      [],
+      "UNSATISFIABLE_DIVERSITY",
+      { projectBindings: { lead: { chain: ["c1"], distinct_provider_from: "validator" } } },
+    ],
+    [
+      "project distinction replaced",
+      { lead: { chain: ["c1"], distinct_provider_from: "architect" } },
+      [],
+      "DISTINCTION_REPLACED",
+      { projectBindings: { lead: { chain: ["c1"], distinct_provider_from: "validator" } } },
+    ],
     ["reintroduced", { lead: { chain: ["x1"] } }, [{ role: "lead" }], "REMOVED_PROVIDER_REINTRODUCED", reAdd],
   ];
   for (const [name, bindings, uses, code, extra] of rows) {
-    const res = validateBindingChange(
-      { before: base, after: { bindings, profiles: PROFILES }, roles: CORE_ROLES, ...extra },
-      uses,
-    );
+    const res = validateBindingChange({ before: base, after: snap(bindings), roles: CORE_ROLES, ...extra }, uses);
     assert.equal(res.ok, false, name);
     if (!res.ok) assert.equal(res.error.code, code, name);
   }
-  const okAfter = {
-    bindings: { lead: { chain: ["c1", "x1"] }, validator: { chain: ["cr"], distinct_provider_from: "lead" } },
-    profiles: PROFILES,
-  };
+  const okAfter = snap({
+    lead: { chain: ["c1", "x1"] },
+    validator: { chain: ["cr"], distinct_provider_from: "lead" },
+  });
   assert.equal(
     validateBindingChange({ before: base, after: okAfter, roles: CORE_ROLES }, [
       { role: "lead" },
@@ -264,4 +259,36 @@ test("validateBindingChange rejects broken chains, empty required roles, unsatis
     ]).ok,
     true,
   );
+});
+
+// Why: a provider turned off on the host leaves its live runs behind exactly as a dropped profile does; planning nothing would keep them running on it.
+test("validateBindingChange plans the removal of a provider the host turned off", () => {
+  const bindings = { lead: { chain: ["c1", "x1"] } };
+  const uses: readonly RoleUse[] = [{ role: "lead", runs: [{ runId: "r1", itemId: "i1", provider: "codex" }] }];
+  const off = snap(bindings, PROFILES, { ...HOSTS, codex: OFF });
+  const res = validateBindingChange({ before: snap(bindings), after: off, roles: CORE_ROLES }, uses);
+  assert.ok(res.ok);
+  assert.deepEqual(
+    res.value.removals.map((r) => [r.role, r.removedProviders, r.affectedRunIds, r.machine?.tag]),
+    [["lead", ["codex"], ["r1"], "draining"]],
+  );
+  const still = validateBindingChange({ before: off, after: off, roles: CORE_ROLES }, uses);
+  assert.deepEqual(still, { ok: true, value: { removals: [], selectionChangedRoles: [] } }, "already off");
+});
+
+// Why: a role's selection is what its chain resolves to; a changed profile or a dropped provider distinction with the same chain ids must not pass as no change.
+test("validateBindingChange reports a selection change behind unchanged chain ids", () => {
+  const lead = { lead: { chain: ["c1", "x1"] } };
+  const c1 = mkP("claude", "coding");
+  const rows: readonly [string, BindingChange["before"], BindingChange["before"]][] = [
+    ["profiles swap providers", snap(lead), snap(lead, { ...PROFILES, c1: mkP("codex", "coding"), x1: c1 })],
+    ["another model", snap(lead), snap(lead, { ...PROFILES, c1: { ...c1, model: "other" } })],
+    ["distinction dropped", snap({ lead: { ...lead.lead, distinct_provider_from: "validator" } }), snap(lead)],
+  ];
+  for (const [name, before, after] of rows)
+    assert.deepEqual(
+      validateBindingChange({ before, after, roles: CORE_ROLES }, []),
+      { ok: true, value: { removals: [], selectionChangedRoles: ["lead"] } },
+      name,
+    );
 });

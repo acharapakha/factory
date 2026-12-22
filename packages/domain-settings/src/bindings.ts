@@ -4,6 +4,7 @@ import { type Builders, type InvalidTransition, machine } from "./machine.ts";
 import * as remM from "./machines/binding_removal.generated.ts";
 import * as appM from "./machines/settings_apply.generated.ts";
 import * as revM from "./machines/settings_revision.generated.ts";
+import { collectUnique, deepSame, isPlainObject, own } from "./plain.ts";
 
 export type ProviderId = C.SettingsMemberValue<"user.model_profiles.{id}">["provider"];
 export type BindingRemovalMode = C.SettingsValues["project.bindings.removal_mode"];
@@ -78,20 +79,26 @@ export type RoleBindingMap = C.SettingsValues["project.bindings.{role}"];
 export type HostProviderMap = Readonly<Record<ProviderId, C.SettingsValues["machine.providers.claude"]>>;
 export type LiveRoleRun = { readonly runId: string; readonly itemId: string; readonly provider: ProviderId };
 export type RoleUse = { readonly role: string; readonly runs?: readonly LiveRoleRun[] };
-type Snap = { readonly bindings: RoleBindingMap; readonly profiles: ModelProfileMap };
+/** One state of the bindings: turning a provider off on the host removes it as much as dropping its profile does. */
+type Snap = {
+  readonly bindings: RoleBindingMap;
+  readonly profiles: ModelProfileMap;
+  readonly hostProviders: HostProviderMap;
+};
 export type BindingChange = {
   readonly before: Snap;
   readonly after: Snap;
   readonly mode?: BindingRemovalMode;
   readonly roles?: readonly C.RoleDefinition[];
   readonly projectBindings?: RoleBindingMap;
-  readonly projectProfiles?: ModelProfileMap;
-  readonly hostProviders?: HostProviderMap;
 };
 type ProfCode = "DUPLICATE_PROFILE" | "UNKNOWN_PROFILE" | "MODEL_CLASS_MISMATCH";
 export type BindingError =
   | { readonly code: "INVALID_BINDING_INPUT"; readonly detail: string }
-  | { readonly code: "EMPTY_ACTIVE_BINDING" | "UNKNOWN_ROLE" | "SELF_DISTINCTION"; readonly role: string }
+  | {
+      readonly code: "EMPTY_ACTIVE_BINDING" | "UNKNOWN_ROLE" | "SELF_DISTINCTION" | "DISTINCTION_REPLACED";
+      readonly role: string;
+    }
   | { readonly code: ProfCode; readonly role: string; readonly profileId: string }
   | { readonly code: "UNSATISFIABLE_DIVERSITY"; readonly roles: readonly string[] }
   | { readonly code: "REMOVED_PROVIDER_REINTRODUCED"; readonly role: string; readonly provider: ProviderId };
@@ -107,21 +114,6 @@ export type BindingDelta = {
 
 export const PROVIDERS: readonly ProviderId[] = ["claude", "codex", "agy"];
 type Machine<S, E, F = never> = Transition<S, E, F, InvalidTransition>;
-
-export function isPlainObject(v: unknown): v is Readonly<Record<string, unknown>> {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const p: object | null = Object.getPrototypeOf(v);
-  return p === null || Object.getPrototypeOf(p) === null;
-}
-export function collectUnique<K, V>(xs: unknown, okX: (v: unknown) => v is V, key: (v: V) => K): Map<K, V> | undefined {
-  if (!Array.isArray(xs)) return undefined;
-  const m = new Map<K, V>();
-  for (const x of xs) {
-    if (!okX(x) || m.has(key(x))) return undefined;
-    m.set(key(x), x);
-  }
-  return m;
-}
 
 const isGate = (g: unknown): g is Gate => g === "none" || g === "t3" || g === "t3_citation";
 const isPos = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
@@ -235,7 +227,6 @@ const remB: Builders<BindingRemovalState, BindingRemovalEvent, BindingRemovalEff
 export const bindingRemovalTransition: Machine<BindingRemovalState, BindingRemovalEvent, BindingRemovalEffect> =
   machine(remM.bindingRemovalStep, remG, remB);
 
-const own = <T>(m: Readonly<Record<string, T>>, k: string): T | undefined => (Object.hasOwn(m, k) ? m[k] : undefined);
 const noNull = (m: unknown): m is Readonly<Record<string, unknown>> =>
   isPlainObject(m) && !Object.values(m).includes(null);
 const isProfs = (m: unknown): m is ModelProfileMap =>
@@ -243,7 +234,7 @@ const isProfs = (m: unknown): m is ModelProfileMap =>
 const isBinds = (m: unknown): m is RoleBindingMap =>
   noNull(m) && C.validateSettingsPatchForProject({ "project.bindings.{role}": m });
 
-export function enabledHostProviders(host: unknown): ReadonlySet<ProviderId> | undefined {
+function enabledHostProviders(host: unknown): ReadonlySet<ProviderId> | undefined {
   if (!isPlainObject(host)) return undefined;
   const out = new Set<ProviderId>();
   for (const p of PROVIDERS) {
@@ -255,15 +246,8 @@ export function enabledHostProviders(host: unknown): ReadonlySet<ProviderId> | u
   return out;
 }
 
-function provSet(chain: readonly string[], profs: ModelProfileMap): ReadonlySet<ProviderId> {
-  const out = new Set<ProviderId>();
-  for (const id of chain) {
-    const p = own(profs, id);
-    if (p) out.add(p.provider);
-  }
-  return out;
-}
-
+const profilesOf = (chain: readonly string[], profs: ModelProfileMap): readonly ModelProfileMap[string][] =>
+  chain.flatMap((id) => own(profs, id) ?? []);
 function diversityOk(
   active: ReadonlyMap<string, readonly ProviderId[]>,
   edges: readonly (readonly [string, string])[],
@@ -290,16 +274,14 @@ type ChainIn = {
   readonly profiles: ModelProfileMap;
   readonly requiredRoles: readonly string[];
   readonly roles?: readonly C.RoleDefinition[] | undefined;
+  /** What the layers up to the project bind: a narrower layer keeps its providers and its provider distinction. */
   readonly projectBindings?: RoleBindingMap | undefined;
-  readonly projectProfiles?: ModelProfileMap | undefined;
   readonly hostProviders?: HostProviderMap | undefined;
 };
 
 export function validateBindingChains(inp: ChainIn): Result<void, BindingError> {
   const { bindings, profiles, requiredRoles, roles, projectBindings, hostProviders } = inp;
-  const baseP = inp.projectProfiles ?? profiles;
-  if (!isBinds(bindings) || !isProfs(profiles) || !isProfs(baseP))
-    return err({ code: "INVALID_BINDING_INPUT", detail: "maps" });
+  if (!isBinds(bindings) || !isProfs(profiles)) return err({ code: "INVALID_BINDING_INPUT", detail: "maps" });
   if (projectBindings !== undefined && !isBinds(projectBindings))
     return err({ code: "INVALID_BINDING_INPUT", detail: "project" });
   const defs =
@@ -320,7 +302,10 @@ export function validateBindingChains(inp: ChainIn): Result<void, BindingError> 
     if (!entry) continue;
     const def = defs.get(role);
     if (defs.size > 0 && !def) return err({ code: "UNKNOWN_ROLE", role });
-    const other = entry.distinct_provider_from;
+    const project = projectBindings && own(projectBindings, role);
+    const other = entry.distinct_provider_from ?? project?.distinct_provider_from;
+    if (project?.distinct_provider_from !== undefined && other !== project.distinct_provider_from)
+      return err({ code: "DISTINCTION_REPLACED", role });
     if (other !== undefined) {
       if (other === role) return err({ code: "SELF_DISTINCTION", role });
       if (defs.size > 0 && !defs.has(other)) return err({ code: "UNKNOWN_ROLE", role: other });
@@ -328,7 +313,7 @@ export function validateBindingChains(inp: ChainIn): Result<void, BindingError> 
     }
     const seen = new Set<string>();
     const provs = new Set<ProviderId>();
-    const allowed = projectBindings ? provSet(own(projectBindings, role)?.chain ?? [], baseP) : undefined;
+    const allowed = project && new Set(profilesOf(project.chain, profiles).map((p) => p.provider));
     for (const profileId of entry.chain) {
       if (seen.has(profileId)) return err({ code: "DUPLICATE_PROFILE", role, profileId });
       seen.add(profileId);
@@ -372,27 +357,31 @@ export function validateBindingChange(
   const b = isPlainObject(change) ? change.before : undefined;
   const a = isPlainObject(change) ? change.after : undefined;
   const mode = isPlainObject(change) ? (change.mode ?? C.settingsDefaults["project.bindings.removal_mode"]) : undefined;
-  if (!isPlainObject(b) || !isPlainObject(a) || !isBinds(b.bindings) || !isProfs(b.profiles)) {
+  const hostB = enabledHostProviders(b?.hostProviders);
+  const hostA = enabledHostProviders(a?.hostProviders);
+  if (!isPlainObject(b) || !isPlainObject(a) || !isBinds(b.bindings) || !isProfs(b.profiles) || !hostB || !hostA) {
     return err({ code: "INVALID_BINDING_INPUT", detail: "change" });
   }
   if (!Array.isArray(uses) || !uses.every(okUse) || (mode !== "drain" && mode !== "stop_now")) {
     return err({ code: "INVALID_BINDING_INPUT", detail: "uses_or_mode" });
   }
   const reqRoles = [...new Set(uses.map((u) => u.role))].sort();
-  const chk = validateBindingChains({ ...change, bindings: a.bindings, profiles: a.profiles, requiredRoles: reqRoles });
+  const chk = validateBindingChains({ ...change, ...a, requiredRoles: reqRoles });
   if (!chk.ok) return chk;
   const runs = new Map<string, LiveRoleRun[]>();
   for (const u of uses) runs.set(u.role, [...(runs.get(u.role) ?? []), ...(u.runs ?? [])]);
   const removals: RoleRemovalPlan[] = [];
   const selectionChangedRoles: string[] = [];
   for (const role of [...new Set([...Object.keys(b.bindings), ...Object.keys(a.bindings)])].sort()) {
-    const prev = own(b.bindings, role)?.chain ?? [];
-    const next = own(a.bindings, role)?.chain ?? [];
-    const prevP = provSet(prev, b.profiles);
-    const nextP = provSet(next, a.profiles);
-    const removedProviders = [...prevP].filter((p) => !nextP.has(p)).sort();
+    const prev = own(b.bindings, role);
+    const next = own(a.bindings, role);
+    const prevUse = profilesOf(prev?.chain ?? [], b.profiles).filter((p) => hostB.has(p.provider));
+    const nextUse = profilesOf(next?.chain ?? [], a.profiles).filter((p) => hostA.has(p.provider));
+    const removedProviders = [...new Set(prevUse.map((p) => p.provider))]
+      .filter((p) => !nextUse.some((n) => n.provider === p))
+      .sort();
     if (removedProviders.length === 0) {
-      if (prev.length !== next.length || prev.some((id, i) => id !== next[i]) || prevP.size !== nextP.size)
+      if (!deepSame(prevUse, nextUse) || prev?.distinct_provider_from !== next?.distinct_provider_from)
         selectionChangedRoles.push(role);
       continue;
     }
@@ -409,7 +398,7 @@ export function validateBindingChange(
     }
     const step = bindingRemovalTransition(
       { ...ctx, tag: "active" },
-      { type: "removal_committed", successorChain: next, mode },
+      { type: "removal_committed", successorChain: next?.chain ?? [], mode },
     );
     if (!step.ok) return err({ code: "EMPTY_ACTIVE_BINDING", role });
     removals.push({ ...ctx, mode, machine: step.value.state, effects: step.value.effects });

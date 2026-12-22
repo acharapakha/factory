@@ -37,6 +37,15 @@ export {
   type RuleViolation,
 } from "./rules.ts";
 export { settingsApplyPoint } from "./settings.ts";
+export {
+  compareDurations,
+  compareSettings,
+  isOrderedSettingsKey,
+  isWidenableSettingsKey,
+  type OrderedSettingsKey,
+  type SettingsComparison,
+  type SettingsConflict,
+} from "./settings-order.ts";
 export { checkSignal, SignalContractError } from "./signal.ts";
 export {
   type ContractValidationResult,

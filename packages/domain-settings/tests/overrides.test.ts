@@ -106,8 +106,17 @@ test("validatePackOverrides rejects unknown or uncapped edges, low max_transitio
       "/project.bindings.{role}",
     ],
   ];
-  for (const [name, overrides, expectedPath] of cases) {
-    const res = validatePackOverrides(SAMPLE_WORK_TYPE, CORE_PACK, overrides);
+  const noFloor = { ...COMMON_DEFAULTS, hardDenyFloor: COMMON_DEFAULTS.hardDenyFloor.slice(1) };
+  const { knownWorkTypeIds: _, ...unlisted } = CORE_PACK;
+  const packs: readonly [string, CorePack, ProjectOverrides, string][] = [
+    ["floor entry missing", { ...CORE_PACK, common: noFloor }, {}, "/corePack/common/hardDenyFloor"],
+    ["no list of work types", unlisted as CorePack, { [CAPS]: { "tikcet.val_fix": 2 } }, "/corePack/knownWorkTypeIds"],
+  ];
+  for (const [name, core, overrides, expectedPath] of [
+    ...packs,
+    ...cases.map(([name, ov, path]) => [name, CORE_PACK, ov, path] as const),
+  ]) {
+    const res = validatePackOverrides(SAMPLE_WORK_TYPE, core, overrides);
     assert.equal(res.ok, false, name);
     if (!res.ok)
       assert.ok(
@@ -115,4 +124,45 @@ test("validatePackOverrides rejects unknown or uncapped edges, low max_transitio
         name,
       );
   }
+});
+
+// Why: a project override is laid over the bindings its pack entry already ships; judging it alone would refuse an override that leaves the pack's own roles bound.
+test("validatePackOverrides checks project bindings together with the pack entry's own", () => {
+  const profile = (modelClass: "coding" | "review") => ({
+    provider: "claude" as const,
+    model: "m",
+    effort: "high",
+    modelClass,
+  });
+  const entry = {
+    ...SAMPLE_WORK_TYPE,
+    settingsDefaults: { "project.bindings.{role}": { validator: { chain: ["r"] } } },
+  };
+  const res = validatePackOverrides(entry, CORE_PACK, {
+    "user.model_profiles.{id}": { c: profile("coding"), r: profile("review") },
+    "project.bindings.{role}": { lead: { chain: ["c"] } },
+  });
+  assert.equal(res.ok, true);
+});
+
+// Why: a tool whose effect the floor denies must be refused even when the role, stage and work type all permit that effect.
+test("validatePackOverrides refuses a tool whose effect the floor denies", () => {
+  const stage = SAMPLE_WORK_TYPE.stageBindings[0];
+  assert.ok(stage);
+  const entry = {
+    ...SAMPLE_WORK_TYPE,
+    stageBindings: SAMPLE_WORK_TYPE.stageBindings.map((s) => ({ ...stage, stageId: s.stageId })),
+  };
+  const check = (hardDenyFloor: string[]) =>
+    validatePackOverrides(
+      entry,
+      { ...CORE_PACK, common: { ...COMMON_DEFAULTS, hardDenyFloor } },
+      {
+        "session.tools": ["propose_git_push"],
+      },
+    );
+  const paths = (r: ReturnType<typeof check>) =>
+    (r.ok ? [] : r.error.map((c) => c.path)).filter((x) => x.startsWith("/session.tools"));
+  assert.deepEqual(paths(check(COMMON_DEFAULTS.hardDenyFloor)), []);
+  assert.equal(paths(check([...COMMON_DEFAULTS.hardDenyFloor, "effect:git_push"])).length, 3);
 });

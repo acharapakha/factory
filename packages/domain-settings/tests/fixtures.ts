@@ -7,7 +7,7 @@ import type {
 } from "@acharapakha/factory-contracts";
 import { validateProjectId } from "@acharapakha/factory-contracts";
 import type { ProjectId, Result } from "@acharapakha/factory-kernel";
-import { type HostDefaultsInput, MANDATORY_FLOOR_IDS } from "../src/index.ts";
+import type { HostDefaultsInput } from "../src/index.ts";
 
 /** Fires an event and returns the accepted step; fails the test with the rejection otherwise. */
 export function accept<S, E, F>(
@@ -42,7 +42,16 @@ export const COMMON_DEFAULTS: CommonPackDefaults = {
   schemaVersion: 1,
   commonSkills: ["evidence-discipline", "clarify"],
   commonTools: ["record_evidence", "pipeline_read"],
-  hardDenyFloor: [...MANDATORY_FLOOR_IDS],
+  hardDenyFloor: [
+    "agent_config_write",
+    "agent_policy_modify",
+    "agent_hook_modify",
+    "agent_evaluator_modify",
+    "poc_merge_to_protected",
+    "unamended_contract_test_edit",
+    "tool:lease_force_release",
+    "tool:resource_register",
+  ],
   defaultPolicyPreset: "supervised",
   defaultSkillsSource: "core-skills",
   defaultTrustSources: ["owner_auth_channel"],

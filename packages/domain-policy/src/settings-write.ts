@@ -4,6 +4,10 @@
 // cannot match counts against the write.
 
 import {
+  compareSettings,
+  isOrderedSettingsKey,
+  isWidenableSettingsKey,
+  type OrderedSettingsKey,
   type PolicyWidenDelta,
   SETTINGS_LAYERS,
   type SettingsKeyMeta,
@@ -70,86 +74,16 @@ export type SettingsWriteViolation =
 const WIDEN = "policy.widen.{ruleId}";
 
 type Meta = typeof settingsKeyMeta;
-type AboveProject = Exclude<WritableSettingsLayer, "machine" | "user" | "project">;
 /** Every layer above the project, taken from the catalogue so a new layer is covered. */
 const ABOVE: readonly string[] = SETTINGS_LAYERS.slice(SETTINGS_LAYERS.indexOf("project") + 1);
-/** Ordered keys a layer above the project may set; each needs an order below. */
-type OrderedAboveProject = {
-  [K in keyof Meta]: Meta[K]["merge"] extends "min" | "restrict"
-    ? Meta[K]["maxLayer"] extends AboveProject
-      ? K
-      : never
-    : never;
-}[keyof Meta];
 
-/** True when `to` is looser than `from`, or either is a value the order does not know. */
-type Looser = (from: unknown, to: unknown) => boolean;
-
-const ranked =
-  (strictestFirst: readonly string[]): Looser =>
-  (from, to) => {
-    const f = typeof from === "string" ? strictestFirst.indexOf(from) : -1;
-    const t = typeof to === "string" ? strictestFirst.indexOf(to) : -1;
-    return f < 0 || t < 0 || t > f;
-  };
-const trueIsLooser: Looser = (from, to) => typeof from !== "boolean" || typeof to !== "boolean" || (to && !from);
+/** True unless `to` is equal to or stricter than `from`: values the order cannot compare count as looser. */
+const isLooser = (key: OrderedSettingsKey, from: unknown, to: unknown): boolean =>
+  !["equal", "tighter"].includes(compareSettings(key, from, to).relation);
 const strings = (v: unknown): readonly string[] | undefined =>
   Array.isArray(v) && v.every((x) => typeof x === "string") ? v : undefined;
-/** For a set of allowed things: any member not already allowed widens it. */
-const moreIsLooser: Looser = (from, to) => {
-  const f = strings(from);
-  const t = strings(to);
-  return f === undefined || t === undefined || t.some((x) => !f.includes(x));
-};
-const higherIsLooser: Looser = (from, to) =>
-  typeof from !== "number" || typeof to !== "number" || !Number.isFinite(from) || !Number.isFinite(to) || to > from;
-
-const UNIT_MS: Readonly<Record<string, bigint>> = {
-  ms: 1n,
-  s: 1_000n,
-  m: 60_000n,
-  h: 3_600_000n,
-  d: 86_400_000n,
-  mo: 2_592_000_000n,
-};
-/** Exact: a duration may be longer than a number holds without rounding. */
-function durationMs(v: unknown): bigint | undefined {
-  const m = typeof v === "string" ? /^([0-9]+)(ms|s|m|h|d|mo)$/.exec(v) : null;
-  const unit = m?.[2] === undefined ? undefined : UNIT_MS[m[2]];
-  return m?.[1] === undefined || unit === undefined ? undefined : BigInt(m[1]) * unit;
-}
-const longerIsLooser: Looser = (from, to) => {
-  const f = durationMs(from);
-  const t = durationMs(to);
-  return f === undefined || t === undefined || t > f;
-};
-
-/** The strictness order of every key a project may widen; a new widenable key fails typecheck until it has one. */
-const WIDENABLE: { readonly [K in WidenablePolicyKey]: Looser } = {
-  "policy.preset": ranked(["observe", "restricted", "supervised", "standard"]),
-  "policy.approval.t2_quorum_allowed": trueIsLooser,
-  "approvals.approver": ranked(["owner", "delegated_role"]),
-  "project.ship_gate.policy": ranked(["always_ask", "two_way_auto"]),
-  "project.boundary": moreIsLooser,
-  "project.trust.sources": moreIsLooser,
-  "taint.pinned_dependencies": ranked(["untrusted", "trusted"]),
-  "ci.tainted_mode": ranked(["deny", "after_approval", "restricted_runner"]),
-  "project.ci.runners": moreIsLooser,
-  "research.sensitive_web": ranked(["deny", "release", "trusted_origins", "deterministic_release"]),
-  "research.release.max_bytes": higherIsLooser,
-  "research.trusted_origins": moreIsLooser,
-  "policy.research.mode": ranked(["code_only", "code_first", "web_only"]),
-  "project.knowledge.shared_scopes": moreIsLooser,
-};
-
-/** The order of every ordered key a layer above the project may set; a new one fails typecheck until it has one. */
-const ABOVE_PROJECT: { readonly [K in OrderedAboveProject]: Looser } = {
-  "leases.max_wait_hold": longerIsLooser,
-};
 
 const isKey = (k: string): k is keyof Meta => Object.hasOwn(settingsKeyMeta, k);
-const isWidenable = (k: string): k is WidenablePolicyKey => Object.hasOwn(WIDENABLE, k);
-const isAboveProject = (k: string): k is OrderedAboveProject => Object.hasOwn(ABOVE_PROJECT, k);
 const read = (o: object, k: string): unknown => (Object.hasOwn(o, k) ? Reflect.get(o, k) : undefined);
 
 /** Equal values; string lists compare as sets. */
@@ -175,9 +109,8 @@ function withinBaseline(
   deltas: readonly PolicyWidenDelta[],
 ): boolean {
   const base = read(ctx.baseline, key);
-  const looser = WIDENABLE[key];
-  if (!looser(base, value)) return true;
-  return deltas.some((d) => d.targetKey === key && same(d.fromBaseline, base) && !looser(d.toValue, value));
+  if (!isLooser(key, base, value)) return true;
+  return deltas.some((d) => d.targetKey === key && same(d.fromBaseline, base) && !isLooser(key, d.toValue, value));
 }
 
 /** The one check of a stored grant: active, and complete down to the owner citation it stands on. */
@@ -274,7 +207,7 @@ export function checkSettingsWrite(
     if (meta.widenGate !== "none") stepUpNeeded = true;
     if (meta.widenGate === "t3_citation") citedKeys.push(key);
 
-    if (command.layer === "project" && isWidenable(key)) {
+    if (command.layer === "project" && isWidenableSettingsKey(key)) {
       // An unset falls back to the value below the project, which must not be looser either.
       const effective = value === null ? read(ctx.below, key) : value;
       if (!withinBaseline(key, effective, ctx, deltas)) out.push({ rule: "loosened_without_widen", key });
@@ -283,8 +216,8 @@ export function checkSettingsWrite(
     if (
       value !== null &&
       ABOVE.includes(command.layer) &&
-      isAboveProject(key) &&
-      ABOVE_PROJECT[key](read(ctx.below, key), value)
+      isOrderedSettingsKey(key) &&
+      isLooser(key, read(ctx.below, key), value)
     )
       out.push({ rule: "loosened_above_project", key });
     if (meta.merge === "union_deny") {
