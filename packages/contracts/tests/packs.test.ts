@@ -532,6 +532,8 @@ test("tightening supervised also raises the ceiling for non-widening presets", (
   assert.equal(result.code, 1, result.err || result.out);
   assert.match(result.out, /observe.yaml:\/policyValues\/policy.research.mode/);
   assert.match(result.out, /observe.yaml:\/tierOverrides\/git_push/);
+});
+
 // Why: Turbo writes .turbo/turbo-<task>.log at the pack root during workspace runs;
 // only regular, non-executable logs at that path may pass, in both authoring and activation.
 test("pack check allows regular Turbo logs in .turbo and rejects executables, links and other files", (t) => {
