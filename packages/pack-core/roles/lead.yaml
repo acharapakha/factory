@@ -27,6 +27,7 @@ permittedEffectClasses:
   - open_pr
   - update_pr
   - merge
+  - tombstone
   - deploy
   - plan_publication
   - artifact_publish

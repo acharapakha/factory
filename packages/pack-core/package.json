@@ -4,5 +4,8 @@
   "private": true,
   "description": "Core factory defaults, roles, policy presets, and built-in secret incident work type.",
   "license": "PolyForm-Noncommercial-1.0.0",
-  "type": "module"
+  "type": "module",
+  "scripts": {
+    "test": "pnpm --filter @acharapakha/factory-contracts run check-pack -- \"$PWD\""
+  }
 }
