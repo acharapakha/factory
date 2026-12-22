@@ -62,10 +62,11 @@ test("C7 starts a fresh worker after an idle exit", async (t) => {
 test("C7 reads a large generated file to its end", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "boundaries-large-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  cpSync(join(FIXTURES_DIR, "clean"), root, { recursive: true });
-  linkWorkspace(root);
-  const file = join(root, "apps/api/src/generated.js");
-  const code = 'if (validate(data, "field")) { errors.push(data); }\n'.repeat(25_000);
+  // Without a workflow zone nothing is bundled, so only the scan runs.
+  for (const path of ["pnpm-workspace.yaml", "packages/kernel"])
+    cpSync(join(FIXTURES_DIR, "clean", path), join(root, path), { recursive: true });
+  const file = join(root, "packages/kernel/src/generated.js");
+  const code = "a(b, c);\n".repeat(60_000);
 
   writeFileSync(file, code);
   const large = await runGate(root, ["C7"]);
