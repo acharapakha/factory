@@ -6,8 +6,9 @@ description: >-
   Challenge metadata for this approval and session. No code or proof is returned.
 type: object
 additionalProperties: false
-required: [approvalId, challengeId, method, expiresAt, state]
+required: [projectId, approvalId, challengeId, method, expiresAt, state]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
   approvalId: { $ref: "urn:factory:common:Id:1" }
   challengeId: { $ref: "urn:factory:common:Id:1" }
   method: { const: totp }

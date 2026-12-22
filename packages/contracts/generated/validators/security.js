@@ -7891,7 +7891,8 @@ const schema123 = {
   $id: "urn:factory:security:SubmitApprovalDecision:1",
   title: "SubmitApprovalDecision",
   $comment: "lifecycle: draft.",
-  description: "Answer the reviewed scope. The server supplies authority, citation and proof.",
+  description:
+    "Answer the reviewed scope. The server supplies authority and citation. T3 approval requires both Factory-Challenge-Id and Factory-Step-Up in headers only.",
   type: "object",
   additionalProperties: false,
   required: ["expectedDigest", "decision"],

@@ -12,7 +12,7 @@ import { closure } from "./events.ts";
 import { bundle, expand, lintedSchemas } from "./generate.ts";
 import { contentFreeMachine } from "./machine.ts";
 import { isTemplate } from "./profile.ts";
-import { type Authored, isJson, isObject, type JsonObject, parseId } from "./schemas.ts";
+import { type Authored, isJson, isObject, type Json, type JsonObject, parseId } from "./schemas.ts";
 import { envelope, pathParameterNames, queryOf, readFields, renderSdk, targetField } from "./sdk.ts";
 
 const FILE = "http/operations.yaml";
@@ -215,6 +215,7 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
     roots.add(id);
     return { $ref: `#/components/schemas/${p.name}_v${p.major}` };
   }
+  const securitySchemes: Record<string, JsonObject> = { bearer: { type: "http", scheme: "bearer" } };
   const paths: Record<string, Record<string, JsonObject>> = {};
   for (const o of rows) {
     const { operationId, method, path, scope, status, problems } = o;
@@ -267,7 +268,7 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
     }
     const request = o.inputSchemaId && method !== "GET" ? ref(envelopeId(o)) : undefined;
     const body = request && o.requiresRevision ? { ...request, required: ["expectedRevision"] } : request;
-    const entry: JsonObject = {
+    const entry: Record<string, Json> = {
       operationId,
       parameters,
       responses,
@@ -279,6 +280,11 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
       ...(scope === "bootstrap" ? { security: [] } : {}),
       ...(body ? { requestBody: { required: true, content: { "application/json": { schema: body } } } } : {}),
     };
+    if (operationId === "SubmitApprovalDecision") {
+      securitySchemes.challengeId = { type: "apiKey", in: "header", name: "Factory-Challenge-Id" };
+      securitySchemes.stepUp = { type: "apiKey", in: "header", name: "Factory-Step-Up" };
+      entry.security = [{ bearer: [] }, { bearer: [], challengeId: [], stepUp: [] }];
+    }
     paths[path] ??= {};
     paths[path][method.toLowerCase()] = entry;
   }
@@ -288,7 +294,7 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
     paths,
     security: [{ bearer: [] }],
     components: {
-      securitySchemes: { bearer: { type: "http", scheme: "bearer" } },
+      securitySchemes,
       schemas: bundle(closure(schemas, [...roots])),
     },
   };

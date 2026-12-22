@@ -4,10 +4,14 @@ title: ApprovalView
 $comment: "lifecycle: draft."
 description: >-
   One frozen scope and evidence bundle, with visible links to earlier and later approvals.
+  Every step names the bundle operation. The bundle carries no aggregate digest or mapping from
+  evidenceRefs to members. The producer must verify the canonical bundle against scope.evidenceDigest
+  and resolve evidence membership before offering approval. T3 approval requires step-up.
 type: object
 additionalProperties: false
 required:
   [
+    projectId,
     entryId,
     revision,
     scope,
@@ -22,6 +26,7 @@ required:
     disclosureScopeRef,
   ]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
   entryId: { $ref: "urn:factory:common:Id:1" }
   revision: { $ref: "urn:factory:common:Id:1" }
   scope: { $ref: "urn:factory:security:ApprovalScope:1" }

@@ -70,7 +70,9 @@ test("desk links and actions name exactly the published desk reads and writes", 
   for (const [path, methods] of Object.entries(paths)) {
     if (
       !path.startsWith(base) ||
-      !/^(inbox|approvals|human-steps|work\/\{id\}\/(conversation|drafts|commands))(\/|$)/.test(path.slice(base.length))
+      !/^(inbox|approvals|human-steps|pipelines\/\{id\}\/answers|work\/\{id\}\/(conversation|drafts|commands))(\/|$)/.test(
+        path.slice(base.length),
+      )
     )
       continue;
     assert.ok(record(methods));
@@ -156,7 +158,7 @@ test("scoped reads reject unrelated or indirect results", async (t) => {
       evidence,
       fixture("human-desk/ApprovalView/replacement"),
       fixture("human-desk/ApprovalChallenge/basic"),
-    ].map((v) => Response.json(v)),
+    ].map((v) => (v === evidence ? attachmentResponse(v) : Response.json(v))),
   );
   const runId = "other";
   assert.ok(contracts.validateRunId(runId));
@@ -238,6 +240,8 @@ test("the published desk event carries a versioned entry reference", () => {
     data: fixture("human-desk/DeskEntryChangedEvent/basic"),
   };
   assert.ok(validate(event), JSON.stringify(validate.errors));
+  assert.deepEqual(contracts.checkRules(event), []);
+  assert.ok(contracts.checkRules({ ...event, aggregate: { ...event.aggregate, id: "other" } }).length);
   assert.equal(validate({ ...event, schemaId: "urn:factory:human-desk:DeskEntryChangedEvent:2" }), false);
 });
 
@@ -259,7 +263,7 @@ test("a linked approval retains its evidence labels and pinned member digest", a
   const { client } = server(
     t,
     Response.json(view),
-    Response.json(evidence),
+    attachmentResponse(evidence),
     Response.json({ ...view, labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] } }),
   );
   const approval = await client.getApproval("appr-1");
@@ -311,4 +315,181 @@ test("the published steer matches its owner confirmation and reviewed draft", ()
   assert.equal(get(posted, "from", "actorId"), receipt.actor.actorId);
   assert.equal(get(posted, "body", "value", "data", "text"), draft.interpretation);
   assert.equal(posted.targetRef, draft.target.runId);
+});
+
+function attachmentResponse(value: unknown) {
+  return Response.json(value, { headers: { "Content-Disposition": "attachment" } });
+}
+
+test("an owner answers the reviewed question through its pipeline and gets the matching receipt", async (t) => {
+  const payload = fixture("human-desk/AnswerAsk/text");
+  const commandId = "cmd-1";
+  assert.ok(contracts.validateCommandId(commandId) && contracts.validateAnswerAsk(payload));
+  const body = { commandId, schemaId: "urn:factory:human-desk:AnswerAsk:1", payload } as const;
+  const entry = fixture("human-desk/DeskEntry/question");
+  assert.ok(contracts.validateDeskEntry(entry));
+  const action = entry.actions[0];
+  assert.ok(action?.operationId === "AnswerAsk" && action.expectedRevision === entry.revision);
+  assert.deepEqual(action, fixture("human-desk/DeskAction/answer"));
+  assert.ok(contracts.checkRules({ ...entry, actions: [{ ...action, expectedRevision: "stale" }] }).length);
+  const reviewed = { ...body, expectedRevision: action.expectedRevision };
+  const receipt = fixture("commands/CommandReceipt/answer");
+  const { client, requests } = server(
+    t,
+    Response.json(receipt, { status: 202 }),
+    Response.json({ ...receipt, operationName: "SubmitMessage" }, { status: 202 }),
+  );
+  // @ts-expect-error The revision is required even if a JavaScript caller omits it.
+  await assert.rejects(client.answerAsk(action.targetId, body), /Invalid request/);
+  assert.deepEqual(await client.answerAsk(action.targetId, reviewed), receipt);
+  assert.equal(requests[0]?.url, "https://factory.example/v1/projects/proj-1/pipelines/pipe-1/answers");
+  await assert.rejects(client.answerAsk(action.targetId, reviewed), /Invalid response target/);
+  const post = get(api, "paths", `${base}pipelines/{id}/answers`, "post");
+  assert.deepEqual(get(post, "x-factory-actors"), ["owner"]);
+  assert.deepEqual(get(post, "requestBody", "content", "application/json", "schema", "required"), ["expectedRevision"]);
+});
+
+test("only decision submissions offer paired step-up security in addition to bearer", () => {
+  const schemes = get(api, "components", "securitySchemes");
+  for (const [key, name] of [
+    ["challengeId", "Factory-Challenge-Id"],
+    ["stepUp", "Factory-Step-Up"],
+  ] as const)
+    assert.deepEqual(get(schemes, key), { type: "apiKey", in: "header", name });
+  assert.ok(record(api.paths));
+  for (const methods of Object.values(api.paths)) {
+    assert.ok(record(methods));
+    for (const op of Object.values(methods)) {
+      assert.ok(record(op));
+      if (op.operationId === "SubmitApprovalDecision")
+        assert.deepEqual(op.security, [{ bearer: [] }, { bearer: [], challengeId: [], stepUp: [] }]);
+      else assert.doesNotMatch(JSON.stringify(op.security ?? []), /stepUp|challengeId/);
+    }
+  }
+});
+
+test("proof is paired, local to the decision and absent from bodies and diagnostics", async (t) => {
+  const commandId = "cmd-1";
+  const payload = fixture("security/SubmitApprovalDecision/basic");
+  assert.ok(contracts.validateCommandId(commandId) && contracts.validateSubmitApprovalDecision(payload));
+  const body = { commandId, schemaId: "urn:factory:security:SubmitApprovalDecision:1", payload } as const;
+  const stepUp = { challengeId: "challenge-fixture", proof: "123456" };
+  const call = { timeoutMs: 1000, stepUp };
+  const receipt = {
+    ...fixture("commands/CommandReceipt/accepted-pending"),
+    operationName: "SubmitApprovalDecision",
+    originalSchemaId: body.schemaId,
+  };
+  const echo = { ...fixture("common/Problem/stale-revision"), title: stepUp.proof, correlationId: stepUp.challengeId };
+  const { client, requests } = server(
+    t,
+    Response.json(receipt, { status: 202 }),
+    Response.json(receipt, { status: 202 }),
+    Response.json(fixture("human-desk/ApprovalChallenge/basic")),
+    Response.json(echo, { status: 409, headers: { "Content-Type": "application/problem+json" } }),
+  );
+  const submit = () => client.submitApprovalDecision("appr-1", body, call);
+  await submit();
+  await client.submitApprovalDecision("appr-1", body);
+  await client.getApprovalChallenge("appr-1", call);
+  assert.deepEqual(await requests[0]?.json(), body);
+  for (const [i, request] of requests.entries()) {
+    assert.equal(request.headers.get("Factory-Challenge-Id"), i === 0 ? stepUp.challengeId : null);
+    assert.equal(request.headers.get("Factory-Step-Up"), i === 0 ? stepUp.proof : null);
+  }
+  const safe = (error: unknown) => !/challenge-fixture|123456/.test(String(error) + JSON.stringify(error));
+  await assert.rejects(submit(), safe);
+  for (const incomplete of [
+    { proof: stepUp.proof },
+    { challengeId: stepUp.challengeId },
+    { ...stepUp, proof: "123456\r\n" },
+  ]) {
+    // @ts-expect-error Incomplete pairs must also fail at runtime.
+    await assert.rejects(client.submitApprovalDecision("appr-1", body, { stepUp: incomplete }), safe);
+  }
+  await assert.rejects(
+    client.submitApprovalDecision("appr-1", { ...body, payload: { ...payload, decision: "deny" } }, call),
+    /Invalid request/,
+  );
+  assert.equal(requests.length, 4);
+  t.mock.method(globalThis, "fetch", () => {
+    throw new Error(stepUp.proof);
+  });
+  await assert.rejects(submit(), safe);
+});
+
+test("project reads reject unscoped data even without a nested project reference", async (t) => {
+  const unscoped = (name: string) => {
+    const { projectId: _project, ...value } = fixture(`human-desk/${name}`);
+    return value;
+  };
+  const view = unscoped("ApprovalView/replacement");
+  const { client } = server(
+    t,
+    attachmentResponse(unscoped("DeskEvidence/basic")),
+    Response.json(unscoped("DeskEntry/basic")),
+    Response.json({ ...view, bundle: { operationKey: "op-0001", items: [], labels: view.labels } }),
+    Response.json(unscoped("ApprovalChallenge/basic")),
+    Response.json({ items: [] }),
+  );
+  await assert.rejects(client.getEntryEvidence("entry-2", "diff-1"), /Invalid API response/);
+  await assert.rejects(client.getInboxEntry("entry-1"), /Invalid API response/);
+  await assert.rejects(client.getApproval("appr-1"), /Invalid API response/);
+  await assert.rejects(client.getApprovalChallenge("appr-1"), /Invalid API response/);
+  await assert.rejects(client.listHumanSteps(), /Invalid API response/);
+});
+
+test("evidence requires an attachment with the declared decoded length", async (t) => {
+  const value = fixture("human-desk/DeskEvidence/basic");
+  const { client } = server(
+    t,
+    Response.json(value),
+    Response.json(value, { headers: { "Content-Disposition": "inline" } }),
+    attachmentResponse({ ...value, byteCount: 9999 }),
+  );
+  for (let i = 0; i < 3; i++)
+    await assert.rejects(client.getEntryEvidence("entry-2", "diff-1"), /Invalid API response/);
+});
+
+test("approval actions bind to the reviewed scope and state", () => {
+  const { voidCause: _cause, ...view } = fixture("human-desk/ApprovalView/replacement");
+  const action = {
+    operationId: "SubmitApprovalDecision",
+    targetId: "appr-1",
+    expectedDigest: get(view, "scope", "scopeDigest"),
+    stepUpRequired: true,
+  };
+  const pending = {
+    ...view,
+    state: "pending",
+    actions: [action, { ...action, operationId: "IssueApprovalChallenge" }],
+  };
+  const withdraw = { ...action, operationId: "WithdrawApproval", stepUpRequired: false };
+  const approved = { ...view, state: "approved", actions: [withdraw] };
+  for (const valid of [pending, approved]) {
+    assert.ok(contracts.validateApprovalView(valid));
+    assert.deepEqual(contracts.checkRules(valid), []);
+  }
+  for (const invalid of [
+    { ...approved, withdrawal: { eligible: false, startedSteps: ["push"] } },
+    { ...approved, actions: [action] },
+    { ...approved, actions: [{ ...withdraw, stepUpRequired: true }] },
+    { ...pending, actions: [{ ...action, expectedDigest: undefined }] },
+    { ...pending, actions: [{ ...action, targetId: "other" }] },
+  ])
+    assert.ok(contracts.checkRules(invalid).length, JSON.stringify(invalid.actions));
+});
+
+test("the fixture gate covers conversation scope and approval label retention", () => {
+  for (const [file, rule] of [
+    ["ConversationPage/other-run", "desk-thread-bound"],
+    ["ApprovalView/dropped-labels", "evidence-labels-retained"],
+  ] as const) {
+    const { value, rejectedBy } = read(`fixtures/invalid/human-desk/${file}.json`);
+    assert.equal(rejectedBy, rule);
+    assert.deepEqual(
+      contracts.checkRules(value).map((v) => v.rule),
+      [rule],
+    );
+  }
 });

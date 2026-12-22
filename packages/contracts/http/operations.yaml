@@ -422,6 +422,31 @@ operations:
     pending: true
     outputSchemaId: urn:factory:commands:CommandReceipt:1
 
+  - operationId: AnswerAsk
+    method: POST
+    path: /v1/projects/{projectId}/pipelines/{id}/answers
+    actors: [owner]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+        attempt_superseded,
+        unroutable,
+      ]
+    status: 202
+    requiresRevision: true
+    inputSchemaId: urn:factory:human-desk:AnswerAsk:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
   - operationId: SubmitMessage
     method: POST
     path: /v1/projects/{projectId}/pipelines/{id}/messages

@@ -6,8 +6,9 @@ description: >-
   An inert attachment for one evidence member. Bytes are base64 encoded for JSON. Verify the byte count and digest against the pinned member before display.
 type: object
 additionalProperties: false
-required: [entryId, memberId, mediaType, byteCount, digest, bytes, labels, provenanceRef, disclosureScopeRef]
+required: [projectId, entryId, memberId, mediaType, byteCount, digest, bytes, labels, provenanceRef, disclosureScopeRef]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
   entryId: { $ref: "urn:factory:common:Id:1" }
   memberId: { $ref: "urn:factory:common:Id:1" }
   mediaType: { type: string, pattern: "^[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+$", maxLength: 255 }

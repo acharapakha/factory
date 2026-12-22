@@ -2,6 +2,7 @@
   "value": {
     "variant": "approval",
     "view": {
+      "projectId": "proj-1",
       "entryId": "entry-2",
       "revision": "rev-2",
       "scope": {

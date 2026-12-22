@@ -4,10 +4,12 @@ title: DeskEntry
 $comment: "lifecycle: draft."
 description: >-
   One correlated entry. The authorized detail read always includes its body inline.
+  An inline approval identifies this entry and revision.
 type: object
 additionalProperties: false
-required: [entryId, revision, createdAt, updatedAt, actor, correlationId, body, links, actions, delivery]
+required: [projectId, entryId, revision, createdAt, updatedAt, actor, correlationId, body, links, actions, delivery]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
   entryId: { $ref: "urn:factory:common:Id:1" }
   revision: { $ref: "urn:factory:common:Id:1" }
   createdAt: { $ref: "urn:factory:common:Instant:1" }

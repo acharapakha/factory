@@ -968,7 +968,7 @@ test("HumanStepView enforces human assignee, state-dependent instructions and cu
   assert.deepEqual(checkRules(preparingWithoutInstructions), []);
 
   assert.equal(
-    validateHumanStepList({ items: [], nextCursor: "step_cursor_1" }),
+    validateHumanStepList({ projectId: "proj-1", items: [], nextCursor: "step_cursor_1" }),
     true,
     "HumanStepList must support nextCursor pagination",
   );

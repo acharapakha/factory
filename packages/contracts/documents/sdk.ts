@@ -1,5 +1,6 @@
 // Generated from http/operations.yaml. Do not edit.
 import type {
+  AnswerAsk,
   AskDesk,
   CancelWork,
   ConversationInput,
@@ -29,6 +30,7 @@ import { validateCommandReceipt, validateMachineCommandReceipt } from "../genera
 import { validateCommandId, validateId } from "../generated/validators/common.js";
 import { validateWorkContext } from "../generated/validators/evidence.js";
 import {
+  validateAnswerAsk,
   validateApprovalChallenge,
   validateApprovalView,
   validateAskDesk,
@@ -68,7 +70,14 @@ import {
   validateSubmitSteer,
 } from "../generated/validators/work.js";
 import type { Command } from "../src/generics.ts";
-import { type CallOptions, type ClientOptions, poll, segment, transport } from "../src/http.ts";
+import {
+  type ApprovalDecisionOptions,
+  type CallOptions,
+  type ClientOptions,
+  poll,
+  segment,
+  transport,
+} from "../src/http.ts";
 import { checkRules } from "../src/rules.ts";
 
 export function createClient(options: ClientOptions) {
@@ -134,6 +143,8 @@ export function createClient(options: ClientOptions) {
         validateDeskEvidence,
         call,
         (result) => result.entryId === entryId && result.memberId === id,
+        undefined,
+        { attachment: true },
       );
     },
     async getConversation(id: string, filters: ConversationInput = {}, call?: CallOptions) {
@@ -368,6 +379,38 @@ export function createClient(options: ClientOptions) {
         body,
       );
     },
+    async answerAsk(
+      id: string,
+      body: Command<AnswerAsk, "urn:factory:human-desk:AnswerAsk:1"> & { expectedRevision: string },
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:human-desk:AnswerAsk:1" ||
+        !validateAnswerAsk(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        !validateId(body.expectedRevision) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/pipelines/${segment(id)}/answers`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "AnswerAsk",
+        body,
+      );
+    },
     async getApproval(id: string, call?: CallOptions) {
       return request(
         `/v1/projects/${segment(projectId)}/approvals/${segment(id)}`,
@@ -423,7 +466,7 @@ export function createClient(options: ClientOptions) {
     async submitApprovalDecision(
       id: string,
       body: Command<SubmitApprovalDecision, "urn:factory:security:SubmitApprovalDecision:1">,
-      call?: CallOptions,
+      call?: ApprovalDecisionOptions,
     ) {
       if (
         !body ||
@@ -435,7 +478,8 @@ export function createClient(options: ClientOptions) {
         !validateCommandId(body.commandId) ||
         (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
         (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
-        checkRules(body).length
+        checkRules(body).length ||
+        (call?.stepUp !== undefined && body.payload.decision !== "approve")
       )
         throw new TypeError("Invalid request");
 
@@ -450,6 +494,7 @@ export function createClient(options: ClientOptions) {
           result.originalSchemaId === body.schemaId &&
           result.operationName === "SubmitApprovalDecision",
         body,
+        { stepUp: call?.stepUp },
       );
     },
     async withdrawApproval(

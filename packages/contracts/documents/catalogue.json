@@ -413,7 +413,7 @@
       "family": "human-desk",
       "name": "ApprovalChallenge",
       "major": 1,
-      "digest": "sha256:8f2978d44fc230c4c3bc2d29d8fef24238ff6916879a1b46116b231e5746a145"
+      "digest": "sha256:3f6387775b64024396bd09fb5a161aa0b59a873c7677e56ad0619e253452652d"
     },
     "urn:factory:human-desk:ApprovalRef:1": {
       "family": "human-desk",
@@ -425,7 +425,7 @@
       "family": "human-desk",
       "name": "ApprovalView",
       "major": 1,
-      "digest": "sha256:961658e959a7e84fcb3917e0bd19174f76ebbd39ab3c5cf1c114129805b37f9a"
+      "digest": "sha256:23e17a206a109e27abc4dd67463dcabc55d6eddd6bca460c6f5b99dc3a452758"
     },
     "urn:factory:human-desk:AskDesk:1": {
       "family": "human-desk",
@@ -461,7 +461,7 @@
       "family": "human-desk",
       "name": "DeskAction",
       "major": 1,
-      "digest": "sha256:87a1f56441a6b1c60c4808ded4e27e7c2cdb3b97371de12e7ff85779e9757db4"
+      "digest": "sha256:ce1c1a9f8224b1326c033615957c627de5ad44a9f4dadb01e36a97abb9e14c37"
     },
     "urn:factory:human-desk:DeskBody:1": {
       "family": "human-desk",
@@ -479,7 +479,7 @@
       "family": "human-desk",
       "name": "DeskEntry",
       "major": 1,
-      "digest": "sha256:a32edbf8fa77ef242ef67e51787299eccefa354f0d58ae9c1c9561fd169d50d2"
+      "digest": "sha256:b7252db40c9302a6f569daf71f77b69bc5522add604642fa00d6a70d0afb1a12"
     },
     "urn:factory:human-desk:DeskEntryChangedEvent:1": {
       "family": "human-desk",
@@ -491,7 +491,7 @@
       "family": "human-desk",
       "name": "DeskEvidence",
       "major": 1,
-      "digest": "sha256:3f911e594a309e3b10f36393221694d6deac21fd6078414ef6c178d8f594bf0e"
+      "digest": "sha256:4b9367059c3ac166e973255a4ed841ed64f7fa0a5215d71d611bd91c98bd259c"
     },
     "urn:factory:human-desk:DeskLink:1": {
       "family": "human-desk",
@@ -569,7 +569,7 @@
       "family": "human-desk",
       "name": "HumanStepList",
       "major": 1,
-      "digest": "sha256:9dc6f8037d11554ee50e58b42364be84ed89c343ed3a04dd8d3e7def7f998e9c"
+      "digest": "sha256:d5b85c0c7e187afececf80601256a9de90396003f888de6f795c7aa7e6725957"
     },
     "urn:factory:human-desk:HumanStepListInput:1": {
       "family": "human-desk",
@@ -1691,7 +1691,7 @@
       "family": "security",
       "name": "SubmitApprovalDecision",
       "major": 1,
-      "digest": "sha256:0dcc4b6e0199a3ebcd95b44a52f6d6d4ba1fece9cdfb363a3a9f638ac2f3b01e"
+      "digest": "sha256:4d5a3351ee1dccce1706ce19c3dc9d3a43f5c3c1e7ac992b1c14478310113a7e"
     },
     "urn:factory:session:AssemblyReceipt:1": {
       "family": "session",
@@ -4400,6 +4400,33 @@
       "resultDigest": "sha256:c87f468cf08bfb8ab18c3ed748c7ada6b1dab0a7b8c4d7b9fbbc600c86bcff59"
     },
     {
+      "operationId": "AnswerAsk",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/pipelines/{id}/answers",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "attempt_superseded",
+        "unroutable"
+      ],
+      "status": 202,
+      "requiresRevision": true,
+      "inputSchemaId": "urn:factory:human-desk:AnswerAsk:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "inputDigest": "sha256:c4b50f3db7406ac316230855f8c58a0bc3d8159e3403345785dbb6fa913dd1c8",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
       "operationId": "AskDesk",
       "method": "POST",
       "path": "/v1/projects/{projectId}/work/{id}/conversation",
@@ -4519,7 +4546,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:ApprovalView:1",
-      "outputDigest": "sha256:961658e959a7e84fcb3917e0bd19174f76ebbd39ab3c5cf1c114129805b37f9a"
+      "outputDigest": "sha256:23e17a206a109e27abc4dd67463dcabc55d6eddd6bca460c6f5b99dc3a452758"
     },
     {
       "operationId": "GetApprovalChallenge",
@@ -4539,7 +4566,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:ApprovalChallenge:1",
-      "outputDigest": "sha256:8f2978d44fc230c4c3bc2d29d8fef24238ff6916879a1b46116b231e5746a145"
+      "outputDigest": "sha256:3f6387775b64024396bd09fb5a161aa0b59a873c7677e56ad0619e253452652d"
     },
     {
       "operationId": "GetCommand",
@@ -4603,7 +4630,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:DeskEvidence:1",
-      "outputDigest": "sha256:3f911e594a309e3b10f36393221694d6deac21fd6078414ef6c178d8f594bf0e"
+      "outputDigest": "sha256:4b9367059c3ac166e973255a4ed841ed64f7fa0a5215d71d611bd91c98bd259c"
     },
     {
       "operationId": "GetHumanStep",
@@ -4666,7 +4693,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:DeskEntry:1",
-      "outputDigest": "sha256:a32edbf8fa77ef242ef67e51787299eccefa354f0d58ae9c1c9561fd169d50d2"
+      "outputDigest": "sha256:b7252db40c9302a6f569daf71f77b69bc5522add604642fa00d6a70d0afb1a12"
     },
     {
       "operationId": "GetLeaseQueuePosition",
@@ -4832,7 +4859,7 @@
       "inputSchemaId": "urn:factory:human-desk:HumanStepListInput:1",
       "outputSchemaId": "urn:factory:human-desk:HumanStepList:1",
       "inputDigest": "sha256:ae3a456a1e5daa60c4d4481e89aeb96c444f42ec0d08fb5e0c3d0f378bf515e7",
-      "outputDigest": "sha256:9dc6f8037d11554ee50e58b42364be84ed89c343ed3a04dd8d3e7def7f998e9c"
+      "outputDigest": "sha256:d5b85c0c7e187afececf80601256a9de90396003f888de6f795c7aa7e6725957"
     },
     {
       "operationId": "ListLeases",
@@ -5059,7 +5086,7 @@
       "status": 202,
       "inputSchemaId": "urn:factory:security:SubmitApprovalDecision:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
-      "inputDigest": "sha256:0dcc4b6e0199a3ebcd95b44a52f6d6d4ba1fece9cdfb363a3a9f638ac2f3b01e",
+      "inputDigest": "sha256:4d5a3351ee1dccce1706ce19c3dc9d3a43f5c3c1e7ac992b1c14478310113a7e",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
@@ -5134,7 +5161,11 @@
     "context-labels-retained",
     "correction-chain",
     "delivery-state",
+    "desk-action-precondition",
+    "desk-approval-bound",
     "desk-claim-basis",
+    "desk-entry-bound",
+    "desk-evidence-length",
     "desk-option-order",
     "desk-report-bound",
     "desk-thread-bound",

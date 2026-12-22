@@ -1,0 +1,61 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "entryId": "entry-1",
+    "revision": "rev-1",
+    "createdAt": "2026-12-22T10:00:00.000Z",
+    "updatedAt": "2026-12-22T10:00:00.000Z",
+    "actor": {
+      "instanceId": "inst-1",
+      "actorId": "owner-1",
+      "kind": "human",
+      "via": "communicator-1"
+    },
+    "thread": {
+      "itemId": "item-1",
+      "runId": "run-1"
+    },
+    "correlationId": "corr-1",
+    "replyTo": "entry-0",
+    "body": {
+      "schemaId": "urn:factory:human-desk:DeskBody:1",
+      "value": {
+        "variant": "inline",
+        "data": {
+          "variant": "question",
+          "askId": "ask-1",
+          "pipelineId": "pipe-1",
+          "messageId": "msg-2",
+          "text": "Ready?",
+          "options": [
+            {
+              "optionId": "o1",
+              "label": "Ready",
+              "recommended": false
+            }
+          ],
+          "allowText": true,
+          "searchedRefs": []
+        }
+      },
+      "labels": {
+        "untrusted": false,
+        "sensitive": false,
+        "uSources": [],
+        "sSources": []
+      },
+      "provenanceRef": "prov-1",
+      "disclosureScopeRef": "ds-1"
+    },
+    "links": [],
+    "actions": [
+      {
+        "operationId": "AnswerAsk",
+        "targetId": "pipe-1",
+        "expectedRevision": "rev-1",
+        "stepUpRequired": false
+      }
+    ],
+    "delivery": []
+  }
+}

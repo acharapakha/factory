@@ -197,12 +197,19 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
     }
     const name = methodName(o);
     const url = path.includes("$") ? `\`${path}\`` : JSON.stringify(path);
-    params.push("call?:CallOptions");
+    const decision = o.operationId === "SubmitApprovalDecision";
+    if (decision) checks.push('call?.stepUp !== undefined && body.payload.decision !== "approve"');
+    params.push(decision ? "call?:ApprovalDecisionOptions" : "call?:CallOptions");
+    const transportOptions = decision
+      ? ",{stepUp:call?.stepUp}"
+      : o.operationId === "GetEntryEvidence"
+        ? ",undefined,{attachment:true}"
+        : "";
     const matches = bindings.length ? `,result=>${bindings.join("&&")}` : "";
     return `async ${name}(${params.join(",")}) {
       ${checks.length ? `if(${checks.join("||")}) throw new TypeError("Invalid request");` : ""}
       ${setup}
-      return request(${url},"${o.method}",${o.status},validate${output},call${matches}${hasBody ? ",body" : ""});
+      return request(${url},"${o.method}",${o.status},validate${output},call${matches}${hasBody ? ",body" : ""}${transportOptions});
     }`;
   });
   return `// Generated from http/operations.yaml. Do not edit.
@@ -215,7 +222,7 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
         : `import {${members.join(",")}} from "${m}";`;
     })
     .join("\n")}
-  import {type CallOptions,type ClientOptions,poll,segment,transport} from "../src/http.ts";
+  import {type ApprovalDecisionOptions,type CallOptions,type ClientOptions,poll,segment,transport} from "../src/http.ts";
 
   export function createClient(options:ClientOptions){
     const {projectId,signal:clientSignal}=options;

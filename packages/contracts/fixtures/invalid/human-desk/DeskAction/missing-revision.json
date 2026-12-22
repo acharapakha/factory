@@ -1,0 +1,8 @@
+{
+  "value": {
+    "operationId": "AnswerAsk",
+    "targetId": "pipe-1",
+    "stepUpRequired": false
+  },
+  "rejectedBy": "desk-action-precondition"
+}

@@ -1697,6 +1697,141 @@
         }
       }
     },
+    "/v1/projects/{projectId}/pipelines/{id}/answers": {
+      "post": {
+        "operationId": "AnswerAsk",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision, attempt_superseded",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required, unroutable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "attempt_superseded",
+          "unroutable"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CommandOfAnswerAsk_v1", "required": ["expectedRevision"] }
+            }
+          }
+        }
+      }
+    },
     "/v1/projects/{projectId}/approvals/{id}": {
       "get": {
         "operationId": "GetApproval",
@@ -2176,7 +2311,8 @@
           "content": {
             "application/json": { "schema": { "$ref": "#/components/schemas/CommandOfSubmitApprovalDecision_v1" } }
           }
-        }
+        },
+        "security": [{ "bearer": [] }, { "bearer": [], "challengeId": [], "stepUp": [] }]
       }
     },
     "/v1/projects/{projectId}/approvals/{id}/withdraw": {
@@ -3758,7 +3894,11 @@
   },
   "security": [{ "bearer": [] }],
   "components": {
-    "securitySchemes": { "bearer": { "type": "http", "scheme": "bearer" } },
+    "securitySchemes": {
+      "bearer": { "type": "http", "scheme": "bearer" },
+      "challengeId": { "type": "apiKey", "in": "header", "name": "Factory-Challenge-Id" },
+      "stepUp": { "type": "apiKey", "in": "header", "name": "Factory-Step-Up" }
+    },
     "schemas": {
       "BootstrapProblem_v1": {
         "title": "BootstrapProblem",
@@ -4428,14 +4568,51 @@
           "labels": { "$ref": "#/components/schemas/Labels_v1" }
         }
       },
+      "AnswerAsk_v1": {
+        "title": "AnswerAsk",
+        "$comment": "lifecycle: draft.",
+        "description": "Reply to one reviewed question using a pinned option or verbatim text.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["askId", "replyTo", "choice"],
+        "properties": {
+          "askId": { "$ref": "#/components/schemas/Id_v1" },
+          "replyTo": { "$ref": "#/components/schemas/Id_v1" },
+          "choice": {
+            "type": "object",
+            "discriminator": { "propertyName": "variant" },
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "optionId"],
+                "properties": {
+                  "variant": { "const": "option" },
+                  "optionId": { "type": "string", "pattern": "^o([1-9]|[1-5][0-9]|6[0-4])$" }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["variant", "text"],
+                "properties": {
+                  "variant": { "const": "text" },
+                  "text": { "type": "string", "minLength": 1, "maxLength": 65536 }
+                }
+              }
+            ]
+          }
+        }
+      },
       "ApprovalChallenge_v1": {
         "title": "ApprovalChallenge",
         "$comment": "lifecycle: draft.",
         "description": "Challenge metadata for this approval and session. No code or proof is returned.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["approvalId", "challengeId", "method", "expiresAt", "state"],
+        "required": ["projectId", "approvalId", "challengeId", "method", "expiresAt", "state"],
         "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
           "approvalId": { "$ref": "#/components/schemas/Id_v1" },
           "challengeId": { "$ref": "#/components/schemas/Id_v1" },
           "method": { "const": "totp" },
@@ -4446,10 +4623,11 @@
       "ApprovalView_v1": {
         "title": "ApprovalView",
         "$comment": "lifecycle: draft.",
-        "description": "One frozen scope and evidence bundle, with visible links to earlier and later approvals.",
+        "description": "One frozen scope and evidence bundle, with visible links to earlier and later approvals. Every step names the bundle operation. The bundle carries no aggregate digest or mapping from evidenceRefs to members. The producer must verify the canonical bundle against scope.evidenceDigest and resolve evidence membership before offering approval. T3 approval requires step-up.",
         "type": "object",
         "additionalProperties": false,
         "required": [
+          "projectId",
           "entryId",
           "revision",
           "scope",
@@ -4464,6 +4642,7 @@
           "disclosureScopeRef"
         ],
         "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
           "entryId": { "$ref": "#/components/schemas/Id_v1" },
           "revision": { "$ref": "#/components/schemas/Id_v1" },
           "scope": { "$ref": "#/components/schemas/ApprovalScope_v1" },
@@ -4562,7 +4741,7 @@
       "DeskAction_v1": {
         "title": "DeskAction",
         "$comment": "lifecycle: draft.",
-        "description": "A command the reader may offer after review. Availability grants no authority.",
+        "description": "A command the reader may offer after review. Availability grants no authority. Include the operation's required revision or digest. AnswerAsk targets the question's pipeline and uses the question entry revision. Withdrawal never requires step-up.",
         "type": "object",
         "additionalProperties": false,
         "required": ["operationId", "targetId", "stepUpRequired"],
@@ -4571,6 +4750,7 @@
             "type": "string",
             "enum": [
               "AskDesk",
+              "AnswerAsk",
               "DiscardDraft",
               "SubmitSteer",
               "PauseWork",
@@ -4774,10 +4954,11 @@
       "DeskEntry_v1": {
         "title": "DeskEntry",
         "$comment": "lifecycle: draft.",
-        "description": "One correlated entry. The authorized detail read always includes its body inline.",
+        "description": "One correlated entry. The authorized detail read always includes its body inline. An inline approval identifies this entry and revision.",
         "type": "object",
         "additionalProperties": false,
         "required": [
+          "projectId",
           "entryId",
           "revision",
           "createdAt",
@@ -4790,6 +4971,7 @@
           "delivery"
         ],
         "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
           "entryId": { "$ref": "#/components/schemas/Id_v1" },
           "revision": { "$ref": "#/components/schemas/Id_v1" },
           "createdAt": { "$ref": "#/components/schemas/Instant_v1" },
@@ -4811,6 +4993,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
+          "projectId",
           "entryId",
           "memberId",
           "mediaType",
@@ -4822,6 +5005,7 @@
           "disclosureScopeRef"
         ],
         "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
           "entryId": { "$ref": "#/components/schemas/Id_v1" },
           "memberId": { "$ref": "#/components/schemas/Id_v1" },
           "mediaType": { "type": "string", "pattern": "^[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+$", "maxLength": 255 },
@@ -5017,8 +5201,9 @@
         "description": "Paged response of GET /v1/projects/{projectId}/human-steps: open or filtered human steps ordered with blocking steps first, then oldest, with an opaque cursor when more pages follow.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["items"],
+        "required": ["projectId", "items"],
         "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
           "items": {
             "type": "array",
             "maxItems": 200,
@@ -5595,7 +5780,7 @@
       "SubmitApprovalDecision_v1": {
         "title": "SubmitApprovalDecision",
         "$comment": "lifecycle: draft.",
-        "description": "Answer the reviewed scope. The server supplies authority, citation and proof.",
+        "description": "Answer the reviewed scope. The server supplies authority and citation. T3 approval requires both Factory-Challenge-Id and Factory-Step-Up in headers only.",
         "type": "object",
         "additionalProperties": false,
         "required": ["expectedDigest", "decision"],
@@ -6319,6 +6504,23 @@
           "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
           "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
           "payload": { "$ref": "#/components/schemas/CancelWork_v1" }
+        }
+      },
+      "CommandOfAnswerAsk_v1": {
+        "title": "CommandOfAnswerAsk",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:human-desk:AnswerAsk:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/AnswerAsk_v1" }
         }
       },
       "CommandOfIssueApprovalChallenge_v1": {

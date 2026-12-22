@@ -32,6 +32,7 @@ test("only ready routes are callable, with scoped paths, queries and one depreca
   const client = sdk.createClient({ ...options, onDeprecation: (notice: string) => notices.push(notice) });
   assert.deepEqual(Object.keys(client).sort(), [
     "acquireLease",
+    "answerAsk",
     "askDesk",
     "awaitDisposition",
     "cancelWork",
