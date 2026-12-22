@@ -63,73 +63,119 @@ async function runConformanceAgainstFault(fault: FaultyConnectorName): Promise<C
 codeHostConformance("reference fake", () => openReferenceCodeHost());
 
 describe("code-host conformance rejects faulty connectors", { concurrency: true }, () => {
+  const mergeTest =
+    "mergePr enforces live head, co-author refusal, green head checks, PR integrity and single-mutation replay, and probeMerge detects post-merge drift";
+  const timeoutTest =
+    "probe failures surface explicitly and post-dispatch write timeouts return uncertain errors that reconcile via probes";
+  const pushTest =
+    "pushBranch and probeRef enforce atomic compare-and-swap leases, safe ref/SHA grammars, and non-authoritative absence";
+  const secretTest = "no operation, probe or failure writes a configured secret to output or return values";
+  const lifecycleTest =
+    "openPr, updatePr and probePr bind rendered digests, previous revisions and operation IDs, and reject duplicate or ambiguous replays";
   const cases: readonly {
     readonly fault: FaultyConnectorName;
     readonly expectedFailedTest: string;
     readonly why: string;
   }[] = [
     {
-      fault: "merge-ignores-head-sha-when-both-green",
+      fault: "merge-receipt-omits-first-parent",
+      expectedFailedTest: mergeTest,
+      why: "a successful receipt must identify the actual first parent",
+    },
+    {
+      fault: "merge-timeout-probe-omits-commit",
+      expectedFailedTest: timeoutTest,
+      why: "a lost response cannot be reconciled without the merged commit",
+    },
+    {
+      fault: "probe-merge-trusts-merged-flag",
+      expectedFailedTest: mergeTest,
+      why: "a merged flag cannot substitute for missing commit or parent proof",
+    },
+    {
+      fault: "probe-merge-ignores-first-parent",
+      expectedFailedTest: mergeTest,
+      why: "a different first parent conflicts even when the PR base matches",
+    },
+    {
+      fault: "merge-repeats-after-timeout",
+      expectedFailedTest: timeoutTest,
+      why: "retrying a lost response must not execute a second merge",
+    },
+    {
+      fault: "push-races-on-shared-lease",
+      expectedFailedTest: pushTest,
+      why: "only one concurrent push may consume a lease",
+    },
+    {
+      fault: "merge-checks-cached-base",
+      expectedFailedTest: mergeTest,
+      why: "approval expires when the live base advances",
+    },
+    {
+      fault: "stale-lease-leaks-secret",
+      expectedFailedTest: secretTest,
+      why: "a stale non-null lease rejection must redact credentials",
+    },
+    {
+      fault: "merge-declares-t2",
       expectedFailedTest:
-        "mergePr enforces live head, co-author refusal, green head checks, PR integrity and single-mutation replay, and probeMerge detects post-merge drift",
+        "manifest declares the four effect classes with reach floors, reach facts and non-authoritative absence",
+      why: "merge must declare T3",
+    },
+    {
+      fault: "merge-ignores-head-sha-when-both-green",
+      expectedFailedTest: mergeTest,
       why: "a connector checking that both requested and live heads are green while ignoring SHA equality must be rejected by merge conformance",
     },
     {
       fault: "open-pr-allows-identical-replay-after-merge",
-      expectedFailedTest:
-        "openPr, updatePr and probePr bind rendered digests, previous revisions and operation IDs, and reject duplicate or ambiguous replays",
+      expectedFailedTest: lifecycleTest,
       why: "a connector allowing an identical openPr replay after merge to create a duplicate PR must be rejected",
     },
     {
       fault: "probe-pr-ignores-operation-id-with-pr-number",
-      expectedFailedTest:
-        "openPr, updatePr and probePr bind rendered digests, previous revisions and operation IDs, and reject duplicate or ambiguous replays",
+      expectedFailedTest: lifecycleTest,
       why: "a connector that ignores operationId when prNumber is also supplied to probePr must be rejected",
     },
     {
       fault: "push-non-null-lease-checks-only-proposed-equals-leased",
-      expectedFailedTest:
-        "pushBranch and probeRef enforce atomic compare-and-swap leases, safe ref/SHA grammars, and non-authoritative absence",
+      expectedFailedTest: pushTest,
       why: "a connector that rejects non-null push leases only when proposed and leased SHAs are equal must be rejected",
     },
     {
       fault: "merge-executes-twice-same-sha",
-      expectedFailedTest:
-        "mergePr enforces live head, co-author refusal, green head checks, PR integrity and single-mutation replay, and probeMerge detects post-merge drift",
+      expectedFailedTest: mergeTest,
       why: "a connector that executes a remote merge mutation twice with the same commit SHA on replay must be rejected",
     },
     {
       fault: "update-pr-timeout-returns-precondition-failed",
-      expectedFailedTest:
-        "probe failures surface explicitly and post-dispatch write timeouts return uncertain errors that reconcile via probes",
+      expectedFailedTest: timeoutTest,
       why: "a connector whose timed-out updatePr commits remotely but returns precondition_failed instead of an uncertain error must be rejected",
     },
     {
       fault: "probe-pr-failure-leaks-secret",
-      expectedFailedTest: "no operation, probe or failure writes a configured secret to output or return values",
+      expectedFailedTest: secretTest,
       why: "a connector leaking a secret inside a failed probePr reason must be rejected",
     },
     {
       fault: "update-pr-timeout-leaks-secret",
-      expectedFailedTest: "no operation, probe or failure writes a configured secret to output or return values",
+      expectedFailedTest: secretTest,
       why: "a connector leaking a secret inside a timed-out updatePr error must be rejected",
     },
     {
       fault: "merge-ignores-required-checks-list",
-      expectedFailedTest:
-        "mergePr enforces live head, co-author refusal, green head checks, PR integrity and single-mutation replay, and probeMerge detects post-merge drift",
+      expectedFailedTest: mergeTest,
       why: "a connector checking only overall green status while ignoring missing entries in requiredChecksOnHead must be rejected",
     },
     {
       fault: "probe-pr-ignores-head-sha",
-      expectedFailedTest:
-        "openPr, updatePr and probePr bind rendered digests, previous revisions and operation IDs, and reject duplicate or ambiguous replays",
+      expectedFailedTest: lifecycleTest,
       why: "a connector that ignores expectedHeadSha in probePr when representationDigest matches must be rejected",
     },
     {
       fault: "probe-merge-ignores-head-and-base-sha",
-      expectedFailedTest:
-        "mergePr enforces live head, co-author refusal, green head checks, PR integrity and single-mutation replay, and probeMerge detects post-merge drift",
+      expectedFailedTest: mergeTest,
       why: "a connector that ignores expectedHeadSha and expectedBaseSha in probeMerge after merge must be rejected",
     },
     {
@@ -140,7 +186,7 @@ describe("code-host conformance rejects faulty connectors", { concurrency: true 
     },
     {
       fault: "webhook-signature-mismatch-leaks-secret",
-      expectedFailedTest: "no operation, probe or failure writes a configured secret to output or return values",
+      expectedFailedTest: secretTest,
       why: "a connector leaking the webhook secret on a signature-mismatch failure must be rejected",
     },
   ];

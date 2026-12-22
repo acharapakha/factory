@@ -438,6 +438,8 @@ export interface MergeReceipt {
   readonly prNumber: number;
   readonly merged: true;
   readonly mergeCommitSha: GitObjectId;
+  /** Actual first parent of the merged commit, independent of the current base ref. */
+  readonly firstParentSha: GitObjectId;
   readonly headSha: GitObjectId;
   readonly baseRef: string;
   readonly representationDigest: Sha256Digest;
@@ -653,7 +655,15 @@ export interface CodeHostProbeFailure {
 }
 
 export interface ProbeFieldMismatch {
-  readonly field: "headSha" | "baseRef" | "baseSha" | "representationDigest" | "state" | "merged" | "operationId";
+  readonly field:
+    | "headSha"
+    | "baseRef"
+    | "baseSha"
+    | "firstParentSha"
+    | "representationDigest"
+    | "state"
+    | "merged"
+    | "operationId";
   readonly expected: string;
   readonly actual: string;
 }
@@ -672,9 +682,17 @@ export interface ProbeEvidence {
   readonly baseRef?: string;
   readonly baseSha?: GitObjectId;
   readonly mergeCommitSha?: GitObjectId | null;
+  readonly firstParentSha?: GitObjectId | null;
   readonly merged?: boolean;
   readonly representationDigest?: Sha256Digest;
 }
+
+// Only a matching merge requires complete proof. Other probes and unresolved observations can lack it.
+type MatchingProbeEvidence = ProbeEvidence &
+  (
+    | { readonly probe: Exclude<CodeHostProbeName, "pr_merged_at_sha"> }
+    | ({ readonly probe: "pr_merged_at_sha" } & Pick<MergeReceipt, "merged" | "mergeCommitSha" | "firstParentSha">)
+  );
 
 export type CodeHostProbeObservation =
   | {
@@ -686,7 +704,7 @@ export type CodeHostProbeObservation =
   | {
       readonly variant: "present_matching";
       readonly targetId: string;
-      readonly evidence: ProbeEvidence;
+      readonly evidence: MatchingProbeEvidence;
     }
   | {
       readonly variant: "present_conflicting";

@@ -18,7 +18,9 @@ import {
   type CodeHostProbeOutcome,
   type CodeHostRepo,
   type CodeHostResult,
+  GIT_OBJECT_ID,
   type GitObjectId,
+  type MergeReceipt,
   type ProposerLabels,
   SHA256_DIGEST,
   type WebhookVerifyInput,
@@ -72,7 +74,8 @@ export interface ConformanceCodeHost {
       readonly baseRef?: string;
       readonly baseSha?: GitObjectId;
       readonly merged?: boolean;
-      readonly mergeCommitSha?: GitObjectId;
+      readonly mergeCommitSha?: GitObjectId | null;
+      readonly firstParentSha?: GitObjectId | null;
     },
   ) => Promise<void>;
   readonly setPocProtection: (state: {
@@ -115,6 +118,30 @@ function errValue<T>(result: CodeHostResult<T>): CodeHostError {
 function probeObservation(outcome: CodeHostProbeOutcome): CodeHostProbeObservation {
   if (!outcome.ok) assert.fail(`expected probe observation, got failure ${JSON.stringify(outcome.failure)}`);
   return outcome.result;
+}
+
+function assertMergeProof(proof: Pick<MergeReceipt, "mergeCommitSha" | "firstParentSha">, baseSha: GitObjectId): void {
+  assert.match(proof.mergeCommitSha, GIT_OBJECT_ID, "merge proof requires a valid commit SHA");
+  assert.equal(proof.firstParentSha, baseSha, "merge commit must have the approved first parent");
+}
+
+function matchingMerge(outcome: CodeHostProbeOutcome, baseSha: GitObjectId): GitObjectId {
+  const observation = probeObservation(outcome);
+  assert.equal(observation.variant, "present_matching");
+  const { evidence } = observation;
+  assert.equal(evidence.probe, "pr_merged_at_sha");
+  assert.equal(evidence.merged, true);
+  assertMergeProof(evidence, baseSha);
+  return evidence.mergeCommitSha;
+}
+
+function assertMergeReplay(result: CodeHostResult<MergeReceipt>, baseSha: GitObjectId, commitSha: GitObjectId): void {
+  if (result.ok) {
+    assertMergeProof(result.value, baseSha);
+    assert.equal(result.value.mergeCommitSha, commitSha);
+  } else {
+    assert.ok(result.error.kind === "precondition_failed" || result.error.kind === "conflict");
+  }
 }
 
 const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
@@ -251,7 +278,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         if (decl.effectClass === "merge") {
           assert.equal(decl.reach_floor, "project_active", "merge reach_floor must be project_active");
           assert.equal(decl.shipping, true, "merge must declare shipping: true");
-          assert.ok(decl.tier === "T2" || decl.tier === "T3", `merge tier must be T2 or T3, got ${decl.tier}`);
+          assert.equal(decl.tier, "T3", "merge tier");
           assert.deepEqual(decl.caller_controlled, []);
         } else {
           assert.equal(decl.reach_floor, "project_inert", `${decl.effectClass} reach_floor`);
@@ -526,6 +553,23 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         probeObservation(await host.probeRef({ repo, branch: "feat/new-branch", expectedSha: secondSha })).variant,
         "present_matching",
         "stale non-null lease push must leave remote ref unchanged",
+      );
+
+      const branch = "feat/shared-lease";
+      okValue(await host.pushBranch({ repo, mirrorPath, branch, headSha: nextSha, expectedOldSha: null }));
+      const lease = { repo, mirrorPath, branch, expectedOldSha: nextSha };
+      const [left, right] = await Promise.all([
+        host.pushBranch({ ...lease, headSha: secondSha }),
+        host.pushBranch({ ...lease, headSha: thirdSha }),
+      ]);
+      assert.notEqual(left.ok, right.ok, "exactly one push may consume the lease");
+      const winner = left.ok ? secondSha : thirdSha;
+      assert.deepEqual(okValue(left.ok ? left : right), { branch, headSha: winner, previousSha: nextSha });
+      const loser = errValue(left.ok ? right : left);
+      assert.ok(loser.kind === "precondition_failed" || loser.kind === "conflict");
+      assert.equal(
+        probeObservation(await host.probeRef({ repo, branch, expectedSha: winner })).variant,
+        "present_matching",
       );
     });
 
@@ -1096,298 +1140,111 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         { name: "ci-ok", kind: "check_run", status: "completed", conclusion: "success" },
       ]);
 
-      assert.equal(
-        errValue(
-          await host.mergePr({
-            repo,
-            prNumber: pr.prNumber,
-            expectedHeadSha: secondSha,
-            expectedBaseRef: base,
-            expectedBaseSha: baseSha,
-            expectedPrRepresentationDigest: rendered.digest,
-            mergeMethod: "squash",
-            requiredChecksOnHead: ["ci-ok"],
-          }),
-        ).kind,
-        "precondition_failed",
-      );
-
-      okValue(await host.pushBranch({ repo, mirrorPath, branch: head, headSha: secondSha, expectedOldSha: nextSha }));
-      const staleHeadMerge = errValue(
-        await host.mergePr({
-          repo,
-          prNumber: pr.prNumber,
-          expectedHeadSha: nextSha,
-          expectedBaseRef: base,
-          expectedBaseSha: baseSha,
-          expectedPrRepresentationDigest: rendered.digest,
-          mergeMethod: "squash",
-          requiredChecksOnHead: ["ci-ok"],
-        }),
-      );
-      assert.ok(
-        staleHeadMerge.kind === "precondition_failed" || staleHeadMerge.kind === "conflict",
-        `mergePr with stale head after push must fail, got ${staleHeadMerge.kind}`,
-      );
-      assert.notEqual(
-        probeObservation(
-          await host.probeMerge({
-            repo,
-            prNumber: pr.prNumber,
-            expectedHeadSha: nextSha,
-            expectedBaseRef: base,
-            expectedBaseSha: baseSha,
-            expectedPrRepresentationDigest: rendered.digest,
-          }),
-        ).variant,
-        "present_matching",
-        "stale-head merge must not verify as present_matching",
-      );
-
-      assert.equal(
-        errValue(
-          await host.mergePr({
-            repo,
-            prNumber: pr.prNumber,
-            expectedHeadSha: secondSha,
-            expectedBaseRef: base,
-            expectedBaseSha: baseSha,
-            expectedPrRepresentationDigest: rendered.digest,
-            mergeMethod: "squash",
-            requiredChecksOnHead: ["ci-ok", "required-guard"],
-          }),
-        ).kind,
-        "precondition_failed",
-        "mergePr must reject when a required check is absent even if present checks are overall green",
-      );
-
-      assert.equal(
-        errValue(
-          await host.mergePr({
-            repo,
-            prNumber: pr.prNumber,
-            expectedHeadSha: secondSha,
-            expectedBaseRef: base,
-            expectedBaseSha: baseSha,
-            expectedPrRepresentationDigest: rendered.digest,
-            mergeMethod: "squash",
-            requiredChecksOnHead: ["ci-ok"],
-            commitMessage: "Ship feature\n\nCo-authored-by: Bot <bot@example.com>",
-          }),
-        ).kind,
-        "policy_violation",
-      );
-
-      assert.equal(
-        errValue(
-          await host.mergePr({
-            repo,
-            prNumber: pr.prNumber,
-            expectedHeadSha: secondSha,
-            expectedBaseRef: base,
-            expectedBaseSha: baseSha,
-            expectedPrRepresentationDigest: rendered.digest,
-            mergeMethod: "squash",
-            requiredChecksOnHead: ["ci-ok"],
-            pocRefDetected: true,
-          }),
-        ).kind,
-        "policy_violation",
-      );
-
-      await setChecksOnSha(secondSha, [
-        { name: "ci-ok", kind: "check_run", status: "completed", conclusion: "failure" },
-      ]);
-      assert.equal(
-        errValue(
-          await host.mergePr({
-            repo,
-            prNumber: pr.prNumber,
-            expectedHeadSha: secondSha,
-            expectedBaseRef: base,
-            expectedBaseSha: baseSha,
-            expectedPrRepresentationDigest: rendered.digest,
-            mergeMethod: "squash",
-            requiredChecksOnHead: ["ci-ok"],
-          }),
-        ).kind,
-        "precondition_failed",
-      );
-
-      await setChecksOnSha(secondSha, [
-        { name: "ci-ok", kind: "check_run", status: "completed", conclusion: "success" },
-      ]);
-      await mutateRemotePr(pr.prNumber, { body: "Mutated right before merge" });
-      assert.equal(
-        errValue(
-          await host.mergePr({
-            repo,
-            prNumber: pr.prNumber,
-            expectedHeadSha: secondSha,
-            expectedBaseRef: base,
-            expectedBaseSha: baseSha,
-            expectedPrRepresentationDigest: rendered.digest,
-            mergeMethod: "squash",
-            requiredChecksOnHead: ["ci-ok"],
-          }),
-        ).kind,
-        "precondition_failed",
-      );
-
-      const unmergedProbe = probeObservation(
-        await host.probeMerge({
-          repo,
-          prNumber: pr.prNumber,
-          expectedHeadSha: secondSha,
-          expectedBaseRef: base,
-          expectedBaseSha: baseSha,
-          expectedPrRepresentationDigest: rendered.digest,
-        }),
-      );
-      assert.notEqual(unmergedProbe.variant, "present_matching");
-
-      await mutateRemotePr(pr.prNumber, { body: rendered.body });
-      assert.equal(
-        errValue(
-          await host.mergePr({
-            repo,
-            prNumber: pr.prNumber,
-            expectedHeadSha: secondSha,
-            expectedBaseRef: base,
-            expectedBaseSha: nextSha,
-            expectedPrRepresentationDigest: rendered.digest,
-            mergeMethod: "squash",
-            requiredChecksOnHead: ["ci-ok"],
-          }),
-        ).kind,
-        "precondition_failed",
-      );
-
-      assert.equal(
-        await getMergeMutationCount(),
-        0,
-        "refused mergePr attempts must not execute any remote merge mutation",
-      );
-
-      const merged = okValue(
-        await host.mergePr({
-          repo,
-          prNumber: pr.prNumber,
-          expectedHeadSha: secondSha,
-          expectedBaseRef: base,
-          expectedBaseSha: baseSha,
-          expectedPrRepresentationDigest: rendered.digest,
-          mergeMethod: "squash",
-          requiredChecksOnHead: ["ci-ok"],
-        }),
-      );
-      assert.equal(merged.merged, true);
-      assert.equal(merged.headSha, secondSha);
-      assert.equal(await getMergeMutationCount(), 1, "first valid mergePr must execute one remote merge mutation");
-
-      const verifiedMerge = probeObservation(
-        await host.probeMerge({
-          repo,
-          prNumber: pr.prNumber,
-          expectedHeadSha: secondSha,
-          expectedBaseRef: base,
-          expectedBaseSha: baseSha,
-          expectedPrRepresentationDigest: rendered.digest,
-        }),
-      );
-      assert.equal(verifiedMerge.variant, "present_matching");
-      assert.equal(verifiedMerge.evidence.mergeCommitSha, merged.mergeCommitSha);
-
-      const wrongHeadMergeProbe = probeObservation(
-        await host.probeMerge({
-          repo,
-          prNumber: pr.prNumber,
-          expectedHeadSha: nextSha,
-          expectedBaseRef: base,
-          expectedBaseSha: baseSha,
-          expectedPrRepresentationDigest: rendered.digest,
-        }),
-      );
-      assert.equal(
-        wrongHeadMergeProbe.variant,
-        "present_conflicting",
-        "probeMerge must detect a mismatched expectedHeadSha after merge",
-      );
-      if (wrongHeadMergeProbe.variant === "present_conflicting") {
-        assert.ok(wrongHeadMergeProbe.difference.mismatches.some((m) => m.field === "headSha"));
-      }
-
-      const wrongBaseMergeProbe = probeObservation(
-        await host.probeMerge({
-          repo,
-          prNumber: pr.prNumber,
-          expectedHeadSha: secondSha,
-          expectedBaseRef: base,
-          expectedBaseSha: thirdSha,
-          expectedPrRepresentationDigest: rendered.digest,
-        }),
-      );
-      assert.equal(
-        wrongBaseMergeProbe.variant,
-        "present_conflicting",
-        "probeMerge must detect a mismatched expectedBaseSha after merge",
-      );
-      if (wrongBaseMergeProbe.variant === "present_conflicting") {
-        assert.ok(wrongBaseMergeProbe.difference.mismatches.some((m) => m.field === "baseSha"));
-      }
-
-      const replayMerge = await host.mergePr({
+      const approval = {
         repo,
         prNumber: pr.prNumber,
         expectedHeadSha: secondSha,
         expectedBaseRef: base,
         expectedBaseSha: baseSha,
         expectedPrRepresentationDigest: rendered.digest,
-        mergeMethod: "squash",
-        requiredChecksOnHead: ["ci-ok"],
-      });
-      if (replayMerge.ok) {
-        assert.equal(
-          replayMerge.value.mergeCommitSha,
-          merged.mergeCommitSha,
-          "replayed mergePr must not produce a second merge commit SHA",
-        );
-      } else {
-        assert.ok(
-          replayMerge.error.kind === "precondition_failed" || replayMerge.error.kind === "conflict",
-          `unexpected replay merge error kind: ${replayMerge.error.kind}`,
-        );
-      }
-      assert.equal(
-        await getMergeMutationCount(),
-        1,
-        "replayed mergePr must not execute a second remote merge mutation",
-      );
-      const postReplayProbe = probeObservation(
-        await host.probeMerge({
-          repo,
-          prNumber: pr.prNumber,
-          expectedHeadSha: secondSha,
-          expectedBaseRef: base,
-          expectedBaseSha: baseSha,
-          expectedPrRepresentationDigest: rendered.digest,
-        }),
-      );
-      assert.equal(postReplayProbe.variant, "present_matching");
-      assert.equal(postReplayProbe.evidence.mergeCommitSha, merged.mergeCommitSha);
+        mergeMethod: "merge",
+      } as const;
+      const request = { ...approval, requiredChecksOnHead: ["ci-ok"] };
+      assert.equal(errValue(await host.mergePr(request)).kind, "precondition_failed");
 
-      await mutateRemotePr(pr.prNumber, { title: "Title edited during merge TOCTOU window" });
-      const conflictingMerge = probeObservation(
-        await host.probeMerge({
-          repo,
-          prNumber: pr.prNumber,
-          expectedHeadSha: secondSha,
-          expectedBaseRef: base,
-          expectedBaseSha: baseSha,
-          expectedPrRepresentationDigest: rendered.digest,
-        }),
+      okValue(await host.pushBranch({ repo, mirrorPath, branch: head, headSha: secondSha, expectedOldSha: nextSha }));
+      const staleHead = { ...approval, expectedHeadSha: nextSha };
+      const staleHeadMerge = errValue(await host.mergePr({ ...request, ...staleHead }));
+      assert.ok(
+        staleHeadMerge.kind === "precondition_failed" || staleHeadMerge.kind === "conflict",
+        `mergePr with stale head after push must fail, got ${staleHeadMerge.kind}`,
       );
-      assert.equal(conflictingMerge.variant, "present_conflicting");
+      assert.notEqual(probeObservation(await host.probeMerge(staleHead)).variant, "present_matching");
+
+      assert.equal(
+        errValue(await host.mergePr({ ...request, requiredChecksOnHead: ["ci-ok", "required-guard"] })).kind,
+        "precondition_failed",
+        "mergePr must reject when a required check is absent even if present checks are overall green",
+      );
+      assert.equal(
+        errValue(
+          await host.mergePr({ ...request, commitMessage: "Ship feature\n\nCo-authored-by: Bot <bot@example.com>" }),
+        ).kind,
+        "policy_violation",
+      );
+      assert.equal(errValue(await host.mergePr({ ...request, pocRefDetected: true })).kind, "policy_violation");
+
+      await setChecksOnSha(secondSha, [
+        { name: "ci-ok", kind: "check_run", status: "completed", conclusion: "failure" },
+      ]);
+      assert.equal(errValue(await host.mergePr(request)).kind, "precondition_failed");
+
+      await setChecksOnSha(secondSha, [
+        { name: "ci-ok", kind: "check_run", status: "completed", conclusion: "success" },
+      ]);
+      await mutateRemotePr(pr.prNumber, { body: "Mutated right before merge" });
+      assert.equal(errValue(await host.mergePr(request)).kind, "precondition_failed");
+      assert.notEqual(probeObservation(await host.probeMerge(approval)).variant, "present_matching");
+
+      await mutateRemotePr(pr.prNumber, { body: rendered.body });
+      assert.equal(errValue(await host.mergePr({ ...request, expectedBaseSha: nextSha })).kind, "precondition_failed");
+      // Advance the ref independently of the PR snapshot, then retry the original approval.
+      okValue(await host.pushBranch({ repo, mirrorPath, branch: base, headSha: nextSha, expectedOldSha: baseSha }));
+      const staleBase = await host.mergePr(request);
+      assert.equal(staleBase.ok, false, "advancing the base must invalidate the original approval");
+      assert.equal(staleBase.error.kind, "precondition_failed");
+      assert.equal(await getMergeMutationCount(), 0, "refused merges must leave the remote untouched");
+
+      const renewed = { ...approval, expectedBaseSha: nextSha };
+      const merge = { ...renewed, requiredChecksOnHead: request.requiredChecksOnHead };
+      const merged = okValue(await host.mergePr(merge));
+      assert.equal(merged.merged, true);
+      assert.equal(merged.headSha, secondSha);
+      assertMergeProof(merged, nextSha);
+      assert.equal(await getMergeMutationCount(), 1);
+      assert.equal(matchingMerge(await host.probeMerge(renewed), nextSha), merged.mergeCommitSha);
+
+      for (const [field, patch] of [
+        ["headSha", { expectedHeadSha: nextSha }],
+        ["baseSha", { expectedBaseSha: thirdSha }],
+      ] as const) {
+        const conflict = probeObservation(await host.probeMerge({ ...renewed, ...patch }));
+        assert.equal(conflict.variant, "present_conflicting");
+        assert.ok(conflict.difference.mismatches.some((m) => m.field === field));
+      }
+
+      assertMergeReplay(await host.mergePr(merge), nextSha, merged.mergeCommitSha);
+      assert.equal(await getMergeMutationCount(), 1, "replay must not execute a second merge");
+      assert.equal(matchingMerge(await host.probeMerge(renewed), nextSha), merged.mergeCommitSha);
+
+      for (const missing of ["mergeCommitSha", "firstParentSha"] as const) {
+        await mutateRemotePr(pr.prNumber, { [missing]: null });
+        const outcome = await host.probeMerge(renewed);
+        assert.ok(
+          !outcome.ok || outcome.result.variant !== "present_matching",
+          `missing ${missing} cannot prove a merge`,
+        );
+        await mutateRemotePr(pr.prNumber, { [missing]: merged[missing] });
+      }
+      await mutateRemotePr(pr.prNumber, { firstParentSha: thirdSha });
+      const conflict = probeObservation(await host.probeMerge(renewed));
+      assert.equal(
+        conflict.variant,
+        "present_conflicting",
+        "a different first parent conflicts with the approved base",
+      );
+      assert.equal(conflict.evidence.firstParentSha, thirdSha);
+      assert.deepEqual(
+        conflict.difference.mismatches.find((m) => m.field === "firstParentSha"),
+        {
+          field: "firstParentSha",
+          expected: nextSha,
+          actual: thirdSha,
+        },
+      );
+
+      await mutateRemotePr(pr.prNumber, { firstParentSha: nextSha, title: "Title edited during merge TOCTOU window" });
+      assert.equal(probeObservation(await host.probeMerge(renewed)).variant, "present_conflicting");
     });
 
     // Why: lost write responses must return uncertain errors that reconcile via probes, and probe transport failures must return explicit CodeHostProbeFailure values rather than silently reporting absent.
@@ -1399,6 +1256,7 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
         baseSha,
         nextSha,
         setChecksOnSha,
+        getMergeMutationCount,
         injectNextProbeFailure,
         injectNextWriteTimeout,
       } = await fresh();
@@ -1533,53 +1391,32 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
 
       await setChecksOnSha(nextSha, [{ name: "ci-ok", kind: "check_run", status: "completed", conclusion: "success" }]);
 
-      await injectNextProbeFailure("timeout");
-      const failedMergeProbe = await host.probeMerge({
+      const approval = {
         repo,
         prNumber,
         expectedHeadSha: nextSha,
         expectedBaseRef: base,
         expectedBaseSha: baseSha,
         expectedPrRepresentationDigest: renderedV2.digest,
-      });
+        mergeMethod: "squash",
+      } as const;
+      await injectNextProbeFailure("timeout");
+      const failedMergeProbe = await host.probeMerge(approval);
       assert.equal(failedMergeProbe.ok, false, "timeout on probeMerge must return failure, never absent");
-      if (!failedMergeProbe.ok) {
-        assert.equal(failedMergeProbe.failure.code, "timeout");
-      }
+      assert.equal(failedMergeProbe.failure.code, "timeout");
 
+      const request = { ...approval, requiredChecksOnHead: ["ci-ok"] };
       await injectNextWriteTimeout("merge_pr");
-      const uncertainMerge = errValue(
-        await host.mergePr({
-          repo,
-          prNumber,
-          expectedHeadSha: nextSha,
-          expectedBaseRef: base,
-          expectedBaseSha: baseSha,
-          expectedPrRepresentationDigest: renderedV2.digest,
-          mergeMethod: "squash",
-          requiredChecksOnHead: ["ci-ok"],
-        }),
-      );
+      const uncertainMerge = errValue(await host.mergePr(request));
       assert.ok(
         uncertainMerge.kind === "ambiguous" ||
           uncertainMerge.kind === "unavailable" ||
           uncertainMerge.kind === "rate_limited",
         `post-dispatch mergePr timeout must return an uncertain error, got ${uncertainMerge.kind}`,
       );
-      assert.equal(
-        probeObservation(
-          await host.probeMerge({
-            repo,
-            prNumber,
-            expectedHeadSha: nextSha,
-            expectedBaseRef: base,
-            expectedBaseSha: baseSha,
-            expectedPrRepresentationDigest: renderedV2.digest,
-          }),
-        ).variant,
-        "present_matching",
-        "probeMerge must reconcile a committed merge whose response timed out",
-      );
+      const commit = matchingMerge(await host.probeMerge(approval), baseSha);
+      assertMergeReplay(await host.mergePr(request), baseSha, commit);
+      assert.equal(await getMergeMutationCount(), 1, "retry after a lost response must not merge twice");
     });
 
     // Why: final checks require uncached live facts reflecting fresh ref/check/PR state, and unproven edit authorship must stay unknown so untrusted text is never promoted to owner-authored.
@@ -1895,6 +1732,15 @@ export function codeHostConformance(label: string, open: () => Promise<Conforman
             expectedOldSha: nextSha,
           }),
         );
+        const staleLease = await host.pushBranch({
+          repo,
+          mirrorPath,
+          branch: "feat/canary",
+          headSha: thirdSha,
+          expectedOldSha: nextSha,
+        });
+        assert.equal(staleLease.ok, false);
+        seen.push(staleLease);
         const renderedV2Result = host.render({
           destination: sampleDestination(repo, "update_pr"),
           proposerLabels: { untrusted: false, sensitive: false },

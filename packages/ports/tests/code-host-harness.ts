@@ -46,6 +46,15 @@ const CANARY_KEY_BYTES = Uint8Array.from([
 ]);
 
 export const FAULTY_CONNECTOR_NAMES = [
+  "merge-receipt-omits-first-parent",
+  "merge-timeout-probe-omits-commit",
+  "probe-merge-ignores-first-parent",
+  "probe-merge-trusts-merged-flag",
+  "merge-repeats-after-timeout",
+  "push-races-on-shared-lease",
+  "merge-checks-cached-base",
+  "stale-lease-leaks-secret",
+  "merge-declares-t2",
   "merge-ignores-head-sha-when-both-green",
   "open-pr-allows-identical-replay-after-merge",
   "probe-pr-ignores-operation-id-with-pr-number",
@@ -209,7 +218,7 @@ function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function buildManifest(): readonly CodeHostEffectDeclaration[] {
+function buildManifest(fault?: FaultyConnectorName): readonly CodeHostEffectDeclaration[] {
   const trigger = { probe: "workflow_triggers_for_ref", on_unknown: "project_active" } as const;
   return [
     {
@@ -254,7 +263,7 @@ function buildManifest(): readonly CodeHostEffectDeclaration[] {
       triggers_executor: { ...trigger },
       probe: "pr_merged_at_sha",
       absenceAuthoritativeAfter: "never",
-      tier: "T2",
+      tier: fault === "merge-declares-t2" ? "T2" : "T3",
     },
   ];
 }
@@ -273,6 +282,7 @@ interface StoredPr {
   title: string;
   body: string;
   mergeCommitSha: string | null;
+  firstParentSha: string | null;
   createdAtIso: string;
   updatedAtIso: string;
   mergedAtIso: string | null;
@@ -322,6 +332,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
   const liveFactsCache = new Map<string, CodeHostLiveFacts>();
   let nextPrNumber = 1;
   let mergeMutationCount = 0;
+  let timedOutMerge: number | undefined;
   let nextProbeFault: ConformanceProbeFaultKind | null = null;
   let nextWriteTimeout: ConformanceWriteTimeoutTarget | null = null;
   let pocProtection: {
@@ -369,7 +380,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
       supportsBranchProtectionCheck: true,
       supportsPerRevisionEditAuthorship: false,
     }),
-    manifest: buildManifest,
+    manifest: () => buildManifest(fault),
     health: async () => ({ status: "ok", appId: "1001", installationId: "2002" }),
     render: referenceRender,
     liveFacts: async (target) => {
@@ -470,10 +481,12 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
             kind: "precondition_failed",
             expected: req.expectedOldSha ?? "absent",
             actual: current ?? "absent",
-            reason: "stale ref lease",
+            reason:
+              fault === "stale-lease-leaks-secret" && req.expectedOldSha !== null ? CANARY_TOKEN : "stale ref lease",
           },
         };
       }
+      if (fault === "push-races-on-shared-lease") await Promise.resolve();
       refs.set(req.branch, req.headSha);
       for (const pr of prs.values()) {
         if (pr.state === "open" && !pr.merged && pr.headRef === req.branch) {
@@ -631,6 +644,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
         title: req.title,
         body: req.body,
         mergeCommitSha: null,
+        firstParentSha: null,
         createdAtIso: nowIso,
         updatedAtIso: nowIso,
         mergedAtIso: null,
@@ -913,7 +927,10 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
           error: { kind: "policy_violation", rule: "poc_merge_forbidden", reason: "poc/* head merge refused" },
         };
       }
-      const allowSecondMerge = fault === "merge-executes-twice-same-sha" && pr.merged;
+      const allowSecondMerge =
+        pr.merged &&
+        (fault === "merge-executes-twice-same-sha" ||
+          (fault === "merge-repeats-after-timeout" && timedOutMerge === pr.prNumber));
       if (!allowSecondMerge && (pr.state !== "open" || pr.draft || pr.merged)) {
         return {
           ok: false,
@@ -930,7 +947,8 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
           error: { kind: "precondition_failed", expected: req.expectedHeadSha, actual: liveHeadSha },
         };
       }
-      const liveBaseSha = allowSecondMerge ? pr.baseSha : (refs.get(pr.baseRef) ?? pr.baseSha);
+      const liveBaseSha =
+        allowSecondMerge || fault === "merge-checks-cached-base" ? pr.baseSha : (refs.get(pr.baseRef) ?? pr.baseSha);
       if (pr.baseRef !== req.expectedBaseRef || liveBaseSha !== req.expectedBaseSha) {
         return {
           ok: false,
@@ -980,26 +998,29 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
       pr.merged = true;
       pr.state = "closed";
       pr.headSha = liveHeadSha;
+      pr.baseSha = liveBaseSha;
       pr.mergeCommitSha = MERGED_SHA256;
+      pr.firstParentSha = liveBaseSha;
       pr.mergedAtIso = "2026-12-22T12:05:00.000Z";
       refs.set(pr.baseRef, MERGED_SHA256);
       if (takeWriteTimeout("merge_pr")) {
+        timedOutMerge = pr.prNumber;
         return {
           ok: false,
           error: { kind: "ambiguous", operation: "merge", reason: "response timed out after dispatch" },
         };
       }
-      return {
-        ok: true,
-        value: {
-          prNumber: pr.prNumber,
-          merged: true,
-          mergeCommitSha: MERGED_SHA256,
-          headSha: pr.headSha,
-          baseRef: pr.baseRef,
-          representationDigest: actualDigest,
-        },
+      const receipt = {
+        prNumber: pr.prNumber,
+        merged: true as const,
+        mergeCommitSha: pr.mergeCommitSha,
+        firstParentSha: pr.firstParentSha,
+        headSha: pr.headSha,
+        baseRef: pr.baseRef,
+        representationDigest: actualDigest,
       };
+      if (fault === "merge-receipt-omits-first-parent") Reflect.deleteProperty(receipt, "firstParentSha");
+      return { ok: true, value: receipt };
     },
     probeMerge: async (req) => {
       const probeFault = takeProbeFault();
@@ -1022,6 +1043,15 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
           },
         };
       }
+      const trustFlag = fault === "probe-merge-trusts-merged-flag";
+      const mergeCommitSha = pr.mergeCommitSha ?? (trustFlag ? MERGED_SHA256 : null);
+      const firstParentSha = pr.firstParentSha ?? (trustFlag ? pr.baseSha : null);
+      if (req.mergeMethod === "merge" && req.expectedBaseSha === undefined) {
+        return {
+          ok: false,
+          failure: { code: "invalid_spec", retryable: false, reason: "merge requires an approved base SHA" },
+        };
+      }
       const actualDigest = digestOfPr(pr);
       const mismatches: ProbeFieldMismatch[] = [];
       if (!pr.merged) {
@@ -1040,6 +1070,15 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
       ) {
         mismatches.push({ field: "baseSha", expected: req.expectedBaseSha, actual: pr.baseSha });
       }
+      if (
+        fault !== "probe-merge-ignores-first-parent" &&
+        req.mergeMethod === "merge" &&
+        req.expectedBaseSha !== undefined &&
+        firstParentSha !== null &&
+        firstParentSha !== req.expectedBaseSha
+      ) {
+        mismatches.push({ field: "firstParentSha", expected: req.expectedBaseSha, actual: firstParentSha });
+      }
       if (actualDigest !== req.expectedPrRepresentationDigest) {
         mismatches.push({
           field: "representationDigest",
@@ -1055,6 +1094,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
         baseRef: pr.baseRef,
         baseSha: pr.baseSha,
         mergeCommitSha: pr.mergeCommitSha,
+        firstParentSha: pr.firstParentSha,
         merged: pr.merged,
         representationDigest: actualDigest,
       };
@@ -1070,7 +1110,22 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
           },
         };
       }
-      return { ok: true, result: { variant: "present_matching", targetId, evidence } };
+      if (
+        mergeCommitSha === null ||
+        !GIT_OBJECT_ID.test(mergeCommitSha) ||
+        firstParentSha === null ||
+        !GIT_OBJECT_ID.test(firstParentSha)
+      ) {
+        return {
+          ok: false,
+          failure: { code: "invalid_response", retryable: true, reason: "missing merge commit or first parent" },
+        };
+      }
+      const proof = { ...evidence, merged: true as const, mergeCommitSha, firstParentSha };
+      if (fault === "merge-timeout-probe-omits-commit" && timedOutMerge === pr.prNumber) {
+        Reflect.deleteProperty(proof, "mergeCommitSha");
+      }
+      return { ok: true, result: { variant: "present_matching", targetId, evidence: proof } };
     },
     getChecks: async (_repo, sha) => {
       if (!GIT_OBJECT_ID.test(sha)) {
@@ -1265,6 +1320,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
       }
       if (patch.merged !== undefined) pr.merged = patch.merged;
       if (patch.mergeCommitSha !== undefined) pr.mergeCommitSha = patch.mergeCommitSha;
+      if (patch.firstParentSha !== undefined) pr.firstParentSha = patch.firstParentSha;
     },
     setPocProtection: async (state) => {
       pocProtection = { ...state };
