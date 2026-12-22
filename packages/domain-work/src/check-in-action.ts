@@ -26,7 +26,8 @@ type ItemStatus = Extract<ItemState, { tag: "running" | "paused" }>["tag"];
 type OwnerOutcome = "owner_continue" | "owner_pause";
 
 export type CheckInActionState = { readonly gate: CheckInScope } & (
-  | { readonly tag: "pending"; readonly adviceOffered?: AdviceOutcome }
+  | { readonly tag: "pending" }
+  | { readonly tag: "awaiting_advice"; readonly adviceOffered: AdviceOutcome }
   | { readonly tag: "awaiting_owner" }
   | {
       readonly tag: "applied";
@@ -64,18 +65,14 @@ const canPause = (status: ItemStatus): boolean => status === "running" || status
 
 const guards: Record<CheckInActionGuard, (s: CheckInActionState, e: CheckInActionEvent) => boolean> = {
   current_trigger: (s, e) => "triggerId" in e && e.triggerId === s.gate.triggerId,
-  no_advice_offered: (s, e) =>
-    s.tag === "pending" && s.adviceOffered === undefined && e.type === "continue" && e.triggerId === s.gate.triggerId,
   can_offer_advice: (s, e) =>
-    s.tag === "pending" &&
-    s.adviceOffered === undefined &&
     s.gate.assignmentId !== undefined &&
     e.type === "offer_advice" &&
     e.triggerId === s.gate.triggerId &&
     e.itemStatus === "running" &&
     (e.outcome === "nudge" || e.outcome === "switch_approach"),
   advice_accepted: (s, e) =>
-    s.tag === "pending" &&
+    s.tag === "awaiting_advice" &&
     (e.type === "nudge" || e.type === "switch_approach") &&
     s.adviceOffered === e.type &&
     validateCheckInAdviceAcceptedSignal(e.signal) &&
@@ -83,12 +80,7 @@ const guards: Record<CheckInActionGuard, (s: CheckInActionState, e: CheckInActio
     e.signal.projectId === s.gate.projectId &&
     e.signal.assignmentId === s.gate.assignmentId &&
     e.signal.triggerId === s.gate.triggerId,
-  current_item_status: (s, e) =>
-    s.tag === "pending" &&
-    s.adviceOffered === undefined &&
-    e.type === "stop" &&
-    e.triggerId === s.gate.triggerId &&
-    canPause(e.itemStatus),
+  current_item_status: (s, e) => e.type === "stop" && e.triggerId === s.gate.triggerId && canPause(e.itemStatus),
   current_answer: (s, e) => e.type === "owner_continue" && currentAnswer(s.gate, e.answer),
   current_pause_answer: (s, e) => e.type === "owner_pause" && currentAnswer(s.gate, e.answer) && canPause(e.itemStatus),
 };
@@ -102,9 +94,9 @@ function pause(gate: CheckInScope, status: ItemStatus, event: "checkin_stop" | "
 }
 
 const build: Builders<CheckInActionState, CheckInActionEvent, WorkEffect, CheckInActionTransitionId> = {
-  "pending.offer_advice.pending": (s, { outcome }) => ({
-    state: { ...s, adviceOffered: outcome },
-    effects: checkInGateEffect(s.gate, {
+  "pending.offer_advice.awaiting_advice": ({ gate }, { outcome }) => ({
+    state: { tag: "awaiting_advice", gate, adviceOffered: outcome },
+    effects: checkInGateEffect(gate, {
       variant: "release",
       advice: { switchApproach: outcome === "switch_approach" },
     }),
@@ -113,21 +105,22 @@ const build: Builders<CheckInActionState, CheckInActionEvent, WorkEffect, CheckI
     state: { tag: "applied", gate, outcome: "continue" },
     effects: checkInGateEffect(gate, { variant: "release" }),
   }),
-  "pending.nudge.applied": ({ gate }) => ({ state: { tag: "applied", gate, outcome: "nudge" }, effects: [] }),
-  "pending.switch_approach.applied": ({ gate }) => ({
+  "awaiting_advice.nudge.applied": ({ gate }) => ({ state: { tag: "applied", gate, outcome: "nudge" }, effects: [] }),
+  "awaiting_advice.switch_approach.applied": ({ gate }) => ({
     state: { tag: "applied", gate, outcome: "switch_approach" },
     effects: [],
   }),
-  "pending.escalate.awaiting_owner": ({ gate, adviceOffered }) => ({
+  "pending.escalate.awaiting_owner": ({ gate }) => ({
     state: { tag: "awaiting_owner", gate },
-    effects: [
-      ...(adviceOffered === undefined ? [] : checkInGateEffect(gate, { variant: "withdraw" })),
-      question(gate, "open"),
-    ],
+    effects: [question(gate, "open")],
+  }),
+  "awaiting_advice.escalate.awaiting_owner": ({ gate }) => ({
+    state: { tag: "awaiting_owner", gate },
+    effects: [...checkInGateEffect(gate, { variant: "withdraw" }), question(gate, "open")],
   }),
   "pending.stop.applied": ({ gate }, { itemStatus }) => ({
     state: { tag: "applied", gate, outcome: "stop" },
-    effects: pause(gate, itemStatus, "checkin_stop"),
+    effects: [...pause(gate, itemStatus, "checkin_stop"), ...checkInGateEffect(gate, { variant: "release" })],
   }),
   "awaiting_owner.owner_continue.applied": ({ gate }, { answer }) => ({
     state: { tag: "applied", gate, outcome: "owner_continue", decisionRef: answer.decisionRef },
@@ -135,15 +128,19 @@ const build: Builders<CheckInActionState, CheckInActionEvent, WorkEffect, CheckI
   }),
   "awaiting_owner.owner_pause.applied": ({ gate }, { answer, itemStatus }) => ({
     state: { tag: "applied", gate, outcome: "owner_pause", decisionRef: answer.decisionRef },
-    effects: pause(gate, itemStatus, "human_pause"),
+    effects: [...pause(gate, itemStatus, "human_pause"), ...checkInGateEffect(gate, { variant: "release" })],
   }),
-  "pending.cancel.superseded": ({ gate, adviceOffered }) => ({
+  "pending.cancel.superseded": ({ gate }) => ({
     state: { tag: "superseded", gate },
-    effects: adviceOffered === undefined ? [] : checkInGateEffect(gate, { variant: "withdraw" }),
+    effects: checkInGateEffect(gate, { variant: "withdraw" }),
+  }),
+  "awaiting_advice.cancel.superseded": ({ gate }) => ({
+    state: { tag: "superseded", gate },
+    effects: checkInGateEffect(gate, { variant: "withdraw" }),
   }),
   "awaiting_owner.cancel.superseded": ({ gate }) => ({
     state: { tag: "superseded", gate },
-    effects: [question(gate, "withdraw")],
+    effects: [question(gate, "withdraw"), ...checkInGateEffect(gate, { variant: "withdraw" })],
   }),
 };
 

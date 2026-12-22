@@ -1,7 +1,7 @@
 {
   "description": "Apply one check-in assessment or its owner decision",
   "initial": "pending",
-  "states": ["pending", "awaiting_owner", "applied", "superseded"],
+  "states": ["pending", "awaiting_advice", "awaiting_owner", "applied", "superseded"],
   "final": ["applied", "superseded"],
   "events": [
     "offer_advice",
@@ -18,29 +18,35 @@
     {
       "from": "pending",
       "event": "offer_advice",
-      "to": "pending",
+      "to": "awaiting_advice",
       "guard": "can_offer_advice"
     },
     {
       "from": "pending",
       "event": "continue",
       "to": "applied",
-      "guard": "no_advice_offered"
+      "guard": "current_trigger"
     },
     {
-      "from": "pending",
+      "from": "awaiting_advice",
       "event": "nudge",
       "to": "applied",
       "guard": "advice_accepted"
     },
     {
-      "from": "pending",
+      "from": "awaiting_advice",
       "event": "switch_approach",
       "to": "applied",
       "guard": "advice_accepted"
     },
     {
       "from": "pending",
+      "event": "escalate",
+      "to": "awaiting_owner",
+      "guard": "current_trigger"
+    },
+    {
+      "from": "awaiting_advice",
       "event": "escalate",
       "to": "awaiting_owner",
       "guard": "current_trigger"
@@ -65,6 +71,12 @@
     },
     {
       "from": "pending",
+      "event": "cancel",
+      "to": "superseded",
+      "guard": "current_trigger"
+    },
+    {
+      "from": "awaiting_advice",
       "event": "cancel",
       "to": "superseded",
       "guard": "current_trigger"

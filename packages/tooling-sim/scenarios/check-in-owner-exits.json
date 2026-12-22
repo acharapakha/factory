@@ -25,6 +25,12 @@
     },
     "switch": {
       "m": "check_in_action"
+    },
+    "obsolete": {
+      "m": "check_in_action"
+    },
+    "obsoleteAdvice": {
+      "m": "check_in_action"
     }
   },
   "steps": [
@@ -70,6 +76,14 @@
     },
     {
       "i": "pause",
+      "e": "offer_advice",
+      "g": {
+        "can_offer_advice": true
+      },
+      "expect": "awaiting_advice"
+    },
+    {
+      "i": "pause",
       "e": "escalate",
       "g": {
         "current_trigger": true
@@ -109,18 +123,60 @@
       "reject": true
     },
     {
+      "i": "obsolete",
+      "e": "cancel",
+      "g": {
+        "current_trigger": true
+      },
+      "expect": "superseded"
+    },
+    {
+      "i": "obsoleteAdvice",
+      "e": "offer_advice",
+      "g": {
+        "can_offer_advice": true
+      },
+      "expect": "awaiting_advice"
+    },
+    {
+      "i": "obsoleteAdvice",
+      "e": "cancel",
+      "g": {
+        "current_trigger": true
+      },
+      "expect": "superseded"
+    },
+    {
+      "i": "obsoleteAdvice",
+      "e": "nudge",
+      "g": {
+        "advice_accepted": true
+      },
+      "reject": true
+    },
+    {
+      "i": "nudge",
+      "e": "nudge",
+      "g": {
+        "advice_accepted": true
+      },
+      "reject": true
+    },
+    {
+      "i": "switch",
+      "e": "switch_approach",
+      "g": {
+        "advice_accepted": true
+      },
+      "reject": true
+    },
+    {
       "i": "nudge",
       "e": "offer_advice",
       "g": {
         "can_offer_advice": true
       },
-      "expect": "pending"
-    },
-    {
-      "assert": {
-        "nudge": "pending"
-      },
-      "why": "Sending advice alone leaves the action pending."
+      "expect": "awaiting_advice"
     },
     {
       "i": "nudge",
@@ -136,7 +192,7 @@
       "g": {
         "can_offer_advice": true
       },
-      "expect": "pending"
+      "expect": "awaiting_advice"
     },
     {
       "i": "switch",
@@ -156,7 +212,7 @@
     {
       "text": "Advice waits for acceptance",
       "verdict": "holds",
-      "why": "The action stays pending until the continuation accepts its advice."
+      "why": "The action enters a waiting state and applies after the continuation accepts its advice."
     }
   ]
 }

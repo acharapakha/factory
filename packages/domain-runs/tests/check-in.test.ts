@@ -139,13 +139,25 @@ test("a failure streak requires consecutive equal trusted signatures in the same
 test("a threshold change fires simultaneous causes in cadence order", () => {
   const one = due(runs.createCheckInCounters(scope), work(1, 1, failure(1)));
   const two = due(one.counters, work(2, 2, failure(2)));
-  const next = due(two.counters, work(3, 3, failure(3), "stage-1", "2026-01-01T00:45:00.000Z"), {
+  const lowered = {
     ...settings,
-    every_turns: 3,
-  });
+    every_turns: 2,
+    every_minutes: 10,
+    same_failure_repeats: 2,
+  };
+  const next = due(two.counters, boundary(3, "2026-01-01T00:10:00.000Z", true), lowered);
   assert.deepEqual(
-    next.occurrences.map((cause) => cause.trigger),
-    ["every_turns", "every_minutes", "same_failure_repeats"],
+    next.occurrences.map(({ sourceId, traversalId }) => [sourceId, traversalId]),
+    [
+      ["every_turns.2", undefined],
+      ["every_minutes.1", undefined],
+      ["same_failure_repeats.2", "stage-1"],
+    ],
+  );
+  assert.deepEqual(due(next.counters, boundary(4, "2026-01-01T00:11:00.000Z", true), lowered).occurrences, []);
+  assert.deepEqual(
+    due(next.counters, work(4, 3, failure(3), "stage-1", "2026-01-01T00:11:00.000Z"), lowered).occurrences,
+    [],
   );
 });
 
@@ -162,5 +174,4 @@ test("rejects foreign failure references and malformed time or settings", () => 
   ]) {
     assert.equal(result.ok, false);
   }
-  assert.deepEqual(due(counters, work(1, 1)).occurrences, []);
 });

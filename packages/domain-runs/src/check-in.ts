@@ -149,10 +149,11 @@ export function checkInDue(
 
   const occurrences: CheckInOccurrence[] = [];
   const turn = observation.kind === "work_turn" ? observation : undefined;
-  function emit(trigger: CheckInOccurrence["trigger"], key: number): void {
+  const workTurn = turn?.logicalTurn.logicalTurnSeq ?? lastWorkTurn;
+  function emit(trigger: CheckInOccurrence["trigger"], key: number, traversalId = turn?.traversalId): void {
     occurrences.push({
       ...scope,
-      ...(turn === undefined ? {} : { traversalId: turn.traversalId }),
+      ...(traversalId === undefined ? {} : { traversalId }),
       trigger,
       sourceId: `${trigger}.${key}`,
       settingsRevision,
@@ -160,13 +161,10 @@ export function checkInDue(
     });
   }
 
-  let workTurns = counters.workTurns;
-  if (turn !== undefined) {
-    workTurns += 1;
-    if (workTurns >= every_turns) {
-      emit("every_turns", turn.logicalTurn.logicalTurnSeq);
-      workTurns = 0;
-    }
+  let workTurns = counters.workTurns + (turn === undefined ? 0 : 1);
+  if (workTurn !== undefined && workTurns >= every_turns) {
+    emit("every_turns", workTurn);
+    workTurns = 0;
   }
 
   let time = counters.time;
@@ -193,16 +191,14 @@ export function checkInDue(
         streak.targetId === targetId
           ? streak.count + 1
           : 1;
-      if (count >= same_failure_repeats) {
-        emit("same_failure_repeats", turn.logicalTurn.logicalTurnSeq);
-        streak = undefined;
-      } else {
-        streak = { traversalId, checkId, failureClass, targetId, count };
-      }
+      streak = { traversalId, checkId, failureClass, targetId, count };
     }
   }
+  if (workTurn !== undefined && streak !== undefined && streak.count >= same_failure_repeats) {
+    emit("same_failure_repeats", workTurn, streak.traversalId);
+    streak = undefined;
+  }
 
-  const workTurn = turn?.logicalTurn.logicalTurnSeq ?? lastWorkTurn;
   return ok(
     update(
       {

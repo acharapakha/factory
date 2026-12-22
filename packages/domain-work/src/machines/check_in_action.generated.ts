@@ -2,6 +2,7 @@
 
 export const CHECK_IN_ACTION_STATES = [
   "pending",
+  "awaiting_advice",
   "awaiting_owner",
   "applied",
   "superseded",
@@ -23,9 +24,8 @@ export const CHECK_IN_ACTION_EVENTS = [
 ] as const;
 export const CHECK_IN_ACTION_GUARDS = [
   "can_offer_advice",
-  "no_advice_offered",
-  "advice_accepted",
   "current_trigger",
+  "advice_accepted",
   "current_item_status",
   "current_answer",
   "current_pause_answer",
@@ -35,15 +35,17 @@ export type CheckInActionTag = (typeof CHECK_IN_ACTION_STATES)[number];
 export type CheckInActionEventType = (typeof CHECK_IN_ACTION_EVENTS)[number];
 export type CheckInActionGuard = (typeof CHECK_IN_ACTION_GUARDS)[number];
 export type CheckInActionTransitionId =
-  | "pending.offer_advice.pending"
+  | "pending.offer_advice.awaiting_advice"
   | "pending.continue.applied"
-  | "pending.nudge.applied"
-  | "pending.switch_approach.applied"
+  | "awaiting_advice.nudge.applied"
+  | "awaiting_advice.switch_approach.applied"
   | "pending.escalate.awaiting_owner"
+  | "awaiting_advice.escalate.awaiting_owner"
   | "pending.stop.applied"
   | "awaiting_owner.owner_continue.applied"
   | "awaiting_owner.owner_pause.applied"
   | "pending.cancel.superseded"
+  | "awaiting_advice.cancel.superseded"
   | "awaiting_owner.cancel.superseded";
 
 export const CHECK_IN_ACTION_INITIAL = "pending" satisfies CheckInActionTag;
@@ -71,19 +73,11 @@ export function checkInActionStep(
   switch (tag) {
     case "pending":
       if (type === "offer_advice") {
-        if (guard("can_offer_advice")) return { id: "pending.offer_advice.pending", to: "pending" };
+        if (guard("can_offer_advice")) return { id: "pending.offer_advice.awaiting_advice", to: "awaiting_advice" };
         return null;
       }
       if (type === "continue") {
-        if (guard("no_advice_offered")) return { id: "pending.continue.applied", to: "applied" };
-        return null;
-      }
-      if (type === "nudge") {
-        if (guard("advice_accepted")) return { id: "pending.nudge.applied", to: "applied" };
-        return null;
-      }
-      if (type === "switch_approach") {
-        if (guard("advice_accepted")) return { id: "pending.switch_approach.applied", to: "applied" };
+        if (guard("current_trigger")) return { id: "pending.continue.applied", to: "applied" };
         return null;
       }
       if (type === "escalate") {
@@ -96,6 +90,24 @@ export function checkInActionStep(
       }
       if (type === "cancel") {
         if (guard("current_trigger")) return { id: "pending.cancel.superseded", to: "superseded" };
+        return null;
+      }
+      return null;
+    case "awaiting_advice":
+      if (type === "nudge") {
+        if (guard("advice_accepted")) return { id: "awaiting_advice.nudge.applied", to: "applied" };
+        return null;
+      }
+      if (type === "switch_approach") {
+        if (guard("advice_accepted")) return { id: "awaiting_advice.switch_approach.applied", to: "applied" };
+        return null;
+      }
+      if (type === "escalate") {
+        if (guard("current_trigger")) return { id: "awaiting_advice.escalate.awaiting_owner", to: "awaiting_owner" };
+        return null;
+      }
+      if (type === "cancel") {
+        if (guard("current_trigger")) return { id: "awaiting_advice.cancel.superseded", to: "superseded" };
         return null;
       }
       return null;

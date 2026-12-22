@@ -12,6 +12,14 @@ const scope = {
   triggerId: "check-1",
 };
 const { projectId: project, assignmentId: assignment, triggerId } = scope;
+const release = {
+  kind: "check_in_gate",
+  gate: { variant: "release", projectId: project, assignmentId: assignment, triggerId },
+};
+const withdraw = {
+  kind: "check_in_gate",
+  gate: { variant: "withdraw", projectId: project, assignmentId: assignment, triggerId },
+};
 const turn = { projectId: project, assignmentId: assignment, logicalTurnSeq: turnSeq(3) };
 const before = "2026-01-01T00:04:59.999Z";
 const collectUntil = "2026-01-01T00:05:00.000Z";
@@ -107,18 +115,25 @@ test("trigger cancellation cleans up each live phase", () => {
   );
 });
 
-// Why: the action releases only its own gate and stop emits the existing pause event only when running.
-test("continue releases this gate and stop is idempotent on a paused item", () => {
+// Why: stop must pause before releasing the assignment to allow a later resume.
+test("continue and stop release only this gate and stop emits at most one pause", () => {
   const released = actionStep(pending, { type: "continue", triggerId });
-  assert.deepEqual(released.effects, [
-    { kind: "check_in_gate", gate: { variant: "release", projectId: project, assignmentId: assignment, triggerId } },
-  ]);
+  assert.deepEqual(released.effects, [release]);
   assert.deepEqual(actionStep(pending, { type: "stop", triggerId, itemStatus: "running" }).effects, [
     { kind: "item_event", itemId: scope.itemId, event: "checkin_stop" },
+    release,
   ]);
   const paused = actionStep(pending, { type: "stop", triggerId, itemStatus: "paused" });
-  assert.deepEqual(paused.effects, []);
+  assert.deepEqual(paused.effects, [release]);
   assert.equal(work.checkInActionTransition(paused.state, { type: "stop", triggerId, itemStatus: "paused" }).ok, false);
+});
+
+// Why: obsolete work must clear its gate even if it never offered advice.
+test("cancelling the pending action withdraws this gate once", () => {
+  const cancel = { type: "cancel", triggerId } as const;
+  const cancelled = actionStep(pending, cancel);
+  assert.deepEqual(cancelled.effects, [withdraw]);
+  assert.equal(work.checkInActionTransition(cancelled.state, cancel).ok, false);
 });
 
 // Why: advice delivery is not application, including after a refusal or a reply for another assignment.
@@ -155,18 +170,24 @@ test("nudge and switch await scoped durable acceptance and refusal may escalate"
       false,
     );
     assert.equal(actionStep(sent.state, accepted).state.tag, "applied");
-    assert.equal(actionStep(sent.state, { type: "escalate", triggerId }).state.tag, "awaiting_owner");
+    const escalated = actionStep(sent.state, { type: "escalate", triggerId });
+    assert.equal(escalated.state.tag, "awaiting_owner");
+    assert.deepEqual(escalated.effects, [
+      withdraw,
+      {
+        kind: "check_in_question",
+        question: { projectId: project, itemId: scope.itemId, triggerId, operation: "open" },
+      },
+    ]);
     const cancelled = actionStep(sent.state, { type: "cancel", triggerId });
     assert.equal(cancelled.state.tag, "superseded");
-    assert.deepEqual(cancelled.effects, [
-      { kind: "check_in_gate", gate: { variant: "withdraw", projectId: project, assignmentId: assignment, triggerId } },
-    ]);
+    assert.deepEqual(cancelled.effects, [withdraw]);
     assert.equal(work.checkInActionTransition(cancelled.state, accepted).ok, false);
   }
 });
 
-// Why: only a scoped verified owner exit can resolve an escalation, and cancellation wins over a late answer.
-test("owner may continue, pause, or lose the question to cancellation", () => {
+// Why: only a scoped verified owner answer may continue, and it releases only this gate.
+test("owner continue releases this gate and records the decision", () => {
   const escalated = actionStep(pending, { type: "escalate", triggerId });
   assert.deepEqual(escalated.effects, [
     {
@@ -188,17 +209,31 @@ test("owner may continue, pause, or lose the question to cancellation", () => {
     outcome: "owner_continue",
     decisionRef: answer.decisionRef,
   });
-  assert.equal(continued.effects[0]?.kind, "check_in_gate");
-  assert.deepEqual(actionStep(escalated.state, { type: "owner_pause", answer, itemStatus: "running" }).effects, [
-    { kind: "item_event", itemId: scope.itemId, event: "human_pause" },
-  ]);
-  assert.deepEqual(actionStep(escalated.state, { type: "owner_pause", answer, itemStatus: "paused" }).effects, []);
-  const cancelled = actionStep(escalated.state, { type: "cancel", triggerId });
+  assert.deepEqual(continued.effects, [release]);
+});
+
+// Why: the owner pause must also clear the gate for a later resume.
+test("owner pause releases this gate after pausing a running item", () => {
+  const awaitingOwner = actionStep(pending, { type: "escalate", triggerId }).state;
+  const paused = actionStep(awaitingOwner, { type: "owner_pause", answer, itemStatus: "running" });
+  assert.deepEqual(paused.effects, [{ kind: "item_event", itemId: scope.itemId, event: "human_pause" }, release]);
+  assert.deepEqual(actionStep(awaitingOwner, { type: "owner_pause", answer, itemStatus: "paused" }).effects, [release]);
+  assert.equal(
+    work.checkInActionTransition(paused.state, { type: "owner_pause", answer, itemStatus: "paused" }).ok,
+    false,
+  );
+});
+
+// Why: obsolete work clears the gate and the question, and late answers cannot restore either.
+test("cancelling owner review withdraws the question and gate", () => {
+  const awaitingOwner = actionStep(pending, { type: "escalate", triggerId }).state;
+  const cancelled = actionStep(awaitingOwner, { type: "cancel", triggerId });
   assert.deepEqual(cancelled.effects, [
     {
       kind: "check_in_question",
       question: { projectId: project, itemId: scope.itemId, triggerId, operation: "withdraw" },
     },
+    withdraw,
   ]);
   assert.equal(work.checkInActionTransition(cancelled.state, { type: "owner_continue", answer }).ok, false);
 });
