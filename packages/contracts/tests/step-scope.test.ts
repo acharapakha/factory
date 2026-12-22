@@ -1,0 +1,130 @@
+// Black-box tests of the stepScopeDigest rule through the "./digest" entry, against the shared
+// vectors in fixtures/digest/step-scope. Expected strings and digests come from an independent
+// reference implementation, never from this package.
+
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import {
+  type ApprovalStepScope,
+  canonicalJson,
+  type Digest,
+  digest,
+  InvalidStepScope,
+  type StepScopeView,
+  stepScopeDigest,
+  toApprovalStepScope,
+  verifyStepScopeDigest,
+} from "@acharapakha/factory-contracts/digest";
+
+const DIR = resolve(import.meta.dirname, "..", "fixtures", "digest", "step-scope");
+
+type Entry = Omit<ApprovalStepScope, "stepScopeDigest">;
+
+// Parsed fixture data is typed as the caller would type it; the rejected vectors deliberately
+// break that type at runtime, as an untyped caller would, and the function must catch them.
+type Vector = {
+  readonly vector: string;
+  readonly expect: { readonly canonical: string; readonly digest: Digest } | { readonly rejected: true };
+} & (
+  | { readonly function: "stepScopeDigest"; readonly input: Entry }
+  | { readonly function: "toApprovalStepScope+stepScopeDigest" | "digest"; readonly input: StepScopeView }
+);
+
+const vectors: ReadonlyMap<string, Vector> = new Map(
+  readdirSync(DIR)
+    .sort()
+    .map((name): [string, Vector] => {
+      const v: Vector = JSON.parse(readFileSync(join(DIR, name), "utf8"));
+      return [v.vector, v];
+    }),
+);
+
+function run(v: Vector): string {
+  switch (v.function) {
+    case "stepScopeDigest":
+      return stepScopeDigest(v.input);
+    case "toApprovalStepScope+stepScopeDigest":
+      return stepScopeDigest(toApprovalStepScope(v.input));
+    case "digest":
+      return digest(v.input);
+  }
+}
+
+function entry(name: string): Entry {
+  const v = vectors.get(name);
+  if (v?.function !== "stepScopeDigest") throw new Error(`${name} is not an entry vector`);
+  return v.input;
+}
+
+function expected(name: string): Digest {
+  const e = vectors.get(name)?.expect;
+  if (e === undefined || "rejected" in e) throw new Error(`${name} has no expected digest`);
+  return e.digest;
+}
+
+// Why: the vectors are the cross-language contract for the one stepScopeDigest rule; each
+// accepted vector must hash to exactly its listed digest, and each rejected one must not hash.
+test("all ten step-scope vectors give their expected digest or are rejected", () => {
+  assert.deepEqual(
+    [...vectors.keys()],
+    [
+      "v01-base",
+      "v02-artifact-revision",
+      "v03-artifact-revision-null",
+      "v04-changed-evidence",
+      "v05-key-order",
+      "v06-conditions-order",
+      "v07-a6-view",
+      "v08-a6-view-hashed-directly",
+      "v09-includes-own-digest",
+      "v10-unicode-audience",
+    ],
+  );
+  for (const v of vectors.values()) {
+    if ("rejected" in v.expect) {
+      assert.throws(() => run(v), InvalidStepScope, v.vector);
+    } else {
+      assert.equal(run(v), v.expect.digest, v.vector);
+      if (v.function === "stepScopeDigest") assert.equal(canonicalJson(v.input), v.expect.canonical, v.vector);
+    }
+  }
+});
+
+// Why: the vectors only prove the rule if the listed digests relate as the spec says: an
+// invocation key must change with the revision, the evidence and the condition order, must not
+// change with key order or the A6 field names, and hashing the A6 view directly must not collide.
+test("the vectors relate as the rule requires", () => {
+  const d1 = expected("v01-base");
+  assert.equal(expected("v05-key-order"), d1);
+  assert.equal(expected("v07-a6-view"), d1);
+  for (const differs of [
+    "v02-artifact-revision",
+    "v04-changed-evidence",
+    "v06-conditions-order",
+    "v08-a6-view-hashed-directly",
+    "v10-unicode-audience",
+  ]) {
+    assert.notEqual(expected(differs), d1, differs);
+  }
+  assert.match(canonicalJson(entry("v10-unicode-audience")), /"note":"Zoë approves – €😀"/);
+});
+
+// Why: broker and human-desk trust a stored stepScopeDigest only after recomputing it; a stale
+// or edited entry must be caught, and a malformed one must fail loudly rather than read as false.
+test("verifyStepScopeDigest accepts a matching stored digest and refuses a stale one", () => {
+  const stored: ApprovalStepScope = { ...entry("v01-base"), stepScopeDigest: expected("v01-base") };
+  assert.equal(verifyStepScopeDigest(stored), true);
+  assert.equal(verifyStepScopeDigest({ ...stored, maximumInvocations: 2 }), false);
+  // @ts-expect-error: not a Digest; the runtime check matters for untyped callers.
+  assert.throws(() => verifyStepScopeDigest({ ...stored, stepScopeDigest: "md5:00" }), InvalidStepScope);
+});
+
+// Why: the entry type itself refuses an entry that carries its own digest, so a caller cannot
+// hash a stored entry by mistake (v09 at compile time).
+test("the entry type refuses a stepScopeDigest field", () => {
+  const stale = expected("v01-base");
+  // @ts-expect-error: stepScopeDigest is not part of the hashed entry.
+  assert.throws(() => stepScopeDigest({ ...entry("v01-base"), stepScopeDigest: stale }), InvalidStepScope);
+});
