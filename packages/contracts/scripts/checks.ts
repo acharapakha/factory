@@ -9,6 +9,7 @@ import { fixtures } from "./fixtures.ts";
 import { frozen } from "./frozen.ts";
 import { freshness, settingsCheck } from "./generate.ts";
 import { profile } from "./profile.ts";
+import { TOOLS_DOCUMENTS, toolsCheck } from "./tools.ts";
 
 /** One fault, printed as `<check> <rule> <file>: <what>. <fix>`. */
 export interface Finding {
@@ -61,7 +62,7 @@ const layout: Check = (root) => {
 };
 
 /** The catalogues documents/ is built from. */
-export const DOCUMENT_SOURCES: readonly DocumentSource[] = [EVENTS_DOCUMENTS];
+export const DOCUMENT_SOURCES: readonly DocumentSource[] = [EVENTS_DOCUMENTS, TOOLS_DOCUMENTS];
 
 /** Registered checks, in run order. Later tickets add digest vectors and the rest. */
 export const CHECKS: ReadonlyMap<string, Check> = new Map<string, Check>([
@@ -72,6 +73,7 @@ export const CHECKS: ReadonlyMap<string, Check> = new Map<string, Check>([
   ["fixtures", fixtures],
   ["frozen", frozen],
   ["events", eventsCheck],
+  ["tools", toolsCheck],
 ]);
 
 /** Runs the named check, or every check, in order. The caller rejects unknown names first. */

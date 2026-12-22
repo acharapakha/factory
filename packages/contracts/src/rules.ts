@@ -659,16 +659,28 @@ const PRIVILEGED: ReadonlyMap<unknown, string> = new Map([
   ["resource_register", "administrator"],
 ]);
 
-/** A privileged tool keeps its reserved audience, so it can never be declared into a run's catalogue. */
+/** The scopes of those tools: a tool that requires one is privileged whatever it is called. */
+const PRIVILEGED_SCOPES: ReadonlyMap<unknown, string> = new Map([
+  ["lease.force_release", "human"],
+  ["resource.register", "administrator"],
+]);
+
+/**
+ * A privileged tool, known by its name or by its required scope, keeps its reserved audience (and so, by rule
+ * tool-audience, only human actors), so it can never be declared into a run's catalogue.
+ */
 function toolPrivileged(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
-  const required = isToolEntry(node) ? PRIVILEGED.get(node.name) : undefined;
-  if (required === undefined || node.audience === required) return [];
+  if (!isToolEntry(node)) return [];
+  const byName = PRIVILEGED.get(node.name);
+  const byScope = PRIVILEGED_SCOPES.get(node.requiredScope);
+  const reserved = [
+    ...(byName === undefined ? [] : [[`${String(node.name)}`, byName] as const]),
+    ...(byScope === undefined ? [] : [[`scope ${String(node.requiredScope)}`, byScope] as const]),
+  ].filter(([, audience]) => node.audience !== audience);
+  if (reserved.length === 0) return [];
+  const why = reserved.map(([what, audience]) => `${what} is reserved for ${audience}`).join(", and ");
   return [
-    {
-      rule: "tool-privileged",
-      path,
-      what: `${String(node.name)} declares audience ${String(node.audience)}; it is reserved for ${required}`,
-    },
+    { rule: "tool-privileged", path, what: `${String(node.name)} declares audience ${String(node.audience)}; ${why}` },
   ];
 }
 
