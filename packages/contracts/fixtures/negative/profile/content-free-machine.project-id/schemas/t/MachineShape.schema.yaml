@@ -4,4 +4,4 @@ description: A machine shape that names a project.
 type: object
 additionalProperties: false
 properties:
-  projectId: { type: string, pattern: "^[a-z]+$" }
+  projectId: { type: string, pattern: "^[a-z]{1,8}$" }

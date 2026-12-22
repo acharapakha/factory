@@ -1,0 +1,7 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:t:MachineShape:1
+description: A machine shape with an untyped node, which accepts any JSON.
+type: object
+additionalProperties: false
+properties:
+  note: { description: anything }

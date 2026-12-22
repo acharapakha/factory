@@ -1,4 +1,4 @@
-// Lint `content-free-machine`: machine records (A5 §3.1, §4.3) carry only content-free identifiers,
+// Lint `content-free-machine`: machine records carry only content-free identifiers,
 // digests and references. A machine shape is a schema named `Machine<…>`; the lint walks everything it
 // reaches (nested nodes, `$ref` targets, instantiated templates and their arguments) and everything a
 // `Machine<…>` template is instantiated with, so content cannot enter through nesting, a reference or an
@@ -22,18 +22,51 @@ function genericOf(node: JsonObject): { readonly of: string; readonly arg: strin
   return isObject(g) && typeof g.of === "string" && typeof g.arg === "string" ? { of: g.of, arg: g.arg } : undefined;
 }
 
-/** A string any text fits: no pattern, enum, const or format narrows it. */
-function isFreeText(node: JsonObject): boolean {
+/**
+ * Strings a pattern must refuse to count as content-free: text with a space, a line break, and a token
+ * longer than an identifier (an unbounded token can encode any text). A heuristic, not a proof: a
+ * pattern that passes still gets review.
+ */
+const TEXT_PROBES = ["free text", "line\nbreak", "x".repeat(257)];
+
+function admitsText(pattern: string): boolean {
+  try {
+    const re = new RegExp(pattern, "u");
+    return TEXT_PROBES.some((probe) => re.test(probe));
+  } catch {
+    return true;
+  }
+}
+
+/** Keywords that give a node a definite shape; a node with none of them accepts any JSON value. */
+const SHAPING = ["type", "$ref", "const", "enum", "oneOf", "x-factory-generic", "x-factory-param"] as const;
+
+/** How a node can carry free text, or undefined. */
+function freeText(node: JsonObject): string | undefined {
+  if (SHAPING.every((k) => node[k] === undefined)) return "has no type, so it accepts any JSON value";
+  const map = node["x-factory-map"];
+  if (isObject(map) && typeof map.key === "string" && admitsText(map.key)) {
+    return "has map keys whose pattern admits free text or an unbounded token";
+  }
   const types = Array.isArray(node.type) ? node.type : [node.type];
-  if (!types.includes("string")) return false;
-  return node.pattern === undefined && node.enum === undefined && node.const === undefined && node.format === undefined;
+  if (!types.includes("string")) return undefined;
+  if (node["x-factory-open"] === true) return "is an open enum, which accepts any string on the wire";
+  if (node.const !== undefined || node.enum !== undefined) return undefined;
+  if (node.format === "uri") return "is a URI, which can carry percent-encoded text";
+  if (typeof node.pattern === "string") {
+    return admitsText(node.pattern) ? "has a pattern that admits free text or an unbounded token" : undefined;
+  }
+  return node.format === undefined
+    ? "is a string with no pattern, enum, const or format, so it can carry any text"
+    : undefined;
 }
 
 /** What makes a node carry content, or undefined. */
 function contentAt(node: JsonObject): string | undefined {
   const generic = genericOf(node);
   if (generic?.of === CONTENT_TEMPLATE) return "instantiates the Content envelope";
-  if (isFreeText(node)) return "is a string with no pattern, enum, const or format, so it can carry any text";
+  const text = freeText(node);
+  if (text !== undefined) return text;
   if (isObject(node.properties)) {
     const found = Object.keys(node.properties).filter((k) => PROJECT_FIELDS.has(k));
     if (found.length > 0) return `has the project-content field ${found.join(", ")}`;

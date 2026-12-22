@@ -1,0 +1,7 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:t:MachineShape:1
+description: A machine shape with a URI, which can carry percent-encoded text.
+type: object
+additionalProperties: false
+properties:
+  note: { type: string, format: uri }
