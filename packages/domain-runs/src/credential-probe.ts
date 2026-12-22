@@ -1,8 +1,12 @@
-// The credential probe machine per (adapter, image, config) tuple.
+// The credential probe machine per (adapter, image, config) tuple with probe generations.
 import type { Id } from "@acharapakha/factory-contracts";
 import { err, ok, type Transition } from "@acharapakha/factory-kernel";
 import type { Builders, Step } from "./machine.ts";
-import { type CredentialProbeTransitionId, credentialProbeStep } from "./machines/credential_probe.generated.ts";
+import {
+  type CredentialProbeGuard,
+  type CredentialProbeTransitionId,
+  credentialProbeStep,
+} from "./machines/credential_probe.generated.ts";
 
 export interface ProbeTuple {
   readonly adapter: string;
@@ -12,36 +16,59 @@ export interface ProbeTuple {
 
 export type CredentialProbeVerdict = "isolated" | "readable_compensated" | "failed";
 
+interface ProbeBase {
+  readonly tuple: ProbeTuple;
+  readonly probeGeneration: number;
+}
+
 export type CredentialProbeState =
-  | { readonly tag: "unprobed"; readonly tuple: ProbeTuple }
-  | { readonly tag: "probing"; readonly tuple: ProbeTuple }
-  | { readonly tag: "isolated"; readonly tuple: ProbeTuple; readonly evidenceRef: Id }
-  | { readonly tag: "readable_compensated"; readonly tuple: ProbeTuple; readonly evidenceRef: Id }
-  | { readonly tag: "failed"; readonly tuple: ProbeTuple; readonly evidenceRef?: Id };
+  | (ProbeBase & { readonly tag: "unprobed" })
+  | (ProbeBase & { readonly tag: "probing" })
+  | (ProbeBase & { readonly tag: "isolated"; readonly evidenceRef: Id })
+  | (ProbeBase & { readonly tag: "readable_compensated"; readonly evidenceRef: Id })
+  | (ProbeBase & { readonly tag: "failed"; readonly evidenceRef?: Id });
 
 export type CredentialProbeEvent =
   | { readonly type: "probe_started"; readonly tuple: ProbeTuple }
-  | { readonly type: "result_isolated"; readonly tuple: ProbeTuple; readonly evidenceRef: Id }
-  | { readonly type: "result_readable"; readonly tuple: ProbeTuple; readonly evidenceRef: Id }
-  | { readonly type: "result_failed"; readonly tuple: ProbeTuple; readonly evidenceRef?: Id }
+  | {
+      readonly type: "result_isolated";
+      readonly tuple: ProbeTuple;
+      readonly probeGeneration: number;
+      readonly evidenceRef: Id;
+    }
+  | {
+      readonly type: "result_readable";
+      readonly tuple: ProbeTuple;
+      readonly probeGeneration: number;
+      readonly evidenceRef: Id;
+    }
+  | {
+      readonly type: "result_failed";
+      readonly tuple: ProbeTuple;
+      readonly probeGeneration: number;
+      readonly evidenceRef?: Id;
+    }
   | { readonly type: "material_change"; readonly tuple: ProbeTuple };
 
 export interface ProbeObservation {
   readonly tuple: ProbeTuple;
+  readonly probeGeneration: number;
   readonly outcome: "isolated" | "readable_compensated" | "failed" | "timeout" | "inconclusive";
   readonly evidenceRef?: Id;
 }
 
-/** `late_completion`: a probe completion for an older tuple, discarded without touching the current tuple. */
+/** `late_completion`: a probe completion for an older tuple or probe generation, discarded without touching state. */
 export type CredentialProbeRejection = "invalid_transition" | "late_completion";
 
 const isText = (v: unknown): v is string => typeof v === "string" && v !== "";
 const isRecord = (v: unknown): v is object => typeof v === "object" && v !== null;
+const isNonNegInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+const isPosInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
 
 /** True when `tuple` carries non-empty adapter, image and config identifiers. */
 export function isProbeTuple(tuple: unknown): tuple is ProbeTuple {
-  if (!isRecord(tuple)) return false;
   return (
+    isRecord(tuple) &&
     "adapter" in tuple &&
     "image" in tuple &&
     "config" in tuple &&
@@ -56,10 +83,14 @@ export function sameProbeTuple(a: ProbeTuple, b: ProbeTuple): boolean {
   return isProbeTuple(a) && isProbeTuple(b) && a.adapter === b.adapter && a.image === b.image && a.config === b.config;
 }
 
-/** Opens a fresh probe tracker in `unprobed` for `tuple`. */
+/** Opens a fresh probe tracker in `unprobed` for `tuple` at generation 0. */
 export function createCredentialProbe(tuple: ProbeTuple): CredentialProbeState {
   if (!isProbeTuple(tuple)) throw new RangeError("probe tuple requires non-empty adapter, image and config");
-  return { tag: "unprobed", tuple: { adapter: tuple.adapter, image: tuple.image, config: tuple.config } };
+  return {
+    tag: "unprobed",
+    tuple: { adapter: tuple.adapter, image: tuple.image, config: tuple.config },
+    probeGeneration: 0,
+  };
 }
 
 /**
@@ -69,57 +100,72 @@ export function createCredentialProbe(tuple: ProbeTuple): CredentialProbeState {
 export function probeOutcomeEvent(
   observation: ProbeObservation,
 ): Extract<CredentialProbeEvent, { readonly type: "result_isolated" | "result_readable" | "result_failed" }> {
-  const { tuple, outcome, evidenceRef } = observation;
-  if (outcome === "isolated" && isText(evidenceRef)) {
-    return { type: "result_isolated", tuple, evidenceRef };
-  }
+  const { tuple, probeGeneration, outcome, evidenceRef } = observation;
+  if (outcome === "isolated" && isText(evidenceRef))
+    return { type: "result_isolated", tuple, probeGeneration, evidenceRef };
   if (outcome === "readable_compensated" && isText(evidenceRef)) {
-    return { type: "result_readable", tuple, evidenceRef };
+    return { type: "result_readable", tuple, probeGeneration, evidenceRef };
   }
-  return isText(evidenceRef) ? { type: "result_failed", tuple, evidenceRef } : { type: "result_failed", tuple };
+  return isText(evidenceRef)
+    ? { type: "result_failed", tuple, probeGeneration, evidenceRef }
+    : { type: "result_failed", tuple, probeGeneration };
 }
 
 type StateAt<T extends CredentialProbeState["tag"]> = Extract<CredentialProbeState, { readonly tag: T }>;
 type EventFor<T extends CredentialProbeEvent["type"]> = Extract<CredentialProbeEvent, { readonly type: T }>;
 
 const resetTuple = (
-  _state: CredentialProbeState,
+  state: CredentialProbeState,
   event: EventFor<"material_change">,
 ): Step<StateAt<"unprobed">, never> => ({
   state: {
     tag: "unprobed",
     tuple: { adapter: event.tuple.adapter, image: event.tuple.image, config: event.tuple.config },
+    probeGeneration: state.probeGeneration,
   },
   effects: [],
 });
 
+const keepState = <S extends CredentialProbeState>(s: S): Step<S, never> => ({ state: s, effects: [] });
+
 const build: Builders<CredentialProbeState, CredentialProbeEvent, never, CredentialProbeTransitionId> = {
-  "unprobed.probe_started.probing": (s) => ({ state: { tag: "probing", tuple: s.tuple }, effects: [] }),
+  "unprobed.probe_started.probing": (s) => ({
+    state: { tag: "probing", tuple: s.tuple, probeGeneration: s.probeGeneration + 1 },
+    effects: [],
+  }),
   "unprobed.material_change.unprobed": resetTuple,
   "probing.result_isolated.isolated": (s, e) => ({
-    state: { tag: "isolated", tuple: s.tuple, evidenceRef: e.evidenceRef },
+    state: { tag: "isolated", tuple: s.tuple, probeGeneration: s.probeGeneration, evidenceRef: e.evidenceRef },
     effects: [],
   }),
   "probing.result_readable.readable_compensated": (s, e) => ({
-    state: { tag: "readable_compensated", tuple: s.tuple, evidenceRef: e.evidenceRef },
+    state: {
+      tag: "readable_compensated",
+      tuple: s.tuple,
+      probeGeneration: s.probeGeneration,
+      evidenceRef: e.evidenceRef,
+    },
     effects: [],
   }),
   "probing.result_failed.failed": (s, e) => ({
     state: isText(e.evidenceRef)
-      ? { tag: "failed", tuple: s.tuple, evidenceRef: e.evidenceRef }
-      : { tag: "failed", tuple: s.tuple },
+      ? { tag: "failed", tuple: s.tuple, probeGeneration: s.probeGeneration, evidenceRef: e.evidenceRef }
+      : { tag: "failed", tuple: s.tuple, probeGeneration: s.probeGeneration },
     effects: [],
   }),
   "probing.material_change.unprobed": resetTuple,
+  "isolated.result_isolated.isolated": keepState,
   "isolated.material_change.unprobed": resetTuple,
+  "readable_compensated.result_readable.readable_compensated": keepState,
   "readable_compensated.material_change.unprobed": resetTuple,
+  "failed.result_failed.failed": keepState,
   "failed.material_change.unprobed": resetTuple,
 };
 
 const stepTable = (
   tag: CredentialProbeState["tag"],
   type: CredentialProbeEvent["type"],
-  guard: (g: never) => boolean,
+  guard: (g: CredentialProbeGuard) => boolean,
 ) => credentialProbeStep(tag, type, guard);
 
 const leaves = <K extends CredentialProbeTransitionId>(
@@ -147,17 +193,42 @@ const isCompletion = (
 ): event is Extract<CredentialProbeEvent, { readonly type: "result_isolated" | "result_readable" | "result_failed" }> =>
   event.type === "result_isolated" || event.type === "result_readable" || event.type === "result_failed";
 
+function isExactRepeat(state: CredentialProbeState, event: CredentialProbeEvent): boolean {
+  if (!isCompletion(event) || event.probeGeneration !== state.probeGeneration) return false;
+  if (state.tag === "isolated" && event.type === "result_isolated") return state.evidenceRef === event.evidenceRef;
+  if (state.tag === "readable_compensated" && event.type === "result_readable")
+    return state.evidenceRef === event.evidenceRef;
+  if (state.tag === "failed" && event.type === "result_failed") {
+    return (state.evidenceRef ?? undefined) === (isText(event.evidenceRef) ? event.evidenceRef : undefined);
+  }
+  return false;
+}
+
 export const credentialProbeTransition: Transition<
   CredentialProbeState,
   CredentialProbeEvent,
   never,
   CredentialProbeRejection
 > = (state, event) => {
-  if (!isRecord(state) || !isProbeTuple(state.tuple) || !isRecord(event) || !isProbeTuple(event.tuple)) {
+  if (
+    !isRecord(state) ||
+    !isProbeTuple(state.tuple) ||
+    !isNonNegInt(state.probeGeneration) ||
+    !isRecord(event) ||
+    !isProbeTuple(event.tuple)
+  ) {
     return err({ rejected: "invalid_transition", state, event });
   }
-  if (isCompletion(event) && !sameProbeTuple(state.tuple, event.tuple)) {
-    return err({ rejected: "late_completion", state, event });
+  if (isCompletion(event)) {
+    if (!isPosInt(event.probeGeneration)) return err({ rejected: "invalid_transition", state, event });
+    if (
+      !sameProbeTuple(state.tuple, event.tuple) ||
+      event.probeGeneration < state.probeGeneration ||
+      (state.tag === "unprobed" && event.probeGeneration <= state.probeGeneration)
+    ) {
+      return err({ rejected: "late_completion", state, event });
+    }
+    if (event.probeGeneration > state.probeGeneration) return err({ rejected: "invalid_transition", state, event });
   }
   if (event.type === "probe_started" && !sameProbeTuple(state.tuple, event.tuple)) {
     return err({ rejected: "invalid_transition", state, event });
@@ -165,10 +236,10 @@ export const credentialProbeTransition: Transition<
   // Missing evidence on an isolated or readable report fails closed instead of recording an unsupported pass.
   const effectiveEvent: CredentialProbeEvent =
     (event.type === "result_isolated" || event.type === "result_readable") && !isText(event.evidenceRef)
-      ? { type: "result_failed", tuple: event.tuple }
+      ? { type: "result_failed", tuple: event.tuple, probeGeneration: event.probeGeneration }
       : event;
 
-  const hit = stepTable(state.tag, effectiveEvent.type, () => false);
+  const hit = stepTable(state.tag, effectiveEvent.type, () => isExactRepeat(state, effectiveEvent));
   if (hit === null) return err({ rejected: "invalid_transition", state, event });
   return ok(fire(hit.id, state, effectiveEvent));
 };

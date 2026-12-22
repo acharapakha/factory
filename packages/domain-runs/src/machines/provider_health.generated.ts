@@ -226,7 +226,8 @@ export function providerHealthStep(
         return { id: "unverified.self_test_failed.degraded_incompatible", to: "degraded_incompatible" };
       }
       if (type === "cred_probe_failed") {
-        return { id: "unverified.cred_probe_failed.disabled", to: "disabled" };
+        if (guard("probe_ineligible")) return { id: "unverified.cred_probe_failed.disabled", to: "disabled" };
+        return null;
       }
       if (type === "image_promoted_probe_failed") {
         return { id: "unverified.image_promoted_probe_failed.disabled", to: "disabled" };
@@ -270,7 +271,8 @@ export function providerHealthStep(
         return { id: "healthy.circuit_open.down", to: "down" };
       }
       if (type === "cred_probe_failed") {
-        return { id: "healthy.cred_probe_failed.disabled", to: "disabled" };
+        if (guard("probe_ineligible")) return { id: "healthy.cred_probe_failed.disabled", to: "disabled" };
+        return null;
       }
       if (type === "image_promoted_probe_failed") {
         return { id: "healthy.image_promoted_probe_failed.disabled", to: "disabled" };
@@ -299,7 +301,8 @@ export function providerHealthStep(
         return { id: "rate_limited.sustained_errors.down", to: "down" };
       }
       if (type === "cred_probe_failed") {
-        return { id: "rate_limited.cred_probe_failed.disabled", to: "disabled" };
+        if (guard("probe_ineligible")) return { id: "rate_limited.cred_probe_failed.disabled", to: "disabled" };
+        return null;
       }
       if (type === "image_promoted_probe_failed") {
         return { id: "rate_limited.image_promoted_probe_failed.disabled", to: "disabled" };
@@ -329,7 +332,8 @@ export function providerHealthStep(
         return null;
       }
       if (type === "cred_probe_failed") {
-        return { id: "down.cred_probe_failed.disabled", to: "disabled" };
+        if (guard("probe_ineligible")) return { id: "down.cred_probe_failed.disabled", to: "disabled" };
+        return null;
       }
       if (type === "image_promoted_probe_failed") {
         return { id: "down.image_promoted_probe_failed.disabled", to: "disabled" };
@@ -363,7 +367,8 @@ export function providerHealthStep(
         return null;
       }
       if (type === "cred_probe_failed") {
-        return { id: "recovering.cred_probe_failed.disabled", to: "disabled" };
+        if (guard("probe_ineligible")) return { id: "recovering.cred_probe_failed.disabled", to: "disabled" };
+        return null;
       }
       if (type === "image_promoted_probe_failed") {
         return { id: "recovering.image_promoted_probe_failed.disabled", to: "disabled" };
@@ -398,7 +403,8 @@ export function providerHealthStep(
         return null;
       }
       if (type === "cred_probe_failed") {
-        return { id: "degraded_incompatible.cred_probe_failed.disabled", to: "disabled" };
+        if (guard("probe_ineligible")) return { id: "degraded_incompatible.cred_probe_failed.disabled", to: "disabled" };
+        return null;
       }
       if (type === "image_promoted_probe_failed") {
         return { id: "degraded_incompatible.image_promoted_probe_failed.disabled", to: "disabled" };
@@ -432,7 +438,8 @@ export function providerHealthStep(
         return null;
       }
       if (type === "cred_probe_failed") {
-        return { id: "degraded_behaviour.cred_probe_failed.disabled", to: "disabled" };
+        if (guard("probe_ineligible")) return { id: "degraded_behaviour.cred_probe_failed.disabled", to: "disabled" };
+        return null;
       }
       if (type === "image_promoted_probe_failed") {
         return { id: "degraded_behaviour.image_promoted_probe_failed.disabled", to: "disabled" };
@@ -455,7 +462,8 @@ export function providerHealthStep(
         return null;
       }
       if (type === "cred_probe_failed") {
-        return { id: "disabled.cred_probe_failed.disabled", to: "disabled" };
+        if (guard("probe_ineligible")) return { id: "disabled.cred_probe_failed.disabled", to: "disabled" };
+        return null;
       }
       if (type === "image_promoted_probe_failed") {
         return { id: "disabled.image_promoted_probe_failed.disabled", to: "disabled" };

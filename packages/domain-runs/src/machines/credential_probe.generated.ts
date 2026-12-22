@@ -15,7 +15,9 @@ export const CREDENTIAL_PROBE_EVENTS = [
   "result_failed",
   "material_change",
 ] as const;
-export const CREDENTIAL_PROBE_GUARDS = [] as const;
+export const CREDENTIAL_PROBE_GUARDS = [
+  "exact_repeat",
+] as const;
 
 export type CredentialProbeTag = (typeof CREDENTIAL_PROBE_STATES)[number];
 export type CredentialProbeEventType = (typeof CREDENTIAL_PROBE_EVENTS)[number];
@@ -27,8 +29,11 @@ export type CredentialProbeTransitionId =
   | "probing.result_readable.readable_compensated"
   | "probing.result_failed.failed"
   | "probing.material_change.unprobed"
+  | "isolated.result_isolated.isolated"
   | "isolated.material_change.unprobed"
+  | "readable_compensated.result_readable.readable_compensated"
   | "readable_compensated.material_change.unprobed"
+  | "failed.result_failed.failed"
   | "failed.material_change.unprobed";
 
 export const CREDENTIAL_PROBE_INITIAL = "unprobed" satisfies CredentialProbeTag;
@@ -51,7 +56,7 @@ export type ToOf<Id> = Id extends `${string}.${string}.${infer T}.when_${string}
 export function credentialProbeStep(
   tag: CredentialProbeTag,
   type: CredentialProbeEventType,
-  _guard: (g: CredentialProbeGuard) => boolean,
+  guard: (g: CredentialProbeGuard) => boolean,
 ): { id: CredentialProbeTransitionId; to: CredentialProbeTag } | null {
   switch (tag) {
     case "unprobed":
@@ -77,16 +82,28 @@ export function credentialProbeStep(
       }
       return null;
     case "isolated":
+      if (type === "result_isolated") {
+        if (guard("exact_repeat")) return { id: "isolated.result_isolated.isolated", to: "isolated" };
+        return null;
+      }
       if (type === "material_change") {
         return { id: "isolated.material_change.unprobed", to: "unprobed" };
       }
       return null;
     case "readable_compensated":
+      if (type === "result_readable") {
+        if (guard("exact_repeat")) return { id: "readable_compensated.result_readable.readable_compensated", to: "readable_compensated" };
+        return null;
+      }
       if (type === "material_change") {
         return { id: "readable_compensated.material_change.unprobed", to: "unprobed" };
       }
       return null;
     case "failed":
+      if (type === "result_failed") {
+        if (guard("exact_repeat")) return { id: "failed.result_failed.failed", to: "failed" };
+        return null;
+      }
       if (type === "material_change") {
         return { id: "failed.material_change.unprobed", to: "unprobed" };
       }

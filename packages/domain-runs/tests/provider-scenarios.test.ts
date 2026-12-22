@@ -146,10 +146,11 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
     type: "self_test_and_probe_passed",
     tuple: TUPLE_1,
     probe: "isolated",
+    probeGeneration: 1,
   }).state;
   assert.equal(ph.tag, "healthy");
 
-  ph = accept(providerHealthTransition, ph, { type: "limit_burst", tuple: TUPLE_1 }).state;
+  ph = accept(providerHealthTransition, ph, { type: "limit_burst", tuple: TUPLE_1, windowGeneration: 1 }).state;
   assert.equal(ph.tag, "rate_limited");
   ph = accept(providerHealthTransition, ph, { type: "sustained_errors", tuple: TUPLE_1 }).state;
   assert.equal(ph.tag, "down");
@@ -217,7 +218,7 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
   );
 
   // Only after window_reset clears the open limit does provider A return to healthy and become selectable again.
-  ph = accept(providerHealthTransition, ph, { type: "window_reset", tuple: TUPLE_1 }).state;
+  ph = accept(providerHealthTransition, ph, { type: "window_reset", tuple: TUPLE_1, windowGeneration: 1 }).state;
   assert.equal(ph.tag, "healthy");
   const afterReset = nextProfile({
     binding: { chain: ["claude-deep", "codex-deep"] },
@@ -246,11 +247,12 @@ test("scenario cli-update-breaks-failover across provider_health, credential_pro
     type: "self_test_and_probe_passed",
     tuple: TUPLE_1,
     probe: "isolated",
+    probeGeneration: 1,
   }).state;
   let cp = accept(
     credentialProbeTransition,
     accept(credentialProbeTransition, createCredentialProbe(TUPLE_1), { type: "probe_started", tuple: TUPLE_1 }).state,
-    { type: "result_isolated", tuple: TUPLE_1, evidenceRef: "ev-1" },
+    { type: "result_isolated", tuple: TUPLE_1, probeGeneration: 1, evidenceRef: "ev-1" },
   ).state;
 
   const errReport = classifyRuntimeError({
@@ -317,6 +319,7 @@ test("scenario cli-update-breaks-failover across provider_health, credential_pro
   cp = accept(credentialProbeTransition, cp, {
     type: "result_isolated",
     tuple: TUPLE_2,
+    probeGeneration: 2,
     evidenceRef: "ev-2",
   }).state;
   assert.equal(cp.tag, "isolated");
@@ -324,6 +327,7 @@ test("scenario cli-update-breaks-failover across provider_health, credential_pro
     type: "cred_probe_passed",
     tuple: TUPLE_2,
     probe: "isolated",
+    probeGeneration: 2,
   }).state;
   assert.equal(ph.tag, "healthy");
 

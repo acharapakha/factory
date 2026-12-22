@@ -89,7 +89,8 @@
     {
       "from": "unverified",
       "event": "cred_probe_failed",
-      "to": "disabled"
+      "to": "disabled",
+      "guard": "probe_ineligible"
     },
     {
       "from": "unverified",
@@ -188,7 +189,8 @@
     {
       "from": "healthy",
       "event": "cred_probe_failed",
-      "to": "disabled"
+      "to": "disabled",
+      "guard": "probe_ineligible"
     },
     {
       "from": "healthy",
@@ -241,7 +243,8 @@
     {
       "from": "rate_limited",
       "event": "cred_probe_failed",
-      "to": "disabled"
+      "to": "disabled",
+      "guard": "probe_ineligible"
     },
     {
       "from": "rate_limited",
@@ -295,7 +298,8 @@
     {
       "from": "down",
       "event": "cred_probe_failed",
-      "to": "disabled"
+      "to": "disabled",
+      "guard": "probe_ineligible"
     },
     {
       "from": "down",
@@ -360,7 +364,8 @@
     {
       "from": "recovering",
       "event": "cred_probe_failed",
-      "to": "disabled"
+      "to": "disabled",
+      "guard": "probe_ineligible"
     },
     {
       "from": "recovering",
@@ -444,7 +449,8 @@
     {
       "from": "degraded_incompatible",
       "event": "cred_probe_failed",
-      "to": "disabled"
+      "to": "disabled",
+      "guard": "probe_ineligible"
     },
     {
       "from": "degraded_incompatible",
@@ -522,7 +528,8 @@
     {
       "from": "degraded_behaviour",
       "event": "cred_probe_failed",
-      "to": "disabled"
+      "to": "disabled",
+      "guard": "probe_ineligible"
     },
     {
       "from": "degraded_behaviour",
@@ -565,7 +572,8 @@
     {
       "from": "disabled",
       "event": "cred_probe_failed",
-      "to": "disabled"
+      "to": "disabled",
+      "guard": "probe_ineligible"
     },
     {
       "from": "disabled",

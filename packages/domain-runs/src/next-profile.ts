@@ -281,9 +281,8 @@ function evaluateQuota(
   if (hadContradiction) {
     return { blocked: true, reason: "quota_contradictory" };
   }
-  if (quota.availability === "unavailable") {
-    return { blocked: true, reason: "quota_exhausted" };
-  }
+  // An unavailable poll with no active exhausted window permits a capacity-controlled trial; any retained
+  // exhausted window was already caught above, and health breakers are checked by the caller.
   if (quota.availability === "limited" && !blocked && !hadElapsedReset) {
     // Account states `limited`, yet no window explains or elapsed that limit: fail closed.
     return { blocked: true, reason: "quota_contradictory" };

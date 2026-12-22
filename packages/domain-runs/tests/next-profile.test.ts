@@ -172,9 +172,10 @@ test("ordered walk enforces stage snapshot, policy, diversity, model class, capa
   });
 });
 
-// Why: two profiles sharing one exhausted provider account must both be skipped, while missing window data permits a
-// trial only when no active exhaustion, limited/unavailable status or health breaker blocks the candidate.
-test("shared-account exhaustion skips sibling profiles on that account, while missing windows permit only unblocked trials", () => {
+// Why: two profiles sharing one exhausted provider account must both be skipped, while a stream-only provider
+// whose first unsupported poll produces unavailable with no active limit windows may be tried under capacity
+// unless an active limit window or health breaker blocks it.
+test("shared-account exhaustion skips sibling profiles on that account, while missing or unavailable windows without active limits permit unblocked trials", () => {
   const exhausted5h: QuotaWindow = {
     kind: "5h",
     unit: "percent",
@@ -213,12 +214,65 @@ test("shared-account exhaustion skips sibling profiles on that account, while mi
     },
   });
 
-  // Missing windows DO NOT permit a trial when provider health is rate_limited, down, or recovering.
+  // Stream-only provider whose first unsupported poll yielded availability:"unavailable" and windows:[]
+  // must be selectable for a capacity-controlled trial rather than staying unavailable forever.
+  const firstUnsupportedPoll = nextProfile({
+    binding: { chain: ["claude-deep"] },
+    profiles: PROFILES,
+    candidates: {
+      "claude-deep": candidate("acct-claude-stream-only", {
+        capabilities: { structuredOutput: true, usageReporting: "unavailable", quotaPolling: "stream_only" },
+      }),
+    },
+    quotas: {
+      "acct-claude-stream-only": quota("claude", "acct-claude-stream-only", [], {
+        freshness: "unknown",
+        availability: "unavailable",
+        reservation: "none",
+      }),
+    },
+    clock: clockAt("2026-12-22T11:00:00.000Z"),
+  });
+  assert.deepEqual(firstUnsupportedPoll, {
+    ok: true,
+    value: {
+      choice: {
+        variant: "selected",
+        profileId: "claude-deep",
+        provider: "claude",
+        providerAccountRef: "acct-claude-stream-only",
+      },
+      skipped: [],
+    },
+  });
+
+  // An unavailable poll with a retained active exhausted window still blocks selection.
+  const unavailableWithActiveLimit = nextProfile({
+    binding: { chain: ["claude-deep"] },
+    profiles: PROFILES,
+    candidates: { "claude-deep": candidate("acct-claude-stream-only") },
+    quotas: {
+      "acct-claude-stream-only": quota("claude", "acct-claude-stream-only", [exhausted5h], {
+        freshness: "stale",
+        availability: "unavailable",
+      }),
+    },
+    clock: clockAt("2026-12-22T11:00:00.000Z"),
+  });
+  assert.deepEqual(unavailableWithActiveLimit.ok ? unavailableWithActiveLimit.value.choice : null, {
+    variant: "binding_exhausted",
+    resetsAt: "2026-12-22T15:00:00.000Z",
+  });
+
+  // Missing or unavailable windows DO NOT permit a trial when provider health is rate_limited, down, or recovering.
   for (const health of ["rate_limited", "down", "recovering"] as const) {
     const blocked = nextProfile({
       binding: { chain: ["codex-deep"] },
       profiles: PROFILES,
       candidates: { "codex-deep": candidate("acct-codex", { health }) },
+      quotas: {
+        "acct-codex": quota("codex", "acct-codex", [], { freshness: "unknown", availability: "unavailable" }),
+      },
       clock: clockAt("2026-12-22T11:00:00.000Z"),
     });
     assert.deepEqual(blocked.ok ? blocked.value.choice : null, { variant: "binding_exhausted" }, health);
