@@ -70,7 +70,9 @@ observation can prove completion. An owner decline or the final withdrawal cance
 
 ### Desk conversations
 
-`./activities` exports `deskTransition`, `buildDeskSummary`, `validateInterpretation` and `validateDraft`. Inputs are authorized and scoped to one item and pipeline. Model output is untrusted. The validators reject malformed Unicode in proposed text. Transition effects are intents for the caller.
+`./activities` exports `captureCitation(context, activity, input, provenance)`. It hashes the exact text, checks it with the ledger domain and returns the stored citation ID. Storage verifies the caller and owner channel.
+
+`./activities` also exports `deskTransition`, `buildDeskSummary`, `validateInterpretation` and `validateDraft`. Inputs are authorized and scoped to one item and pipeline. Model output is untrusted. The validators reject malformed Unicode in proposed text. Transition effects are intents for the caller.
 
 Summaries report each omission with its count and flag sections the ledger did not load at the requested depth. Unloaded lists are absent. Partial decisions and open human steps remain visible. Spend must be complete, directly measured and limited to the item. Known zero spend is a fact. A briefing with only unknowns and metadata is unavailable.
 

@@ -10,11 +10,17 @@ import {
   validateTransitionRecordRequest,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, type JsonValue } from "@acharapakha/factory-contracts/digest";
+import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/items.ts";
 import { recordActivityWith, repository } from "./activity.ts";
 import type { LedgerEntry } from "./evidence.ts";
 import type { Intent } from "./outbox.ts";
+
+type AddWaitForEdge = (
+  graph: readonly sql.WaitForEdge[],
+  edge: sql.WaitForEdge,
+) => Result<readonly sql.WaitForEdge[], { rejected: "wait_cycle" }>;
 
 interface Change {
   expectedRevision: number;
@@ -39,12 +45,18 @@ export async function readStageOutputs(ctx: ProjectContext, itemId: string) {
 }
 
 const activity = recordActivityWith((tx, project) => ({
-  async projectTransition(request: TransitionRecordRequest, change: Change, eventId: string) {
+  async projectTransition(
+    request: TransitionRecordRequest,
+    change: Change,
+    eventId: string,
+    addWaitForEdge?: AddWaitForEdge,
+  ) {
     const { itemId, stageEvidence, fromState, toState } = request;
     const [prior] = await tx.query(sql.item, itemId);
     if ((prior?.revision ?? 0) !== change.expectedRevision || (prior?.status ?? "received") !== fromState)
       throw new Error("STALE_ITEM");
     const revision = change.expectedRevision + 1;
+    let waits: readonly sql.WaitForEdge[] | undefined;
     let depth = prior?.depth ?? 0;
     for (const link of change.links ?? []) {
       if (
@@ -54,6 +66,13 @@ const activity = recordActivityWith((tx, project) => ({
         !["spawned", "blocks", "informs"].includes(link.kind)
       )
         throw new Error("Invalid item link");
+      if (link.kind === "blocks") {
+        if (!addWaitForEdge) throw new Error("Missing wait rule");
+        waits ??= await tx.query(sql.waits, project);
+        const result = addWaitForEdge(waits, { waiter: itemId, waitsOn: link.sourceItemId });
+        if (!result.ok) throw new Error(result.error.rejected);
+        waits = result.value;
+      }
       if (link.kind === "spawned") {
         if (prior || depth !== 0) throw new Error("Item already has lineage");
         const [parent] = await tx.query(sql.item, link.sourceItemId);
@@ -132,6 +151,7 @@ export async function recordItemTransition(
   decision: Change,
   metadata: Fact,
   outbox: readonly Intent[] = [],
+  addWaitForEdge?: AddWaitForEdge,
 ) {
   const [request, change, fact, intents] = structuredClone([input, decision, metadata, outbox] as const);
   if (
@@ -169,7 +189,7 @@ export async function recordItemTransition(
     async ({ area, labelCursor }) => {
       // The project label lock also serializes first inserts, where there is no item row to lock yet.
       const cursor = await labelCursor();
-      const revision = await area.projectTransition(request, change, fact.eventId);
+      const revision = await area.projectTransition(request, change, fact.eventId, addWaitForEdge);
       const inputs = [...new Set(stageEvidence?.outputs.map((o) => o.outputRef))].map((id) => ({
         kind: "artifact",
         id,

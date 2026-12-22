@@ -1,0 +1,135 @@
+// The item and run workflows together, from intake to a merged change, on the activities of table.ts.
+
+import assert from "node:assert/strict";
+import { after, before, describe, test } from "node:test";
+import { mergeOf } from "./item-stand-ins.ts";
+import { Lab, type Ticket } from "./lab.ts";
+import { TABLE } from "./table.ts";
+import { commit } from "./world.ts";
+
+/** Nothing was refused on the way, and the run gave everything back. */
+function clean({ world }: Ticket): void {
+  assert.deepEqual(world.problems, []);
+  assert.deepEqual(world.leftovers(), []);
+}
+
+function nothingShipped({ world }: Ticket): void {
+  assert.equal(world.count("effect.dispatch.v1"), 0);
+  assert.deepEqual(world.codeHost, { main: commit("0"), branch: null, pullRequest: "none" });
+}
+
+describe("the whole path", () => {
+  let lab: Lab;
+  before(async () => {
+    lab = await Lab.open();
+  });
+  after(() => lab.close());
+
+  // Why: this is the product. The commit the run made, and no other, is merged once, after the owner approved it.
+  test("a ticket goes from its start to a merged change", async () => {
+    await lab.ticket(TABLE, async (ticket) => {
+      const { world } = ticket;
+      await ticket.start();
+      const approval = await ticket.asked();
+      nothingShipped(ticket);
+      await ticket.resolve(approval, "approved");
+      const { item, lastEscalation } = await ticket.end();
+      assert.deepEqual([item.tag, lastEscalation], ["closed", null]);
+      assert.deepEqual(world.codeHost, { main: mergeOf(commit("a")), branch: commit("a"), pullRequest: "merged" });
+      assert.equal(world.count("effect.dispatch.v1"), 3);
+      assert.equal(world.count("session.runTurn.v1"), 1);
+      clean(ticket);
+    });
+  });
+
+  for (const [state, escalation] of [
+    ["denied", "rejected"],
+    ["expired", "approval_expired"],
+  ] as const) {
+    // Why: without a yes from the owner nothing may leave the machine, and the item must end instead of waiting on.
+    test(`an approval that is ${state} ships nothing`, async () => {
+      await lab.ticket(TABLE, async (ticket) => {
+        await ticket.start();
+        await ticket.resolve(await ticket.asked(), state);
+        const { item, lastEscalation } = await ticket.end();
+        assert.deepEqual([item.tag, lastEscalation], ["failed", escalation]);
+        nothingShipped(ticket);
+        clean(ticket);
+      });
+    });
+  }
+
+  // Why: a lost host must cost one attempt, not the ticket, and the work of the new attempt is what gets merged.
+  test("a turn lost with its host is done again by a new attempt", async () => {
+    await lab.ticket(TABLE, async (ticket) => {
+      const { world } = ticket;
+      world.losses = 1;
+      await ticket.start();
+      await ticket.resolve(await ticket.asked(), "approved");
+      const { item } = await ticket.end();
+      assert.equal(item.tag, "closed");
+      assert.equal(world.codeHost.main, mergeOf(commit("a")));
+      assert.deepEqual([world.count("session.runTurn.v1"), world.turns.length, world.runs.size], [2, 1, 1]);
+      clean(ticket);
+    });
+  });
+
+  // Why: a host that is lost each time must end the item with nothing shipped and nothing held.
+  test("a run that is lost each time ends the item", async () => {
+    await lab.ticket(TABLE, async (ticket) => {
+      const { world } = ticket;
+      world.losses = Number.POSITIVE_INFINITY;
+      await ticket.start();
+      const { item, lastEscalation } = await ticket.end();
+      assert.deepEqual([item.tag, lastEscalation], ["failed", "task_failed_after_retries"]);
+      nothingShipped(ticket);
+      clean(ticket);
+    });
+  });
+
+  // Why: two starts of one ticket must not become two runs, two approvals or two merges.
+  test("a second start of a running ticket joins the first", async () => {
+    await lab.ticket(TABLE, async (ticket) => {
+      const { world } = ticket;
+      const first = await ticket.start();
+      const approval = await ticket.asked();
+      const second = await ticket.start();
+      assert.deepEqual(second, first);
+      await ticket.resolve(approval, "approved");
+      const { item } = await ticket.end();
+      assert.equal(item.tag, "closed");
+      assert.deepEqual([world.items.size, world.runs.size, world.approvals.size], [1, 1, 1]);
+      assert.equal(world.count("effect.dispatch.v1"), 3);
+      clean(ticket);
+    });
+  });
+
+  // Why: a ticket that was merged must not be worked on again when its start comes twice. Not so today: the client
+  // sets no rule for reusing the ID of an ended workflow, so the item runs again. Remove `todo` when it does.
+  test("a second start of an ended ticket does not run it again", {
+    todo: "needs a workflow ID reuse rule",
+  }, async () => {
+    await lab.ticket(TABLE, async (ticket) => {
+      await ticket.start();
+      await ticket.resolve(await ticket.asked(), "denied");
+      await ticket.end();
+      // Both a refused start and one that finds the ended item are right.
+      await Promise.allSettled([ticket.start().then(() => ticket.end())]);
+      assert.equal(ticket.world.count("intake.prepareAdmission.v1"), 1);
+    });
+  });
+
+  // Why: a call that a workflow gains without a line in the table must be seen here, with its name.
+  test("a call without a line in the table fails with its name", async () => {
+    const missing = "lease.release.v1";
+    await lab.ticket(
+      TABLE.filter(({ name }) => name !== missing),
+      async (ticket) => {
+        await ticket.start();
+        // The item fails on the refused call, or handles it: the world has noted it either way.
+        await Promise.allSettled([ticket.end()]);
+        assert.deepEqual(ticket.world.problems, [`${missing} was called, but has no line`]);
+      },
+    );
+  });
+});
