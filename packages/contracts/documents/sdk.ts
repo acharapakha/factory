@@ -1,5 +1,8 @@
 // Generated from http/operations.yaml. Do not edit.
 import type {
+  AttachClosePayload,
+  AttachInstructionPayload,
+  AttachInteractivePayload,
   LeaseAcquireInput,
   LeaseForceReleaseInput,
   LeaseListInput,
@@ -10,6 +13,12 @@ import type {
   SpendRollup,
   WorkContext,
 } from "../generated/index.ts";
+import {
+  validateAttachClosePayload,
+  validateAttachInstructionPayload,
+  validateAttachInteractivePayload,
+  validateAttachViewResponse,
+} from "../generated/validators/attach.js";
 import { validateVersionsResponse } from "../generated/validators/bootstrap.js";
 import { validateCommandReceipt, validateMachineCommandReceipt } from "../generated/validators/commands.js";
 import { validateCommandId, validateId } from "../generated/validators/common.js";
@@ -60,6 +69,113 @@ export function createClient(options: ClientOptions) {
         validateSpendRollup,
         call,
         (result) => result.rootItemId === id && result.scope === scope,
+      );
+    },
+    async getAttachInstructions(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/runs/${segment(id)}/attach`,
+        "GET",
+        200,
+        validateAttachViewResponse,
+        call,
+        (result) => result.runId === id,
+      );
+    },
+    async requestInteractiveAttach(
+      id: string,
+      body: Command<AttachInteractivePayload, "urn:factory:attach:AttachInteractivePayload:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:attach:AttachInteractivePayload:1" ||
+        !validateAttachInteractivePayload(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/runs/${segment(id)}/attach/interactive`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "RequestInteractiveAttach",
+        body,
+      );
+    },
+    async submitAttachInstruction(
+      id: string,
+      body: Command<AttachInstructionPayload, "urn:factory:attach:AttachInstructionPayload:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:attach:AttachInstructionPayload:1" ||
+        !validateAttachInstructionPayload(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/runs/${segment(id)}/attach/instructions`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "SubmitAttachInstruction" &&
+          (result.resultingRef === undefined || result.resultingRef.schemaId === "urn:factory:evidence:Citation:1"),
+        body,
+      );
+    },
+    async closeAttach(
+      id: string,
+      body: Command<AttachClosePayload, "urn:factory:attach:AttachClosePayload:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:attach:AttachClosePayload:1" ||
+        !validateAttachClosePayload(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/runs/${segment(id)}/attach/close`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "CloseAttach",
+        body,
       );
     },
     async registerResource(

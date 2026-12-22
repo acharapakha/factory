@@ -1,0 +1,7 @@
+{
+  "value": {
+    "auditId": "audit-1",
+    "approvalRef": "approval-1"
+  },
+  "rejectedBy": "schema"
+}
