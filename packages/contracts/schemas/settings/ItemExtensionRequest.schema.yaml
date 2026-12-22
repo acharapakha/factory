@@ -4,11 +4,13 @@ title: ItemExtensionRequest
 $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
-  Input to settings.recordItemExtension.v1: record a cited per-item settings extension.
+  Input to settings.recordItemExtension.v1: record a cited per-item settings extension. requestId is the key that
+  keeps a repeated request one request.
 type: object
 additionalProperties: false
-required: [projectId, itemId, extensionKey, valueRef, citationRef]
+required: [requestId, projectId, itemId, extensionKey, valueRef, citationRef]
 properties:
+  requestId: { $ref: "urn:factory:common:Id:1" }
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
   itemId: { $ref: "urn:factory:common:ItemId:1" }
   extensionKey: { $ref: "urn:factory:settings:SettingsKey:1" }

@@ -623,7 +623,7 @@
       "family": "projects",
       "name": "CreateProjectRequest",
       "major": 1,
-      "digest": "sha256:084c824d0372413e40a65cc52684c2f6e38bf7340edcd02a714fc31ed41eb4dc"
+      "digest": "sha256:83924238504788b96c93e807a66f98001c8f9e42d6c69f998bf53cf39668ff7d"
     },
     "urn:factory:projects:ProjectCreated:1": {
       "family": "projects",
@@ -1223,7 +1223,7 @@
       "family": "settings",
       "name": "ItemExtensionRequest",
       "major": 1,
-      "digest": "sha256:ab6fe6e07b37894512739bbe8bc2f084c4c068473d59c9459fcf0d39b1770398"
+      "digest": "sha256:50a450990bb9bee0805f838ab0380b9577e7f5c0b7d8bec3287df6b13fb4f8ca"
     },
     "urn:factory:settings:PolicyWidenDelta:1": {
       "family": "settings",
@@ -2049,7 +2049,7 @@
       "callers": ["promotion.PromotionWorkflow"],
       "receivers": [],
       "input": "urn:factory:projects:CreateProjectRequest:1",
-      "inputDigest": "sha256:084c824d0372413e40a65cc52684c2f6e38bf7340edcd02a714fc31ed41eb4dc",
+      "inputDigest": "sha256:83924238504788b96c93e807a66f98001c8f9e42d6c69f998bf53cf39668ff7d",
       "output": ["urn:factory:projects:ProjectCreated:1"],
       "outputDigests": {
         "urn:factory:projects:ProjectCreated:1": "sha256:3b98ae570a2a592390aa90b5e01b6a9332b39ef7e75f3a07a732060391f5b12c"
@@ -2986,7 +2986,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:settings:ItemExtensionRequest:1",
-      "inputDigest": "sha256:ab6fe6e07b37894512739bbe8bc2f084c4c068473d59c9459fcf0d39b1770398",
+      "inputDigest": "sha256:50a450990bb9bee0805f838ab0380b9577e7f5c0b7d8bec3287df6b13fb4f8ca",
       "output": ["urn:factory:settings:ItemExtensionReceipt:1"],
       "outputDigests": {
         "urn:factory:settings:ItemExtensionReceipt:1": "sha256:a76399ac12d18ea9ae208cae0a15844c96b37e8aa4bbcfe59275977bf12b160c"

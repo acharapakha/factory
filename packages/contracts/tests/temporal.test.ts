@@ -666,6 +666,18 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
   },
 ];
 
+/**
+ * Declarations with `identity: "requestIdentity"` carry a required `requestId` (`urn:factory:common:Id:1`)
+ * on their input schema unless the operation admits a caller-identified entity whose own ID is the retry key,
+ * stated here with its reason and verified against the input schema.
+ */
+const STATED_REQUEST_IDENTITY_FIELDS: Readonly<Record<string, { readonly field: string; readonly reason: string }>> = {
+  "intake.admitLinked.v1": {
+    field: "intakeId",
+    reason: "LinkedIntakeRequest carries the caller-allocated intakeId that keeps a repeated admission one admission",
+  },
+};
+
 /** Strips TypeScript types via Node's TS parser so Acorn can inspect the exact runtime AST. */
 function stripTs(sourceText: string): string {
   const r = spawnSync(
@@ -722,7 +734,8 @@ function checkWorkflowSafeAst(sourceText: string, allowedReExports: ReadonlySet<
 }
 
 // Why: C6 and preflight depend on catalogue.json carrying every Temporal declaration with its
-// RFC 8785 bundled schema digests; a substituted declaration or unbundled digest would hide wire drift.
+// RFC 8785 bundled schema digests, and every requestIdentity declaration must name an input schema
+// with a required Id field so retries can be recognized as repeats.
 test("catalogue.json matches the exact declaration inventory and bundled schema digests", () => {
   const catalogue = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
   assert.equal(catalogue.version, 1);
@@ -759,7 +772,9 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
   // Independently recompute every schema digest from its canonical bundled component.
   const { schemas } = lintedSchemas(PACKAGE);
   assert.ok(schemas !== undefined, "schemas must lint clean");
-  const bundled = bundle(expand(schemas));
+  const expanded = expand(schemas);
+  const expandedById = new Map(expanded.map((s) => [String(s.schema.$id), s.schema]));
+  const bundled = bundle(expanded);
   const bundledDigest = (schemaId: string): string => {
     const parsed = parseId(schemaId);
     assert.ok(parsed !== undefined, `invalid schema ID ${schemaId}`);
@@ -777,6 +792,35 @@ test("catalogue.json matches the exact declaration inventory and bundled schema 
       assert.equal(decl.outputDigests[outId], bundledDigest(outId), `outputDigest mismatch for ${decl.id} -> ${outId}`);
     }
   }
+
+  // Every declaration with identity `requestIdentity` must carry a required `Id` field on its input schema.
+  const declById = new Map(catalogue.declarations.map((d) => [d.id, d]));
+  for (const [declId, stated] of Object.entries(STATED_REQUEST_IDENTITY_FIELDS)) {
+    const decl = declById.get(declId);
+    assert.equal(decl?.identity, "requestIdentity", `${declId} must declare identity: requestIdentity`);
+    assert.notEqual(stated.field, "requestId", `${declId} already uses default requestId; omit from alternate map`);
+    assert.ok(stated.reason.trim().length > 0, `${declId} alternate identity field must state a reason`);
+  }
+  const missingRequestIdentity: string[] = [];
+  for (const decl of catalogue.declarations) {
+    if (decl.identity !== "requestIdentity") continue;
+    const field = STATED_REQUEST_IDENTITY_FIELDS[decl.id]?.field ?? "requestId";
+    const inputSchema = expandedById.get(decl.input);
+    const required = isRecord(inputSchema) && Array.isArray(inputSchema.required) ? inputSchema.required : [];
+    const props = isRecord(inputSchema) && isRecord(inputSchema.properties) ? inputSchema.properties : undefined;
+    const fieldSchema = props !== undefined && isRecord(props[field]) ? props[field] : undefined;
+    if (
+      !isRecord(inputSchema) ||
+      inputSchema.type !== "object" ||
+      !required.includes(field) ||
+      fieldSchema?.$ref !== "urn:factory:common:Id:1"
+    ) {
+      missingRequestIdentity.push(
+        `${decl.id} (${decl.input}): missing required ${field} ($ref urn:factory:common:Id:1)`,
+      );
+    }
+  }
+  assert.deepEqual(missingRequestIdentity, []);
 });
 
 // Why: workflow bundles import `./temporal`; any runtime import or re-export (validators, node:*,
@@ -1038,7 +1082,7 @@ test("implementActivity rejects inherited properties and non-plain values on inp
   const invokeRaw: (input: unknown) => Promise<unknown> = wrapped.run as (input: unknown) => Promise<unknown>;
 
   // Input whose required fields live only on its prototype (JSON.stringify === "{}").
-  const inheritedInput: unknown = Object.create({ name: "alpha", kind: "ordinary" });
+  const inheritedInput: unknown = Object.create({ requestId: "req-1", name: "alpha", kind: "ordinary" });
   assert.equal(JSON.stringify(inheritedInput), "{}");
   await assert.rejects(
     () => invokeRaw(inheritedInput),
@@ -1060,7 +1104,7 @@ test("implementActivity rejects inherited properties and non-plain values on inp
       createdAt: "2026-12-22T10:00:00.000Z",
     })) as unknown as Parameters<typeof implementActivity<"projects.create.v1">>[1]);
   await assert.rejects(
-    () => badOutput.run({ name: "alpha", kind: "ordinary" }),
+    () => badOutput.run({ requestId: "req-1", name: "alpha", kind: "ordinary" }),
     (err: unknown) => {
       assert.ok(err instanceof ActivityContractError);
       assert.equal(err.code, "contract_violation");
