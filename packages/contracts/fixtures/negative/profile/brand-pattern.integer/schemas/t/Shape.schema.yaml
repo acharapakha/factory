@@ -2,3 +2,5 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:t:Shape:1
 type: integer
 x-factory-brand: TurnSeq
+minimum: -1
+maximum: 9007199254740991
