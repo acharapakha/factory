@@ -1,0 +1,36 @@
+{
+  "description": "Step-up challenge for one owner approval response: a one-time code bound to the approval digest, with a limit on failed attempts",
+  "initial": "issued",
+  "states": ["issued", "verified", "locked", "expired", "cancelled"],
+  "final": ["verified", "locked", "expired", "cancelled"],
+  "events": ["code_submitted", "ttl_elapsed", "approval_closed"],
+  "transitions": [
+    {
+      "from": "issued",
+      "event": "code_submitted",
+      "to": "verified",
+      "guard": "code_valid_unused_digest_matches"
+    },
+    {
+      "from": "issued",
+      "event": "code_submitted",
+      "to": "issued",
+      "guard": "attempts_left"
+    },
+    {
+      "from": "issued",
+      "event": "code_submitted",
+      "to": "locked"
+    },
+    {
+      "from": "issued",
+      "event": "ttl_elapsed",
+      "to": "expired"
+    },
+    {
+      "from": "issued",
+      "event": "approval_closed",
+      "to": "cancelled"
+    }
+  ]
+}

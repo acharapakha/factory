@@ -11,12 +11,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
+import { bundleTimeoutMs, closeBundleWorker, countWorkflowTargets } from "./bundle.ts";
 import { CHECK_RUN, CHECKS, type CheckId, dependencySource, dependencyUnit, RULES, type Rule } from "./checks.ts";
+import type { FixtureWorkerData, FixtureWorkerReply, FixtureWorkerRequest } from "./fixture-worker.ts";
 import { type GateRun, runGate } from "./gate.ts";
 import { render } from "./generate.ts";
+import { BIOME_TIMEOUT_MS, canaryCacheEntries } from "./purity.ts";
+import { request } from "./worker.ts";
 import { DEPENDENCY_FIELDS, discover } from "./workspace.ts";
 
 /** The fixtures shipped with this package. */
@@ -32,7 +37,7 @@ export interface FixtureResult {
   readonly detail: string;
 }
 
-interface Fixture {
+export interface Fixture {
   readonly name: string;
   readonly check: CheckId;
   /** The rule an `fx-*` fixture must trip; none for an `ok-*` fixture, which must pass its check. */
@@ -187,6 +192,141 @@ function refuseSymlinks(path: string): void {
 
 const rulesOf = (findings: readonly { rule: string }[]): string => [...new Set(findings.map((f) => f.rule))].join(", ");
 
+/** Materializes one fixture tree and evaluates its requested modes independently. */
+export async function runFixture(
+  dir: string,
+  fixture: Fixture,
+  modes: readonly FixtureMode[],
+): Promise<FixtureResult[]> {
+  const wantIsolated = modes.includes("isolated");
+  const wantCombined = modes.includes("combined");
+  if (fixture.rule === undefined && !wantIsolated) return [];
+  if (!wantIsolated && !wantCombined) return [];
+
+  const root = mkdtempSync(join(tmpdir(), `boundaries-${fixture.name}-`));
+  try {
+    materialize(dir, fixture, root);
+    if (fixture.rule === undefined) {
+      const outcome = (await runGate(root, [fixture.check])).outcomes[0];
+      const got =
+        outcome?.kind === "failed" ? `failed with ${rulesOf(outcome.findings)}` : (outcome?.kind ?? "no outcome");
+      const ok = outcome?.kind === "passed";
+      return [{ name: fixture.name, mode: "isolated", ok, detail: `${fixture.check} alone: ${got}` }];
+    }
+    const out: FixtureResult[] = [];
+    if (wantIsolated) {
+      const outcome = (await runGate(root, [fixture.check])).outcomes[0];
+      const ok =
+        outcome?.kind === "failed" &&
+        outcome.findings.every((f) => f.rule === fixture.rule) &&
+        outcome.findings.length > 0;
+      const got =
+        outcome?.kind === "failed" ? `failed with ${rulesOf(outcome.findings)}` : (outcome?.kind ?? "no outcome");
+      out.push({ name: fixture.name, mode: "isolated", ok, detail: `${fixture.check} alone: ${got}` });
+    }
+    if (wantCombined) {
+      const checks = CHECK_RUN.includes(fixture.check) ? CHECK_RUN : [...CHECK_RUN, fixture.check];
+      const run = await runGate(root, checks);
+      const findings = run.outcomes.flatMap((o) => (o.kind === "failed" ? o.findings : []));
+      const ok = run.state === "failed" && findings.some((f) => f.rule === fixture.rule);
+      out.push({
+        name: fixture.name,
+        mode: "combined",
+        ok,
+        detail: `whole gate: ${run.state}${findings.length > 0 ? ` with ${rulesOf(findings)}` : ""}`,
+      });
+    }
+    return out;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const FIXTURE_WORKER = new URL("./fixture-worker.ts", import.meta.url);
+/** Cap worker count to keep memory bounded (each worker that handles C7 spawns one webpack child). */
+const MAX_FIXTURE_WORKERS = 8;
+
+/** Scheduling priority: heaviest checks first (LPT) so workers finish together without a tail. */
+function scheduleWeight(check: CheckId): number {
+  if (check === "C7") return 0;
+  if (check === "C3") return 1;
+  return 2;
+}
+
+/** Runs fixtures across a worker-thread pool, preserving original order and clean temp-dir teardown on error. */
+async function runFixturesParallel(
+  dir: string,
+  fixtures: readonly Fixture[],
+  modes: readonly FixtureMode[],
+): Promise<FixtureResult[]> {
+  const concurrency = Math.min(availableParallelism(), MAX_FIXTURE_WORKERS, fixtures.length);
+  const queue = fixtures
+    .map((fixture, index) => ({ fixture, index }))
+    .sort((a, b) => scheduleWeight(a.fixture.check) - scheduleWeight(b.fixture.check) || a.index - b.index);
+  const byIndex: (readonly FixtureResult[])[] = new Array(fixtures.length);
+  const workerData: FixtureWorkerData = { dir, modes, canaryCache: canaryCacheEntries() };
+  const cleanTargets = countWorkflowTargets(join(dir, "clean"));
+
+  // Budget for startup, materialization and the other checks plus each mode's inner
+  // deadlines. A failed isolated check may leave no cached result for the combined run.
+  function fixtureTimeoutMs(fixture: Fixture): number {
+    const bundleMs =
+      fixture.check === "C7"
+        ? bundleTimeoutMs(cleanTargets + countWorkflowTargets(join(dir, fixture.name, "tree")))
+        : 0;
+    return 30_000 + modes.length * (BIOME_TIMEOUT_MS + bundleMs);
+  }
+
+  let next = 0;
+  let firstError: Error | undefined;
+
+  async function spawnOne(): Promise<void> {
+    // Own the whole scratch directory here so forced termination also cleans up C4 and C7.
+    const temp = mkdtempSync(join(tmpdir(), "boundaries-worker-"));
+    try {
+      const worker = new Worker(FIXTURE_WORKER, { workerData, env: { ...process.env, TMPDIR: temp } });
+      try {
+        while (firstError === undefined) {
+          const item = queue[next++];
+          if (item === undefined) break;
+          const { fixture, index } = item;
+          const req: FixtureWorkerRequest = { fixture, index };
+          const reply = await request<FixtureWorkerReply>(
+            worker,
+            req,
+            `fixture worker for ${fixture.name}`,
+            fixtureTimeoutMs(fixture),
+          );
+          if (reply.kind === "error") throw new Error(reply.message);
+          const expected = modes.filter((mode) => mode === "isolated" || fixture.rule !== undefined);
+          if (
+            reply.index !== index ||
+            reply.results.length !== expected.length ||
+            !expected.every((mode) => reply.results.some((r) => r.name === fixture.name && r.mode === mode))
+          ) {
+            throw new Error(`fixture worker returned incomplete or unexpected results for ${fixture.name}`);
+          }
+          byIndex[index] = reply.results;
+        }
+      } finally {
+        await worker.terminate();
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: concurrency }, () =>
+      spawnOne().catch((error: unknown) => {
+        firstError ??= error instanceof Error ? error : new Error(String(error));
+      }),
+    ),
+  );
+  if (firstError !== undefined) throw firstError;
+  return byIndex.flat();
+}
+
 /**
  * Proves the checks bite (C11, for the checks that exist). The clean tree passes every
  * check. Each `fx-*` fixture fails its own check alone with only its rule (isolated) and
@@ -196,75 +336,42 @@ const rulesOf = (findings: readonly { rule: string }[]): string => [...new Set(f
  */
 export async function runFixtures(dir: string, modes: readonly FixtureMode[]): Promise<FixtureResult[]> {
   refuseSymlinks(dir);
-  const results: FixtureResult[] = [];
-  const cleanRoot = mkdtempSync(join(tmpdir(), "boundaries-clean-"));
-  let clean: GateRun;
   try {
-    materialize(dir, { name: "clean", check: "C1", rule: "charter-missing", remove: [] }, cleanRoot);
-    clean = await runGate(cleanRoot, CHECKS);
-  } finally {
-    rmSync(cleanRoot, { recursive: true, force: true });
-  }
-  results.push({
-    name: "clean",
-    mode: "clean",
-    ok: clean.state === "passed",
-    detail: clean.state === "passed" ? "passes every check" : "the clean tree must pass every check",
-  });
-
-  const fixtures = readdirSync(dir)
-    .filter((name) => name.startsWith("fx-") || name.startsWith("ok-"))
-    .sort()
-    .map((name) => readFixture(dir, name));
-
-  for (const fixture of fixtures) {
-    const root = mkdtempSync(join(tmpdir(), `boundaries-${fixture.name}-`));
+    const results: FixtureResult[] = [];
+    const cleanRoot = mkdtempSync(join(tmpdir(), "boundaries-clean-"));
+    let clean: GateRun;
     try {
-      materialize(dir, fixture, root);
-      if (fixture.rule === undefined) {
-        if (!modes.includes("isolated")) continue;
-        const outcome = (await runGate(root, [fixture.check])).outcomes[0];
-        const got =
-          outcome?.kind === "failed" ? `failed with ${rulesOf(outcome.findings)}` : (outcome?.kind ?? "no outcome");
-        const ok = outcome?.kind === "passed";
-        results.push({ name: fixture.name, mode: "isolated", ok, detail: `${fixture.check} alone: ${got}` });
-        continue;
-      }
-      if (modes.includes("isolated")) {
-        const outcome = (await runGate(root, [fixture.check])).outcomes[0];
-        const ok =
-          outcome?.kind === "failed" &&
-          outcome.findings.every((f) => f.rule === fixture.rule) &&
-          outcome.findings.length > 0;
-        const got =
-          outcome?.kind === "failed" ? `failed with ${rulesOf(outcome.findings)}` : (outcome?.kind ?? "no outcome");
-        results.push({ name: fixture.name, mode: "isolated", ok, detail: `${fixture.check} alone: ${got}` });
-      }
-      if (modes.includes("combined")) {
-        // The gate as `check` runs it, plus the fixture's own check when that runs apart (C7):
-        // bundling every fixture tree would prove nothing more and cost a bundle per fixture.
-        const run = await runGate(root, CHECK_RUN.includes(fixture.check) ? CHECK_RUN : [...CHECK_RUN, fixture.check]);
-        const findings = run.outcomes.flatMap((o) => (o.kind === "failed" ? o.findings : []));
-        const ok = run.state === "failed" && findings.some((f) => f.rule === fixture.rule);
-        results.push({
-          name: fixture.name,
-          mode: "combined",
-          ok,
-          detail: `whole gate: ${run.state}${findings.length > 0 ? ` with ${rulesOf(findings)}` : ""}`,
-        });
-      }
+      materialize(dir, { name: "clean", check: "C1", rule: "charter-missing", remove: [] }, cleanRoot);
+      clean = await runGate(cleanRoot, CHECKS);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(cleanRoot, { recursive: true, force: true });
     }
-  }
+    const unavailable = clean.outcomes.find((outcome) => outcome.kind === "unavailable");
+    if (unavailable) throw new Error(`clean tree: ${unavailable.check} unavailable: ${unavailable.reason}`);
+    results.push({
+      name: "clean",
+      mode: "clean",
+      ok: clean.state === "passed",
+      detail: clean.state === "passed" ? "passes every check" : "the clean tree must pass every check",
+    });
 
-  const proved = new Set(fixtures.flatMap((f) => (f.rule === undefined ? [] : [`${f.check} ${f.rule}`])));
-  for (const check of CHECKS) {
-    for (const rule of RULES[check]) {
-      if (!proved.has(`${check} ${rule}`)) {
-        results.push({ name: "coverage", mode: "coverage", ok: false, detail: `${check} ${rule} has no fixture` });
+    const fixtures = readdirSync(dir)
+      .filter((name) => name.startsWith("fx-") || name.startsWith("ok-"))
+      .sort()
+      .map((name) => readFixture(dir, name));
+
+    results.push(...(await runFixturesParallel(dir, fixtures, modes)));
+
+    const proved = new Set(fixtures.flatMap((f) => (f.rule === undefined ? [] : [`${f.check} ${f.rule}`])));
+    for (const check of CHECKS) {
+      for (const rule of RULES[check]) {
+        if (!proved.has(`${check} ${rule}`)) {
+          results.push({ name: "coverage", mode: "coverage", ok: false, detail: `${check} ${rule} has no fixture` });
+        }
       }
     }
+    return results;
+  } finally {
+    await closeBundleWorker();
   }
-  return results;
 }
