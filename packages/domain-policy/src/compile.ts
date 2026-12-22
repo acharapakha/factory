@@ -251,12 +251,12 @@ export function matchProtected(paths: readonly string[], rules: readonly string[
 
 /**
  * The tokens of a scope glob, or undefined if it grants nothing. A scope permits, so it is read narrowly: `**` must be
- * a whole segment, and a trailing one covers what is below its folder, not the folder's own path.
+ * a whole segment, and a trailing one covers what is below its folder, not the folder's own path. Folding only decides
+ * whether the spelling is plain; matching stays exact.
  */
 function scopeTokens(glob: string): readonly Token[] | undefined {
-  const segments = plainSegments(glob);
-  if (segments === undefined || UNSUPPORTED.test(glob)) return undefined;
-  if (segments.some((s) => s !== "**" && s.includes("**"))) return undefined;
+  if (foldPlain(glob) === undefined || UNSUPPORTED.test(glob)) return undefined;
+  if (glob.split("/").some((s) => s !== "**" && s.includes("**"))) return undefined;
   return tokenize(glob.endsWith("/**") ? `${glob}/*` : glob).tokens;
 }
 
@@ -267,7 +267,7 @@ export function outsideScope(paths: readonly string[], scope: readonly string[])
     return tokens === undefined ? [] : [tokens];
   });
   return paths.filter((path) => {
-    if (plainSegments(path) === undefined) return true;
+    if (foldPlain(path) === undefined) return true;
     const chars = [...path];
     return !globs.some((tokens) => matchTokens(tokens, chars));
   });
