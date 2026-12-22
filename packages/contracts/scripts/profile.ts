@@ -8,22 +8,11 @@ import type { Finding } from "./checks.ts";
 import { contentFreeMachine } from "./machine.ts";
 import { type Authored, isObject, type JsonObject, loadSchemas, parseId, subschemas } from "./schemas.ts";
 import { settingsIds } from "./settings-ids.ts";
+import { ANNOTATIONS, FORMATS } from "./vocabulary.ts";
+
+export { ANNOTATIONS, FORMATS };
 
 export const DIALECT = "https://json-schema.org/draft/2020-12/schema";
-
-/** The closed format list. */
-export const FORMATS = ["date-time", "uri", "uuid"] as const;
-
-/** The x-factory annotations; Ajv registers each as annotation-only. */
-export const ANNOTATIONS = [
-  "x-factory-brand",
-  "x-factory-generic",
-  "x-factory-set",
-  "x-factory-open",
-  "x-factory-map",
-  "x-factory-digest",
-  "x-factory-param",
-] as const;
 
 /** Keywords allowed anywhere (the profile's allowed list), apart from those with rules of their own. */
 const ALLOWED = new Set<string>([

@@ -3,9 +3,9 @@
 //   digest, so it cannot be edited or deleted along with a schema.
 // - Each authored schema, in its published form, must equal its baseline, except for documentation
 //   keywords on schema nodes and new members of an open enum (which must still match its pattern).
-// - The code that builds the validators (format predicates, generator, Ajv version) is pinned by digest,
-//   and the frozen sample corpus must get the same verdicts from validators compiled now: the schema text
-//   shows neither.
+// - The code that builds the validators (format predicates, generator, format and annotation lists, Ajv
+//   version) is pinned by digest, and the frozen sample corpus must get the same verdicts from validators
+//   compiled now: the schema text shows neither.
 // Dev-only.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -33,14 +33,16 @@ const MANIFEST: ReadonlyMap<string, string> = new Map([
 
 /**
  * The code that turns the frozen text into a validator, with the digest of its bytes: the format
- * predicates the validators call, and the generator that expands, compiles and emits them. A change to
- * any of them may change what major 1 accepts in ways no sample shows, so it fails until it is checked
+ * predicates the validators call, the generator that expands, compiles and emits them, and the format
+ * and annotation lists it builds them with (apart from the rest of the profile lint, which may change).
+ * A change to any of them may change what major 1 accepts in ways no sample shows, so it fails until it is checked
  * against the corpus and its digest is bumped here, deliberately.
  */
 const CODE: ReadonlyMap<string, string> = new Map([
   ["src/formats.ts", "sha256:253eaeda4faaa26acb6ee477cab64676f2ff94e8aa45b1f21747850a4af4cce5"],
-  ["scripts/generate.ts", "sha256:ef8f8b022ee0b19fc8689124ba120a2db9cbd88b71654cf8389e756b85a2b355"],
+  ["scripts/generate.ts", "sha256:0cc2742a0f8f62fa97186a9cac46376d23bec67bf5f7931487a938a914f56afe"],
   ["scripts/schemas.ts", "sha256:b6ae4adfb731b14973dbbbac20fce2fc63c118e5b28732bb946b24d43a568efb"],
+  ["scripts/vocabulary.ts", "sha256:465e8537bb07ade1abbfe63d6de256395395a192c9e2e5e53e36de70c0485c8e"],
 ]);
 
 /** The validator library the frozen verdicts were taken with (package.json dependencies). */
