@@ -1,0 +1,144 @@
+import type { ProjectId } from "@acharapakha/factory-contracts";
+import type { SignalName, UpdateName } from "@acharapakha/factory-contracts/temporal";
+import { Client, type Connection, WorkflowUpdateRPCTimeoutOrCancelledError } from "@temporalio/client";
+import { type ContractKind, type StartName, verifyContract } from "./places.ts";
+import { projectNamespace, RouteMismatchError, verifyRoute, type WorkflowRoute } from "./routes.ts";
+
+/** Handle returned by `start` and `signalWithStart`. */
+export interface StartedWorkflow {
+  readonly workflowId: string;
+  readonly firstExecutionRunId: string;
+}
+
+/**
+ * What is known about an Update when the call ends. `uncertain`: no result came before the deadline.
+ * The Update may still be applied; sending the same command again returns its result and applies it once.
+ */
+export type UpdateOutcome =
+  | { readonly state: "completed"; readonly result: unknown }
+  | { readonly state: "uncertain"; readonly updateId: string };
+
+/**
+ * The JSON that would be sent, as a copy. The SDK serializes after our checks, and by then the caller
+ * could have changed its object, so only what was checked may be sent.
+ */
+export function snapshot(value: unknown): unknown {
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    throw new RouteMismatchError("the input is no JSON value");
+  }
+}
+
+/** Temporal client of one project. It checks route, receiver and payload IDs before every call. */
+export interface ProjectTemporalClient {
+  readonly projectId: ProjectId;
+  readonly namespace: string;
+  start(route: WorkflowRoute, workflow: StartName, input: unknown): Promise<StartedWorkflow>;
+  signal(route: WorkflowRoute, signal: SignalName, payload: unknown): Promise<void>;
+  signalWithStart(
+    route: WorkflowRoute,
+    workflow: StartName,
+    input: unknown,
+    signal: SignalName,
+    payload: unknown,
+  ): Promise<StartedWorkflow>;
+  /** The input's `commandKey` is the Update ID, so a repeated command is the same Update. */
+  update(route: WorkflowRoute, update: UpdateName, input: unknown): Promise<UpdateOutcome>;
+  describe(route: WorkflowRoute): Promise<unknown>;
+  result(route: WorkflowRoute): Promise<unknown>;
+}
+
+export interface ClientForOptions {
+  /** How long an Update may take before its outcome is reported as uncertain. Default: 30 seconds. */
+  readonly updateTimeoutMs?: number;
+}
+
+const DEFAULT_UPDATE_TIMEOUT_MS = 30_000;
+
+/** Returns a Temporal client pinned to `proj-<projectId>`; it holds no other namespace to fall back to. */
+export function clientFor(
+  connection: Connection,
+  projectId: ProjectId,
+  options: ClientForOptions = {},
+): ProjectTemporalClient {
+  const namespace = projectNamespace(projectId);
+  const client = new Client({ connection, namespace });
+  const updateTimeoutMs = options.updateTimeoutMs ?? DEFAULT_UPDATE_TIMEOUT_MS;
+
+  const checkRoute = (route: WorkflowRoute): void => {
+    verifyRoute(route);
+    if (route.projectId !== projectId) {
+      throw new RouteMismatchError(`route projectId "${route.projectId}" does not match "${projectId}"`);
+    }
+  };
+  const check = (route: WorkflowRoute, kind: ContractKind, name: string, payload: unknown): void => {
+    checkRoute(route);
+    verifyContract(kind, name, projectId, route.workflowId, payload);
+  };
+
+  return {
+    projectId,
+    namespace,
+
+    async start(route, workflow, rawInput) {
+      const input = snapshot(rawInput);
+      check(route, "start", workflow, input);
+      const handle = await client.workflow.start(workflow, {
+        workflowId: route.workflowId,
+        taskQueue: route.taskQueue,
+        args: [input],
+      });
+      return { workflowId: handle.workflowId, firstExecutionRunId: handle.firstExecutionRunId };
+    },
+
+    async signal(route, signal, rawPayload) {
+      const payload = snapshot(rawPayload);
+      check(route, "signal", signal, payload);
+      await client.workflow.getHandle(route.workflowId).signal(signal, payload);
+    },
+
+    async signalWithStart(route, workflow, rawInput, signal, rawPayload) {
+      const input = snapshot(rawInput);
+      const payload = snapshot(rawPayload);
+      check(route, "start", workflow, input);
+      check(route, "signal", signal, payload);
+      const handle = await client.workflow.signalWithStart(workflow, {
+        workflowId: route.workflowId,
+        taskQueue: route.taskQueue,
+        args: [input],
+        signal,
+        signalArgs: [payload],
+      });
+      return { workflowId: handle.workflowId, firstExecutionRunId: handle.signaledRunId };
+    },
+
+    async update(route, update, rawInput) {
+      const input = snapshot(rawInput);
+      check(route, "update", update, input);
+      const updateId = typeof input === "object" && input !== null ? Reflect.get(input, "commandKey") : undefined;
+      if (typeof updateId !== "string" || updateId === "") {
+        throw new RouteMismatchError(`${update}: commandKey is missing, so the Update has no ID`);
+      }
+      try {
+        const result = await client.withDeadline(Date.now() + updateTimeoutMs, () =>
+          client.workflow.getHandle(route.workflowId).executeUpdate(update, { args: [input], updateId }),
+        );
+        return { state: "completed", result };
+      } catch (error) {
+        if (error instanceof WorkflowUpdateRPCTimeoutOrCancelledError) return { state: "uncertain", updateId };
+        throw error;
+      }
+    },
+
+    async describe(route) {
+      checkRoute(route);
+      return client.workflow.getHandle(route.workflowId).describe();
+    },
+
+    async result(route) {
+      checkRoute(route);
+      return client.workflow.getHandle(route.workflowId).result();
+    },
+  };
+}
