@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020.js";
 import { parseDocument, visit } from "yaml";
 import formats from "../src/formats.ts";
+import { compareDurations } from "../src/settings-order.ts";
 import { AUTHORITY } from "./authority.ts";
 import type { Finding } from "./checks.ts";
 import { ANNOTATIONS, DIALECT, MAX_SAFE } from "./profile.ts";
@@ -353,20 +354,6 @@ function tsMapKey(arity: number): string {
 
 const RANK: ReadonlyMap<string, number> = new Map(LAYERS.map((l, i) => [l, i]));
 const rank = (l: string): number => RANK.get(l) ?? -1;
-
-/** Duration text to milliseconds; a month counts as 30 days, enough to order catalogue defaults. */
-const UNIT_MS: ReadonlyMap<string, number> = new Map([
-  ["ms", 1],
-  ["s", 1000],
-  ["m", 60_000],
-  ["h", 3_600_000],
-  ["d", 86_400_000],
-  ["mo", 2_592_000_000],
-]);
-function durationMs(text: Json | undefined): number | undefined {
-  const m = typeof text === "string" ? /^([0-9]+)(ms|s|m|h|d|mo)$/.exec(text) : null;
-  return m === null ? undefined : Number(m[1]) * (UNIT_MS.get(m[2] ?? "") ?? Number.NaN);
-}
 
 function checkEntry(e: KeyEntry, catalogue: Catalogue, out: Finding[]): void {
   const names = paramsOf(e.key);
@@ -1245,7 +1232,6 @@ export function loadSettings(root: string, published: readonly Authored[]): Sett
   }
   for (const c of catalogue.constraints ?? []) {
     const [a, b] = [byName.get(c.key), byName.get(c.at_least)];
-    const [ma, mb] = [durationMs(a?.default), durationMs(b?.default)];
     if (
       a === undefined ||
       b === undefined ||
@@ -1261,11 +1247,15 @@ export function loadSettings(root: string, published: readonly Authored[]): Sett
           "Name two fixed keys of type duration",
         ),
       );
-    } else if (ma !== undefined && mb !== undefined && ma < mb) {
+    } else if (
+      a.default !== undefined &&
+      b.default !== undefined &&
+      !["equal", "looser"].includes(compareDurations(b.default, a.default).relation)
+    ) {
       out.push(
         finding(
           "constraint",
-          `the default of ${c.key} (${String(a.default)}) is shorter than the default of ${c.at_least} (${String(b.default)})`,
+          `the default of ${c.key} (${String(a.default)}) is not at least the default of ${c.at_least} (${String(b.default)})`,
           "Fix one of the defaults",
         ),
       );
