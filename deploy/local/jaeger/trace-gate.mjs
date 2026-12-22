@@ -6,8 +6,7 @@ import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, wr
 import http from "node:http";
 import http2 from "node:http2";
 import { dirname } from "node:path";
-import { promisify } from "node:util";
-import { gunzip } from "node:zlib";
+import { gunzipSync } from "node:zlib";
 
 const GRPC_EXPORT_PATH = "/opentelemetry.proto.collector.trace.v1.TraceService/Export";
 const DEFAULT_MAX_SPANS = 20_000;
@@ -69,7 +68,7 @@ function walkMessage(buf, start, end, onField) {
       onField(fieldNumber, wireType, pos, pos + 4);
       pos += 4;
     } else {
-      throw new GateError("malformed", `unsupported protobuf wire type ${wireType}`);
+      throw new GateError("malformed", "unsupported protobuf wire type");
     }
   }
 }
@@ -162,7 +161,7 @@ function accountOtlpJson(buf, maxBytes) {
   );
   checkObject(parsed, ["resourceSpans"]);
   const body = Buffer.from(JSON.stringify(parsed));
-  if (body.length > maxBytes) throw new GateError("too_large", "JSON exceeds request limit");
+  if (body.length > maxBytes) throw new GateError("too_large", "request too large");
   let spans = 0;
   let expandedBytes = Math.max(body.length, buf.length);
   for (const rs of list(parsed.resourceSpans)) {
@@ -194,28 +193,41 @@ function accountOtlpJson(buf, maxBytes) {
 }
 
 async function readStreamBounded(stream, maxBytes) {
-  const chunks = [];
+  // One fixed buffer: many tiny chunks must not cost more memory than their bytes.
+  const body = Buffer.allocUnsafeSlow(maxBytes);
   let total = 0;
   // Destroying the request here would also destroy our refusal response.
   for await (const chunk of stream.iterator({ destroyOnReturn: false })) {
-    total += chunk.length;
-    if (total > maxBytes) {
-      stream.resume();
-      throw new GateError("too_large", "request exceeds byte limit");
-    }
-    chunks.push(chunk);
+    if (total + chunk.length > maxBytes) throw new GateError("too_large", "request too large");
+    total += chunk.copy(body, total);
   }
-  return Buffer.concat(chunks, total);
+  return body.subarray(0, total);
 }
 
-const decompress = promisify(gunzip);
-async function gunzipBounded(compressed, maxOutputLength) {
+function gunzipBounded(compressed, maxOutputLength) {
   try {
-    return await decompress(compressed, { maxOutputLength });
+    return gunzipSync(compressed, { maxOutputLength });
   } catch (err) {
-    if (err.code === "ERR_BUFFER_TOO_LARGE") throw new GateError("too_large", "decoded payload exceeds byte limit");
+    if (err.code === "ERR_BUFFER_TOO_LARGE") throw new GateError("too_large", "request too large");
     throw new GateError("malformed", "invalid gzip payload");
   }
+}
+
+// Refusals are [HTTP status, gRPC status, fixed message]. A busy gate is worth a
+// retry; a spent budget is not.
+const BUSY = [503, 14, "too many unfinished requests"];
+const EXHAUSTED = [429, 8, "trace budget exhausted"];
+const UNAVAILABLE = [503, 14, "trace gate unavailable"];
+const UPSTREAM_DOWN = [502, 14, "upstream jaeger unavailable"];
+
+function refusalFor(err) {
+  if (!(err instanceof GateError)) return [400, 3, "invalid request"];
+  return err.kind === "too_large" ? [413, 8, err.message] : [400, 3, err.message];
+}
+
+// google.rpc.Status { code = 1, message = 2 }; both lengths fit one varint byte.
+function encodeStatus(code, message) {
+  return Buffer.concat([Buffer.from([8, code, 18, message.length]), Buffer.from(message)]);
 }
 
 // --- Persistent budget state ---
@@ -306,6 +318,12 @@ export async function startTraceGate(options = {}) {
     maxSpans = DEFAULT_MAX_SPANS,
     maxBytes = DEFAULT_MAX_BYTES,
     maxRequestBytes = DEFAULT_MAX_REQUEST_BYTES,
+    maxInFlight = 32,
+    maxConnections = 64,
+    headersTimeout = 5_000,
+    requestTimeout = 10_000,
+    streamTimeout = 15_000,
+    sessionTimeout = 60_000,
   } = options;
 
   let failure;
@@ -330,12 +348,11 @@ export async function startTraceGate(options = {}) {
     };
   }
 
-  function reserve(spans, bytes) {
-    if (failure) {
-      return { ok: false, kind: "unavailable", reason: failure };
-    }
+  // Returns the refusal, or undefined once the cost is reserved.
+  function reserve({ spans, expandedBytes }) {
+    if (failure) return UNAVAILABLE;
     const nextSpans = state.spansUsed + spans;
-    const nextBytes = state.bytesUsed + bytes;
+    const nextBytes = state.bytesUsed + expandedBytes;
     const refused = nextSpans > maxSpans || nextBytes > maxBytes;
     if (refused) state.refusals++;
     else {
@@ -346,57 +363,65 @@ export async function startTraceGate(options = {}) {
       persistStateAtomic(stateFile, state);
     } catch (err) {
       failure = `state persistence failed: ${err.message}`;
-      return { ok: false, kind: "unavailable", reason: failure };
+      return UNAVAILABLE;
     }
-    return refused ? { ok: false, kind: "quota", reason: "trace budget exhausted" } : { ok: true };
+    if (refused) return EXHAUSTED;
+  }
+
+  // Both protocols share these slots, so unfinished bodies hold at most maxInFlight * maxRequestBytes.
+  let inFlight = 0;
+  function takeSlot(response) {
+    if (inFlight >= maxInFlight) return false;
+    inFlight++;
+    response.once("close", () => inFlight--);
+    return true;
   }
 
   // --- OTLP/HTTP server ---
 
   const agent = new http.Agent({ keepAlive: true });
-  const httpServer = http.createServer(async (req, res) => {
-    function reject(status, error) {
-      res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error }));
-    }
-    if (req.url?.split("?")[0] !== "/v1/traces") return reject(404, "not found");
-    if (req.method !== "POST") return reject(405, "method not allowed");
-
+  const httpLimits = { headersTimeout, requestTimeout, connectionsCheckingInterval: Math.min(1_000, headersTimeout) };
+  const httpServer = http.createServer(httpLimits, async (req, res) => {
     const contentType = String(req.headers["content-type"] ?? "")
       .split(";")[0]
       .trim()
       .toLowerCase();
-    if (contentType !== "application/json" && contentType !== "application/x-protobuf") {
-      return reject(415, "unsupported content-type");
+    const protobuf = contentType === "application/x-protobuf";
+    function reject([status, code, message]) {
+      if (res.destroyed) return;
+      // Close instead of draining what the client still wants to send.
+      if (status === 413 || !req.complete) res.setHeader("connection", "close");
+      res.writeHead(status, { "content-type": protobuf ? contentType : "application/json" });
+      res.end(protobuf ? encodeStatus(code, message) : JSON.stringify({ code, message }));
+    }
+    if (req.url?.split("?")[0] !== "/v1/traces") return reject([404, 12, "not found"]);
+    if (req.method !== "POST") return reject([405, 12, "method not allowed"]);
+    if (!protobuf && contentType !== "application/json") {
+      return reject([415, 3, "unsupported content-type"]);
     }
 
     const encoding = String(req.headers["content-encoding"] ?? "")
       .trim()
       .toLowerCase();
     if (encoding !== "" && encoding !== "gzip" && encoding !== "identity") {
-      return reject(415, "unsupported content-encoding");
+      return reject([415, 3, "unsupported content-encoding"]);
     }
+    if (!takeSlot(res)) return reject(BUSY);
 
-    let rawBody;
     let decoded;
     let cost;
     try {
-      rawBody = await readStreamBounded(req, maxRequestBytes);
-      decoded = encoding === "gzip" ? await gunzipBounded(rawBody, maxRequestBytes) : rawBody;
-      cost =
-        contentType === "application/json" ? accountOtlpJson(decoded, maxRequestBytes) : accountOtlpProtobuf(decoded);
+      decoded = await readStreamBounded(req, maxRequestBytes);
+      if (encoding === "gzip") decoded = gunzipBounded(decoded, maxRequestBytes);
+      cost = protobuf ? accountOtlpProtobuf(decoded) : accountOtlpJson(decoded, maxRequestBytes);
       decoded = cost.body ?? decoded;
     } catch (err) {
-      const status = err instanceof GateError && err.kind === "too_large" ? 413 : 400;
-      return reject(status, err instanceof GateError ? err.message : "invalid request");
+      return reject(refusalFor(err));
     }
 
     if (res.destroyed) return;
-    const admission = reserve(cost.spans, cost.expandedBytes);
-    if (!admission.ok) {
-      const status = admission.kind === "quota" ? 429 : 503;
-      return reject(status, admission.reason);
-    }
+    const refusal = reserve(cost);
+    if (refusal) return reject(refusal);
 
     const forwardHeaders = {
       "content-type": contentType,
@@ -421,7 +446,7 @@ export async function startTraceGate(options = {}) {
       },
     );
     upstreamReq.on("error", () => {
-      if (!res.headersSent) reject(502, "upstream jaeger unavailable");
+      if (!res.headersSent) reject(UPSTREAM_DOWN);
       else res.destroy();
     });
     upstreamReq.on("timeout", () => {
@@ -444,7 +469,7 @@ export async function startTraceGate(options = {}) {
     return session;
   }
 
-  function respondGrpcError(stream, grpcStatus, message) {
+  function respondGrpcError(stream, [, grpcStatus, message]) {
     if (stream.closed || stream.destroyed) return;
     stream.respond(
       {
@@ -455,27 +480,35 @@ export async function startTraceGate(options = {}) {
       },
       { endStream: true },
     );
+    // Close instead of draining. Closing in this tick would drop the queued answer.
+    if (!stream.readableEnded) setImmediate(() => stream.close());
   }
 
   const grpcSessions = new Set();
-  const grpcServer = http2.createServer();
+  const grpcServer = http2.createServer({ settings: { maxConcurrentStreams: 64 } });
+  // Without a listener for the event, Node destroys the idle session.
+  grpcServer.setTimeout(sessionTimeout);
+  grpcServer.maxConnections = httpServer.maxConnections = maxConnections;
   grpcServer.on("session", (session) => {
     grpcSessions.add(session);
     session.on("close", () => grpcSessions.delete(session));
   });
   grpcServer.on("stream", async (stream, headers) => {
     stream.on("error", () => stream.destroy());
-    const path = String(headers[":path"] ?? "");
-    if (path !== GRPC_EXPORT_PATH) {
-      respondGrpcError(stream, 12, `unimplemented path: ${path}`);
+    // stream.setTimeout() only sees silence; this also ends a slow trickle.
+    const deadline = setTimeout(() => stream.close(http2.constants.NGHTTP2_CANCEL), streamTimeout);
+    stream.once("close", () => clearTimeout(deadline));
+    if (headers[":path"] !== GRPC_EXPORT_PATH) {
+      respondGrpcError(stream, [404, 12, "unimplemented path"]);
       return;
     }
 
     const contentType = String(headers["content-type"] ?? "").toLowerCase();
     if (headers[":method"] !== "POST" || !["application/grpc", "application/grpc+proto"].includes(contentType)) {
-      respondGrpcError(stream, 3, "unsupported content-type");
+      respondGrpcError(stream, [415, 3, "unsupported content-type"]);
       return;
     }
+    if (!takeSlot(stream)) return respondGrpcError(stream, BUSY);
 
     const grpcEncoding = String(headers["grpc-encoding"] ?? "")
       .trim()
@@ -499,26 +532,20 @@ export async function startTraceGate(options = {}) {
       const framePayload = rawFrame.subarray(5);
       if (compressedFlag === 1) {
         if (grpcEncoding !== "gzip") {
-          throw new GateError("malformed", `unsupported grpc-encoding: ${grpcEncoding || "none"}`);
+          throw new GateError("malformed", "unsupported grpc-encoding");
         }
-        decoded = await gunzipBounded(framePayload, maxRequestBytes);
+        decoded = gunzipBounded(framePayload, maxRequestBytes);
       } else {
         decoded = framePayload;
       }
       cost = accountOtlpProtobuf(decoded);
     } catch (err) {
-      const code = err instanceof GateError && err.kind === "too_large" ? 8 : 3;
-      respondGrpcError(stream, code, err.message);
-      return;
+      return respondGrpcError(stream, refusalFor(err));
     }
 
     if (stream.closed || stream.destroyed) return;
-    const admission = reserve(cost.spans, cost.expandedBytes);
-    if (!admission.ok) {
-      const code = admission.kind === "quota" ? 8 : 14;
-      respondGrpcError(stream, code, admission.reason);
-      return;
-    }
+    const refusal = reserve(cost);
+    if (refusal) return respondGrpcError(stream, refusal);
 
     const forwardHeader = Buffer.alloc(5);
     forwardHeader.writeUInt8(0, 0);
@@ -541,7 +568,7 @@ export async function startTraceGate(options = {}) {
     }
     function finish() {
       if (stream.closed || stream.destroyed || stream.writableEnded) return;
-      if (!stream.headersSent) return respondGrpcError(stream, 14, "upstream jaeger unavailable");
+      if (!stream.headersSent) return respondGrpcError(stream, UPSTREAM_DOWN);
       stream.once("wantTrailers", () => {
         if (!stream.closed && !stream.destroyed) stream.sendTrailers(trailers);
       });
