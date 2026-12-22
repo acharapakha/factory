@@ -71,7 +71,7 @@
             }
           },
           "503": {
-            "description": "POLICY_STORE_UNAVAILABLE",
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -93,7 +93,8 @@
           "access_denied",
           "unsupported_version",
           "client_too_old",
-          "POLICY_STORE_UNAVAILABLE"
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
         ]
       }
     }
@@ -128,12 +129,13 @@
             "maximum": 599
           },
           "code": {
-            "description": "rate_limited is reserved; nothing produces it in major 1.",
+            "description": "rate_limited is reserved; nothing produces it in major 1. For login_unavailable, the caller's login could not be checked, it may still be valid.",
             "type": "string",
             "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
             "x-factory-open": true,
             "x-extensible-enum": [
               "unauthenticated",
+              "login_unavailable",
               "client_too_old",
               "unsupported_version",
               "invalid_request",

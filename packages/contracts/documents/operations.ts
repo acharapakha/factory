@@ -6,6 +6,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/leases",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:tools:LeaseAcquireInput:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:tools:LeaseAcquireInput:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "ForceReleaseLease",
@@ -13,6 +25,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/leases/{leaseId}/force-release",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:tools:LeaseForceReleaseInput:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:tools:LeaseForceReleaseInput:1", required: true },
+      ],
+      targets: ["leaseId"],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "GetCommand",
@@ -20,6 +44,7 @@ export const operations = [
     path: "/v1/projects/{projectId}/commands/{commandId}",
     scope: "project",
     status: 200,
+    input: null,
   },
   {
     operationId: "GetLeaseQueuePosition",
@@ -27,6 +52,11 @@ export const operations = [
     path: "/v1/projects/{projectId}/leases/queue/{requestId}",
     scope: "project",
     status: 200,
+    input: {
+      kind: "fields",
+      schemaId: "urn:factory:tools:LeaseQueuePositionInput:1",
+      fields: [{ name: "requestId", in: "path", integer: false }],
+    },
   },
   {
     operationId: "GetMachineCommand",
@@ -34,6 +64,7 @@ export const operations = [
     path: "/v1/instance/commands/{commandId}",
     scope: "instance",
     status: 200,
+    input: null,
   },
   {
     operationId: "GetSpend",
@@ -41,22 +72,53 @@ export const operations = [
     path: "/v1/projects/{projectId}/work/{id}/spend",
     scope: "project",
     status: 200,
+    input: { kind: "choice", name: "scope", choices: ["own", "chain"] },
   },
-  { operationId: "GetVersions", method: "GET", path: "/versions", scope: "bootstrap", status: 200 },
+  { operationId: "GetVersions", method: "GET", path: "/versions", scope: "bootstrap", status: 200, input: null },
   {
     operationId: "GetWorkContext",
     method: "GET",
     path: "/v1/projects/{projectId}/work/{id}/context",
     scope: "project",
     status: 200,
+    input: { kind: "choice", name: "depth", choices: ["summary", "decisions", "full"] },
   },
-  { operationId: "ListLeases", method: "GET", path: "/v1/projects/{projectId}/leases", scope: "project", status: 200 },
+  {
+    operationId: "ListLeases",
+    method: "GET",
+    path: "/v1/projects/{projectId}/leases",
+    scope: "project",
+    status: 200,
+    input: {
+      kind: "fields",
+      schemaId: "urn:factory:tools:LeaseListInput:1",
+      fields: [
+        { name: "resourceId", in: "query", integer: false },
+        { name: "kind", in: "query", integer: false },
+        { name: "state", in: "query", integer: false },
+        { name: "limit", in: "query", integer: true },
+        { name: "cursor", in: "query", integer: false },
+      ],
+    },
+  },
   {
     operationId: "RegisterResource",
     method: "POST",
     path: "/v1/projects/{projectId}/resources",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:tools:ResourceRegisterInput:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:tools:ResourceRegisterInput:1", required: true },
+      ],
+      targets: [],
+      matchCommandId: true,
+    },
   },
   {
     operationId: "ReleaseLease",
@@ -64,6 +126,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/leases/{leaseId}/release",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:tools:LeaseReleaseInput:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:tools:LeaseReleaseInput:1", required: true },
+      ],
+      targets: ["leaseId"],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "RenewLease",
@@ -71,6 +145,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/leases/{leaseId}/renew",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:tools:LeaseRenewInput:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:tools:LeaseRenewInput:1", required: true },
+      ],
+      targets: ["leaseId"],
+      matchCommandId: false,
+    },
   },
   {
     operationId: "RetireResource",
@@ -78,6 +164,18 @@ export const operations = [
     path: "/v1/projects/{projectId}/resources/{resourceId}/retire",
     scope: "project",
     status: 202,
+    input: {
+      kind: "command",
+      schemaId: "urn:factory:tools:ResourceRetireInput:1",
+      fields: [
+        { name: "commandId", schemaId: "urn:factory:common:CommandId:1", required: true },
+        { name: "expectedRevision", schemaId: "urn:factory:common:Id:1", required: false },
+        { name: "supersedesCommandId", schemaId: "urn:factory:common:CommandId:1", required: false },
+        { name: "payload", schemaId: "urn:factory:tools:ResourceRetireInput:1", required: true },
+      ],
+      targets: ["resourceId"],
+      matchCommandId: true,
+    },
   },
 ] as const;
 export type HttpOperation = (typeof operations)[number];

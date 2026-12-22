@@ -5,7 +5,7 @@
       "family": "bootstrap",
       "name": "BootstrapProblem",
       "major": 1,
-      "digest": "sha256:7b99a6f939b464b18c9e522adb03aee34c3265a5b5becc77289435be9753fe19"
+      "digest": "sha256:db4f14e42439c53407f33c369dd4e918bf11b02df75f2b800322093a3956c3eb"
     },
     "urn:factory:bootstrap:VersionsResponse:1": {
       "family": "bootstrap",
@@ -4206,7 +4206,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:LeaseAcquireInput:1",
@@ -4231,7 +4232,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:LeaseForceReleaseInput:1",
@@ -4254,7 +4256,8 @@
         "access_denied",
         "unsupported_version",
         "client_too_old",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
@@ -4274,7 +4277,8 @@
         "unsupported_version",
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 200,
       "inputSchemaId": "urn:factory:tools:LeaseQueuePositionInput:1",
@@ -4295,7 +4299,8 @@
         "access_denied",
         "unsupported_version",
         "client_too_old",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:commands:MachineCommandReceipt:1",
@@ -4314,7 +4319,8 @@
         "access_denied",
         "unsupported_version",
         "client_too_old",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:usage:SpendRollup:1",
@@ -4348,7 +4354,8 @@
         "POLICY_STORE_UNAVAILABLE",
         "quarantined",
         "redacted",
-        "transcript_expired"
+        "transcript_expired",
+        "login_unavailable"
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:evidence:WorkContext:1",
@@ -4368,7 +4375,8 @@
         "unsupported_version",
         "client_too_old",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 200,
       "inputSchemaId": "urn:factory:tools:LeaseListInput:1",
@@ -4391,7 +4399,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
-        "quarantined"
+        "quarantined",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:ResourceRegisterInput:1",
@@ -4416,7 +4425,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:LeaseReleaseInput:1",
@@ -4441,7 +4451,8 @@
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
         "POLICY_STORE_UNAVAILABLE",
-        "attempt_superseded"
+        "attempt_superseded",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:LeaseRenewInput:1",
@@ -4465,7 +4476,8 @@
         "unsupported_version",
         "client_too_old",
         "IDEMPOTENCY_CONFLICT",
-        "POLICY_STORE_UNAVAILABLE"
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
       ],
       "status": 202,
       "inputSchemaId": "urn:factory:tools:ResourceRetireInput:1",

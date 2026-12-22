@@ -1,0 +1,70 @@
+import type { ClientPrincipal } from "@acharapakha/factory-contracts";
+import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
+
+export function principal(id: string): ClientPrincipal {
+  return {
+    kind: "client",
+    actor: { kind: "human", instanceId: "instance-1", actorId: id },
+    principalScopeId: id,
+    sessionId: `session-${id}`,
+    accountId: id,
+    clientId: `client-${id}`,
+    origin: "human",
+    verifiedOwnerChannel: true,
+    channel: "api",
+  };
+}
+
+export function sessions() {
+  type Login = { readonly actorId: string; readonly expiresAt: number; readonly revoked?: boolean };
+  const logins = new Map<string, Login>([
+    ["synthetic-alice", { actorId: "alice", expiresAt: 20 }],
+    ["synthetic-bob", { actorId: "bob", expiresAt: 20 }],
+    ["synthetic-expired", { actorId: "alice", expiresAt: 10 }],
+    ["synthetic-revoked", { actorId: "alice", expiresAt: 20, revoked: true }],
+  ]);
+  let checks = 0;
+  const calls: unknown[] = [];
+  const owners = new Map([
+    ["resource-1", "alice"],
+    ["resource-2", "bob"],
+  ]);
+  process.on("message", (message) => {
+    if (message === "observed") process.send?.({ checks, calls });
+  });
+
+  function clientAuth(credential: string): ClientAuth<ClientPrincipal> {
+    return {
+      async authenticate() {
+        checks++;
+        switch (credential) {
+          case "synthetic-throw":
+            throw new Error(credential);
+          case "synthetic-down":
+            return { ok: false, error: "unavailable" };
+          case "synthetic-timeout":
+            return new Promise<never>(() => {});
+          case "synthetic-malformed": {
+            const value = { ...principal("alice"), credential };
+            return { ok: true, value };
+          }
+          case "synthetic-echo":
+            return { ok: true, value: principal(credential) };
+        }
+        const login = logins.get(credential);
+        if (!login || login.revoked || login.expiresAt <= 10) return { ok: false, error: "unauthenticated" };
+        return { ok: true, value: principal(login.actorId) };
+      },
+    };
+  }
+
+  return {
+    clientAuth,
+    retire(...args: [ClientPrincipal, unknown, Readonly<Record<string, string>>]) {
+      calls.push(args);
+      const [caller, , params] = args;
+      if (params.projectId !== "project-1" || owners.get(params.resourceId ?? "") !== caller.actor.actorId) return;
+      return caller;
+    },
+  };
+}

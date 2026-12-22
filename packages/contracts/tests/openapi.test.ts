@@ -119,7 +119,8 @@ test("the gate reports each missing schema and only ready operations are publish
   }
   assert.match(pub, /"security": \[\]/);
   assert.match(pub, /"404":/);
-  for (const doc of [pub, instance]) assert.match(doc, /"503": *\{\s*"description": "POLICY_STORE_UNAVAILABLE"/);
+  for (const doc of [pub, instance])
+    assert.match(doc, /"503": *\{\s*"description": "POLICY_STORE_UNAVAILABLE, login_unavailable"/);
   const ids = (text: string) => [...text.matchAll(/"operationId": "(\w+)"/g)].map((m) => m[1]).sort();
   assert.deepEqual(ids(read("catalogue.json")), ids(pub + instance));
 });

@@ -18,6 +18,7 @@ export type KnownProblemCode = ProblemCode | Known<BootstrapProblem["code"]>;
  */
 export const HTTP_STATUS = {
   unauthenticated: 401,
+  login_unavailable: 503,
   invalid_request: 400,
   IDEMPOTENCY_CONFLICT: 409,
   stale_revision: 409,

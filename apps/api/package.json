@@ -11,6 +11,7 @@
     "start": "node src/main.ts"
   },
   "dependencies": {
-    "@acharapakha/factory-contracts": "workspace:*"
+    "@acharapakha/factory-contracts": "workspace:*",
+    "@acharapakha/factory-ports": "workspace:*"
   }
 }
