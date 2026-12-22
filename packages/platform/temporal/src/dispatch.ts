@@ -1,0 +1,139 @@
+import {
+  checkSignal,
+  type ProjectId,
+  type RegisteredSchemaId,
+  SignalContractError,
+  validateContract,
+} from "@acharapakha/factory-contracts";
+import {
+  type ChildName,
+  type SignalName,
+  signalNames,
+  type UpdateName,
+  updateNames,
+} from "@acharapakha/factory-contracts/temporal";
+import type { ProjectTemporalClient, StartedWorkflow } from "./client.ts";
+import { verifyRoute, type WorkflowRoute } from "./routes.ts";
+
+/** Raised when a dispatch intent names an undeclared contract or carries an invalid stored input. */
+export class DispatchContractError extends Error {
+  readonly code = "invalid_dispatch_contract" as const;
+  readonly nonRetryable = true as const;
+  readonly contract: string;
+  readonly details: readonly string[];
+
+  constructor(contract: string, details: readonly string[]) {
+    super(`${contract}: invalid_dispatch_contract (${details.join("; ")})`);
+    this.name = "DispatchContractError";
+    this.contract = contract;
+    this.details = details;
+  }
+}
+
+const DECLARED_SIGNALS: ReadonlySet<string> = new Set(signalNames);
+const DECLARED_UPDATES: ReadonlyMap<UpdateName, RegisteredSchemaId> = new Map<UpdateName, RegisteredSchemaId>([
+  ["pipeline.ownerCommand.v1", "urn:factory:pipeline:OwnerCommand:1"],
+]);
+const DECLARED_STARTABLE_WORKFLOWS: ReadonlyMap<ChildName, RegisteredSchemaId> = new Map<ChildName, RegisteredSchemaId>(
+  [
+    ["session.RunWorkflow.v1", "urn:factory:session:RunStart:1"],
+    ["humanDesk.HumanStepWorkflow.v1", "urn:factory:human-desk:HumanStepStart:1"],
+  ],
+);
+
+/** A stored outbox intent targeting a declared Temporal contract. */
+export type DispatchIntent =
+  | {
+      readonly kind: "signal";
+      readonly route: WorkflowRoute;
+      readonly signal: SignalName;
+      readonly payload: unknown;
+    }
+  | {
+      readonly kind: "update";
+      readonly route: WorkflowRoute;
+      readonly update: UpdateName;
+      readonly payload: unknown;
+    }
+  | {
+      readonly kind: "start";
+      readonly route: WorkflowRoute;
+      readonly workflow: ChildName;
+      readonly input: unknown;
+    };
+
+export type DispatchResult =
+  | { readonly kind: "signal" }
+  | { readonly kind: "update"; readonly result: unknown }
+  | { readonly kind: "start"; readonly started: StartedWorkflow };
+
+export interface DispatchSink {
+  dispatch(intent: DispatchIntent): Promise<DispatchResult>;
+}
+
+/**
+ * Creates a typed dispatch sink that accepts only declared Temporal contracts and validates the
+ * stored input against the contract schema and cross-field rules before verifying the route and
+ * calling Temporal. Wrong or undeclared inputs are never sent.
+ */
+export function dispatchSink(resolveClient: (projectId: ProjectId) => ProjectTemporalClient): DispatchSink {
+  return {
+    async dispatch(intent: DispatchIntent): Promise<DispatchResult> {
+      verifyRoute(intent.route);
+      const client = resolveClient(intent.route.projectId);
+
+      switch (intent.kind) {
+        case "signal": {
+          if (!DECLARED_SIGNALS.has(intent.signal)) {
+            throw new DispatchContractError(String(intent.signal), [`undeclared signal "${String(intent.signal)}"`]);
+          }
+          let normalized: unknown;
+          try {
+            normalized = checkSignal(intent.signal, intent.payload);
+          } catch (error) {
+            const details =
+              error instanceof SignalContractError
+                ? error.details
+                : [error instanceof Error ? error.message : String(error)];
+            throw new DispatchContractError(intent.signal, details);
+          }
+          await client.signal(intent.route, intent.signal, normalized);
+          return { kind: "signal" };
+        }
+
+        case "update": {
+          if (!updateNames.includes(intent.update)) {
+            throw new DispatchContractError(String(intent.update), [`undeclared update "${String(intent.update)}"`]);
+          }
+          const schemaId = DECLARED_UPDATES.get(intent.update);
+          if (schemaId === undefined) {
+            throw new DispatchContractError(intent.update, ["missing input schema declaration"]);
+          }
+          const checked = validateContract(schemaId, intent.payload);
+          if (!checked.ok) {
+            const details = [...checked.schemaErrors, ...checked.violations.map((v) => `${v.rule}: ${v.what}`)];
+            throw new DispatchContractError(intent.update, details);
+          }
+          const result = await client.update(intent.route, intent.update, intent.payload);
+          return { kind: "update", result };
+        }
+
+        case "start": {
+          const schemaId = DECLARED_STARTABLE_WORKFLOWS.get(intent.workflow);
+          if (schemaId === undefined) {
+            throw new DispatchContractError(String(intent.workflow), [
+              `undeclared or unvalidated workflow "${String(intent.workflow)}"`,
+            ]);
+          }
+          const checked = validateContract(schemaId, intent.input);
+          if (!checked.ok) {
+            const details = [...checked.schemaErrors, ...checked.violations.map((v) => `${v.rule}: ${v.what}`)];
+            throw new DispatchContractError(intent.workflow, details);
+          }
+          const started = await client.start(intent.route, intent.workflow, intent.input);
+          return { kind: "start", started };
+        }
+      }
+    },
+  };
+}
