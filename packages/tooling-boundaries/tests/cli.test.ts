@@ -115,6 +115,9 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
     "fx-bundle-unknown-key",
     "fx-bundle-unparsable",
     "fx-bundle-dynamic-function",
+    "fx-bundle-param-key",
+    "fx-bundle-param-function",
+    "fx-bundle-fold-budget",
   ]) {
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));

@@ -16,7 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, extname, join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { field, identifierName, PARSED, parse, stringValue, typeOf, unwrap } from "./ast.ts";
+import { field, identifierName, PARSED, parse, patternNames, stringValue, typeOf, unwrap } from "./ast.ts";
 import type { BundleRequest, BundleResult } from "./bundle-worker.ts";
 import { type CharterFrontMatter, validCharters } from "./charter.ts";
 import type { Finding } from "./checks.ts";
@@ -135,112 +135,170 @@ function treeFiles(root: string): { readonly rel: string; readonly path: string 
   return files;
 }
 
-/** Every binding of each name in a file, with its initializer. A name bound in several scopes keeps them all. */
-type Consts = ReadonlyMap<string, readonly unknown[]>;
-
-/** At most this many candidate strings per expression; past it the value counts as unknown. */
+/** At most this many candidate strings per expression, this long each, and this many fold steps per file. */
 const MAX_VALUES = 64;
+const MAX_LENGTH = 4096;
+const MAX_STEPS = 200_000;
 
-/**
- * Every string an expression may evaluate to, from literals, templates, `+`, `concat`, `join`
- * and constants; undefined when any part is unknown. A name bound more than once may be any of
- * its bindings, so a shadowed constant never hides the one in scope.
- */
-function fold(node: unknown, consts: Consts, depth = 0): string[] | undefined {
-  if (depth > 32) return undefined;
-  const expression = unwrap(node);
-  const literal = stringValue(expression);
-  if (literal !== undefined) return [literal];
-  const next = (n: unknown): string[] | undefined => fold(n, consts, depth + 1);
-  const product = (parts: readonly (readonly string[])[], join = ""): string[] | undefined => {
-    let out = [""];
-    for (const [index, part] of parts.entries()) {
-      out = out.flatMap((head) => part.map((tail) => (index === 0 ? tail : head + join + tail)));
-      if (out.length > MAX_VALUES) return undefined;
-    }
-    return parts.length === 0 ? [""] : out;
-  };
-  const all = (nodes: readonly unknown[]): string[][] | undefined => {
-    const values = nodes.map(next);
-    return values.every((v): v is string[] => v !== undefined) ? values : undefined;
-  };
-  switch (typeOf(expression)) {
-    case "NumericLiteral":
-      return [String(field(expression, "value"))];
-    case "Identifier": {
-      const name = identifierName(expression);
-      const bindings = name === undefined ? undefined : consts.get(name);
-      if (bindings === undefined) return undefined;
-      const values = all(bindings);
-      return values === undefined ? undefined : [...new Set(values.flat())];
-    }
-    case "TemplateLiteral": {
-      const quasis = field(expression, "quasis");
-      const parts = field(expression, "expressions");
-      if (!Array.isArray(quasis) || !Array.isArray(parts)) return undefined;
-      const pieces: string[][] = [];
-      for (const [index, quasi] of quasis.entries()) {
-        const cooked = field(quasi, "cooked");
-        if (typeof cooked !== "string") return undefined;
-        pieces.push([cooked]);
-        if (index < parts.length) {
-          const part = next(parts[index]);
-          if (part === undefined) return undefined;
-          pieces.push(part);
-        }
-      }
-      return product(pieces);
-    }
-    case "BinaryExpression": {
-      if (field(expression, "operator") !== "+") return undefined;
-      const sides = all([field(expression, "left"), field(expression, "right")]);
-      return sides === undefined ? undefined : product(sides);
-    }
-    case "CallExpression": {
-      const callee = unwrap(field(expression, "callee"));
-      const method = typeOf(callee) === "MemberExpression" ? identifierName(field(callee, "property")) : undefined;
-      const args = field(expression, "arguments");
-      const values = all(Array.isArray(args) ? args.map((a) => field(a, "expression")) : []);
-      if (values === undefined) return undefined;
-      if (method === "concat") {
-        const base = next(field(callee, "object"));
-        return base === undefined ? undefined : product([base, ...values]);
-      }
-      if (method === "join") {
-        const array = unwrap(field(callee, "object"));
-        const elements = typeOf(array) === "ArrayExpression" ? field(array, "elements") : undefined;
-        if (!Array.isArray(elements) || values.length > 1) return undefined;
-        const items = all(elements.map((e) => field(e, "expression")));
-        if (items === undefined) return undefined;
-        const separators = values[0] ?? [","];
-        return separators.flatMap((separator) => product(items, separator) ?? []);
-      }
-      return undefined;
-    }
-    default:
-      return undefined;
-  }
+/** Folds a file's expressions to the strings they may evaluate to; see `folder`. */
+interface Folder {
+  /** Every string the expression may evaluate to, or undefined when any part is unknown. */
+  readonly fold: (node: unknown) => readonly string[] | undefined;
+  /** True once a fold ran past the budget: the file is then unanalysable. */
+  readonly exceeded: () => boolean;
 }
 
-/** Every `const`/`let`/`var` binding with an initializer, by name, for the fold. */
-function constants(body: readonly unknown[]): Consts {
+/**
+ * A folder for one file. Literals, templates, `+`, `concat`, `join` and `const` names fold. A
+ * name the file also binds any other way (a parameter, `let`, `var`, a function, class, import
+ * or catch binding, a destructured `const`) is unknown, so an unrelated constant never stands
+ * in for it; a name bound by several `const`s may be any of them. Results are memoized, cycles
+ * are unknown, and past the budget (values, length or steps) a fold is unknown and the file
+ * unanalysable.
+ */
+function folder(body: readonly unknown[]): Folder {
   const consts = new Map<string, unknown[]>();
-  const visit = (node: unknown): void => {
+  const other = new Set<string>();
+  const bindAll = (names: readonly string[]): void => {
+    for (const name of names) other.add(name);
+  };
+  const collect = (node: unknown): void => {
     if (Array.isArray(node)) {
-      for (const item of node) visit(item);
+      for (const item of node) collect(item);
       return;
     }
     if (typeof node !== "object" || node === null) return;
-    if (typeOf(node) === "VariableDeclarator") {
-      const name = identifierName(field(node, "id"));
-      const init = field(node, "init");
-      if (name !== undefined && init !== undefined && init !== null)
-        consts.set(name, [...(consts.get(name) ?? []), init]);
+    const type = typeOf(node);
+    if (type === "VariableDeclaration") {
+      const kind = field(node, "kind");
+      const declarations = field(node, "declarations");
+      for (const declarator of Array.isArray(declarations) ? declarations : []) {
+        const id = field(declarator, "id");
+        const name = identifierName(id);
+        const init = field(declarator, "init");
+        if (kind === "const" && name !== undefined && init !== undefined && init !== null)
+          consts.set(name, [...(consts.get(name) ?? []), init]);
+        else bindAll(patternNames(id));
+      }
     }
-    for (const value of Object.values(node)) visit(value);
+    if (type === "CatchClause") bindAll(patternNames(field(node, "param")));
+    const params = field(field(node, "function") ?? node, "params");
+    if (Array.isArray(params)) bindAll(params.flatMap((p) => patternNames(field(p, "param") ?? p)));
+    if (
+      type === "FunctionDeclaration" ||
+      type === "FunctionExpression" ||
+      type === "ClassDeclaration" ||
+      type === "ClassExpression"
+    )
+      bindAll(patternNames(field(node, "identifier")));
+    if (type === "ImportSpecifier" || type === "ImportDefaultSpecifier" || type === "ImportNamespaceSpecifier")
+      bindAll(patternNames(field(node, "local")));
+    for (const value of Object.values(node)) collect(value);
   };
-  visit(body);
-  return consts;
+  collect(body);
+
+  const memo = new Map<object, readonly string[] | undefined>();
+  const active = new Set<object>();
+  let steps = 0;
+  let over = false;
+  const exceed = (): undefined => {
+    over = true;
+    return undefined;
+  };
+  const bounded = (values: readonly string[]): readonly string[] | undefined =>
+    values.length > MAX_VALUES || values.some((v) => v.length > MAX_LENGTH) ? exceed() : values;
+  const product = (parts: readonly (readonly string[])[], join = ""): readonly string[] | undefined => {
+    let out: readonly string[] = [""];
+    for (const [index, part] of parts.entries()) {
+      const next = bounded(out.flatMap((head) => part.map((tail) => (index === 0 ? tail : head + join + tail))));
+      if (next === undefined) return undefined;
+      out = next;
+    }
+    return out;
+  };
+  const all = (nodes: readonly unknown[]): (readonly string[])[] | undefined => {
+    const values = nodes.map(fold);
+    return values.every((v): v is readonly string[] => v !== undefined) ? values : undefined;
+  };
+  function fold(node: unknown): readonly string[] | undefined {
+    if (over || ++steps > MAX_STEPS) return exceed();
+    const expression = unwrap(node);
+    if (typeof expression !== "object" || expression === null) return undefined;
+    if (memo.has(expression)) return memo.get(expression);
+    if (active.has(expression)) return undefined; // A cycle never settles to a constant.
+    active.add(expression);
+    const value = compute(expression);
+    active.delete(expression);
+    memo.set(expression, value);
+    return value;
+  }
+  function compute(expression: object): readonly string[] | undefined {
+    const literal = stringValue(expression);
+    if (literal !== undefined) return bounded([literal]);
+    switch (typeOf(expression)) {
+      case "NumericLiteral":
+        return [String(field(expression, "value"))];
+      case "Identifier": {
+        const name = identifierName(expression);
+        if (name === undefined || other.has(name)) return undefined;
+        const bindings = consts.get(name);
+        if (bindings === undefined) return undefined;
+        const values = all(bindings);
+        return values === undefined ? undefined : bounded([...new Set(values.flat())]);
+      }
+      case "TemplateLiteral": {
+        const quasis = field(expression, "quasis");
+        const parts = field(expression, "expressions");
+        if (!Array.isArray(quasis) || !Array.isArray(parts)) return undefined;
+        const pieces: (readonly string[])[] = [];
+        for (const [index, quasi] of quasis.entries()) {
+          const cooked = field(quasi, "cooked");
+          if (typeof cooked !== "string") return undefined;
+          pieces.push([cooked]);
+          if (index < parts.length) {
+            const part = fold(parts[index]);
+            if (part === undefined) return undefined;
+            pieces.push(part);
+          }
+        }
+        return product(pieces);
+      }
+      case "BinaryExpression": {
+        if (field(expression, "operator") !== "+") return undefined;
+        const sides = all([field(expression, "left"), field(expression, "right")]);
+        return sides === undefined ? undefined : product(sides);
+      }
+      case "CallExpression": {
+        const callee = unwrap(field(expression, "callee"));
+        const method = typeOf(callee) === "MemberExpression" ? identifierName(field(callee, "property")) : undefined;
+        const args = field(expression, "arguments");
+        const values = all(Array.isArray(args) ? args.map((a) => field(a, "expression")) : []);
+        if (values === undefined) return undefined;
+        if (method === "concat") {
+          const base = fold(field(callee, "object"));
+          return base === undefined ? undefined : product([base, ...values]);
+        }
+        if (method === "join") {
+          const array = unwrap(field(callee, "object"));
+          const elements = typeOf(array) === "ArrayExpression" ? field(array, "elements") : undefined;
+          if (!Array.isArray(elements) || values.length > 1) return undefined;
+          const items = all(elements.map((e) => field(e, "expression")));
+          if (items === undefined) return undefined;
+          const joined: string[] = [];
+          for (const separator of values[0] ?? [","]) {
+            const out = product(items, separator);
+            if (out === undefined) return undefined;
+            joined.push(...out);
+          }
+          return bounded(joined);
+        }
+        return undefined;
+      }
+      default:
+        return undefined;
+    }
+  }
+  return { fold, exceeded: () => over };
 }
 
 /** Keys that mark an object literal as options for Temporal's bundler. */
@@ -263,7 +321,7 @@ type Problem = "names" | "unanalysable";
  * read, or `eval` or `Function` gets code that is not a constant.
  */
 function scan(body: readonly unknown[]): { problem: Problem; detail: string }[] {
-  const consts = constants(body);
+  const { fold, exceeded } = folder(body);
   const problems: { problem: Problem; detail: string }[] = [];
   const add = (problem: Problem, detail: string): void => {
     if (!problems.some((p) => p.detail === detail)) problems.push({ problem, detail });
@@ -282,7 +340,7 @@ function scan(body: readonly unknown[]): { problem: Problem; detail: string }[] 
         type === "BinaryExpression" ||
         type === "CallExpression" ||
         type === "Identifier") &&
-      fold(node, consts)?.some((value) => value.includes(OPTION)) === true
+      fold(node)?.some((value) => value.includes(OPTION)) === true
     )
       add("names", "names the bundler's ignoreModules");
     if (type === "ObjectExpression") {
@@ -292,14 +350,12 @@ function scan(body: readonly unknown[]): { problem: Problem; detail: string }[] 
       const bundler = list.some((p) => {
         const key = keyOf(p);
         const names =
-          typeOf(key) === "Computed"
-            ? fold(field(key, "expression"), consts)
-            : [identifierName(key) ?? stringValue(key) ?? ""];
+          typeOf(key) === "Computed" ? fold(field(key, "expression")) : [identifierName(key) ?? stringValue(key) ?? ""];
         return names?.some((n) => BUNDLER_KEYS.includes(n)) === true || BUNDLER_KEYS.includes(identifierName(p) ?? "");
       });
       if (
         bundler &&
-        list.some((p) => typeOf(keyOf(p)) === "Computed" && fold(field(keyOf(p), "expression"), consts) === undefined)
+        list.some((p) => typeOf(keyOf(p)) === "Computed" && fold(field(keyOf(p), "expression")) === undefined)
       )
         add("unanalysable", "builds bundler options with a computed key C7 cannot read");
     }
@@ -309,13 +365,14 @@ function scan(body: readonly unknown[]): { problem: Problem; detail: string }[] 
       if (
         (callee === "Function" || callee === "eval") &&
         Array.isArray(args) &&
-        args.some((a) => fold(field(a, "expression"), consts) === undefined)
+        args.some((a) => fold(field(a, "expression")) === undefined)
       )
         add("unanalysable", `passes ${callee} code that is not a constant`);
     }
     for (const value of Object.values(node)) visit(value);
   };
   visit(body);
+  if (exceeded()) add("unanalysable", "has constant strings too many or too long to fold");
   return problems;
 }
 
