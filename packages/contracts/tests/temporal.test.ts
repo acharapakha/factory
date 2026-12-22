@@ -1178,19 +1178,100 @@ test("implementActivity enforces cross-field rules without falsely rejecting voi
           operationKey: "op-1",
           stepId: "merge",
           action: "vcs.pull_request.merge",
-          targetRef: { system: "vcs", object: "example-org/example-repo#42" },
+          targetRef: {
+            system: "vcs",
+            object: "example-org/example-repo#42",
+            revision: "0000000000000000000000000000000000000001",
+          },
           audience: "sha256:61ce62d8048af5878063323f3d0c278ee88908a7b25248eeedb31f1f9fd5913d",
           finalRepresentationDigest: "sha256:dedd592a2b5f571a8c6ce0b5e2c9e0309151f9b57439b52da7ae2cd86340b29e",
+          artifactRevision: "0000000000000000000000000000000000000002",
           evidenceDigest: "sha256:ed8b930cb9a2b84cd723eb6a9bd131daf3a15c5d5fdc05f46e37d3900b251eb0",
-          conditions: [],
+          conditions: [
+            { variant: "base_precondition", parameters: { base: "0000000000000000000000000000000000000001" } },
+            { variant: "ci_green", parameters: { head: "0000000000000000000000000000000000000002" } },
+          ],
           maximumInvocations: 1,
-          stepScopeDigest: "sha256:d4483e45955132681581314ca8d9ee1efcf4bfab94fb1ad1b333bcf1dc865e57",
+          stepScopeDigest: "sha256:5c50b35f2c3144888803757296afbe5438bdfdbb15fd73160aa710af71e05bf2",
         },
       ],
-      scopeDigest: "sha256:782e626558d777a39965c253e044496d62b7049e88752f96d9bd31a011e5593a",
+      scopeDigest: "sha256:668632f4f4f5ace08213476117b399ee1d6f0342e40f578d4569e7447207eb7f",
     },
   });
   assert.equal(ref.state, "voided");
+
+  // gate.assess.v1 must reject a verdict granting another operation or reusing previousApprovalId.
+  const ownerScope = (operationKey: string, approvalId: string) => ({
+    variant: "owner_required" as const,
+    assessmentRef: "assess-1",
+    reasons: ["policy_always_ask" as const],
+    approvalScope: {
+      approvalId,
+      kind: "gate" as const,
+      actorRef: { instanceId: "inst-1", actorId: "ship-service", kind: "service" as const },
+      approverEligibilityRef: "elig-1",
+      policyRevision: "pol-3",
+      riskTier: "T3" as const,
+      evidenceRefs: ["ev-1"],
+      evidenceDigest: "sha256:7777777777777777777777777777777777777777777777777777777777777777" as const,
+      steps: [
+        {
+          operationKey,
+          stepId: "merge",
+          action: "vcs.pull_request.merge",
+          targetRef: {
+            system: "vcs",
+            object: "example-org/example-repo#42",
+            revision: "0000000000000000000000000000000000000001",
+          },
+          audience: "sha256:61ce62d8048af5878063323f3d0c278ee88908a7b25248eeedb31f1f9fd5913d" as const,
+          finalRepresentationDigest: "sha256:dedd592a2b5f571a8c6ce0b5e2c9e0309151f9b57439b52da7ae2cd86340b29e" as const,
+          artifactRevision: "0000000000000000000000000000000000000002",
+          evidenceDigest: "sha256:ed8b930cb9a2b84cd723eb6a9bd131daf3a15c5d5fdc05f46e37d3900b251eb0" as const,
+          conditions: [
+            { variant: "base_precondition", parameters: { base: "0000000000000000000000000000000000000001" } },
+            { variant: "ci_green", parameters: { head: "0000000000000000000000000000000000000002" } },
+          ],
+          maximumInvocations: 1 as const,
+          stepScopeDigest: "sha256:5c50b35f2c3144888803757296afbe5438bdfdbb15fd73160aa710af71e05bf2" as const,
+        },
+      ],
+      scopeDigest: "sha256:668632f4f4f5ace08213476117b399ee1d6f0342e40f578d4569e7447207eb7f" as const,
+    },
+  });
+  const shipInput = {
+    gateKind: "ship" as const,
+    scope: {
+      projectId: "proj-1" as unknown as never,
+      itemId: "item-1" as unknown as never,
+      traversalId: "trav-1" as unknown as never,
+    },
+    operationKey: "op-1",
+    previousApprovalId: "appr-prev",
+  };
+  const crossOpAssess = implementActivity("gate.assess.v1", async () => ownerScope("op-0001", "appr-new"));
+  await assert.rejects(
+    () => crossOpAssess.run(shipInput),
+    (err: unknown) => {
+      assert.ok(err instanceof ActivityContractError);
+      assert.equal(err.code, "contract_violation");
+      assert.ok(err.details.some((d) => d.includes("gate-approval-bound")));
+      return true;
+    },
+  );
+  const reusedPrevAssess = implementActivity("gate.assess.v1", async () => ownerScope("op-1", "appr-prev"));
+  await assert.rejects(
+    () => reusedPrevAssess.run(shipInput),
+    (err: unknown) => {
+      assert.ok(err instanceof ActivityContractError);
+      assert.equal(err.code, "contract_violation");
+      assert.ok(err.details.some((d) => d.includes("gate-approval-bound")));
+      return true;
+    },
+  );
+  const validOwnerAssess = implementActivity("gate.assess.v1", async () => ownerScope("op-1", "appr-new"));
+  const okVerdict = await validOwnerAssess.run(shipInput);
+  assert.equal(okVerdict.variant, "owner_required");
 });
 
 // Why: received Temporal signals must be checked for both schema and cross-field rules together;

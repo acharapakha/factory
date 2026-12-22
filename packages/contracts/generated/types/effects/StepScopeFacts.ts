@@ -20,6 +20,10 @@ export interface StepScopeFacts {
    */
   conditions: DeterministicCondition[];
   branchHead?: string;
+  /**
+   * Whether the proposed head includes the live base revision; false means stale, absent means unknown.
+   */
+  headIncludesBase?: boolean;
   checks?: {
     status: "green" | "red" | "running" | "missing";
     evidenceRef?: Id;

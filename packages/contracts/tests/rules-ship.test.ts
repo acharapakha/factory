@@ -8,10 +8,13 @@ import { test } from "node:test";
 import {
   type AcceptedRevision,
   checkAcceptedRevisionLabels,
+  checkGateVerdict,
   checkRules,
+  type GateAssessmentInput,
   type GateVerdict,
   type StepScopeFacts,
   validateGateAssessment,
+  validateStepScopeFacts,
 } from "@acharapakha/factory-contracts";
 import { digest, verifyApprovalScopeDigest } from "@acharapakha/factory-contracts/digest";
 
@@ -26,14 +29,28 @@ const GATE_STEP = {
   operationKey: "op-1",
   stepId: "merge",
   action: "vcs.pull_request.merge",
-  targetRef: { system: "vcs", object: "example-org/example-repo#42" },
+  targetRef: {
+    system: "vcs",
+    object: "example-org/example-repo#42",
+    revision: "0000000000000000000000000000000000000001",
+  },
   audience: DIGEST_A,
   finalRepresentationDigest: DIGEST_B,
+  artifactRevision: "0000000000000000000000000000000000000002",
   evidenceDigest: DIGEST_C,
-  conditions: [],
+  conditions: [
+    { variant: "base_precondition", parameters: { base: "0000000000000000000000000000000000000001" } },
+    { variant: "ci_green", parameters: { head: "0000000000000000000000000000000000000002" } },
+  ],
   maximumInvocations: 1,
   stepScopeDigest: DIGEST_D,
 };
+
+const PASSING_QUESTIONS = [
+  { question: "reversibility", answer: "two_way", basis: "judged", findingIds: [], ballotSetRef: "ballots-1" },
+  { question: "risk", answer: "low", basis: "judged", findingIds: [], ballotSetRef: "ballots-1" },
+  { question: "toggle", answer: "toggled", basis: "judged", findingIds: [], ballotSetRef: "ballots-1" },
+];
 
 const GATE_APPROVAL_SCOPE = {
   approvalId: "appr-1",
@@ -274,6 +291,7 @@ test("gate-verdict-findings enforces every combination of verdict, findings, CI,
           for (const lbl of labelCases) {
             const assessment = baseAssessment({
               verdict,
+              questions: verdict === "passed" ? PASSING_QUESTIONS : undefined,
               findings: f.findings,
               ci,
               baseRevision: rev.baseRevision,
@@ -309,6 +327,72 @@ test("gate-verdict-findings enforces every combination of verdict, findings, CI,
     }
   }
   assert.equal(checked, 3 * 6 * 5 * 4 * 3);
+
+  // Passed gates must carry exactly one passing answer per question (two_way, low, toggled or not_toggled);
+  // owner_required keeps undetermined/high/one_way because the owner replaces the model's judgment.
+  const passedBase = (questions: unknown[]) =>
+    baseAssessment({
+      verdict: "passed",
+      findings: [],
+      ci: "green",
+      questions,
+      approvalId: undefined,
+      scopeDigest: undefined,
+    });
+  assert.deepEqual(checkRules(passedBase(PASSING_QUESTIONS)), []);
+  assert.deepEqual(
+    checkRules(
+      passedBase([
+        { question: "reversibility", answer: "two_way", basis: "judged", findingIds: [] },
+        { question: "risk", answer: "low", basis: "judged", findingIds: [] },
+        { question: "toggle", answer: "not_toggled", basis: "judged", findingIds: [] },
+      ]),
+    ),
+    [],
+  );
+  const badPassedQuestionSets: readonly (readonly [string, unknown[]])[] = [
+    ["empty", []],
+    [
+      "high-risk",
+      [
+        { question: "reversibility", answer: "two_way", basis: "judged", findingIds: [] },
+        { question: "risk", answer: "high", basis: "fact", findingIds: [] },
+        { question: "toggle", answer: "toggled", basis: "judged", findingIds: [] },
+      ],
+    ],
+    [
+      "one-way",
+      [
+        { question: "reversibility", answer: "one_way", basis: "fact", findingIds: [] },
+        { question: "risk", answer: "low", basis: "judged", findingIds: [] },
+        { question: "toggle", answer: "toggled", basis: "judged", findingIds: [] },
+      ],
+    ],
+    [
+      "toggle-undetermined",
+      [
+        { question: "reversibility", answer: "two_way", basis: "judged", findingIds: [] },
+        { question: "risk", answer: "low", basis: "judged", findingIds: [] },
+        { question: "toggle", answer: "undetermined", basis: "not_judged", findingIds: [] },
+      ],
+    ],
+    [
+      "missing-toggle",
+      [
+        { question: "reversibility", answer: "two_way", basis: "judged", findingIds: [] },
+        { question: "risk", answer: "low", basis: "judged", findingIds: [] },
+      ],
+    ],
+    ["duplicate-risk", [...PASSING_QUESTIONS, { question: "risk", answer: "low", basis: "judged", findingIds: [] }]],
+  ];
+  for (const [name, questions] of badPassedQuestionSets) {
+    const v = checkRules(passedBase(questions));
+    assert.ok(v.length > 0, `expected passed with ${name} questions to fail`);
+    assert.ok(
+      v.every((x) => x.rule === "gate-verdict-findings"),
+      `expected gate-verdict-findings for ${name}, got ${v.map((x) => x.rule).join(", ")}`,
+    );
+  }
 });
 
 // Why: pipeline approval resolution carries voidCause if and only if state is voided, while
@@ -441,6 +525,59 @@ test("accepted-revision-labels enforces label join with parents and change set, 
     snapshotLabels: unknownBaselineLabels,
   });
   assert.deepEqual(checkAcceptedRevisionLabels(missingParentConservative, []), []);
+
+  // Conflicting parent records for the same revisionRef are refused in every order.
+  const taintedParent = makeRevision({
+    revisionRef: "rev-1",
+    parents: [],
+    snapshotLabels: unknownBaselineLabels,
+  });
+  const cleanParent = makeRevision({
+    revisionRef: "rev-1",
+    parents: ["rev-0"],
+    snapshotLabels: CLEAN_LABELS,
+  });
+  const cleanChild = makeRevision({ parents: ["rev-1"], snapshotLabels: CLEAN_LABELS });
+  for (const order of [
+    [taintedParent, cleanParent],
+    [cleanParent, taintedParent],
+  ] as const) {
+    const violations = checkAcceptedRevisionLabels(cleanChild, order);
+    assert.ok(
+      violations.some((v) => v.rule === "accepted-revision-labels"),
+      "conflicting parent records must be refused regardless of order",
+    );
+  }
+
+  // A parent on a different target system or object (e.g. another branch) is refused.
+  const otherBranchParent = makeRevision({
+    revisionRef: "rev-1",
+    target: {
+      system: "vcs",
+      object: "example-org/example-repo:other-branch",
+      revision: "0000000000000000000000000000000000000001",
+    },
+    parents: ["rev-0"],
+    snapshotLabels: CLEAN_LABELS,
+  });
+  const otherSystemParent = makeRevision({
+    revisionRef: "rev-1",
+    target: {
+      system: "oci",
+      object: "example-org/example-repo:main",
+      revision: "0000000000000000000000000000000000000001",
+    },
+    parents: ["rev-0"],
+    snapshotLabels: CLEAN_LABELS,
+  });
+  assert.deepEqual(
+    checkAcceptedRevisionLabels(cleanChild, [otherBranchParent]).map((v) => v.rule),
+    ["accepted-revision-labels"],
+  );
+  assert.deepEqual(
+    checkAcceptedRevisionLabels(cleanChild, [otherSystemParent]).map((v) => v.rule),
+    ["accepted-revision-labels"],
+  );
 });
 
 // Why: a green CI check observation in StepScopeFacts must carry an evidenceRef so the gate never
@@ -458,7 +595,10 @@ test("step-checks-evidence requires evidenceRef when checks.status is green", ()
     audience: DIGEST_A,
     finalRepresentationDigest: DIGEST_B,
     artifactRevision: "0000000000000000000000000000000000000002",
-    conditions: [],
+    conditions: [
+      { variant: "base_precondition", parameters: { base: "0000000000000000000000000000000000000001" } },
+      { variant: "ci_green", parameters: { head: "0000000000000000000000000000000000000002" } },
+    ],
     checks: { status: "green", evidenceRef: "ev-ci-1" },
     observedAt: "2026-12-22T12:00:00.000Z",
   };
@@ -470,6 +610,141 @@ test("step-checks-evidence requires evidenceRef when checks.status is green", ()
   for (const status of ["red", "running", "missing"] as const) {
     assert.deepEqual(checkRules({ ...baseFacts, checks: { status } }), [], status);
   }
+
+  // StepScopeFacts accepts optional boolean headIncludesBase (false = stale, absent = unknown).
+  assert.equal(validateStepScopeFacts(baseFacts), true);
+  assert.equal(validateStepScopeFacts({ ...baseFacts, headIncludesBase: false }), true);
+  assert.equal(validateStepScopeFacts({ ...baseFacts, headIncludesBase: true }), true);
+  assert.equal(validateStepScopeFacts({ ...baseFacts, headIncludesBase: "false" }), false);
+});
+
+// Why: a merge step without artifactRevision, base_precondition or ci_green — or with conditions
+// that disagree with the merge's own revisions — must be refused in both StepScopeFacts and ApprovalScope.
+test("merge-step-bound requires merge revisions and matching base_precondition and ci_green conditions", () => {
+  const validFacts: StepScopeFacts = {
+    operationKey: "op-1",
+    stepId: "merge",
+    action: "vcs.pull_request.merge",
+    targetRef: {
+      system: "vcs",
+      object: "example-org/example-repo#42",
+      revision: "0000000000000000000000000000000000000001",
+    },
+    audience: DIGEST_A,
+    finalRepresentationDigest: DIGEST_B,
+    artifactRevision: "0000000000000000000000000000000000000002",
+    conditions: [
+      { variant: "base_precondition", parameters: { base: "0000000000000000000000000000000000000001" } },
+      { variant: "ci_green", parameters: { head: "0000000000000000000000000000000000000002" } },
+    ],
+    observedAt: "2026-12-22T12:00:00.000Z",
+  };
+  assert.deepEqual(checkRules(validFacts), []);
+  assert.deepEqual(checkRules(GATE_APPROVAL_SCOPE), []);
+
+  const badSteps: readonly (readonly [string, Record<string, unknown>])[] = [
+    ["no-base-revision", { ...GATE_STEP, targetRef: { system: "vcs", object: "example-org/example-repo#42" } }],
+    ["no-artifact-revision", { ...GATE_STEP, artifactRevision: undefined }],
+    [
+      "no-base-condition",
+      {
+        ...GATE_STEP,
+        conditions: [{ variant: "ci_green", parameters: { head: GATE_STEP.artifactRevision } }],
+      },
+    ],
+    [
+      "no-ci-condition",
+      {
+        ...GATE_STEP,
+        conditions: [{ variant: "base_precondition", parameters: { base: GATE_STEP.targetRef.revision } }],
+      },
+    ],
+    [
+      "mismatched-base-condition",
+      {
+        ...GATE_STEP,
+        conditions: [
+          { variant: "base_precondition", parameters: { base: "ffffffffffffffffffffffffffffffffffffffff" } },
+          { variant: "ci_green", parameters: { head: GATE_STEP.artifactRevision } },
+        ],
+      },
+    ],
+    [
+      "mismatched-ci-condition",
+      {
+        ...GATE_STEP,
+        conditions: [
+          { variant: "base_precondition", parameters: { base: GATE_STEP.targetRef.revision } },
+          { variant: "ci_green", parameters: { head: "ffffffffffffffffffffffffffffffffffffffff" } },
+        ],
+      },
+    ],
+  ];
+  for (const [name, step] of badSteps) {
+    const scopeViolations = checkRules({ ...GATE_APPROVAL_SCOPE, steps: [step] });
+    assert.ok(
+      scopeViolations.some((v) => v.rule === "merge-step-bound"),
+      `ApprovalScope merge step (${name}) must fail merge-step-bound`,
+    );
+  }
+  const factsNoBaseCond = {
+    ...validFacts,
+    conditions: [{ variant: "ci_green", parameters: { head: validFacts.artifactRevision } }],
+  };
+  assert.deepEqual(
+    checkRules(factsNoBaseCond).map((v) => v.rule),
+    ["merge-step-bound"],
+  );
+});
+
+// Why: a gate verdict may only grant operations requested by its own input, and must never reuse
+// the input's previousApprovalId.
+test("checkGateVerdict rejects cross-operation grants and reused previousApprovalId", () => {
+  const input: GateAssessmentInput = {
+    gateKind: "ship",
+    scope: {
+      projectId: "proj-1" as unknown as never,
+      itemId: "item-1" as unknown as never,
+      traversalId: "trav-1" as unknown as never,
+    },
+    operationKey: "op-1",
+    previousApprovalId: "appr-prev",
+  };
+  const validVerdict: GateVerdict = {
+    variant: "owner_required",
+    assessmentRef: "assess-1",
+    reasons: ["policy_always_ask"],
+    approvalScope: GATE_APPROVAL_SCOPE as unknown as GateVerdict extends {
+      variant: "owner_required";
+      approvalScope: infer S;
+    }
+      ? S
+      : never,
+  };
+  assert.deepEqual(checkGateVerdict(input, validVerdict), []);
+
+  const [firstStep] = validVerdict.approvalScope.steps;
+  assert.ok(firstStep !== undefined);
+  const wrongOp: GateVerdict = {
+    ...validVerdict,
+    approvalScope: {
+      ...validVerdict.approvalScope,
+      steps: [{ ...firstStep, operationKey: "op-other" }],
+    },
+  };
+  assert.deepEqual(
+    checkGateVerdict(input, wrongOp).map((v) => v.rule),
+    ["gate-approval-bound"],
+  );
+
+  const reusedPrev: GateVerdict = {
+    ...validVerdict,
+    approvalScope: { ...validVerdict.approvalScope, approvalId: "appr-prev" },
+  };
+  assert.deepEqual(
+    checkGateVerdict(input, reusedPrev).map((v) => v.rule),
+    ["gate-approval-bound"],
+  );
 });
 
 // Why: valid merge fixtures and accepted-revision fixtures must carry real bindings (artifact

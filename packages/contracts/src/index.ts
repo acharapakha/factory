@@ -16,6 +16,7 @@ export type { Command, Content, FactEvent, MachineCommand, MachineFactEvent } fr
 export { decodeProblemCore, HTTP_STATUS, type KnownProblemCode, problemType } from "./problems.ts";
 export {
   checkAcceptedRevisionLabels,
+  checkGateVerdict,
   checkRules,
   checkStagedAdoption,
   checkUsageCorrections,

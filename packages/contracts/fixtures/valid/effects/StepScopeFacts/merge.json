@@ -26,6 +26,7 @@
       }
     ],
     "branchHead": "0000000000000000000000000000000000000002",
+    "headIncludesBase": true,
     "checks": {
       "status": "green",
       "evidenceRef": "ev-ci-1"

@@ -4,7 +4,20 @@
 
 import { ACTIVITY_VALIDATORS } from "../documents/activity-validators.ts";
 import type { ActivityName, ActivityRef, AllActivities } from "../documents/temporal.ts";
+import type { GateAssessmentInput } from "../generated/types/ship/GateAssessmentInput.ts";
+import type { GateVerdict } from "../generated/types/ship/GateVerdict.ts";
 import { type JsonValue, plainJson } from "./canonical.ts";
+import { checkGateVerdict } from "./rules-ship.ts";
+
+/** Cross-input/output checks that require both the validated input and the validated output. */
+const ACTIVITY_PAIR_CHECKS: Partial<
+  Readonly<Record<ActivityName, (input: JsonValue, output: JsonValue) => readonly string[]>>
+> = {
+  "gate.assess.v1": (input, output) =>
+    checkGateVerdict(input as unknown as GateAssessmentInput, output as unknown as GateVerdict).map(
+      (v) => `${v.rule}: ${v.what}`,
+    ),
+};
 
 /** Failure codes raised by implementActivity at the activity boundary. */
 export type ActivityContractErrorCode = "invalid_request" | "contract_violation";
@@ -73,6 +86,13 @@ export function implementActivity<N extends ActivityName>(
     const outputErrors = validators.validateOutput(plainResult);
     if (outputErrors.length > 0) {
       throw new ActivityContractError("contract_violation", name, outputErrors);
+    }
+    const pairCheck = ACTIVITY_PAIR_CHECKS[name];
+    if (pairCheck !== undefined) {
+      const pairErrors = pairCheck(plainInput, plainResult);
+      if (pairErrors.length > 0) {
+        throw new ActivityContractError("contract_violation", name, pairErrors);
+      }
     }
     return plainResult;
   }) as ActivityHandler<N>;

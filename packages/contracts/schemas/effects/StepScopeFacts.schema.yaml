@@ -34,6 +34,9 @@ properties:
     type: array
     items: { $ref: "urn:factory:security:DeterministicCondition:1" }
   branchHead: { type: string, minLength: 1 }
+  headIncludesBase:
+    description: Whether the proposed head includes the live base revision; false means stale, absent means unknown.
+    type: boolean
   checks:
     type: object
     additionalProperties: false

@@ -3,6 +3,9 @@
 // a value.
 
 import type { AcceptedRevision } from "../generated/types/security/AcceptedRevision.ts";
+import type { GateAssessmentInput } from "../generated/types/ship/GateAssessmentInput.ts";
+import type { GateVerdict } from "../generated/types/ship/GateVerdict.ts";
+import { canonicalJson, type JsonValue } from "./canonical.ts";
 import type { RuleViolation } from "./rules.ts";
 
 /** The rules this file adds, by the names findings and the catalogue use. */
@@ -14,6 +17,7 @@ export const SHIP_RULES = [
   "approval-void-cause",
   "accepted-revision-labels",
   "step-checks-evidence",
+  "merge-step-bound",
 ] as const;
 
 type ShipRule = (typeof SHIP_RULES)[number];
@@ -28,6 +32,14 @@ const QUESTION_ANSWERS: Readonly<Record<string, ReadonlySet<string>>> = {
   reversibility: new Set(["one_way", "two_way", "undetermined"]),
   risk: new Set(["high", "low", "undetermined"]),
   toggle: new Set(["toggled", "not_toggled", "undetermined"]),
+};
+
+const REQUIRED_QUESTIONS = ["reversibility", "risk", "toggle"] as const;
+
+const PASSING_ANSWERS: Readonly<Record<(typeof REQUIRED_QUESTIONS)[number], ReadonlySet<string>>> = {
+  reversibility: new Set(["two_way"]),
+  risk: new Set(["low"]),
+  toggle: new Set(["toggled", "not_toggled"]),
 };
 
 /** A ship gate input or assessment names both its itemId and traversalId in scope. */
@@ -110,9 +122,10 @@ interface VerdictRule {
   readonly allowedCi: ReadonlySet<string>;
   readonly revisions: "both_required" | "unbound_may_omit";
   readonly allowUntrusted: boolean;
+  readonly requirePassingQuestions: boolean;
 }
 
-/** One verdict table: for each verdict, the findings, CI states, revisions and labels it may carry. */
+/** One verdict table: for each verdict, the findings, CI states, revisions, labels and questions it may carry. */
 const VERDICT_TABLE: Readonly<Record<string, VerdictRule>> = {
   passed: {
     blocks: "forbidden",
@@ -120,6 +133,7 @@ const VERDICT_TABLE: Readonly<Record<string, VerdictRule>> = {
     allowedCi: new Set(["green", "deferred"]),
     revisions: "both_required",
     allowUntrusted: false,
+    requirePassingQuestions: true,
   },
   owner_required: {
     blocks: "forbidden",
@@ -127,6 +141,7 @@ const VERDICT_TABLE: Readonly<Record<string, VerdictRule>> = {
     allowedCi: new Set(["green", "deferred", "running", "missing"]),
     revisions: "both_required",
     allowUntrusted: true,
+    requirePassingQuestions: false,
   },
   failed: {
     blocks: "required",
@@ -134,6 +149,7 @@ const VERDICT_TABLE: Readonly<Record<string, VerdictRule>> = {
     allowedCi: new Set(["green", "deferred", "running", "missing", "red"]),
     revisions: "unbound_may_omit",
     allowUntrusted: true,
+    requirePassingQuestions: false,
   },
 };
 
@@ -188,6 +204,29 @@ function gateVerdictFindings(node: Node, path: string): Violation[] {
   }
   if (!spec.allowUntrusted && isRecord(node.labels) && node.labels.untrusted === true) {
     push(`${node.verdict} assessment cannot carry an untrusted label`);
+  }
+  if (spec.requirePassingQuestions) {
+    const items = Array.isArray(node.questions) ? node.questions : [];
+    const seen = new Map<string, string[]>();
+    for (const item of items) {
+      if (!isRecord(item) || typeof item.question !== "string" || typeof item.answer !== "string") continue;
+      const list = seen.get(item.question) ?? [];
+      list.push(item.answer);
+      seen.set(item.question, list);
+    }
+    for (const q of REQUIRED_QUESTIONS) {
+      const answers = seen.get(q) ?? [];
+      if (answers.length === 0) {
+        push(`${node.verdict} assessment is missing an answer for ${q}`);
+      } else if (answers.length > 1) {
+        push(`${node.verdict} assessment answers ${q} ${answers.length} times, not once`);
+      } else {
+        const answer = answers[0] ?? "";
+        if (!PASSING_ANSWERS[q].has(answer)) {
+          push(`${node.verdict} assessment requires ${q} to be ${[...PASSING_ANSWERS[q]].join(" or ")}, got ${answer}`);
+        }
+      }
+    }
   }
   return out;
 }
@@ -279,18 +318,37 @@ function acceptedRevisionLabels(node: Node, path: string): Violation[] {
 }
 
 /**
- * Checks an AcceptedRevision against its stored parent records: snapshotLabels must keep the join
- * of every parent's snapshotLabels and its own changeSetLabels, and unknown ancestry (no parents
- * or a parent missing from `parents`) counts as untrusted and sensitive.
+ * Checks an AcceptedRevision against its stored parent records: conflicting records for the same
+ * reference are refused in every order, every parent must share its child's target system and
+ * object, snapshotLabels must keep the join of every parent's snapshotLabels and its own
+ * changeSetLabels, and unknown ancestry (no parents or a parent missing from `parents`) counts as
+ * untrusted and sensitive.
  */
 export function checkAcceptedRevisionLabels(
   revision: AcceptedRevision,
   parents: readonly AcceptedRevision[],
 ): Violation[] {
   const out = acceptedRevisionLabels(revision as unknown as Node, "");
-  const byRef = new Map(parents.map((p) => [p.revisionRef, p]));
+  const byRef = new Map<string, AcceptedRevision>();
+  const conflictingRefs = new Set<string>();
+  for (const p of parents) {
+    const existing = byRef.get(p.revisionRef);
+    if (existing === undefined) {
+      byRef.set(p.revisionRef, p);
+    } else if (canonicalJson(existing as unknown as JsonValue) !== canonicalJson(p as unknown as JsonValue)) {
+      conflictingRefs.add(p.revisionRef);
+    }
+  }
+  for (const ref of conflictingRefs) {
+    out.push({
+      rule: "accepted-revision-labels",
+      path: "",
+      what: `conflicting parent records supplied for ${ref}`,
+    });
+  }
   const snap = revision.snapshotLabels as unknown as Node;
   for (const parentRef of revision.parents) {
+    if (conflictingRefs.has(parentRef)) continue;
     const parent = byRef.get(parentRef);
     if (parent === undefined) {
       if (snap.untrusted !== true || snap.sensitive !== true) {
@@ -302,6 +360,13 @@ export function checkAcceptedRevisionLabels(
       }
       continue;
     }
+    if (parent.target.system !== revision.target.system || parent.target.object !== revision.target.object) {
+      out.push({
+        rule: "accepted-revision-labels",
+        path: "",
+        what: `parent ${parentRef} target ${parent.target.system}/${parent.target.object} does not match child target ${revision.target.system}/${revision.target.object}`,
+      });
+    }
     const lost = droppedLabels(snap, parent.snapshotLabels as unknown as Node);
     if (lost.length > 0) {
       out.push({
@@ -310,6 +375,106 @@ export function checkAcceptedRevisionLabels(
         what: `snapshotLabels drops parent ${parentRef}'s ${lost.join(", ")}`,
       });
     }
+  }
+  return out;
+}
+
+function isMergeStep(step: Node): boolean {
+  if (step.stepId === "merge") return true;
+  return (
+    typeof step.action === "string" && (step.action === "vcs.pull_request.merge" || step.action.endsWith(".merge"))
+  );
+}
+
+function checkMergeStep(step: Node, path: string): Violation[] {
+  if (!isMergeStep(step) || !isRecord(step.targetRef) || !Array.isArray(step.conditions)) return [];
+  const out: Violation[] = [];
+  const push = (what: string): void => {
+    out.push({ rule: "merge-step-bound", path, what });
+  };
+  const baseRevision =
+    typeof step.targetRef.revision === "string" && step.targetRef.revision.length > 0
+      ? step.targetRef.revision
+      : undefined;
+  const headRevision =
+    typeof step.artifactRevision === "string" && step.artifactRevision.length > 0 ? step.artifactRevision : undefined;
+  if (baseRevision === undefined) push("merge step has no targetRef.revision");
+  if (headRevision === undefined) push("merge step has no artifactRevision");
+
+  let baseCount = 0;
+  let ciCount = 0;
+  for (const cond of step.conditions) {
+    if (!isRecord(cond) || typeof cond.variant !== "string") continue;
+    const params = isRecord(cond.parameters) ? cond.parameters : undefined;
+    if (cond.variant === "base_precondition") {
+      baseCount += 1;
+      if (baseRevision !== undefined && params?.base !== baseRevision) {
+        push(
+          `merge step base_precondition base ${String(params?.base)} does not match targetRef.revision ${baseRevision}`,
+        );
+      }
+    } else if (cond.variant === "ci_green") {
+      ciCount += 1;
+      if (headRevision !== undefined && params?.head !== headRevision) {
+        push(`merge step ci_green head ${String(params?.head)} does not match artifactRevision ${headRevision}`);
+      }
+    }
+  }
+  if (baseCount === 0) push("merge step has no base_precondition condition");
+  if (ciCount === 0) push("merge step has no ci_green condition");
+  return out;
+}
+
+/**
+ * Every merge step in StepScopeFacts or in an ApprovalScope must carry targetRef.revision,
+ * artifactRevision, a base_precondition matching targetRef.revision, and a ci_green condition
+ * matching artifactRevision.
+ */
+function mergeStepBound(node: Node, path: string): Violation[] {
+  // StepScopeFacts
+  if (
+    typeof node.stepId === "string" &&
+    typeof node.action === "string" &&
+    typeof node.observedAt === "string" &&
+    isRecord(node.targetRef) &&
+    Array.isArray(node.conditions)
+  ) {
+    return checkMergeStep(node, path);
+  }
+  // ApprovalScope
+  if ((node.kind === "action" || node.kind === "gate") && Array.isArray(node.steps) && node.scopeDigest !== undefined) {
+    const out: Violation[] = [];
+    node.steps.forEach((step: unknown, i) => {
+      if (isRecord(step)) out.push(...checkMergeStep(step, `${path}/steps/${i}`));
+    });
+    return out;
+  }
+  return [];
+}
+
+/**
+ * Checks a GateVerdict against the GateAssessmentInput that requested it: an owner_required
+ * verdict may grant only steps whose operationKey equals the requested operationKey, and its
+ * approvalId must never reuse input.previousApprovalId.
+ */
+export function checkGateVerdict(input: GateAssessmentInput, verdict: GateVerdict): Violation[] {
+  if (verdict.variant !== "owner_required") return [];
+  const out: Violation[] = [];
+  verdict.approvalScope.steps.forEach((step, i) => {
+    if (step.operationKey !== input.operationKey) {
+      out.push({
+        rule: "gate-approval-bound",
+        path: `/approvalScope/steps/${i}/operationKey`,
+        what: `step ${step.stepId} grants operationKey ${step.operationKey}, not requested ${input.operationKey}`,
+      });
+    }
+  });
+  if (input.previousApprovalId !== undefined && verdict.approvalScope.approvalId === input.previousApprovalId) {
+    out.push({
+      rule: "gate-approval-bound",
+      path: "/approvalScope/approvalId",
+      what: `approvalId ${verdict.approvalScope.approvalId} reuses previousApprovalId`,
+    });
   }
   return out;
 }
@@ -339,5 +504,6 @@ export function shipRules(node: Node, path: string, schemaId?: string): Violatio
     ...approvalVoidCause(node, path, schemaId),
     ...acceptedRevisionLabels(node, path),
     ...stepChecksEvidence(node, path),
+    ...mergeStepBound(node, path),
   ];
 }

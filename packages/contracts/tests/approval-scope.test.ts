@@ -69,6 +69,7 @@ test("all approval-scope vectors give their expected digest or are rejected", ()
       "v10-tampered-step-digest",
       "v11-gate-non-t3",
       "v12-action-tier-excluded",
+      "v13-merge-missing-binding",
     ],
   );
   for (const v of vectors.values()) {

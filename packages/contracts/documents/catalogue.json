@@ -287,7 +287,7 @@
       "family": "effects",
       "name": "StepScopeFacts",
       "major": 1,
-      "digest": "sha256:fa176d786ec6049502dd0644ad1f34491b5c19ff44b5a4a4e0be360a57aa8c5b"
+      "digest": "sha256:aa24fe2709d4a086bfba25dd2c77173b9a0c44aacdc7824bf957c78c301e3efa"
     },
     "urn:factory:events:Aggregate:1": {
       "family": "events",
@@ -3213,6 +3213,7 @@
     "link-not-self",
     "linked-outcome",
     "live-consumer-state",
+    "merge-step-bound",
     "message-body-kind",
     "message-identity",
     "message-labels-retained",
