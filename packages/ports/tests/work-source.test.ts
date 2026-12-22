@@ -111,6 +111,13 @@ describe("the conformance suite refuses faulty connectors", () => {
     },
     { fault: "poll_drops_issue_priority_and_milestone", expectedCase: "pollChanges drains" },
     { fault: "webhook_mutates_comment_action_in_scope", expectedCase: "two-stage webhook" },
+    { fault: "comment_markers_markdown_only", expectedCase: "all five write operations" },
+    { fault: "update_issue_returns_old_receipt_on_partial_error", expectedCase: "all five write operations" },
+    { fault: "probe_issue_returns_authoritative_absent_on_unauthenticated", expectedCase: "probe classifies" },
+    { fault: "accepts_unsigned_issue_remove_webhook", expectedCase: "two-stage webhook" },
+    { fault: "poll_uses_one_second_overlap", expectedCase: "pollChanges drains" },
+    { fault: "create_issue_leaks_access_token_on_post_commit_error", expectedCase: "no operation leaks" },
+    { fault: "probe_issue_state_ignores_update_issue_target_id", expectedCase: "probe classifies" },
   ];
 
   for (const entry of faultyConnectors) {
