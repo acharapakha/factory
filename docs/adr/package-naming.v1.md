@@ -1,0 +1,53 @@
+---
+id: ADR-0033
+feature: package-naming
+version: 1
+status: accepted
+date: 2026-12-22
+repos: [factory]
+supersedes: null
+superseded_by: null
+related: [ADR-0001, ADR-0002, ADR-0003]
+knowledge_links: []
+---
+
+# ADR-0033: Workspace packages use the `@acharapakha/factory-<dir>` scope and stay private by default
+
+Source: workspace layout and boundary tooling design, 2026-12.
+
+## Context
+
+The monorepo contains `apps/*` and `packages/*` across domains, features, platform modules, connectors, ports, packs, tooling and apps (ADR-0001). Every unit needs an npm package name so workspace dependencies resolve through `exports` and boundary checks can map imports back to units.
+
+Using an npm scope the project does not own (such as `@factory`, where `@factory/cli` is already registered on the public npm registry) creates a dependency-confusion risk if a workspace package name is resolved against the public registry, and blocks publishing any client or SDK package under that scope later. At the same time, the project's own `@acharapakha` npm organization already holds unrelated packages, so factory packages need a clear namespace within it.
+
+## Decision
+
+- **Scope and naming:** every workspace package is named `@acharapakha/factory-<dir>`, where `<dir>` is its folder name under `packages/` or `apps/` (for example `@acharapakha/factory-kernel`, `@acharapakha/factory-domain-work`, `@acharapakha/factory-feature-session`, `@acharapakha/factory-worker`, `@acharapakha/factory-cli`).
+- **Unique folder names:** folder names are unique across `apps/` and `packages/` (case-insensitive), so package names and CI matrix identifiers never collide.
+- **Charter references:** charters refer to workspace units by folder name (for example `domain-work`, `ports/worker-runtime`); `tooling-boundaries` maps them to `@acharapakha/factory-<dir>` package names when generating rules and checking manifests.
+- **Private by default:** every workspace package carries `"private": true` until it is explicitly chosen for publication.
+- **Publication candidates:** only packages needed by a client outside the monorepo — `apps/cli` (`@acharapakha/factory-cli`) and `packages/contracts` (`@acharapakha/factory-contracts`, for its `./sdk` entry point) — are candidates for publication, and only when an external consumer needs them. The first publish of any package is a manual owner step.
+
+## Alternatives considered
+
+- **`@factory/<dir>` scope.** Rejected: the `@factory` scope is owned by a third party on npm (`@factory/cli` is already published), which risks dependency confusion and prevents publishing under that scope.
+- **`@acharapakha/<dir>` without the `factory-` prefix.** Rejected: blurs or collides with other tools published under the `@acharapakha` scope.
+- **Publishing internal packages to npm.** Rejected: domains, features, platform modules and connectors are consumed as workspace TypeScript sources inside the monorepo; publishing them adds release surface with no external consumer.
+
+## Consequences
+
+- No third-party npm scope collision and no accidental publication of internal units.
+- Import specifiers are slightly longer (`@acharapakha/factory-...`), while charters stay concise by naming folders and the package scaffolder writes `package.json` automatically.
+- Any package later chosen for publication keeps its existing name without a rename.
+
+## Seam or foundational
+
+Not foundational: renaming workspace packages early is mechanical, though pinning the owned scope from the start avoids registry conflicts and later churn.
+
+## How it's enforced and tested
+
+- C1 (`folder-not-unique`) fails if two units across `apps/` and `packages/` share a folder name (case-insensitive).
+- C2 (`undeclared-dep`, `missing-dep`) checks that every runtime workspace dependency matches the charter's declared imports and resolves to its workspace unit.
+- C7 (`unit-name-invalid`) verifies that every unit's package name is a valid npm name before linking workflow bundles.
+- `boundaries new <kind> <name>` scaffolds new packages with `"name": "@acharapakha/factory-<folder>"` and `"private": true`.
