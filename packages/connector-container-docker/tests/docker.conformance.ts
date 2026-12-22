@@ -12,7 +12,7 @@ import {
   type ConformanceRuntime,
   containerRuntimeConformance,
 } from "@acharapakha/factory-ports/container-runtime/conformance";
-import { daemon, docker, idOf, isRecord, listed, node, serve } from "./docker.ts";
+import { attempt, daemon, docker, idOf, isRecord, node, removeLabelled, serve } from "./docker.ts";
 
 const testLabel = "factory-conformance";
 
@@ -133,9 +133,7 @@ async function open(): Promise<ConformanceRuntime> {
       },
     },
     async dispose() {
-      for (const container of await listed("/containers/json?all=true&", `${testLabel}=${id}`))
-        await daemon("DELETE", `/containers/${container}?force=1&v=1`);
-      await dispose();
+      await attempt([() => removeLabelled(`${testLabel}=${id}`), dispose]);
     },
   };
 }

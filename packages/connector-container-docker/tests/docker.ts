@@ -48,6 +48,29 @@ export async function listed(path: string, label: string): Promise<string[]> {
   return items.map(idOf);
 }
 
+/** Runs every step, even after one failed, so one leftover never hides or keeps another. */
+export async function attempt(steps: readonly (() => unknown)[]) {
+  const errors: unknown[] = [];
+  for (const step of steps) {
+    try {
+      await step();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length > 0) throw new AggregateError(errors, "cleanup is incomplete");
+}
+
+/** Removes every container and then every network with this label, also one whose create reply was lost. */
+export async function removeLabelled(label: string) {
+  const remove = (list: string, path: (id: string) => string) => async () =>
+    attempt((await listed(list, label)).map((id) => () => daemon("DELETE", path(id))));
+  await attempt([
+    remove("/containers/json?all=true&", (id) => `/containers/${id}?force=1&v=1`),
+    remove("/networks?", (id) => `/networks/${id}`),
+  ]);
+}
+
 // The host prepares each directory before a create: owner only, plus the sandbox user on Linux.
 export function provision(path: string) {
   mkdirSync(path, { recursive: true, mode: 0o700 });
@@ -99,13 +122,11 @@ export async function docker(options: Partial<DockerRuntimeOptions> = {}, provid
     // The base image's default command is a shell, which ends at once without a terminal.
     createResource: (spec) => real.createResource({ command: serve(""), ...spec }),
   };
-  async function dispose() {
-    const label = `factory.instance=${instanceId}`;
-    for (const id of await listed("/containers/json?all=true&", label))
-      await daemon("DELETE", `/containers/${id}?force=1&v=1`);
-    for (const id of await listed("/networks?", label)) await daemon("DELETE", `/networks/${id}`);
-    rmSync(dataRoot, { recursive: true, force: true });
-  }
+  const dispose = () =>
+    attempt([
+      () => removeLabelled(`factory.instance=${instanceId}`),
+      () => rmSync(dataRoot, { recursive: true, force: true }),
+    ]);
   return { runtime, dataRoot, mounts, dispose };
 }
 

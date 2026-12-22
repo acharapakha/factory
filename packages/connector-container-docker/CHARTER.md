@@ -17,6 +17,7 @@ Runs sandboxes and resource containers on a local Docker Engine behind the conta
 The connector owns socket selection, daemon health probes, response mapping, exec framing and output scanning.
 It owns the Docker form of every request, its read-back, ownership labels, readiness and confirmed termination.
 It imports its own port and Node built-ins. The host supplies trusted configuration and the scanner, prepares the private directories that are mounted, and decides which managed objects are orphans.
+The host also removes those directories; the connector never does. On Linux the agent can make a folder with mode 0700, which the runner's inherited access does not open. The host must empty a sandbox's directories as the sandbox user (uid 10001) before it removes them as itself.
 
 ## Interface
 
@@ -32,7 +33,7 @@ It imports its own port and Node built-ins. The host supplies trusted configurat
 
 `pnpm run conformance` runs the port's conformance suite against a real engine. It needs the images from `images/build.sh`.
 
-`pnpm run sandbox` checks the protections end to end on the same engine: all four images in both authentication modes, seen from inside and from the host. The AppArmor checks need a host that enforces it, and the file permission check needs Linux. Both are skipped by name elsewhere.
+`pnpm run sandbox` checks the protections end to end on the same engine: all four images in both authentication modes, seen from inside and from the host. It needs internet access, to show that the sandbox is what blocks it. The AppArmor checks need a host that enforces it and fail on a Linux CI runner without it. The file permission check needs Linux. Elsewhere both are skipped by name.
 
 ## Threat model
 
