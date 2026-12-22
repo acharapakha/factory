@@ -66,6 +66,7 @@ test("each profile rule fails its own fixture and nothing else", () => {
     "generic-template",
     "id-matches-path",
     "instant-pattern",
+    "integer-bounds",
     "keyword-not-allowed",
     "meta-schema",
     "name-unique",
@@ -85,6 +86,16 @@ test("each profile rule fails its own fixture and nothing else", () => {
     assert.equal(r.code, 1, dir);
     assert.deepEqual(r.rules, [rule], dir);
   }
+});
+
+// Why: the wire key pattern is checked at runtime, but callers must not be able to mutate a map.
+test("a declared map generates a readonly record", () => {
+  withCopyOfSet((dir) => {
+    const generated = run(["generate", "--root", dir]);
+    assert.equal(generated.code, 0, generated.err);
+    const source = readFileSync(join(dir, "generated/types/sample/Envelope.ts"), "utf8");
+    assert.match(source, /labels: Readonly<Record<string, string>>/);
+  });
 });
 
 // Why: the shared set uses every construct the profile allows; a false positive would block real schemas.

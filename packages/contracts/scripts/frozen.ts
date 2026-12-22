@@ -40,7 +40,7 @@ const MANIFEST: ReadonlyMap<string, string> = new Map([
  */
 const CODE: ReadonlyMap<string, string> = new Map([
   ["src/formats.ts", "sha256:253eaeda4faaa26acb6ee477cab64676f2ff94e8aa45b1f21747850a4af4cce5"],
-  ["scripts/generate.ts", "sha256:0cc2742a0f8f62fa97186a9cac46376d23bec67bf5f7931487a938a914f56afe"],
+  ["scripts/generate.ts", "sha256:5e5ab712fef45664ce2b2af7b437c14f39128f959162ba7d7fad3b9f56d13a2d"],
   ["scripts/schemas.ts", "sha256:b6ae4adfb731b14973dbbbac20fce2fc63c118e5b28732bb946b24d43a568efb"],
   ["scripts/vocabulary.ts", "sha256:d31b0e87c5e87de1949036e6a40b00e45c015bab0a6e74479fac3180ee92ed55"],
 ]);

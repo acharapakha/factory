@@ -19,9 +19,7 @@ export interface ItemManifest {
   /**
    * The contract major the item runs against, per contract family.
    */
-  contractMajors: {
-    [k: string]: number | undefined;
-  };
+  contractMajors: Readonly<Record<string, number>>;
   cohort: Cohort;
   followPolicyRef: Id;
   pinnedRuntimeRef?: Id;

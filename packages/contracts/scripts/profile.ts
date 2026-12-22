@@ -195,6 +195,23 @@ function lintNode(
     }
   }
 
+  if (type === "integer" || (Array.isArray(type) && type[0] === "integer")) {
+    const { minimum, maximum } = node;
+    if (
+      typeof minimum !== "number" ||
+      minimum < -MAX_SAFE ||
+      typeof maximum !== "number" ||
+      maximum > MAX_SAFE ||
+      minimum > maximum
+    ) {
+      report(
+        "integer-bounds",
+        `${where} lacks an ordered integer range within ±(2^53−1)`,
+        `Set minimum and maximum within [${-MAX_SAFE}, ${MAX_SAFE}]`,
+      );
+    }
+  }
+
   const isObjectType = type === "object" || (Array.isArray(type) && type[0] === "object");
   const isUnion = node.oneOf !== undefined;
   if (isMap) {

@@ -8,7 +8,5 @@ export interface DeterministicCondition {
   /**
    * Named string parameters; any name the condition defines, except an authority field, which trusted code derives and a condition cannot set.
    */
-  parameters?: {
-    [k: string]: string | undefined;
-  };
+  parameters?: Readonly<Record<string, string>>;
 }
