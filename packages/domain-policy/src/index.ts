@@ -1,4 +1,11 @@
 export {
+  type DeterministicConditionNumber,
+  deterministicEligible,
+  type Eligibility,
+  outageSafe,
+  type ValueSource,
+} from "./eligibility.ts";
+export {
   type AccessGrants,
   type AuthorshipProof,
   type CapabilityId,
