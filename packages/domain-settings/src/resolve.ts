@@ -483,6 +483,15 @@ export function resolve(inputs: ResolutionInputs): Result<Resolved, readonly Set
   badIn(pack.activeWorkType === undefined || okWt(pack.activeWorkType), "active_work_type");
   badIn(pack.activeRole === undefined || C.validateRoleDefinition(pack.activeRole), "active_role");
   badIn(pack.activeStage === undefined || C.validateStageBinding(pack.activeStage), "active_stage");
+  badIn(
+    pack.decisionThresholds === undefined ||
+      C.validateSettingsPatchForProject({ "decide.thresholds.{kind}": pack.decisionThresholds }),
+    "decisionThresholds",
+  );
+  badIn(
+    pack.bindings === undefined || C.validateSettingsPatchForProject({ "project.bindings.{role}": pack.bindings }),
+    "pack_bindings",
+  );
   badIn(C.validateSettingsPatchForProject({ "project.boundary": boundary }), "projectBoundary");
   badIn(
     allOk(inputs.requiredRoles, (r) => typeof r === "string" && r !== ""),
@@ -624,7 +633,7 @@ export function resolve(inputs: ResolutionInputs): Result<Resolved, readonly Set
       ...layers.filter((l) => Object.hasOwn(l.values, k)).map((l) => layerC(l, l.values[k], k)),
     ];
     cs.sort((a, b) => C.SETTINGS_LAYERS.indexOf(a.layer) - C.SETTINGS_LAYERS.indexOf(b.layer));
-    const list = sortSet(cs.flatMap((c) => c.value as readonly string[]));
+    const list = sortSet(cs.flatMap((c) => (isStrs(c.value) ? c.value : [])));
     rec(k, keep ? list.filter(keep) : list, cs.at(-1) ?? seed, cs);
   };
 
@@ -881,6 +890,9 @@ export function diff(before: Resolved, after: Resolved): readonly KeyChange[] {
 }
 
 export function explain(resolved: Resolved, path: KeyPath): Explanation {
+  if (!isPlainObject(path) || typeof path.key !== "string" || !Object.hasOwn(C.settingsKeyMeta, path.key)) {
+    throw new TypeError("unknown settings key");
+  }
   const { key } = path;
   const meta: C.SettingsKeyMeta = C.settingsKeyMeta[key];
   const apply: Explanation["apply"] =

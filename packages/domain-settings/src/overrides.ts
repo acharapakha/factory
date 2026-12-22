@@ -95,7 +95,12 @@ export function validatePackOverrides(
       bad(p, "work-edges", eid);
     else if (wt === entry.definition.typeId) caps.set(eid, cap);
   }
-  if (conflicts.length === 0 && !C.validateSettingsPatch(ov)) return fail("/", "settings-schema", "patch");
+  const restPatch = {
+    ...ov,
+    ...(rawCaps !== undefined ? { "work_type.{id}.loop_caps.{edge}": {} } : {}),
+    ...(rawMax !== undefined ? { "limits.max_transitions": 1 } : {}),
+  };
+  if (!C.validateSettingsPatch(restPatch)) return fail("/", "settings-schema", "patch");
   if (
     !sameSet(
       entry.stageBindings.map((s) => s.stageId),
@@ -140,9 +145,10 @@ export function validatePackOverrides(
     });
     if (!bc.ok) bad("/project.bindings.{role}", bc.error.code, bc.error.code);
   }
-  const edges = entry.definition.edges.map((e) =>
-    caps.has(e.edgeId) ? { ...clonePlain(e), cap: caps.get(e.edgeId) as number } : clonePlain(e),
-  );
+  const edges = entry.definition.edges.map((e) => {
+    const cap = caps.get(e.edgeId);
+    return cap !== undefined ? { ...clonePlain(e), cap } : clonePlain(e);
+  });
   const limits = { ...clonePlain(entry.definition.limits), ...(isPos(rawMax) ? { maxTransitions: rawMax } : {}) };
   const out: C.WorkTypePackEntry = {
     ...clonePlain(entry),

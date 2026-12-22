@@ -256,7 +256,12 @@ export function enabledHostProviders(host: unknown): ReadonlySet<ProviderId> | u
 }
 
 function provSet(chain: readonly string[], profs: ModelProfileMap): ReadonlySet<ProviderId> {
-  return new Set(chain.flatMap((id) => (own(profs, id) ? [(own(profs, id) as ModelProfileMap[string]).provider] : [])));
+  const out = new Set<ProviderId>();
+  for (const id of chain) {
+    const p = own(profs, id);
+    if (p) out.add(p.provider);
+  }
+  return out;
 }
 
 function diversityOk(
