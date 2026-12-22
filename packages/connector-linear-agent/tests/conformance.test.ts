@@ -38,6 +38,11 @@ describe("work-source conformance: linear-agent", () => {
     }
   }
 
+  // Why: a gap stops its case early, and what comes after it (paging, overlap, faults, scope) would go unchecked.
+  for (const { name, run } of workSourceCases((canaries) => openFake(canaries, true))) {
+    if (GAPS.some((gap) => name.startsWith(gap.name))) test(`with the missing facts filled in: ${name}`, run);
+  }
+
   // Why: a renamed case would silently drop out of the list of gaps.
   test("every known gap names one case of the suite", () => {
     const names = workSourceCases(openFake).map(({ name }) => name);

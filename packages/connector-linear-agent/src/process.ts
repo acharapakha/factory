@@ -1,14 +1,15 @@
-// Runs the headless agent: one process per call, no shell, nothing inherited, always bounded.
+// Runs the headless agent: one process group per call, no shell, nothing inherited, always bounded.
 
-import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { spawn } from "node:child_process";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 export interface AgentCommand {
   readonly file: string;
   readonly args: readonly string[];
   readonly env: Readonly<Record<string, string>>;
+  /** A new empty folder, so no project file can reach the agent. */
+  readonly cwd: string;
   readonly input: string;
   readonly timeoutMs: number;
   readonly maxBytes: number;
@@ -22,7 +23,7 @@ export interface AgentReply {
   readonly stopped?: "timeout" | "output_limit" | "aborted";
 }
 
-/** Runs one command to its end. It must stop on the signal and resolve only after the process is gone. */
+/** Runs one command to its end. It must stop on the signal and resolve only after every process of it is gone. */
 export type AgentProcess = (command: AgentCommand) => Promise<AgentReply>;
 
 /** The agent finds its own login through the home folder and user name. Nothing else is passed on. */
@@ -37,38 +38,49 @@ export const agentEnv = (): Readonly<Record<string, string>> => ({
   ENABLE_TOOL_SEARCH: "true",
 });
 
-const execute = (command: AgentCommand, cwd: string): Promise<AgentReply> =>
-  new Promise((resolve) => {
-    const { file, args, env, input, timeoutMs, maxBytes, signal } = command;
-    if (signal.aborted) return resolve({ code: null, stdout: "", stopped: "aborted" });
-    const child = execFile(
-      file,
-      [...args],
-      { cwd, env: { ...env }, timeout: timeoutMs, maxBuffer: maxBytes, killSignal: "SIGKILL", encoding: "utf8" },
-      (error, stdout) => {
-        signal.removeEventListener("abort", stop);
-        if (error === null) return resolve({ code: 0, stdout });
-        if (signal.aborted) return resolve({ code: null, stdout: "", stopped: "aborted" });
-        if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-          return resolve({ code: null, stdout: "", stopped: "output_limit" });
-        }
-        if (error.killed === true) return resolve({ code: null, stdout: "", stopped: "timeout" });
-        resolve({ code: typeof error.code === "number" ? error.code : null, stdout });
-      },
-    );
-    const stop = () => child.kill("SIGKILL");
-    signal.addEventListener("abort", stop, { once: true });
-    // The agent may exit before it reads its input; the exit code reports that.
-    child.stdin?.on("error", () => {});
-    child.stdin?.end(input);
-  });
-
-/** Starts in a new empty folder, so no project file can reach the agent. */
-export const runAgentProcess: AgentProcess = async (command) => {
-  const cwd = await mkdtemp(join(tmpdir(), "linear-agent-"));
+/** Kills what is left of a process group. Returns false when nothing was left. */
+function killGroup(pid: number | undefined): boolean {
+  if (pid === undefined) return false;
   try {
-    return await execute(command, cwd);
-  } finally {
-    await rm(cwd, { recursive: true, force: true }).catch(() => {});
+    return process.kill(-pid, "SIGKILL");
+  } catch {
+    return false;
   }
+}
+
+export const runAgentProcess: AgentProcess = async (command) => {
+  const { file, args, env, cwd, input, timeoutMs, maxBytes, signal } = command;
+  if (signal.aborted) return { code: null, stdout: "", stopped: "aborted" };
+  const child = spawn(file, [...args], { cwd, env: { ...env }, detached: true, stdio: ["pipe", "pipe", "ignore"] });
+  let stopped: AgentReply["stopped"];
+  const stop = (why: NonNullable<AgentReply["stopped"]>) => {
+    stopped ??= why;
+    killGroup(child.pid);
+  };
+  const abort = () => stop("aborted");
+  signal.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(() => stop("timeout"), timeoutMs);
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  child.stdout.on("data", (chunk: Buffer) => {
+    bytes += chunk.length;
+    if (bytes > maxBytes) stop("output_limit");
+    else chunks.push(chunk);
+  });
+  // The agent may exit before it reads its input; the exit code reports that.
+  child.stdin.on("error", () => {});
+  child.stdin.end(input);
+
+  const code = await new Promise<number | null>((resolve) => {
+    child.once("error", () => resolve(null));
+    // A process left behind could hold the output open, so it ends with its leader.
+    child.once("exit", () => killGroup(child.pid));
+    child.once("close", resolve);
+  });
+  clearTimeout(timer);
+  signal.removeEventListener("abort", abort);
+  while (killGroup(child.pid)) await sleep(5);
+  return stopped === undefined
+    ? { code, stdout: Buffer.concat(chunks).toString("utf8") }
+    : { code: null, stdout: "", stopped };
 };

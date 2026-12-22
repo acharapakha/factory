@@ -14,6 +14,8 @@ export const invalid = (field: string, reason: string) => new Fault({ kind: "inv
 export const unsupported = (capability: string, reason: string) =>
   new Fault({ kind: "unsupported", capability, reason });
 
+export const notFound = (resource: "issue" | "team", id: string) => new Fault({ kind: "not_found", resource, id });
+
 export async function attempt<T>(work: () => Promise<T>): Promise<WorkSourceResult<T>> {
   try {
     return { ok: true, value: await work() };

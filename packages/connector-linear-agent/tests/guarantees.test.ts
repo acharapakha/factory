@@ -1,0 +1,304 @@
+// What must hold even when the agent, Linear or the caller does something else than expected.
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import type {
+  WorkSource,
+  WorkSourceContentLabels,
+  WorkSourceEffectClass,
+  WorkSourceRenderDestination,
+  WorkSourceRenderPayload,
+  WorkSourceResult,
+} from "@acharapakha/factory-ports/work-source";
+import { linearAgentWorkSource } from "../src/index.ts";
+import { agentOptions, FakeLinear, type Json, TEAM, WRITE_TOOLS } from "./fake-agent.ts";
+
+const TEAM_2 = "7ea00000-0000-4000-8000-000000000002";
+const OUTSIDE = "7ea00000-0000-4000-8000-000000000003";
+const CLEAN = { untrusted: false, sensitive: false };
+const GUARDED = { untrusted: true, sensitive: true };
+const EFFECTS: Readonly<Record<WorkSourceRenderPayload["kind"], WorkSourceEffectClass>> = {
+  create_issue: "work_source_create_issue",
+  update_issue: "work_source_update_issue",
+  update_status: "work_source_update_status",
+  comment: "work_source_comment",
+  create_relation: "work_source_create_relation",
+};
+
+function open() {
+  const fake = new FakeLinear();
+  const source = linearAgentWorkSource(agentOptions(fake));
+  const issue = fake.addIssue({ teamId: TEAM, title: "Ticket", description: "Text" });
+  const comment = (body = "Note", markerKey = "k"): WorkSourceRenderPayload => {
+    return { kind: "comment", issueId: issue.id, body, markerKey };
+  };
+  return { fake, source, issue, comment };
+}
+const render = (
+  source: WorkSource,
+  payload: WorkSourceRenderPayload,
+  labels: WorkSourceContentLabels = CLEAN,
+  more: Partial<WorkSourceRenderDestination> = {},
+) => {
+  const targetRef = payload.kind === "create_issue" ? payload.teamId : payload.issueId;
+  return source.render({ effectClass: EFFECTS[payload.kind], targetRef, ...more }, payload, labels);
+};
+function value<T>(result: WorkSourceResult<T>): T {
+  assert.ok(result.ok, JSON.stringify(result));
+  return result.value;
+}
+const errorKind = (result: WorkSourceResult<unknown>) => (result.ok ? "success" : result.error.kind);
+const isWrite = (tool: string) => WRITE_TOOLS.includes(tool);
+const rewrite = (answer: Json, from: string, to: string): Json => JSON.parse(JSON.stringify(answer).replace(from, to));
+
+describe("the gate in front of every call", () => {
+  // Why: ticket text can talk the agent into a second or another write, and finding that out afterwards is too late.
+  test("a repeated or changed write never reaches Linear", async () => {
+    const repeated = open();
+    repeated.fake.attempts = (given) => (isWrite(given.tool) ? [given, given] : [given]);
+    const rendered = value(render(repeated.source, repeated.comment()));
+    await repeated.source.createComment({ rendered });
+    assert.equal(repeated.issue.comments.length, 1);
+
+    const { fake, source, issue } = open();
+    const other = fake.addIssue({ teamId: TEAM, title: "Other" });
+    const to = `${TEAM.slice(-2)}-started`;
+    const args = { issue: { id: other.id }, state: { id: to } };
+    fake.attempts = (given) => (isWrite(given.tool) ? [{ tool: given.tool, args }] : [given]);
+    assert.equal(errorKind(await source.updateIssueStatus({ issueId: issue.id, stateId: to })), "ambiguous_uncertain");
+    assert.notEqual(other.stateId, to);
+  });
+
+  // Why: a Claude Code that ignores the hook would write without any check.
+  test("nothing is written when the gate did not run for the read before it", async () => {
+    const { fake, source, comment } = open();
+    const ungated = linearAgentWorkSource({
+      ...agentOptions(fake),
+      run: (command) =>
+        fake.run({ ...command, args: command.args.map((arg) => (arg.includes("PreToolUse") ? "{}" : arg)) }),
+    });
+    const rendered = value(render(source, comment()));
+    assert.equal(errorKind(await ungated.createComment({ rendered })), "unavailable");
+    assert.equal(fake.mutations, 0);
+  });
+
+  // Why: Claude Code obeys only the exit code of the real script.
+  test("the script passes the exact call once, in any key order, and refuses all else", async () => {
+    const { fake, source, issue } = open();
+    value(await source.getIssue({ kind: "id", id: issue.id }));
+    const [sent] = fake.commands;
+    assert.ok(sent !== undefined);
+    const settings = JSON.parse(sent.args[sent.args.indexOf("--settings") + 1] ?? "");
+    const { command, args } = settings.hooks.PreToolUse[0].hooks[0];
+    const [script, name, digest] = args;
+    const given = JSON.parse(sent.input.split("\n")[1] ?? "");
+    const dir = mkdtempSync(join(tmpdir(), "gate-"));
+    const once = join(dir, "called");
+    const status = (input: string) => spawnSync(command, [script, name, digest, once], { input }).status;
+    const call = (tool_name: string, tool_input: unknown) => JSON.stringify({ tool_name, tool_input });
+    try {
+      assert.equal(status("no JSON"), 2);
+      assert.equal(status(call(`${name}s`, given)), 2);
+      assert.equal(status(call(name, { ...given, more: 1 })), 2);
+      assert.equal(status(call("ToolSearch", { query: "x" })), 0);
+      assert.equal(existsSync(once), false);
+      assert.equal(status(call(name, Object.fromEntries(Object.entries(given).toReversed()))), 0);
+      assert.equal(status(call(name, given)), 2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("what a write may rely on", () => {
+  // Why: the caller's object can change while the first look is under way, after its bytes were approved.
+  test("the approved text is written, whatever happens to the caller's object", async () => {
+    const { source, issue, comment } = open();
+    const rendered = value(render(source, comment("Approved")));
+    const pending = source.createComment({ rendered });
+    Object.assign(rendered.renderedFields, { body: "Changed\n\n<!-- factory:key=k -->" });
+    value(await pending);
+    assert.equal(issue.comments[0]?.body, "Approved\n\n<!-- factory:key=k -->");
+  });
+
+  // Why: an extra field would travel under an approval for something else, like a status change in a title edit.
+  test("a field that the operation does not have is refused", () => {
+    const { source, issue } = open();
+    const payload = { kind: "update_issue", issueId: issue.id, title: "Next", stateId: "01-completed" } as const;
+    assert.equal(errorKind(render(source, payload)), "invalid_input");
+  });
+
+  // Why: two callers that both see nothing both write.
+  test("equal requests at the same time write once", async () => {
+    const { fake, source, issue, comment } = open();
+    const note = value(render(source, comment()));
+    const create = { kind: "create_issue", teamId: TEAM, title: "New", description: "", markerKey: "n" } as const;
+    const ticket = value(render(source, create));
+    const notes = await Promise.all([
+      source.createComment({ rendered: note }),
+      source.createComment({ rendered: note }),
+    ]);
+    assert.deepEqual(notes.map(errorKind), ["success", "success"]);
+    assert.equal(issue.comments.length, 1);
+    const tickets = await Promise.all([
+      source.createIssue({ rendered: ticket }),
+      source.createIssue({ rendered: ticket }),
+    ]);
+    assert.deepEqual(tickets.map(errorKind), ["success", "success"]);
+    assert.equal(fake.issues.size, 2);
+
+    // Opposite edges between the same tickets also exclude each other.
+    const [other] = [...fake.issues.values()].slice(-1);
+    assert.ok(other !== undefined);
+    const edges = await Promise.all([
+      source.createBlockingRelation({ issueId: issue.id, relatedIssueId: other.id }),
+      source.createBlockingRelation({ issueId: other.id, relatedIssueId: issue.id }),
+    ]);
+    assert.deepEqual(edges.map(errorKind), ["success", "conflict"]);
+    assert.equal(fake.relations.length, 1);
+  });
+
+  // Why: a page that leaves the marked comment out reads as "not written yet", and the write is repeated.
+  test("an incomplete or repeated page stops the write before it is sent", async () => {
+    for (const change of [
+      (items: Json[]) => items.slice(1),
+      (items: Json[]) => [...items.slice(1), ...items.slice(1, 2)],
+    ]) {
+      const { fake, source, issue, comment } = open();
+      fake.addComment(issue.id, "Note\n\n<!-- factory:key=k -->");
+      fake.addComment(issue.id, "Another");
+      fake.tamper = ({ answer }) => {
+        const copy = JSON.parse(JSON.stringify(answer));
+        for (const entity of copy.entities ?? []) entity.comments.items = change(entity.comments.items);
+        return { answer: copy };
+      };
+      const rendered = value(render(source, comment()));
+      assert.equal(errorKind(await source.createComment({ rendered })), "ambiguous_uncertain");
+      assert.equal(fake.mutations, 0);
+    }
+  });
+
+  // Why: an equal ticket in another team is not the one that was asked for.
+  test("a ticket of another team neither satisfies a create nor matches a probe", async () => {
+    const { fake, source } = open();
+    const text = "Text\n\n<!-- factory:key=k -->";
+    const foreign = fake.addIssue({ teamId: TEAM_2, title: "New", description: text });
+    const payload = { kind: "create_issue", teamId: TEAM, title: "New", description: "Text", markerKey: "k" } as const;
+    const expectedRendered = value(render(source, payload));
+    const mapped = await source.probe({ kind: "issue", mappedExternalId: foreign.id, expectedRendered });
+    assert.equal(value(mapped).variant, "present_conflicting");
+    fake.ignoreTeams = true;
+    const receipt = value(await source.createIssue({ rendered: expectedRendered }));
+    assert.equal(receipt.teamId, TEAM);
+    assert.notEqual(receipt.issueId, foreign.id);
+  });
+
+  // Why: Linear naming another object, or nothing readable, contradicts what the second look seems to confirm.
+  test("an answer to the write that names something else is ambiguous", async () => {
+    const changes: ((answer: Json, id: string) => Json)[] = [
+      (answer, id) => rewrite(answer, id, "15500000-0000-4000-8000-999999999999"),
+      () => ({ id: "other" }),
+      () => "Output saved to a file.",
+    ];
+    for (const change of changes) {
+      const { fake, source, issue, comment } = open();
+      fake.tamper = ({ tool, answer }) => (isWrite(tool) ? { answer: change(answer, issue.id) } : {});
+      const rendered = value(render(source, comment()));
+      assert.equal(errorKind(await source.createComment({ rendered })), "ambiguous_uncertain");
+      const stateId = `${TEAM.slice(-2)}-started`;
+      assert.equal(errorKind(await source.updateIssueStatus({ issueId: issue.id, stateId })), "ambiguous_uncertain");
+    }
+  });
+
+  // Why: a dependency that also runs the other way, or that leaves the project, is not the dependency that was asked for.
+  test("a relation matches only alone, between two different tickets of the allowed teams", async () => {
+    const { fake, source, issue } = open();
+    const other = fake.addIssue({ teamId: TEAM, title: "Other" });
+    const outside = fake.addIssue({ teamId: OUTSIDE, title: "Outside" });
+    const probe = (relatedIssueId: string) =>
+      source.probe({ kind: "blocking_relation", issueId: issue.id, relatedIssueId });
+    fake.relations.push({ source: issue.id, target: other.id, type: "blocks" });
+    fake.relations.push({ source: issue.id, target: outside.id, type: "blocks" });
+    assert.equal(value(await probe(other.id)).variant, "present_matching");
+    assert.equal(errorKind(await probe(outside.id)), "not_found");
+    assert.equal(errorKind(await probe(issue.id)), "invalid_input");
+    fake.relations.push({ source: other.id, target: issue.id, type: "blocks" });
+    assert.equal(value(await probe(other.id)).variant, "present_conflicting");
+    const again = await source.createBlockingRelation({ issueId: issue.id, relatedIssueId: other.id });
+    assert.equal(errorKind(again), "conflict");
+  });
+});
+
+describe("how text is judged", () => {
+  const PLAIN = { allowPlainFallback: true, allowedLinkHosts: ["ok.example"] };
+  const bodyOf = (result: ReturnType<typeof render>) => {
+    const { renderedFields } = value(result);
+    return renderedFields.kind === "comment" ? renderedFields.body : assert.fail();
+  };
+
+  // Why: untrusted text beside secrets can carry them out in an address that Linear loads or a person clicks.
+  test("guarded text with anything but plain Markdown and allowed links is refused", () => {
+    const { source, comment } = open();
+    const strict = { allowedLinkHosts: ["ok.example"] };
+    for (const text of [
+      "![a [b]](//outside.example/secret)",
+      "[a [b]](//outside.example/secret)",
+      "[![x](https://outside.example/p.png)](https://ok.example/)",
+      "[x][ref]\n\n[ref]: https://outside.example/",
+      "[x](https://ok.example.outside.example/)",
+      "[x](https://ok.example\\@outside.example/)",
+      "| a |\n| - |\n| https://outside.example |",
+      "www.outside.example",
+      "a <b>bold</b> word",
+      "<<img src=x",
+      "a \u0000 b",
+    ]) {
+      assert.equal(errorKind(render(source, comment(text), GUARDED, strict)), "unsafe_content", text);
+    }
+    const fine = "# Plan\n\n- **one** [doc](https://ok.example/doc)\n- `a.b` and https://ok.example/x, 1 < 2";
+    assert.equal(bodyOf(render(source, comment(fine), GUARDED, strict)), `${fine}\n\n<!-- factory:key=k -->`);
+  });
+
+  // Why: the plain text is still Markdown for Linear, and removing a tag can join the halves of a marker.
+  test("the plain form keeps the words, and is refused if they form a marker or an address", () => {
+    const { source, comment } = open();
+    const plain = (text: string) => render(source, comment(text), GUARDED, PLAIN);
+    assert.equal(
+      bodyOf(
+        plain("See **this** ![i](https://out.example/p) [doc](https://ok.example/d) and [bad](https://out.example/)"),
+      ),
+      "See this  doc (https://ok.example/d) and bad\n\n[factory:key=k]",
+    );
+    assert.equal(errorKind(plain("[factory:ke<b></b>y=other]")), "unsafe_content");
+    assert.equal(errorKind(plain("<b></b>irc://out.example/x")), "unsafe_content");
+  });
+
+  // Why: taking Linear's spelling for a change makes every write ambiguous; taking a change for spelling hides it.
+  test("only spelling is ignored when texts are compared", async () => {
+    const update = async (before: string, description: string) => {
+      const { fake, source, issue } = open();
+      issue.description = before;
+      const rendered = value(render(source, { kind: "update_issue", issueId: issue.id, description }));
+      assert.equal(errorKind(await source.updateIssue({ rendered })), "success");
+      return fake.mutations;
+    };
+    assert.equal(await update("a \\[b\\]\n\n- one\n- two", "a [b]\n* one\n* two"), 0);
+    assert.equal(await update("Use `a.b`", "Use `a\\.b`"), 1);
+    assert.equal(await update("```\na\n\nb\n```", "```\na\nb\n```"), 1);
+    assert.equal(await update("[a](https://x.example/1)", "[a](https://x.example/2)"), 1);
+    assert.equal(await update("![a](https://x.example/1)", "![a](https://x.example/2)"), 1);
+  });
+
+  // Why: an unknown name comes from outside, and errors go into logs.
+  test("an unexpected field is reported without its name", async () => {
+    const { fake, source, issue } = open();
+    fake.tamper = ({ answer }) => ({ answer: rewrite(answer, '"trashed"', '"user@example.test":1,"trashed"') });
+    const result = await source.getIssue({ kind: "id", id: issue.id });
+    assert.equal(errorKind(result), "malformed_payload");
+    assert.ok(!JSON.stringify(result).includes("example.test"));
+  });
+});

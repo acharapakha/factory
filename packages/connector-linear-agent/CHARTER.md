@@ -5,7 +5,12 @@ purpose: Reads and updates Linear tickets through a short-lived headless agent t
 owner: core
 implements_port: work-source
 imports: [ports/work-source]
-external: []
+external:
+  - {
+      name: marked,
+      verdict: direct,
+      reason: "Markdown parser that decides what a ticket text holds and whether two texts say the same",
+    }
 ---
 
 # connector-linear-agent (module)
@@ -14,32 +19,38 @@ Implements the `work-source` port without a Linear app or key. Each call starts 
 
 ## Boundary
 
-- **Owns:** the agent's command line and environment, the check of its event stream, strict decoding of Linear's tool results, the limits to one workspace and its teams, and the confirmation of writes.
+- **Owns:** the agent's command line and environment, the gate in front of its calls, the check of its event stream, strict decoding of Linear's tool results, the limits to one workspace and its teams, and the confirmation of writes.
 - **Does not own:** any login. It never reads, stores or passes a token. The agent finds its own login through the home folder.
-- **May import:** its own port and Node's built-in modules.
+- **May import:** its own port, `marked` and Node's built-in modules.
 
 ## Interface
 
 - `linearAgentWorkSource(options)` returns a `WorkSource` with `dispose()`, which kills running agents and waits for them.
   - `organization` is the workspace ID and its name in Linear's web addresses. Every ticket must carry that name in its address. `health()` also checks the ID.
   - `agent` names the Claude Code executable and the plugin that carries the Linear integration: its folder, its name and the name of the server in it. A Linear integration that is not in a plugin is not supported yet.
-  - `run` is the test seam for the process. The default uses `execFile` without a shell.
+  - `run` is the test seam for the process. The default starts a process group without a shell, and ends the whole group on a deadline, too much output or `dispose()`.
 
 ## What the agent can do
 
-- It starts in a new empty folder, with a fixed environment and without settings files, hooks, skills, project instructions or other integrations. Its only built-in tool loads tool descriptions.
+- It starts in a new empty folder, with a fixed environment and without settings files, skills, project instructions or other integrations. Its only built-in tool loads tool descriptions.
 - Each process may use exactly one Linear tool. Everything else is denied without a prompt. A write process has one write tool and no read tool. The process that confirms the write has one read tool.
+- **The gate** (`src/gate.ts`) checks every call before it runs. It is a Claude Code hook that is passed only to this process. It knows the tool's name and a digest of the exact arguments. The first exact call creates a file in the call's own folder and passes. A second call, another tool or a changed argument is refused, and so is every call when the gate itself fails.
+- A call whose gate did not run is a failure. A read goes before every write, so a Claude Code version without this kind of hook never gets to write. It needs 2.1.295 or later.
 - The task is fixed text and one line of JSON on stdin.
-- The connector uses the tool's own result from the event stream, never the model's words. It fails if the agent called another tool, called twice, changed the arguments, or if the result has a wrong, extra, missing or cut field.
-- This check runs after the call. A write tool can change any ticket the login can change, so an agent misled by the text it writes could change another ticket. The result is then `ambiguous_uncertain`, never a success.
+- The connector uses the tool's own result from the event stream, never the model's words. The stream must hold one start, one exact call, its result and one successful end, in that order. A result with a wrong, extra, missing or cut field, or a page that does not match its own counts, is a failure.
+- Hooks inside the named plugin cannot be switched off. If one starts during a session, the call fails; another `PreToolUse` hook is not noticed. Name only a plugin that you trust.
 
 ## Writes
 
 Look, write once, look again in a separate process. If the wanted state is already there, nothing is sent. Anything unclear after the write is `ambiguous_uncertain`, and the write is not repeated. `probe` finds out what happened.
 
+- Writes to the same ticket, or with the same target and marker, wait for each other inside one connector. Two processes do not see each other: there the factory's own effect record prevents a second dispatch.
 - A new ticket or comment needs a marker, or a lost one could not be found again.
-- Texts are compared after removing the differences Linear makes in Markdown: escapes, list signs and empty lines.
-- No real write has been made yet. Whether Linear keeps the hidden Markdown marker is unknown. If it does not, creating with it stays ambiguous; the `plain` format uses a visible marker.
+- Linear's answer to the write must name the object that the second look finds.
+- Texts are compared as parsed Markdown, so escapes, list signs and empty lines do not count, and code does.
+- Linear keeps the hidden marker of a comment unchanged, on its own last line. For descriptions this is not proven yet. If Linear changed it there, creating a ticket would stay ambiguous; the `plain` format uses a visible marker.
+- This connector has not made a real write yet.
+- Text that is both untrusted and sensitive is refused if it holds HTML, an image, a link outside the allowed hosts, or anything that the parser and Linear might read differently. With the plain fallback only its words are kept.
 
 ## What it cannot give
 
@@ -49,7 +60,17 @@ Look, write once, look again in a separate process. If the wanted state is alrea
 - **A person's login.** Linear shows the factory's changes as the owner's. `health()` reports `service`, because the port has no word for a person.
 - **No relation IDs.** The ID is made from the two tickets and the type.
 
-Three cases of the port's conformance suite need these facts and cannot pass: live facts, authorship and polling. The tests name them and the check each stops at.
+### Known limits in the port's conformance suite
+
+Three cases cannot pass, because they need facts that Linear's agent tools do not return:
+
+| Case                | Missing fact                                                        |
+| ------------------- | ------------------------------------------------------------------- |
+| Live facts          | The webhooks and integrations of a team                             |
+| Authorship evidence | Whether a comment was edited, who made each change, on whose behalf |
+| Polling windows     | The same facts about authors, on polled tickets and comments        |
+
+The tests pin the check where each case stops. They also run each case with only these facts filled in, so everything else in it is checked.
 
 ## Cost
 
@@ -57,11 +78,11 @@ Measured on 2026-12-22 with Claude Code 2.1.356 and the `haiku` model. Each numb
 
 | Call            | Time | Tokens in (cached) | Tokens out | List price |
 | --------------- | ---- | ------------------ | ---------- | ---------- |
-| Read one ticket | 5 s  | 29,000 (18,000)    | 620        | $0.003     |
-| List 10 tickets | 5 s  | 39,000 (19,000)    | 750        | $0.005     |
+| Read one ticket | 7 s  | 30,000 (19,000)    | 620        | $0.003     |
+| List 10 tickets | 7 s  | 39,000 (19,000)    | 750        | $0.004     |
 
-A write takes three processes, about 15 s. Its text is also written out by the model, so a long text costs that many more output tokens. A process stops at 60 s, 4 MB of output or $0.25.
+A write takes three processes, about 20 s. Its text is also written out by the model, so a long text costs that many more output tokens. A process stops at 60 s, 4 MB of output or $0.25.
 
 ## State
 
-None between calls. Running processes are held until they end. If the host is killed, a running agent finishes its one call on its own.
+None between calls, except which writes wait for each other. Running processes are held until they end. If the host is killed, a running agent finishes its one call on its own.

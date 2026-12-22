@@ -1,6 +1,17 @@
 // A fake agent process in front of a synthetic Linear. It answers in the agent's real stream format, and it
 // returns only fields that the real Linear tools return: no history authors, edit times or integrations.
 
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import type {
+  ObjectAuthorshipEvidence,
+  UnattributedAuthorshipReason,
+  WorkSource,
+  WorkSourceComment,
+  WorkSourceIntegrationSnapshot,
+  WorkSourceIssue,
+} from "@acharapakha/factory-ports/work-source";
 import type {
   ConformanceSeedAuthor,
   ConformanceWorkSource,
@@ -43,8 +54,14 @@ export interface Exchange {
   calledArgs: Json;
   /** What the tool returned, before it is put in the stream. */
   answer: Json;
-  events: Json[];
+  /** Changes the finished stream. */
+  events: (stream: readonly Json[]) => readonly Json[];
   reply: AgentReply | null;
+}
+
+export interface Call {
+  readonly tool: string;
+  readonly args: Json;
 }
 
 /** Returns the parts of an exchange to replace before it is sent back. */
@@ -101,6 +118,10 @@ export class FakeLinear {
   tamper: Tamper = () => ({});
   /** Lets a test change what Linear stores, as its own formatting does. */
   store = (written: string) => written;
+  /** Set to the calls the agent tries to make for one task. Each then goes through the real hook command. */
+  attempts: ((given: Call) => readonly Call[]) | null = null;
+  /** Makes lists return the tickets of every team, whatever the filter says. */
+  ignoreTeams = false;
   mutations = 0;
   clock = 1_700_000_000_000;
   #seq = 0;
@@ -237,7 +258,7 @@ export class FakeLinear {
         const after = filter.updatedAt === undefined ? 0 : Date.parse(text(obj(filter.updatedAt).$after));
         const contains = filter.description === undefined ? "" : text(obj(filter.description).$contains);
         const all = [...this.issues.values()]
-          .filter((issue) => teams.includes(issue.teamId) && issue.updatedAt >= after)
+          .filter((issue) => (this.ignoreTeams || teams.includes(issue.teamId)) && issue.updatedAt >= after)
           .filter((issue) => issue.description.toLowerCase().includes(contains.toLowerCase()))
           .filter((issue) => args.archiveMode === "all" || !issue.archived)
           .sort((a, b) => a.createdAt - b.createdAt);
@@ -255,17 +276,19 @@ export class FakeLinear {
           ...args,
           labels: [{ type: "add", ids: arr(args.labels).map((l) => obj(l).id ?? null) }],
         });
-        return { id: created.id, identifier: created.identifier };
+        return { issue: { id: created.id, title: created.title, identifier: created.identifier } };
       }
       case "UpdateIssue": {
         const issue = this.issues.get(text(obj(args.issue).id));
         if (issue === undefined) throw new Error("fake: no such issue");
         this.#apply(issue, args);
         issue.updatedAt = Math.max(this.tick(), issue.updatedAt + 10);
-        return { id: issue.id };
+        return { issue: { id: issue.id, title: issue.title, identifier: issue.identifier } };
       }
-      case "PostComment":
-        return { id: this.addComment(text(obj(args.target).id), this.store(text(args.body))) };
+      case "PostComment": {
+        const parent = { type: "Issue", id: text(obj(args.target).id) };
+        return { comment: { type: "Comment", id: this.addComment(parent.id, this.store(text(args.body))), parent } };
+      }
       default:
         throw new Error(`fake: unknown tool ${tool}`);
     }
@@ -314,8 +337,12 @@ export class FakeLinear {
     }
 
     const partial = this.fault === "partial_error";
-    const exchange: Exchange = { tool, calledArgs: args, answer: null, events: [], reply: null };
-    exchange.answer = partial ? { entities: [{}], issues: [{}] } : this.#tool(tool, obj(args));
+    const exchange: Exchange = { tool, calledArgs: args, answer: null, events: (all) => all, reply: null };
+    let refused = false;
+    for (const attempt of this.attempts?.({ tool, args }) ?? [{ tool, args }]) {
+      if (!passes(command, attempt, this.attempts !== null)) refused = true;
+      else exchange.answer = partial ? { entities: [{}], issues: [{}] } : this.#tool(attempt.tool, obj(attempt.args));
+    }
     if (write && this.fault === "post_commit_ambiguous") return { code: null, stdout: "" };
     Object.assign(exchange, this.tamper(exchange));
     const call = (id: string, name: string, input: Json): Json => ({
@@ -330,19 +357,34 @@ export class FakeLinear {
     return (
       exchange.reply ?? {
         code: 0,
-        stdout: stream([
-          init("connected"),
-          call("t0", "ToolSearch", { query: `select:${allowed}` }),
-          answer("t0", [{ type: "tool_reference", tool_name: allowed }]),
-          call("t1", TOOL_PREFIX + exchange.tool, exchange.calledArgs),
-          answer("t1", content, partial && write),
-          ...exchange.events,
-          { type: "assistant", message: { content: [{ type: "text", text: "done" }] } },
-          done(false),
-        ]),
+        stdout: stream(
+          exchange.events([
+            init("connected"),
+            call("t0", "ToolSearch", { query: `select:${allowed}` }),
+            answer("t0", [{ type: "tool_reference", tool_name: allowed }]),
+            call("t1", TOOL_PREFIX + exchange.tool, exchange.calledArgs),
+            answer("t1", content, refused || (partial && write)),
+            { type: "assistant", message: { content: [{ type: "text", text: "done" }] } },
+            done(false),
+          ]),
+        ),
       }
     );
   };
+}
+
+/** Runs the hook of the command as Claude Code does. Without `real`, it only leaves the trace of a passed call. */
+function passes(command: AgentCommand, { tool, args }: Call, real: boolean): boolean {
+  const settings = obj(JSON.parse(command.args[command.args.indexOf("--settings") + 1] ?? "{}"));
+  if (settings.hooks === undefined) return true;
+  const hook = obj(arr(obj(arr(obj(settings.hooks).PreToolUse)[0]).hooks)[0]);
+  const hookArgs = arr(hook.args).map(text);
+  if (real) {
+    const input = JSON.stringify({ tool_name: TOOL_PREFIX + tool, tool_input: args });
+    return spawnSync(text(hook.command), hookArgs, { input }).status === 0;
+  }
+  writeFileSync(hookArgs.at(-1) ?? "", "");
+  return true;
 }
 
 export const agentOptions = (fake: FakeLinear, more: Partial<LinearAgentOptions> = {}): LinearAgentOptions => ({
@@ -360,13 +402,64 @@ function creator(author: ConformanceSeedAuthor | undefined): Json {
   return { id: author.accountId, role: author.actorKind === "human" ? "user" : "app" };
 }
 
-/** Opens the connector for the port's conformance suite. */
-export async function openFake(canaries: WorkSourceSecretCanaries): Promise<ConformanceWorkSource> {
+/** What the suite seeded and Linear's agent tools do not return. */
+interface Missing {
+  readonly edited: Map<string, number | null>;
+  readonly reasons: Map<string, UnattributedAuthorshipReason>;
+  integrations: readonly WorkSourceIntegrationSnapshot[];
+}
+
+function reasonOf(author: ConformanceSeedAuthor | undefined, edited: boolean): UnattributedAuthorshipReason {
+  if (edited) return "comment_edited";
+  if (author?.groupedHistory === true) return "grouped_history";
+  if (author?.historyTruncated === true) return "history_truncated";
+  return author?.accountId === null ? "missing_actor" : "bot_or_delegated";
+}
+
+/** Adds the missing facts to the connector's answers, so that every other check of a known gap still runs. */
+function withMissing(source: WorkSource, missing: Missing): WorkSource {
+  const known = <T extends { readonly id: string; readonly authorship: ObjectAuthorshipEvidence }>(item: T): T => {
+    const unattributedReason = missing.reasons.get(item.id) ?? "bot_or_delegated";
+    const { connectorInstanceId, sourceObjectId, objectKind, sourceRevision } = item.authorship;
+    assert.equal(item.authorship.verdict, "unattributed");
+    const same = { connectorInstanceId, sourceObjectId, objectKind, sourceRevision };
+    return { ...item, authorship: { ...same, verdict: "unattributed", unattributedReason } };
+  };
+  const comment = (item: WorkSourceComment) => ({ ...known(item), editedAtMs: missing.edited.get(item.id) ?? null });
+  const issue = (item: WorkSourceIssue) => ({ ...known(item), comments: item.comments.map(comment) });
+  return {
+    ...source,
+    async getIssue(ref) {
+      const result = await source.getIssue(ref);
+      return result.ok ? { ok: true, value: issue(result.value) } : result;
+    },
+    async pollChanges(cursor) {
+      const result = await source.pollChanges(cursor);
+      if (!result.ok) return result;
+      const changes = result.value.changes.map((change) =>
+        change.kind === "issue"
+          ? { ...change, issue: issue(change.issue) }
+          : { ...change, comment: comment(change.comment) },
+      );
+      return { ok: true, value: { ...result.value, changes } };
+    },
+    async liveFacts(target) {
+      const result = await source.liveFacts(target);
+      if (!result.ok || result.value.audience === "unknown") return result;
+      assert.equal(result.value.integrations, "unknown");
+      return { ok: true, value: { ...result.value, integrations: missing.integrations } };
+    },
+  };
+}
+
+/** Opens the connector for the port's conformance suite, as it is or with the facts it cannot give. */
+export async function openFake(canaries: WorkSourceSecretCanaries, complete = false): Promise<ConformanceWorkSource> {
+  const missing: Missing = { edited: new Map(), reasons: new Map(), integrations: [] };
   const fake = new FakeLinear(`${canaries.accessToken} ${canaries.clientSecret}`);
   const source = linearAgentWorkSource(agentOptions(fake));
   const state = (category: string) => `${TEAM.slice(-2)}-${category}`;
   return {
-    source,
+    source: complete ? withMissing(source, missing) : source,
     instanceId: "linear-main",
     organizationId: ORG.id,
     otherOrganizationId: "0a000000-0000-4000-8000-000000000002",
@@ -398,9 +491,10 @@ export async function openFake(canaries: WorkSourceSecretCanaries): Promise<Conf
         ...(updatedAtMs !== undefined ? { updatedAt: updatedAtMs } : {}),
       });
       fake.clock = Math.max(fake.clock, issue.updatedAt);
+      missing.reasons.set(issue.id, reasonOf(author, false));
       return { id: issue.id, identifier: issue.identifier };
     },
-    async seedComment({ issueId, body, createdAtMs, updatedAtMs, author }) {
+    async seedComment({ issueId, body, createdAtMs, updatedAtMs, editedAtMs, author }) {
       const id = fake.addComment(issueId, body, {
         ...(createdAtMs !== undefined ? { createdAt: iso(createdAtMs) } : {}),
         ...(updatedAtMs !== undefined ? { updatedAt: iso(updatedAtMs) } : {}),
@@ -411,6 +505,8 @@ export async function openFake(canaries: WorkSourceSecretCanaries): Promise<Conf
         botActor: author?.via === undefined ? null : { id: null, name: author.via },
       });
       fake.clock = Math.max(fake.clock, updatedAtMs ?? 0);
+      missing.edited.set(id, editedAtMs ?? null);
+      missing.reasons.set(id, reasonOf(author, typeof editedAtMs === "number"));
       return { id };
     },
     async seedRelation({ issueId, relatedIssueId, type }) {
@@ -421,6 +517,7 @@ export async function openFake(canaries: WorkSourceSecretCanaries): Promise<Conf
       fake.states.get(teamId)?.push({ id: "st-odd", name: "Odd", stateType: rawCategory });
     },
     async setTeamLiveState(teamId, live) {
+      missing.integrations = live.integrations;
       // Linear's tools do not list webhooks or integrations, so the fake has nowhere to put them.
       fake.members.set(teamId, {
         private: live.visibility === "private",

@@ -256,6 +256,9 @@ importers:
       '@acharapakha/factory-ports':
         specifier: workspace:*
         version: link:../ports
+      marked:
+        specifier: 18.4.4
+        version: 18.4.4
 
   packages/connector-secrets-file:
     dependencies:

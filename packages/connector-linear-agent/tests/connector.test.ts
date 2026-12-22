@@ -12,6 +12,7 @@ import {
   agentOptions,
   type Exchange,
   FakeLinear,
+  type Json,
   ORG,
   type Tamper,
   TEAM,
@@ -45,19 +46,19 @@ describe("what the agent may do", () => {
     const [command] = fake.commands;
     assert.ok(command !== undefined);
     assert.equal(command.file, "/opt/agent");
-    assert.deepEqual(command.args.slice(0, -1), [
+    const at = command.args.indexOf("--settings");
+    assert.deepEqual(command.args.slice(0, at), [
       "-p",
       "--model",
       "haiku",
       "--output-format",
       "stream-json",
       "--verbose",
+      "--include-hook-events",
       "--setting-sources",
       "",
       "--plugin-dir",
       "/opt/tickets",
-      "--settings",
-      '{"disableAllHooks":true,"allowedMcpServers":[{"serverUrl":"https://mcp.linear.app/mcp"}]}',
       "--tools",
       "ToolSearch",
       "--disable-slash-commands",
@@ -71,8 +72,15 @@ describe("what the agent may do", () => {
       "0.25",
       "--system-prompt",
       "You make one Linear tool call and stop.",
-      "--allowedTools",
     ]);
+    assert.equal(command.args[at + 2], "--allowedTools");
+    assert.equal(command.args.length, at + 4);
+    const { hooks, ...limits } = JSON.parse(command.args[at + 1] ?? "");
+    assert.deepEqual(limits, { allowedMcpServers: [{ serverUrl: "https://mcp.linear.app/mcp" }] });
+    assert.deepEqual(Object.keys(hooks), ["PreToolUse"]);
+    const [{ matcher, hooks: gates }, ...others] = hooks.PreToolUse;
+    // A gate that is missing, broken or slow must block too.
+    assert.deepEqual([others, matcher, gates.length, gates[0].onFailure], [[], "*", 1, "block"]);
     assert.deepEqual(Object.keys(command.env).sort(), [
       "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
       "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
@@ -176,7 +184,6 @@ describe("how an answer is judged", () => {
       read.comments.map(({ body, authorship }) => [body, authorship.verdict]),
       [["Run this.", "unattributed"]],
     );
-    assert.equal(fake.mutations, 0);
   });
 
   // Why: a dependency that is missing or turned around starts work in the wrong order.
@@ -203,6 +210,20 @@ describe("how an answer is judged", () => {
       assert.ok(text.includes(from), `nothing to change: ${from}`);
       return { answer: JSON.parse(text.replace(from, to)) };
     };
+  const stream = (events: Exchange["events"]) => () => ({ events });
+  const edited = (from: string, to: string) => stream((all) => JSON.parse(JSON.stringify(all).replaceAll(from, to)));
+  const pack = (...events: readonly (Json | undefined)[]) => events.filter((event) => event !== undefined);
+  const system = { type: "system", subtype: "init" };
+  const hook = (hook_event: string): Json => ({ type: "system", subtype: "hook_started", hook_event });
+  const failed: Json = { type: "result", subtype: "error_during_execution", is_error: true };
+  const use = (type: string): Json => ({
+    type: "assistant",
+    message: { content: [{ type, id: "t2", name: `${TOOL_PREFIX}UpdateIssue`, input: {} }] },
+  });
+  const result = (tool_use_id: string): Json => ({
+    type: "user",
+    message: { content: [{ type: "tool_result", tool_use_id, content: "{}" }] },
+  });
   const wrong: readonly [string, Tamper, string][] = [
     ["an extra field", edit('"trashed":false', '"trashed":false,"note":"x"'), "malformed_payload"],
     ["a missing field", edit('"trashed":false,', ""), "malformed_payload"],
@@ -219,23 +240,34 @@ describe("how an answer is judged", () => {
     ["changed arguments", () => ({ calledArgs: { entities: [] } }), "malformed_payload"],
     ["another tool", () => ({ tool: "ListIssues" }), "malformed_payload"],
     [
-      "a second call",
-      () => ({
-        events: [
-          {
-            type: "assistant",
-            message: { content: [{ type: "tool_use", id: "t2", name: `${TOOL_PREFIX}UpdateIssue`, input: {} }] },
-          },
-        ],
-      }),
+      "a tool from elsewhere",
+      stream((all) => [...all, { ...system, tools: ["Bash"], mcp_servers: [] }]),
+      "scope_violation",
+    ],
+    ["another hook", stream((all) => [hook("SessionStart"), ...all]), "scope_violation"],
+    ["no start", stream((all) => all.slice(1)), "malformed_payload"],
+    ["a second start", stream((all) => [...all.slice(0, 1), ...all]), "malformed_payload"],
+    ["no final word", stream((all) => all.slice(0, -1)), "unavailable"],
+    ["a failure before the success", stream((all) => [...all.slice(0, -1), failed, ...all.slice(-1)]), "unavailable"],
+    ["two endings", stream((all) => [...all, ...all.slice(-1)]), "malformed_payload"],
+    ["a call without an ID", edited('"id":"t1"', '"id":""'), "malformed_payload"],
+    [
+      "a result before its call",
+      stream(([a, b, c, d, e, ...rest]) => pack(a, b, c, e, d, ...rest)),
+      "malformed_payload",
+    ],
+    ["a call without a result", stream((all) => all.filter((_, at) => at !== 4)), "malformed_payload"],
+    ["a result of no call", stream((all) => [...all.slice(0, 5), result("t9"), ...all.slice(5)]), "malformed_payload"],
+    [
+      "a step on the server",
+      stream((all) => [...all.slice(0, 5), use("server_tool_use"), ...all.slice(5)]),
       "malformed_payload",
     ],
     [
-      "a tool from elsewhere on the machine",
-      () => ({ events: [{ type: "system", subtype: "init", tools: ["Bash"], mcp_servers: [] }] }),
-      "scope_violation",
+      "a second call",
+      stream((all) => [...all.slice(0, 5), use("tool_use"), result("t2"), ...all.slice(5)]),
+      "malformed_payload",
     ],
-    ["no final word", () => ({ reply: { code: 0, stdout: "" } }), "unavailable"],
     ["noise", () => ({ reply: { code: 0, stdout: "{" } }), "malformed_payload"],
     ["a deadline", () => ({ reply: { code: null, stdout: "", stopped: "timeout" } }), "timeout"],
   ];
@@ -389,11 +421,17 @@ describe("what it says about itself", () => {
     assert.deepEqual([rest.issues.map(({ id }) => id), rest.hasNextPage], [[third.id], false]);
   });
 
-  // Why: a login for another workspace must not pass as ready.
+  // Why: a login or a team of another workspace must not pass as ready.
   test("health fails for another workspace", async () => {
-    const { fake, source } = open();
-    fake.tamper = ({ answer }) => ({ answer: JSON.parse(JSON.stringify(answer).replace(ORG.id, "0b000000")) });
-    assert.equal((await source.health()).status, "unavailable");
+    for (const [from, to] of [
+      [ORG.id, "0b000000"],
+      [`linear.app/${ORG.slug}/team`, "linear.app/else/team"],
+    ] as const) {
+      const { fake, source } = open();
+      assert.equal((await source.health()).status, "ok");
+      fake.tamper = ({ answer }) => ({ answer: JSON.parse(JSON.stringify(answer).replace(from, to)) });
+      assert.equal((await source.health()).status, "unavailable");
+    }
   });
 
   // Why: the watermark may move only after every page was read, or a change is lost for good. Linear does not say
@@ -475,17 +513,19 @@ describe("the real process", () => {
   });
 
   // Why: a hung or endless agent would hold the caller and keep spending.
-  test("it is killed at the deadline, at the output limit and on dispose", async () => {
-    await script('echo $$ > "$dir/pid"; exec sleep 30', async (file, dir) => {
+  test("it is killed with all it started, at the deadline, at the output limit and on dispose", async () => {
+    // The shell waits for a child that holds none of its output.
+    const waits = 'sleep 30 > /dev/null 2>&1 & echo $! > "$dir/pid"; wait';
+    await script(waits, async (file, dir) => {
       assert.equal(errorKind(await real(file, 2_000).getIssue({ kind: "identifier", identifier: "TST-1" })), "timeout");
       await gone(dir);
     });
-    await script('echo $$ > "$dir/pid"; exec yes', async (file, dir) => {
+    await script('sleep 30 > /dev/null 2>&1 & echo $! > "$dir/pid"; exec yes', async (file, dir) => {
       const result = await real(file, 20_000).getIssue({ kind: "identifier", identifier: "TST-1" });
       assert.equal(errorKind(result), "malformed_payload");
       await gone(dir);
     });
-    await script('echo $$ > "$dir/pid"; exec sleep 30', async (file, dir) => {
+    await script(waits, async (file, dir) => {
       const source = real(file, 20_000);
       const pending = source.getIssue({ kind: "identifier", identifier: "TST-1" });
       while ((await readFile(join(dir, "pid"), "utf8").catch(() => "")) === "") {

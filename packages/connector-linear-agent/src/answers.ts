@@ -1,8 +1,8 @@
 // Strict decoders for Linear's tool results. Every object must hold exactly the fields that were asked for.
 
 import { WORKFLOW_STATE_CATEGORIES, type WorkflowStateCategory } from "@acharapakha/factory-ports/work-source";
-import { isRecord } from "./agent.ts";
 import { malformed } from "./fault.ts";
+import { isRecord } from "./stream.ts";
 
 type Decode<T> = (value: unknown, at: string) => T;
 type Shape<S extends Record<string, Decode<unknown>>> = { readonly [K in keyof S]: ReturnType<S[K]> };
@@ -56,8 +56,8 @@ const object =
   <S extends Record<string, Decode<unknown>>>(shape: S): Decode<Shape<S>> =>
   (value, at) => {
     if (!isRecord(value)) throw wrong(at);
-    for (const key of Object.keys(value))
-      if (!Object.hasOwn(shape, key)) throw malformed(`unexpected field ${at}.${key}`);
+    // The unknown name comes from outside, so only the place is reported.
+    if (!Object.keys(value).every((key) => Object.hasOwn(shape, key))) throw malformed(`unexpected field in ${at}`);
     const decoded = Object.entries(shape).map(([key, decode]) => {
       if (!Object.hasOwn(value, key) && !("optional" in decode)) throw malformed(`missing field ${at}.${key}`);
       return [key, decode(value[key], `${at}.${key}`)];
@@ -66,13 +66,27 @@ const object =
   };
 
 const PAGE = object({ offset: count, count, totalCount: optional(count), hasMore: flag });
-const window = <T>(item: Decode<T>) => object({ page: PAGE, items: array(item) });
+/** A page must agree with itself: an item that is left out or given twice hides a change or a marker. */
+function checkPage(page: ReturnType<typeof PAGE>, items: readonly unknown[], at: string) {
+  const ids = items.flatMap((item) => (isRecord(item) && typeof item.id === "string" ? [item.id] : []));
+  const end = page.offset + page.count;
+  const agrees = page.totalCount === undefined || (page.hasMore ? end < page.totalCount : end === page.totalCount);
+  if (page.count !== items.length || new Set(ids).size !== ids.length || !agrees)
+    throw malformed(`wrong page at ${at}`);
+}
+const window =
+  <T>(item: Decode<T>) =>
+  (value: unknown, at: string) => {
+    const decoded = object({ page: PAGE, items: array(item) })(value, at);
+    checkPage(decoded.page, decoded.items, at);
+    return decoded;
+  };
 /** A list that must fit in one page: a cut list is a failure, never a shorter list. */
 const whole =
   <T>(item: Decode<T>): Decode<readonly T[]> =>
   (value, at) => {
     const { page, items } = window(item)(value, at);
-    if (page.hasMore) throw malformed(`cut list at ${at}`);
+    if (page.hasMore || page.offset !== 0) throw malformed(`cut list at ${at}`);
     return items;
   };
 
@@ -168,7 +182,11 @@ const entities = <S extends Record<string, Decode<unknown>>>(type: string, shape
 };
 const page = <S extends Record<string, Decode<unknown>>>(shape: S) => {
   const decode = object({ generatedFilter: optional(text), page: PAGE, issues: array(object(shape)) });
-  return (value: unknown) => decode(value, "result");
+  return (value: unknown) => {
+    const decoded = decode(value, "result");
+    checkPage(decoded.page, decoded.issues, "result");
+    return decoded;
+  };
 };
 
 export const decodeIssues = entities("Issue", ISSUE);
@@ -177,16 +195,33 @@ export const decodeComments = entities("Issue", { ...SCOPE, comments: COMMENTS }
 export const decodeCommentTimes = page(COMMENT_TIMES);
 export const decodeTeams = entities("Team", { id: text, url: text, private: flag });
 export const decodeTeamStates = entities("Team", { id: text, url: text, issueStates: whole(STATE) });
-export const decodeMembers = (value: unknown) =>
-  object({
+export const decodeMembers = (value: unknown) => {
+  const shape = {
     teamId: text,
     totalCount: count,
     page: PAGE,
     members: array(object({ id: text, role: text, owner: flag })),
-  })(value, "result");
+  };
+  const decoded = object(shape)(value, "result");
+  checkPage({ ...decoded.page, totalCount: decoded.totalCount }, decoded.members, "result");
+  return decoded;
+};
 export const decodeUser = (value: unknown) =>
   object({ user: object({ id: text, role: text, organization: object({ id: text, slug: text }) }) })(value, "result")
     .user;
+
+const WARNINGS = optional(array(text));
+/** The ID of the ticket that a write says it made or changed. */
+export const decodeWrittenIssue = (value: unknown) =>
+  object({ issue: object({ id: text, title: text, identifier: text }), warnings: WARNINGS })(value, "result").issue.id;
+/** The ID of the comment that a write says it made, and the ticket it is on. */
+export const decodeWrittenComment = (value: unknown) => {
+  const parent = object({ type: exactly("Issue"), id: text });
+  return object({ comment: object({ type: exactly("Comment"), id: text, parent }), warnings: WARNINGS })(
+    value,
+    "result",
+  ).comment;
+};
 
 export type RawIssue = ReturnType<typeof decodeIssues>[number] | ReturnType<typeof decodeIssuePage>["issues"][number];
 export type RawComments = RawIssue["comments"];
