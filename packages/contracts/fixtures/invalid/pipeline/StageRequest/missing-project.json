@@ -1,0 +1,9 @@
+{
+  "value": {
+    "itemId": "item-1",
+    "traversalId": "trav-1",
+    "stageId": "validate",
+    "requestId": "req-1"
+  },
+  "rejectedBy": "schema"
+}

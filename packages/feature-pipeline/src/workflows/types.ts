@@ -98,11 +98,13 @@ export interface WorkItemState extends ItemConfig {
   itemManifestRef: Id | null;
   nextStageId: string;
   traversalSeq: number;
-  /** The last traversal that closed: a migration is checked at its boundary. */
+  /** The last traversal that closed: a migration is checked at its boundary. Null before the first stage. */
   closedTraversalId: Id | null;
   edgeCounters: EdgeCounters;
   previousRuntime: string | null;
   stage: StageState | null;
+  /** The evidence the stage's assessment waits for. */
+  awaitedEvidence: Id | null;
   /** The current traversal's tasks. Slots, leases and human-step waiters follow from their states. */
   tasks: Record<AssignmentId, TaskState>;
   /** The open run children, each owned by one assignment. */

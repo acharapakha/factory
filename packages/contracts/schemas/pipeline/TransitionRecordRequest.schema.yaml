@@ -4,13 +4,25 @@ title: TransitionRecordRequest
 $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
-  Input to pipeline.recordTransition.v1: record one state transition of a work item with its causation.
+  Record one transition per (projectId, workflowId, effectSeq). Return the stored receipt on retry.
+  Supply commandKey for an owner Update so control can resolve the stored command and its
+  causation. Type confirmation, resume from pause and cancellation require a commandKey.
+  Otherwise supply non-command causation for internal transitions. Control verifies the source
+  and current route before committing the fact, projection and named evidence together.
+  A passing stage can record evidence while running. Rework needs no passing assessment. Delivery
+  requires the final assessment and all earlier required outputs and checkpoints on this route.
+  For delivery, failure or cancellation, enqueue the stored outcome for every registered waiter
+  in the same transaction. An omitted or unsuccessful disposition ends that wait unresolved.
 type: object
 additionalProperties: false
-required: [projectId, itemId, fromState, toState, causation]
+required: [projectId, itemId, workflowId, effectSeq, fromState, toState]
 properties:
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
   itemId: { $ref: "urn:factory:common:ItemId:1" }
-  fromState: { type: string, minLength: 1, maxLength: 64 }
-  toState: { type: string, minLength: 1, maxLength: 64 }
+  workflowId: { type: string, pattern: "^wi/[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" }
+  effectSeq: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  fromState: { $ref: "urn:factory:pipeline:ItemState:1" }
+  toState: { $ref: "urn:factory:pipeline:ItemState:1" }
+  commandKey: { type: string, format: uuid }
   causation: { $ref: "urn:factory:common:Causation:1" }
+  stageEvidence: { $ref: "urn:factory:pipeline:StageEvidence:1" }

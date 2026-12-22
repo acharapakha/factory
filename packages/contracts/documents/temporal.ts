@@ -62,11 +62,17 @@ import type { BoundIntakeSignal } from "../generated/types/pipeline/BoundIntakeS
 import type { CheckInAdviceAcceptedSignal } from "../generated/types/pipeline/CheckInAdviceAcceptedSignal.ts";
 import type { CheckInAnsweredSignal } from "../generated/types/pipeline/CheckInAnsweredSignal.ts";
 import type { CheckInTurnClosedSignal } from "../generated/types/pipeline/CheckInTurnClosedSignal.ts";
+import type { LinkedOutcomeSignal } from "../generated/types/pipeline/LinkedOutcomeSignal.ts";
 import type { MigrationRequiredSignal } from "../generated/types/pipeline/MigrationRequiredSignal.ts";
+import type { OperationDecision } from "../generated/types/pipeline/OperationDecision.ts";
+import type { OperationDecisionRequest } from "../generated/types/pipeline/OperationDecisionRequest.ts";
 import type { OwnerCommand } from "../generated/types/pipeline/OwnerCommand.ts";
 import type { OwnerCommandDisposition } from "../generated/types/pipeline/OwnerCommandDisposition.ts";
 import type { PipelineApprovalResolved } from "../generated/types/pipeline/PipelineApprovalResolved.ts";
+import type { RunWaitSignal } from "../generated/types/pipeline/RunWaitSignal.ts";
 import type { SpawnRequestedSignal } from "../generated/types/pipeline/SpawnRequestedSignal.ts";
+import type { StageAssessment } from "../generated/types/pipeline/StageAssessment.ts";
+import type { StageRequest } from "../generated/types/pipeline/StageRequest.ts";
 import type { TransitionRecordReceipt } from "../generated/types/pipeline/TransitionRecordReceipt.ts";
 import type { TransitionRecordRequest } from "../generated/types/pipeline/TransitionRecordRequest.ts";
 import type { CreateProjectRequest } from "../generated/types/projects/CreateProjectRequest.ts";
@@ -80,6 +86,7 @@ import type { IngestionDisposition } from "../generated/types/recovery/Ingestion
 import type { IngestRequest } from "../generated/types/recovery/IngestRequest.ts";
 import type { ReconciliationScope } from "../generated/types/recovery/ReconciliationScope.ts";
 import type { AdmissionScope } from "../generated/types/releases/AdmissionScope.ts";
+import type { ApplyMigrationRequest } from "../generated/types/releases/ApplyMigrationRequest.ts";
 import type { ApprovalResolved } from "../generated/types/releases/ApprovalResolved.ts";
 import type { AssessImpactRequest } from "../generated/types/releases/AssessImpactRequest.ts";
 import type { CheckRetirementRequest } from "../generated/types/releases/CheckRetirementRequest.ts";
@@ -97,6 +104,7 @@ import type { HealthChanged } from "../generated/types/releases/HealthChanged.ts
 import type { ImpactAssessment } from "../generated/types/releases/ImpactAssessment.ts";
 import type { IncidentRecord } from "../generated/types/releases/IncidentRecord.ts";
 import type { ItemManifest } from "../generated/types/releases/ItemManifest.ts";
+import type { MigrationApplied } from "../generated/types/releases/MigrationApplied.ts";
 import type { MigrationDisposition } from "../generated/types/releases/MigrationDisposition.ts";
 import type { MigrationRequest } from "../generated/types/releases/MigrationRequest.ts";
 import type { OverrideValidationReport } from "../generated/types/releases/OverrideValidationReport.ts";
@@ -173,6 +181,7 @@ import type { SettingsSnapshotResult } from "../generated/types/settings/Setting
 import type { GateAssessmentInput } from "../generated/types/ship/GateAssessmentInput.ts";
 import type { GateVerdict } from "../generated/types/ship/GateVerdict.ts";
 import type { RecordAcceptedInput } from "../generated/types/ship/RecordAcceptedInput.ts";
+import type { ShipPlan } from "../generated/types/ship/ShipPlan.ts";
 import type { AssessmentOutcome } from "../generated/types/tools/AssessmentOutcome.ts";
 import type { HumanStepRef } from "../generated/types/tools/HumanStepRef.ts";
 import type { LeaseDisposition } from "../generated/types/tools/LeaseDisposition.ts";
@@ -183,7 +192,6 @@ import type { QuotaObservation } from "../generated/types/usage/QuotaObservation
 import type { QuotaQuery } from "../generated/types/usage/QuotaQuery.ts";
 import type { QuotaState } from "../generated/types/usage/QuotaState.ts";
 import type { ArchitectureOutcomeRef } from "../generated/types/work/ArchitectureOutcomeRef.ts";
-import type { LinkedOutcome } from "../generated/types/work/LinkedOutcome.ts";
 import type { OutcomeInputs } from "../generated/types/work/OutcomeInputs.ts";
 
 /** Every declared Temporal activity name. */
@@ -197,6 +205,7 @@ export const activityNames = [
   "effect.propose.v1",
   "effect.reconcile.v1",
   "gate.assess.v1",
+  "gate.planShip.v1",
   "gate.recordAccepted.v1",
   "humanDesk.checkInQuestion.v1",
   "humanDesk.notifyStep.v1",
@@ -217,12 +226,15 @@ export const activityNames = [
   "messaging.redirect.v1",
   "messaging.resolveWait.v1",
   "messaging.scanMailbox.v1",
+  "pipeline.assessStage.v1",
+  "pipeline.readOperationDecision.v1",
   "pipeline.recordTransition.v1",
   "projects.create.v1",
   "publication.plan.v1",
   "publication.readBack.v1",
   "recovery.checkDivergence.v1",
   "recovery.ingestJournal.v1",
+  "releases.applyMigration.v1",
   "releases.assessImpact.v1",
   "releases.checkMigration.v1",
   "releases.checkRetirement.v1",
@@ -289,6 +301,7 @@ export const activities = {
   "effect.propose.v1": { kind: "activity", name: "effect.propose.v1", execution: "control" } as const,
   "effect.reconcile.v1": { kind: "activity", name: "effect.reconcile.v1", execution: "control" } as const,
   "gate.assess.v1": { kind: "activity", name: "gate.assess.v1", execution: "control" } as const,
+  "gate.planShip.v1": { kind: "activity", name: "gate.planShip.v1", execution: "control" } as const,
   "gate.recordAccepted.v1": { kind: "activity", name: "gate.recordAccepted.v1", execution: "control" } as const,
   "humanDesk.checkInQuestion.v1": {
     kind: "activity",
@@ -317,6 +330,12 @@ export const activities = {
   "messaging.redirect.v1": { kind: "activity", name: "messaging.redirect.v1", execution: "control" } as const,
   "messaging.resolveWait.v1": { kind: "activity", name: "messaging.resolveWait.v1", execution: "control" } as const,
   "messaging.scanMailbox.v1": { kind: "activity", name: "messaging.scanMailbox.v1", execution: "control" } as const,
+  "pipeline.assessStage.v1": { kind: "activity", name: "pipeline.assessStage.v1", execution: "control" } as const,
+  "pipeline.readOperationDecision.v1": {
+    kind: "activity",
+    name: "pipeline.readOperationDecision.v1",
+    execution: "control",
+  } as const,
   "pipeline.recordTransition.v1": {
     kind: "activity",
     name: "pipeline.recordTransition.v1",
@@ -331,6 +350,7 @@ export const activities = {
     execution: "control",
   } as const,
   "recovery.ingestJournal.v1": { kind: "activity", name: "recovery.ingestJournal.v1", execution: "control" } as const,
+  "releases.applyMigration.v1": { kind: "activity", name: "releases.applyMigration.v1", execution: "control" } as const,
   "releases.assessImpact.v1": { kind: "activity", name: "releases.assessImpact.v1", execution: "control" } as const,
   "releases.checkMigration.v1": { kind: "activity", name: "releases.checkMigration.v1", execution: "control" } as const,
   "releases.checkRetirement.v1": {
@@ -442,6 +462,7 @@ export interface AllActivities {
   readonly "effect.propose.v1": (input: EffectProposal) => Promise<ProposalReceipt>;
   readonly "effect.reconcile.v1": (input: StepReconciliation) => Promise<StepDisposition>;
   readonly "gate.assess.v1": (input: GateAssessmentInput) => Promise<GateVerdict>;
+  readonly "gate.planShip.v1": (input: StageRequest) => Promise<ShipPlan>;
   readonly "gate.recordAccepted.v1": (input: RecordAcceptedInput) => Promise<AcceptedRevision>;
   readonly "humanDesk.checkInQuestion.v1": (input: CheckInQuestionRequest) => Promise<CheckInQuestionReceipt>;
   readonly "humanDesk.notifyStep.v1": (input: StepNotificationRequest) => Promise<StepNotificationReceipt>;
@@ -462,12 +483,15 @@ export interface AllActivities {
   readonly "messaging.redirect.v1": (input: RedirectRequest) => Promise<DeliveryDisposition>;
   readonly "messaging.resolveWait.v1": (input: ResolveWaitRequest) => Promise<WaitDisposition>;
   readonly "messaging.scanMailbox.v1": (input: MailboxScanRequest) => Promise<MailboxScanDisposition>;
+  readonly "pipeline.assessStage.v1": (input: StageRequest) => Promise<StageAssessment>;
+  readonly "pipeline.readOperationDecision.v1": (input: OperationDecisionRequest) => Promise<OperationDecision>;
   readonly "pipeline.recordTransition.v1": (input: TransitionRecordRequest) => Promise<TransitionRecordReceipt>;
   readonly "projects.create.v1": (input: CreateProjectRequest) => Promise<ProjectCreated>;
   readonly "publication.plan.v1": (input: ReviewedPlanRef) => Promise<PublicationStepPlan>;
   readonly "publication.readBack.v1": (input: PublicationRef) => Promise<PublicationDisposition>;
   readonly "recovery.checkDivergence.v1": (input: ReconciliationScope) => Promise<DivergenceReport>;
   readonly "recovery.ingestJournal.v1": (input: IngestRequest) => Promise<IngestionDisposition>;
+  readonly "releases.applyMigration.v1": (input: ApplyMigrationRequest) => Promise<MigrationApplied>;
   readonly "releases.assessImpact.v1": (input: AssessImpactRequest) => Promise<ImpactAssessment>;
   readonly "releases.checkMigration.v1": (input: MigrationRequest) => Promise<MigrationDisposition>;
   readonly "releases.checkRetirement.v1": (input: CheckRetirementRequest) => Promise<RetirementCheck>;
@@ -560,6 +584,7 @@ export const signalNames = [
   "pipeline.leaseGranted.v1",
   "pipeline.linkedOutcome.v1",
   "pipeline.migrationRequired.v1",
+  "pipeline.runWait.v1",
   "pipeline.runtimeRevoked.v1",
   "pipeline.snapshotActivated.v1",
   "pipeline.spawnRequested.v1",
@@ -600,8 +625,9 @@ export interface AllSignals {
   readonly "pipeline.intakeReceived.v1": BoundIntakeSignal;
   readonly "pipeline.leaseDenied.v1": LeaseDeniedSignal;
   readonly "pipeline.leaseGranted.v1": LeaseGrantedSignal;
-  readonly "pipeline.linkedOutcome.v1": LinkedOutcome;
+  readonly "pipeline.linkedOutcome.v1": LinkedOutcomeSignal;
   readonly "pipeline.migrationRequired.v1": MigrationRequiredSignal;
+  readonly "pipeline.runWait.v1": RunWaitSignal;
   readonly "pipeline.runtimeRevoked.v1": ReleaseRevoked;
   readonly "pipeline.snapshotActivated.v1": SettingsSnapshotActivatedEvent;
   readonly "pipeline.spawnRequested.v1": SpawnRequestedSignal;
@@ -675,11 +701,15 @@ export const signals = {
   >,
   "pipeline.linkedOutcome.v1": { kind: "signal", name: "pipeline.linkedOutcome.v1" } as SignalDefinition<
     "pipeline.linkedOutcome.v1",
-    LinkedOutcome
+    LinkedOutcomeSignal
   >,
   "pipeline.migrationRequired.v1": { kind: "signal", name: "pipeline.migrationRequired.v1" } as SignalDefinition<
     "pipeline.migrationRequired.v1",
     MigrationRequiredSignal
+  >,
+  "pipeline.runWait.v1": { kind: "signal", name: "pipeline.runWait.v1" } as SignalDefinition<
+    "pipeline.runWait.v1",
+    RunWaitSignal
   >,
   "pipeline.runtimeRevoked.v1": { kind: "signal", name: "pipeline.runtimeRevoked.v1" } as SignalDefinition<
     "pipeline.runtimeRevoked.v1",

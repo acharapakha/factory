@@ -14,6 +14,11 @@ export const WORK_RULES = [
   "version-set-changes",
   "compatibility-evidence",
   "release-workflow-bound",
+  "item-workflow-bound",
+  "item-transition-source",
+  "migration-check-order",
+  "stage-evidence-bound",
+  "ship-acceptance",
   "intake-source-bound",
   "intake-disposition",
   "work-refs-resolve",
@@ -92,6 +97,8 @@ const IDENTIFIED: readonly (readonly [string, string])[] = [
   ["stages", "stageId"],
   ["edges", "edgeId"],
   ["requiredOutputs", "outputId"],
+  ["outputs", "outputId"],
+  ["checkpoints", "checkpointId"],
   ["humanCheckpoints", "checkpointId"],
   ["terminationOutcomes", "outcomeId"],
   ["nodes", "nodeId"],
@@ -903,6 +910,61 @@ function packPresetWidening(node: Node, path: string): Violation[] {
   ];
 }
 
+/** An item transition or migration application belongs to one workflow and its own history. */
+function itemEffect(node: Node, path: string): Violation[] {
+  const { itemId, workflowId, effectSeq, checkEffectSeq, fromState, toState, stageEvidence } = node;
+  if (typeof itemId !== "string" || typeof workflowId !== "string" || typeof effectSeq !== "number") return [];
+  if (typeof checkEffectSeq !== "number" && typeof fromState !== "string") return [];
+  const out: Violation[] = [];
+  if (workflowId !== `wi/${itemId}`) {
+    out.push({ rule: "item-workflow-bound", path: `${path}/workflowId`, what: "workflowId must name this item" });
+  }
+  if (typeof checkEffectSeq === "number") {
+    if (checkEffectSeq >= effectSeq)
+      out.push({
+        rule: "migration-check-order",
+        path: `${path}/checkEffectSeq`,
+        what: "the migration check must precede application",
+      });
+    return out;
+  }
+  const { commandKey, causation } = node;
+  const requiresCommand =
+    (fromState === "awaiting_type" && toState === "ready") ||
+    (fromState === "paused" && toState === "running") ||
+    toState === "cancelled";
+  if (
+    (commandKey === undefined) === (causation === undefined) ||
+    (isRecord(causation) && causation.variant === "command") ||
+    (requiresCommand && commandKey === undefined)
+  ) {
+    out.push({
+      rule: "item-transition-source",
+      path,
+      what: "use only commandKey for an owner command and only causation for other transitions",
+    });
+  }
+  const exit = fromState === "running" && (toState === "running" || toState === "delivered");
+  if (
+    (toState === "delivered" && !isRecord(stageEvidence)) ||
+    (isRecord(stageEvidence) && (!exit || stageEvidence.itemId !== itemId))
+  ) {
+    out.push({
+      rule: "stage-evidence-bound",
+      path: `${path}/stageEvidence`,
+      what: "this item's stage evidence is required for delivery and allowed only on running stage exits",
+    });
+  }
+  return out;
+}
+
+/** A passing ship assessment must identify the revision accepted for its traversal. */
+function shipAcceptance(node: Node, path: string): Violation[] {
+  if (node.stageId !== "ship" || !Array.isArray(node.outputs) || !Array.isArray(node.checkpoints)) return [];
+  if (node.acceptedRevisionRef !== undefined) return [];
+  return [{ rule: "ship-acceptance", path, what: "ship evidence must name the accepted revision" }];
+}
+
 /** Release effects use the same item's workflow, except session provisioning uses a run workflow. */
 function releaseWorkflowBound(node: Node, path: string): Violation[] {
   const { itemManifestRef, itemId, workflowId, trigger, checkKey } = node;
@@ -930,6 +992,8 @@ export function workRules(node: Node, path: string, meter: RuleMeter = { steps: 
     ...versionSetChanges(node, path),
     ...compatibilityEvidence(node, path),
     ...releaseWorkflowBound(node, path),
+    ...itemEffect(node, path),
+    ...shipAcceptance(node, path),
     ...intakeSourceBound(node, path),
     ...intakeDisposition(node, path),
     ...workDefinition(node, path, meter),

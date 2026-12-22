@@ -13,6 +13,7 @@ import type {
   ResolutionScope,
   RunCommandSignal,
   RunOutcome,
+  StageEvidence,
 } from "@acharapakha/factory-contracts";
 import {
   type IntakeEvent,
@@ -155,7 +156,7 @@ export class ItemRun {
 
   // Machines
 
-  async item(event: ItemEvent, cause?: Cause): Promise<void> {
+  async item(event: ItemEvent, cause?: Cause, stageEvidence?: StageEvidence): Promise<void> {
     const { state } = this;
     const from = state.item.tag;
     const { state: next, effects } = accepted<ItemState>(itemTransition(state.item, event));
@@ -166,10 +167,11 @@ export class ItemRun {
       itemId,
       fromState: from,
       toState: next.tag,
-      causation:
-        cause && "commandKey" in cause
-          ? { variant: "command", commandId: cause.commandKey as CommandId, correlationId }
-          : { variant: "root", correlationId },
+      // The stored command holds its own causation.
+      ...(cause && "commandKey" in cause
+        ? { commandKey: cause.commandKey }
+        : { causation: { variant: "root", correlationId } as const }),
+      ...(stageEvidence === undefined ? {} : { stageEvidence }),
     });
     state.revision = receipt.revision;
     await this.#perform(effects, cause);
@@ -204,7 +206,8 @@ export class ItemRun {
     return true;
   }
 
-  async #perform(effects: readonly WorkEffect[], cause?: Cause): Promise<void> {
+  /** `checkInTriggerId` names a check-in prepared before the effect; without it the check-in is a new one. */
+  async #perform(effects: readonly WorkEffect[], cause?: Cause, checkInTriggerId?: Id): Promise<void> {
     for (const effect of effects) {
       switch (effect.kind) {
         case "cancel_task":
@@ -218,7 +221,8 @@ export class ItemRun {
           break;
         case "assess_checkin": {
           const { projectId, itemId } = this.state;
-          await this.call.assessCheckIn({ projectId, itemId, triggerId: uuid4(), trigger: effect.reason });
+          const triggerId = checkInTriggerId ?? uuid4();
+          await this.call.assessCheckIn({ projectId, itemId, triggerId, trigger: effect.reason });
           break;
         }
         // `task` does these from the change of state itself, which names the run and the waiter.
@@ -245,10 +249,10 @@ export class ItemRun {
     }
   }
 
-  async intake(event: IntakeEvent): Promise<IntakeState["tag"]> {
+  async intake(event: IntakeEvent, checkInTriggerId?: Id): Promise<IntakeState["tag"]> {
     const { state, effects } = accepted<IntakeState>(intakeTransition(this.state.intake, event));
     this.state.intake = state;
-    await this.#perform(effects);
+    await this.#perform(effects, undefined, checkInTriggerId);
     return state.tag;
   }
 

@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:LinkedOutcomeSignal:1
+title: LinkedOutcomeSignal
+$comment: "lifecycle: draft."
+description: >-
+  The pipeline dispatcher sends a committed outcome to each waiting item in the project.
+  Match the active link and deduplicate by source and outcomeRef. A missing disposition means unresolved.
+type: object
+additionalProperties: false
+required: [projectId, outcome]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  outcome: { $ref: "urn:factory:work:LinkedOutcome:1" }

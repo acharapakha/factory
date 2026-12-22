@@ -1,14 +1,20 @@
 import type { Causation } from "../common/Causation.ts";
 import type { ItemId } from "../common/ItemId.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
+import type { ItemState } from "../pipeline/ItemState.ts";
+import type { StageEvidence } from "../pipeline/StageEvidence.ts";
 
 /**
- * Input to pipeline.recordTransition.v1: record one state transition of a work item with its causation.
+ * Record one transition per (projectId, workflowId, effectSeq). Return the stored receipt on retry. Supply commandKey for an owner Update so control can resolve the stored command and its causation. Type confirmation, resume from pause and cancellation require a commandKey. Otherwise supply non-command causation for internal transitions. Control verifies the source and current route before committing the fact, projection and named evidence together. A passing stage can record evidence while running. Rework needs no passing assessment. Delivery requires the final assessment and all earlier required outputs and checkpoints on this route. For delivery, failure or cancellation, enqueue the stored outcome for every registered waiter in the same transaction. An omitted or unsuccessful disposition ends that wait unresolved.
  */
 export interface TransitionRecordRequest {
   projectId: ProjectId;
   itemId: ItemId;
-  fromState: string;
-  toState: string;
-  causation: Causation;
+  workflowId: string;
+  effectSeq: number;
+  fromState: ItemState;
+  toState: ItemState;
+  commandKey?: string;
+  causation?: Causation;
+  stageEvidence?: StageEvidence;
 }

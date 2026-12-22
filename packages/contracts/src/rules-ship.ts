@@ -454,6 +454,19 @@ function checkMergeStep(step: Node, path: string): Violation[] {
  * matching artifactRevision.
  */
 function mergeStepBound(node: Node, path: string): Violation[] {
+  if (typeof node.mergeStepId === "string" && isRecord(node.proposal) && Array.isArray(node.proposal.steps)) {
+    const merges = node.proposal.steps.filter(
+      (step: unknown) => isRecord(step) && isRecord(step.destination) && step.destination.effectClass === "merge",
+    );
+    if (merges.length !== 1 || !isRecord(merges[0]) || merges[0].stepId !== node.mergeStepId)
+      return [
+        {
+          rule: "merge-step-bound",
+          path: `${path}/mergeStepId`,
+          what: "mergeStepId must name the proposal's merge step",
+        },
+      ];
+  }
   // StepScopeFacts
   if (
     typeof node.stepId === "string" &&

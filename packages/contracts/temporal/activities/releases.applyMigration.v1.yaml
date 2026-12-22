@@ -1,0 +1,19 @@
+id: releases.applyMigration.v1
+kind: activity
+execution: control
+owner: promotion
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:releases:ApplyMigrationRequest:1
+output: urn:factory:releases:MigrationApplied:1
+identity: workflowEffectSeq
+authority: workflowControl
+evidence:
+  - MigrationApplied
+failures:
+  - invalid_request
+  - access_denied
+  - IDEMPOTENCY_CONFLICT
+  - MIGRATION_REQUIRED
+lifecycle: draft
+version: 1.0.0

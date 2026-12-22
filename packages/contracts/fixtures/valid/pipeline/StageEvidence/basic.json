@@ -1,0 +1,21 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "traversalId": "trav-1",
+    "stageId": "validate",
+    "assessmentRef": "assessment-1",
+    "outputs": [
+      {
+        "outputId": "report",
+        "outputRef": "report-1"
+      }
+    ],
+    "checkpoints": [
+      {
+        "checkpointId": "review",
+        "evidenceRef": "review-1"
+      }
+    ]
+  }
+}

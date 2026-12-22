@@ -13,6 +13,7 @@ import type {
   ProblemCode,
   ReceiptState,
   RunOutcome,
+  StageEvidence,
 } from "@acharapakha/factory-contracts";
 import { planOperation, type StepEvent } from "@acharapakha/factory-domain-effects";
 import {
@@ -27,7 +28,7 @@ import {
   type TaskState,
   type ValidWorkType,
 } from "@acharapakha/factory-domain-work";
-import type { AssignmentId, Instant, ItemId, RunId } from "@acharapakha/factory-kernel";
+import type { AssignmentId, Instant, ItemId, ProjectId, RunId } from "@acharapakha/factory-kernel";
 import type { Approval, MigrationTarget, ShipOperation, StagePlan, TaskPlan } from "./types.ts";
 
 // Before the item starts
@@ -35,16 +36,16 @@ import type { Approval, MigrationTarget, ShipOperation, StagePlan, TaskPlan } fr
 /** Why this workflow cannot carry the item to its end, or null. Checked first, so no run is spent on it. */
 export function planProblem(def: ValidWorkType, plans: Readonly<Record<string, StagePlan>>): string | null {
   const { stages, requiredOutputs, humanCheckpoints, completionPredicates, permittedEffectClasses } = def.definition;
-  // No declared call commits a stage's outputs or a checkpoint, so completion could never be proved.
+  // This workflow does not record a stage's outputs or a checkpoint, so completion could never be proved.
   if (requiredOutputs.length + humanCheckpoints.length + completionPredicates.length > 0) {
-    return "the work type requires outputs or checkpoints, which no declared call can commit";
+    return "the work type requires outputs or checkpoints, which this workflow does not record";
   }
   for (const { stageId } of stages) {
     const plan = Object.hasOwn(plans, stageId) ? plans[stageId] : undefined;
     if (plan === undefined) return `stage ${stageId} has no plan`;
     const unsupported = plan.gates.filter((gate) => gate !== "ship_gate");
     if (unsupported.length > 0)
-      return `stage ${stageId} needs gates no declared call assesses: ${unsupported.join(", ")}`;
+      return `stage ${stageId} needs gates this workflow does not carry: ${unsupported.join(", ")}`;
     if (plan.gates.includes("ship_gate") !== (plan.ship !== undefined)) {
       return `stage ${stageId} must have a ship operation exactly when it has a ship gate`;
     }
@@ -104,10 +105,11 @@ export interface CommandRefusal {
 const ENDED: readonly ItemState["tag"][] = ["delivered", "failed", "closed", "cancelled"];
 export const hasEnded = (item: ItemState): boolean => ENDED.includes(item.tag);
 
-/** Why the item refuses a command now, or null. A command no declared call can carry out is refused, never faked. */
+/** Why the item refuses a command now, or null. A command this workflow cannot carry out is refused, never faked. */
 export function commandRefusal(
   command: OwnerCommand,
   now: {
+    readonly projectId: ProjectId;
     readonly itemId: ItemId;
     readonly item: ItemState;
     readonly revision: number | null;
@@ -115,6 +117,7 @@ export function commandRefusal(
   },
 ): CommandRefusal | null {
   const refuse = (message: string, code: ProblemCode = "invalid_request"): CommandRefusal => ({ code, message });
+  if (command.projectId !== now.projectId) return refuse("the command names another project");
   if (command.itemId !== now.itemId) return refuse(`the command names item ${command.itemId}, not ${now.itemId}`);
   if (command.expectedRevision !== undefined && command.expectedRevision !== String(now.revision)) {
     return refuse(`the item is at revision ${now.revision}, not ${command.expectedRevision}`, "stale_revision");
@@ -137,9 +140,13 @@ export function commandRefusal(
     case "approve":
       return refuse("an approval takes effect only when the human desk reports it with its scope digest");
     case "steer":
-      return refuse("no declared call delivers a steer from the item");
+      return refuse("this workflow does not publish a steer yet");
     case "extend":
-      return refuse("an extension names neither its edge nor a stored value, so it cannot be recorded");
+      return refuse("this workflow does not record an extension yet");
+    case "confirm_type":
+      return refuse("this workflow does not confirm a type yet");
+    case "resolve_operation":
+      return refuse("this workflow does not take a decision on an operation yet");
     default:
       return refuse("unknown owner command");
   }
@@ -223,8 +230,8 @@ export function leaseRelease(
 
 /** How a stage leaves its gates. An escalation has a finding of no kind, which routing always escalates. */
 export type GateExit =
-  | { readonly result: "clean" }
-  | { readonly result: "shipped" }
+  | { readonly result: "clean"; readonly evidence?: StageEvidence }
+  | { readonly result: "shipped"; readonly revisionRef: Id; readonly evidence?: StageEvidence }
   | { readonly result: "finding"; readonly findingId: Id; readonly kind: FindingDisposition }
   | { readonly result: "escalated"; readonly findingId: Id; readonly reason: string };
 
@@ -300,7 +307,7 @@ export function dispatchEvents(receipt: ReceiptState | null, at: Instant): reado
 
 export type NextStage =
   | { readonly to: "stage"; readonly stageId: string; readonly counters: EdgeCounters }
-  | { readonly to: "delivered"; readonly counters: EdgeCounters }
+  | { readonly to: "delivered"; readonly evidence: StageEvidence; readonly counters: EdgeCounters }
   | { readonly to: "stopped"; readonly reason: string; readonly counters: EdgeCounters };
 
 /** Where an exited stage leads. A route this workflow cannot take stops the item with its reason. */
@@ -329,8 +336,10 @@ export function nextStage(
       const { outcomeId } = edge.to;
       const successful = def.definition.terminationOutcomes.some((o) => o.outcomeId === outcomeId && o.successful);
       if (!successful) return { to: "stopped", reason: outcomeId, counters: counted };
-      // Only a stage that passed delivers, and a ship stage passes only as `shipped`.
-      return outcome === "passed" ? { to: "delivered", counters: counted } : stop("successful_end_without_a_pass");
+      // Only a stage that passed its assessment delivers, and a ship stage passes only as `shipped`.
+      return outcome === "passed" && "evidence" in exit && exit.evidence !== undefined
+        ? { to: "delivered", evidence: exit.evidence, counters: counted }
+        : stop("successful_end_without_a_pass");
     }
     default:
       return stop(`route_to_${edge.to.variant}_unsupported`);

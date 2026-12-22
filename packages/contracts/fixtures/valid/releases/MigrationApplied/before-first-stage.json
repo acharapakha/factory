@@ -1,0 +1,10 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "nextStage": "intake",
+    "migrationId": "migration-1",
+    "itemManifestRef": "im-2",
+    "absentGates": []
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "workflowId": "wi/item-1",
+    "effectSeq": 7,
+    "fromState": "awaiting_type",
+    "toState": "ready",
+    "causation": {
+      "variant": "root",
+      "correlationId": "cor-1"
+    }
+  },
+  "rejectedBy": "item-transition-source"
+}

@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:ship:ShipPlan:1
+title: ShipPlan
+$comment: "lifecycle: draft."
+description: >-
+  The proposal for the current validated head and its merge step. Resolve the head, base and
+  any existing pull request from stored evidence. A changed head gets a fresh operation key
+  and approval. Return the original proposal on retry. The plan grants no dispatch authority.
+type: object
+additionalProperties: false
+required: [proposal, mergeStepId]
+properties:
+  proposal: { $ref: "urn:factory:effects:EffectProposal:1" }
+  mergeStepId: { $ref: "urn:factory:common:Id:1" }

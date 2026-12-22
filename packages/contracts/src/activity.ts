@@ -27,6 +27,45 @@ const ACTIVITY_PAIR_CHECKS: {
     output: Awaited<ReturnType<AllActivities[N]>>,
   ) => readonly string[];
 } = {
+  "effect.reconcile.v1": (input, output) =>
+    input.operationId === output.operationId && input.stepId === output.stepId
+      ? []
+      : ["operationId or stepId: reconciled another"],
+  "gate.planShip.v1": (input, output) => {
+    const { scope } = output.proposal;
+    return input.projectId === scope.projectId &&
+      input.itemId === scope.itemId &&
+      input.traversalId === scope.traversalId
+      ? []
+      : ["scope: the ship plan belongs to another traversal"];
+  },
+  "gate.recordAccepted.v1": (input, output) =>
+    input.approvalId === output.integrityDecisionRef
+      ? []
+      : ["integrityDecisionRef: the revision belongs to another approval"],
+  "pipeline.assessStage.v1": (input, output) => {
+    if (output.variant !== "passed") return [];
+    for (const key of ["projectId", "itemId", "stageId", "traversalId", "acceptedRevisionRef"] as const) {
+      if (input[key] !== output.evidence[key]) return [`${key}: the assessment changed it`];
+    }
+    return [];
+  },
+  "pipeline.readOperationDecision.v1": (input, output) =>
+    input.operationId === output.operationId ? [] : ["operationId: the decision belongs to another"],
+  "pipeline.recordTransition.v1": (input, output) =>
+    input.itemId === output.itemId ? [] : ["itemId: recorded another"],
+  "settings.recordItemExtension.v1": (input, output) => {
+    for (const key of ["projectId", "itemId", "commandKey"] as const) {
+      if (input[key] !== output[key]) return [`${key}: the extension changed it`];
+    }
+    return [];
+  },
+  "releases.applyMigration.v1": (input, output) => {
+    for (const key of ["projectId", "itemId", "boundaryTraversalId", "nextStage"] as const) {
+      if (input[key] !== output[key]) return [`${key}: the migration changed it`];
+    }
+    return [];
+  },
   "gate.assess.v1": (input, output) => checkGateVerdict(input, output).map((v) => `${v.rule}: ${v.what}`),
   "checkIn.prepare.v1": (input, output) => {
     if (input.triggerId !== undefined && output.triggerId !== input.triggerId)

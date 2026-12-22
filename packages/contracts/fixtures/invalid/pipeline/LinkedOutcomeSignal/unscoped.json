@@ -1,0 +1,26 @@
+{
+  "value": {
+    "outcome": {
+      "sourceItemId": "item-2",
+      "outcomeRef": "out-1",
+      "waitingItems": [
+        {
+          "itemId": "item-1",
+          "disposition": {
+            "variant": "resume",
+            "criteriaRef": "crit-2",
+            "inputRefs": ["art-5"]
+          }
+        },
+        {
+          "itemId": "item-3",
+          "disposition": {
+            "variant": "superseded_by",
+            "itemIds": ["item-2"]
+          }
+        }
+      ]
+    }
+  },
+  "rejectedBy": "schema"
+}

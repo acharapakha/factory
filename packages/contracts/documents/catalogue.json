@@ -857,7 +857,7 @@
       "family": "intake",
       "name": "AdmissionAssessment",
       "major": 1,
-      "digest": "sha256:36acf7fc520e777c79da470accfa24c6787ff47c9a128bf9dca208951a225de0"
+      "digest": "sha256:c0f0eb37d846fa25a07805a31693204dc4898717e0af305d883912393db90a46"
     },
     "urn:factory:intake:AdmissionResult:1": {
       "family": "intake",
@@ -1147,17 +1147,41 @@
       "major": 1,
       "digest": "sha256:ed68503bbb280920a335321af110d04204d3feb34bbef7b10dda0d77d9dfc468"
     },
+    "urn:factory:pipeline:ItemState:1": {
+      "family": "pipeline",
+      "name": "ItemState",
+      "major": 1,
+      "digest": "sha256:c7afd1cc0faca4d79592d6913262fec94fb6e68b236cf04447711fee4615d16c"
+    },
+    "urn:factory:pipeline:LinkedOutcomeSignal:1": {
+      "family": "pipeline",
+      "name": "LinkedOutcomeSignal",
+      "major": 1,
+      "digest": "sha256:1a67e9166944987c1b1537cd7f5789282ea24ec28b99feede9ddc9bffd90fe5c"
+    },
     "urn:factory:pipeline:MigrationRequiredSignal:1": {
       "family": "pipeline",
       "name": "MigrationRequiredSignal",
       "major": 1,
       "digest": "sha256:a4a8148b6e19b37244562c76e116bbaf42705be45374d164eb8053a6a66fe9cb"
     },
+    "urn:factory:pipeline:OperationDecision:1": {
+      "family": "pipeline",
+      "name": "OperationDecision",
+      "major": 1,
+      "digest": "sha256:66bcb8de360abf1d46a8accd76d9ba6e909c203fa158351b2663b3ab767a6973"
+    },
+    "urn:factory:pipeline:OperationDecisionRequest:1": {
+      "family": "pipeline",
+      "name": "OperationDecisionRequest",
+      "major": 1,
+      "digest": "sha256:e6b4f21ec04000fe2f9353794e6b54a2baba4bfbff114cc9d60a30a3ac42d03b"
+    },
     "urn:factory:pipeline:OwnerCommand:1": {
       "family": "pipeline",
       "name": "OwnerCommand",
       "major": 1,
-      "digest": "sha256:3b34d1aa67c2cd386cb4ce200051d94ac141bc63cb9ad6edf4bce25dc935ce8c"
+      "digest": "sha256:7a8fa3bfc8470f874c88dcd7b8ff9d080af46879be1b8f6b365e354c99c5fbc2"
     },
     "urn:factory:pipeline:OwnerCommandDisposition:1": {
       "family": "pipeline",
@@ -1169,13 +1193,37 @@
       "family": "pipeline",
       "name": "PipelineApprovalResolved",
       "major": 1,
-      "digest": "sha256:4b484e23a5d52517d33530fe8642a4fba76022c82e64ce7c0ceeb30ec58ea512"
+      "digest": "sha256:eb8c98fc32a06530cc5373f9051ea4483c0d79ff527f7c97d53f0e2da693e2d3"
+    },
+    "urn:factory:pipeline:RunWaitSignal:1": {
+      "family": "pipeline",
+      "name": "RunWaitSignal",
+      "major": 1,
+      "digest": "sha256:528e5e398d4fa1ffbc2019f2cca44adae896f0b8153d07a5fe4d51c3932d34b4"
     },
     "urn:factory:pipeline:SpawnRequestedSignal:1": {
       "family": "pipeline",
       "name": "SpawnRequestedSignal",
       "major": 1,
       "digest": "sha256:a78259020ee438767d29a8f9260951a75f1a7b00269a6743fce3a9f6976edf3f"
+    },
+    "urn:factory:pipeline:StageAssessment:1": {
+      "family": "pipeline",
+      "name": "StageAssessment",
+      "major": 1,
+      "digest": "sha256:42347aecdd61060134c833035bb86f3a38467d3e7a01d72fb72d523ffee86fb6"
+    },
+    "urn:factory:pipeline:StageEvidence:1": {
+      "family": "pipeline",
+      "name": "StageEvidence",
+      "major": 1,
+      "digest": "sha256:ab1263f772e9014dc9358102e5e92ab7f5f02ec2a402d2b6c05971668f4b8ebf"
+    },
+    "urn:factory:pipeline:StageRequest:1": {
+      "family": "pipeline",
+      "name": "StageRequest",
+      "major": 1,
+      "digest": "sha256:77f9b79a44f30a867574e1558c3021fe4aa661faf222ecd232f180397e101d3e"
     },
     "urn:factory:pipeline:TransitionRecordReceipt:1": {
       "family": "pipeline",
@@ -1187,7 +1235,7 @@
       "family": "pipeline",
       "name": "TransitionRecordRequest",
       "major": 1,
-      "digest": "sha256:6f5a110db07b7708c055d1221617db7d468f25a6364493c15ca14e43e108f00f"
+      "digest": "sha256:cb782bb7b2da9e3b32d5a82227dc7b6b2643f0d29bcabe08aedbbe05441ad220"
     },
     "urn:factory:projects:CreateProjectRequest:1": {
       "family": "projects",
@@ -1266,6 +1314,12 @@
       "name": "AdmissionScope",
       "major": 1,
       "digest": "sha256:903cb3ab9b48940bd86d0e5c4e41058e7ab0cb7800bc32c8725c051dbfefaace"
+    },
+    "urn:factory:releases:ApplyMigrationRequest:1": {
+      "family": "releases",
+      "name": "ApplyMigrationRequest",
+      "major": 1,
+      "digest": "sha256:785fafbffe1fb1009aa27195155bbc0e71fd95e8fa8b9fa20799f2e06a22bf7a"
     },
     "urn:factory:releases:ApprovalResolved:1": {
       "family": "releases",
@@ -1387,6 +1441,12 @@
       "major": 1,
       "digest": "sha256:a840329a88c36d5a8c2772a46809b6e2dec1c307d20d993ca51d2a1f2fe4c925"
     },
+    "urn:factory:releases:MigrationApplied:1": {
+      "family": "releases",
+      "name": "MigrationApplied",
+      "major": 1,
+      "digest": "sha256:ddf2ee26bc29c7dd4e786657a6a83d327e83112c6fddc61a4369d1cdc6dd6311"
+    },
     "urn:factory:releases:MigrationDisposition:1": {
       "family": "releases",
       "name": "MigrationDisposition",
@@ -1397,7 +1457,7 @@
       "family": "releases",
       "name": "MigrationRequest",
       "major": 1,
-      "digest": "sha256:0eddff0f052b72daca47f920bcbf4719ff21a6f9efd49ee38d3fc884c3dc8823"
+      "digest": "sha256:ce9d60e5ffee2c323f5c76c8a4252e5cb3a71e7f2730a856d7e1b36b64eb6aa1"
     },
     "urn:factory:releases:OverrideValidationReport:1": {
       "family": "releases",
@@ -2075,13 +2135,13 @@
       "family": "settings",
       "name": "ItemExtensionReceipt",
       "major": 1,
-      "digest": "sha256:a76399ac12d18ea9ae208cae0a15844c96b37e8aa4bbcfe59275977bf12b160c"
+      "digest": "sha256:352c1bf2e77647cdf3a5075d48963ba26523230da0457cfa9a8bd43d40fe1f4e"
     },
     "urn:factory:settings:ItemExtensionRequest:1": {
       "family": "settings",
       "name": "ItemExtensionRequest",
       "major": 1,
-      "digest": "sha256:50a450990bb9bee0805f838ab0380b9577e7f5c0b7d8bec3287df6b13fb4f8ca"
+      "digest": "sha256:a08ca51fbe61dd4f25be03d733f9de6fc04b0c44211dd07aaf035b5077661fb5"
     },
     "urn:factory:settings:PolicyWidenDelta:1": {
       "family": "settings",
@@ -2244,6 +2304,12 @@
       "name": "RecordAcceptedInput",
       "major": 1,
       "digest": "sha256:1063589efb4575bd410ffc788e536ce878169698a049fa87ec061f1a735b78ae"
+    },
+    "urn:factory:ship:ShipPlan:1": {
+      "family": "ship",
+      "name": "ShipPlan",
+      "major": 1,
+      "digest": "sha256:8301b0c7531387aa8d19d603636f118304f710ae49a05b03b6f4bb75f8b2eb53"
     },
     "urn:factory:tools:AssessmentOutcome:1": {
       "family": "tools",
@@ -2824,6 +2890,26 @@
       "version": "1.0.0"
     },
     {
+      "id": "gate.planShip.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "ship",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:pipeline:StageRequest:1",
+      "inputDigest": "sha256:77f9b79a44f30a867574e1558c3021fe4aa661faf222ecd232f180397e101d3e",
+      "output": ["urn:factory:ship:ShipPlan:1"],
+      "outputDigests": {
+        "urn:factory:ship:ShipPlan:1": "sha256:8301b0c7531387aa8d19d603636f118304f710ae49a05b03b6f4bb75f8b2eb53"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["ShipPlanned"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "gate.recordAccepted.v1",
       "kind": "activity",
       "execution": "control",
@@ -3106,7 +3192,7 @@
       "inputDigest": "sha256:89511206f011642fc2d9087ea4d91793bcfbf51f227b1c8b49524eeebfd1064f",
       "output": ["urn:factory:intake:AdmissionAssessment:1"],
       "outputDigests": {
-        "urn:factory:intake:AdmissionAssessment:1": "sha256:36acf7fc520e777c79da470accfa24c6787ff47c9a128bf9dca208951a225de0"
+        "urn:factory:intake:AdmissionAssessment:1": "sha256:c0f0eb37d846fa25a07805a31693204dc4898717e0af305d883912393db90a46"
       },
       "identity": "commandId",
       "authority": "workflowControl",
@@ -3309,13 +3395,33 @@
       "callers": ["humanDesk.dispatcher"],
       "receivers": ["pipeline.WorkItemWorkflow"],
       "input": "urn:factory:pipeline:PipelineApprovalResolved:1",
-      "inputDigest": "sha256:4b484e23a5d52517d33530fe8642a4fba76022c82e64ce7c0ceeb30ec58ea512",
+      "inputDigest": "sha256:eb8c98fc32a06530cc5373f9051ea4483c0d79ff527f7c97d53f0e2da693e2d3",
       "output": [],
       "outputDigests": {},
       "identity": "operationKey",
       "authority": "authenticatedDispatcher",
       "evidence": ["ApprovalResolved"],
       "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.assessStage.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "pipeline",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:pipeline:StageRequest:1",
+      "inputDigest": "sha256:77f9b79a44f30a867574e1558c3021fe4aa661faf222ecd232f180397e101d3e",
+      "output": ["urn:factory:pipeline:StageAssessment:1"],
+      "outputDigests": {
+        "urn:factory:pipeline:StageAssessment:1": "sha256:42347aecdd61060134c833035bb86f3a38467d3e7a01d72fb72d523ffee86fb6"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["StageAssessed"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -3478,8 +3584,8 @@
       "owner": "pipeline",
       "callers": ["pipeline.dispatcher"],
       "receivers": ["pipeline.WorkItemWorkflow"],
-      "input": "urn:factory:work:LinkedOutcome:1",
-      "inputDigest": "sha256:8c91581585ba767b0fa7e5fded2f07159033b49f154ebd72a2a077e9b990d469",
+      "input": "urn:factory:pipeline:LinkedOutcomeSignal:1",
+      "inputDigest": "sha256:1a67e9166944987c1b1537cd7f5789282ea24ec28b99feede9ddc9bffd90fe5c",
       "output": [],
       "outputDigests": {},
       "identity": "none",
@@ -3513,7 +3619,7 @@
       "callers": ["pipeline.dispatcher"],
       "receivers": ["pipeline.WorkItemWorkflow"],
       "input": "urn:factory:pipeline:OwnerCommand:1",
-      "inputDigest": "sha256:3b34d1aa67c2cd386cb4ce200051d94ac141bc63cb9ad6edf4bce25dc935ce8c",
+      "inputDigest": "sha256:7a8fa3bfc8470f874c88dcd7b8ff9d080af46879be1b8f6b365e354c99c5fbc2",
       "output": ["urn:factory:pipeline:OwnerCommandDisposition:1"],
       "outputDigests": {
         "urn:factory:pipeline:OwnerCommandDisposition:1": "sha256:027068874aa2a7e30ffdf4e2984e637e597c9e29b62722909dd0761870ed1cfa"
@@ -3526,6 +3632,26 @@
       "version": "1.0.0"
     },
     {
+      "id": "pipeline.readOperationDecision.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "pipeline",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:pipeline:OperationDecisionRequest:1",
+      "inputDigest": "sha256:e6b4f21ec04000fe2f9353794e6b54a2baba4bfbff114cc9d60a30a3ac42d03b",
+      "output": ["urn:factory:pipeline:OperationDecision:1"],
+      "outputDigests": {
+        "urn:factory:pipeline:OperationDecision:1": "sha256:66bcb8de360abf1d46a8accd76d9ba6e909c203fa158351b2663b3ab767a6973"
+      },
+      "identity": "commandKey",
+      "authority": "workflowControl",
+      "evidence": ["OperationDecisionRead"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "pipeline.recordTransition.v1",
       "kind": "activity",
       "execution": "control",
@@ -3533,15 +3659,32 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:pipeline:TransitionRecordRequest:1",
-      "inputDigest": "sha256:6f5a110db07b7708c055d1221617db7d468f25a6364493c15ca14e43e108f00f",
+      "inputDigest": "sha256:cb782bb7b2da9e3b32d5a82227dc7b6b2643f0d29bcabe08aedbbe05441ad220",
       "output": ["urn:factory:pipeline:TransitionRecordReceipt:1"],
       "outputDigests": {
         "urn:factory:pipeline:TransitionRecordReceipt:1": "sha256:fbef09b266bf68a252c90c2e0c327bfcbb862f75654cc550a30409f355b94318"
       },
-      "identity": "none",
+      "identity": "workflowEffectSeq",
       "authority": "workflowControl",
       "evidence": ["TransitionRecorded"],
-      "failures": ["invalid_request", "stale_revision"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.runWait.v1",
+      "kind": "signal",
+      "owner": "pipeline",
+      "callers": ["session.RunWorkflow"],
+      "receivers": ["pipeline.WorkItemWorkflow"],
+      "input": "urn:factory:pipeline:RunWaitSignal:1",
+      "inputDigest": "sha256:528e5e398d4fa1ffbc2019f2cca44adae896f0b8153d07a5fe4d51c3932d34b4",
+      "output": [],
+      "outputDigests": {},
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": [],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -3714,6 +3857,26 @@
       "version": "1.0.0"
     },
     {
+      "id": "releases.applyMigration.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:ApplyMigrationRequest:1",
+      "inputDigest": "sha256:785fafbffe1fb1009aa27195155bbc0e71fd95e8fa8b9fa20799f2e06a22bf7a",
+      "output": ["urn:factory:releases:MigrationApplied:1"],
+      "outputDigests": {
+        "urn:factory:releases:MigrationApplied:1": "sha256:ddf2ee26bc29c7dd4e786657a6a83d327e83112c6fddc61a4369d1cdc6dd6311"
+      },
+      "identity": "workflowEffectSeq",
+      "authority": "workflowControl",
+      "evidence": ["MigrationApplied"],
+      "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "MIGRATION_REQUIRED"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "releases.approvalResolved.v1",
       "kind": "signal",
       "owner": "promotion",
@@ -3758,7 +3921,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:releases:MigrationRequest:1",
-      "inputDigest": "sha256:0eddff0f052b72daca47f920bcbf4719ff21a6f9efd49ee38d3fc884c3dc8823",
+      "inputDigest": "sha256:ce9d60e5ffee2c323f5c76c8a4252e5cb3a71e7f2730a856d7e1b36b64eb6aa1",
       "output": ["urn:factory:releases:MigrationDisposition:1"],
       "outputDigests": {
         "urn:factory:releases:MigrationDisposition:1": "sha256:7c3182b83b123ae82d012177c052b7bbbd280e9cd301e477c837a3fa3515d69d"
@@ -4709,15 +4872,21 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:settings:ItemExtensionRequest:1",
-      "inputDigest": "sha256:50a450990bb9bee0805f838ab0380b9577e7f5c0b7d8bec3287df6b13fb4f8ca",
+      "inputDigest": "sha256:a08ca51fbe61dd4f25be03d733f9de6fc04b0c44211dd07aaf035b5077661fb5",
       "output": ["urn:factory:settings:ItemExtensionReceipt:1"],
       "outputDigests": {
-        "urn:factory:settings:ItemExtensionReceipt:1": "sha256:a76399ac12d18ea9ae208cae0a15844c96b37e8aa4bbcfe59275977bf12b160c"
+        "urn:factory:settings:ItemExtensionReceipt:1": "sha256:352c1bf2e77647cdf3a5075d48963ba26523230da0457cfa9a8bd43d40fe1f4e"
       },
-      "identity": "requestIdentity",
+      "identity": "commandKey",
       "authority": "workflowControl",
       "evidence": ["ItemExtensionRecorded"],
-      "failures": ["invalid_request", "SETTINGS_VALIDATION_FAILED", "PRIVILEGED_KEY_UNCITED"],
+      "failures": [
+        "invalid_request",
+        "access_denied",
+        "IDEMPOTENCY_CONFLICT",
+        "SETTINGS_VALIDATION_FAILED",
+        "PRIVILEGED_KEY_UNCITED"
+      ],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -6157,6 +6326,8 @@
     "intake-disposition",
     "intake-source-bound",
     "interpretation-citation",
+    "item-transition-source",
+    "item-workflow-bound",
     "keys-distinct",
     "lease-generation-advances",
     "lease-queue-position",
@@ -6172,6 +6343,7 @@
     "message-body-kind",
     "message-identity",
     "message-labels-retained",
+    "migration-check-order",
     "migration-plan-pair",
     "observation-origin",
     "pack-manifest-kind",
@@ -6205,10 +6377,12 @@
     "run-transition-source",
     "runtime-closure",
     "sensitive-sources",
+    "ship-acceptance",
     "signal-identity",
     "slot-grant",
     "spend-completeness",
     "spend-members",
+    "stage-evidence-bound",
     "staged-in-turn",
     "step-checks-evidence",
     "step-invocation-key",

@@ -1,10 +1,12 @@
 {
   "value": {
-    "variant": "steer",
-    "commandKey": "e4d1ace3-4088-5edb-82fb-38c5f952e9a2",
+    "projectId": "proj-1",
     "itemId": "item-1",
+    "commandKey": "e4d1ace3-4088-5edb-82fb-38c5f952e9a2",
+    "variant": "steer",
     "messageId": "msg-1",
     "expectedRevision": "rev-3",
+    "intentRef": "intent-1",
     "reviewedThrough": 2
   }
 }

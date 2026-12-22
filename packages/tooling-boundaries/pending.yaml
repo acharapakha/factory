@@ -76,6 +76,7 @@ messaging:
     - session.mailboxReady.v1
 pipeline:
   implementer:
+    - pipeline.assessStage.v1
     - pipeline.checkInAdviceAccepted.v1
     - pipeline.checkInAnswered.v1
     - pipeline.checkInDue.v1
@@ -83,12 +84,15 @@ pipeline:
     - pipeline.leaseDenied.v1
     - pipeline.leaseGranted.v1
     - pipeline.linkedOutcome.v1
+    - pipeline.readOperationDecision.v1
     - pipeline.recordTransition.v1
+    - pipeline.runWait.v1
     - pipeline.snapshotActivated.v1
     - pipeline.spawnRequested.v1
     - pipeline.validatorRequested.v1
   caller:
     - checkIn.prepare.v1
+    - gate.planShip.v1
     - humanDesk.checkInQuestion.v1
     - intake.admitLinked.v1
     - knowledge.recordAdr.v1
@@ -98,9 +102,11 @@ pipeline:
     - messaging.resolveWait.v1
     - pipeline.linkedOutcome.v1
     - pipeline.ownerCommand.v1
+    - pipeline.readOperationDecision.v1
     - publication.plan.v1
     - publication.readBack.v1
     - recovery.checkDivergence.v1
+    - releases.applyMigration.v1
     - remediation.quarantine.v1
     - remediation.rebuildDerived.v1
     - remediation.tombstone.v1
@@ -116,6 +122,7 @@ pipeline:
     - pipeline.leaseDenied.v1
     - pipeline.leaseGranted.v1
     - pipeline.linkedOutcome.v1
+    - pipeline.runWait.v1
     - pipeline.snapshotActivated.v1
     - pipeline.spawnRequested.v1
     - pipeline.validatorRequested.v1
@@ -124,6 +131,7 @@ projects:
     - projects.create.v1
 promotion:
   implementer:
+    - releases.applyMigration.v1
     - releases.approvalResolved.v1
     - releases.assessImpact.v1
     - releases.checkMigration.v1
@@ -243,6 +251,7 @@ session:
     - pipeline.checkInAdviceAccepted.v1
     - pipeline.checkInDue.v1
     - pipeline.checkInTurnClosed.v1
+    - pipeline.runWait.v1
     - pipeline.spawnRequested.v1
     - recovery.ingestJournal.v1
     - releases.resolveRuntime.v1
@@ -284,4 +293,5 @@ settings:
 ship:
   implementer:
     - gate.assess.v1
+    - gate.planShip.v1
     - gate.recordAccepted.v1

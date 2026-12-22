@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:OperationDecisionRequest:1
+title: OperationDecisionRequest
+$comment: "lifecycle: draft."
+description: >-
+  Read the first decision recorded for this scoped command. Verify the owner, citation,
+  item, active operation and outstanding wait against the stored receipt. Reject a mismatch.
+type: object
+additionalProperties: false
+required: [projectId, itemId, commandKey, operationId]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  commandKey: { type: string, format: uuid }
+  operationId: { $ref: "urn:factory:common:Id:1" }

@@ -1,0 +1,7 @@
+{
+  "value": {
+    "operationId": "op-1",
+    "decision": "abandon",
+    "citationRef": "cit-1"
+  }
+}
