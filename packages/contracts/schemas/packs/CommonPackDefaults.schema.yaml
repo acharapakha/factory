@@ -1,0 +1,39 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:packs:CommonPackDefaults:1
+title: CommonPackDefaults
+description: Shared session defaults and the policy floor supplied by the core pack.
+type: object
+additionalProperties: false
+required:
+  - schemaVersion
+  - commonSkills
+  - commonTools
+  - hardDenyFloor
+  - defaultPolicyPreset
+  - defaultSkillsSource
+  - defaultTrustSources
+properties:
+  schemaVersion: { const: 1 }
+  commonSkills:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }
+  commonTools:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  hardDenyFloor:
+    type: array
+    minItems: 1
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }
+  defaultPolicyPreset: { type: string, enum: [observe, restricted, supervised, standard] }
+  defaultSkillsSource: { $ref: "urn:factory:common:Id:1" }
+  defaultTrustSources:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }

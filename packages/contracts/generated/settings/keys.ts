@@ -46,6 +46,7 @@ export type SettingsPatchFor<L extends WritableSettingsLayer> = SettingsPatchByL
 
 /** The policy keys (machine_settable: false); policyHash covers exactly these. */
 export type PolicyKey =
+  | "session.tools"
   | "policy.preset"
   | "policy.hard_deny"
   | "policy.protected_paths"
@@ -486,6 +487,20 @@ export const settingsKeyMeta = {
     widenGate: "none",
     machineSettable: true,
     apply: { tighten: ["next_turn"], loosen: ["next_session"] },
+  },
+  "session.skills": {
+    merge: "set_union_minus_deny",
+    maxLayer: "stage",
+    widenGate: "none",
+    machineSettable: true,
+    apply: { at: "next_session" },
+  },
+  "session.tools": {
+    merge: "set_union_minus_deny",
+    maxLayer: "stage",
+    widenGate: "t3",
+    machineSettable: false,
+    apply: { at: "next_session" },
   },
   "check_in.triggers": {
     merge: "override",

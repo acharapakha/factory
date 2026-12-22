@@ -1,0 +1,7 @@
+{
+  "value": {
+    "softTokenBudget": 10,
+    "warnPercent": [50, 100, 200],
+    "maxDurationMs": 1000
+  }
+}
