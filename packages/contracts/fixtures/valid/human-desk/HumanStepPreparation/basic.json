@@ -1,0 +1,16 @@
+{
+  "value": {
+    "recipe": {
+      "variant": "connector_setup",
+      "bindingRef": "bind-gh-1"
+    },
+    "reason": "The repository needs a GitHub App installation before pull requests can be opened.",
+    "prepared": [
+      {
+        "kind": "evidence",
+        "id": "ev-1"
+      }
+    ],
+    "notes": "Repository slug is acme/app."
+  }
+}

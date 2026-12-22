@@ -550,10 +550,7 @@
       }
     },
     "human_step.remind_schedule": {
-      "type": "array",
-      "items": {
-        "$ref": "urn:factory:common:Duration:1"
-      }
+      "$ref": "urn:factory:human-desk:RemindSchedule:1"
     },
     "machine.providers.claude.cli_version": {
       "type": "string",
@@ -856,7 +853,7 @@
       "$ref": "urn:factory:common:Duration:1"
     },
     "reconcile.interval": {
-      "$ref": "urn:factory:common:Duration:1"
+      "$ref": "urn:factory:common:ScheduleDuration:1"
     },
     "recovery.boot_deadline": {
       "$ref": "urn:factory:common:Duration:1"

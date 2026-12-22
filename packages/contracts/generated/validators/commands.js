@@ -69,6 +69,7 @@ const schema32 = {
     "PRIVILEGED_KEY_UNCITED",
     "SETTINGS_VALIDATION_FAILED",
     "EMPTY_ACTIVE_BINDING",
+    "UNVERIFIED_CLOSING_EVIDENCE",
   ],
 };
 const schema33 = {
@@ -184,7 +185,8 @@ function validate20(
           data0 === "INVARIANT_FLOOR_VIOLATION" ||
           data0 === "PRIVILEGED_KEY_UNCITED" ||
           data0 === "SETTINGS_VALIDATION_FAILED" ||
-          data0 === "EMPTY_ACTIVE_BINDING"
+          data0 === "EMPTY_ACTIVE_BINDING" ||
+          data0 === "UNVERIFIED_CLOSING_EVIDENCE"
         )
       ) {
         const err4 = {

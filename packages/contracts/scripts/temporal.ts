@@ -62,7 +62,16 @@ export interface TemporalDeclaration {
   readonly receivers?: readonly string[];
   readonly input: string;
   readonly output?: string | readonly string[];
-  readonly identity: "logicalTurn" | "commandId" | "operationKey" | "stepKey" | "requestIdentity" | "none";
+  readonly identity:
+    | "logicalTurn"
+    | "commandId"
+    | "operationKey"
+    | "stepKey"
+    | "stepNoticeSeq"
+    | "stepObservationSeq"
+    | "workflowEffectSeq"
+    | "requestIdentity"
+    | "none";
   readonly authority: "activeAttempt" | "workflowControl" | "policyDecision" | "authenticatedDispatcher" | "none";
   readonly evidence: readonly string[];
   readonly failures: readonly string[];
