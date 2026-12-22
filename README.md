@@ -33,6 +33,7 @@ The defaults need no setup. Once it is up: Temporal UI at <http://localhost:8080
 - **Settings:** to change ports or the dev-only credentials, copy `deploy/local/.env.example` to `deploy/local/.env`. Shell variables override it.
 - **Several checkouts:** give each its own `COMPOSE_PROJECT_NAME` and ports. Otherwise they share one set of containers and volumes.
 - **Postgres roles:** each service has its own least-privilege role. An existing volume moves to them, with its data, on the next `pnpm stack:up`.
+- **Jaeger tracing:** uses ephemeral Badger storage on a 1 GiB `/tmp` tmpfs with a 7-day (`168h`) per-span API visibility TTL and a shared `trace-gate` admission limit (20,000 spans / 32 MiB across OTLP gRPC and HTTP, 1 MiB per request). TTL expiry hides spans from queries, while residual bytes can remain in Badger's active tmpfs file until restart. Jaeger has no delete-by-trace-ID API; to erase traces or reset an exhausted budget, run `deploy/local/jaeger/purge.sh` (stops admission, restarts Jaeger to wipe `/tmp`, verifies the empty store, resets the budget, and restarts `trace-gate`).
 - **Dev only:** every password has a public default, which is acceptable only for a local stack.
 
 Skills and the tools they call live in [acharapakha/skills](https://github.com/acharapakha/skills).

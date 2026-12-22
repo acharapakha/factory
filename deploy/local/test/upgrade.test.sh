@@ -11,7 +11,7 @@ export POSTGRES_PORT=0 TEMPORAL_PORT=0 TEMPORAL_UI_PORT=0 NATS_PORT=0 NATS_MONIT
 export OTLP_GRPC_PORT=0 OTLP_HTTP_PORT=0 JAEGER_UI_PORT=0
 new=(docker compose -f "$here/compose.yaml")
 old=("${new[@]}" -f "$here/test/superuser-stack.yaml")
-services=(postgres temporal temporal-ui nats jaeger)
+services=(postgres temporal temporal-ui nats jaeger trace-gate)
 
 fail() {
   printf 'FAIL  upgrade: %s\n' "$1" >&2

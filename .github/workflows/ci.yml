@@ -145,7 +145,8 @@ jobs:
         with:
           mode: none
       - run: docker compose -f deploy/local/compose.yaml config -q
-      - run: shellcheck deploy/local/check.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/test/*.sh
+      - run: shellcheck deploy/local/check.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/jaeger/*.sh deploy/local/test/*.sh
+      - run: node --test deploy/local/test/trace-gate.test.mjs
       - run: pnpm stack:up
       - run: pnpm stack:check
       # The upgrade test starts its own stack, so stop this one first.
