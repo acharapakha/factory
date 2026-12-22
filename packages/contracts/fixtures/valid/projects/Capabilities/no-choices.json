@@ -11,6 +11,7 @@
         }
       ]
     },
-    "authorizedChoices": []
+    "authorizedChoices": [],
+    "operations": ["GetMachineCommand"]
   }
 }

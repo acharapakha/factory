@@ -1,9 +1,10 @@
 // Exercise discovery through the published OpenAPI document and the SDK.
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
+import { checkRules } from "../src/index.ts";
 import { createClient } from "../src/sdk.ts";
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -26,6 +27,7 @@ function get(value: unknown, ...keys: string[]): unknown {
 
 const root = join(import.meta.dirname, "..");
 const api = read(join(root, "documents/openapi.public.v1.json"));
+const instanceApi = read(join(root, "documents/openapi.instance.v1.json"));
 const baseUrl = "https://factory.example";
 const options = { baseUrl, token: "example" };
 
@@ -48,30 +50,99 @@ function reply(t: TestContext, value: unknown, path: string) {
   });
 }
 
-for (const route of [
-  {
-    schema: "Capabilities",
-    path: "/v1/capabilities",
-    call: () => createClient(options).getCapabilities(),
-  },
-  {
-    schema: "ProjectCapabilities",
-    path: "/v1/projects/{projectId}/capabilities",
-    call: () => createClient({ ...options, projectId: "proj-1" }).getProjectCapabilities(),
-  },
-]) {
-  const path = route.path.replace("{projectId}", "proj-1");
-  for (const kind of ["valid", "invalid"]) {
-    const dir = join(root, "fixtures", kind, "projects", route.schema);
-    for (const file of readdirSync(dir).sort()) {
-      const { value, rejectedBy } = read(join(dir, file));
-      test(`${route.schema} ${kind}: ${file.replace(/\.json$/, "")}`, async (t) => {
-        reply(t, value, path);
-        if (kind === "invalid") await assert.rejects(route.call, /Invalid API response/);
-        else assert.deepEqual(await route.call(), value);
-        // Project identity and uniqueness by binding require checks beyond JSON Schema.
-        assert.equal(decoder(route.path)(value), rejectedBy !== "schema");
-      });
+const discoveryPath = "/v1/capabilities";
+const projectPath = "/v1/projects/{projectId}/capabilities";
+const projectSchemaId = "urn:factory:projects:ProjectCapabilities:1";
+const decodeDiscovery = decoder(discoveryPath);
+const decodeProject = decoder(projectPath);
+
+function fixture(kind: "valid" | "invalid", name: string) {
+  return read(join(root, "fixtures", kind, "projects", `${name}.json`));
+}
+
+function assertPublishedOperations() {
+  const paths = api.paths;
+  const instancePaths = instanceApi.paths;
+  assert.ok(record(paths) && record(instancePaths));
+  const project: string[] = [];
+  const instance: string[] = [];
+  for (const methods of [...Object.values(paths), ...Object.values(instancePaths)]) {
+    assert.ok(record(methods));
+    for (const operation of Object.values(methods)) {
+      assert.ok(record(operation) && typeof operation.operationId === "string");
+      (operation["x-factory-scope"] === "project" ? project : instance).push(operation.operationId);
     }
   }
+  for (const [name, item, ids] of [
+    ["ProjectCapabilities", "ProjectOperationId_v1", project],
+    ["Capabilities", "NonProjectOperationId_v1", instance],
+  ] as const) {
+    assert.equal(
+      get(api, "components", "schemas", `${name}_v1`, "properties", "operations", "items", "$ref"),
+      `#/components/schemas/${item}`,
+    );
+    const known = get(api, "components", "schemas", item, "x-extensible-enum");
+    assert.ok(Array.isArray(known));
+    assert.deepEqual([...known].sort(), ids.sort());
+  }
 }
+
+// Why: independent consumers need the same choices, operation IDs and binding capabilities across project selection.
+test("capabilities round-trip through OpenAPI and the SDK", async (t) => {
+  const { value: discovery } = fixture("valid", "Capabilities/no-choices");
+  assert.deepEqual(get(discovery, "authorizedChoices"), []);
+  assert.deepEqual(get(discovery, "operations"), ["GetMachineCommand"]);
+  assert.ok(decodeDiscovery(discovery));
+  reply(t, discovery, discoveryPath);
+  const instance = (await createClient(options).getCapabilities()) satisfies { operations: string[] };
+  assert.deepEqual(instance, discovery);
+
+  const { value } = fixture("valid", "ProjectCapabilities/available");
+  const { value: create } = fixture("valid", "CreateProjectRequest/base");
+  assert.ok(record(value) && Array.isArray(value.channels) && Array.isArray(value.operations));
+  assert.equal(value.name, get(create, "name"));
+  assert.deepEqual(
+    value.channels.map((channel: unknown) => get(channel, "delivery")),
+    ["available", "unavailable"],
+  );
+  assert.ok(
+    value.channels.some((channel: unknown) =>
+      ["buttons", "threads", "richContent", "push"].every((flag) => get(channel, flag) === true),
+    ),
+  );
+  const project = { ...value, operations: [...value.operations, "GetFutureProjectView"] };
+  assert.ok(decodeProject(project));
+  reply(t, project, projectPath.replace("{projectId}", "proj-1"));
+  const selected = (await createClient({ ...options, projectId: "proj-1" }).getProjectCapabilities()) satisfies {
+    operations: string[];
+  };
+  assert.deepEqual(selected, project);
+  assertPublishedOperations();
+});
+
+// Why: scope and binding identity still need checks on responses that satisfy JSON Schema.
+test("the SDK rejects the wrong project and duplicate bindings", async (t) => {
+  for (const name of ["wrong-project", "duplicate-binding"]) {
+    const { value, projectId = "proj-1", rejectedBy } = fixture("invalid", `ProjectCapabilities/${name}`);
+    assert.ok(typeof projectId === "string");
+    assert.ok(decodeProject(value));
+    assert.deepEqual(
+      checkRules(value, { projectId }).map(({ rule }) => rule),
+      [rejectedBy],
+    );
+    reply(t, value, projectPath.replace("{projectId}", projectId));
+    await assert.rejects(createClient({ ...options, projectId }).getProjectCapabilities(), /Invalid API response/);
+  }
+});
+
+// Why: a similarly named list in another contract cannot acquire a binding identity constraint.
+test("keys-distinct leaves unrelated channels alone", () => {
+  const { value } = fixture("invalid", "ProjectCapabilities/duplicate-binding");
+  assert.ok(record(value));
+  const other = { schemaId: "urn:factory:other:Wrapper:1" };
+  const unrelated = { ...value, channels: ["a", "b"], extra: 42 };
+  assert.deepEqual(checkRules({ wrapper: unrelated }, other), []);
+  assert.deepEqual(checkRules(unrelated), []);
+  assert.deepEqual(checkRules(value, other), []);
+  assert.deepEqual(checkRules({ wrapper: value }, { schemaId: projectSchemaId }), []);
+});

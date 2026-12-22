@@ -171,8 +171,11 @@ export type { TransitionRecordReceipt } from "./types/pipeline/TransitionRecordR
 export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordRequest.ts";
 export type { Capabilities } from "./types/projects/Capabilities.ts";
 export type { CreateProjectRequest } from "./types/projects/CreateProjectRequest.ts";
+export type { NonProjectOperationId } from "./types/projects/NonProjectOperationId.ts";
 export type { ProjectCapabilities } from "./types/projects/ProjectCapabilities.ts";
 export type { ProjectCreated } from "./types/projects/ProjectCreated.ts";
+export type { ProjectName } from "./types/projects/ProjectName.ts";
+export type { ProjectOperationId } from "./types/projects/ProjectOperationId.ts";
 export type { Publication } from "./types/publication/Publication.ts";
 export type { PublicationDisposition } from "./types/publication/PublicationDisposition.ts";
 export type { PublicationRef } from "./types/publication/PublicationRef.ts";
@@ -576,8 +579,11 @@ export {
 export {
   validateCapabilities,
   validateCreateProjectRequest,
+  validateNonProjectOperationId,
   validateProjectCapabilities,
   validateProjectCreated,
+  validateProjectName,
+  validateProjectOperationId,
 } from "./validators/projects.js";
 export {
   validatePublication,

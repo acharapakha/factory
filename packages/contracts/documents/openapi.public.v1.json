@@ -5795,7 +5795,7 @@
         "description": "Authenticated discovery before project selection. This response describes the caller's current choices and confers no authority. Project access is checked again when a choice is used.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["versions", "authorizedChoices"],
+        "required": ["versions", "authorizedChoices", "operations"],
         "properties": {
           "versions": { "$ref": "#/components/schemas/VersionsResponse_v1" },
           "authorizedChoices": {
@@ -5804,22 +5804,38 @@
             "items": { "$ref": "#/components/schemas/ProjectId_v1" },
             "uniqueItems": true,
             "x-factory-set": true
+          },
+          "operations": {
+            "description": "Published non-project HTTP operation IDs with a bound handler that are currently available to this caller.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/NonProjectOperationId_v1" },
+            "uniqueItems": true,
+            "x-factory-set": true
           }
         }
+      },
+      "NonProjectOperationId_v1": {
+        "title": "NonProjectOperationId",
+        "description": "A non-project HTTP operation ID. The known set follows the published catalogue and can grow.",
+        "type": "string",
+        "pattern": "^[A-Z][A-Za-z0-9]{0,63}$",
+        "x-factory-open": true,
+        "x-extensible-enum": ["GetCapabilities", "GetMachineCommand", "GetVersions"]
       },
       "ProjectCapabilities_v1": {
         "title": "ProjectCapabilities",
         "description": "Current capabilities for the authenticated caller in this project. The response confers no authority. Each use still requires live authorization and eligibility checks.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["projectId", "versions", "operations", "channels"],
+        "required": ["projectId", "name", "versions", "operations", "channels"],
         "properties": {
           "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "name": { "$ref": "#/components/schemas/ProjectName_v1" },
           "versions": { "$ref": "#/components/schemas/VersionsResponse_v1" },
           "operations": {
-            "description": "Published HTTP operation IDs with a bound handler that are currently available to this caller in this project.",
+            "description": "Published project-scoped HTTP operation IDs with a bound handler that are currently available to this caller.",
             "type": "array",
-            "items": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]{0,63}$" },
+            "items": { "$ref": "#/components/schemas/ProjectOperationId_v1" },
             "uniqueItems": true,
             "x-factory-set": true
           },
@@ -5861,6 +5877,53 @@
             }
           }
         }
+      },
+      "ProjectName_v1": {
+        "title": "ProjectName",
+        "description": "The tenant-stored name of a project.",
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
+      "ProjectOperationId_v1": {
+        "title": "ProjectOperationId",
+        "description": "A project-scoped HTTP operation ID. The known set follows the published catalogue and can grow.",
+        "type": "string",
+        "pattern": "^[A-Z][A-Za-z0-9]{0,63}$",
+        "x-factory-open": true,
+        "x-extensible-enum": [
+          "AcquireLease",
+          "AnswerAsk",
+          "AskDesk",
+          "CancelWork",
+          "DiscardDraft",
+          "ForceReleaseLease",
+          "GetApproval",
+          "GetApprovalChallenge",
+          "GetCommand",
+          "GetConversation",
+          "GetEntryEvidence",
+          "GetHumanStep",
+          "GetInbox",
+          "GetInboxEntry",
+          "GetLeaseQueuePosition",
+          "GetProjectCapabilities",
+          "GetSpend",
+          "GetWorkContext",
+          "HumanReport",
+          "IssueApprovalChallenge",
+          "ListHumanSteps",
+          "ListLeases",
+          "PauseWork",
+          "RegisterResource",
+          "ReleaseLease",
+          "RenewLease",
+          "ResumeWork",
+          "RetireResource",
+          "StopWork",
+          "SubmitApprovalDecision",
+          "SubmitSteer",
+          "WithdrawApproval"
+        ]
       },
       "HookSpec_v1": {
         "title": "HookSpec",

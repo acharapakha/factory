@@ -2,6 +2,7 @@
   "rejectedBy": "ref-in-project",
   "value": {
     "projectId": "proj-2",
+    "name": "demo-project",
     "versions": {
       "bootstrap": 1,
       "families": [

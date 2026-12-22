@@ -6,14 +6,15 @@ description: >-
   Each use still requires live authorization and eligibility checks.
 type: object
 additionalProperties: false
-required: [projectId, versions, operations, channels]
+required: [projectId, name, versions, operations, channels]
 properties:
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  name: { $ref: "urn:factory:projects:ProjectName:1" }
   versions: { $ref: "urn:factory:bootstrap:VersionsResponse:1" }
   operations:
-    description: Published HTTP operation IDs with a bound handler that are currently available to this caller in this project.
+    description: Published project-scoped HTTP operation IDs with a bound handler that are currently available to this caller.
     type: array
-    items: { type: string, pattern: "^[A-Z][A-Za-z0-9]{0,63}$" }
+    items: { $ref: "urn:factory:projects:ProjectOperationId:1" }
     uniqueItems: true
     x-factory-set: true
   channels:

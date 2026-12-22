@@ -2,6 +2,7 @@
   "rejectedBy": "keys-distinct",
   "value": {
     "projectId": "proj-1",
+    "name": "demo-project",
     "versions": {
       "bootstrap": 1,
       "families": [

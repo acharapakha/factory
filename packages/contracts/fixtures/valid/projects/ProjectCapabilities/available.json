@@ -1,6 +1,7 @@
 {
   "value": {
     "projectId": "proj-1",
+    "name": "demo-project",
     "versions": {
       "bootstrap": 1,
       "families": [
@@ -23,6 +24,16 @@
         "push": false,
         "maxBytes": 1048576,
         "delivery": "available"
+      },
+      {
+        "bindingId": "binding-2",
+        "connectorId": "chat",
+        "buttons": true,
+        "threads": true,
+        "richContent": true,
+        "push": true,
+        "maxBytes": 1048576,
+        "delivery": "unavailable"
       }
     ]
   }

@@ -12,6 +12,7 @@
         }
       ]
     },
-    "authorizedChoices": ["proj-1", "proj-1"]
+    "authorizedChoices": ["proj-1", "proj-1"],
+    "operations": []
   }
 }

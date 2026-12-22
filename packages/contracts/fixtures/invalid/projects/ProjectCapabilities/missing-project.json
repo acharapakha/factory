@@ -1,6 +1,7 @@
 {
   "rejectedBy": "schema",
   "value": {
+    "name": "demo-project",
     "versions": {
       "bootstrap": 1,
       "families": [
