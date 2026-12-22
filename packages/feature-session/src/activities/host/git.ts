@@ -43,6 +43,15 @@ function text(bytes: Buffer) {
   return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 }
 
+export class ScanOverflow extends Error {
+  readonly prefix: Buffer;
+
+  constructor(prefix: Buffer) {
+    super("Scan input too large");
+    this.prefix = prefix;
+  }
+}
+
 // Only the first pack operation sees the frozen clone's objects. Git always runs in a new bare repository.
 export function mirror(cwd: string, length: number) {
   function git(args: string[], input?: Buffer, env: NodeJS.ProcessEnv = environment): Promise<Buffer> {
@@ -60,7 +69,12 @@ export function mirror(cwd: string, length: number) {
           killSignal: "SIGKILL",
           maxBuffer: EXACT_LIMITS.maxInputBytes,
         },
-        (error, stdout) => (error || writeFailed ? reject(new Error("Git failed")) : resolve(stdout)),
+        (error, stdout) => {
+          if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && stdout.length === EXACT_LIMITS.maxInputBytes)
+            reject(new ScanOverflow(stdout));
+          else if (error || writeFailed) reject(new Error("Git failed"));
+          else resolve(stdout);
+        },
       );
       child.stdin
         ?.on("error", () => {
@@ -97,6 +111,22 @@ export function mirror(cwd: string, length: number) {
     });
   }
 
+  // A diff omits empty subtrees. Ask Git for the empty tree ID in this mirror's object format.
+  let emptyTree: string | undefined;
+  async function treeNames(id: string) {
+    emptyTree ??= text(await git(["hash-object", "-t", "tree", "--stdin"])).trim();
+    const entries = await git(["ls-tree", "-r", "-t", "-z", "--format=%(objectname)%(path)", id]);
+    const names: string[] = [];
+    for (let start = 0; start < entries.length; ) {
+      const end = entries.indexOf(0, start);
+      requireValid(end > start + length && entries.toString("ascii", start, start + length) !== emptyTree);
+      // Decode each path separately so retaining one name cannot pin the whole listing.
+      names.push(text(entries.subarray(start + length, end)));
+      start = end + 1;
+    }
+    return names;
+  }
+
   const diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"];
   async function changes(base: string, head: string) {
     // With -z the raw entries precede the numstat entries. Names can include tabs and newlines.
@@ -104,6 +134,7 @@ export function mirror(cwd: string, length: number) {
     requireValid(fields.pop() === "" && fields.length % 3 === 0);
     const files: ChangeSummary["files"] = [];
     const blobs = new Set<string>();
+    const symlinks = new Set<string>();
     const count = fields.length / 3;
     for (let i = 0; i < count; i++) {
       const header = fields[2 * i];
@@ -112,12 +143,11 @@ export function mirror(cwd: string, length: number) {
       requireValid(header && path && stat && path.toLowerCase() !== ".gitmodules");
       // Only regular files and symlinks are data. In particular, refuse gitlinks on either side.
       const match =
-        /^:(?:100644|100755|120000|000000) (?:100644|100755|120000|000000) [0-9a-f]+ ([0-9a-f]+) ([ADMT])$/.exec(
-          header,
-        );
+        /^:(?:100644|100755|120000|000000) (100644|100755|120000|000000) [0-9a-f]+ ([0-9a-f]+) ([ADMT])$/.exec(header);
       const counts = /^(?:(\d+)\t(\d+)|-\t-)\t(.*)$/s.exec(stat);
       requireValid(match && counts && counts[3] === path);
-      const [, blob, kind] = match;
+      const [, mode, blob, kind] = match;
+      if (mode === "120000") symlinks.add(path);
       if (kind !== "D") {
         requireValid(objectId(blob, length));
         blobs.add(blob);
@@ -132,7 +162,7 @@ export function mirror(cwd: string, length: number) {
     }
     const patch = await git([...diff, "--binary", "--full-index", base, head, "--"]);
     requireValid(Boolean(patch.length) === Boolean(files.length));
-    return { files, blobs, patch };
+    return { files, blobs, symlinks, patch };
   }
 
   async function patchId(patch: Buffer) {
@@ -154,6 +184,7 @@ export function mirror(cwd: string, length: number) {
 
   return {
     fetch,
+    treeNames,
     changes,
     patchId,
     ancestry,

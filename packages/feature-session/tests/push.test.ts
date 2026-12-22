@@ -1,17 +1,23 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-kernel";
+import { EXACT_LIMITS } from "@acharapakha/factory-platform-scan";
 import * as session from "../src/activities/host/index.ts";
 
 function git(cwd: string, ...args: string[]) {
+  return gitInput(cwd, "", ...args);
+}
+
+function gitInput(cwd: string, input: string, ...args: string[]) {
   return execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false", ...args], {
     cwd,
+    input,
     encoding: "utf8",
     env: {
       PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
@@ -154,6 +160,64 @@ test("a masked rename source blocks the push", async (t) => {
   await denied(input(commit({ ".agents/skills/a": null, visible: "private\n" })), "masked_path");
 });
 
+// Why: an intermediate symlink can redirect a whole directory without editing its children.
+test("symlink ancestors follow the same rules as masked, protected and contract paths", async (t) => {
+  const { commit, input, denied, runPath, host } = fixture(t);
+  symlinkSync("target", join(runPath, "Alias"));
+  commit({ "target/skills/file": "change" });
+  const head = commit({ Alias: null });
+  await denied({ ...input(head), maskedPaths: ["alias/skills"] }, "masked_path");
+  await denied({ ...input(head), protectedPaths: ["a*/skills/**"] }, "protected_path");
+  await denied({ ...input(head), contractTests: ["alias/**/file"] }, "contract_unamended");
+  assert.ok((await session.checkPush(host, { ...input(head), maskedPaths: ["aliases/skills"] })).ok);
+});
+
+// Why: a retargeted link can also stand for several segments of a recursive glob.
+test("changing a symlink under a recursive protected rule redirects its descendants", async (t) => {
+  const { commit, input, denied, runPath } = fixture(t);
+  const link = join(runPath, "src", "alias");
+  mkdirSync(dirname(link));
+  symlinkSync("before", link);
+  const baseRevision = commit({});
+  rmSync(link);
+  symlinkSync("after", link);
+  await denied({ ...input(commit({})), baseRevision, protectedPaths: ["src/**/locked"] }, "protected_path");
+});
+
+// Why: Git omits empty subtrees from both the patch and the changed file list.
+test("an empty subtree in an intermediate commit invalidates the mirror", async (t) => {
+  const { input, denied, runPath, baseRevision } = fixture(t, "sha256");
+  const empty = git(runPath, "mktree");
+  const entries = git(runPath, "ls-tree", baseRevision);
+  const tree = gitInput(runPath, `${entries}\n040000 tree ${empty}\tsynthetic-login\n`, "mktree");
+  const middle = git(runPath, "commit-tree", tree, "-p", baseRevision, "-m", "add");
+  const head = git(runPath, "commit-tree", "HEAD^{tree}", "-p", middle, "-m", "remove");
+  await denied(input(head), "untrusted_fetch");
+});
+
+// Why: unchanged tree names are still present in the new commit even with an empty diff.
+test("the scan includes names absent from the diff", async (t) => {
+  const { commit, input, denied } = fixture(t);
+  const baseRevision = commit({ "synthetic-login/file": "clean" });
+  await denied({ ...input(commit({})), baseRevision }, "exact_match");
+});
+
+// Why: both a collection of small parts and a single Git read can exceed the scan budget.
+for (const [source, size] of [
+  ["aggregate", EXACT_LIMITS.maxInputBytes / 2],
+  ["Git output", EXACT_LIMITS.maxInputBytes + 1],
+] as const) {
+  test(`oversized ${source} is contained with bounded evidence`, async (t) => {
+    const { commit, input, denied, quarantined, incidents } = fixture(t);
+    await denied(input(commit({ data: `marker${"x".repeat(size)}` })), "scan_failed");
+    assert.deepEqual(incidents, ["scan_failed"]);
+    assert.equal(quarantined.length, 1);
+    const bytes = Buffer.concat(quarantined);
+    assert.ok(bytes.includes("marker"));
+    assert.equal(bytes.length, EXACT_LIMITS.maxInputBytes);
+  });
+}
+
 // Why: a binary file can hide a contained value from the textual patch and later be removed.
 test("contained bytes from history stay in private quarantine", async (t) => {
   const { commit, input, denied, quarantined, incidents } = fixture(t);
@@ -183,10 +247,11 @@ test("the active login check covers commit metadata", async (t) => {
 });
 
 // Why: provider patterns outside the known values require the rule engine on the actual patch.
-test("scanner hits quarantine the patch and request containment even on storage failure", async (t) => {
+test("scanner hits quarantine the full history and request containment even on storage failure", async (t) => {
   const { commit, input, denied, incidents } = fixture(t);
   let privateCopy = "";
-  await denied(input(commit({ note: "marker\n" })), "quarantine_failed", {
+  commit({ note: "marker\n", earlier: "history-only\n" });
+  await denied(input(commit({ earlier: null })), "quarantine_failed", {
     scanner: {
       scan: async (bytes) =>
         ok(
@@ -210,6 +275,7 @@ test("scanner hits quarantine the patch and request containment even on storage 
     },
   });
   assert.match(privateCopy, /\+marker/);
+  assert.match(privateCopy, /history-only/);
   assert.deepEqual(incidents, ["secret_detected"]);
 });
 

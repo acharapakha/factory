@@ -6,7 +6,7 @@ import { matchProtected } from "@acharapakha/factory-domain-policy";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
 import { EXACT_LIMITS, type Scanner } from "@acharapakha/factory-platform-scan";
 import { GIT_BRANCH_NAME, POC_BRANCH_NAME } from "@acharapakha/factory-ports/code-host";
-import { mirror, objectId } from "./git.ts";
+import { mirror, objectId, ScanOverflow } from "./git.ts";
 import { type ScanHost, type ScanReason, scan, withhold } from "./scan.ts";
 
 type PushReason = ScanReason | "secret_detected";
@@ -94,7 +94,7 @@ function valid(input: PushInput) {
   );
 }
 
-async function collect(input: PushInput) {
+async function collect(input: PushInput, add: (bytes: Buffer) => void) {
   const { baseRevision, headRevision } = input;
   const git = mirror(input.mirrorPath, headRevision.length);
   const commits = await git.fetch(input.runPath, baseRevision, headRevision);
@@ -102,56 +102,67 @@ async function collect(input: PushInput) {
   // Include intermediate versions and raw blob bytes, even when the final diff is empty or binary.
   const paths = new Set(combined.files.map((file) => file.path));
   const blobs = new Set(combined.blobs);
+  const symlinks = new Set(combined.symlinks);
   const patches: Buffer[] = [];
-  const parts: Buffer[] = [];
-  let size = 0;
-  function add(bytes: Buffer) {
-    if (!bytes.length) return;
-    size += bytes.length + 1;
-    if (size > EXACT_LIMITS.maxInputBytes) throw new Error("Scan input too large");
-    parts.push(bytes);
-  }
+  const names = new Set<string>();
   add(combined.patch);
   for (const { id, parent } of commits) {
     const change = parent === baseRevision && id === headRevision ? combined : await git.changes(parent, id);
     patches.push(change.patch);
     if (change !== combined) add(change.patch);
     add(await git.read("commit", id));
+    // Scan tree names once, including unchanged entries. Only changes are subject to path policy.
+    const fresh = (await git.treeNames(id)).filter((path) => !names.has(path));
+    add(Buffer.from(fresh.join("\n")));
+    for (const path of fresh) names.add(path);
+    for (const path of change.symlinks) symlinks.add(path);
     for (const { path } of change.files) paths.add(path);
     for (const blob of change.blobs) blobs.add(blob);
   }
-  for (const path of paths) add(Buffer.from(path));
+  // Deleted paths may only exist in the base.
+  for (const path of paths) if (!names.has(path)) add(Buffer.from(path));
   for (const blob of blobs) add(await git.read("blob", blob));
-  const bytes = Buffer.concat(parts.flatMap((part) => [part, Buffer.of(10)]));
-  return { git, commits, combined, patches, changed: [...paths], parts, bytes };
+  return { git, commits, combined, patches, changed: [...paths], symlinks: [...symlinks] };
 }
 
 type Collected = Awaited<ReturnType<typeof collect>>;
 
-async function scanPush(host: PushHost, { parts, bytes }: Collected) {
-  for (const part of parts) {
-    try {
+async function scanPush(host: PushHost, parts: Buffer[], bytes: Buffer): Promise<PushReason | undefined> {
+  try {
+    for (const part of parts) {
       const result = await host.scanner.scan(part);
-      if (result.ok !== true || !Array.isArray(result.value)) return withhold(host, part, "scan_failed");
-      if (result.value.length) return withhold(host, part, "secret_detected");
-    } catch {
-      return withhold(host, part, "scan_failed");
+      if (result.ok !== true || !Array.isArray(result.value)) return "scan_failed";
+      if (result.value.length) return "secret_detected";
     }
+  } catch {
+    return "scan_failed";
   }
-  const failure = await scan(host, bytes);
-  if (failure) return withhold(host, bytes, failure);
+  return scan(host, bytes);
 }
 
-function checkPaths(input: PushInput, changed: readonly string[]): Result<Digest, PushError> {
+function checkPaths(input: PushInput, { changed, symlinks }: Collected): Result<Digest, PushError> {
   const { protectedPaths, maskedPaths, contractTests, amendedTests } = input;
+  function redirects(rules: readonly string[]) {
+    if (!symlinks.length) return false;
+    // A link may end at a segment boundary or anywhere inside a recursive wildcard.
+    for (const rule of rules) {
+      const glob = rule.normalize("NFKC");
+      for (const match of glob.matchAll(/\/|\*\*/g)) {
+        const prefix = glob.slice(0, match.index + (match[0] === "**" ? 2 : 0));
+        if (matchProtected(symlinks, [prefix]).length) return true;
+      }
+    }
+    return false;
+  }
   const masks = maskedPaths.map((root) => `${root}/**`);
-  if (matchProtected(changed, masks).length) return err({ kind: "masked_path" });
-  if (matchProtected(changed, protectedPaths).length) return err({ kind: "protected_path" });
+  if (matchProtected(changed, masks).length || redirects(masks)) return err({ kind: "masked_path" });
+  if (matchProtected(changed, protectedPaths).length || redirects(protectedPaths))
+    return err({ kind: "protected_path" });
   const tests = matchProtected(changed, contractTests);
-  if (tests.some((hit) => !("rule" in hit) || !amendedTests.includes(hit.path)))
+  if (redirects(contractTests) || tests.some((hit) => !("rule" in hit) || !amendedTests.includes(hit.path)))
     return err({ kind: "contract_unamended" });
 
-  return ok(digest({ changed, protectedPaths, maskedPaths, contractTests, amendedTests }));
+  return ok(digest({ changed, symlinks, protectedPaths, maskedPaths, contractTests, amendedTests }));
 }
 
 async function checkPoc(
@@ -183,8 +194,28 @@ async function checkPoc(
 
 async function inspect(host: PushHost, input: PushInput): Promise<Result<CheckedPush, PushError>> {
   const { baseRevision, headRevision, repository, branch, sourceBranch, labels, diffRef } = input;
-  const collected = await collect(input);
-  const { combined, commits, bytes, changed } = collected;
+  const parts: Buffer[] = [];
+  let size = 0;
+  let collected: Collected | undefined;
+  try {
+    collected = await collect(input, (part) => {
+      if (!part.length) return;
+      size += part.length + 1;
+      if (size > EXACT_LIMITS.maxInputBytes) throw new ScanOverflow(part);
+      parts.push(part);
+    });
+  } catch (error) {
+    if (!(error instanceof ScanOverflow)) throw error;
+    parts.push(error.prefix);
+    size = EXACT_LIMITS.maxInputBytes;
+  }
+  const newline = Buffer.of(10);
+  const bytes = Buffer.concat(
+    parts.flatMap((part) => [part, newline]),
+    size,
+  );
+  if (!collected) return withhold(host, bytes, "scan_failed");
+  const { combined, commits } = collected;
   const diffDigest = digestBytes(combined.patch);
   const summary: ChangeSummary = {
     repository,
@@ -199,9 +230,9 @@ async function inspect(host: PushHost, input: PushInput): Promise<Result<Checked
   };
   if (!validateContract("urn:factory:ship:ChangeSummary:1", summary).ok) return err({ kind: "untrusted_fetch" });
 
-  const failure = await scanPush(host, collected);
-  if (failure) return failure;
-  const paths = checkPaths(input, changed);
+  const failure = await scanPush(host, parts, bytes);
+  if (failure) return withhold(host, bytes, failure);
+  const paths = checkPaths(input, collected);
   if (!paths.ok) return paths;
   const poc = await checkPoc(input, collected);
   if (!poc.ok) return poc;
