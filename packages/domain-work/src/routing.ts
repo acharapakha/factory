@@ -2,12 +2,12 @@
 // how per-edge counters, caps, owner extensions and the transition limit bound the route. Pure: the
 // counters and extensions are workflow state passed in, and the updated counters come back.
 
-import type { Id, RequestIdentity, WorkDefinition } from "@acharapakha/factory-contracts";
+import type { Id, RequestIdentity } from "@acharapakha/factory-contracts";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
 import type { ValidWorkType } from "./work-type.ts";
 
 /** An edge of a work definition: a route out of a stage on an exit outcome. */
-export type WorkEdge = WorkDefinition["edges"][number];
+export type WorkEdge = ValidWorkType["definition"]["edges"][number];
 
 /** How many times this item has taken each edge, by `edgeId`. An absent edge has been taken zero times. */
 export type EdgeCounters = Readonly<Record<string, number>>;
@@ -55,7 +55,7 @@ export interface NotACandidate {
 
 /** The edges leaving `stageId` on `outcome`, in the definition's order. */
 export function candidateEdges(def: ValidWorkType, stageId: string, outcome: string): readonly WorkEdge[] {
-  return def.edges.filter((e) => e.from === stageId && e.onOutcome === outcome);
+  return def.definition.edges.filter((e) => e.from === stageId && e.onOutcome === outcome);
 }
 
 /** Routes an exited traversal: none escalates, one is taken, several go to the chooser first. */
@@ -120,7 +120,7 @@ export interface NoEdgeForSpawn {
  * Counting each intent once on a replay is the caller's: spawn intents are unique by their key.
  */
 export function spawnOnAsk(input: SpawnInput): Result<SpawnDecision, NoEdgeForSpawn> {
-  const bound = input.def.edges.find((e) => e.from === input.stageId && sameTarget(e.to, input.target));
+  const bound = input.def.definition.edges.find((e) => e.from === input.stageId && sameTarget(e.to, input.target));
   if (bound === undefined) return err({ rejected: "no_edge_for_spawn" });
   if (input.intent.ladderStep > 1) {
     const first = input.firstStep;
@@ -161,7 +161,7 @@ function take(
   let at = edge;
   while (at.cap !== undefined && count(input.counters, at.edgeId) >= at.cap + extra(input.extensions, at.edgeId)) {
     capped.push(at.edgeId);
-    const next = input.def.edges.find((e) => e.edgeId === at.onCap);
+    const next = input.def.definition.edges.find((e) => e.edgeId === at.onCap);
     if (next === undefined || capped.includes(next.edgeId)) {
       throw new Error(
         `edge ${at.edgeId} is at its cap and its on-cap chain is invalid; the pack validator rejects this`,
@@ -190,8 +190,8 @@ function extra(extensions: readonly EdgeExtension[], edgeId: string): number {
 /** Taking `edge` would be a stage-to-stage transition past `limits.maxTransitions`. */
 function pastTransitionLimit(def: ValidWorkType, counters: EdgeCounters, edge: WorkEdge): boolean {
   if (edge.to.variant !== "stage") return false;
-  const taken = def.edges
+  const taken = def.definition.edges
     .filter((e) => e.to.variant === "stage")
     .reduce((sum, e) => sum + count(counters, e.edgeId), 0);
-  return taken >= def.limits.maxTransitions;
+  return taken >= def.definition.limits.maxTransitions;
 }

@@ -4,10 +4,41 @@
 import type { Id, WorkDefinition } from "@acharapakha/factory-contracts";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
 
-declare const valid: unique symbol;
+/** Read-only all the way down, so a validated definition cannot change after it was checked. */
+export type DeepReadonly<T> = T extends readonly (infer U)[]
+  ? readonly DeepReadonly<U>[]
+  : T extends object
+    ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
+    : T;
 
-/** A contracts `WorkDefinition` that `validateWorkType` accepted; only that function makes one. */
-export type ValidWorkType = WorkDefinition & { readonly [valid]: true };
+/** Held only by this module: the constructor refuses any other key. */
+const made: unique symbol = Symbol("validateWorkType");
+
+/**
+ * A contracts `WorkDefinition` that `validateWorkType` accepted, as a deep-frozen copy. The private
+ * field makes the type nominal: no object literal or spread of one fits it, and only this module holds
+ * the key its constructor needs, so `validateWorkType` is the only maker.
+ */
+export class ValidWorkType {
+  readonly #definition: DeepReadonly<WorkDefinition>;
+
+  constructor(key: typeof made, definition: WorkDefinition) {
+    if (key !== made) throw new Error("only validateWorkType makes a ValidWorkType");
+    const copy = structuredClone(definition);
+    deepFreeze(copy);
+    this.#definition = copy;
+  }
+
+  get definition(): DeepReadonly<WorkDefinition> {
+    return this.#definition;
+  }
+}
+
+function deepFreeze(value: unknown): void {
+  if (typeof value !== "object" || value === null) return;
+  for (const child of Object.values(value)) deepFreeze(child);
+  Object.freeze(value);
+}
 
 export type DefinitionError =
   | { readonly error: "no_stages" }
@@ -54,6 +85,5 @@ export function validateWorkType(definition: WorkDefinition): Result<ValidWorkTy
   });
   for (const output of duplicates(definition.requiredOutputs.map((o) => o.outputId)))
     errors.push({ error: "duplicate_required_output", output });
-  // The brand is type-only: the value is the definition itself, now known to be well-formed.
-  return errors.length > 0 ? err(errors) : ok(definition as ValidWorkType);
+  return errors.length > 0 ? err(errors) : ok(new ValidWorkType(made, definition));
 }

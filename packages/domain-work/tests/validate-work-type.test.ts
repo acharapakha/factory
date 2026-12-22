@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { WorkDefinition } from "@acharapakha/factory-contracts";
-import { validateWorkType } from "../src/index.ts";
+import { type ValidWorkType, validateWorkType } from "../src/index.ts";
 
 type Edge = WorkDefinition["edges"][number];
 
@@ -37,9 +37,26 @@ const definition: WorkDefinition = {
   lineageRules: { maximumDepth: 3 },
 };
 
-// Why: the main path; a well-formed definition comes back unchanged, now typed as valid.
+// Why: the main path; a well-formed definition comes back with the same content, now typed as valid.
 test("a well-formed definition is valid", () => {
-  assert.deepEqual(validateWorkType(definition), { ok: true, value: definition });
+  const result = validateWorkType(definition);
+  assert.ok(result.ok);
+  assert.deepEqual(result.value.definition, definition);
+});
+
+// Why: routing trusts what was checked; a valid form neither follows later changes to the object it was
+// made from nor accepts changes of its own, and no spread of it passes for valid.
+test("a valid definition is a frozen copy that cannot be forged", () => {
+  const raw: WorkDefinition = structuredClone(definition);
+  const result = validateWorkType(raw);
+  assert.ok(result.ok);
+  raw.stages.length = 0;
+  assert.deepEqual(result.value.definition.stages, definition.stages);
+  assert.equal(Reflect.set(result.value.definition, "initialStage", "ghost"), false);
+  assert.equal(Reflect.set(result.value.definition.edges, 0, undefined), false);
+  // @ts-expect-error: a spread is not a ValidWorkType, and carries no definition either.
+  const forged: ValidWorkType = { ...result.value };
+  assert.equal(forged.definition, undefined);
 });
 
 // Why: a work type with no stage has nowhere for an item to start.

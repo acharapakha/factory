@@ -99,7 +99,7 @@ function decided(input: RouteInput) {
 }
 
 // Why: routing trusts the stage graph, so it takes only a definition validateWorkType accepted; a raw
-// one is a compile error (checked by typecheck), and the validated one routes as usual.
+// one is a compile error (checked by typecheck).
 test("routing takes only a validated definition", () => {
   // @ts-expect-error: a raw WorkDefinition is not a ValidWorkType.
   const unchecked: RouteInput = { ...at("design", "passed"), def: raw };
