@@ -1,0 +1,759 @@
+{
+  "value": {
+    "project.skills.follow": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "project.skills.source": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "t3"
+    },
+    "runtime.resolve_at": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "project.work_types.{id}.pack_version": {
+      "example": {
+        "layer": "defaults",
+        "revision": 0,
+        "mergeRule": "override",
+        "widenGate": "none"
+      }
+    },
+    "pack.work_type.{id}.migrate_in_flight": {
+      "example": {
+        "layer": "defaults",
+        "revision": 0,
+        "mergeRule": "override",
+        "widenGate": "t3"
+      }
+    },
+    "promotion.strategy.{kind}": {
+      "example": {
+        "layer": "defaults",
+        "revision": 0,
+        "mergeRule": "override",
+        "widenGate": "none"
+      }
+    },
+    "machine.release.channel": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "project.release.allow_canary": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "none"
+    },
+    "user.release.canary_scope": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "user.release.promote_after": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "user.release.rollback_on": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "user.release.auto_rollback": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "t3"
+    },
+    "user.release.max_live_builds": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "user.evals.schedule": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "providers.cli_update_cadence": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "contracts.supported_majors": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "machine.parallelism.max_sessions": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "machine.parallelism.provider.claude": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "machine.parallelism.provider.codex": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "machine.parallelism.provider.agy": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "machine.concurrency.communicator_reserve": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "user.parallelism.global_max": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "project.parallelism.max_sessions": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "project.parallelism.per_item": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "leases.max_wait_hold": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "items.max_lineage_depth": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "work_type.{id}.loop_caps.{edge}": {
+      "bug.fix": {
+        "layer": "defaults",
+        "revision": 0,
+        "mergeRule": "override",
+        "widenGate": "none"
+      },
+      "bug.redesign": {
+        "layer": "defaults",
+        "revision": 0,
+        "mergeRule": "override",
+        "widenGate": "none"
+      }
+    },
+    "limits.max_transitions": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "poc.box_action": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "poc.time_box": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "bug.needs_info.auto_close_after": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "intake.self_improvement.enabled": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "t3"
+    },
+    "project.intake.untrusted_comments": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "project.missing_credential.route": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "project.release.on_partial": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "t3"
+    },
+    "project.incident.auto_rollback": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "t3"
+    },
+    "run.turns_per_history": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "run.idle_sandbox_ttl": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "run.max_recoveries": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "run.on_backbone_unavailable": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "item.history_soft_limit": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "pack.runs.resume_policy": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "channel.delivery": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "none"
+    },
+    "redirect_on_dead_addressee": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "channel.ask_deadline": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "channel.spawn_on_ask": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "project.channel.steer_from_roles": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "project.steer.verify": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "project.steer.on_violation": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "user.attach.default_mode": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "project.attach.interactive_allowed": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "machine.attach.transport": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "user.communication.steer_confirm": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "none"
+    },
+    "communicator.live_checkin": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "spend.warn_thresholds": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "spend.hard_cap": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "check_in.triggers": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "human_step.remind_schedule": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "machine.providers.claude.cli_version": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "machine.providers.codex.cli_version": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "machine.providers.agy.cli_version": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "machine.providers.claude.self_test": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "machine.providers.codex.self_test": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "machine.providers.agy.self_test": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "machine.providers.claude": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "machine.providers.codex": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "machine.providers.agy": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "machine.capabilities": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "user.model_profiles.{id}": {
+      "profile-a": {
+        "layer": "defaults",
+        "revision": 0,
+        "mergeRule": "override",
+        "widenGate": "none"
+      }
+    },
+    "project.bindings.{role}": {
+      "lead": {
+        "layer": "defaults",
+        "revision": 0,
+        "mergeRule": "override",
+        "widenGate": "none"
+      },
+      "validator": {
+        "layer": "defaults",
+        "revision": 0,
+        "mergeRule": "override",
+        "widenGate": "none"
+      }
+    },
+    "project.bindings.removal_mode": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "failover.wait_under": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "failover.on_exhausted": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "project.placement": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "policy.preset": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "policy.hard_deny": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "union_deny",
+      "widenGate": "t3"
+    },
+    "policy.protected_paths": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "union_deny",
+      "widenGate": "t3"
+    },
+    "policy.approval.action_ttl": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "t3"
+    },
+    "policy.cache_max_age": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "t3"
+    },
+    "policy.approval.t2_quorum_allowed": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3_citation"
+    },
+    "approvals.approver": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "approvals.structured_facts_model": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3_citation"
+    },
+    "project.ship_gate.policy": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3_citation"
+    },
+    "project.boundary": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "project.trust.sources": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "taint.pinned_dependencies": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "ci.tainted_mode": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "project.ci.runners": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "research.sensitive_web": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "research.release.max_bytes": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "t3"
+    },
+    "research.trusted_origins": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "policy.research.mode": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "secrets.on_detect": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3_citation"
+    },
+    "project.knowledge.shared_scopes": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3"
+    },
+    "temporal.namespace_mode": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "t3"
+    },
+    "evidence.commit_timeout": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "evidence.journal.max_bytes": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "evidence.journal.ingest_interval": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "reconcile.interval": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "recovery.boot_deadline": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "outbox.relay_interval": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "outbox.stale_after": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "outbox.retention": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "retention.transcripts": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "retention.summaries": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "observability.capture_content": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3_citation"
+    },
+    "observability.trace_retention": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "usage.quota.stale_after": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "min",
+      "widenGate": "none"
+    },
+    "ledger.chain": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "artifacts.root": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "decide.local.endpoint": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "decide.local.model": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "decide.chains.{kind}": {
+      "example": {
+        "layer": "defaults",
+        "revision": 0,
+        "mergeRule": "override",
+        "widenGate": "none"
+      }
+    },
+    "decide.thresholds.{kind}": {
+      "triage": {
+        "layer": "defaults",
+        "revision": 0,
+        "mergeRule": "restrict",
+        "widenGate": "t3"
+      }
+    },
+    "decide.ship_gate.quorum_voters": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "restrict",
+      "widenGate": "t3_citation"
+    },
+    "auth.allow_token_in_sandbox.claude": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "t3_citation"
+    },
+    "auth.allow_token_in_sandbox.codex": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "t3_citation"
+    },
+    "auth.allow_token_in_sandbox.agy": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "t3_citation"
+    },
+    "decide.hosted.enabled": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "t3_citation"
+    },
+    "policy.widen.{ruleId}": {},
+    "contracts.retry_horizon": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    },
+    "channel.staging_retention": {
+      "layer": "defaults",
+      "revision": 0,
+      "mergeRule": "override",
+      "widenGate": "none"
+    }
+  }
+}

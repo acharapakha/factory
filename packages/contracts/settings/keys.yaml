@@ -1,0 +1,1134 @@
+# The settings key catalogue: one entry per key, the machine form of the design's catalogue.
+# The generator reads it to emit SettingsValues, SettingsPatch, SettingsPatchFor<Layer>, SettingsProvenance,
+# PolicyWidenDelta, SettingsWriteCommand, settingsKeyMeta and their validators; `contracts check --only
+# settings` checks it. Its meta-schema is scripts/settings-keys.schema.json.
+#
+# - key: dotted name. `{param}` marks a template: a closed param expands into one fixed key per member;
+#   an open param makes the key a map from the param's value to the key's value.
+# - type: the small vocabulary (boolean, duration, integer, number, string, enum, list, set, object,
+#   variants, ref). No type includes null: in a patch, null means "unset at this layer".
+# - default (a value), defaults (per member of a closed param) or default_source (host, user, pack or
+#   project: supplied by that source at resolution). An open template may have none.
+# - merge: override | min | restrict | union_deny | set_union_minus_deny.
+# - max_layer: the highest layer that may set the key (machine < user < project < work_type < role <
+#   stage < session).
+# - machine_settable: false for every policy key, which then never has max_layer: machine.
+# - widen_gate: none | t3 | t3_citation.
+# - apply: ordered keys (min, restrict) give { tighten, loosen }; union_deny gives { tighten } (entries
+#   are never removed); unordered keys give one apply point.
+# - widenable: a policy key that a project may widen through policy.widen.{ruleId}.
+# - pending: proposed here and not yet in the design catalogue.
+
+params:
+  provider: { members: [claude, codex, agy] }
+  id: { pattern: "[a-z][a-z0-9_-]{0,63}" }
+  kind: { pattern: "[a-z][a-z0-9_-]{0,63}" }
+  role: { pattern: "[a-z][a-z0-9_-]{0,63}" }
+  ruleId: { pattern: "[a-z][a-z0-9_-]{0,63}" }
+  edge: { pattern: "[a-z][a-z0-9_-]{0,63}" }
+
+constraints:
+  - { key: channel.staging_retention, at_least: contracts.retry_horizon }
+
+keys:
+  - key: project.skills.follow
+    group: releases
+    type: { enum: [promoted, pinned] }
+    default: promoted
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_stage
+  - key: project.skills.source
+    group: releases
+    type: { ref: urn:factory:common:Id:1 }
+    default_source: pack
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: t3
+    apply: next_stage
+  - key: runtime.resolve_at
+    group: releases
+    type: { enum: [stage, session] }
+    default: stage
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: new_items
+  - key: project.work_types.{id}.pack_version
+    group: releases
+    type: { string: { pattern: "^(latest-promoted|[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?)$" } }
+    default: latest-promoted
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: new_items
+  - key: pack.work_type.{id}.migrate_in_flight
+    group: releases
+    type: { enum: [never, eligible_boundary] }
+    default: never
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: t3
+    apply: next_stage
+  - key: promotion.strategy.{kind}
+    group: releases
+    type: { enum: [all_at_once, canary] }
+    default: all_at_once
+    merge: override
+    max_layer: user
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: machine.release.channel
+    group: releases
+    type: { enum: [stable, candidate] }
+    default: stable
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: project.release.allow_canary
+    group: releases
+    type: boolean
+    default: false
+    merge: restrict
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_dispatch, loosen: next_dispatch }
+  - key: user.release.canary_scope
+    group: releases
+    type:
+      {
+        object:
+          {
+            required:
+              {
+                work_types: { list: { string: { pattern: "^[a-z][a-z0-9_-]{0,63}$" } } },
+                share: { number: { minimum: 0, maximum: 1 } },
+                soak_runs: { integer: { minimum: 1 } },
+                reversible_only: boolean,
+              },
+          },
+      }
+    default: { work_types: [poc, exploration], share: 0.25, soak_runs: 5, reversible_only: true }
+    merge: restrict
+    max_layer: project
+    machine_settable: true
+    widen_gate: t3
+    apply: { tighten: immediate, loosen: next_dispatch }
+  - key: user.release.promote_after
+    group: releases
+    type:
+      {
+        object:
+          {
+            required:
+              {
+                exposed_items: { integer: { minimum: 1 } },
+                max_failures: { integer: { minimum: 0 } },
+                required_capabilities_exercised: boolean,
+              },
+          },
+      }
+    default: { exposed_items: 5, max_failures: 0, required_capabilities_exercised: true }
+    merge: restrict
+    max_layer: user
+    machine_settable: true
+    widen_gate: t3
+    apply: { tighten: next_dispatch, loosen: next_dispatch }
+  - key: user.release.rollback_on
+    group: releases
+    type: { object: { required: { same_signature_occurrences: { integer: { minimum: 1 } } } } }
+    default: { same_signature_occurrences: 2 }
+    merge: min
+    max_layer: user
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: immediate, loosen: next_dispatch }
+  - key: user.release.auto_rollback
+    group: releases
+    type: boolean
+    default: false
+    merge: override
+    max_layer: user
+    machine_settable: true
+    widen_gate: t3
+    apply: next_dispatch
+  - key: user.release.max_live_builds
+    group: releases
+    type: { integer: { minimum: 1, maximum: 2 } }
+    default: 2
+    merge: min
+    max_layer: user
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_dispatch, loosen: next_dispatch }
+  - key: user.evals.schedule
+    group: releases
+    type: { object: { required: { nightly: boolean, on_candidate_change: boolean } } }
+    default: { nightly: true, on_candidate_change: true }
+    merge: override
+    max_layer: user
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: providers.cli_update_cadence
+    group: releases
+    type: duration
+    default: "7d"
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: contracts.supported_majors
+    group: releases
+    type: { integer: { minimum: 1 } }
+    default: 2
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: machine.parallelism.max_sessions
+    group: capacity
+    type: { integer: { minimum: 1 } }
+    default: 12
+    merge: min
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_dispatch, loosen: next_dispatch }
+  - key: machine.parallelism.provider.{provider}
+    group: capacity
+    type: { integer: { minimum: 1 } }
+    defaults: { claude: 6, codex: 4, agy: 4 }
+    merge: min
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_dispatch, loosen: next_dispatch }
+  - key: machine.concurrency.communicator_reserve
+    group: capacity
+    type: { integer: { minimum: 1 } }
+    default: 1
+    merge: min
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_dispatch, loosen: next_dispatch }
+  - key: user.parallelism.global_max
+    group: capacity
+    type: { integer: { minimum: 1 } }
+    default: 24
+    merge: min
+    max_layer: user
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_dispatch, loosen: next_dispatch }
+  - key: project.parallelism.max_sessions
+    group: capacity
+    type: { integer: { minimum: 1 } }
+    default: 8
+    merge: min
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_dispatch, loosen: next_dispatch }
+  - key: project.parallelism.per_item
+    group: capacity
+    type: { integer: { minimum: 1 } }
+    default: 4
+    merge: min
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_dispatch, loosen: next_dispatch }
+  - key: leases.max_wait_hold
+    group: capacity
+    type: duration
+    default: "4h"
+    merge: min
+    max_layer: stage
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_dispatch, loosen: next_stage }
+  - key: items.max_lineage_depth
+    group: work
+    type: { integer: { minimum: 1 } }
+    default: 3
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: new_items
+  - key: work_type.{id}.loop_caps.{edge}
+    group: work
+    type: { integer: { minimum: 1 } }
+    default_source: pack
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: new_items
+  - key: limits.max_transitions
+    group: work
+    type: { integer: { minimum: 1 } }
+    default: 30
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: new_items
+  - key: poc.box_action
+    group: work
+    type: { enum: [checkin, stop, warn] }
+    default: checkin
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_turn
+  - key: poc.time_box
+    group: work
+    type: duration
+    default: "24h"
+    merge: override
+    max_layer: session
+    machine_settable: true
+    widen_gate: none
+    apply: next_turn
+  - key: bug.needs_info.auto_close_after
+    group: work
+    type: { string: { pattern: "^(off|[0-9]+(ms|s|m|h|d|mo))$" } }
+    default: "off"
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_turn
+  - key: intake.self_improvement.enabled
+    group: work
+    type: boolean
+    default: false
+    merge: override
+    max_layer: user
+    machine_settable: true
+    widen_gate: t3
+    apply: next_dispatch
+  - key: project.intake.untrusted_comments
+    group: work
+    type: { enum: [quote_as_data, ignore] }
+    default: quote_as_data
+    merge: restrict
+    max_layer: project
+    machine_settable: true
+    widen_gate: t3
+    apply: { tighten: next_dispatch, loosen: next_dispatch }
+  - key: project.missing_credential.route
+    group: work
+    type: { enum: [human_step, request_credential] }
+    default: human_step
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: project.release.on_partial
+    group: work
+    type: { enum: [complete_forward, compensate] }
+    default: complete_forward
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: t3
+    apply: next_dispatch
+  - key: project.incident.auto_rollback
+    group: work
+    type: boolean
+    default: false
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: t3
+    apply: next_dispatch
+  - key: run.turns_per_history
+    group: work
+    type: { integer: { minimum: 1 } }
+    default: 50
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_session
+  - key: run.idle_sandbox_ttl
+    group: work
+    type: duration
+    default: "15m"
+    merge: min
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_dispatch, loosen: next_dispatch }
+  - key: run.max_recoveries
+    group: work
+    type: { integer: { minimum: 0 } }
+    default: 3
+    merge: min
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_turn, loosen: next_session }
+  - key: run.on_backbone_unavailable
+    group: work
+    type: { enum: [continue_turn, pause_turn] }
+    default: continue_turn
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_turn
+  - key: item.history_soft_limit
+    group: work
+    type: { integer: { minimum: 1 } }
+    default: 10000
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: pack.runs.resume_policy
+    group: work
+    type: { enum: [resume_same_session, fresh_from_ledger] }
+    default: resume_same_session
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_session
+  - key: channel.delivery
+    group: work
+    type: { enum: [turn_boundary] }
+    default: turn_boundary
+    merge: restrict
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_turn, loosen: next_session }
+  - key: redirect_on_dead_addressee
+    group: work
+    type: { enum: [role, hold, bounce] }
+    default: role
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: channel.ask_deadline
+    group: work
+    type: duration
+    default: "30m"
+    merge: override
+    max_layer: stage
+    machine_settable: true
+    widen_gate: none
+    apply: next_turn
+  - key: channel.spawn_on_ask
+    group: work
+    type: { set: { string: { pattern: "^[a-z][a-z0-9_-]{0,63}$" } } }
+    default: [researcher]
+    merge: restrict
+    max_layer: project
+    machine_settable: true
+    widen_gate: t3
+    apply: { tighten: next_tool_call, loosen: next_session }
+  - key: project.channel.steer_from_roles
+    group: work
+    type: { set: { string: { pattern: "^[a-z][a-z0-9_-]{0,63}$" } } }
+    default: [owner, validator]
+    merge: restrict
+    max_layer: project
+    machine_settable: true
+    widen_gate: t3
+    apply: { tighten: next_tool_call, loosen: next_session }
+  - key: project.steer.verify
+    group: work
+    type: { enum: ["off", "on"] }
+    default: "off"
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_session
+  - key: project.steer.on_violation
+    group: work
+    type: { enum: [pause_and_ask, urgent_stop] }
+    default: pause_and_ask
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_turn
+  - key: user.attach.default_mode
+    group: work
+    type: { enum: [read_only, interactive] }
+    default: read_only
+    merge: restrict
+    max_layer: user
+    machine_settable: true
+    widen_gate: t3
+    apply: { tighten: next_tool_call, loosen: next_session }
+  - key: project.attach.interactive_allowed
+    group: work
+    type: boolean
+    default: true
+    merge: restrict
+    max_layer: project
+    machine_settable: true
+    widen_gate: t3
+    apply: { tighten: next_tool_call, loosen: next_session }
+  - key: machine.attach.transport
+    group: work
+    type: { enum: [local, ssh_tailscale] }
+    default: local
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: user.communication.steer_confirm
+    group: work
+    type: { enum: [always, if_ambiguous] }
+    default: if_ambiguous
+    merge: restrict
+    max_layer: user
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_turn, loosen: next_session }
+  - key: communicator.live_checkin
+    group: work
+    type: { enum: ["on", "off"] }
+    default: "on"
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_turn
+  - key: spend.warn_thresholds
+    group: work
+    type: { list: { number: { minimum: 0 } } }
+    default: [0.5, 1.0, 2.0]
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_turn
+  - key: spend.hard_cap
+    group: work
+    type:
+      {
+        variants:
+          {
+            off: {},
+            money: { limit: { ref: urn:factory:common:Money:1 } },
+            tokens: { limit: { integer: { minimum: 1 } } },
+          },
+      }
+    default: { variant: "off" }
+    merge: min
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_turn, loosen: next_session }
+  - key: check_in.triggers
+    group: work
+    type:
+      {
+        object:
+          {
+            required:
+              {
+                every_turns: { integer: { minimum: 1 } },
+                every_minutes: { integer: { minimum: 1 } },
+                same_failure_repeats: { integer: { minimum: 1 } },
+                spend_fraction: { number: { minimum: 0 } },
+              },
+          },
+      }
+    default: { every_turns: 15, every_minutes: 45, same_failure_repeats: 3, spend_fraction: 1.0 }
+    merge: override
+    max_layer: stage
+    machine_settable: true
+    widen_gate: none
+    apply: next_turn
+  - key: human_step.remind_schedule
+    group: work
+    type: { list: duration }
+    default: ["1h", "4h", "24h"]
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_turn
+  - key: machine.providers.{provider}.cli_version
+    group: providers
+    type: { string: { pattern: "^(managed|pinned:[0-9A-Za-z][0-9A-Za-z.+-]{0,63})$" } }
+    default: managed
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_session
+  - key: machine.providers.{provider}.self_test
+    group: providers
+    type: { enum: [on_start, on_version_change] }
+    default: on_start
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_session
+  - key: machine.providers.{provider}
+    group: providers
+    type:
+      {
+        object:
+          {
+            required:
+              { adapter: { string: { pattern: "^[a-z][a-z0-9_-]{0,63}$" } }, image: { string: { minLength: 1 } } },
+          },
+      }
+    default_source: host
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_session
+  - key: machine.capabilities
+    group: providers
+    type: { set: { string: { pattern: "^[a-z][a-z0-9_-]{0,63}$" } } }
+    default_source: host
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: user.model_profiles.{id}
+    group: providers
+    type:
+      {
+        object:
+          {
+            required:
+              {
+                provider: { enum: [claude, codex, agy] },
+                model: { string: { minLength: 1 } },
+                effort: { string: { pattern: "^[a-z][a-z0-9_-]{0,63}$" } },
+                modelClass: { string: { pattern: "^[a-z][a-z0-9_-]{0,63}$" } },
+              },
+          },
+      }
+    merge: override
+    max_layer: user
+    machine_settable: true
+    widen_gate: none
+    apply: next_session
+  - key: project.bindings.{role}
+    group: providers
+    type:
+      {
+        object:
+          {
+            required: { chain: { list: { string: { pattern: "^[a-z][a-z0-9_-]{0,63}$" } } } },
+            optional: { distinct_provider_from: { string: { pattern: "^[a-z][a-z0-9_-]{0,63}$" } } },
+          },
+      }
+    default_source: pack
+    merge: override
+    max_layer: session
+    machine_settable: true
+    widen_gate: none
+    apply: next_session
+  - key: project.bindings.removal_mode
+    group: providers
+    type: { enum: [drain, stop_now] }
+    default: drain
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: immediate
+  - key: failover.wait_under
+    group: providers
+    type: duration
+    default: "20m"
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_turn
+  - key: failover.on_exhausted
+    group: providers
+    type: { enum: [wait, ask] }
+    default: wait
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_turn
+  - key: project.placement
+    group: providers
+    type:
+      {
+        object:
+          {
+            optional:
+              {
+                prefer: { string: { pattern: "^[a-z][a-z0-9_-]{0,63}$" } },
+                require: { set: { string: { pattern: "^[a-z][a-z0-9_-]{0,63}$" } } },
+              },
+          },
+      }
+    default: {}
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: policy.preset
+    group: policy
+    type: { enum: [observe, restricted, supervised, standard] }
+    default: supervised
+    merge: restrict
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3
+    apply: { tighten: [next_tool_call, next_egress], loosen: next_session }
+    widenable: true
+  - key: policy.hard_deny
+    group: policy
+    type: { set: { ref: urn:factory:common:Id:1 } }
+    default_source: pack
+    merge: union_deny
+    max_layer: session
+    machine_settable: false
+    widen_gate: t3
+    apply: { tighten: immediate }
+  - key: policy.protected_paths
+    group: policy
+    type: { set: { string: { minLength: 1 } } }
+    default: [".github/**", "**/CHARTER.md", "**/policy/**", "**/evals/**"]
+    merge: union_deny
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3
+    apply: { tighten: next_tool_call }
+  - key: policy.approval.action_ttl
+    group: policy
+    type: { object: { required: { t2: duration, t3: duration } } }
+    default: { t2: "30m", t3: "15m" }
+    merge: min
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3
+    apply: { tighten: next_tool_call, loosen: next_session }
+  - key: policy.cache_max_age
+    group: policy
+    type: duration
+    default: "30s"
+    merge: min
+    max_layer: user
+    machine_settable: false
+    widen_gate: t3
+    apply: { tighten: immediate, loosen: next_session }
+  - key: policy.approval.t2_quorum_allowed
+    group: policy
+    type: boolean
+    default: false
+    merge: restrict
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3_citation
+    apply: { tighten: next_tool_call, loosen: next_session }
+    widenable: true
+  - key: approvals.approver
+    group: policy
+    type: { enum: [owner, delegated_role] }
+    default: owner
+    merge: restrict
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3
+    apply: { tighten: next_tool_call, loosen: next_session }
+    widenable: true
+  - key: approvals.structured_facts_model
+    group: policy
+    type: { enum: ["off", local] }
+    default: "off"
+    merge: restrict
+    max_layer: user
+    machine_settable: false
+    widen_gate: t3_citation
+    apply: { tighten: next_tool_call, loosen: next_session }
+  - key: project.ship_gate.policy
+    group: policy
+    type: { enum: [always_ask, two_way_auto] }
+    default: always_ask
+    merge: restrict
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3_citation
+    apply: { tighten: next_tool_call, loosen: next_session }
+    widenable: true
+  - key: project.boundary
+    group: policy
+    type: { set: { ref: urn:factory:common:Id:1 } }
+    default_source: project
+    merge: restrict
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3
+    apply: { tighten: [next_tool_call, next_egress], loosen: next_session }
+    widenable: true
+  - key: project.trust.sources
+    group: policy
+    type: { set: { ref: urn:factory:common:Id:1 } }
+    default_source: pack
+    merge: restrict
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3
+    apply: { tighten: next_tool_call, loosen: next_session }
+    widenable: true
+  - key: taint.pinned_dependencies
+    group: policy
+    type: { enum: [untrusted, trusted] }
+    default: untrusted
+    merge: restrict
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3
+    apply: { tighten: next_tool_call, loosen: next_session }
+    widenable: true
+  - key: ci.tainted_mode
+    group: policy
+    type: { enum: [deny, after_approval, restricted_runner] }
+    default: after_approval
+    merge: restrict
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3
+    apply: { tighten: next_tool_call, loosen: next_session }
+    widenable: true
+  - key: project.ci.runners
+    group: policy
+    type: { set: { ref: urn:factory:common:Id:1 } }
+    default: []
+    merge: restrict
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3
+    apply: { tighten: next_dispatch, loosen: next_dispatch }
+    widenable: true
+  - key: research.sensitive_web
+    group: policy
+    type: { enum: [deny, release, trusted_origins, deterministic_release] }
+    default: release
+    merge: restrict
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3
+    apply: { tighten: [next_tool_call, next_egress], loosen: next_session }
+    widenable: true
+  - key: research.release.max_bytes
+    group: policy
+    type: { integer: { minimum: 1 } }
+    default: 2000
+    merge: min
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3
+    apply: { tighten: next_tool_call, loosen: next_session }
+    widenable: true
+  - key: research.trusted_origins
+    group: policy
+    type: { set: { string: { pattern: "^https://[A-Za-z0-9*.-]+(:[0-9]{1,5})?$" } } }
+    default: []
+    merge: restrict
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3
+    apply: { tighten: [next_tool_call, next_egress], loosen: next_session }
+    widenable: true
+  - key: policy.research.mode
+    group: policy
+    type: { enum: [code_only, code_first, web_only] }
+    default: code_first
+    merge: restrict
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3
+    apply: { tighten: next_tool_call, loosen: next_session }
+    widenable: true
+  - key: secrets.on_detect
+    group: policy
+    type: { enum: [quarantine] }
+    default: quarantine
+    merge: restrict
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3_citation
+    apply: { tighten: immediate, loosen: next_session }
+  - key: project.knowledge.shared_scopes
+    group: policy
+    type: { set: { ref: urn:factory:common:Id:1 } }
+    default: []
+    merge: restrict
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3
+    apply: { tighten: next_tool_call, loosen: next_session }
+    widenable: true
+  - key: temporal.namespace_mode
+    group: operations
+    type: { enum: [per_project, shared] }
+    default: per_project
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: t3
+    apply: new_items
+  - key: evidence.commit_timeout
+    group: operations
+    type: duration
+    default: "5s"
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: immediate
+  - key: evidence.journal.max_bytes
+    group: operations
+    type: { integer: { minimum: 1 } }
+    default: 268435456
+    merge: min
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: immediate, loosen: immediate }
+  - key: evidence.journal.ingest_interval
+    group: operations
+    type: duration
+    default: "30s"
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: immediate
+  - key: reconcile.interval
+    group: operations
+    type: duration
+    default: "5m"
+    merge: min
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_dispatch, loosen: next_dispatch }
+  - key: recovery.boot_deadline
+    group: operations
+    type: duration
+    default: "5m"
+    merge: min
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_dispatch, loosen: next_dispatch }
+  - key: outbox.relay_interval
+    group: operations
+    type: duration
+    default: "1s"
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: immediate
+  - key: outbox.stale_after
+    group: operations
+    type: duration
+    default: "60s"
+    merge: min
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: immediate, loosen: immediate }
+  - key: outbox.retention
+    group: operations
+    type: duration
+    default: "7d"
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: retention.transcripts
+    group: operations
+    type: duration
+    default: "12mo"
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: retention.summaries
+    group: operations
+    type: { string: { pattern: "^(forever|[0-9]+(ms|s|m|h|d|mo))$" } }
+    default: forever
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: observability.capture_content
+    group: operations
+    type: boolean
+    default: false
+    merge: restrict
+    max_layer: machine
+    machine_settable: true
+    widen_gate: t3_citation
+    apply: { tighten: immediate, loosen: immediate }
+  - key: observability.trace_retention
+    group: operations
+    type: duration
+    default: "7d"
+    merge: min
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: next_dispatch, loosen: next_dispatch }
+  - key: usage.quota.stale_after
+    group: operations
+    type: duration
+    default: "2m"
+    merge: min
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: { tighten: immediate, loosen: immediate }
+  - key: ledger.chain
+    group: operations
+    type: { enum: ["off", "on"] }
+    default: "off"
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: artifacts.root
+    group: operations
+    type: { string: { minLength: 1 } }
+    default_source: host
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: decide.local.endpoint
+    group: decisions
+    type: { string: { pattern: "^https?://[^\\s]+$" } }
+    default_source: host
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: decide.local.model
+    group: decisions
+    type: { string: { minLength: 1 } }
+    default_source: host
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: decide.chains.{kind}
+    group: decisions
+    type: { list: { string: { pattern: "^[a-z][a-z0-9_-]{0,63}$" } } }
+    default: [local]
+    merge: override
+    max_layer: project
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+  - key: decide.thresholds.{kind}
+    group: decisions
+    type: { number: { minimum: 0, maximum: 1 } }
+    default_source: pack
+    merge: restrict
+    max_layer: project
+    machine_settable: true
+    widen_gate: t3
+    apply: { tighten: next_dispatch, loosen: next_session }
+  - key: decide.ship_gate.quorum_voters
+    group: decisions
+    type: { integer: { minimum: 1 } }
+    default: 2
+    merge: restrict
+    max_layer: project
+    machine_settable: true
+    widen_gate: t3_citation
+    apply: { tighten: next_dispatch, loosen: next_session }
+  - key: auth.allow_token_in_sandbox.{provider}
+    group: privileged
+    type: boolean
+    default: false
+    merge: override
+    max_layer: user
+    machine_settable: true
+    widen_gate: t3_citation
+    apply: next_session
+  - key: decide.hosted.enabled
+    group: privileged
+    type: boolean
+    default: false
+    merge: override
+    max_layer: user
+    machine_settable: true
+    widen_gate: t3_citation
+    apply: next_dispatch
+  - key: policy.widen.{ruleId}
+    group: privileged
+    type: { ref: urn:factory:settings:PolicyWidenDelta:1 }
+    merge: override
+    max_layer: project
+    machine_settable: false
+    widen_gate: t3_citation
+    apply: next_session
+  - key: contracts.retry_horizon
+    group: releases
+    type: duration
+    default: 7d
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+    pending: true
+  - key: channel.staging_retention
+    group: operations
+    type: duration
+    default: 30d
+    merge: override
+    max_layer: machine
+    machine_settable: true
+    widen_gate: none
+    apply: next_dispatch
+    pending: true

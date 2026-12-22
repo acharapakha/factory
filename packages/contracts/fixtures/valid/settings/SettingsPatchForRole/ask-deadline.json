@@ -1,0 +1,6 @@
+{
+  "value": {
+    "channel.ask_deadline": "10m",
+    "check_in.triggers": null
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "value": {
+    "policy.cache_max_age": "20s",
+    "user.parallelism.global_max": 16
+  }
+}

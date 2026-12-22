@@ -1,0 +1,187 @@
+{
+  "value": {
+    "project.skills.follow": "promoted",
+    "project.skills.source": "core-source",
+    "runtime.resolve_at": "stage",
+    "project.work_types.{id}.pack_version": {
+      "example": "latest-promoted"
+    },
+    "pack.work_type.{id}.migrate_in_flight": {
+      "example": "never"
+    },
+    "promotion.strategy.{kind}": {
+      "example": "all_at_once"
+    },
+    "machine.release.channel": "stable",
+    "project.release.allow_canary": false,
+    "user.release.canary_scope": {
+      "work_types": ["poc", "exploration"],
+      "share": 0.25,
+      "soak_runs": 5,
+      "reversible_only": true
+    },
+    "user.release.promote_after": {
+      "exposed_items": 5,
+      "max_failures": 0,
+      "required_capabilities_exercised": true
+    },
+    "user.release.rollback_on": {
+      "same_signature_occurrences": 2
+    },
+    "user.release.auto_rollback": false,
+    "user.release.max_live_builds": 2,
+    "user.evals.schedule": {
+      "nightly": true,
+      "on_candidate_change": true
+    },
+    "providers.cli_update_cadence": "7d",
+    "contracts.supported_majors": 2,
+    "machine.parallelism.max_sessions": 12,
+    "machine.parallelism.provider.claude": 6,
+    "machine.parallelism.provider.codex": 4,
+    "machine.parallelism.provider.agy": 4,
+    "machine.concurrency.communicator_reserve": 1,
+    "user.parallelism.global_max": 24,
+    "project.parallelism.max_sessions": 8,
+    "project.parallelism.per_item": 4,
+    "leases.max_wait_hold": "4h",
+    "items.max_lineage_depth": 3,
+    "work_type.{id}.loop_caps.{edge}": {
+      "bug.fix": 3,
+      "bug.redesign": 1
+    },
+    "limits.max_transitions": 30,
+    "poc.box_action": "checkin",
+    "poc.time_box": "24h",
+    "bug.needs_info.auto_close_after": "off",
+    "intake.self_improvement.enabled": false,
+    "project.intake.untrusted_comments": "quote_as_data",
+    "project.missing_credential.route": "human_step",
+    "project.release.on_partial": "complete_forward",
+    "project.incident.auto_rollback": false,
+    "run.turns_per_history": 50,
+    "run.idle_sandbox_ttl": "15m",
+    "run.max_recoveries": 3,
+    "run.on_backbone_unavailable": "continue_turn",
+    "item.history_soft_limit": 10000,
+    "pack.runs.resume_policy": "resume_same_session",
+    "channel.delivery": "turn_boundary",
+    "redirect_on_dead_addressee": "role",
+    "channel.ask_deadline": "30m",
+    "channel.spawn_on_ask": ["researcher"],
+    "project.channel.steer_from_roles": ["owner", "validator"],
+    "project.steer.verify": "off",
+    "project.steer.on_violation": "pause_and_ask",
+    "user.attach.default_mode": "read_only",
+    "project.attach.interactive_allowed": true,
+    "machine.attach.transport": "local",
+    "user.communication.steer_confirm": "if_ambiguous",
+    "communicator.live_checkin": "on",
+    "spend.warn_thresholds": [0.5, 1, 2],
+    "spend.hard_cap": {
+      "variant": "off"
+    },
+    "check_in.triggers": {
+      "every_turns": 15,
+      "every_minutes": 45,
+      "same_failure_repeats": 3,
+      "spend_fraction": 1
+    },
+    "human_step.remind_schedule": ["1h", "4h", "24h"],
+    "machine.providers.claude.cli_version": "managed",
+    "machine.providers.codex.cli_version": "managed",
+    "machine.providers.agy.cli_version": "managed",
+    "machine.providers.claude.self_test": "on_start",
+    "machine.providers.codex.self_test": "on_start",
+    "machine.providers.agy.self_test": "on_start",
+    "machine.providers.claude": {
+      "adapter": "claude",
+      "image": "registry.example/claude:1"
+    },
+    "machine.providers.codex": {
+      "adapter": "codex",
+      "image": "registry.example/codex:1"
+    },
+    "machine.providers.agy": {
+      "adapter": "agy",
+      "image": "registry.example/agy:1"
+    },
+    "machine.capabilities": ["local_decision_models"],
+    "user.model_profiles.{id}": {
+      "profile-a": {
+        "provider": "claude",
+        "model": "example-model",
+        "effort": "high",
+        "modelClass": "deep"
+      }
+    },
+    "project.bindings.{role}": {
+      "lead": {
+        "chain": ["profile-a", "profile-b"]
+      },
+      "validator": {
+        "chain": ["profile-b"],
+        "distinct_provider_from": "lead"
+      }
+    },
+    "project.bindings.removal_mode": "drain",
+    "failover.wait_under": "20m",
+    "failover.on_exhausted": "wait",
+    "project.placement": {},
+    "policy.preset": "supervised",
+    "policy.hard_deny": ["core-floor"],
+    "policy.protected_paths": [".github/**", "**/CHARTER.md", "**/policy/**", "**/evals/**"],
+    "policy.approval.action_ttl": {
+      "t2": "30m",
+      "t3": "15m"
+    },
+    "policy.cache_max_age": "30s",
+    "policy.approval.t2_quorum_allowed": false,
+    "approvals.approver": "owner",
+    "approvals.structured_facts_model": "off",
+    "project.ship_gate.policy": "always_ask",
+    "project.boundary": [],
+    "project.trust.sources": ["owner-channel"],
+    "taint.pinned_dependencies": "untrusted",
+    "ci.tainted_mode": "after_approval",
+    "project.ci.runners": [],
+    "research.sensitive_web": "release",
+    "research.release.max_bytes": 2000,
+    "research.trusted_origins": [],
+    "policy.research.mode": "code_first",
+    "secrets.on_detect": "quarantine",
+    "project.knowledge.shared_scopes": [],
+    "temporal.namespace_mode": "per_project",
+    "evidence.commit_timeout": "5s",
+    "evidence.journal.max_bytes": 268435456,
+    "evidence.journal.ingest_interval": "30s",
+    "reconcile.interval": "5m",
+    "recovery.boot_deadline": "5m",
+    "outbox.relay_interval": "1s",
+    "outbox.stale_after": "60s",
+    "outbox.retention": "7d",
+    "retention.transcripts": "12mo",
+    "retention.summaries": "forever",
+    "observability.capture_content": false,
+    "observability.trace_retention": "7d",
+    "usage.quota.stale_after": "2m",
+    "ledger.chain": "off",
+    "artifacts.root": "/srv/factory/projects",
+    "decide.local.endpoint": "http://127.0.0.1:8080",
+    "decide.local.model": "example-model",
+    "decide.chains.{kind}": {
+      "example": ["local"]
+    },
+    "decide.thresholds.{kind}": {
+      "triage": 0.9
+    },
+    "decide.ship_gate.quorum_voters": 2,
+    "auth.allow_token_in_sandbox.claude": false,
+    "auth.allow_token_in_sandbox.codex": false,
+    "auth.allow_token_in_sandbox.agy": false,
+    "decide.hosted.enabled": false,
+    "policy.widen.{ruleId}": {},
+    "contracts.retry_horizon": "7d",
+    "channel.staging_retention": "30d"
+  }
+}

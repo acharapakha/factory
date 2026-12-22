@@ -1,0 +1,6 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "policy.preset": "observe"
+  }
+}

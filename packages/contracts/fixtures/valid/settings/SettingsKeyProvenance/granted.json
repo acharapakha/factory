@@ -1,0 +1,10 @@
+{
+  "value": {
+    "layer": "project",
+    "revision": 4,
+    "mergeRule": "restrict",
+    "widenGate": "t3_citation",
+    "presetOrigin": "supervised",
+    "grantRef": "grant-1"
+  }
+}

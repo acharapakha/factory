@@ -72,6 +72,13 @@ export interface Authored {
   readonly family: string;
   readonly name: string;
   readonly schema: JsonObject;
+  /**
+   * The TypeScript module for a schema the generator derives itself (the settings catalogue), already in
+   * its published form: such a schema skips the profile lint and json-schema-to-typescript.
+   */
+  readonly ts?: string;
+  /** The validator module (generated/validators/<module>.js) when it is not the family's own. */
+  readonly module?: string;
 }
 
 /** `urn:factory:<family>:<Name>:<major>` (spec §10.1). */
