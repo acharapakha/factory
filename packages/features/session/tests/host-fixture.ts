@@ -16,7 +16,12 @@ import {
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import type { SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
-import type { SessionHandle, SessionSpec } from "@acharapakha/factory-ports/worker-runtime";
+import {
+  RuntimeFault,
+  type SessionHandle,
+  type SessionSpec,
+  type TurnInput,
+} from "@acharapakha/factory-ports/worker-runtime";
 import { createSessionHost, type Pins, type SessionHostOptions, type Values } from "../src/activities/host/index.ts";
 
 export const hash = (s: string) => digestBytes(Buffer.from(s));
@@ -80,6 +85,7 @@ export function fixtureHost(t: TestContext) {
   };
   const steps: string[] = [];
   const specs: SessionSpec<Values>[] = [];
+  const inputs: TurnInput<Values>[] = [];
   const sandboxes: SandboxCreateSpec[] = [];
   const errors: string[] = [];
   const released: string[] = [];
@@ -90,6 +96,9 @@ export function fixtureHost(t: TestContext) {
     head?: string;
     turn?: SessionHandle<Values>["turn"];
     reply?: string;
+    /** What the runtime answers to a resume. */
+    resumeFault?: string;
+    interrupted?: () => void;
   } = {};
   const exit = { exitCode: 0, oomKillSeen: false, error: null };
   const options: SessionHostOptions = {
@@ -109,19 +118,24 @@ export function fixtureHost(t: TestContext) {
       const start = async (spec: SessionSpec<Values>): Promise<SessionHandle<Values>> => {
         specs.push(spec);
         state.token = await runToken(spec.fence, new AbortController().signal);
+        const answer =
+          state.turn ??
+          async function* () {
+            yield { type: "session.started", nativeSessionId: "native", cliVersion: pins.cliVersion };
+            yield { type: "assistant.text", text: state.reply ?? raw };
+            yield { type: "turn.completed", stopReason: "end" };
+          };
         return {
-          turn:
-            state.turn ??
-            async function* () {
-              yield { type: "session.started", nativeSessionId: "native", cliVersion: pins.cliVersion };
-              yield { type: "assistant.text", text: state.reply ?? raw };
-              yield { type: "turn.completed", stopReason: "end" };
-            },
+          turn: (input) => {
+            inputs.push(input);
+            return answer(input);
+          },
           close: async () => {
             steps.push("close");
           },
           interrupt: async () => {
             steps.push("interrupt");
+            state.interrupted?.();
           },
         };
       };
@@ -129,6 +143,7 @@ export function fixtureHost(t: TestContext) {
         start,
         resume: async (ref, spec) => {
           assert.equal(ref.nativeSessionId, "native");
+          if (state.resumeFault) throw new RuntimeFault("fatal", state.resumeFault);
           steps.push("resume");
           return start(spec);
         },
@@ -254,7 +269,6 @@ export function fixtureHost(t: TestContext) {
     repository: async () => ({ path: workspace, hosts: [] }),
     skill: async () => [],
     readLaunch: async () => ({ receipt, profileId: "profile", content: launch, validator: false }),
-    remember: async () => {},
     readTurn: async (input) => ({ execution: input, content: text }),
     original: async () => execution,
     binding: async (request) =>
@@ -322,5 +336,20 @@ export function fixtureHost(t: TestContext) {
       read: () => calls["session.readJournal.v1"](lookup),
     };
   }
-  return { root, workspace, steps, options, state, errors, specs, sandboxes, released, pins, launch, receipt, open };
+  return {
+    root,
+    workspace,
+    steps,
+    options,
+    state,
+    errors,
+    specs,
+    inputs,
+    sandboxes,
+    released,
+    pins,
+    launch,
+    receipt,
+    open,
+  };
 }

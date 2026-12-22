@@ -11,7 +11,7 @@ import {
 import { verifyTurnContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import { ApplicationFailure, asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
-import type { SessionHostOptions } from "./bindings.ts";
+import type { Resume, SessionHostOptions } from "./bindings.ts";
 import { recover } from "./cleanup.ts";
 import { execute, interrupted } from "./execute.ts";
 import { failed, failure, lossOf } from "./failures.ts";
@@ -28,6 +28,7 @@ export async function createSessionHost(options: SessionHostOptions) {
   const { root } = host;
   let active: Prepared | undefined;
   let executing: AbortController | undefined;
+  const sessions = new Map<string, Resume>();
   let tail = Promise.resolve();
   function serial<T>(work: () => Promise<T>) {
     const next = tail.then(work);
@@ -60,7 +61,7 @@ export async function createSessionHost(options: SessionHostOptions) {
         checkFolder,
         runToken: async (fence, signal) => {
           requireHost(active && executing, "token_unbound");
-          return active.runToken(fence, signal ? AbortSignal.any([signal, executing.signal]) : executing.signal);
+          return active.runToken(fence, AbortSignal.any([signal, executing.signal]));
         },
       });
     } catch {
@@ -69,6 +70,7 @@ export async function createSessionHost(options: SessionHostOptions) {
   }
   const runtime = createRuntime();
   const check = checks(host, runtime, tools);
+  const resumable = ({ receipt: { sessionId } }: Prepared) => sessions.has(sessionId) && { resumeRef: sessionId };
   async function cleanup(p: Prepared) {
     active = undefined;
     return p.resources.cleanup();
@@ -115,7 +117,6 @@ export async function createSessionHost(options: SessionHostOptions) {
       executing = new AbortController();
       const signal = AbortSignal.any([
         executing.signal,
-        ...(host.signal ? [host.signal()] : []),
         ...(context
           ? [context.cancellationSignal, AbortSignal.timeout(Math.max(1, context.info.startToCloseTimeoutMs - 15000))]
           : []),
@@ -136,12 +137,11 @@ export async function createSessionHost(options: SessionHostOptions) {
       await p.bound(fence);
       if (p.resources.state === "binding_token") p.resources.move("bound");
       p.resources.move("start");
-      const events = await execute(host, runtime, p, request, text, signal);
+      const events = await execute(host, runtime, sessions, p, request, text, signal);
       interrupted(signal);
       const { result, summaryDigest, final } = await finish(host, p, request, record.journalId, events);
       interrupted(signal);
-      const resumeRef = p.resume.ref ? p.receipt.sessionId : undefined;
-      await record.write(result.variant, { result, ...(resumeRef && { resumeRef }) }, summaryDigest);
+      await record.write(result.variant, { result, ...resumable(p) }, summaryDigest);
       started = false;
       if (final) {
         const errors = await cleanup(p);
@@ -154,8 +154,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (started && p)
         await p.resources.step("journal_write_failed", async () => {
           // A directory sync can fail after the completed record became visible.
-          if ((await record.load())?.phase === "started")
-            await record.write("lost", { loss, ...(p.resume.ref && { resumeRef: p.receipt.sessionId }) });
+          if ((await record.load())?.phase === "started") await record.write("lost", { loss, ...resumable(p) });
         });
       const errors = owned && p ? await cleanup(p) : [];
       if (loss.reason === "stopped") {

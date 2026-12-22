@@ -8,7 +8,7 @@ import {
   type SessionSpec,
   type TurnInput,
 } from "@acharapakha/factory-ports/worker-runtime";
-import type { HostRuntime, SessionHostOptions, Values } from "./bindings.ts";
+import type { HostRuntime, Resume, SessionHostOptions, Values } from "./bindings.ts";
 import { handleOutput } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
 import { Refusal, requireHost, take } from "./private.ts";
@@ -35,12 +35,14 @@ export function interrupted(signal: AbortSignal) {
 export async function execute(
   host: SessionHostOptions,
   runtime: HostRuntime,
+  /** The native session behind each session ID. In memory, as the runtime's own list of sessions is. */
+  sessions: Map<string, Resume>,
   p: Prepared,
   request: TurnExecution,
   text: TurnContent,
   signal: AbortSignal,
 ) {
-  const { receipt, content, tools, resources, output, resume } = p;
+  const { receipt, content, tools, resources, output } = p;
   const runDir = join(host.root, "turns", randomUUID());
   const spec: SessionSpec<Values> = {
     project: receipt.projectId,
@@ -59,19 +61,28 @@ export async function execute(
       ...content.skills.map((s) => `/etc/factory/skills/${s.skillId}`),
     ].join("\n"),
   };
+  interrupted(signal);
+  const known = sessions.get(receipt.sessionId);
+  let possiblySeen = request.possiblySeen;
+  const handle = await (known ? runtime.resume(known, spec) : runtime.start(spec))
+    .catch((error: unknown) => {
+      if (!(error instanceof RuntimeFault && ["session_unknown", "session_changed"].includes(error.reason)))
+        throw error;
+      possiblySeen = true;
+      return runtime.start(spec);
+    })
+    .catch((error: unknown) => {
+      if (error instanceof RuntimeFault) throw new RuntimeLoss(error.errorClass, error.reason);
+      throw new Refusal("start_failed");
+    });
   const input: TurnInput<Values> = {
     sequence: request.logicalTurn.logicalTurnSeq,
     batch: request.batchId,
-    possiblySeen: request.possiblySeen,
+    possiblySeen,
     objective: { ref: request.objectiveRef, text: text.objective },
     messages: text.messages.map(({ deliveryId, body, labels }) => ({ id: deliveryId, body, labels })),
     ...(request.abandonedStagedRequests && { abandoned: request.abandonedStagedRequests }),
   };
-  interrupted(signal);
-  const handle = await (resume.ref ? runtime.resume(resume.ref, spec) : runtime.start(spec)).catch((error: unknown) => {
-    if (error instanceof RuntimeFault) throw new RuntimeLoss(error.errorClass, error.reason);
-    throw new Refusal("start_failed");
-  });
   let stopping: Promise<void> | undefined;
   const stop = () => {
     stopping = resources.step("interrupt_failed", () =>
@@ -89,9 +100,7 @@ export async function execute(
       switch (event.type) {
         case "session.started": {
           requireHost(event.cliVersion === p.ready.cliVersion, "version_mismatch");
-          const ref = await runtime.sessionRef(event.nativeSessionId, spec);
-          await host.remember(receipt, ref);
-          resume.ref = ref;
+          sessions.set(receipt.sessionId, runtime.sessionRef(event.nativeSessionId));
           take(host.view.append(p.view, { sequence: input.sequence, phase: "running" }), "view_failed");
           break;
         }

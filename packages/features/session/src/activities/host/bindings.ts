@@ -15,12 +15,7 @@ import type {
 } from "@acharapakha/factory-contracts";
 import type { AttachView } from "@acharapakha/factory-ports/attach-view";
 import type { ContainerRuntime } from "@acharapakha/factory-ports/container-runtime";
-import type {
-  RuntimeEvent,
-  SessionProfile,
-  SessionSpec,
-  WorkerRuntime,
-} from "@acharapakha/factory-ports/worker-runtime";
+import type { RuntimeEvent, SessionProfile, WorkerRuntime } from "@acharapakha/factory-ports/worker-runtime";
 import type { Workspace } from "@acharapakha/factory-ports/workspace";
 import type { OutputHost } from "./output.ts";
 import type { PushHost, PushInput } from "./push.ts";
@@ -54,14 +49,13 @@ export interface Values {
 }
 export interface HostRuntime extends WorkerRuntime<Values> {
   pins(): Promise<Pins>;
-  sessionRef(id: string, spec: SessionSpec<Values>): Resume | Promise<Resume>;
+  sessionRef(id: string): Resume;
 }
 export interface LaunchBinding {
   receipt: AssemblyReceipt;
   content: unknown;
   profileId: string;
   validator: boolean;
-  resume?: Resume;
 }
 export interface TurnFacts {
   stagedRequests: RequestIdentity[];
@@ -84,7 +78,7 @@ export interface SessionHostOptions {
     profile: SessionProfile;
     tools: readonly string[];
     checkFolder: string;
-    runToken(fence: Fence, signal?: AbortSignal): Promise<string>;
+    runToken(fence: Fence, signal: AbortSignal): Promise<string>;
   }): HostRuntime;
   containers: Pick<
     ContainerRuntime,
@@ -109,8 +103,6 @@ export interface SessionHostOptions {
   repository(id: string): Promise<{ path: string; hosts: readonly string[] }>;
   skill(id: string): Promise<readonly { path: string; bytes: Uint8Array; executable: boolean }[]>;
   readLaunch(receipt: AssemblyReceipt): Promise<LaunchBinding>;
-  /** Private lookup by the receipt's session ID. Never send the native ID to the workflow. */
-  remember(receipt: AssemblyReceipt, ref: Resume): Promise<void>;
   readTurn(execution: TurnExecution): Promise<{ execution: TurnExecution; content: unknown }>;
   /** Verify the current fence and return the original reservation for this read. */
   original(request: JournalRequest): Promise<TurnExecution>;
@@ -138,7 +130,5 @@ export interface SessionHostOptions {
     mirrorPath: string,
     summaryDigest: Digest,
   ): Promise<void>;
-  /** Supplied by the activity worker, including cancellation and the execution deadline. */
-  signal?(): AbortSignal;
   report(code: string): void;
 }

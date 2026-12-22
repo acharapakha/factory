@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import { join } from "node:path";
 import { test } from "node:test";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
+import { MockActivityEnvironment } from "@temporalio/testing";
 import { email, execution, fixtureHost, hash, lookup, raw, scope, turn } from "./host-fixture.ts";
 
 function lost(reason: string) {
@@ -196,15 +197,18 @@ test("quota unavailable never starts Claude, rate limit keeps its own dispositio
 test("stop interrupts the handle and a deadline reports timeout", async (t) => {
   for (const deadline of [false, true]) {
     const f = fixtureHost(t);
-    const control = new AbortController();
-    f.options.signal = () => control.signal;
+    // The host keeps 15 seconds of the activity's time for the clean-up.
+    const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: deadline ? 15_200 : 60_000 });
+    const interrupted = Promise.withResolvers<void>();
+    f.state.interrupted = interrupted.resolve;
     f.state.turn = async function* () {
-      control.abort(deadline ? new DOMException("expired", "TimeoutError") : undefined);
+      if (!deadline) activity.cancel("CANCELLED");
+      await interrupted.promise;
       yield { type: "error", errorClass: "fatal", detail: raw };
     };
     const a = await f.open();
     await a.ready();
-    await assert.rejects(a.run(execution), deadline ? lost("deadline") : CancelledFailure);
+    await assert.rejects(activity.run(a.run, execution), deadline ? lost("deadline") : CancelledFailure);
     assert.ok(f.steps.includes("interrupt") && f.steps.includes("workspace"));
   }
 });
@@ -387,3 +391,21 @@ test("a lost tool command forces removal and reports the failed close", async (t
   assert.deepEqual(f.errors, ["tools_close_failed"]);
   assert.deepEqual(f.steps.slice(-6), ["remove-sandbox", "empty", "remove-empty", "network", "workspace", "view"]);
 });
+
+// A new attempt on the same worker continues the session. A session the runtime no longer knows is never resumed:
+// a new one starts, and it is told that the messages may have been seen.
+for (const fault of [undefined, "session_unknown", "session_changed", "check_missing"])
+  test(`a new attempt after ${fault ?? "a known session"}`, async (t) => {
+    const f = fixtureHost(t);
+    const a = await f.open();
+    await a.ready();
+    await a.run(execution);
+    const next = { ...execution, logicalTurn: turn(2), fence: lookup.fence };
+    Object.assign(f.receipt, lookup.fence);
+    await a.ready();
+    if (fault) f.state.resumeFault = fault;
+    if (fault === "check_missing") return assert.rejects(a.run(next), lost(fault));
+    assert.equal((await a.run(next)).variant, "completed");
+    assert.equal(f.steps.includes("resume"), !fault);
+    assert.equal(f.inputs[1]?.possiblySeen, !!fault);
+  });

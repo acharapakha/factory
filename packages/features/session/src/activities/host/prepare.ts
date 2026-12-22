@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { AssemblyReceipt, Fence, ProvisionDisposition } from "@acharapakha/factory-contracts";
 import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
-import type { Resume, SessionHostOptions } from "./bindings.ts";
+import type { SessionHostOptions } from "./bindings.ts";
 import { attemptPath, Resources } from "./cleanup.ts";
 import { author, localSource, stageSkills } from "./materialize.ts";
 import { hash, privateParent, Refusal, read, requireHost, take } from "./private.ts";
@@ -136,7 +136,6 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
       tokenHash,
       nativeResume: true,
     } satisfies ProvisionDisposition;
-    const resume: { ref: Resume | undefined } = { ref: binding.resume };
     async function bound(presented: Fence) {
       requireHost(isCurrent(fence, presented), "attempt_superseded");
       const status = await host.binding({ projectId, fence: { ...fence }, assemblyDigest, tokenHash });
@@ -152,7 +151,6 @@ export async function prepare(host: SessionHostOptions, check: Checks, receipt: 
       folders,
       output,
       view,
-      resume,
       tools,
       bound,
       async runToken(presented: Fence, signal: AbortSignal) {
