@@ -43,6 +43,54 @@ describe("each encoding of a held value is found alone", () => {
   }
 });
 
+const mixedCase = (text: string): string =>
+  [...text].map((char, i) => (i % 2 === 0 ? char.toUpperCase() : char.toLowerCase())).join("");
+const wrapLines = (text: string, width: number, eol: string, indent = ""): string =>
+  (text.match(new RegExp(`.{1,${width}}`, "g")) ?? []).join(`${eol}${indent}`);
+const longValue = `FAKE-long-held-value-${filler(15, 80)}`;
+
+describe("normalised forms of a held value are found alone", () => {
+  const cases: [string, string, Encoding, string][] = [
+    ["mixed-case hex", mixedCase(Buffer.from(VALUE).toString("hex")), "hex", VALUE],
+    [
+      "percent escapes in mixed case",
+      encodeURIComponent(VALUE).replace(
+        /%([0-9A-F])([0-9A-F])/g,
+        (_, a: string, b: string) => `%${a}${b.toLowerCase()}`,
+      ),
+      "url",
+      VALUE,
+    ],
+    ["partly percent-encoded", VALUE.replace("?", "%3F"), "url", VALUE],
+    [
+      "base64 wrapped at 76 with LF",
+      wrapLines(Buffer.from(`x${longValue}`).toString("base64"), 76, "\n"),
+      "base64",
+      longValue,
+    ],
+    [
+      "base64 wrapped at 64 with CRLF",
+      wrapLines(Buffer.from(longValue).toString("base64"), 64, "\r\n"),
+      "base64",
+      longValue,
+    ],
+    [
+      "base64 wrapped and indented",
+      wrapLines(Buffer.from(`ab${longValue}`).toString("base64"), 40, "\n", "    "),
+      "base64",
+      longValue,
+    ],
+    ["URL-encoded base64", encodeURIComponent(Buffer.from(`ab${VALUE}`).toString("base64")), "url", VALUE],
+  ];
+  for (const [name, input, encoding, value] of cases) {
+    test(name, () => {
+      const found = exact(`before ${input} after`, [value]);
+      assert.equal(found.length, 1, JSON.stringify(found));
+      assert.equal(found[0]?.encoding, encoding);
+    });
+  }
+});
+
 describe("scanExact", () => {
   test("reports the value's index and byte offset", () => {
     assert.deepEqual(exact(`é ${OTHER} ${VALUE}`, [VALUE, OTHER]), [
@@ -69,6 +117,15 @@ describe("scanExact", () => {
     const first = exact(input);
     assert.equal(first.length, 4);
     assert.deepEqual(exact(input), first);
+  });
+
+  test("one multi-megabyte encoded run is decoded without overflowing", () => {
+    const blob = Buffer.from(`${filler(16, 3 * 1024 * 1024)}${VALUE}`).toString("base64");
+    const found = exact(blob);
+    assert.deepEqual(
+      found.map((f) => f.encoding),
+      ["base64"],
+    );
   });
 
   test("an input without the value gives no findings", () => {

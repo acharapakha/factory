@@ -104,15 +104,26 @@ describe("bounds", () => {
     assert.deepEqual(result, { ok: false, error: { kind: "report-too-large", limit: 64 } });
   });
 
-  test("decoding stops at maxDecodeDepth", async () => {
-    const wrapped = `blob: ${Buffer.from(`token=${PROVIDER_TOKENS["anthropic-oauth-token"]}\n`).toString("base64")}\n`;
-    const at = async (maxDecodeDepth: number): Promise<readonly string[]> => {
-      const result = await (await scanner({ maxDecodeDepth })).scan(text(wrapped));
-      assert.ok(result.ok);
-      return result.value.map((f) => f.rule);
-    };
-    assert.deepEqual(await at(0), []);
-    assert.deepEqual(await at(1), ["anthropic-oauth-token"]);
+  const wrap = (inner: string): string => Buffer.from(`data=${inner}\n`).toString("base64");
+  const token = PROVIDER_TOKENS["anthropic-oauth-token"];
+
+  test("a secret one layer past maxDecodeDepth fails the scan instead of passing clean", async () => {
+    const atDepth = async (maxDecodeDepth: number, input: string) =>
+      (await scanner({ maxDecodeDepth })).scan(text(`blob: ${input}\n`));
+    assert.deepEqual(await atDepth(0, wrap(token)), {
+      ok: false,
+      error: { kind: "decode-depth-exceeded", limit: 0 },
+    });
+    assert.deepEqual(await atDepth(1, wrap(wrap(token))), {
+      ok: false,
+      error: { kind: "decode-depth-exceeded", limit: 1 },
+    });
+    const within = await atDepth(1, wrap(token));
+    assert.ok(within.ok);
+    assert.deepEqual(
+      within.value.map((f) => f.rule),
+      ["anthropic-oauth-token"],
+    );
   });
 
   test("a limit above its ceiling is refused", async () => {
@@ -156,13 +167,19 @@ describe("the binary", () => {
     });
   });
 
-  test("a binary replaced after opening is refused at the next scan", async () => {
+  test("replacing the binary after opening changes nothing: the verified bytes run", async () => {
     const copy = join(dir, "copy");
     copyFileSync(binaryPath, copy);
     const opened = await openScanner({ binaryPath: copy });
     assert.ok(opened.ok);
+    // A stand-in that would report nothing, put where the verified binary was.
     rmSync(copy);
-    copyFileSync(binaryPath, copy);
-    assert.deepEqual(await opened.value.scan(text("x")), { ok: false, error: { kind: "binary-changed" } });
+    writeFileSync(copy, "#!/bin/sh\ncat > /dev/null\necho '[]'\n", { mode: 0o755 });
+    const result = await opened.value.scan(text(`key: ${PROVIDER_TOKENS.jwt}\n`));
+    assert.ok(result.ok);
+    assert.deepEqual(
+      result.value.map((f) => f.rule),
+      ["jwt"],
+    );
   });
 });

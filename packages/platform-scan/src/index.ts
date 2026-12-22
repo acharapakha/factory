@@ -1,6 +1,7 @@
 export {
   ENCODINGS,
   type Encoding,
+  EXACT_DECODE_DEPTH,
   EXACT_LIMITS,
   type ExactError,
   type ExactFinding,

@@ -1,12 +1,13 @@
-// Exact matching of values the caller holds (real tokens, contained secrets) in raw,
-// base64, base64url, hex and URL-encoded form. Pure and synchronous: no engine, no I/O.
+// Exact matching of values the caller holds (real tokens, contained secrets). Pure and
+// synchronous: no engine, no I/O.
 //
-// Base64 text encodes each value differently depending on where in the encoded stream it
-// starts, so each of the three alignments gets its own needle: the encoded characters that
-// depend on the value's bytes alone. That finds a value inside a larger encoded blob (an
-// `Authorization: Basic` header, a JSON body encoded whole), not only when encoded alone.
+// Rather than listing the encodings of each value, the input is decoded to canonical views
+// (src/decode.ts) and each value is searched raw in the input and in every view. So mixed-case
+// hex, percent escapes in any case, partly percent-encoded values and wrapped base64 are found
+// too, and an encoding inside another (URL-encoded base64, say) up to EXACT_DECODE_DEPTH.
 
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
+import { decodeViews } from "./decode.ts";
 
 export const ENCODINGS = ["raw", "base64", "base64url", "hex", "url"] as const;
 export type Encoding = (typeof ENCODINGS)[number];
@@ -15,8 +16,9 @@ export type Encoding = (typeof ENCODINGS)[number];
 export interface ExactFinding {
   readonly kind: "exact";
   readonly value: number;
+  /** `raw`, or the outermost encoding the value was found under. */
   readonly encoding: Encoding;
-  /** Byte offset of the match in the input. */
+  /** Byte offset in the input where the match (or its encoded form) starts. */
   readonly offset: number;
 }
 
@@ -25,6 +27,8 @@ export interface ExactLimits {
   readonly maxValues: number;
   readonly maxValueBytes: number;
   readonly maxFindings: number;
+  /** Bytes all decoded views may hold together: 8 times the input, plus 1 MiB. */
+  readonly decodeBudgetFactor: number;
 }
 
 export const EXACT_LIMITS: ExactLimits = {
@@ -32,9 +36,13 @@ export const EXACT_LIMITS: ExactLimits = {
   maxValues: 64,
   maxValueBytes: 4096,
   maxFindings: 1000,
+  decodeBudgetFactor: 8,
 };
 
-/** Shorter values would match by chance and leave no alignment-free base64 core. */
+/** Layers of encoding undone before searching: a value inside URL-encoded base64 is found. */
+export const EXACT_DECODE_DEPTH = 2;
+
+/** Shorter values would match by chance. */
 export const MIN_VALUE_BYTES = 8;
 
 export type ExactError =
@@ -42,18 +50,13 @@ export type ExactError =
   | { readonly kind: "too-many-values"; readonly count: number; readonly limit: number }
   | { readonly kind: "value-too-short"; readonly value: number; readonly minimum: number }
   | { readonly kind: "value-too-long"; readonly value: number; readonly limit: number }
-  | { readonly kind: "too-many-findings"; readonly limit: number };
-
-interface Needle {
-  readonly value: number;
-  readonly encoding: Encoding;
-  readonly text: string;
-}
+  | { readonly kind: "too-many-findings"; readonly limit: number }
+  | { readonly kind: "decode-budget-exceeded"; readonly limit: number };
 
 /**
  * Finds every held value in `bytes`. Findings are ordered by offset, then value index,
- * then encoding (in `ENCODINGS` order); a match that two encodings share is reported once,
- * under the first.
+ * then encoding (in `ENCODINGS` order); a value found at one offset under several
+ * encodings is reported once, under the first.
  */
 export function scanExact(
   bytes: Uint8Array,
@@ -65,7 +68,7 @@ export function scanExact(
   if (values.length > EXACT_LIMITS.maxValues) {
     return err({ kind: "too-many-values", count: values.length, limit: EXACT_LIMITS.maxValues });
   }
-  const needles: Needle[] = [];
+  const needles: string[] = [];
   for (const [index, value] of values.entries()) {
     const raw = typeof value === "string" ? Buffer.from(value, "utf8") : Buffer.from(value);
     if (raw.byteLength < MIN_VALUE_BYTES)
@@ -73,74 +76,45 @@ export function scanExact(
     if (raw.byteLength > EXACT_LIMITS.maxValueBytes) {
       return err({ kind: "value-too-long", value: index, limit: EXACT_LIMITS.maxValueBytes });
     }
-    needles.push(...needlesFor(index, raw));
+    // latin1 maps each byte to one character, so string offsets are byte offsets.
+    needles.push(raw.toString("latin1"));
   }
-  // latin1 maps each byte to one character, so string offsets are byte offsets.
-  const haystack = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("latin1");
-  const seen = new Set<string>();
-  const findings: ExactFinding[] = [];
-  for (const needle of needles) {
-    for (let at = haystack.indexOf(needle.text); at !== -1; at = haystack.indexOf(needle.text, at + 1)) {
-      const key = `${needle.value}:${at}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      if (findings.length === EXACT_LIMITS.maxFindings)
-        return err({ kind: "too-many-findings", limit: EXACT_LIMITS.maxFindings });
-      findings.push({ kind: "exact", value: needle.value, encoding: needle.encoding, offset: at });
+  const input = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("latin1");
+  const budget = EXACT_LIMITS.decodeBudgetFactor * bytes.byteLength + 1024 * 1024;
+  const views = decodeViews(input, EXACT_DECODE_DEPTH, budget);
+  if (!views.ok) return views;
+  const texts: {
+    text: string;
+    encoding: Encoding;
+    within: (index: number, length: number) => boolean;
+    origin: (index: number) => number;
+  }[] = [
+    { text: input, encoding: "raw", within: () => true, origin: (index) => index },
+    ...views.value.map((view) => ({ ...view, encoding: view.layer })),
+  ];
+  const found = new Map<string, ExactFinding>();
+  for (const [value, needle] of needles.entries()) {
+    for (const { text, encoding, within, origin } of texts) {
+      for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + 1)) {
+        if (!within(at, needle.length)) continue;
+        const offset = origin(at);
+        const key = `${value}:${offset}`;
+        const earlier = found.get(key);
+        if (earlier !== undefined && order(earlier.encoding) <= order(encoding)) continue;
+        if (earlier === undefined && found.size === EXACT_LIMITS.maxFindings) {
+          return err({ kind: "too-many-findings", limit: EXACT_LIMITS.maxFindings });
+        }
+        found.set(key, { kind: "exact", value, encoding, offset });
+      }
     }
   }
-  return ok(findings.sort((a, b) => a.offset - b.offset || a.value - b.value || order(a.encoding) - order(b.encoding)));
+  return ok(
+    [...found.values()].sort(
+      (a, b) => a.offset - b.offset || a.value - b.value || order(a.encoding) - order(b.encoding),
+    ),
+  );
 }
 
 function order(encoding: Encoding): number {
   return ENCODINGS.indexOf(encoding);
-}
-
-/** Needles in `ENCODINGS` order; one equal to an earlier needle of the same value is dropped. */
-function needlesFor(value: number, raw: Buffer): Needle[] {
-  const candidates: [Encoding, string][] = [["raw", raw.toString("latin1")]];
-  for (const core of base64Cores(raw, "base64")) candidates.push(["base64", core]);
-  for (const core of base64Cores(raw, "base64url")) candidates.push(["base64url", core]);
-  candidates.push(["hex", raw.toString("hex")], ["hex", raw.toString("hex").toUpperCase()]);
-  const url = percentEncode(raw, /[A-Za-z0-9\-_.!~*'()]/);
-  // Form encoding (URLSearchParams, HTML forms): space as `+`, and only `*-._` left bare.
-  const form = percentEncode(raw, /[A-Za-z0-9*\-._]/).replace(/%20/g, "+");
-  for (const text of [url, form]) {
-    candidates.push(["url", text], ["url", text.replace(/%[0-9A-F]{2}/g, (code) => code.toLowerCase())]);
-  }
-  const texts = new Set<string>();
-  const needles: Needle[] = [];
-  for (const [encoding, text] of candidates) {
-    if (text === "" || texts.has(text)) continue;
-    texts.add(text);
-    needles.push({ value, encoding, text });
-  }
-  return needles;
-}
-
-/**
- * For each alignment (the value starting 0, 1 or 2 bytes into a 3-byte group), the
- * encoded characters whose 6 bits come from the value alone.
- */
-function base64Cores(raw: Buffer, alphabet: "base64" | "base64url"): string[] {
-  const cores: string[] = [];
-  for (let shift = 0; shift < 3; shift += 1) {
-    const encoded = Buffer.concat([Buffer.alloc(shift), raw])
-      .toString(alphabet)
-      .replace(/=+$/, "");
-    const first = Math.ceil((8 * shift) / 6);
-    const last = Math.floor((8 * (shift + raw.byteLength)) / 6); // exclusive
-    cores.push(encoded.slice(first, last));
-  }
-  return cores;
-}
-
-/** Percent-encoding over bytes: characters matching `bare` kept, every other byte as `%XX`. */
-function percentEncode(raw: Buffer, bare: RegExp): string {
-  let out = "";
-  for (const byte of raw) {
-    const char = String.fromCharCode(byte);
-    out += bare.test(char) ? char : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
-  }
-  return out;
 }

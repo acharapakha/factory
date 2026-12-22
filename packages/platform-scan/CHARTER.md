@@ -3,6 +3,7 @@ kind: platform
 name: scan
 purpose: "Deterministic secret scanning: a pinned gitleaks on stdin, and exact matching of values the caller holds."
 imports: [kernel]
+entries: [".", "./engine"]
 external: []
 ---
 
@@ -20,14 +21,16 @@ One deterministic answer to "does this contain a secret", used wherever content 
 
 - `openScanner({ binaryPath, limits? }): Promise<Result<Scanner, ScanError>>`
   - `binaryPath` is absolute, with no link anywhere on it, and names a regular file whose SHA-256 is `GITLEAKS.targets[<platform>-<arch>].binarySha256`. Anything else is refused (`binary-is-link`, `binary-checksum-mismatch`, …). Only darwin and linux on arm64 and x64 are pinned.
-  - `Scanner.scan(bytes): Promise<Result<readonly Finding[], ScanError>>`. Same bytes, same findings, in the same order (line, column, rule). Each scan first checks that the binary is still the file that was hashed (`binary-changed`). That check and the start of the process are separate steps, so it catches a replaced binary, not a racing swap: whoever can write the binary's folder controls the scanner anyway.
+  - The binary is read once, through a descriptor that refuses a link, and hashed in memory. Each scan writes those bytes into a fresh private folder (0700, from `mkdtemp`) and runs that copy, so what runs is what was hashed: changing or replacing the file at `binaryPath` later has no effect.
+  - `Scanner.scan(bytes): Promise<Result<readonly Finding[], ScanError>>`. Same bytes, same findings, in the same order (line, column, rule).
   - `Finding` is `{ kind: "rule", rule, startLine, startColumn, endLine, endColumn }`: the gitleaks rule id and its location as gitleaks reports it. The report is read redacted and only these fields are kept.
 - `scanExact(bytes, values): Result<readonly ExactFinding[], ExactError>`, pure and synchronous.
-  - Finds each value raw, base64 and base64url (at any byte alignment inside a larger encoded text), hex (either case) and URL-encoded (the `encodeURIComponent` form and the form encoding of `URLSearchParams`, with `+` for space; escapes in either case).
-  - `ExactFinding` is `{ kind: "exact", value, encoding, offset }`: the value's index in `values`, the encoding and the byte offset. A match two encodings share is reported once, under the first in `ENCODINGS`. Errors name values by index.
+  - The input is decoded to canonical views, and each value is searched raw in the input and in every view, rather than each value's encodings being listed. The views: base64 and base64url runs (at each of the four character alignments, wrapped lines joined across LF or CRLF and indentation), hex runs (any case, either digit alignment), and runs of URL characters holding a percent escape (escapes in any case, partly or wholly encoded, `+` kept and as a space). Printable views are decoded again, up to `EXACT_DECODE_DEPTH` (2) layers, so URL-encoded base64 is found too.
+  - `ExactFinding` is `{ kind: "exact", value, encoding, offset }`: the value's index in `values`, `raw` or the outermost encoding, and the byte offset in the input where the match or its encoded form starts. A value found at one offset under several encodings is reported once, under the first in `ENCODINGS`. Errors name values by index.
   - Values shorter than `MIN_VALUE_BYTES` (8) are refused: they would match by chance.
-- `GITLEAKS` (the pin), `gitleaksTarget(platform, arch)`, `FACTORY_RULE_IDS`, `DEFAULT_LIMITS`, `LIMIT_CEILINGS`, `EXACT_LIMITS`, `ENCODINGS`.
-- `scripts/fetch-gitleaks.ts` downloads the pinned archive for this machine into `.cache/` (gitignored), checks the archive and the binary against the pin, and prints the binary's path. The `test` script runs it first.
+- `GITLEAKS` (the pin), `gitleaksTarget(platform, arch)`, `FACTORY_RULE_IDS`, `DEFAULT_LIMITS`, `LIMIT_CEILINGS`, `EXACT_LIMITS`, `EXACT_DECODE_DEPTH`, `ENCODINGS`.
+- `./engine`: `runEngine(run)`, which runs an executable with bytes on stdin under a time and output limit. `openScanner` runs gitleaks through it; it is an entry so its failure handling is tested with stand-in executables. Callers scan through `openScanner`. Any failure fails the run: a timeout, too much output, a spawn error, a non-zero exit, or stdin not fully written (`stdin-failed`: the engine stopped reading, so what it scanned is partial).
+- `scripts/fetch-gitleaks.ts` puts the pinned release for this machine in `.cache/` (gitignored; `PLATFORM_SCAN_CACHE` overrides it, for tests) and prints the binary's path. It checks the archive and the binary against the pin, unpacks the archive in-process (no `tar` from `PATH`), refuses a link anywhere in the cache, and reuses a verified archive it already holds. The `test` script runs it first.
 
 ### Rules
 
@@ -53,8 +56,10 @@ codex's ChatGPT login tokens are JWTs and are found by gitleaks' default `jwt` r
 Every scan is bounded; a bound that is hit fails the scan, it never truncates it.
 
 - `scan`: input size (`maxInputBytes`, default 8 MiB), wall time (`timeoutMs`, default 15 s, then the engine is killed), report size (`maxReportBytes`, default 4 MiB), decoding depth (`maxDecodeDepth`, default 2; archives are never opened). Each can be lowered, or raised up to `LIMIT_CEILINGS`.
+- Decoding depth fails closed: before gitleaks runs, the input is decoded as `scanExact` decodes it, one layer past `maxDecodeDepth`. If any segment there is still printable text, the scan fails as `decode-depth-exceeded` instead of passing what gitleaks would not have looked into.
+- Decoded views may hold 8 times the input plus 1 MiB in all; past that, `decode-budget-exceeded`.
 - `scanExact`: input 8 MiB, 64 values of at most 4096 bytes each, 1000 findings.
 
 ## State
 
-none (the binary identity checked at open is kept by each `Scanner`)
+none (each `Scanner` holds the verified binary's bytes in memory)

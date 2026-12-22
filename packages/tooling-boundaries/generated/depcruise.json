@@ -366,7 +366,8 @@
       "to": {
         "path": "^packages/platform-scan/src/",
         "pathNot": [
-          "^packages/platform-scan/src/index\\.ts$"
+          "^packages/platform-scan/src/index\\.ts$",
+          "^packages/platform-scan/src/engine\\.ts$"
         ]
       }
     },
