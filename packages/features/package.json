@@ -13,6 +13,8 @@
     "./broker/activities": "./broker/src/activities/index.ts",
     "./human-desk/activities": "./human-desk/src/activities/index.ts",
     "./human-desk/workflows": "./human-desk/src/workflows/index.ts",
+    "./messaging/activities": "./messaging/src/activities/index.ts",
+    "./messaging/activities/host": "./messaging/src/activities/host/index.ts",
     "./pipeline/workflows": "./pipeline/src/workflows/index.ts",
     "./recovery/activities": "./recovery/src/activities/index.ts",
     "./resources/activities": "./resources/src/activities/index.ts",

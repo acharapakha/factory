@@ -82,11 +82,57 @@ export const evidence = declare<[string[]], number>(
   "select count(*) as n from public.visible_ledger where id=any($1::varchar[])",
   (r) => counter(r.n),
 );
-export const labelSources = declare<[string, string], C.Labels>(
+export const labelSources = declare<[string], C.Labels>(
   "callback",
-  "select value from jsonb_array_elements(public.turn_labels($1,$2))",
+  "select value from jsonb_array_elements(public.run_labels($1))",
   (r) => {
     if (!C.validateLabels(r.value)) throw new Error("Invalid context labels");
     return r.value;
+  },
+);
+export const assignment = declare<[string], string>(
+  "callback",
+  "select assignment_id from public.runs where run_id=$1",
+  (r) => {
+    if (!C.validateAssignmentId(r.assignment_id)) throw new Error("Invalid run");
+    return r.assignment_id;
+  },
+);
+// Every scan before the next checkpoint gives the same list, so a repeated scan changes no later input.
+export const abandonedSlots = declare<[string], Stage & { reason: C.TurnAbandonEvent }>(
+  "callback",
+  `select s.request,s.tool,t.abandon_reason as reason from public.staged_messages s
+ join public.turns t using(project_id,assignment_id,logical_turn_seq)
+ where assignment_id=$1 and t.abandon_reason is not null and logical_turn_seq>
+  (select coalesce(max(logical_turn_seq),0) from public.turns where assignment_id=$1 and checkpoint_id is not null)
+ order by logical_turn_seq,s.publication_slot for update of s`,
+  (r) => {
+    if (!C.validateTurnAbandonEvent(r.reason)) throw new Error("Invalid turn");
+    return { ...stageRow(r), reason: r.reason };
+  },
+);
+export const interrupted = declare<[string], { delivery: C.Delivery; logicalTurn: C.LogicalTurn }>(
+  "callback",
+  `select d.delivery,project_id,assignment_id,logical_turn_seq from public.deliveries d
+ join public.turns t using(project_id,assignment_id,logical_turn_seq)
+ where assignment_id=$1 and t.abandon_reason is not null order by d.delivery_id for update of d`,
+  (r) => {
+    const logicalTurn = {
+      projectId: r.project_id,
+      assignmentId: r.assignment_id,
+      logicalTurnSeq: counter(r.logical_turn_seq),
+    };
+    if (!C.validateLogicalTurn(logicalTurn)) throw new Error("Invalid turn");
+    return { delivery: delivery(r), logicalTurn };
+  },
+);
+export const mail = declare<[string, number | null], { delivery: C.Delivery; message: C.Message }>(
+  "callback",
+  `select d.delivery,m.body from public.deliveries d join public.visible_messages m using(project_id,message_id)
+ where d.assignment_id=$1 and (d.logical_turn_seq=$2 or (d.logical_turn_seq is null and d.delivery->>'state'='pending'))
+ order by (m.body->>'sequence')::bigint,d.delivery_id`,
+  (r) => {
+    if (!C.validateMessage(r.body)) throw new Error("Invalid message");
+    return { delivery: delivery(r), message: r.body };
   },
 );

@@ -20,6 +20,7 @@ import {
   publicationMutations,
   stagedMessageTransition,
 } from "@acharapakha/factory-domain/channel";
+import { joinLabels } from "@acharapakha/factory-domain/policy";
 import {
   logicalTurnTransition,
   recoveryPlan,
@@ -27,8 +28,9 @@ import {
   runTransition,
 } from "@acharapakha/factory-domain/runs";
 
-export const testRunRules = { logicalTurnTransition, recoveryPlan, runFenceTransition, runTransition };
+export const testRunRules = { joinLabels, logicalTurnTransition, recoveryPlan, runFenceTransition, runTransition };
 export const testChannelRules = {
+  joinLabels,
   checkpointMutations,
   deliveryTransition,
   publicationMutations,

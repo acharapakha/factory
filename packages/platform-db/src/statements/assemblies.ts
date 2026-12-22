@@ -35,7 +35,8 @@ interface Session {
 }
 export const session = declare<[string], Session>(
   "callback",
-  "select assembly,launch_content,snapshot_id from public.session_assemblies where session_id=$1",
+  `select assembly,v.launch_content,snapshot_id from public.session_assemblies
+ join public.visible_launch_content v using(project_id,session_id) where session_id=$1`,
   (r) => {
     if (
       !C.validateSessionAssembly(r.assembly) ||
@@ -69,6 +70,36 @@ export const bind = declare<[...Execution, Buffer, Buffer, string], string>(
   (r) => {
     if (typeof r.outcome !== "string") throw new Error("Invalid binding result");
     return r.outcome;
+  },
+);
+export interface RunToken {
+  projectId: C.ProjectId;
+  fence: C.Fence;
+  assemblyDigest: C.Digest;
+  expiresAt: string;
+}
+export const lookupToken = declare<[Buffer], RunToken | undefined>(
+  "callback",
+  "select auth.lookup_run_token($1) as result",
+  ({ result }) => {
+    if (result === null) return undefined;
+    if (
+      !result ||
+      typeof result !== "object" ||
+      !("projectId" in result && "runId" in result && "attemptId" in result && "generation" in result) ||
+      !("assemblyDigest" in result && "expiresAt" in result)
+    )
+      throw new Error("Invalid token binding");
+    const { projectId, assemblyDigest, expiresAt, runId, attemptId, generation } = result;
+    const fence = { runId, attemptId, generation };
+    if (
+      !C.validateProjectId(projectId) ||
+      !C.validateFence(fence) ||
+      !C.validateDigest(assemblyDigest) ||
+      !C.validateInstant(expiresAt)
+    )
+      throw new Error("Invalid token binding");
+    return { projectId, fence, assemblyDigest, expiresAt };
   },
 );
 export const insertTranscript = declare<[string, string, string, string, string], boolean>(

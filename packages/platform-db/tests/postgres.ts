@@ -2631,7 +2631,7 @@ function completion(c: TurnCommit) {
 
 // The first fence grants no launch authority. Every immutable selector and the active traversal must agree.
 test("assemblies pin run identity, launch content and per-head change summaries", async (t) => {
-  const { ctx, owner, request, data, receipt, bump, base } = await setupRun(t, "assembly");
+  const { ctx, owner, request, data, receipt, bump, base, reserve } = await setupRun(t, "assembly");
   assert.deepEqual(await session.recordAssembly(ctx, request, data), receipt);
   assert.deepEqual(await session.readLaunchContent(ctx, receipt), data.content);
   await assert.rejects(
@@ -2660,11 +2660,13 @@ test("assemblies pin run identity, launch content and per-head change summaries"
     commitCount: 1,
     labels: clear,
   };
-  await assert.rejects(session.recordChangeSummary(ctx, receipt, { ...summary, baseRevision: "stale" }), /STALE_BASE/);
-  const hash = await session.recordChangeSummary(ctx, receipt, summary);
-  assert.equal(await session.recordChangeSummary(ctx, receipt, summary), hash);
+  const logicalTurn = await reserve("summary");
+  const turn = { logicalTurn, fence: base.fence };
+  await assert.rejects(session.recordChangeSummary(ctx, turn, { ...summary, baseRevision: "stale" }), /STALE_BASE/);
+  const hash = await session.recordChangeSummary(ctx, turn, summary);
+  assert.equal(await session.recordChangeSummary(ctx, turn, summary), hash);
   await assert.rejects(
-    session.recordChangeSummary(ctx, receipt, { ...summary, diffDigest: digest("changed") }),
+    session.recordChangeSummary(ctx, turn, { ...summary, diffDigest: digest("changed") }),
     /IDEMPOTENCY_CONFLICT/,
   );
   assert.deepEqual(await session.readChangeSummary(ctx, request.itemId, summary.headRevision), summary);
@@ -2809,7 +2811,7 @@ test("one reservation wins and native adoption and cleanup preserve its number",
   const winner = results.find((r) => r.status === "fulfilled");
   assert.ok(winner);
   assert.equal(
-    results.filter((r) => r.status === "rejected" && r.reason.message === "turn_already_reserved").length,
+    results.filter((r) => r.status === "rejected" && /turn_already_reserved/.test(r.reason.message)).length,
     1,
   );
   const turn = winner.value;
@@ -2855,7 +2857,7 @@ test("one reservation wins and native adoption and cleanup preserve its number",
   await session.recordAssembly(ctx, { ...request, fence, resumeFromDigest: receipt.assemblyDigest }, data);
   await assert.rejects(
     session.reserveTurn(ctx, { ...take, adoption: { ...adoption, priorFence: aFence() } }, runRules),
-    /Invalid reservation|attempt_superseded/,
+    /invalid_request|attempt_superseded/,
   );
   assert.deepEqual(await session.reserveTurn(ctx, take, runRules), turn);
   assert.deepEqual(await session.readBinding(ctx, { logicalTurn: turn, fence }), { batch, objectiveDigest: objective });
@@ -2919,14 +2921,14 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
     requestId: "sealed-take",
     adoption: { variant: "adopt_completed_journal", turn, priorFence: base.fence, journalDigest: journal.digest },
   } as const;
-  await assert.rejects(session.reserveTurn(ctx, take, runRules), /Invalid completion journal/);
+  await assert.rejects(session.reserveTurn(ctx, take, runRules), /invalid_request: completion journal/);
   await assert.rejects(
     session.reserveTurn(ctx, take, runRules, { ...journal, digest: digest("wrong") }),
-    /Invalid completion journal/,
+    /invalid_request: completion journal/,
   );
   await assert.rejects(
     session.reserveTurn(ctx, take, runRules, { ...journal, batchId: "foreign" }),
-    /Invalid completion journal/,
+    /invalid_request: completion journal/,
   );
   assert.deepEqual(await session.reserveTurn(ctx, take, runRules, journal), turn);
   const adopted = { ...command, fence };
@@ -2947,11 +2949,7 @@ test("a sealed checkpoint survives attempt replacement without a second launch",
   await owner.query("select public.raise_labels($1)", [
     JSON.stringify({ kind: "run", id: fence.runId, labels: marked, source: "source" }),
   ]);
-  await assert.rejects(
-    session.commitTurn(ctx, adopted, { labels: clear, completion: result }, channelRules),
-    /Missing context labels/,
-  );
-  const stored = await session.commitTurn(ctx, adopted, { labels: marked, completion: result }, channelRules);
+  const stored = await session.commitTurn(ctx, adopted, { labels: clear, completion: result }, channelRules);
   assert.deepEqual(stored.committedFence, fence);
   assert.deepEqual(stored.labels, marked);
 });
@@ -3111,23 +3109,22 @@ test("run facts follow the machine and compare the prior state before assembly",
     toState: "provisioning",
     causation: observation.causation,
   };
-  const edge = {
-    from: { runId, tag: "requested" },
-    event: { type: "slots_granted" },
-    runTransition: runRules.runTransition,
-  } as const;
+  const decide = () => ({ event: { type: "slots_granted" } as const });
   const fact = { ...observation, eventId: "provisioning", contexts: [{ kind: "run", id: runId }] } satisfies Parameters<
     typeof session.recordRunTransition
-  >[3];
+  >[4];
   await assert.rejects(
-    session.recordRunTransition(ctx, { ...request, toState: "completed" }, edge, fact),
-    /Invalid run transition/,
+    session.recordRunTransition(ctx, { ...request, toState: "completed" }, decide, runRules, fact),
+    /invalid_request: run transition/,
   );
   const after = (await listPositions(ctx)).at(-1) ?? 0;
-  const saved = await session.recordRunTransition(ctx, request, edge, fact);
+  const saved = await session.recordRunTransition(ctx, request, decide, runRules, fact);
   assert.equal(saved.revision, 1);
-  assert.deepEqual(await session.recordRunTransition(ctx, request, edge, fact), saved);
-  await assert.rejects(session.recordRunTransition(ctx, { ...request, effectSeq: 2 }, edge, fact), /stale_revision/);
+  assert.deepEqual(await session.recordRunTransition(ctx, request, decide, runRules, fact), saved);
+  await assert.rejects(
+    session.recordRunTransition(ctx, { ...request, effectSeq: 2 }, decide, runRules, fact),
+    /stale_revision/,
+  );
   const page = await readLedger(ctx, after, 2);
   assert.deepEqual(
     page.map((row) => row.eventId),
