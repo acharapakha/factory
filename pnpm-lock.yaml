@@ -201,7 +201,11 @@ importers:
         specifier: ^7.1.2
         version: 7.1.2
 
-  apps/cli: {}
+  apps/cli:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
 
   apps/migrate:
     dependencies:

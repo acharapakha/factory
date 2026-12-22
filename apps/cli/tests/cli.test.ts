@@ -129,7 +129,7 @@ test("an outcome that cannot be serialised fails with one fixed line", () => {
 });
 
 // Why: a refusal quotes a server, which must not be able to add a line that looks like the command's own.
-test("a refusal is one line with its code, as text and as JSON", () => {
+test("a refusal is one line with its code and fixed sentence, as text and as JSON", () => {
   for (const args of [["refuse"], ["refuse", "--json"]]) {
     const run = factory(args);
     assert.equal(run.status, 1);
@@ -141,11 +141,15 @@ test("a refusal is one line with its code, as text and as JSON", () => {
 
 // Why: a server's words about a refusal may quote private text, so only the code is shown.
 test("a refusal never shows the server's own words", () => {
-  assert.deepEqual(factory(["deny"]), { status: 1, stdout: "", stderr: "factory: refused: not_found\n" });
+  assert.deepEqual(factory(["deny"]), {
+    status: 1,
+    stdout: "",
+    stderr: "factory: refused: not_found. The request was refused.\n",
+  });
   assert.deepEqual(factory(["deny", "--json"]), {
     status: 1,
     stdout: "",
-    stderr: '{"status":"refused","code":"not_found"}\n',
+    stderr: '{"status":"refused","code":"not_found","message":"The request was refused."}\n',
   });
 });
 
