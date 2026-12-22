@@ -47,6 +47,16 @@ function withCopy(source: string, body: (dir: string) => void): void {
   }
 }
 
+function withFixtures(names: readonly string[], body: (dir: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "boundaries-test-"));
+  try {
+    for (const name of ["clean", ...names]) cpSync(join(FIXTURES, name), join(dir, name), { recursive: true });
+    body(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // Why: the ticket's proof. The clean tree passes, and each fixture fails its own check
 // alone with only its rule and fails the whole gate, so no rule is dead or over-broad.
 test("every fixture fails its own check alone and the whole gate; the clean tree passes", () => {
@@ -261,13 +271,13 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
 // Why: the runner is what keeps the gate honest; it must fail when a fixture stops
 // tripping its rule and when a rule has no fixture at all.
 test("the fixture runner fails on a rule that stopped biting and on a rule with no fixture", () => {
-  withCopy(FIXTURES, (dir) => {
+  withFixtures(["fx-runtime-dep-on-testkit"], (dir) => {
     cpSync(join(dir, "clean/apps/api/package.json"), join(dir, "fx-runtime-dep-on-testkit/tree/apps/api/package.json"));
-    rmSync(join(dir, "fx-folder-not-unique"), { recursive: true });
 
     const run = boundaries("fixtures", "--dir", dir);
 
     assert.equal(run.status, 1);
+    assert.match(run.stdout, /^ok {3}clean \[clean\] passes every check$/m);
     assert.match(run.stdout, /^FAIL fx-runtime-dep-on-testkit \[isolated\] C9 alone: passed$/m);
     assert.match(run.stdout, /^FAIL fx-runtime-dep-on-testkit \[combined\] whole gate: passed$/m);
     assert.match(run.stdout, /^FAIL coverage \[coverage\] C1 folder-not-unique has no fixture$/m);
@@ -334,7 +344,7 @@ test("the fixture runner refuses symlinks in fixture trees and deletes nothing o
   const outside = mkdtempSync(join(tmpdir(), "boundaries-outside-"));
   try {
     writeFileSync(join(outside, "sentinel"), "keep");
-    withCopy(FIXTURES, (dir) => {
+    withFixtures(["fx-no-charter"], (dir) => {
       symlinkSync(outside, join(dir, "clean/packages/escape"), "dir");
       writeFileSync(
         join(dir, "fx-no-charter/fixture.json"),
@@ -356,7 +366,7 @@ test("the fixture runner refuses symlinks in fixture trees and deletes nothing o
 test("the fixture runner removes its temporary tree when a fixture cannot be built", () => {
   const temp = mkdtempSync(join(tmpdir(), "boundaries-tmp-"));
   try {
-    withCopy(FIXTURES, (dir) => {
+    withFixtures(["fx-no-charter", "fx-kind-mismatch", "fx-section-empty", "fx-runtime-dep-on-testkit"], (dir) => {
       writeFileSync(
         join(dir, "fx-no-charter/fixture.json"),
         JSON.stringify({ check: "C1", rule: "charter-missing", remove: ["packages/missing"] }),
