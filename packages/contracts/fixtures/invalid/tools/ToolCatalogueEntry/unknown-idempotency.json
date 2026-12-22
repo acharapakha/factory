@@ -1,0 +1,19 @@
+{
+  "value": {
+    "name": "propose_git_push",
+    "version": "1.0.0",
+    "inputSchemaId": "urn:factory:security:EffectDeclaration:1",
+    "outputSchemaId": "urn:factory:tools:ProposalReceipt:1",
+    "owner": "broker",
+    "requiredScope": "effect.propose.push",
+    "actors": ["run"],
+    "audience": "run",
+    "idempotency": ["X"],
+    "labels": ["L", "F"],
+    "reach": ["project_inert", "project_active", "outside"],
+    "effects": ["git_push"],
+    "failures": ["access_denied", "IDEMPOTENCY_CONFLICT"],
+    "outageSafe": false
+  },
+  "rejectedBy": "schema"
+}

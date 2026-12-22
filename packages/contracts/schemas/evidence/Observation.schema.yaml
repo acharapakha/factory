@@ -1,0 +1,23 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:evidence:Observation:1
+title: Observation
+description: >-
+  One piece of evidence. The trusted host or gateway allocates evidenceId before accepting it; producer,
+  causation, observation time and labels are kept as they were across buffering, and ingestion compares the
+  digest under that identity. Only the factory's trusted machine actors (service, instance, connector) may
+  record an observed fact, and only for itself; a claim by any other actor, or relayed for one, stays reported
+  (rule observation-origin).
+  schemaId names the producing feature's observation schema.
+type: object
+additionalProperties: false
+required: [projectId, evidenceId, producer, causation, observedAt, schemaId, digest, classification, content]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  evidenceId: { $ref: "urn:factory:common:Id:1" }
+  producer: { $ref: "urn:factory:common:ActorRef:1" }
+  causation: { $ref: "urn:factory:common:Causation:1" }
+  observedAt: { $ref: "urn:factory:common:Instant:1" }
+  schemaId: { type: string, pattern: "^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$" }
+  digest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+  classification: { type: string, enum: [observed, reported] }
+  content: { x-factory-generic: { of: Content, arg: "urn:factory:evidence:EvidenceBody:1" } }

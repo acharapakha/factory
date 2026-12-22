@@ -1,0 +1,11 @@
+{
+  "value": {
+    "requestId": "lr-1",
+    "runId": "run-1",
+    "resourceIds": ["res-1", "res-2"],
+    "priority": 10,
+    "ttlMs": "60s",
+    "waitMode": "wait"
+  },
+  "rejectedBy": "schema"
+}

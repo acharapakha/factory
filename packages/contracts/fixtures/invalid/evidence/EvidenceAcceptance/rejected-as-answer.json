@@ -1,0 +1,8 @@
+{
+  "value": {
+    "variant": "rejected",
+    "evidenceId": "ev-1",
+    "rule": "attempt_superseded"
+  },
+  "rejectedBy": "schema"
+}

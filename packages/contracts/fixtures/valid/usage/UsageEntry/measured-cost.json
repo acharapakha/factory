@@ -1,0 +1,18 @@
+{
+  "value": {
+    "usageId": "use-1",
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "runId": "run-1",
+    "attemptId": "att-1",
+    "providerAccountRef": "acct-1",
+    "observationRef": "ev-2",
+    "quantity": 1200,
+    "unit": "tokens",
+    "cost": {
+      "amount": "0.42",
+      "currency": "USD"
+    },
+    "measurementQuality": "measured"
+  }
+}

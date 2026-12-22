@@ -7,6 +7,7 @@ export { decodeProblemCore, HTTP_STATUS, type KnownProblemCode, problemType } fr
 export {
   checkRules,
   checkStagedAdoption,
+  checkUsageCorrections,
   RULES,
   type RuleContext,
   type RuleName,

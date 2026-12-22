@@ -1,0 +1,19 @@
+{
+  "value": {
+    "name": "record_evidence",
+    "version": "1.0.0",
+    "inputSchemaId": "urn:factory:evidence:EvidenceBody:1",
+    "outputSchemaId": "urn:factory:evidence:EvidenceAcceptance:1",
+    "owner": "context",
+    "requiredScope": "evidence.report",
+    "actors": ["run"],
+    "audience": "run",
+    "idempotency": ["T"],
+    "labels": ["L"],
+    "reach": ["local"],
+    "effects": [],
+    "failures": ["attempt_superseded"],
+    "outageSafe": true
+  },
+  "rejectedBy": "tool-outage-safe"
+}

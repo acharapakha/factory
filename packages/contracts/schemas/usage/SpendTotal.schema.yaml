@@ -1,0 +1,12 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:usage:SpendTotal:1
+title: SpendTotal
+description: >-
+  A total in one currency at one measurement quality. Totals of different currencies or qualities are never
+  added together, so a list of them is keyed by (currency, measurementQuality) (rule keys-distinct).
+type: object
+additionalProperties: false
+required: [total, measurementQuality]
+properties:
+  total: { $ref: "urn:factory:common:Money:1" }
+  measurementQuality: { $ref: "urn:factory:usage:MeasurementQuality:1" }

@@ -1,0 +1,8 @@
+{
+  "value": {
+    "variant": "unavailable",
+    "evidenceId": "ev-1",
+    "reasonCode": "assumed_ok"
+  },
+  "rejectedBy": "schema"
+}

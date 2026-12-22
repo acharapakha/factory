@@ -1,0 +1,9 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:usage:MeasurementQuality:1
+title: MeasurementQuality
+description: >-
+  The one shared measurement-quality enum. measured is a verified direct measurement; reported is a provider
+  or harness assertion with no independent measurement; estimated is an inferred quantity. Quality,
+  availability and freshness are independent.
+type: string
+enum: [measured, reported, estimated]

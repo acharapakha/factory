@@ -1,0 +1,40 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:evidence:EvidenceAcceptance:1
+title: EvidenceAcceptance
+description: >-
+  The answer to submitting an observation, one of the evidence submission machine's answer states. Only
+  committed satisfies a transition that needs durable evidence. buffered is provisional until ingest admits
+  it; unavailable is never silently treated as complete; conflict (changed bytes under the same identity)
+  goes to reconciliation. rejected arises only later, at ingest, so it is not an answer.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, evidenceId, committedAt, factRef]
+    properties:
+      variant: { const: committed }
+      evidenceId: { $ref: "urn:factory:common:Id:1" }
+      committedAt: { $ref: "urn:factory:common:Instant:1" }
+      factRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, evidenceId, journalReceiptRef]
+    properties:
+      variant: { const: buffered }
+      evidenceId: { $ref: "urn:factory:common:Id:1" }
+      journalReceiptRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, evidenceId, reasonCode]
+    properties:
+      variant: { const: unavailable }
+      evidenceId: { $ref: "urn:factory:common:Id:1" }
+      reasonCode: { type: string, enum: [journal_full, journal_failing] }
+  - type: object
+    additionalProperties: false
+    required: [variant, evidenceId, reconciliationRef]
+    properties:
+      variant: { const: conflict }
+      evidenceId: { $ref: "urn:factory:common:Id:1" }
+      reconciliationRef: { $ref: "urn:factory:common:Id:1" }

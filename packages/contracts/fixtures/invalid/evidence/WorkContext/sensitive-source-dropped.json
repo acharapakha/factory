@@ -1,0 +1,294 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemRef": "item-1",
+    "asOfRevision": "rev-4",
+    "depth": 1,
+    "status": "in_progress",
+    "summaryRefs": [
+      {
+        "projectId": "proj-1",
+        "kind": "artifact",
+        "id": "sum-1",
+        "schemaId": "urn:factory:common:Text:1",
+        "labels": {
+          "untrusted": false,
+          "sensitive": false,
+          "uSources": [],
+          "sSources": []
+        },
+        "provenanceRef": "prov-1"
+      }
+    ],
+    "timelineRefs": [
+      {
+        "projectId": "proj-1",
+        "kind": "artifact",
+        "id": "tl-1",
+        "schemaId": "urn:factory:common:Text:1",
+        "labels": {
+          "untrusted": false,
+          "sensitive": false,
+          "uSources": [],
+          "sSources": []
+        },
+        "provenanceRef": "prov-1"
+      },
+      {
+        "projectId": "proj-1",
+        "kind": "artifact",
+        "id": "tl-2",
+        "schemaId": "urn:factory:common:Text:1",
+        "labels": {
+          "untrusted": false,
+          "sensitive": false,
+          "uSources": [],
+          "sSources": []
+        },
+        "provenanceRef": "prov-1"
+      }
+    ],
+    "decisions": [
+      {
+        "projectId": "proj-1",
+        "kind": "artifact",
+        "id": "dec-1",
+        "schemaId": "urn:factory:common:Text:1",
+        "labels": {
+          "untrusted": false,
+          "sensitive": true,
+          "uSources": [],
+          "sSources": ["src-1"]
+        },
+        "provenanceRef": "prov-1"
+      }
+    ],
+    "artifactRefs": [
+      {
+        "projectId": "proj-1",
+        "kind": "artifact",
+        "id": "art-1",
+        "schemaId": "urn:factory:common:Text:1",
+        "labels": {
+          "untrusted": true,
+          "sensitive": false,
+          "uSources": ["prov-9"],
+          "sSources": []
+        },
+        "provenanceRef": "prov-1"
+      }
+    ],
+    "sessionRefs": [
+      {
+        "projectId": "proj-1",
+        "kind": "artifact",
+        "id": "ses-1",
+        "schemaId": "urn:factory:common:Text:1",
+        "labels": {
+          "untrusted": false,
+          "sensitive": false,
+          "uSources": [],
+          "sSources": []
+        },
+        "provenanceRef": "prov-1"
+      }
+    ],
+    "pullRequestRefs": [
+      {
+        "projectId": "proj-1",
+        "kind": "artifact",
+        "id": "pr-1",
+        "schemaId": "urn:factory:common:Text:1",
+        "labels": {
+          "untrusted": false,
+          "sensitive": false,
+          "uSources": [],
+          "sSources": []
+        },
+        "provenanceRef": "prov-1"
+      }
+    ],
+    "checkIns": [
+      {
+        "projectId": "proj-1",
+        "kind": "artifact",
+        "id": "chk-1",
+        "schemaId": "urn:factory:common:Text:1",
+        "labels": {
+          "untrusted": false,
+          "sensitive": true,
+          "uSources": [],
+          "sSources": ["src-2"]
+        },
+        "provenanceRef": "prov-1"
+      }
+    ],
+    "adrRefs": [
+      {
+        "projectId": "proj-1",
+        "kind": "artifact",
+        "id": "adr-1",
+        "schemaId": "urn:factory:common:Text:1",
+        "labels": {
+          "untrusted": false,
+          "sensitive": false,
+          "uSources": [],
+          "sSources": []
+        },
+        "provenanceRef": "prov-1"
+      }
+    ],
+    "knowledgeRefs": [
+      {
+        "projectId": "proj-1",
+        "kind": "artifact",
+        "id": "kn-1",
+        "schemaId": "urn:factory:common:Text:1",
+        "labels": {
+          "untrusted": false,
+          "sensitive": false,
+          "uSources": [],
+          "sSources": []
+        },
+        "provenanceRef": "prov-1"
+      }
+    ],
+    "openThreads": [],
+    "openSteers": [],
+    "humanSteps": [
+      {
+        "projectId": "proj-1",
+        "kind": "artifact",
+        "id": "hs-1",
+        "schemaId": "urn:factory:common:Text:1",
+        "labels": {
+          "untrusted": false,
+          "sensitive": false,
+          "uSources": [],
+          "sSources": []
+        },
+        "provenanceRef": "prov-1"
+      }
+    ],
+    "linkedItems": [
+      {
+        "itemId": "item-2",
+        "kind": "spawned"
+      },
+      {
+        "itemId": "item-3",
+        "kind": "informs"
+      }
+    ],
+    "spend": {
+      "projectId": "proj-1",
+      "rootItemId": "item-1",
+      "asOfCursor": "cur-9",
+      "scope": "chain",
+      "includedItemIds": ["item-1", "item-2"],
+      "byItem": [
+        {
+          "itemId": "item-1",
+          "totalsByCurrency": [
+            {
+              "total": {
+                "amount": "1.00",
+                "currency": "USD"
+              },
+              "measurementQuality": "measured"
+            }
+          ],
+          "quantitiesByUnit": [
+            {
+              "unit": "tokens",
+              "quantity": 1200,
+              "measurementQuality": "measured"
+            }
+          ]
+        },
+        {
+          "itemId": "item-2",
+          "totalsByCurrency": [
+            {
+              "total": {
+                "amount": "0.50",
+                "currency": "USD"
+              },
+              "measurementQuality": "estimated"
+            }
+          ],
+          "quantitiesByUnit": [
+            {
+              "unit": "tokens",
+              "quantity": 800,
+              "measurementQuality": "estimated"
+            }
+          ]
+        }
+      ],
+      "totalsByCurrency": [
+        {
+          "total": {
+            "amount": "1.00",
+            "currency": "USD"
+          },
+          "measurementQuality": "measured"
+        },
+        {
+          "total": {
+            "amount": "0.50",
+            "currency": "USD"
+          },
+          "measurementQuality": "estimated"
+        }
+      ],
+      "quantitiesByUnit": [
+        {
+          "unit": "tokens",
+          "quantity": 1200,
+          "measurementQuality": "measured"
+        },
+        {
+          "unit": "tokens",
+          "quantity": 800,
+          "measurementQuality": "estimated"
+        }
+      ],
+      "estimatedComponents": [
+        {
+          "itemId": "item-2",
+          "usageId": "use-7"
+        }
+      ],
+      "unavailableComponents": [],
+      "completeness": "complete",
+      "gaps": [],
+      "evidenceRefs": ["ev-1", "ev-2"]
+    },
+    "transcriptAvailability": [
+      {
+        "sessionId": "ses-1",
+        "status": "available"
+      },
+      {
+        "sessionId": "ses-2",
+        "status": "expired"
+      },
+      {
+        "sessionId": "ses-3",
+        "status": "quarantined"
+      },
+      {
+        "sessionId": "ses-4",
+        "status": "redacted"
+      }
+    ],
+    "labels": {
+      "untrusted": true,
+      "sensitive": true,
+      "uSources": ["prov-9"],
+      "sSources": ["src-1"]
+    }
+  },
+  "rejectedBy": "context-labels-retained"
+}

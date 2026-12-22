@@ -1,0 +1,22 @@
+{
+  "value": {
+    "claim": "The tests pass on the branch.",
+    "refs": [
+      {
+        "projectId": "proj-1",
+        "kind": "artifact",
+        "id": "art-1",
+        "schemaId": "urn:factory:common:Text:1",
+        "labels": {
+          "untrusted": true,
+          "sensitive": false,
+          "uSources": ["prov-9"],
+          "sSources": []
+        },
+        "provenanceRef": "prov-1"
+      }
+    ],
+    "verdict": "pass"
+  },
+  "rejectedBy": "schema"
+}

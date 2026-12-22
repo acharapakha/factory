@@ -1,0 +1,19 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:evidence:EvidenceBody:1
+title: EvidenceBody
+$comment: >-
+  lifecycle: draft. The design names the body without fields; the producing feature owns observation
+  semantics and sets the final shape before this moves to published.
+description: >-
+  What an observation says: a claim and the stored objects it refers to. Every reference carries its labels,
+  and the observation's content labels keep all of them (rule content-labels-retained).
+type: object
+additionalProperties: false
+required: [claim, refs]
+properties:
+  claim: { $ref: "urn:factory:common:Text:1" }
+  refs:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Ref:1" }

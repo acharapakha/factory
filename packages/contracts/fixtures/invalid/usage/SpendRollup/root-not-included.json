@@ -1,0 +1,88 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "rootItemId": "item-1",
+    "asOfCursor": "cur-9",
+    "scope": "chain",
+    "includedItemIds": ["item-2", "item-3"],
+    "byItem": [
+      {
+        "itemId": "item-3",
+        "totalsByCurrency": [
+          {
+            "total": {
+              "amount": "1.00",
+              "currency": "USD"
+            },
+            "measurementQuality": "measured"
+          }
+        ],
+        "quantitiesByUnit": [
+          {
+            "unit": "tokens",
+            "quantity": 1200,
+            "measurementQuality": "measured"
+          }
+        ]
+      },
+      {
+        "itemId": "item-2",
+        "totalsByCurrency": [
+          {
+            "total": {
+              "amount": "0.50",
+              "currency": "USD"
+            },
+            "measurementQuality": "estimated"
+          }
+        ],
+        "quantitiesByUnit": [
+          {
+            "unit": "tokens",
+            "quantity": 800,
+            "measurementQuality": "estimated"
+          }
+        ]
+      }
+    ],
+    "totalsByCurrency": [
+      {
+        "total": {
+          "amount": "1.00",
+          "currency": "USD"
+        },
+        "measurementQuality": "measured"
+      },
+      {
+        "total": {
+          "amount": "0.50",
+          "currency": "USD"
+        },
+        "measurementQuality": "estimated"
+      }
+    ],
+    "quantitiesByUnit": [
+      {
+        "unit": "tokens",
+        "quantity": 1200,
+        "measurementQuality": "measured"
+      },
+      {
+        "unit": "tokens",
+        "quantity": 800,
+        "measurementQuality": "estimated"
+      }
+    ],
+    "estimatedComponents": [
+      {
+        "itemId": "item-2",
+        "usageId": "use-7"
+      }
+    ],
+    "unavailableComponents": [],
+    "completeness": "complete",
+    "gaps": [],
+    "evidenceRefs": ["ev-1", "ev-2"]
+  },
+  "rejectedBy": "spend-members"
+}

@@ -1,0 +1,120 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:evidence:WorkContext:1
+title: WorkContext
+description: >-
+  The briefing for an item at one revision and depth, as get_work_context returns it after the presentation
+  check. Every reference carries its project and labels; labels is their join, so the briefing never reads
+  cleaner than anything it points to (rule context-labels-retained), and its spend is the spend of this
+  item (rule context-item-bound). A reference appears once per list (rule keys-distinct). An expired
+  transcript is expired, distinct from quarantined and redacted, and does not erase the decisions.
+type: object
+additionalProperties: false
+required:
+  - projectId
+  - itemRef
+  - asOfRevision
+  - depth
+  - status
+  - summaryRefs
+  - timelineRefs
+  - decisions
+  - artifactRefs
+  - sessionRefs
+  - pullRequestRefs
+  - checkIns
+  - adrRefs
+  - knowledgeRefs
+  - openThreads
+  - openSteers
+  - humanSteps
+  - linkedItems
+  - spend
+  - transcriptAvailability
+  - labels
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemRef: { $ref: "urn:factory:common:ItemId:1" }
+  asOfRevision: { $ref: "urn:factory:common:Id:1" }
+  depth: { type: integer, minimum: 0, maximum: 16 }
+  status: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  summaryRefs:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Ref:1" }
+  timelineRefs:
+    description: In timeline order.
+    type: array
+    items: { $ref: "urn:factory:common:Ref:1" }
+  decisions:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Ref:1" }
+  artifactRefs:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Ref:1" }
+  sessionRefs:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Ref:1" }
+  pullRequestRefs:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Ref:1" }
+  checkIns:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Ref:1" }
+  adrRefs:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Ref:1" }
+  knowledgeRefs:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Ref:1" }
+  openThreads:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Ref:1" }
+  openSteers:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Ref:1" }
+  humanSteps:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Ref:1" }
+  linkedItems:
+    type: array
+    uniqueItems: true
+    x-factory-set: true
+    items:
+      type: object
+      additionalProperties: false
+      required: [itemId, kind]
+      properties:
+        itemId: { $ref: "urn:factory:common:ItemId:1" }
+        kind: { type: string, enum: [spawned, blocks, informs, revisits, relates] }
+  spend: { $ref: "urn:factory:usage:SpendRollup:1" }
+  transcriptAvailability:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [sessionId, status]
+      properties:
+        sessionId: { $ref: "urn:factory:common:Id:1" }
+        status: { type: string, enum: [available, expired, quarantined, redacted] }
+  labels: { $ref: "urn:factory:common:Labels:1" }
