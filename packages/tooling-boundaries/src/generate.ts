@@ -22,6 +22,10 @@ export const GENERATED_DIR = "packages/tooling-boundaries/generated";
  */
 export function render(root: string, units: readonly Unit[]): ReadonlyMap<string, string> {
   const charters = validCharters(root, units);
+  // A unit without a valid charter would silently drop out of every generated rule.
+  const invalid = units.filter((unit) => !charters.has(unit.dir)).map((unit) => unit.dir);
+  if (invalid.length > 0)
+    throw new Error(`no valid charter in ${invalid.join(", ")}; fix it first (check C1 names the problem)`);
   const index = units.flatMap((unit) => {
     const charter = charters.get(unit.dir);
     if (charter === undefined) return [];
@@ -62,13 +66,15 @@ function present(root: string): string[] {
 /** Generated paths that differ from what the charters give now: changed, missing or not generated at all. */
 export function staleFiles(root: string, units: readonly Unit[]): { path: string; why: string }[] {
   const expected = render(root, units);
+  // Refuse symlinks before reading anything in the generated folder.
+  const files = present(root);
   const stale: { path: string; why: string }[] = [];
   for (const [path, content] of expected) {
     const file = join(root, path);
     if (!existsSync(file)) stale.push({ path, why: "is missing" });
     else if (readFileSync(file, "utf8") !== content) stale.push({ path, why: "differs from what the charters give" });
   }
-  for (const path of present(root)) if (!expected.has(path)) stale.push({ path, why: "is not a generated file" });
+  for (const path of files) if (!expected.has(path)) stale.push({ path, why: "is not a generated file" });
   return stale;
 }
 

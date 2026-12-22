@@ -1,0 +1,8 @@
+tables:
+  runs: { owner: session }
+  deliveries: { owner: messaging }
+  outbox: { owner: platform }
+co_writes:
+  activity: session.commitTurn
+  tables: [deliveries, outbox]
+  owner: messaging

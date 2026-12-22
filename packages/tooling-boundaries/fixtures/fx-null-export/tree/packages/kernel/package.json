@@ -1,0 +1,7 @@
+{
+  "name": "@fixture/kernel",
+  "private": true,
+  "exports": {
+    ".": null
+  }
+}

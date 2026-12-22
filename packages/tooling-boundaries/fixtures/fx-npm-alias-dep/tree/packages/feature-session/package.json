@@ -5,7 +5,9 @@
     "./activities": "./src/activities/index.ts"
   },
   "dependencies": {
-    "@fixture/kernel": "workspace:*",
-    "kysely": "npm:left-pad@^1.3.0"
+    "@fixture/kernel": "workspace:*"
+  },
+  "optionalDependencies": {
+    "@fixture/kernel": "npm:left-pad@^1.3.0"
   }
 }

@@ -237,6 +237,21 @@ test("generate rewrites a hand-edited generated file, removes strays, and C2 the
       readFileSync(join(FIXTURES, "clean/packages/tooling-boundaries/generated/units.json"), "utf8"),
     );
     assert.equal(boundaries("check", "--root", dir).status, 0);
+    assert.match(boundaries("generate", "--root", dir).stdout, /^generated: up to date$/m);
+  });
+});
+
+// Why: a unit with no valid charter would drop out of every generated rule; C2 and
+// generate must stop rather than pass without it.
+test("with an invalid charter, generate fails and C2 is unavailable", () => {
+  withCopy(join(FIXTURES, "clean"), (dir) => {
+    rmSync(join(dir, "packages/feature-messaging/CHARTER.md"));
+    const run = boundaries("generate", "--root", dir);
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /no valid charter in packages\/feature-messaging/);
+    const check = boundaries("check", "--only", "C2", "--root", dir);
+    assert.equal(check.status, 1);
+    assert.match(check.stdout, /^C2 unavailable: no valid charter in packages\/feature-messaging/m);
   });
 });
 

@@ -86,38 +86,62 @@ export function checkCharters(root: string, units: readonly Unit[]): Finding[] {
 }
 
 /**
- * What a dependency entry points at, the way pnpm reads it: an alias
- * (`workspace:<name>@<range>`), a relative path (`workspace:../x`, `link:`, `file:`,
- * `portal:`), or else the key itself.
+ * Where a dependency entry comes from, read from its spec the way pnpm reads it, never
+ * from its key alone: a workspace package (`workspace:*`, `workspace:<name>@<range>`), a
+ * local path (`workspace:../x`, `link:`, `file:`, `portal:`, `./x`, `../x`, `/x`), a registry
+ * package (a range or tag, or the target of `npm:<name>@<range>`), or anything else (git, URL).
  */
-export function dependencyTarget(key: string, spec: string): { name: string } | { path: string } {
-  const local = /^(?:workspace|link|file|portal):(\.{1,2}\/.*|\.{1,2}|\/.*)$/.exec(spec)?.[1];
-  if (local !== undefined) return { path: local };
-  const alias = /^workspace:((?:@[^/@]+\/)?[^@]+)@/.exec(spec)?.[1];
-  return { name: alias ?? key };
+export type DependencySource =
+  | { readonly from: "workspace"; readonly name: string }
+  | { readonly from: "path"; readonly path: string }
+  | { readonly from: "registry"; readonly name: string }
+  | { readonly from: "other" };
+
+export function dependencySource(key: string, spec: string): DependencySource {
+  const workspace = /^workspace:(.*)$/.exec(spec)?.[1];
+  if (workspace !== undefined) {
+    if (/^(\.{1,2}(\/|$)|\/)/.test(workspace)) return { from: "path", path: workspace };
+    const alias = /^((?:@[^/@]+\/)?[^@/]+)@/.exec(workspace)?.[1];
+    return { from: "workspace", name: alias ?? key };
+  }
+  const local = /^(?:link|file|portal):(.*)$/.exec(spec)?.[1];
+  if (local !== undefined) return { from: "path", path: local };
+  if (/^(\.{1,2}(\/|$)|\/|~\/)/.test(spec)) return { from: "path", path: spec };
+  if (spec.startsWith("npm:")) {
+    const target = /^npm:((?:@[^/@]+\/)?[^@/]+)(?:@[^/]*)?$/.exec(spec)?.[1];
+    return target === undefined ? { from: "other" } : { from: "registry", name: target };
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(spec) || spec.includes("/")) return { from: "other" };
+  return { from: "registry", name: key };
+}
+
+/** The workspace unit a dependency resolves to, if any. A registry name that is a unit's name counts as that unit. */
+export function dependencyUnit(
+  source: DependencySource,
+  from: string,
+  byName: ReadonlyMap<string, Unit>,
+  byPath: ReadonlyMap<string, Unit>,
+): Unit | undefined {
+  if (source.from === "path") return byPath.get(resolve(from, source.path));
+  if (source.from === "other") return undefined;
+  return byName.get(source.name);
 }
 
 /** C9: no unit lists a dev-only unit (tooling, testkit) as a runtime dependency. */
 export function checkDevOnlyDependencies(root: string, units: readonly Unit[]): Finding[] {
-  const byName = new Map<string, string>();
-  const byPath = new Map<string, string>();
-  for (const unit of units) {
-    if (!unit.placement.ok || !DEV_ONLY_KINDS.has(unit.placement.kind)) continue;
-    if (unit.manifest.name !== undefined) byName.set(unit.manifest.name, unit.placement.kind);
-    byPath.set(resolve(root, unit.dir), unit.placement.kind);
-  }
+  const byName = new Map(units.flatMap((u) => (u.manifest.name === undefined ? [] : [[u.manifest.name, u] as const])));
+  const byPath = new Map(units.map((u) => [resolve(root, u.dir), u] as const));
   const findings: Finding[] = [];
   for (const unit of units) {
     for (const field of DEPENDENCY_FIELDS) {
       for (const [dependency, spec] of Object.entries(unit.manifest[field] ?? {})) {
-        const target = dependencyTarget(dependency, spec);
-        const kind = "path" in target ? byPath.get(resolve(root, unit.dir, target.path)) : byName.get(target.name);
-        if (kind === undefined) continue;
+        const target = dependencyUnit(dependencySource(dependency, spec), resolve(root, unit.dir), byName, byPath);
+        if (target === undefined || !target.placement.ok || !DEV_ONLY_KINDS.has(target.placement.kind)) continue;
         findings.push({
           check: "C9",
           rule: "dev-only-in-runtime-deps",
           file: `${unit.dir}/package.json`,
-          detail: `${field} lists ${dependency}, a dev-only ${kind} unit. Move it to devDependencies`,
+          detail: `${field} lists ${dependency}, a dev-only ${target.placement.kind} unit. Move it to devDependencies`,
         });
       }
     }

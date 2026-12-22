@@ -95,7 +95,9 @@ function readManifest(data: unknown): Result<PackageManifest, string> {
         .filter(([, target]) => target !== null)
         .map(([key]) => key);
       // Keys that are not subpaths are conditions ("import", "default"): the whole value is ".".
-      manifest.exports = keys.some((key) => key.startsWith(".")) ? keys : ["."];
+      // Subpath keys start with "."; otherwise the keys are conditions of the root export.
+      if (Object.keys(exports).some((key) => key.startsWith("."))) manifest.exports = keys;
+      else manifest.exports = keys.length > 0 ? ["."] : [];
     } else return err('"exports" is not a string or an object');
   }
   return ok(manifest);

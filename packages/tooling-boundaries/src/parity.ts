@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parse } from "yaml";
 import { type CharterFrontMatter, type CoWrite, validCharters } from "./charter.ts";
-import { dependencyTarget, type Finding, type Rule } from "./checks.ts";
+import { dependencySource, dependencyUnit, type Finding, type Rule } from "./checks.ts";
 import { staleFiles } from "./generate.ts";
 import { DEPENDENCY_FIELDS, DEV_ONLY_KINDS, type Kind, type Unit } from "./workspace.ts";
 
@@ -80,16 +80,6 @@ const DEFAULT_ENTRIES: Readonly<Record<Kind, readonly string[]>> = {
 /** Kinds whose package has no runtime dependencies at all: ports are interfaces, packs are data. */
 const NO_RUNTIME_DEPENDENCIES: ReadonlySet<Kind> = new Set<Kind>(["ports", "pack"]);
 
-/**
- * The registry package a third-party spec installs: the key, or the target of an
- * `npm:<name>@<range>` alias. Undefined for git, URL and path specs, which no verdict names.
- */
-function registryName(key: string, spec: string): string | undefined {
-  if (spec.startsWith("npm:")) return /^npm:((?:@[^/@]+\/)?[^@]+)(?:@|$)/.exec(spec)?.[1];
-  if (/^[a-z][a-z0-9+.-]*:/i.test(spec) || spec.includes("/")) return undefined;
-  return key;
-}
-
 /** `"workflows"` and `"./workflows"` name the same entry. */
 const entryPath = (entry: string): string => (entry === "." || entry.startsWith("./") ? entry : `./${entry}`);
 
@@ -110,8 +100,8 @@ export function checkParity(root: string, units: readonly Unit[]): Finding[] {
 
   const charters = validCharters(root, units);
   const byFolder = new Map(units.map((u) => [u.folder, u]));
-  const byName = new Map(units.flatMap((u) => (u.manifest.name === undefined ? [] : [[u.manifest.name, u]])));
-  const byPath = new Map(units.map((u) => [resolve(root, u.dir), u]));
+  const byName = new Map(units.flatMap((u) => (u.manifest.name === undefined ? [] : [[u.manifest.name, u] as const])));
+  const byPath = new Map(units.map((u) => [resolve(root, u.dir), u] as const));
 
   for (const unit of units) {
     const charter = charters.get(unit.dir);
@@ -130,49 +120,50 @@ export function checkParity(root: string, units: readonly Unit[]): Finding[] {
     for (const field of [...DEPENDENCY_FIELDS, "devDependencies"] as const) {
       const dev = field === "devDependencies";
       for (const [dependency, spec] of Object.entries(unit.manifest[field] ?? {})) {
+        // Resolve the spec first: the key alone never says what is installed.
+        const source = dependencySource(dependency, spec);
+        const local = dependencyUnit(source, resolve(root, unit.dir), byName, byPath);
+        const label = `${dependency}${spec === "workspace:*" ? "" : ` (${spec})`}`;
         if (!dev && NO_RUNTIME_DEPENDENCIES.has(charter.kind)) {
           add(
             "undeclared-dep",
             manifest,
-            `${field} lists ${dependency}, but a ${charter.kind} unit has no runtime dependencies. Remove it`,
+            `${field} lists ${label}, but a ${charter.kind} unit has no runtime dependencies. Remove it`,
           );
-          usedRuntime.add(dependency); // reported here, not again as a missing dependency
-          continue;
-        }
-        const target = dependencyTarget(dependency, spec);
-        const local = "path" in target ? byPath.get(resolve(root, unit.dir, target.path)) : byName.get(target.name);
-        if (local === undefined && ("path" in target || spec.startsWith("workspace:"))) {
-          add("undeclared-dep", manifest, `${field} lists ${dependency}, which is no workspace unit. Remove it`);
+          // Reported here, not again as a missing dependency.
+          if (local === undefined && source.from === "registry") usedRuntime.add(source.name);
           continue;
         }
         if (local !== undefined) {
           // Dev-only units (testkit, tooling) serve tests and tools; C3 rules their imports.
           if (dev && local.placement.ok && DEV_ONLY_KINDS.has(local.placement.kind)) continue;
-          usedUnits.add(local.folder);
+          // Only a runtime dependency satisfies a runtime import.
+          if (!dev) usedUnits.add(local.folder);
           if (!declared.includes(local.folder))
             add(
               "undeclared-dep",
               manifest,
-              `${field} lists ${dependency} (${local.folder}), which the charter does not import. Declare it in the charter's imports or remove it`,
+              `${field} lists ${label}, which resolves to ${local.folder}, a unit the charter does not import. Declare it in the charter's imports or remove it`,
             );
           continue;
         }
-        const name = registryName(dependency, spec);
-        if (name === undefined) {
+        if (source.from !== "registry") {
           add(
             "undeclared-dep",
             manifest,
-            `${field} lists ${dependency} as ${spec}, which is not a registry package, so no external verdict can name it. Depend on a registry version`,
+            source.from === "other"
+              ? `${field} lists ${label}, which is not a registry package, so no external verdict can name it. Depend on a registry version`
+              : `${field} lists ${label}, which is no workspace unit. Remove it`,
           );
           continue;
         }
-        // The key counts as used too, so an alias is reported once, as undeclared.
-        for (const used of [name, dependency]) (dev ? usedDev : usedRuntime).add(used);
+        const name = source.name;
+        (dev ? usedDev : usedRuntime).add(name);
         if (!(dev ? devExternal : runtimeExternal).has(name))
           add(
             "undeclared-dep",
             manifest,
-            `${field} lists ${name === dependency ? name : `${dependency} (${name})`}, which the charter's external does not list${dev ? " with dev: true" : " as a runtime package"}. Declare it with a verdict and reason, or remove it`,
+            `${field} lists ${name === dependency ? name : `${label}, which installs ${name},`} which the charter's external does not list${dev ? " with dev: true" : " as a runtime package"}. Declare it with a verdict and reason, or remove it`,
           );
       }
     }
@@ -279,6 +270,12 @@ function checkTables(
         file,
         `a ${charter.kind} unit declares owns or co_writes, but only features own or co-write tables. Move them to the owning feature`,
       );
+    if (charter.kind === "feature" && charter.name === PLATFORM)
+      add(
+        "tables-drift",
+        file,
+        `a feature may not be named ${PLATFORM}: the registry uses it for platform-appended tables. Rename the feature`,
+      );
     if (charter.kind === "feature") {
       const registered = [...registry.owners].filter(([, owner]) => owner === charter.name).map(([t]) => t);
       const owns = tables?.owns ?? [];
@@ -310,7 +307,14 @@ function checkTables(
   if (coWriters.length === 1 && only !== undefined) {
     const { activity, tables, owner } = only.coWrite;
     const feature = activity.split(".")[0];
-    if (feature !== only.charter.name)
+    const foreign = tables.filter((t) => registry.owners.get(t) !== owner);
+    if (foreign.length > 0)
+      add(
+        "cowrite-table-drift",
+        only.file,
+        `co_writes [${list(foreign)}] for ${owner}, but ${REGISTRY} does not register them as owned by ${owner}. Co-write only tables the named owner owns`,
+      );
+    else if (feature !== only.charter.name)
       add(
         "cowrite-table-drift",
         only.file,

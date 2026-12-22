@@ -3,14 +3,12 @@ kind: feature
 name: session
 purpose: A fixture unit of kind feature.
 entries: [activities]
-external:
-  - { name: kysely, verdict: direct, reason: "the verdict names kysely, but the alias installs another package" }
 tables:
   owns: [runs]
   appends: [outbox]
   co_writes:
     activity: session.commitTurn
-    tables: [deliveries]
+    tables: [deliveries, ghost]
     owner: messaging
     reason: "the fixture's one co-write"
 activities:
