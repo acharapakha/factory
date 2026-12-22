@@ -68,10 +68,8 @@ test("a scaffolded unit fails only C1 on its unfilled sections, and passes once 
     const check = boundaries("check", "--root", dir);
     assert.equal(check.status, 1);
     const lines = check.stdout.trimEnd().split("\n");
-    assert.match(
-      lines.at(-1) ?? "",
-      /^boundaries failed: C1 failed, C2 passed \(\d+ units\), C9 passed \(\d+ units\)$/,
-    );
+    // C1 fails; every other check passes.
+    assert.match(lines.at(-1) ?? "", /^boundaries failed: C1 failed(, C\d+ passed \(\d+ units\))+$/);
     const findings = lines.slice(0, -1);
     for (const line of findings) assert.match(line, /^C1 section-empty \S+\/CHARTER\.md: /);
     for (const unit of UNITS) {
