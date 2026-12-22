@@ -26,8 +26,6 @@ export type LogicalTurnEvent =
     >
   | EachType<AbandonReason>;
 
-const sameAttempt = (a: Fence, b: Fence): boolean => a.runId === b.runId && a.attemptId === b.attemptId;
-
 const guards: { readonly [G in LogicalTurnGuard]: (s: LogicalTurnState, e: LogicalTurnEvent) => boolean } = {
   // A reserved row holds no digest yet, so any digest is new; a replay of a committed turn never reaches here.
   fence_current_and_digest_new: (s, e) =>
@@ -35,7 +33,8 @@ const guards: { readonly [G in LogicalTurnGuard]: (s: LogicalTurnState, e: Logic
     e.type === "commit" &&
     e.current.tag === "live" &&
     isCurrent(e.current.fence, e.fence) &&
-    sameAttempt(s.fence, e.fence),
+    // The committing fence must also be the one the reservation was made or adopted under, generation included.
+    isCurrent(s.fence, e.fence),
 };
 
 const abandon =

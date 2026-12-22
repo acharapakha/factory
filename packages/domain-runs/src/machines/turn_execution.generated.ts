@@ -56,6 +56,7 @@ export const TURN_EXECUTION_GUARDS = [
   "end_or_max_steps",
   "waiting",
   "approval_required",
+  "journal_completed",
   "adopted_staged_or_rehydrated",
 ] as const;
 
@@ -84,6 +85,7 @@ export type TurnExecutionTransitionId =
   | "committing.attempt_superseded.attempt_superseded_exit"
   | "limit_hit.policy_wait_reset.suspended_handoff"
   | "limit_hit.policy_failover_next_profile.failover_handoff"
+  | "recovering_handoff.attempt_replaced.committing"
   | "recovering_handoff.attempt_replaced.binding_batch"
   | "recovering_handoff.adapter_incompatible.failover_handoff"
   | "recovering_handoff.provider_down.failover_handoff"
@@ -237,6 +239,7 @@ export function turnExecutionStep(
       return null;
     case "recovering_handoff":
       if (type === "attempt_replaced") {
+        if (guard("journal_completed")) return { id: "recovering_handoff.attempt_replaced.committing", to: "committing" };
         if (guard("adopted_staged_or_rehydrated")) return { id: "recovering_handoff.attempt_replaced.binding_batch", to: "binding_batch" };
         return null;
       }

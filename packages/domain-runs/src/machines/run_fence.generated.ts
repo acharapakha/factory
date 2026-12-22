@@ -44,7 +44,7 @@ export type ToOf<Id> = Id extends `${string}.${string}.${infer T}.when_${string}
 export function runFenceStep(
   tag: RunFenceTag,
   type: RunFenceEventType,
-  guard: (g: RunFenceGuard) => boolean,
+  _guard: (g: RunFenceGuard) => boolean,
 ): { id: RunFenceTransitionId; to: RunFenceTag } | null {
   switch (tag) {
     case "live":

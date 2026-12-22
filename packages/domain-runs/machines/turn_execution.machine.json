@@ -165,6 +165,12 @@
     {
       "from": "recovering_handoff",
       "event": "attempt_replaced",
+      "to": "committing",
+      "guard": "journal_completed"
+    },
+    {
+      "from": "recovering_handoff",
+      "event": "attempt_replaced",
       "to": "binding_batch",
       "guard": "adopted_staged_or_rehydrated"
     },

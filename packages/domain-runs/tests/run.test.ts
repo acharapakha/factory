@@ -125,6 +125,39 @@ test("an interrupt in a turn is forwarded and the confirmation ends the run by i
   assert.deepEqual(accept(runTransition, refenced.state, { type: "interrupt_confirmed" }).state, at("stopped"));
 });
 
+// Why: while an interrupt is pending, a stronger one replaces it and a weaker one never does (fence > cancel > stop),
+// so a stop cannot undo a cancel's cleanup of open waits, and nothing can drop a fence's successor handling.
+test("interrupt precedence in stopping is fence over cancel over stop, through confirmation", () => {
+  const revoked: Interrupt = { kind: "fence", reason: "revoked" };
+  const contained: Interrupt = { kind: "fence", reason: "contained" };
+  const pairs: readonly [RunEvent, Interrupt][] = [
+    [stop, stopI],
+    [cancel, cancelI],
+    [{ type: "run_fenced", reason: "revoked" }, revoked],
+  ];
+  const seconds: readonly [RunEvent, Interrupt][] = [
+    [stop, stopI],
+    [cancel, cancelI],
+    [{ type: "run_fenced", reason: "contained" }, contained],
+  ];
+  const rank = { stop: 1, cancel: 2, fence: 3 } as const;
+  const inTurn: RunState = { tag: "in_turn", runId: RUN, turn: T1, attachActive: false };
+  for (const [first, firstI] of pairs) {
+    for (const [second, secondI] of seconds) {
+      const label = `${JSON.stringify(first)} then ${JSON.stringify(second)}`;
+      const pending: RunState = accept(runTransition, accept(runTransition, inTurn, first).state, second).state;
+      const winner = rank[secondI.kind] > rank[firstI.kind] ? secondI : firstI;
+      assert.deepEqual(pending, { tag: "stopping", runId: RUN, interrupt: winner }, label);
+      const confirmed: Accepted<RunState> = accept(runTransition, pending, { type: "interrupt_confirmed" });
+      const cleansUp = confirmed.effects.some((e) => e.type === "close_open_waits");
+      assert.deepEqual(confirmed.state, at(winner.kind === "cancel" ? "cancelled" : "stopped"), label);
+      assert.equal(cleansUp, winner.kind === "cancel", label);
+      if (winner.kind === "fence")
+        assert.deepEqual(accept(runTransition, confirmed.state, { type: "successor_started" }).state, at("superseded"));
+    }
+  }
+});
+
 // Why: the committed turn's outcome and an active attach decide the run's next state; approval wins over
 // waiting, waiting over attach, and only a plain outcome goes back to idle.
 test("a committed or abandoned turn routes the run by outcome and attach", () => {

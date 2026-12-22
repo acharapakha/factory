@@ -29,7 +29,8 @@ type HandoffTag = Exclude<
 
 export type TurnExecutionState =
   | (Base & { readonly tag: "binding_batch" })
-  | Each<"presenting" | "executing" | "committing", Batched>
+  | Each<"presenting" | "executing", Batched>
+  | (Base & { readonly tag: "committing" })
   | (Base & { readonly tag: "limit_hit" })
   | (Base & { readonly tag: "recovering_handoff"; readonly cause: RecoveryCause })
   | (Base & { readonly tag: "stopping_handoff"; readonly interrupt: Interrupt })
@@ -76,6 +77,7 @@ const guards: { readonly [G in TurnExecutionGuard]: (s: TurnExecutionState, e: T
   waiting: outcomeIs("waiting_for"),
   approval_required: outcomeIs("approval_requested"),
   // A fresh session after a failover is a successor run, not a replaced attempt of this one.
+  journal_completed: (_s, e) => e.type === "attempt_replaced" && e.continuation === "adopt_completed_journal",
   adopted_staged_or_rehydrated: (_s, e) => e.type === "attempt_replaced" && e.continuation !== "failover_fresh_session",
 };
 
@@ -101,8 +103,8 @@ const onCancel = (s: Base): Out<"stopping_handoff"> => stopping(s, { kind: "canc
 const onFence = (s: Base, e: Extract<TurnExecutionEvent, { type: "run_fenced" }>): Out<"stopping_handoff"> =>
   stopping(s, { kind: "fence", reason: e.reason });
 
-const commit = (s: Batched): Out<"committing"> => ({
-  state: { tag: "committing", ...keep(s), batchId: s.batchId },
+const commit = (s: Base): Out<"committing"> => ({
+  state: { tag: "committing", ...keep(s) },
   effects: [{ type: "commit_turn", turn: s.turn, fence: s.fence }],
 });
 
@@ -157,6 +159,8 @@ const build: Builders<TurnExecutionState, TurnExecutionEvent, RunsEffect, TurnEx
     state: { tag: "failover_handoff", ...keep(s) },
     effects: [],
   }),
+  // The journal holds the finished turn: checkpoint it under the new fence; the model never runs again.
+  "recovering_handoff.attempt_replaced.committing": (_s, e) => commit({ turn: e.turn, fence: e.fence }),
   "recovering_handoff.attempt_replaced.binding_batch": (_s, e) => ({
     state: { tag: "binding_batch", turn: e.turn, fence: e.fence },
     effects: [],

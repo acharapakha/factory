@@ -57,6 +57,15 @@ test("an adopting attempt takes over the reserved turn", () => {
   assert.equal(fresh.state.tag, "committed");
 });
 
+// Why: the row's fence names the reservation's generation too; after a bump the same run and attempt under the new
+// generation must not commit a reservation it never adopted.
+test("a commit under the current fence is refused when the reservation was made under another generation", () => {
+  const bumped = fence("r1", "att1", 2);
+  const current: RunFenceState = { tag: "live", fence: bumped };
+  const next = accept(logicalTurnTransition, reserved, { type: "commit", fence: bumped, current, digest: digest("e") });
+  assert.deepEqual(next.state, reserved);
+});
+
 // Why: every continuation that cannot keep the turn abandons it with its reason, so the next reservation
 // takes the next sequence and the staged rows read as abandoned.
 test("each abandoning continuation ends the turn abandoned with its reason", () => {

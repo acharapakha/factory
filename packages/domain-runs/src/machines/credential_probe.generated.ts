@@ -49,7 +49,7 @@ export type ToOf<Id> = Id extends `${string}.${string}.${infer T}.when_${string}
 export function credentialProbeStep(
   tag: CredentialProbeTag,
   type: CredentialProbeEventType,
-  guard: (g: CredentialProbeGuard) => boolean,
+  _guard: (g: CredentialProbeGuard) => boolean,
 ): { id: CredentialProbeTransitionId; to: CredentialProbeTag } | null {
   switch (tag) {
     case "unprobed":

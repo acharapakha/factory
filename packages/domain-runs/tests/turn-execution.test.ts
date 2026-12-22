@@ -17,7 +17,7 @@ const nonFinal: readonly TurnExecutionState[] = [
   { tag: "binding_batch", ...base },
   { tag: "presenting", ...base, batchId: BATCH },
   { tag: "executing", ...base, batchId: BATCH },
-  { tag: "committing", ...base, batchId: BATCH },
+  { tag: "committing", ...base },
   { tag: "limit_hit", ...base },
   { tag: "recovering_handoff", ...base, cause: "heartbeat_lost" },
 ];
@@ -52,7 +52,7 @@ test("a bound batch is presented and run, and a completed turn is checkpointed",
   const started = accept(turnExecutionTransition, bound.state, { type: "adapter_turn_started" });
   assert.equal(started.state.tag, "executing");
   const completed = accept(turnExecutionTransition, started.state, { type: "adapter_turn_completed" });
-  assert.deepEqual(completed.state, { tag: "committing", ...base, batchId: BATCH });
+  assert.deepEqual(completed.state, { tag: "committing", ...base });
   assert.deepEqual(completed.effects, [{ type: "commit_turn", turn: T1, fence: F1 }]);
 });
 
@@ -66,7 +66,7 @@ test("a committed turn hands off by its outcome", () => {
     ["result", "completed_handoff"],
   ];
   for (const [outcome, tag] of expected) {
-    const state: TurnExecutionState = { tag: "committing", ...base, batchId: BATCH };
+    const state: TurnExecutionState = { tag: "committing", ...base };
     const next: Accepted<TurnExecutionState> = accept(turnExecutionTransition, state, {
       type: "turn_committed",
       outcome,
@@ -107,6 +107,21 @@ test("a replaced attempt binds again under its own fence, and only when it adopt
     continuation: "failover_fresh_session",
   });
   assert.equal(refused.ok ? "accepted" : refused.error.rejected, "invalid_transition");
+});
+
+// Why: a completed journal already holds the turn's result; adopting it must go straight to the checkpoint under
+// the new fence, never back to binding a batch, or the model would run the same turn twice.
+test("a new attempt that adopts a completed journal checkpoints at once and never runs the model", () => {
+  const recovering: TurnExecutionState = { tag: "recovering_handoff", ...base, cause: "process_killed" };
+  const f2 = fence("r1", "att2", 2);
+  const adopted = accept(turnExecutionTransition, recovering, {
+    type: "attempt_replaced",
+    turn: T1,
+    fence: f2,
+    continuation: "adopt_completed_journal",
+  });
+  assert.deepEqual(adopted.state, { tag: "committing", turn: T1, fence: f2 });
+  assert.deepEqual(adopted.effects, [{ type: "commit_turn", turn: T1, fence: f2 }]);
 });
 
 // Why: the rejection path is shared by every machine; one event a state does not accept must come back as

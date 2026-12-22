@@ -120,10 +120,20 @@ const toStopping = (s: Base, e: InterruptEvent): Step<Extract<RunState, { tag: "
   };
 };
 /** Already stopping: a later interrupt replaces the pending disposition. */
-const restop = (s: Base, e: InterruptEvent): Step<Extract<RunState, { tag: "stopping" }>, RunsEffect> => ({
-  state: { tag: "stopping", runId: s.runId, interrupt: interruptOf(e) },
-  effects: [],
-});
+const RANK: { readonly [K in Interrupt["kind"]]: number } = { stop: 1, cancel: 2, fence: 3 };
+
+/**
+ * Already stopping: precedence is fence > cancel > stop. A stronger interrupt replaces the pending one; a weaker or
+ * equal one never does, so a stop cannot undo a cancel's cleanup and nothing drops a fence's successor handling.
+ */
+const restop = (
+  s: Extract<RunState, { tag: "stopping" }>,
+  e: InterruptEvent,
+): Step<Extract<RunState, { tag: "stopping" }>, RunsEffect> => {
+  const incoming = interruptOf(e);
+  const interrupt = RANK[incoming.kind] > RANK[s.interrupt.kind] ? incoming : s.interrupt;
+  return { state: { tag: "stopping", runId: s.runId, interrupt }, effects: [] };
+};
 
 /** In recovery the turn sub-machine waits in `recovering_handoff`: the interrupt reaches it and abandons the turn. */
 const interruptRecovery =
