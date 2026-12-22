@@ -49,6 +49,8 @@ const FEATURE = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 /** `human-desk` → `humanDesk`: the family prefix of a feature's callers and receivers. */
 export const familyOf = (feature: string): string => feature.replace(/-([a-z0-9])/g, (_, c: string) => c.toUpperCase());
 
+const unitOf = (family: string): string => family.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+
 /** Fails on a symlink, so nothing is read through one. */
 function refuseLink(root: string, rel: string): void {
   if (lstatSync(join(root, rel)).isSymbolicLink())
@@ -66,12 +68,45 @@ class Unreadable extends Error {
 const isStrings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === "string");
 
-function readYaml(root: string, rel: string): unknown {
+function yamlDocument(root: string, rel: string) {
   refuseLink(root, rel);
   const doc = parseDocument(readFileSync(join(root, rel), "utf8"), { uniqueKeys: true });
   if (doc.errors.length > 0)
     throw new Unreadable(rel, `is not valid YAML: ${doc.errors[0]?.message.split("\n")[0] ?? ""}`);
-  return doc.toJS();
+  return doc;
+}
+
+function readYaml(root: string, rel: string): unknown {
+  return yamlDocument(root, rel).toJS();
+}
+
+const OBLIGATIONS = "packages/tooling-boundaries/pending.yaml";
+type Side = "implementer" | "caller" | "receiver";
+
+function readObligations(root: string): Set<string> {
+  const entries = new Set<string>();
+  if (!lstatSync(join(root, OBLIGATIONS), { throwIfNoEntry: false })) return entries;
+  const doc = yamlDocument(root, OBLIGATIONS);
+  if (doc.warnings.length) throw new Unreadable(OBLIGATIONS, doc.warnings[0]?.message ?? "invalid YAML");
+  const data: unknown = doc.toJS({ mapAsMap: true, maxAliasCount: 0 });
+  const isMapping = (value: unknown): value is Map<unknown, unknown> => value instanceof Map;
+  if (!isMapping(data)) throw new Unreadable(OBLIGATIONS, "expected a mapping from unit names to contract obligations");
+  for (const [unit, sides] of data) {
+    if (typeof unit !== "string" || !FEATURE.test(unit) || !isMapping(sides) || !sides.size)
+      throw new Unreadable(OBLIGATIONS, `invalid unit or empty obligations for ${String(unit)}`);
+    for (const [side, ids] of sides) {
+      if (side !== "implementer" && side !== "caller" && side !== "receiver")
+        throw new Unreadable(OBLIGATIONS, `unknown side ${String(side)} for ${unit}`);
+      if (!isStrings(ids) || !ids.length || !ids.every((id) => CONTRACT.test(id)))
+        throw new Unreadable(OBLIGATIONS, `expected a nonempty list of contract IDs for ${unit} ${side}`);
+      for (const id of ids) {
+        const key = `${unit} ${side} ${id}`;
+        if (entries.has(key)) throw new Unreadable(OBLIGATIONS, `duplicate obligation ${key}`);
+        entries.add(key);
+      }
+    }
+  }
+  return entries;
 }
 
 /** One declaration file, its fields checked for the shape C6 reads. */
@@ -413,6 +448,7 @@ const typesOf = (charter: CharterFrontMatter): readonly string[] => zone(charter
 export interface Conformance {
   readonly features: readonly { readonly name: string; readonly rules: readonly Rule[] }[];
   readonly pending: readonly string[];
+  readonly pendingObligations: readonly string[];
 }
 
 /** The C6 findings for the workspace. */
@@ -431,6 +467,7 @@ export function checkContracts(
   let declarations: Map<string, Declaration>;
   let pending: readonly string[] | undefined;
   let schemas: Map<string, unknown>;
+  let obligations: Set<string>;
   try {
     if (contracts === undefined) throw new Unreadable("packages/contracts", "is missing the contracts unit");
     const documents = `${contracts.dir}/documents`;
@@ -455,6 +492,7 @@ export function checkContracts(
         throw new Unreadable(file, "is stale against the Temporal declarations");
     }
     schemas = readSchemas(root, contracts);
+    obligations = readObligations(root);
   } catch (error) {
     if (!(error instanceof Unreadable)) throw error;
     add("contracts-unreadable", error.file, `${error.message}, so C6 cannot check the contracts. Fix it`);
@@ -485,15 +523,6 @@ export function checkContracts(
       const feature = byName.get(name);
       return feature === undefined ? [] : [`${feature.unit.dir}/CHARTER.md`];
     });
-  // Owners may be features or domains that exist, built or not yet implementing anything.
-  const owners = new Set(
-    units.flatMap((unit) =>
-      unit.placement.ok && (unit.placement.kind === "feature" || unit.placement.kind === "domain")
-        ? [unit.placement.name]
-        : [],
-    ),
-  );
-
   // Charter → declaration: every name declared, of the right kind, with this feature among its parties.
   const implementers = new Map<string, Set<string>>();
   const claim = (id: string, feature: string): void => {
@@ -558,75 +587,85 @@ export function checkContracts(
     }
   }
 
-  // Declaration → charters: one implementer, the owner; every caller and receiver that exists declares its part.
+  // Match only unmet catalogue obligations. A broken declaration still gets its own finding.
+  const outstanding = new Set<string>();
+  const listed = (unit: string, side: Side, id: string): boolean => {
+    const key = `${unit} ${side} ${id}`;
+    if (!obligations.has(key)) return false;
+    outstanding.add(key);
+    return true;
+  };
+
+  // Declaration → charters: one implementer, the owner, and every declared caller and receiver.
   for (const declaration of declarations.values()) {
-    const { id, file } = declaration;
+    const { id, file, owner } = declaration;
     const claimed = [...(implementers.get(id) ?? [])].sort();
+    const pendingOwner = (claimed.length !== 1 || claimed[0] !== owner) && listed(owner, "implementer", id);
     if (claimed.length > 1)
       add(
         "two-implementers",
         file,
-        `${id} is implemented by ${claimed.join(" and ")}. Keep it in ${declaration.owner} only`,
-        partyFiles(...claimed, declaration.owner),
+        `${id} is implemented by ${claimed.join(" and ")}. Keep it in ${owner} only`,
+        partyFiles(...claimed, owner),
       );
-    else if (features.length > 0 && !owners.has(declaration.owner))
+    else if (claimed.length === 1 && claimed[0] !== owner)
       add(
         "wrong-implementer",
         file,
-        `${id} is declared for ${declaration.owner}, which is no feature or domain of the workspace. Fix the owner, or add the unit first`,
-        partyFiles(...claimed),
+        `${id} is implemented by ${claimed[0]} but declared for ${owner}. Move the implementation, or fix the owner`,
+        partyFiles(...claimed, owner),
       );
-    else if (claimed.length === 1 && claimed[0] !== declaration.owner)
+    else if (claimed.length === 0 && !pendingOwner)
       add(
         "wrong-implementer",
         file,
-        `${id} is implemented by ${claimed[0]} but declared for ${declaration.owner}. Move the implementation, or fix the owner`,
-        partyFiles(...claimed, declaration.owner),
-      );
-    else if (claimed.length === 0 && byName.has(declaration.owner))
-      add(
-        "wrong-implementer",
-        file,
-        `${id} is declared for ${declaration.owner}, whose charter does not ${declaration.kind === "activity" ? `implement it in ${declaration.execution === "host" ? "host_activities" : "activities"}.implements` : declaration.kind === "child" ? `define ${id.split(".").at(-2)} in workflow.types` : "receive it in workflow.receives"}. Declare it there, or fix the owner`,
-        partyFiles(declaration.owner),
+        `${id} is declared for ${owner}, but packages/feature-${owner}/CHARTER.md does not ${declaration.kind === "activity" ? `implement it in ${declaration.execution === "host" ? "host_activities" : "activities"}.implements` : declaration.kind === "child" ? `define ${id.split(".").at(-2)} in workflow.types` : "receive it in workflow.receives"}. Declare it there, or fix the owner`,
+        partyFiles(owner),
       );
 
     for (const caller of declaration.callers) {
       const [family = "", party = ""] = caller.split(".");
       const feature = byFamily.get(family);
-      if (feature === undefined) continue; // Not built yet.
-      const calls = zone(feature.charter.workflow)?.calls;
+      const unit = feature?.name ?? unitOf(family);
+      const calls = zone(feature?.charter.workflow)?.calls;
       const lists: Readonly<Record<Kind, readonly string[]>> = {
         activity: calls?.activities ?? [],
         child: [...(calls?.children ?? []), ...(calls?.cancels ?? [])],
         signal: calls?.signals ?? [],
         update: [],
       };
-      const declares =
-        party === "dispatcher"
-          ? (zone(feature.charter.api)?.dispatches ?? []).map(contractId).includes(id)
-          : typesOf(feature.charter).includes(party) && lists[declaration.kind].map(contractId).includes(id);
-      if (!declares)
-        add(
-          "undeclared-caller",
-          file,
-          `${id} lists the caller ${caller}, but ${feature.unit.dir}/CHARTER.md does not declare that call (${party === "dispatcher" ? "api.dispatches" : declaration.kind === "update" ? "only a dispatcher sends an Update: api.dispatches" : `workflow.types and workflow.calls`}). Declare it there, or drop the caller`,
-          partyFiles(feature.name),
-        );
+      const dispatch = party === "dispatcher";
+      const names = dispatch ? (zone(feature?.charter.api)?.dispatches ?? []) : lists[declaration.kind];
+      const callsContract = names.map(contractId).includes(id);
+      if (callsContract && (dispatch || (feature && typesOf(feature.charter).includes(party)))) continue;
+      const pendingCall = listed(unit, "caller", id);
+      const validKind = dispatch
+        ? declaration.kind === "signal" || declaration.kind === "update"
+        : declaration.kind !== "update";
+      if (!callsContract && validKind && pendingCall) continue;
+      add(
+        "undeclared-caller",
+        file,
+        `${id} lists the caller ${caller}, but packages/feature-${unit}/CHARTER.md does not declare that call (${dispatch ? "api.dispatches sends only signals and Updates" : declaration.kind === "update" ? "only a dispatcher sends an Update: api.dispatches" : "workflow.types and workflow.calls"}). Declare it there, or drop the caller`,
+        partyFiles(unit),
+      );
     }
     for (const receiver of declaration.receivers) {
       const [family = "", type = ""] = receiver.split(".");
       const feature = byFamily.get(family);
-      if (feature === undefined) continue;
-      const receives = zone(feature.charter.workflow)?.receives;
+      const unit = feature?.name ?? unitOf(family);
+      const receives = zone(feature?.charter.workflow)?.receives;
       const list = declaration.kind === "update" ? receives?.updates : receives?.signals;
-      if (!typesOf(feature.charter).includes(type) || !(list ?? []).map(contractId).includes(id))
-        add(
-          "receiver-mismatch",
-          file,
-          `${id} lists the receiver ${receiver}, but ${feature.unit.dir}/CHARTER.md does not receive it (workflow.types and workflow.receives). Declare it there, or drop the receiver`,
-          partyFiles(feature.name),
-        );
+      const receivesContract = (list ?? []).map(contractId).includes(id);
+      if (receivesContract && feature && typesOf(feature.charter).includes(type)) continue;
+      const pendingReceive = listed(unit, "receiver", id);
+      if (!receivesContract && pendingReceive) continue;
+      add(
+        "receiver-mismatch",
+        file,
+        `${id} lists the receiver ${receiver}, but packages/feature-${unit}/CHARTER.md does not receive it (workflow.types and workflow.receives). Declare it there, or drop the receiver`,
+        partyFiles(unit),
+      );
     }
 
     const schema = schemas.get(declaration.input);
@@ -642,7 +681,9 @@ export function checkContracts(
         partyFiles(declaration.owner),
       );
   }
-  if (pending === undefined) return { findings };
+  for (const key of obligations)
+    if (!outstanding.has(key))
+      add("stale-obligation", OBLIGATIONS, `${key} is already met or absent from the catalogue. Remove the entry`);
   return {
     findings,
     conformance: {
@@ -650,7 +691,8 @@ export function checkContracts(
         name,
         rules: [...(failures.get(`${unit.dir}/CHARTER.md`) ?? [])].sort(),
       })),
-      pending,
+      pending: pending ?? [],
+      pendingObligations: [...outstanding].sort(),
     },
   };
 }
