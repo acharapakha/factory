@@ -1,0 +1,13 @@
+{
+  "value": {
+    "goal": "Install app.",
+    "whyHuman": "Owner login required.",
+    "removal": "Stored once.",
+    "environment": { "kind": "host_terminal" },
+    "actions": [{ "variant": "command", "text": "echo ok\nrm -rf /" }],
+    "success": ["Check passes."],
+    "failureModes": [],
+    "reportBack": "Report done."
+  },
+  "rejectedBy": "schema"
+}

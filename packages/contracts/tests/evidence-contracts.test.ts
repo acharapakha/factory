@@ -67,7 +67,7 @@ test("validateEvidenceBody accepts all six variants and rejects over-limit field
     outcome: "passed",
     data: {
       schemaId: "urn:factory:ship:GateVerdict:1",
-      value: { variant: "passed", findingRefs: [] },
+      value: { variant: "passed", assessmentRef: "assess-1" },
     },
   };
   const decision = {
@@ -568,7 +568,7 @@ test("fact-data validates machine fact payloads against registered schemas, refu
     outcome: "passed",
     data: {
       schemaId: "urn:factory:ship:GateVerdict:1",
-      value: { variant: "passed", findingRefs: [] },
+      value: { variant: "passed", assessmentRef: "assess-1" },
     },
     evidence: [],
   };
@@ -599,7 +599,7 @@ test("fact-data validates machine fact payloads against registered schemas, refu
       schemaId: "urn:factory:ship:GateVerdict:1",
       value: {
         variant: "passed",
-        findingRefs: [],
+        assessmentRef: "assess-1",
         pad: "\u20AC".repeat(22_000),
       },
     },

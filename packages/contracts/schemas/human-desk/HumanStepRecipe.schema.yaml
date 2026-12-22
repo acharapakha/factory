@@ -1,0 +1,24 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:HumanStepRecipe:1
+title: HumanStepRecipe
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Closed union of human-step recipes and their typed parameters. Reviewed connector code supplies every
+  command, link and verification check for each recipe; callers supply only these parameters.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, bindingRef]
+    properties:
+      variant: { const: connector_setup }
+      bindingRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, bindingRef, detectionId]
+    properties:
+      variant: { const: credential_rotate }
+      bindingRef: { $ref: "urn:factory:common:Id:1" }
+      detectionId: { $ref: "urn:factory:common:Id:1" }

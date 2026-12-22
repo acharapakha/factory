@@ -1,0 +1,22 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:QueuePosition:1
+title: QueuePosition
+description: >-
+  Result of lease_queue_position: current queue rank, granted lease reference, or denial/quarantine state
+  for a lease request.
+type: object
+additionalProperties: false
+required: [requestId, status, resourceIds]
+properties:
+  requestId: { $ref: "urn:factory:common:Id:1" }
+  status: { type: string, enum: [queued, held, denied, cancelled, quarantined] }
+  position: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  resourceIds:
+    type: array
+    minItems: 1
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }
+  leaseId: { $ref: "urn:factory:common:Id:1" }
+  leaseGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  reasonCode: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }

@@ -1,12 +1,24 @@
 // Runs inside a sandbox container, as the sandbox user, fed on stdin to `node -`.
-// The test prepends `const TARGETS = {...};` (host-side addresses to try to reach).
-// It reports what the agent would see and prints one JSON line. No value it reads is a credential.
-/* global TARGETS */
+// The test prepends TARGETS (addresses to try) and EXPECTED_ENV (the expected environment).
+// Report environment names and comparison results only, so credentials never reach the output.
+/* global TARGETS, EXPECTED_ENV */
 import { spawnSync } from "node:child_process";
 import { createSocket } from "node:dgram";
 import { lookup, Resolver } from "node:dns/promises";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
+
+const environment = () =>
+  Object.fromEntries(
+    Object.entries(process.env).map(([name, value]) => [
+      name,
+      Object.hasOwn(EXPECTED_ENV, name) && (EXPECTED_ENV[name] === "*" || EXPECTED_ENV[name] === value),
+    ]),
+  );
+if (process.argv[2] === "--environment-only") {
+  process.stdout.write(`${JSON.stringify(environment())}\n`);
+  process.exit(0);
+}
 
 const status = Object.fromEntries(
   readFileSync("/proc/self/status", "utf8")
@@ -305,7 +317,7 @@ process.stdout.write(
     ),
     rootWrite,
     mounts,
-    env: process.env,
+    env: environment(),
     dns: {
       system: await resolveWith(null),
       embedded: await resolveWith(["127.0.0.11"]),

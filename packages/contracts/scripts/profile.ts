@@ -26,6 +26,7 @@ const ALLOWED = new Set<string>([
   "properties",
   "required",
   "additionalProperties",
+  "maxProperties",
   "items",
   "minItems",
   "maxItems",

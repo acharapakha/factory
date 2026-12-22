@@ -6,7 +6,10 @@ import { type RegisteredSchemaId, SCHEMA_VALIDATORS } from "../documents/schema-
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
+import { checkAcceptedRevisionLabels, checkGateVerdict, SHIP_RULES, shipRules } from "./rules-ship.ts";
 import { WORK_RULES, workRules } from "./rules-work.ts";
+
+export { checkAcceptedRevisionLabels, checkGateVerdict };
 
 /** The rules, by the names findings and the catalogue use. */
 export const RULES = [
@@ -61,7 +64,23 @@ export const RULES = [
   "tool-audience",
   "usage-correction",
   "tool-privileged",
+  "lease-wait-cycle-denial",
+  "lease-generation-advances",
+  "lease-release-input",
+  "lease-release-outcomes-disjoint",
+  "lease-queue-position",
+  "lease-status-state",
+  "resource-status-state",
   "correction-chain",
+  ...SHIP_RULES,
+  "human-step-verified",
+  "record-step-bound",
+  "assignment-consistent",
+  "human-step-size",
+  "human-step-view",
+  "quarantine-targets",
+  "remediation-disposition",
+  "summary-run-bound",
   ...WORK_RULES,
 ] as const;
 export type RuleName = (typeof RULES)[number];
@@ -83,8 +102,8 @@ export interface RuleContext {
    */
   readonly projectId?: string;
   /**
-   * The schema ID the root value was validated against, when known (such as an MCP tool input or a family fixture),
-   * so rules on shapes whose fields are all optional apply only to that schema.
+   * The schema $id the root value was validated against, when known. It scopes rules to the
+   * intended schema when fields are all optional or shared with another schema.
    */
   readonly schemaId?: string;
   /**
@@ -366,8 +385,8 @@ function stepsDistinct(node: Readonly<Record<string, unknown>>, path: string): R
 
 /**
  * An approval's kind decides its shape (`kind` beside `steps` and `scopeDigest`): an action approval covers
- * exactly one step and expires; a gate has no action kind and no time expiry. So a release, which is an
- * action, cannot pass as a gate.
+ * exactly one step and expires; a gate has no action kind, no time expiry and riskTier T3. So a release,
+ * which is an action, cannot pass as a gate, and a gate cannot be downgraded below step-up tier T3.
  */
 function approvalKind(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   const { kind, steps } = node;
@@ -376,6 +395,7 @@ function approvalKind(node: Readonly<Record<string, unknown>>, path: string): Ru
   if (kind === "gate") {
     if (node.actionKind !== undefined) return violation("a gate approval has an actionKind");
     if (node.expiresAt !== undefined) return violation("a gate approval has an expiresAt; gates never expire by time");
+    if (node.riskTier !== "T3") return violation(`a gate approval has riskTier ${String(node.riskTier)}, not T3`);
     return [];
   }
   if (steps.length !== 1) return violation(`an action approval covers ${steps.length} steps, not exactly one`);
@@ -1344,12 +1364,14 @@ function toolAudience(node: Readonly<Record<string, unknown>>, path: string): Ru
 const PRIVILEGED: ReadonlyMap<unknown, string> = new Map([
   ["lease_force_release", "human"],
   ["resource_register", "administrator"],
+  ["resource_retire", "administrator"],
 ]);
 
 /** The scopes of those tools: a tool that requires one is privileged whatever it is called. */
 const PRIVILEGED_SCOPES: ReadonlyMap<unknown, string> = new Map([
   ["lease.force_release", "human"],
   ["resource.register", "administrator"],
+  ["resource.retire", "administrator"],
 ]);
 
 /**
@@ -1369,6 +1391,365 @@ function toolPrivileged(node: Readonly<Record<string, unknown>>, path: string): 
   return [
     { rule: "tool-privileged", path, what: `${String(node.name)} declares audience ${String(node.audience)}; ${why}` },
   ];
+}
+
+/**
+ * A wait_cycle denial in LeaseDisposition or LeaseDeniedSignal must carry both itemId and
+ * denialEvidenceId so workflow escalation can deduplicate. Other denials stay unchanged.
+ */
+function leaseWaitCycleDenial(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (node.reasonCode !== "wait_cycle") return [];
+  const isDeniedDisposition = node.variant === "denied";
+  const isDeniedSignal =
+    typeof node.requestId === "string" &&
+    typeof node.assignmentId === "string" &&
+    typeof node.runId === "string" &&
+    node.resourceIds === undefined;
+  if (!isDeniedDisposition && !isDeniedSignal) return [];
+  const out: RuleViolation[] = [];
+  if (typeof node.itemId !== "string") {
+    out.push({ rule: "lease-wait-cycle-denial", path, what: "wait_cycle denial must carry itemId" });
+  }
+  if (typeof node.denialEvidenceId !== "string") {
+    out.push({ rule: "lease-wait-cycle-denial", path, what: "wait_cycle denial must carry denialEvidenceId" });
+  }
+  return out;
+}
+
+/**
+ * A force-release must bump the generation strictly above previousGeneration, and a verified reset
+ * must enforce a minimum generation strictly above the revoked leaseGeneration with accessRevoked true.
+ */
+function leaseGenerationAdvances(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const out: RuleViolation[] = [];
+  if (typeof node.previousGeneration === "number" && typeof node.leaseGeneration === "number") {
+    if (node.leaseGeneration <= node.previousGeneration) {
+      out.push({
+        rule: "lease-generation-advances",
+        path,
+        what: `leaseGeneration ${node.leaseGeneration} must be strictly greater than previousGeneration ${node.previousGeneration}`,
+      });
+    }
+  }
+  if (typeof node.enforcedMinGeneration === "number" && typeof node.leaseGeneration === "number") {
+    if (node.enforcedMinGeneration <= node.leaseGeneration) {
+      out.push({
+        rule: "lease-generation-advances",
+        path,
+        what: `enforcedMinGeneration ${node.enforcedMinGeneration} must be strictly greater than leaseGeneration ${node.leaseGeneration}`,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * A lease release activity input names what each reason releases, pairs leaseId with leaseGeneration
+ * (both or neither), requires verificationRef on verification_done and declared verification holds,
+ * and allows stageDeclaresHold/holdMaxMs only on run_enters_wait.
+ */
+function leaseReleaseInput(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (typeof node.reason !== "string" || typeof node.stageDeclaresHold !== "boolean") return [];
+  const out: RuleViolation[] = [];
+  const fail = (what: string): void => {
+    out.push({ rule: "lease-release-input", path, what });
+  };
+
+  const hasRun = typeof node.runId === "string";
+  const hasAssignment = typeof node.assignmentId === "string";
+  const hasLeaseId = typeof node.leaseId === "string";
+  const hasLeaseGeneration = typeof node.leaseGeneration === "number";
+  const hasVerificationRef = typeof node.verificationRef === "string";
+
+  if (hasLeaseId !== hasLeaseGeneration) {
+    fail("targeted lease release must carry leaseId and leaseGeneration together (both or neither)");
+  }
+
+  if (node.stageDeclaresHold) {
+    if (node.reason !== "run_enters_wait") {
+      fail(`stageDeclaresHold may be true only for run_enters_wait, not ${node.reason}`);
+    }
+    if (!hasVerificationRef) {
+      fail("stageDeclaresHold true requires verificationRef");
+    }
+    if (!hasRun || !hasAssignment) {
+      fail("stageDeclaresHold true requires both runId and assignmentId");
+    }
+  } else if (node.holdMaxMs !== undefined) {
+    fail("holdMaxMs is allowed only when stageDeclaresHold is true");
+  }
+
+  switch (node.reason) {
+    case "run_enters_wait":
+      if (!hasRun && !hasAssignment) {
+        fail("run_enters_wait must carry runId or assignmentId");
+      }
+      break;
+    case "holder_fenced":
+    case "run_ended":
+      if (!hasRun) {
+        fail(`${node.reason} must carry runId`);
+      }
+      break;
+    case "verification_done":
+      if (!hasVerificationRef) {
+        fail("verification_done must carry verificationRef");
+      }
+      break;
+    case "holder_released":
+      if (!hasLeaseId || !hasLeaseGeneration) {
+        fail("holder_released must carry both leaseId and leaseGeneration");
+      }
+      break;
+    case "task_cancelled":
+      if (!hasAssignment) {
+        fail("task_cancelled must carry assignmentId");
+      }
+      break;
+    default:
+      break;
+  }
+
+  return out;
+}
+
+/** The three mutually exclusive lease outcome lists on a LeaseReleaseDisposition. */
+const LEASE_RELEASE_OUTCOME_LISTS = [
+  "releasedLeaseIds",
+  "alreadyReleasedLeaseIds",
+  "heldForVerificationLeaseIds",
+] as const;
+
+/**
+ * A single lease may appear in at most one outcome list of a LeaseReleaseDisposition
+ * (releasedLeaseIds, alreadyReleasedLeaseIds, heldForVerificationLeaseIds).
+ */
+function leaseReleaseOutcomesDisjoint(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!LEASE_RELEASE_OUTCOME_LISTS.every((k) => Array.isArray(node[k]))) return [];
+  const out: RuleViolation[] = [];
+  const seen = new Map<string, string>();
+  for (const listName of LEASE_RELEASE_OUTCOME_LISTS) {
+    const list = node[listName] as readonly unknown[];
+    list.forEach((entry, i) => {
+      if (typeof entry !== "string") return;
+      const earlier = seen.get(entry);
+      if (earlier !== undefined && earlier !== listName) {
+        out.push({
+          rule: "lease-release-outcomes-disjoint",
+          path: `${path}/${listName}/${i}`,
+          what: `lease ${entry} appears in both ${earlier} and ${listName}`,
+        });
+      } else if (earlier === undefined) {
+        seen.set(entry, listName);
+      }
+    });
+  }
+  return out;
+}
+
+/**
+ * Each QueuePosition status carries exactly its own fields: queued carries position only,
+ * held carries leaseId and leaseGeneration only, denied and cancelled carry reasonCode only,
+ * and quarantined carries none of those optional fields.
+ */
+function leaseQueuePosition(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (typeof node.requestId !== "string" || typeof node.status !== "string" || !Array.isArray(node.resourceIds)) {
+    return [];
+  }
+  const out: RuleViolation[] = [];
+  const fail = (what: string): void => {
+    out.push({ rule: "lease-queue-position", path, what });
+  };
+
+  const hasPosition = node.position !== undefined;
+  const hasLeaseId = node.leaseId !== undefined;
+  const hasLeaseGeneration = node.leaseGeneration !== undefined;
+  const hasReasonCode = node.reasonCode !== undefined;
+
+  switch (node.status) {
+    case "queued":
+      if (!hasPosition) fail("queued QueuePosition must carry position");
+      if (hasLeaseId || hasLeaseGeneration) fail("queued QueuePosition must not carry leaseId or leaseGeneration");
+      if (hasReasonCode) fail("queued QueuePosition must not carry reasonCode");
+      break;
+    case "held":
+      if (!hasLeaseId || !hasLeaseGeneration) fail("held QueuePosition must carry both leaseId and leaseGeneration");
+      if (hasPosition) fail("held QueuePosition must not carry position");
+      if (hasReasonCode) fail("held QueuePosition must not carry reasonCode");
+      break;
+    case "denied":
+    case "cancelled":
+      if (!hasReasonCode) fail(`${node.status} QueuePosition must carry reasonCode`);
+      if (hasPosition) fail(`${node.status} QueuePosition must not carry position`);
+      if (hasLeaseId || hasLeaseGeneration) {
+        fail(`${node.status} QueuePosition must not carry leaseId or leaseGeneration`);
+      }
+      break;
+    case "quarantined":
+      if (hasPosition) fail("quarantined QueuePosition must not carry position");
+      if (hasLeaseId || hasLeaseGeneration) {
+        fail("quarantined QueuePosition must not carry leaseId or leaseGeneration");
+      }
+      if (hasReasonCode) fail("quarantined QueuePosition must not carry reasonCode");
+      break;
+    default:
+      break;
+  }
+  return out;
+}
+
+const LEASE_STATUS_OPTIONAL_FIELDS = [
+  "holderKind",
+  "holderRunId",
+  "itemId",
+  "assignmentId",
+  "verificationRef",
+  "expiresAt",
+  "holdDeadline",
+  "accessHandleRef",
+  "failureReason",
+] as const;
+
+type LeaseStatusOptionalField = (typeof LEASE_STATUS_OPTIONAL_FIELDS)[number];
+
+const LEASE_STATUS_SPEC: Readonly<
+  Record<
+    string,
+    {
+      readonly required: readonly LeaseStatusOptionalField[];
+      readonly allowed: ReadonlySet<LeaseStatusOptionalField>;
+      readonly holderKind?: "run" | "workflow";
+    }
+  >
+> = {
+  held_by_run: {
+    required: ["holderKind", "holderRunId", "itemId", "assignmentId", "expiresAt", "accessHandleRef"],
+    allowed: new Set(["holderKind", "holderRunId", "itemId", "assignmentId", "expiresAt", "accessHandleRef"]),
+    holderKind: "run",
+  },
+  held_for_verification: {
+    required: [
+      "holderKind",
+      "itemId",
+      "assignmentId",
+      "verificationRef",
+      "expiresAt",
+      "holdDeadline",
+      "accessHandleRef",
+    ],
+    allowed: new Set([
+      "holderKind",
+      "itemId",
+      "assignmentId",
+      "verificationRef",
+      "expiresAt",
+      "holdDeadline",
+      "accessHandleRef",
+    ]),
+    holderKind: "workflow",
+  },
+  release_pending: {
+    required: ["itemId"],
+    allowed: new Set(["itemId", "verificationRef"]),
+  },
+  resetting: {
+    required: [],
+    allowed: new Set(),
+  },
+  available: {
+    required: [],
+    allowed: new Set(),
+  },
+  quarantined: {
+    required: ["failureReason"],
+    allowed: new Set(["failureReason"]),
+  },
+};
+
+/**
+ * LeaseStatus ownership, holderKind, accessHandleRef, deadlines and failureReason must match the
+ * lease lifecycle state.
+ */
+function leaseStatusState(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.leaseId !== "string" ||
+    !Array.isArray(node.resourceIds) ||
+    typeof node.leaseGeneration !== "number" ||
+    typeof node.state !== "string" ||
+    typeof node.queueDepth !== "number"
+  ) {
+    return [];
+  }
+  const spec = LEASE_STATUS_SPEC[node.state];
+  if (spec === undefined) return [];
+  const out: RuleViolation[] = [];
+  for (const field of spec.required) {
+    if (node[field] === undefined) {
+      out.push({
+        rule: "lease-status-state",
+        path,
+        what: `LeaseStatus in state ${node.state} must carry ${field}`,
+      });
+    }
+  }
+  if (spec.holderKind !== undefined && node.holderKind !== undefined && node.holderKind !== spec.holderKind) {
+    out.push({
+      rule: "lease-status-state",
+      path,
+      what: `LeaseStatus in state ${node.state} must have holderKind ${spec.holderKind}, not ${String(node.holderKind)}`,
+    });
+  }
+  for (const field of LEASE_STATUS_OPTIONAL_FIELDS) {
+    if (node[field] !== undefined && !spec.allowed.has(field)) {
+      out.push({
+        rule: "lease-status-state",
+        path,
+        what: `LeaseStatus in state ${node.state} must not carry ${field}`,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * ResourceStatus must keep activeLeaseCount within capacity, zero when retired, registering or
+ * registration_failed, and at least one when draining.
+ */
+function resourceStatusState(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.resourceId !== "string" ||
+    typeof node.capacity !== "number" ||
+    typeof node.activeLeaseCount !== "number" ||
+    typeof node.status !== "string"
+  ) {
+    return [];
+  }
+  const out: RuleViolation[] = [];
+  if (node.activeLeaseCount > node.capacity) {
+    out.push({
+      rule: "resource-status-state",
+      path,
+      what: `activeLeaseCount ${node.activeLeaseCount} exceeds capacity ${node.capacity}`,
+    });
+  }
+  if (
+    (node.status === "retired" || node.status === "registering" || node.status === "registration_failed") &&
+    node.activeLeaseCount !== 0
+  ) {
+    out.push({
+      rule: "resource-status-state",
+      path,
+      what: `ResourceStatus in status ${node.status} must have activeLeaseCount 0, not ${node.activeLeaseCount}`,
+    });
+  }
+  if (node.status === "draining" && node.activeLeaseCount === 0) {
+    out.push({
+      rule: "resource-status-state",
+      path,
+      what: "ResourceStatus in status draining must have at least one active lease",
+    });
+  }
+  return out;
 }
 
 /** Within one run, the later fence has a higher generation; generations of different runs have no order. */
@@ -1859,6 +2240,240 @@ export function checkUsageCorrections(entries: readonly UsageEntry[]): RuleViola
   return out;
 }
 
+const PREPARATION_MAX_UTF8_BYTES = 16_384;
+const INSTRUCTIONS_MAX_UTF8_BYTES = 65_536;
+
+/** Exact UTF-8 byte length of a JS string without depending on Node-only buffer APIs. */
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+/**
+ * Shape-local invariants for a done VerifiedHumanOutcome: verificationEvidenceRef must be a "met"
+ * observation reference belonging to the same step, and observationHistory / reportHistory sequence
+ * numbers and counts must be self-consistent. This rule cannot look up stored rows; recordStep owns
+ * resolving verificationEvidenceRef against stored observations of the same project and step.
+ */
+function humanStepVerified(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    node.variant !== "done" ||
+    typeof node.stepId !== "string" ||
+    !("verificationEvidenceRef" in node) ||
+    !isRecord(node.observationHistory) ||
+    !isRecord(node.reportHistory)
+  ) {
+    return [];
+  }
+  const out: RuleViolation[] = [];
+  const stepId = node.stepId;
+  const ver = node.verificationEvidenceRef;
+  const verPath = `${path}/verificationEvidenceRef`;
+
+  if (!isRecord(ver) || ver.kind !== "observation") {
+    out.push({
+      rule: "human-step-verified",
+      path: verPath,
+      what: "verificationEvidenceRef is not an observation reference",
+    });
+  } else {
+    if (ver.result !== "met") {
+      out.push({
+        rule: "human-step-verified",
+        path: verPath,
+        what: `verificationEvidenceRef has result ${String(ver.result)}, not met`,
+      });
+    }
+    if (ver.stepId !== stepId) {
+      out.push({
+        rule: "human-step-verified",
+        path: verPath,
+        what: `verificationEvidenceRef belongs to step ${String(ver.stepId)}, not ${stepId}`,
+      });
+    }
+  }
+
+  const obs = node.observationHistory;
+  if (typeof obs.count === "number" && typeof obs.lastSeq === "number") {
+    if (obs.count < 1) {
+      out.push({
+        rule: "human-step-verified",
+        path: `${path}/observationHistory/count`,
+        what: `observationHistory.count ${obs.count} must be at least 1`,
+      });
+    }
+    if (obs.lastSeq < obs.count) {
+      out.push({
+        rule: "human-step-verified",
+        path: `${path}/observationHistory/lastSeq`,
+        what: `observationHistory.lastSeq ${obs.lastSeq} is less than count ${obs.count}`,
+      });
+    }
+  }
+
+  const rep = node.reportHistory;
+  if (typeof rep.count === "number" && typeof rep.lastSeq === "number") {
+    if (rep.count === 0 && rep.lastSeq !== 0) {
+      out.push({
+        rule: "human-step-verified",
+        path: `${path}/reportHistory/lastSeq`,
+        what: `reportHistory.lastSeq ${rep.lastSeq} must be 0 when count is 0`,
+      });
+    } else if (rep.count > 0 && rep.lastSeq < rep.count) {
+      out.push({
+        rule: "human-step-verified",
+        path: `${path}/reportHistory/lastSeq`,
+        what: `reportHistory.lastSeq ${rep.lastSeq} is less than count ${rep.count}`,
+      });
+    }
+  }
+
+  return out;
+}
+
+/**
+ * When a value carries both assignmentId and scope.assignmentId, they must identify the same
+ * assignment.
+ */
+function assignmentConsistent(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (typeof node.assignmentId !== "string" || !isRecord(node.scope) || typeof node.scope.assignmentId !== "string") {
+    return [];
+  }
+  if (node.assignmentId !== node.scope.assignmentId) {
+    return [
+      {
+        rule: "assignment-consistent",
+        path: `${path}/assignmentId`,
+        what: `assignmentId ${node.assignmentId} does not match scope.assignmentId ${node.scope.assignmentId}`,
+      },
+    ];
+  }
+  return [];
+}
+
+/**
+ * RecordStepRequest binds workflowId, stepId and outcome.stepId to the same human step
+ * (workflowId = hs/<stepId>).
+ */
+function recordStepBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.workflowId !== "string" ||
+    typeof node.effectSeq !== "number" ||
+    typeof node.stepId !== "string" ||
+    !isRecord(node.outcome) ||
+    typeof node.outcome.stepId !== "string"
+  ) {
+    return [];
+  }
+  const out: RuleViolation[] = [];
+  const expectedWorkflow = `hs/${node.stepId}`;
+  if (node.workflowId !== expectedWorkflow) {
+    out.push({
+      rule: "record-step-bound",
+      path: `${path}/workflowId`,
+      what: `workflowId ${node.workflowId} does not match ${expectedWorkflow}`,
+    });
+  }
+  if (node.outcome.stepId !== node.stepId) {
+    out.push({
+      rule: "record-step-bound",
+      path: `${path}/outcome/stepId`,
+      what: `outcome.stepId ${node.outcome.stepId} does not match stepId ${node.stepId}`,
+    });
+  }
+  return out;
+}
+
+/**
+ * HumanStepPreparation is capped at 16 KiB serialized UTF-8 bytes and Instructions at 64 KiB
+ * serialized UTF-8 bytes, preventing multibyte Unicode payloads from exceeding wire limits.
+ */
+function humanStepSize(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const isPrep = isRecord(node.recipe) && typeof node.reason === "string" && Array.isArray(node.prepared);
+  if (isPrep) {
+    const bytes = utf8ByteLength(JSON.stringify(node));
+    if (bytes > PREPARATION_MAX_UTF8_BYTES) {
+      return [
+        {
+          rule: "human-step-size",
+          path,
+          what: `HumanStepPreparation is ${bytes} UTF-8 bytes, over the ${PREPARATION_MAX_UTF8_BYTES}-byte limit`,
+        },
+      ];
+    }
+    return [];
+  }
+  const isInstructions =
+    typeof node.goal === "string" &&
+    typeof node.agentReason === "string" &&
+    Array.isArray(node.actions) &&
+    Array.isArray(node.missing);
+  if (isInstructions) {
+    const bytes = utf8ByteLength(JSON.stringify(node));
+    if (bytes > INSTRUCTIONS_MAX_UTF8_BYTES) {
+      return [
+        {
+          rule: "human-step-size",
+          path,
+          what: `Instructions is ${bytes} UTF-8 bytes, over the ${INSTRUCTIONS_MAX_UTF8_BYTES}-byte limit`,
+        },
+      ];
+    }
+  }
+  return [];
+}
+
+/**
+ * HumanStepView requires a human assignee and rendered instructions whenever the step is waiting for
+ * or has received a report from the person.
+ */
+function humanStepView(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.stepId !== "string" ||
+    typeof node.state !== "string" ||
+    !isRecord(node.recipe) ||
+    !isRecord(node.assignee) ||
+    !isRecord(node.reports) ||
+    !isRecord(node.waiters)
+  ) {
+    return [];
+  }
+  const out: RuleViolation[] = [];
+  if (node.assignee.kind !== "human") {
+    out.push({
+      rule: "human-step-view",
+      path: `${path}/assignee`,
+      what: `assignee kind ${String(node.assignee.kind)} is not human`,
+    });
+  }
+  if ((node.state === "with_human" || node.state === "reported") && !isRecord(node.instructions)) {
+    out.push({
+      rule: "human-step-view",
+      path,
+      what: `state ${node.state} requires instructions`,
+    });
+  }
+  return out;
+}
+
 /** Every `projectId` string in a value, in document order, with its pointer. */
 function projectIds(value: unknown): [string, string][] {
   return fieldValues(value, "projectId");
@@ -1881,6 +2496,113 @@ function fieldValues(value: unknown, field: string): [string, string][] {
   };
   visit(value, "");
   return out;
+}
+
+/** A quarantine detect request must name at least one stored target or outside copy. */
+function quarantineTargets(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    node.variant !== "detect" ||
+    typeof node.detectionId !== "string" ||
+    !Array.isArray(node.targets) ||
+    !Array.isArray(node.outsideCopies)
+  ) {
+    return [];
+  }
+  if (node.targets.length > 0 || node.outsideCopies.length > 0) return [];
+  return [
+    {
+      rule: "quarantine-targets",
+      path,
+      what: "a quarantine detect request must name at least one target or outside copy",
+    },
+  ];
+}
+
+type RemediationState =
+  | "clean"
+  | "quarantined"
+  | "contained"
+  | "rotated_verified"
+  | "tombstoned"
+  | "derived_rebuilt"
+  | "closed"
+  | "cleared_false_positive";
+
+/**
+ * Per-state compatibility table for RemediationDisposition:
+ * - rotation "verified" only in rotated_verified and its successors;
+ * - rotation "still_active" only in contained;
+ * - non-empty remaining only between detection and tombstoning (quarantined, contained, rotated_verified).
+ */
+const REMEDIATION_STATE_RULES: Readonly<
+  Record<
+    RemediationState,
+    { readonly allowVerified: boolean; readonly allowStillActive: boolean; readonly allowRemaining: boolean }
+  >
+> = {
+  clean: { allowVerified: false, allowStillActive: false, allowRemaining: false },
+  quarantined: { allowVerified: false, allowStillActive: false, allowRemaining: true },
+  contained: { allowVerified: false, allowStillActive: true, allowRemaining: true },
+  rotated_verified: { allowVerified: true, allowStillActive: false, allowRemaining: true },
+  tombstoned: { allowVerified: true, allowStillActive: false, allowRemaining: false },
+  derived_rebuilt: { allowVerified: true, allowStillActive: false, allowRemaining: false },
+  closed: { allowVerified: true, allowStillActive: false, allowRemaining: false },
+  cleared_false_positive: { allowVerified: false, allowStillActive: false, allowRemaining: false },
+};
+
+function isRemediationState(value: unknown): value is RemediationState {
+  return typeof value === "string" && Object.hasOwn(REMEDIATION_STATE_RULES, value);
+}
+
+/** RemediationDisposition must match the secret_remediation state compatibility table. */
+function remediationDisposition(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.remediationId !== "string" ||
+    !isRemediationState(node.state) ||
+    !Array.isArray(node.remaining) ||
+    !Array.isArray(node.affectedRunIds)
+  ) {
+    return [];
+  }
+  const rule = REMEDIATION_STATE_RULES[node.state];
+  const out: RuleViolation[] = [];
+  if (node.rotation === "verified" && !rule.allowVerified) {
+    out.push({
+      rule: "remediation-disposition",
+      path: `${path}/rotation`,
+      what: `rotation verified is not valid in state ${node.state}`,
+    });
+  }
+  if (node.rotation === "still_active" && !rule.allowStillActive) {
+    out.push({
+      rule: "remediation-disposition",
+      path: `${path}/rotation`,
+      what: `rotation still_active is not valid in state ${node.state}`,
+    });
+  }
+  if (node.remaining.length > 0 && !rule.allowRemaining) {
+    out.push({
+      rule: "remediation-disposition",
+      path: `${path}/remaining`,
+      what: `remaining must be empty in state ${node.state}`,
+    });
+  }
+  return out;
+}
+
+/** RecordSummaryRequest's runId must equal its outcome's runId. */
+function summaryRunBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (typeof node.runId !== "string" || !isRecord(node.outcome) || typeof node.outcome.runId !== "string") {
+    return [];
+  }
+  if (node.outcome.runId === node.runId) return [];
+  return [
+    {
+      rule: "summary-run-bound",
+      path: `${path}/outcome/runId`,
+      what: `outcome runId ${node.outcome.runId} does not match summary runId ${node.runId}`,
+    },
+  ];
 }
 
 function pointer(key: string): string {
@@ -1959,6 +2681,22 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...toolAudience(node, path),
       ...usageCorrection(node, path),
       ...toolPrivileged(node, path),
+      ...shipRules(node, path, context.schemaId),
+      ...humanStepVerified(node, path),
+      ...recordStepBound(node, path),
+      ...assignmentConsistent(node, path),
+      ...humanStepSize(node, path),
+      ...humanStepView(node, path),
+      ...leaseWaitCycleDenial(node, path),
+      ...leaseGenerationAdvances(node, path),
+      ...leaseReleaseInput(node, path),
+      ...leaseReleaseOutcomesDisjoint(node, path),
+      ...leaseQueuePosition(node, path),
+      ...leaseStatusState(node, path),
+      ...resourceStatusState(node, path),
+      ...quarantineTargets(node, path),
+      ...remediationDisposition(node, path),
+      ...summaryRunBound(node, path),
       ...workRules(node, path, context.meter),
     ]) {
       out.push(violation);
