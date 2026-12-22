@@ -1,0 +1,196 @@
+// The worker-runtime port: one provider's coding agent run as a session, one turn at a time.
+// No imports: ports have no runtime dependencies. The wire values the port carries (fences,
+// identifiers, labels, quota readings and the capability and probe projections) are slots in
+// `RuntimeValues`; the feature and each connector bind them to the generated contract types.
+
+/** The wire values the port carries and does not define. Each slot is bound by the user of the port. */
+export interface RuntimeValues {
+  readonly project: unknown;
+  readonly assignment: unknown;
+  /** The full attempt fence. */
+  readonly fence: unknown;
+  readonly labels: unknown;
+  /** An opaque reference: an assembly, an authority ceiling, a batch, a message, an objective or a schema. */
+  readonly ref: unknown;
+  /** The identity of one staged request. */
+  readonly requestIdentity: unknown;
+  /** The account a provider quota belongs to. */
+  readonly account: unknown;
+  /** A validated quota reading. */
+  readonly quota: unknown;
+  /** The capability facts a runtime declares. */
+  readonly capabilities: unknown;
+  readonly probeInput: unknown;
+  readonly probeResult: unknown;
+  /** An opaque runner lookup of an existing session; the connector compares every field it binds before a resume. */
+  readonly sessionRef: unknown;
+}
+
+/** The provider a runtime drives, for example `claude`. */
+export type ProviderId = string;
+
+/** A code that names a cause and carries no detail: lower-case words joined by `_`, at most 64 characters. */
+export const REASON_CODE = /^[a-z][a-z0-9_]{0,63}$/;
+
+/**
+ * How a failure is classed. The same four classes close a refusal before streaming ({@link RuntimeFault})
+ * and a terminal `error` event.
+ * - `transient`: a recoverable loss.
+ * - `auth`: the login is unavailable.
+ * - `adapter_incompatible`: the protocol is not the pinned one.
+ * - `fatal`: a non-retryable invocation.
+ */
+export type RuntimeErrorClass = "transient" | "auth" | "adapter_incompatible" | "fatal";
+
+/** Every {@link RuntimeErrorClass}, for validators and tests. */
+export const RUNTIME_ERROR_CLASSES: readonly RuntimeErrorClass[] = [
+  "transient",
+  "auth",
+  "adapter_incompatible",
+  "fatal",
+];
+
+/**
+ * The one failure a runtime throws before it streams: a class and a fixed reason code. The message is the
+ * code; no raw output of the provider's program reaches it.
+ */
+export class RuntimeFault extends Error {
+  readonly errorClass: RuntimeErrorClass;
+  readonly reason: string;
+
+  constructor(errorClass: RuntimeErrorClass, reason: string) {
+    if (!REASON_CODE.test(reason)) throw new RangeError("a runtime fault reason must be a fixed code");
+    super(reason);
+    this.name = "RuntimeFault";
+    this.errorClass = errorClass;
+    this.reason = reason;
+  }
+}
+
+/** Local readiness and a safe check ID. It confers no scheduling authority. */
+export interface RuntimeHealth {
+  readonly status: "ready" | "unavailable";
+  readonly checkId: string;
+}
+
+/** The workspace a session sees: an isolated clone at a runner-selected container path, or none. */
+export type SessionWorkspace = { readonly kind: "clone"; readonly path: string } | { readonly kind: "none" };
+
+/** The model and effort a session runs with. */
+export interface SessionProfile {
+  readonly model: string;
+  readonly effort: string;
+}
+
+/**
+ * What a session starts or resumes with. Paths are runner-selected container paths. The login and the run
+ * token are not part of it.
+ */
+export interface SessionSpec<V extends RuntimeValues> {
+  readonly project: V["project"];
+  readonly assignment: V["assignment"];
+  readonly fence: V["fence"];
+  /** The immutable assembly this session runs. */
+  readonly assembly: V["ref"];
+  readonly workspace: SessionWorkspace;
+  readonly harnessHome: string;
+  /** The one gateway tool URL. */
+  readonly gatewayUrl: string;
+  readonly rulesPath: string;
+  readonly skillsPath: string;
+  readonly profile: SessionProfile;
+  /** The original authority ceiling. */
+  readonly ceiling: V["ref"];
+  readonly labels: V["labels"];
+}
+
+/** One message as presented to the model, in presentation order. */
+export interface PresentedMessage<V extends RuntimeValues> {
+  readonly id: V["ref"];
+  readonly labels: V["labels"];
+  readonly body: string;
+}
+
+/** What one turn is given. The project and assignment come from the session, never from here. */
+export interface TurnInput<V extends RuntimeValues> {
+  readonly sequence: number;
+  /** The batch marker, carried apart from the message text. */
+  readonly batch: V["ref"];
+  readonly objective: { readonly ref: V["ref"]; readonly text: string };
+  readonly messages: readonly PresentedMessage<V>[];
+  /** Whether the input may already have reached the model in an earlier attempt. */
+  readonly possiblySeen: boolean;
+  /** Staged requests an earlier attempt gave up. */
+  readonly abandoned?: readonly V["requestIdentity"][];
+  readonly outputSchema?: V["ref"];
+}
+
+/** Why a turn stopped normally. */
+export type StopReason = "end" | "waiting" | "max_steps";
+
+/** The events of one turn. Text is untrusted; a tool event is a record, never a request to act. */
+export type RuntimeEvent<V extends RuntimeValues> =
+  | { readonly type: "session.started"; readonly nativeSessionId: string; readonly cliVersion: string }
+  | { readonly type: "assistant.text"; readonly text: string }
+  | { readonly type: "tool.requested"; readonly tool: string; readonly callId: string }
+  | {
+      readonly type: "tool.completed";
+      readonly tool: string;
+      readonly callId: string;
+      readonly status: "ok" | "denied" | "error";
+    }
+  // A measurement the provider did not report is absent, never zero.
+  | {
+      readonly type: "usage";
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+      readonly cachedTokens?: number;
+      readonly quality: "exact" | "estimated";
+    }
+  | { readonly type: "rate_limit_observed"; readonly observation: V["quota"] }
+  | { readonly type: "turn.completed"; readonly stopReason: StopReason }
+  | {
+      readonly type: "turn.limit";
+      readonly kind: "rate" | "quota";
+      /** An instant in its one wire spelling, or null when the provider named none. */
+      readonly resetsAt: string | null;
+      readonly detail: string;
+    }
+  | { readonly type: "error"; readonly errorClass: RuntimeErrorClass; readonly detail: string };
+
+/** The three events that end a turn: exactly one comes last. */
+export const TERMINAL_EVENTS = ["turn.completed", "turn.limit", "error"] as const;
+
+/** Why a handle is interrupted. */
+export type InterruptReason = "stop" | "cancel" | "fence" | "deadline";
+
+/**
+ * One session. It takes one turn: a second `turn`, or `turn` after `close`, fails closed. Breaking out of the
+ * iteration stops the turn and cleans up. `interrupt` and `close` are idempotent, also after the process exits.
+ */
+export interface SessionHandle<V extends RuntimeValues> {
+  /**
+   * Yields the turn's events: `session.started` first, exactly one terminal event last, then ends. A refusal
+   * before the session opens is one `turn.limit` or `error` event alone.
+   */
+  turn(input: TurnInput<V>): AsyncIterable<RuntimeEvent<V>>;
+  interrupt(reason: InterruptReason): Promise<void>;
+  close(): Promise<void>;
+}
+
+/**
+ * A provider's runtime. Methods reject with a {@link RuntimeFault} only; a failure while streaming is a terminal
+ * `error` event. Neither carries raw output of the provider's program.
+ */
+export interface WorkerRuntime<V extends RuntimeValues> {
+  readonly provider: ProviderId;
+  capabilities(): V["capabilities"];
+  health(): Promise<RuntimeHealth>;
+  probe(input: V["probeInput"]): Promise<V["probeResult"]>;
+  /** Prepares a new session identity. Sends nothing to the model. */
+  start(spec: SessionSpec<V>): Promise<SessionHandle<V>>;
+  /** Validates an existing session identity and prepares it. Sends nothing to the model. */
+  resume(ref: V["sessionRef"], spec: SessionSpec<V>): Promise<SessionHandle<V>>;
+  /** Reads an account's quota; absent when the provider has no such reading. */
+  pollQuota?(account: V["account"]): Promise<V["quota"] | null>;
+}
