@@ -1,0 +1,7 @@
+{
+  "value": {
+    "eventId": "evt-1",
+    "topic": "settings.snapshot_activated",
+    "projectId": "proj-1"
+  }
+}

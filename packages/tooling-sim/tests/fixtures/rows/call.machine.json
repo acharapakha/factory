@@ -1,0 +1,14 @@
+{
+  "description": "One external call: dispatched, then observed or failed.",
+  "initial": "ready",
+  "states": ["ready", "running", "observed", "failed", "denied"],
+  "final": ["observed", "failed", "denied"],
+  "events": ["dispatch_started", "done", "call_failed_definitely", "step_denied", "step_condition_unmet"],
+  "transitions": [
+    { "from": "ready", "event": "dispatch_started", "to": "running" },
+    { "from": "ready", "event": "step_denied", "to": "denied" },
+    { "from": "ready", "event": "step_condition_unmet", "to": "denied" },
+    { "from": "running", "event": "done", "to": "observed" },
+    { "from": "running", "event": "call_failed_definitely", "to": "failed" }
+  ]
+}

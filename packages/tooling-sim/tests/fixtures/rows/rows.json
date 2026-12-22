@@ -1,0 +1,35 @@
+{
+  "id": "T02",
+  "source": "test",
+  "title": "An approved call is checked, dispatched once and consumes its scope",
+  "instances": {
+    "apr": { "m": "grant", "scopes": ["push"] },
+    "gate": { "m": "gate" },
+    "c": { "m": "call" }
+  },
+  "steps": [
+    { "bind": "c", "inv": ["apr", "push"], "note": "the call writes the push row" },
+    {
+      "finalCheck": {
+        "generationValid": true,
+        "targetPreconditionsMatch": true,
+        "digestMatches": true,
+        "audienceMatches": true,
+        "conditionsSatisfied": true,
+        "revocationClear": true
+      },
+      "auth": "gate",
+      "inv": ["apr", "push"],
+      "expect": { "gate": "allowed" }
+    },
+    { "i": "c", "e": "dispatch_started", "expect": "running" },
+    { "id": "result", "note": "the call returns" },
+    { "i": "c", "e": "done", "expect": "observed" },
+    { "assertInv": { "apr/push": "consumed" }, "why": "an observed call consumes its row" },
+    { "i": "apr", "e": "step_consumed", "expect": "spent" }
+  ],
+  "mustHold": [
+    { "text": "A scope is used once", "verdict": "holds", "why": "the row is consumed and the approval spent" }
+  ],
+  "negative": { "dropRow": "apr/push", "afterStep": "result" }
+}

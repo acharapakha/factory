@@ -1,4 +1,4 @@
-// Loads authored schemas: schemas/<family>/<Name>.schema.yaml, one shape per file (spec §7.1, §8.3 step 1).
+// Loads authored schemas: schemas/<family>/<Name>.schema.yaml, one shape per file (the package layout; the generator's load step).
 // Dev-only: used by the gate and the generator, never exported.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -81,7 +81,7 @@ export interface Authored {
   readonly module?: string;
 }
 
-/** `urn:factory:<family>:<Name>:<major>` (spec §10.1). */
+/** `urn:factory:<family>:<Name>:<major>`: the schema ID form. */
 export interface SchemaId {
   readonly family: string;
   readonly name: string;

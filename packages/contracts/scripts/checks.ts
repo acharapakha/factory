@@ -3,6 +3,8 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { type DocumentSource, documentsFreshness } from "./documents.ts";
+import { EVENTS_DOCUMENTS, eventsCheck } from "./events.ts";
 import { fixtures } from "./fixtures.ts";
 import { frozen } from "./frozen.ts";
 import { freshness, settingsCheck } from "./generate.ts";
@@ -58,14 +60,18 @@ const layout: Check = (root) => {
   });
 };
 
+/** The catalogues documents/ is built from. */
+export const DOCUMENT_SOURCES: readonly DocumentSource[] = [EVENTS_DOCUMENTS];
+
 /** Registered checks, in run order. Later tickets add digest vectors and the rest. */
 export const CHECKS: ReadonlyMap<string, Check> = new Map<string, Check>([
   ["layout", layout],
   ["profile", profile],
   ["settings", settingsCheck],
-  ["freshness", freshness],
+  ["freshness", async (root) => [...(await freshness(root)), ...documentsFreshness(root, DOCUMENT_SOURCES)]],
   ["fixtures", fixtures],
   ["frozen", frozen],
+  ["events", eventsCheck],
 ]);
 
 /** Runs the named check, or every check, in order. The caller rejects unknown names first. */

@@ -49,7 +49,7 @@ function rules(root: string): { code: number | null; rules: string[] } {
   return { code: r.status, rules: parsed.findings.map((f: unknown) => (isRecord(f) ? String(f.rule) : "")) };
 }
 
-// Why: each catalogue rule (§13.4 and the load rules) fails its own fixture, alone, so a rule that never
+// Why: each catalogue rule (the catalogue checks and the load rules) fails its own fixture, alone, so a rule that never
 // fires, or fires on its neighbours' fixtures, is caught.
 test("each settings rule fails its own fixture and nothing else", () => {
   const dirs = readdirSync(NEGATIVE).sort();

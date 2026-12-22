@@ -267,7 +267,18 @@ importers:
         specifier: ^8.23.1
         version: 8.23.1
 
+  packages/tooling-sim:
+    dependencies:
+      '@acharapakha/statechart':
+        specifier: ^0.1.0
+        version: 0.1.0
+
 packages:
+
+  '@acharapakha/statechart@0.1.0':
+    resolution: {integrity: sha512-fx/QOwoGxSSWySZ6S0pa0f9Iy/8EsXGWKaGIPfSkfdW1TqaJbJCDOtiE0aP/JUITr5gK0Z6YiFxZkp+c1V45+Q==}
+    engines: {node: '>=24'}
+    hasBin: true
 
   '@apidevtools/json-schema-ref-parser@11.9.3':
     resolution: {integrity: sha512-60vepv88RwcJtSHrD6MjIL6Ta3SOYbgfnkHb+ppAVK+o9mXprRtulx7VlRl3lN3bbvysAfCS7WMVfhUYemB0IQ==}
@@ -1516,6 +1527,8 @@ packages:
     engines: {node: '>=12'}
 
 snapshots:
+
+  '@acharapakha/statechart@0.1.0': {}
 
   '@apidevtools/json-schema-ref-parser@11.9.3':
     dependencies:

@@ -1,4 +1,4 @@
-// The generator (spec §8.3): expand, bundle, types, validators with the ESM rewrite, Biome format,
+// The generator pipeline: expand, bundle, types, validators with the ESM rewrite, Biome format,
 // and the freshness check that compares its output with the committed generated/. Dev-only.
 
 import { spawnSync } from "node:child_process";
@@ -31,11 +31,11 @@ const standalone = standaloneModule.default;
 /** The generator cannot run on this input; the CLI reports it as an input error (exit 2). */
 export class GenerationError extends Error {}
 
-/** The kernel module that branded ID types come from (§6.3 `x-factory-brand`). */
+/** The kernel module that branded ID types come from (the `x-factory-brand` annotation). */
 const KERNEL = "@acharapakha/factory-kernel";
 
 /**
- * Where the generated validators find the §6.5 format predicates, relative to generated/validators/.
+ * Where the generated validators find the format predicates, relative to generated/validators/.
  * The module must provide each name in FORMATS as a `(value: string) => boolean`, either as the default
  * export (a record keyed by format name) or as named exports with those exact names; src/formats.ts
  * provides both.
@@ -93,7 +93,7 @@ function argName(file: string, arg: string): string {
  * - a declared map (`x-factory-map` with `additionalProperties: <value>`) becomes
  *   `patternProperties: { <key>: <value> }` with `additionalProperties: false`;
  * - an open enum (`x-factory-open`) keeps its known members as `x-extensible-enum`, the form oasdiff
- *   reads (P03-T01 d), and drops `enum`, so a consumer's validator accepts a member it does not know.
+ *   reads (checked by a toolchain probe), and drops `enum`, so a consumer's validator accepts a member it does not know.
  * Returns the published schemas followed by the concrete instances, each once.
  */
 export function expand(schemas: readonly Authored[]): Authored[] {
@@ -154,7 +154,7 @@ function moduleOf(s: Authored): string {
   return s.module ?? s.family;
 }
 
-/** OpenAPI component name of a schema ID: `<Name>_v<major>` (§8.3 step 4). */
+/** OpenAPI component name of a schema ID: `<Name>_v<major>` (the bundle step). */
 function componentName(id: string): string {
   const p = parseId(id);
   if (p === undefined) throw new GenerationError(`${id} is not a schema URN`);
@@ -164,7 +164,7 @@ function componentName(id: string): string {
 /**
  * Step 4, bundle: the components for an OpenAPI or AsyncAPI document. Each URN `$ref` becomes
  * `#/components/schemas/<Name>_v<major>`, and `$id`/`$schema` are dropped so no component changes the
- * base URI. oasdiff refuses `urn:` references (P03-T01 d), so this is the only form those tools see.
+ * base URI. oasdiff refuses `urn:` references (found by a toolchain probe), so this is the only form those tools see.
  */
 export function bundle(schemas: readonly Authored[]): Record<string, JsonObject> {
   const out: Record<string, JsonObject> = {};
@@ -327,7 +327,7 @@ function requireCalls(source: string): RequireCall[] {
 /**
  * Turns Ajv's standalone output into ESM: every `require("<m>")` call expression (not statement:
  * formats appear as `require(...)["date-time"]`) becomes a hoisted static import, and
- * `ajv/dist/runtime/*` gets its `.js`. Throws on a call it cannot rewrite (§8.3 step 6).
+ * `ajv/dist/runtime/*` gets its `.js`. Throws on a call it cannot rewrite (the validators step).
  */
 export function toEsm(source: string): string {
   const names = new Map<string, string>(); // module specifier -> binding

@@ -1,6 +1,6 @@
 # Sandbox images
 
-The containers agent CLIs run in (P04 §7). `images/` is not a pnpm workspace.
+The containers agent CLIs run in, and the container profile they must meet. `images/` is not a pnpm workspace.
 
 | Image            | Adds                                                                                                                          | CLI pin                                                                  | Auto-update off by                                                   |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------- |

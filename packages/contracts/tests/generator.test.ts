@@ -51,7 +51,7 @@ function withCopyOfSet(body: (dir: string) => void): void {
   }
 }
 
-// Why: the done-when of P03-T04: each §6.1 rule (and each load rule) fails its own fixture, alone,
+// Why: the profile lint's acceptance criteria: each allowed-keyword rule (and each load rule) fails its own fixture, alone,
 // so a rule that never fires or fires on its neighbours' fixtures is caught.
 test("each profile rule fails its own fixture and nothing else", () => {
   const dirs = readdirSync(NEGATIVE).sort();
@@ -216,7 +216,7 @@ test("generate refuses a Digest schema whose pattern no longer matches its spell
   });
 });
 
-// Why: freshness is the A5 §10 gate that stops hand edits and forgotten regenerations.
+// Why: freshness is the CI gate that stops hand edits and forgotten regenerations.
 test("a hand-edited, a missing and a stray generated file each fail freshness; generate repairs them", () => {
   withCopyOfSet((dir) => {
     appendFileSync(join(dir, "generated", "types", "sample", "Probe.ts"), "// edited by hand\n");
@@ -338,7 +338,7 @@ test("the ESM rewrite turns each require into one import, and fails on a leftove
   assert.equal(kept.match(/^import /gm)?.length, 1);
 });
 
-// Why: oasdiff refuses urn: references (P03-T01 d), so the bundled form must hold none, and no
+// Why: oasdiff refuses urn: references (found by a toolchain probe), so the bundled form must hold none, and no
 // component may carry an $id that would change the base URI of its local references.
 test("bundle turns URN references into component references and drops $id", () => {
   const schema = (family: string, name: string, extra: Record<string, unknown>): Authored => ({
