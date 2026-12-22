@@ -105,8 +105,9 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
       if (method !== "POST" && status !== (method === "DELETE" ? 204 : 200))
         return unavailable("Unexpected GitHub status", status);
       return ok({ status, body: status === 204 ? null : await response.json(), link: response.headers.get("link") });
-    } catch {
-      return unavailable("GitHub request or response failed");
+    } catch (error) {
+      const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+      return unavailable(timedOut ? "GitHub request timed out" : "GitHub request or response failed");
     }
   };
 }

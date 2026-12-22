@@ -6,6 +6,7 @@ import type {
   CodeHostRepo,
   CodeHostResult,
 } from "@acharapakha/factory-ports/code-host";
+import { gatherLiveFacts, type ReadSession } from "./facts.ts";
 import {
   apiBase,
   authFailed,
@@ -20,6 +21,7 @@ import {
   unavailable,
   validRepo,
 } from "./http.ts";
+import { renderPr } from "./render.ts";
 import { verifyWebhook } from "./webhook.ts";
 
 export type { HttpTransport } from "./http.ts";
@@ -69,7 +71,7 @@ interface Scope {
   readonly permissionSet: PermissionSet;
 }
 
-interface GitHubCodeHost extends Pick<CodeHost, "capabilities" | "health" | "verifyWebhook"> {
+interface GitHubCodeHost extends Pick<CodeHost, "capabilities" | "health" | "render" | "liveFacts" | "verifyWebhook"> {
   checkAccess(repo: CodeHostRepo, permissionSet: PermissionSet): Promise<CodeHostResult<CodeHostGrantedPermissions>>;
   dispose(): Promise<void>;
 }
@@ -307,6 +309,48 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
     return { status: "ok", appId, appSlug: body.app_slug, installationId, grantedPermissions: access.value };
   }
 
+  async function openReadSession(repo: CodeHostRepo): Promise<CodeHostResult<ReadSession>> {
+    if (!base.ok) return base;
+    if (!validRepo(repo.owner, repo.name)) return invalid("repo");
+    const fullName = `${repo.owner}/${repo.name}`.toLowerCase();
+    const scope: Scope = { key: `${fullName}:read`, fullName, name: repo.name, permissionSet: "read" };
+    const initial = await acquire(scope);
+    if (!initial.ok) return initial;
+    let current = initial.value;
+    async function withToken<T>(run: (entry: Token) => Promise<CodeHostResult<T>>): Promise<CodeHostResult<T>> {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const active = attempt === 0 && current.state === "active" ? ok(current) : await acquire(scope);
+        if (!active.ok) return active;
+        current = active.value;
+        const result = await run(current);
+        if (!result.ok && result.error.kind === "auth_failed") {
+          if (current.state !== "invalidated") await revoke(current);
+          continue;
+        }
+        return result;
+      }
+      return authFailed("Installation token rejected after refresh");
+    }
+    return ok({
+      baseUrl: base.value,
+      hasPermission: (name) => Object.hasOwn(current.grantedPermissions, name),
+      get: (url) =>
+        withToken((entry) =>
+          disposed || entry.state === "invalidated"
+            ? Promise.resolve(authFailed("Installation token invalidated"))
+            : request(url, "GET", entry.token.reveal()),
+        ),
+      getPages: (url) =>
+        withToken((entry) =>
+          pages(url, maxPages, async (pageUrl) =>
+            disposed || entry.state === "invalidated"
+              ? authFailed("Installation token invalidated")
+              : request(pageUrl, "GET", entry.token.reveal()),
+          ),
+        ),
+    });
+  }
+
   async function dispose() {
     disposed = true;
     const pending: Promise<unknown>[] = [];
@@ -328,6 +372,8 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
       supportsPerRevisionEditAuthorship: false,
     }),
     health,
+    render: renderPr,
+    liveFacts: (target) => gatherLiveFacts(openReadSession, now, target),
     checkAccess,
     dispose,
     verifyWebhook: (input) => verifyWebhook(auth, input),
