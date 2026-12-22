@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:settings:ItemExtensionReceipt:1
+title: ItemExtensionReceipt
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Result of settings.recordItemExtension.v1: the recorded extension ID, revision and timestamp.
+type: object
+additionalProperties: false
+required: [extensionId, revision, recordedAt]
+properties:
+  extensionId: { $ref: "urn:factory:common:Id:1" }
+  revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  recordedAt: { $ref: "urn:factory:common:Instant:1" }
