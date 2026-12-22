@@ -17,38 +17,38 @@ Source: security design and implementation, 2026-12.
 
 ## Context
 
-High-risk approvals (ADR-0029) and privileged settings writes (ADR-0009, ADR-0026) require T3 step-up confirmation. The factory runs on a headless host where no interactive OS prompt or hardware authenticator is attached to the server. Step-up must still bind each confirmation to one exact approval or write digest inside the owner's authenticated session, prevent replay and brute force, and leave room for interactive authenticators later.
+High-risk approvals (ADR-0029) and privileged settings writes (ADR-0009, ADR-0026) require T3 step-up on a headless host with no interactive prompt or hardware token. Step-up must bind each confirmation to one digest in the owner's session, prevent replay and brute force, and allow interactive authenticators later.
 
 ## Decision
 
-**Port.** Confirmation sits behind the [`step-up` port](../../packages/ports/src/step-up/index.ts) (ADR-0004): `challenge(approvalId, aggregateDigest)` opens a digest-bound challenge and `verify(challengeId, code, expectedDigest)` returns a typed `StepUpRef` (`totp` with `timeStep`, or `recovery`) or a typed `StepUpError`. Wrong digests, replayed credentials and wrong codes all return `invalid_code`.
+**Port.** Confirmation sits behind the [`step-up` port](../../packages/ports/src/step-up/index.ts) (ADR-0004): `challenge(approvalId, aggregateDigest)` opens a digest-bound challenge and `verify(challengeId, code, expectedDigest)` returns a `StepUpRef` (`totp` with `timeStep`, or `recovery`) or `StepUpError`. On a pending challenge with attempts remaining, wrong digests, replayed credentials and wrong codes return `invalid_code` (the fifth failure returns `locked`; a closed challenge returns `challenge_closed`).
 
-**Challenge state machine.** [`domain-policy`](../../packages/domain-policy/src/step-up.ts) owns [`step_up_challenge`](../../packages/domain-policy/machines/step_up_challenge.machine.json): `issued → verified | issued | locked | expired | cancelled`. Each challenge carries a 5-minute TTL, binds to one `approvalId` and `aggregateDigest`, and locks on the fifth failure for 15 minutes with one owner notice. Any code submitted to a final state is rejected as `challenge_closed` and recorded as late-answer evidence.
+**Authority and domain state.** The connector is the only authority for attempts, spent codes, lockout and the lock notice. [`domain-policy`](../../packages/domain-policy/src/step-up.ts) owns [`step_up_challenge`](../../packages/domain-policy/machines/step_up_challenge.machine.json), which records the connector's committed outcome, binds the method-tagged proof (`totp` or `recovery`) to its `approvalId` and `aggregateDigest`, and rejects codes in any final state as `challenge_closed`.
 
-**v1 headless connector.** [`connector-stepup-local`](../../packages/connector-stepup-local/src/index.ts) verifies one-time codes locally on the host with no local user presence:
+**v1 headless connector.** [`connector-stepup-local`](../../packages/connector-stepup-local/src/index.ts) verifies one-time codes locally with no local user presence:
 
-- **TOTP (RFC 6238):** six ASCII digits, HMAC-SHA-1, 30-second step, checking the previous, current and next steps in constant time. Ambiguous multi-step matches are rejected. Each matched time step is recorded as spent across all challenges for that owner.
-- **Recovery codes:** non-6-digit answers are hashed with SHA-256 and checked in constant time against stored lower-case hex hashes; each recovery hash is single-use.
-- **Clocks, lockout and atomicity:** a challenge expires after 5 minutes on either wall or monotonic time. Five consecutive failures across challenges close all pending challenges and lock issue and verification for 15 monotonic minutes (`notifyOwner: true` only on the locking call). A wall-clock regression closes pending challenges and rebases wall time while keeping failures, lock state and spent credentials. Invalid clocks, monotonic regression and storage failures fail closed. Every call runs inside one serialized per-owner `StepUpStore.transact` that commits failed attempts too.
-- **Boundary and confidentiality:** a code alone authorizes nothing; the caller authenticates the owner session, verifies the subject is open and supplies the expected digest (the approval `scopeDigest` or settings `writeDigest`). Agents hold no owner session and never receive codes. No call logs or returns a seed, code or recovery hash.
+- **TOTP (RFC 6238):** six ASCII digits, HMAC-SHA-1, 30-second step, checking previous, current and next steps using `timingSafeEqual` per comparison. Ambiguous multi-step matches fail. Each matched step is spent across all challenges for that owner.
+- **Recovery codes:** non-6-digit answers are SHA-256 hashed and checked against stored lower-case hex hashes using `timingSafeEqual` per comparison; each hash is single-use.
+- **Clocks, lockout and atomicity:** challenges expire after 5 minutes on wall or monotonic time. Five consecutive failures across challenges clear pending challenges and lock issue and verification for 15 monotonic minutes (`notifyOwner: true` only on the locking call). Wall-clock regression clears pending challenges and rebases wall time while keeping failures, lock state and spent credentials. Invalid clocks, monotonic regression and storage failures fail closed. Every call runs in one serialized per-owner `StepUpStore.transact` that also commits failed attempts.
+- **Boundary and confidentiality:** a code alone authorizes nothing; callers must authenticate the owner session, verify the subject is open and supply the expected digest (`scopeDigest` or `writeDigest`). Agents hold no owner session and never receive codes. No call logs or returns a seed, code or recovery hash.
 
 ## Alternatives considered
 
 - **OS biometric or local-presence prompt.** Rejected for v1: unusable on a headless host.
-- **Unbound TOTP code without a challenge digest.** Rejected: a code could be replayed against a different approval or modified payload.
-- **Wall-clock-only lockout.** Rejected: NTP or clock adjustments could shorten or extend the 15-minute lockout.
+- **Unbound TOTP code without a challenge digest.** Rejected: replayable against another approval or modified payload.
+- **Wall-clock-only lockout.** Rejected: NTP or clock shifts could shorten or extend the 15-minute lockout.
 
 ## Consequences
 
 - Headless CLI and API deployments can enforce T3 step-up without extra client infrastructure.
-- Pending integration work (not yet wired in `main`): a persistent `StepUpStore` with a restart-stable monotonic clock, `human-desk` persistence and lockout notices, human-only CLI enrollment (`factory stepup enroll`), and typed subject discrimination beyond `approvalId` for settings writes and privileged grants.
+- Pending work (not yet wired in `main`): aligning `domain-policy` (which does not yet record committed, method-tagged connector outcomes); late-answer evidence recording; caller wiring for session and subject checks, challenge cancellation and default connector selection; persistent `StepUpStore` with a restart-stable monotonic clock; `human-desk` persistence and lockout notices; CLI enrollment (`factory stepup enroll`); and typed subject discrimination beyond `approvalId`.
 
 ## Seam or foundational
 
-**Foundational:** digest-bound single-use challenges, replay protection, monotonic lockout, fail-closed clock and store handling, and owner-session binding. **Seam:** the `step-up` port (ADR-0004), defaulting to `connector-stepup-local` (RFC 6238 TOTP + recovery codes) in v1 and swappable for WebAuthn connectors in later interactive clients without changing callers.
+**Foundational:** digest-bound single-use challenges, replay protection, monotonic lockout, fail-closed clocks/store, and owner-session binding. **Seam:** the `step-up` port (ADR-0004), with `connector-stepup-local` as the v1 default (selection pending) and WebAuthn swappable later without changing callers.
 
 ## How it's enforced and tested
 
-- [Port conformance](../../packages/ports/src/step-up/conformance.ts) and [conformance tests](../../packages/connector-stepup-local/tests/conformance.test.ts) verify digest binding, racing calls, shared failure budgets, expiry and lockout, and reject defective connectors.
-- [Connector tests](../../packages/connector-stepup-local/tests/step-up.test.ts) cover all six RFC 6238 SHA-1 vectors, the ±1 step window, cross-connector step replay, single-use recovery hashes, wall/monotonic clock anomalies, commit-failure rollback and secret-free output.
-- [Domain machine tests](../../packages/domain-policy/tests/step-up.test.ts) and [settings-write tests](../../packages/domain-policy/tests/settings-write.test.ts) cover every `step_up_challenge` transition and proof binding to writes.
+- [Port conformance](../../packages/ports/src/step-up/conformance.ts) and [conformance tests](../../packages/connector-stepup-local/tests/conformance.test.ts) check digest binding, racing calls, shared failure budgets, expiry, lockout and defective connectors.
+- [Connector tests](../../packages/connector-stepup-local/tests/step-up.test.ts) cover the six RFC 6238 SHA-1 vectors, ±1 step window, cross-connector replay, single-use recovery hashes, clock anomalies, commit-failure rollback and secret-free output.
+- [Domain machine tests](../../packages/domain-policy/tests/step-up.test.ts) and [settings-write tests](../../packages/domain-policy/tests/settings-write.test.ts) cover current `step_up_challenge` transitions and write proof binding.
