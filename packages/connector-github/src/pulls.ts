@@ -135,7 +135,7 @@ async function change(
     return ambiguous(operation);
   const n = opening ? raw.number : req.prNumber;
   const parsed = decodePr(s, repo, n, raw);
-  const url = prUrl(repo, n, raw);
+  const url = prUrl(s.hostname, repo, n, raw);
   if (!parsed.ok || !url || parsed.value.marker !== marker) return ambiguous(operation);
   const { pr } = parsed.value;
   if (
@@ -163,7 +163,7 @@ async function change(
 export function pullOperations(
   open: OpenReadSession,
   writer: OpenWriter,
-  installationId: string,
+  connectorInstanceId: string,
   now: () => number,
 ): Pick<
   CodeHost,
@@ -179,7 +179,7 @@ export function pullOperations(
   | "listPrComments"
   | "verifyPocBranchProtection"
 > {
-  const write = writeWith(open, writer);
+  const write = writeWith(writer);
   const read = readWith(open);
   async function probe(repo: CodeHostRepo, run: (s: ReadSession) => Promise<CodeHostProbeOutcome>) {
     const result = await read(repo, async (s) => ok(await run(s)));
@@ -187,7 +187,7 @@ export function pullOperations(
   }
   return {
     manifest,
-    ...provenance(open, installationId),
+    ...provenance(open, connectorInstanceId),
     async openPr(input) {
       const req = { ...input, repo: { ...input?.repo } };
       if (!validOperation(req.operationId) || (req.draft !== undefined && typeof req.draft !== "boolean"))

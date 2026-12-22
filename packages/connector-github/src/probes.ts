@@ -41,15 +41,20 @@ export function validMerge(r: ProbeMergeRequest) {
   );
 }
 
-export function failure(code: CodeHostProbeFailureCode, retryable = false): CodeHostProbeOutcome {
-  return { ok: false, failure: { code, retryable, reason: "Could not verify GitHub pull request" } };
+export function failure(
+  code: CodeHostProbeFailureCode,
+  retryable = false,
+  reason = "Could not verify GitHub pull request",
+): CodeHostProbeOutcome {
+  return { ok: false, failure: { code, retryable, reason } };
 }
 export function probeError(error: CodeHostError): CodeHostProbeOutcome {
   switch (error.kind) {
-    case "auth_failed":
     case "invalid_spec":
-    case "permission_denied":
       return failure(error.kind);
+    case "auth_failed":
+    case "permission_denied":
+      return failure(error.kind, false, error.reason);
     case "rate_limited":
       return failure(error.kind, true);
     case "unavailable":

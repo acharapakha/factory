@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { githubCodeHost } from "@acharapakha/factory-connector-github";
+import { type GhExec, githubCodeHost } from "@acharapakha/factory-connector-github";
 import {
   type Destination,
   type EffectDeclaration,
@@ -101,7 +101,8 @@ const json = (body: unknown, status = 200) => Response.json(body, { status });
 const missing = () => json({}, 404);
 const success: CheckEntry = { name: "build", kind: "check_run", status: "completed", conclusion: "success" };
 
-function open() {
+const login = { hostname: "github.com", account: "owner", allowedRepos: [repo] };
+function open(gh?: typeof login & { exec?: GhExec }) {
   const refs = new Map([
     ["main", baseSha],
     ["topic", nextSha],
@@ -161,18 +162,35 @@ function open() {
     timeout = undefined;
     throw new DOMException("lost", "TimeoutError");
   }
+  const commands: Parameters<GhExec>[0][] = [];
+  const git: { args: readonly string[]; env: Readonly<Record<string, string>> }[] = [];
+  let time = Date.parse(instant);
   const host = githubCodeHost({
-    appId: "12",
-    installationId: "34",
-    now: () => Date.parse(instant),
-    auth: {
-      getPrivateKey: async () => {
-        calls.push("getPrivateKey");
-        return credential(pem);
-      },
-      getWebhookSecret: async () => credential(secret),
-    },
-    gitExec: async ({ args }) => {
+    now: () => time,
+    ...(gh
+      ? {
+          gh: {
+            ...gh,
+            exec: async (command: Parameters<GhExec>[0]) => {
+              commands.push(command);
+              return gh.exec ? gh.exec(command) : `${token}${commands.length}\n`;
+            },
+          },
+          auth: { getWebhookSecret: async () => credential(secret) },
+        }
+      : {
+          appId: "12",
+          installationId: "34",
+          auth: {
+            getPrivateKey: async () => {
+              calls.push("getPrivateKey");
+              return credential(pem);
+            },
+            getWebhookSecret: async () => credential(secret),
+          },
+        }),
+    gitExec: async ({ args, env }) => {
+      if (gh) git.push({ args, env });
       if (args[0] === "init") return { code: 0, stdout: "" };
       const spec = args.at(-1) ?? "";
       const [sha, ref = spec] = spec.split(":");
@@ -193,6 +211,13 @@ function open() {
     transport: async (r) => {
       if (r.method === "DELETE") return new Response(null, { status: 204 });
       const url = new URL(r.url);
+      if (gh) {
+        if (url.pathname === "/user") {
+          calls.push("GET /user");
+          return overrides.get("GET /user")?.(r) ?? json({ login: "Owner", id: 21 });
+        }
+        if (!r.url.startsWith(root)) return missing();
+      }
       if (url.pathname === "/app/installations/34")
         return json({
           id: 34,
@@ -235,7 +260,8 @@ function open() {
       calls.push(key);
       const response = overrides.get(key)?.(r);
       if (response) return response;
-      if (!path) return json(repository);
+      if (!path)
+        return json(gh ? { ...repository, permissions: { pull: true, push: true, admin: false } } : repository);
       if (path.startsWith("/git/ref/heads/")) {
         const name = path.slice(15),
           sha = refs.get(name);
@@ -430,9 +456,25 @@ function open() {
     getMergeMutationCount: async () => mutations,
     dispose: host.dispose,
   };
-  return { ...harness, overrides, checks, refs, pulls, protection, calls, pull };
+  return {
+    ...harness,
+    host,
+    commands,
+    git,
+    advance: (ms: number) => {
+      time += ms;
+    },
+    overrides,
+    checks,
+    refs,
+    pulls,
+    protection,
+    calls,
+    pull,
+  };
 }
 codeHostConformance("GitHub", async () => open());
+codeHostConformance("GitHub CLI", async () => open(login));
 const text = { head: "topic", base: "main", title: "Ship", body: "Ready" };
 const expectedRepresentationDigest = value(
   open().host.render({
@@ -958,4 +1000,357 @@ test("accepts mixed-case repository names for reviews and both comment kinds", a
   const mixed = { owner: "Octo", name: "Widget" };
   assert.equal(value(await h.host.listPrReviews(mixed, 1)).length, 1);
   assert.equal(value(await h.host.listPrComments(mixed, 1)).length, 2);
+});
+
+test("gh pins the account and bounds an isolated noninteractive command", async () => {
+  const h = open(login);
+  assert.deepEqual(await h.host.health(), { status: "ok" });
+  assert.equal(h.host.capabilities().authKind, "service_account");
+  const [cmd] = h.commands;
+  assert.ok(cmd);
+  assert.equal(cmd.file, "gh");
+  assert.deepEqual(cmd.args, ["auth", "token", "--hostname", "github.com", "--user", "owner"]);
+  assert.equal(cmd.options.shell, false);
+  assert.ok(cmd.options.timeout > 0 && cmd.options.timeout <= 5000);
+  assert.ok(cmd.options.maxBuffer > 0 && cmd.options.maxBuffer <= 4096);
+  assert.deepEqual(Object.keys(cmd.options.env).sort(), ["GH_PROMPT_DISABLED", "HOME", "PATH"]);
+  assert.equal(cmd.options.env.GH_PROMPT_DISABLED, "1");
+  assert.deepEqual(h.calls, ["GET /user"]);
+  assert.ok(!JSON.stringify(cmd).includes(token));
+  await h.host.dispose();
+});
+
+test("gh shares a short-lived credential across requests and isolated pushes, never a grant", async () => {
+  const h = open(login);
+  const results = await Promise.all([h.host.checkAccess(repo, "read"), h.host.health(repo)]);
+  assert.equal(h.commands.length, 1);
+  assert.ok(!JSON.stringify(results).includes(token));
+  assert.equal(h.calls.filter((c) => c === "GET ").length, 2);
+  value(await h.host.pushBranch({ repo, mirrorPath, branch: "feat/test", headSha: nextSha, expectedOldSha: null }));
+  const push = h.git.at(-1);
+  assert.ok(push);
+  assert.ok(push.args.includes("credential.helper="));
+  assert.equal(push.env.GIT_CONFIG_GLOBAL, "/dev/null");
+  assert.equal(push.env.GIT_CONFIG_NOSYSTEM, "1");
+  assert.equal(
+    push.env.GIT_CONFIG_VALUE_0,
+    `Authorization: Basic ${Buffer.from(`x-access-token:${token}1`).toString("base64")}`,
+  );
+  assert.ok(!push.args.join(" ").includes(token));
+  h.advance(61000);
+  value(await h.host.checkAccess(repo, "read"));
+  assert.equal(h.commands.length, 2);
+  await h.host.dispose();
+  assert.equal((await h.host.checkAccess(repo, "read")).ok, false);
+  assert.equal(h.commands.length, 2);
+});
+
+test("gh rejects repositories outside the construction snapshot before any I/O", async () => {
+  const other = { ...repo, owner: "other" };
+  const allowedRepos = [{ ...repo }];
+  const h = open({ ...login, allowedRepos });
+  allowedRepos.push(other);
+  Object.assign(allowedRepos[0] ?? {}, other);
+  const denied = await h.host.checkAccess(other, "read");
+  assert.ok(!denied.ok && denied.error.kind === "permission_denied");
+  assert.equal((await h.host.health(other)).status, "unavailable");
+  assert.equal((await h.host.getPr(other, 1)).ok, false);
+  assert.equal((await h.host.liveFacts({ repo: other, effectClass: "git_push", branch: "main" })).ok, false);
+  assert.equal((await h.host.openPr({ ...create, repo: other })).ok, false);
+  assert.equal((await h.host.mergePr({ ...merge, repo: other })).ok, false);
+  assert.equal((await h.host.probeRef({ repo: other, branch: "topic", expectedSha: nextSha })).ok, false);
+  assert.equal(
+    (await h.host.pushBranch({ repo: other, mirrorPath, branch: "topic", headSha: nextSha, expectedOldSha: null })).ok,
+    false,
+  );
+  assert.deepEqual([h.commands, h.calls, h.git], [[], [], []]);
+  value(await h.host.checkAccess(repo, "read"));
+});
+
+for (const options of [
+  { account: "--help" },
+  { hostname: "github.com/other" },
+  { allowedRepos: [] },
+  { allowedRepos: [{ ...repo, name: ".." }] },
+]) {
+  test(`gh rejects invalid configuration ${JSON.stringify(options)} before login`, async () => {
+    const h = open({ ...login, ...options });
+    const result = await h.host.checkAccess(repo, "read");
+    assert.ok(!result.ok && result.error.kind === "invalid_spec" && result.error.field.startsWith("gh"));
+    assert.deepEqual(h.commands, []);
+  });
+}
+
+const signIn = "Run gh auth login for the configured host and account.";
+const grantAccess = "Grant the configured gh account and token the required repository access.";
+for (const [label, exec, reason] of [
+  [
+    "missing",
+    async () => {
+      throw Object.assign(new Error(token), { code: "ENOENT" });
+    },
+    "Install GitHub CLI and run gh auth login.",
+  ],
+  [
+    "logged out",
+    async () => {
+      throw new Error(token);
+    },
+    signIn,
+  ],
+  ["empty", async () => "", signIn],
+  ["multiple lines", async () => `${token}\nsecret`, signIn],
+  ["oversize", async () => "a".repeat(4097), signIn],
+] as const) {
+  test(`gh ${label} yields only fixed recovery text`, async () => {
+    const h = open({ ...login, exec });
+    assert.deepEqual(await h.host.checkAccess(repo, "read"), { ok: false, error: { kind: "auth_failed", reason } });
+    assert.deepEqual(h.calls, []);
+    assert.equal(h.commands.length, 1);
+  });
+}
+
+test("gh verifies the actual account before using its credential", async () => {
+  const h = open(login);
+  h.overrides.set("GET /user", () => json({ login: token, id: 7 }));
+  assert.deepEqual(await h.host.checkAccess(repo, "push"), {
+    ok: false,
+    error: { kind: "auth_failed", reason: signIn },
+  });
+  assert.deepEqual(h.calls, ["GET /user"]);
+});
+
+test("gh requires a matching live repository and affirmative rights for each operation", async () => {
+  const h = open(login);
+  value(await h.host.checkAccess(repo, "merge"));
+  const denied = { ok: false, error: { kind: "permission_denied", reason: grantAccess } };
+  h.overrides.set("GET ", () => json({ ...repository, permissions: { pull: true, push: false, admin: true } }));
+  for (const permission of ["push", "merge", "pr_write"] as const)
+    assert.deepEqual(await h.host.checkAccess(repo, permission), denied);
+  assert.deepEqual(await h.host.openPr(create), denied);
+  assert.deepEqual(await h.host.mergePr(merge), denied);
+  assert.ok(!h.calls.some((c) => c.includes("/pulls")));
+  for (const response of [
+    json({ ...repository, permissions: { pull: "true" } }),
+    json(repository),
+    json({ ...repository, full_name: "other/widget", permissions: { pull: true } }),
+    json({ message: token }, 403),
+    missing(),
+  ]) {
+    h.overrides.set("GET ", () => response);
+    assert.deepEqual(await h.host.checkAccess(repo, "read"), denied);
+  }
+});
+
+test("gh keeps unproven administration and hooks unknown and reports account provenance", async () => {
+  const h = open(login);
+  const access = value(await h.host.checkAccess(repo, "read"));
+  assert.equal(access.administration, undefined);
+  assert.equal(access.repository_hooks, undefined);
+  const facts = value(await h.host.liveFacts({ repo, effectClass: "open_pr", branch: "topic" }));
+  assert.equal(facts.branch_protection.status, "unknown");
+  assert.equal(facts.integrations.status, "unknown");
+  value(await h.host.openPr(create));
+  const pr = value(await h.host.getPr(repo, 1));
+  assert.equal(pr.authorship.status, "unknown");
+  assert.equal(pr.authorship.connectorInstanceId, "github:gh:github.com:owner");
+  assert.equal(pr.authorId, "github:user:123");
+});
+
+for (const path of ["GET /user", "GET ", "GET /pulls/1", "POST /pulls"]) {
+  test(`gh renews once on 401 at ${path} and checks the new login`, async () => {
+    const h = open(login);
+    const headers: (string | null)[] = [];
+    h.overrides.set(path, (r) => {
+      headers.push(r.headers.get("authorization"));
+      if (headers.length === 1) return json({ message: token }, 401);
+      return undefined;
+    });
+    if (path !== "POST /pulls")
+      h.pulls.set(1, { ...text, baseSnapshot: baseSha, draft: false, merged: false, merge_commit_sha: null });
+    if (path === "POST /pulls") value(await h.host.openPr(create));
+    else value(await h.host.getPr(repo, 1));
+    assert.deepEqual(headers.slice(0, 2), [`Bearer ${token}1`, `Bearer ${token}2`]);
+    assert.equal(h.commands.length, 2);
+    assert.equal(h.calls.filter((c) => c === "GET /user").length, 2);
+  });
+}
+test("gh stops after two rejected credentials and never retries a forbidden write", async () => {
+  for (const status of [401, 403]) {
+    const h = open(login);
+    h.overrides.set("POST /pulls", () => json({ message: token }, status));
+    assert.deepEqual(await h.host.openPr(create), {
+      ok: false,
+      error:
+        status === 401 ? { kind: "auth_failed", reason: signIn } : { kind: "permission_denied", reason: grantAccess },
+    });
+    assert.equal(h.commands.length, status === 401 ? 2 : 1);
+    assert.equal(h.calls.filter((c) => c === "POST /pulls").length, h.commands.length);
+  }
+});
+
+test("gh binds REST and isolated Git to the configured enterprise hostname", async () => {
+  const urls: string[] = [];
+  const host = githubCodeHost({
+    gh: {
+      ...login,
+      hostname: "git.example.org",
+      exec: async ({ args }) => {
+        assert.equal(args[3], "git.example.org");
+        return token;
+      },
+    },
+    transport: async (r) => {
+      urls.push(r.url);
+      return json(
+        r.url.endsWith("/user") ? { login: "owner", id: 12 } : { ...repository, permissions: { pull: true } },
+      );
+    },
+    gitExec: async ({ args, env }) => {
+      if (args.includes("ls-remote")) {
+        assert.ok(args.includes("https://git.example.org/octo/widget.git"));
+        assert.equal(env.GIT_CONFIG_KEY_0, "http.https://git.example.org/.extraHeader");
+        return { code: 2, stdout: "" };
+      }
+      return { code: 0, stdout: "" };
+    },
+  });
+  assert.ok((await host.probeRef({ repo, branch: "topic", expectedSha: nextSha })).ok);
+  assert.deepEqual(urls, ["https://git.example.org/api/v3/user", "https://git.example.org/api/v3/repos/octo/widget"]);
+});
+
+test("gh cannot switch the repository while authentication is pending", async () => {
+  const target = { ...repo };
+  const h = open({
+    ...login,
+    exec: async () => {
+      target.owner = "other";
+      return token;
+    },
+  });
+  h.pulls.set(1, { ...text, baseSnapshot: baseSha, draft: false, merged: false, merge_commit_sha: null });
+  value(await h.host.getPr(target, 1));
+  assert.ok(h.calls.includes("GET /pulls/1"));
+});
+
+test("gh counts repository and write rejections against one renewal", async () => {
+  const h = open(login);
+  let first = true;
+  h.overrides.set("GET ", () => {
+    if (first) {
+      first = false;
+      return json({}, 401);
+    }
+    return undefined;
+  });
+  h.overrides.set("POST /pulls", () => json({}, 401));
+  assert.deepEqual(await h.host.openPr(create), { ok: false, error: { kind: "auth_failed", reason: signIn } });
+  assert.equal(h.commands.length, 2);
+});
+
+test("gh does not return a credential echoed in a successful response", async () => {
+  const h = open(login);
+  h.pulls.set(1, {
+    ...text,
+    body: `${token}1`,
+    baseSnapshot: baseSha,
+    draft: false,
+    merged: false,
+    merge_commit_sha: null,
+  });
+  const result = await h.host.getPr(repo, 1);
+  assert.equal(h.commands.length, 1);
+  assert.ok(!result.ok && !JSON.stringify(result).includes(token));
+});
+
+test("gh health exposes repository roles only and a masked PR stays unproven", async () => {
+  const h = open(login);
+  assert.deepEqual(await h.host.health(repo), { status: "ok", grantedPermissions: { pull: "read", push: "write" } });
+  h.overrides.set("GET /pulls", () => json({}, 403));
+  const result = await h.host.getPr(repo, 9);
+  assert.ok(!result.ok && result.error.kind !== "not_found");
+});
+
+test("gh refuses signed deliveries for an unlisted repository", async () => {
+  const h = open({ ...login, allowedRepos: [{ ...repo, name: "different" }] });
+  const result = await h.host.verifyWebhook(delivery("push"));
+  assert.ok(!result.ok && result.error.kind === "permission_denied");
+  assert.deepEqual(h.commands, []);
+});
+
+test("gh health snapshots the repository before waiting for a credential", async () => {
+  const target = { ...repo };
+  const h = open({
+    ...login,
+    exec: async () => {
+      target.owner = "other";
+      return token;
+    },
+  });
+  assert.equal((await h.host.health(target)).status, "ok");
+  assert.ok(h.calls.includes("GET "));
+});
+
+test("gh treats a second rejection during facts as an authentication failure", async () => {
+  const h = open(login);
+  h.overrides.set("GET /git/ref/heads/topic", () => json({}, 401));
+  assert.deepEqual(await h.host.liveFacts({ repo, effectClass: "git_push", branch: "topic" }), {
+    ok: false,
+    error: { kind: "auth_failed", reason: signIn },
+  });
+  assert.equal(h.commands.length, 2);
+});
+
+test("gh refuses a write when the latest repository answer lost push access", async () => {
+  const h = open(login);
+  let queries = 0;
+  h.overrides.set("GET ", () => json({ ...repository, permissions: { pull: true, push: ++queries === 1 } }));
+  assert.deepEqual(await h.host.openPr(create), {
+    ok: false,
+    error: { kind: "permission_denied", reason: grantAccess },
+  });
+  assert.equal(h.calls.includes("POST /pulls"), false);
+});
+
+test("gh disposal cancels a pending login before it can call GitHub", async () => {
+  const started = Promise.withResolvers<void>();
+  const h = open({
+    ...login,
+    exec: ({ options }) =>
+      new Promise((resolve) => {
+        started.resolve();
+        options.signal.addEventListener("abort", () => resolve(token));
+      }),
+  });
+  const result = h.host.checkAccess(repo, "read");
+  await Promise.race([started.promise, result]);
+  await h.host.dispose();
+  assert.equal(h.commands.length, 1);
+  assert.ok(!(await result).ok);
+  assert.deepEqual(h.calls, []);
+});
+
+test("gh refuses a mismatched endpoint and malformed account before running a command", async () => {
+  for (const bad of [{ account: 3 }, { account: null }, { hostname: "127.0.0.1" }]) {
+    const h = open({ ...login, ...bad } as typeof login);
+    const result = await h.host.checkAccess(repo, "push");
+    assert.ok(!result.ok && result.error.kind === "invalid_spec" && result.error.field.startsWith("gh"));
+    assert.deepEqual(h.commands, []);
+  }
+});
+
+test("gh recovery messages survive health and probe error mapping", async () => {
+  const h = open({
+    ...login,
+    exec: async () => {
+      throw new Error(token);
+    },
+  });
+  const health = await h.host.health(repo);
+  const ref = await h.host.probeRef({ repo, branch: "topic", expectedSha: nextSha });
+  const pr = await h.host.probePr(create);
+  assert.deepEqual(
+    [health.status === "unavailable" && health.reason, !ref.ok && ref.failure.reason, !pr.ok && pr.failure.reason],
+    [signIn, signIn, signIn],
+  );
 });

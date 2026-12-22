@@ -12,6 +12,7 @@ import {
   GIT_OBJECT_ID,
   POC_BRANCH_NAME,
 } from "@acharapakha/factory-ports/code-host";
+import { isTimeout } from "./facts.ts";
 import type { GitReply, gitRunner } from "./git-runner.ts";
 import { authFailed, fail, invalid, ok, unavailable, validRepo } from "./http.ts";
 
@@ -57,19 +58,25 @@ const sha = (value: unknown) => typeof value === "string" && GIT_OBJECT_ID.test(
 const validBranch = (branch: unknown) => typeof branch === "string" && GIT_BRANCH_NAME.test(branch);
 const ambiguous = () => fail({ kind: "ambiguous", operation: "git_push", reason: "Git push outcome unknown" });
 
-function failure(code: CodeHostProbeFailureCode, retryable: boolean): CodeHostProbeOutcome {
-  return { ok: false, failure: { code, retryable, reason: "Could not verify GitHub ref" } };
+function failure(
+  code: CodeHostProbeFailureCode,
+  retryable: boolean,
+  reason = "Could not verify GitHub ref",
+): CodeHostProbeOutcome {
+  return { ok: false, failure: { code, retryable, reason } };
 }
 
 function probeError(error: CodeHostError) {
   switch (error.kind) {
     case "auth_failed":
     case "permission_denied":
+      return failure(error.kind, false, error.reason);
     case "invalid_spec":
       return failure(error.kind, false);
     case "rate_limited":
       return failure(error.kind, true);
     default:
+      if (isTimeout(error)) return failure("timeout", true);
       return failure("upstream_unavailable", error.kind === "unavailable" && error.retryable);
   }
 }
@@ -84,6 +91,8 @@ export function gitOperations(
   runner: ReturnType<typeof gitRunner>,
   base: CodeHostResult<string>,
   now: () => number,
+  hostname: string,
+  guard?: (repo: CodeHostRepo) => CodeHostResult<never> | undefined,
 ): Pick<CodeHost, "pushBranch" | "probeRef"> {
   async function dispatch(
     repo: CodeHostRepo,
@@ -93,11 +102,13 @@ export function gitOperations(
     mirrorPath?: string,
   ): Promise<CodeHostResult<GitReply>> {
     if (!base.ok) return base;
-    if (runner.signal.aborted) return authFailed("Installation disposed");
+    if (runner.signal.aborted) return authFailed("Connector disposed");
+    const refusal = guard?.(repo);
+    if (refusal) return refusal;
     const { owner, name } = repo;
     const objects = mirrorPath && (await objectStore(mirrorPath));
     if (mirrorPath && !objects) return invalid("mirrorPath");
-    const url = `https://github.com/${owner}/${name}.git`;
+    const url = `https://${hostname}/${owner}/${name}.git`;
     // Both operations must ignore mirror and ancestor configuration.
     return runner.run(async (execute) => {
       const format = objectId.length === 64 ? "sha256" : "sha1";
@@ -111,7 +122,7 @@ export function gitOperations(
           ...environment,
           ...(objects && { GIT_OBJECT_DIRECTORY: objects }),
           GIT_CONFIG_COUNT: "1",
-          GIT_CONFIG_KEY_0: "http.https://github.com/.extraHeader",
+          GIT_CONFIG_KEY_0: `http.https://${hostname}/.extraHeader`,
           GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
         }),
       );

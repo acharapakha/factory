@@ -1,0 +1,217 @@
+import { execFile } from "node:child_process";
+import { homedir } from "node:os";
+import type { CodeHostHealth, CodeHostRepo, CodeHostResult } from "@acharapakha/factory-ports/code-host";
+import { type Access, type PermissionSet, rejected, renewOnce } from "./access.ts";
+import { entity, matchesFullName } from "./facts.ts";
+import { authFailed, type client, fail, invalid, ok, record, validRepo } from "./http.ts";
+
+export type GhExec = (command: {
+  readonly file: "gh";
+  readonly args: readonly string[];
+  readonly options: {
+    readonly shell: false;
+    readonly cwd: string;
+    readonly env: Readonly<Record<string, string>>;
+    readonly timeout: number;
+    readonly maxBuffer: number;
+    readonly killSignal: "SIGKILL";
+    readonly signal: AbortSignal;
+  };
+}) => Promise<string>;
+
+export interface GhLogin {
+  readonly hostname: string;
+  readonly account: string;
+  readonly allowedRepos: readonly CodeHostRepo[];
+  readonly exec?: GhExec;
+}
+
+const run: GhExec = ({ file, args, options }) =>
+  new Promise((resolve, reject) => {
+    execFile(file, args, options, (error, stdout) => {
+      if (error) reject({ code: error.code });
+      else resolve(stdout);
+    });
+  });
+
+const lifetime = 60_000;
+const denied = () =>
+  fail({
+    kind: "permission_denied",
+    reason: "Grant the configured gh account and token the required repository access.",
+  });
+const nameOf = ({ owner, name }: CodeHostRepo) => `${owner}/${name}`.toLowerCase();
+
+export function ghBase({ hostname, account, allowedRepos }: GhLogin) {
+  if (
+    typeof hostname !== "string" ||
+    !/\.[a-z][a-z0-9-]*$/.test(hostname) ||
+    !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(hostname)
+  )
+    return invalid("gh.hostname");
+  if (typeof account !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(account)) return invalid("gh.account");
+  if (
+    !Array.isArray(allowedRepos) ||
+    !allowedRepos.length ||
+    !Array.from(allowedRepos).every((r) => validRepo(r?.owner, r?.name))
+  )
+    return invalid("gh.allowedRepos");
+  return ok(hostname === "github.com" ? "https://api.github.com" : `https://${hostname}/api/v3`);
+}
+
+interface LoginToken {
+  reveal(): string;
+  expires: number;
+  verified: boolean;
+}
+
+export function ghCredentials(
+  { hostname, account, allowedRepos, exec = run }: GhLogin,
+  base: CodeHostResult<string>,
+  request: ReturnType<typeof client>,
+  now: () => number,
+  timeoutMs: number,
+  signal: AbortSignal,
+) {
+  const allowed = new Set(base.ok ? allowedRepos.map(nameOf) : []);
+  let cached: LoginToken | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let pending: Promise<CodeHostResult<LoginToken>> | undefined;
+
+  function guard(repo: CodeHostRepo) {
+    if (!base.ok) return base;
+    if (!validRepo(repo?.owner, repo?.name)) return invalid("repo");
+    if (!allowed.has(nameOf(repo)))
+      return fail({ kind: "permission_denied", reason: "Add the repository to the configured gh allowlist." });
+  }
+  function forget(token: LoginToken | undefined) {
+    if (cached !== token) return;
+    cached = undefined;
+    clearTimeout(timer);
+  }
+  async function load(): Promise<CodeHostResult<LoginToken>> {
+    try {
+      const maxBuffer = 4096;
+      const stdout = await exec({
+        file: "gh",
+        args: ["auth", "token", "--hostname", hostname, "--user", account],
+        options: {
+          cwd: "/",
+          shell: false,
+          env: { PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", HOME: homedir(), GH_PROMPT_DISABLED: "1" },
+          timeout: Math.min(timeoutMs, 5000),
+          maxBuffer,
+          killSignal: "SIGKILL",
+          signal,
+        },
+      });
+      if (signal.aborted || stdout.length > maxBuffer || !/^[A-Za-z0-9._-]+(?:\r?\n)?$/.test(stdout))
+        return authFailed(rejected.gh.error.reason);
+      const value = stdout.trimEnd();
+      const token = { reveal: () => value, expires: now() + lifetime, verified: false };
+      cached = token;
+      timer = setTimeout(() => forget(token), lifetime);
+      timer.unref();
+      return ok(token);
+    } catch (e) {
+      return authFailed(
+        record(e) && e.code === "ENOENT" ? "Install GitHub CLI and run gh auth login." : rejected.gh.error.reason,
+      );
+    }
+  }
+
+  async function acquire() {
+    if (signal.aborted) return authFailed("Connector disposed");
+    if (cached && cached.expires > now()) return ok(cached);
+    forget(cached);
+    pending ??= Promise.resolve()
+      .then(load)
+      .finally(() => {
+        pending = undefined;
+      });
+    return pending;
+  }
+
+  async function access(repo?: CodeHostRepo, permission: PermissionSet = "read"): Promise<CodeHostResult<Access>> {
+    if (!base.ok) return base;
+    if (repo !== undefined) {
+      repo = { ...repo };
+      const refusal = guard(repo);
+      if (refusal) return refusal;
+    }
+    const result = await acquire();
+    if (!result.ok) return result;
+    const token = result.value;
+    const invalidated = () => signal.aborted || cached !== token || now() >= token.expires;
+    const send: Access["send"] = async (url, method, body) => {
+      if (invalidated()) return rejected.gh;
+      const response = await request(url, method, token.reveal(), body);
+      if (!response.ok) {
+        if (response.error.kind === "auth_failed") {
+          forget(token);
+          return rejected.gh;
+        }
+        if (response.error.kind === "permission_denied") return denied();
+      }
+      return response;
+    };
+    if (!token.verified || !repo) {
+      const user = await send(`${base.value}/user`, "GET");
+      if (!user.ok) return user;
+      const identity = user.value.body;
+      if (
+        !record(identity) ||
+        typeof identity.login !== "string" ||
+        identity.login.toLowerCase() !== account.toLowerCase()
+      ) {
+        forget(token);
+        return authFailed(rejected.gh.error.reason);
+      }
+      token.verified = true;
+    }
+    const session = { token, invalidated, send };
+    if (!repo) return ok({ ...session, grantedPermissions: {} });
+    const { owner, name } = repo;
+    const url = `${base.value}/repos/${owner}/${name}`;
+    async function readRole() {
+      const response = await send(url, "GET");
+      if (!response.ok)
+        return response.error.kind === "unavailable" && response.error.statusCode === 404 ? denied() : response;
+      const { body } = response.value;
+      if (invalidated()) return rejected.gh;
+      if (
+        !entity(body, url, "") ||
+        !matchesFullName(body.full_name, owner, name) ||
+        !record(body.permissions) ||
+        body.permissions.pull !== true ||
+        (permission !== "read" && body.permissions.push !== true)
+      )
+        return denied();
+      // Repository roles do not prove hook, administration or workflow scopes.
+      return ok(
+        Object.freeze({
+          pull: "read",
+          ...(body.permissions.push === true ? { push: "write" as const } : {}),
+        } as const),
+      );
+    }
+    const role = await readRole();
+    return role.ok ? ok({ ...session, grantedPermissions: role.value, recheck: readRole }) : role;
+  }
+
+  async function health(repo?: CodeHostRepo): Promise<CodeHostHealth> {
+    const target = repo === undefined ? undefined : { ...repo };
+    const result = await renewOnce(() => access(target));
+    if (!result.ok) {
+      const { error } = result;
+      const reason = error.kind === "auth_failed" || error.kind === "permission_denied" ? error.reason : error.kind;
+      return { status: "unavailable", reason };
+    }
+    return repo ? { status: "ok", grantedPermissions: result.value.grantedPermissions } : { status: "ok" };
+  }
+  async function dispose() {
+    forget(cached);
+    await pending;
+  }
+  return { access, health, guard, dispose };
+}
