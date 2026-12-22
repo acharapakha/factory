@@ -1,1 +1,8 @@
-{ "check": "C6", "rule": "contracts-unreadable", "remove": ["packages/contracts/temporal/activities/flow.greet.v1.yaml", "packages/contracts/temporal/signals/flow.poke.v1.yaml"] }
+{
+  "check": "C6",
+  "rule": "contracts-unreadable",
+  "remove": [
+    "packages/contracts/temporal/activities/flow.greet.v1.yaml",
+    "packages/contracts/temporal/signals/flow.poke.v1.yaml"
+  ]
+}
