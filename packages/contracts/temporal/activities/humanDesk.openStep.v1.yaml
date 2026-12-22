@@ -1,0 +1,17 @@
+id: humanDesk.openStep.v1
+kind: activity
+execution: control
+owner: human-desk
+callers:
+  - humanDesk.HumanStepWorkflow
+input: urn:factory:human-desk:OpenStepRequest:1
+output: urn:factory:human-desk:OpenStepResult:1
+identity: stepKey
+authority: workflowControl
+evidence:
+  - HumanStepOpened
+failures:
+  - invalid_request
+  - access_denied
+lifecycle: draft
+version: 1.0.0

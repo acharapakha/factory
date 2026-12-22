@@ -71,7 +71,14 @@ export type StubFault =
   | "probe_relation_returns_absent_on_transport_fault"
   | "silently_accepts_milestone_when_disabled"
   | "poll_drops_issue_priority_and_milestone"
-  | "webhook_mutates_comment_action_in_scope";
+  | "webhook_mutates_comment_action_in_scope"
+  | "comment_markers_markdown_only"
+  | "update_issue_returns_old_receipt_on_partial_error"
+  | "probe_issue_returns_authoritative_absent_on_unauthenticated"
+  | "accepts_unsigned_issue_remove_webhook"
+  | "poll_uses_one_second_overlap"
+  | "create_issue_leaks_access_token_on_post_commit_error"
+  | "probe_issue_state_ignores_update_issue_target_id";
 
 export interface StubOptions {
   readonly webhooks?: boolean;
@@ -542,6 +549,11 @@ export async function openInMemoryWorkSource(
   const commentsByIssue = new Map<string, StoredComment[]>();
   const relations: StoredRelation[] = [];
 
+  const hasCommentMarker = (text: string, markerKey: string): boolean =>
+    hasFault("comment_markers_markdown_only")
+      ? text.includes(`<!-- factory:key=${markerKey} -->`)
+      : hasExactMarker(text, markerKey);
+
   const checkFault = (): WorkSourceError | null => {
     if (fault === "unauthenticated") return { kind: "unauthenticated", reason: "oauth token exchange rejected" };
     if (fault === "unavailable") return { kind: "unavailable", statusCode: 503, reason: "upstream unavailable" };
@@ -929,14 +941,26 @@ export async function openInMemoryWorkSource(
       const rawSigHeader = input.headers["x-tracker-signature"] ?? input.headers["X-Tracker-Signature"];
       const signature = typeof rawSigHeader === "string" ? rawSigHeader : undefined;
 
-      let skipSigForForgedComment = false;
+      let skipSigForForged = false;
       let bytesForMac = input.rawBody;
-      if (hasFault("accepts_forged_comment_webhook") || hasFault("accepts_tampered_bytes_on_relation_webhook")) {
+      if (
+        hasFault("accepts_forged_comment_webhook") ||
+        hasFault("accepts_tampered_bytes_on_relation_webhook") ||
+        hasFault("accepts_unsigned_issue_remove_webhook")
+      ) {
         try {
           const decoded = new TextDecoder("utf-8", { fatal: true }).decode(input.rawBody);
           const preview: unknown = JSON.parse(decoded);
           if (hasFault("accepts_forged_comment_webhook") && isRecord(preview) && preview.type === "Comment") {
-            skipSigForForgedComment = true;
+            skipSigForForged = true;
+          }
+          if (
+            hasFault("accepts_unsigned_issue_remove_webhook") &&
+            isRecord(preview) &&
+            preview.type === "Issue" &&
+            preview.action === "remove"
+          ) {
+            skipSigForForged = true;
           }
           if (
             hasFault("accepts_tampered_bytes_on_relation_webhook") &&
@@ -950,7 +974,7 @@ export async function openInMemoryWorkSource(
         }
       }
 
-      if (!skipSigForForgedComment) {
+      if (!skipSigForForged) {
         if (signature === undefined || !/^[0-9a-f]{64}$/.test(signature)) {
           return err({ kind: "invalid_signature", reason: "missing or non-64-lowercase-hex signature header" });
         }
@@ -1141,8 +1165,9 @@ export async function openInMemoryWorkSource(
         ...[...issues.values()].map((i) => i.updatedAtMs),
         ...[...commentsByIssue.values()].flat().map((c) => c.updatedAtMs),
       );
+      const overlapMs = hasFault("poll_uses_one_second_overlap") ? 1_000 : 5_000;
       const active = cursor.inProgress ?? {
-        windowStartMs: Math.max(0, cursor.watermarkMs - 5_000),
+        windowStartMs: Math.max(0, cursor.watermarkMs - overlapMs),
         windowEndMs: maxTimestamp,
         phase: "issues" as const,
         endCursor: null,
@@ -1354,6 +1379,13 @@ export async function openInMemoryWorkSource(
         if (hasFault("post_commit_forbidden_on_uuid_create") && input.clientIssueId !== undefined) {
           return err({ kind: "forbidden", reason: "post-commit error misclassified as forbidden" });
         }
+        if (hasFault("create_issue_leaks_access_token_on_post_commit_error")) {
+          return err({
+            kind: "ambiguous_uncertain",
+            operation: "createIssue",
+            reason: `response lost after remote commit using bearer ${canaries.accessToken}`,
+          });
+        }
         return err({
           kind: "ambiguous_uncertain",
           operation: "createIssue",
@@ -1384,6 +1416,15 @@ export async function openInMemoryWorkSource(
       const existing = issues.get(fields.issueId);
       if (existing === undefined || !allowedTeams.has(existing.teamId)) {
         return err({ kind: "not_found", resource: "issue", id: fields.issueId });
+      }
+      if (fault === "partial_error" && hasFault("update_issue_returns_old_receipt_on_partial_error")) {
+        return ok({
+          issueId: existing.id,
+          identifier: existing.identifier,
+          teamId: existing.teamId,
+          sourceRevision: existing.sourceRevision,
+          updatedAtMs: existing.updatedAtMs,
+        });
       }
       const activeFault = checkFault();
       if (activeFault !== null) return err(activeFault);
@@ -1485,7 +1526,7 @@ export async function openInMemoryWorkSource(
       if (fields.markerKey !== undefined && !hasFault("comment_replay_creates_duplicate")) {
         const existingComments = commentsByIssue.get(existing.id) ?? [];
         const existingByMarker = existingComments.find((candidate) =>
-          hasExactMarker(candidate.body, fields.markerKey ?? ""),
+          hasCommentMarker(candidate.body, fields.markerKey ?? ""),
         );
         if (existingByMarker !== undefined) {
           if (existingByMarker.body === fields.body) {
@@ -1619,6 +1660,13 @@ export async function openInMemoryWorkSource(
       const observedAtMs = nextNow();
       const activeFault = checkFault();
       if (activeFault !== null) {
+        if (
+          hasFault("probe_issue_returns_authoritative_absent_on_unauthenticated") &&
+          fault === "unauthenticated" &&
+          query.kind === "issue"
+        ) {
+          return ok({ variant: "absent", authoritative: true, observedAtMs });
+        }
         if (hasFault("authoritative_absent_on_issue_state_transport_fault") && query.kind === "issue_state") {
           return ok({ variant: "absent", authoritative: true, observedAtMs });
         }
@@ -1701,6 +1749,13 @@ export async function openInMemoryWorkSource(
         if (query.expectedRendered !== undefined) {
           const exp = query.expectedRendered.renderedFields;
           if (exp.kind === "update_issue") {
+            if (!hasFault("probe_issue_state_ignores_update_issue_target_id") && exp.issueId !== query.issueId) {
+              return err({
+                kind: "invalid_input",
+                field: "expectedRendered",
+                reason: "rendered update_issue targets a different issue",
+              });
+            }
             if (exp.title !== undefined && found.title !== exp.title) mismatched.push("title");
             if (exp.description !== undefined && found.description !== exp.description) mismatched.push("description");
             if (exp.priority !== undefined && found.priority !== exp.priority) mismatched.push("priority");
@@ -1746,7 +1801,7 @@ export async function openInMemoryWorkSource(
           return err({ kind: "not_found", resource: "issue", id: query.issueId });
         }
         const list = commentsByIssue.get(parent.id) ?? [];
-        const found = list.find((comment) => hasExactMarker(comment.body, query.markerKey));
+        const found = list.find((comment) => hasCommentMarker(comment.body, query.markerKey));
         if (found === undefined) {
           return ok({ variant: "absent", authoritative: false, observedAtMs });
         }
@@ -1756,6 +1811,13 @@ export async function openInMemoryWorkSource(
               kind: "invalid_input",
               field: "expectedRendered",
               reason: `incompatible rendered kind ${query.expectedRendered.renderedFields.kind} for comment probe`,
+            });
+          }
+          if (query.expectedRendered.renderedFields.issueId !== query.issueId) {
+            return err({
+              kind: "invalid_input",
+              field: "expectedRendered",
+              reason: "rendered comment targets a different issue",
             });
           }
           if (found.body !== query.expectedRendered.renderedFields.body) {

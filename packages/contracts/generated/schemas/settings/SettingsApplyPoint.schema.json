@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:factory:settings:SettingsApplyPoint:1",
+  "title": "SettingsApplyPoint",
+  "description": "When a changed settings value takes effect.",
+  "type": "string",
+  "enum": [
+    "immediate",
+    "next_tool_call",
+    "next_egress",
+    "next_dispatch",
+    "next_turn",
+    "next_session",
+    "next_stage",
+    "new_items"
+  ]
+}

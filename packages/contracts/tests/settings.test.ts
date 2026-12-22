@@ -210,3 +210,13 @@ test("a settings write carries the credentials and scope its keys and layer requ
   const unsetDeny: SettingsPatchForProject = { "policy.hard_deny": null };
   assert.deepEqual(unsetDeny, rejected("SettingsPatchForProject", "unset-hard-deny"));
 });
+
+// Why: consumers outside contracts need the derived schema itself without loading a validator.
+test("the snapshot apply point is published as schema data", () => {
+  const schema: unknown = JSON.parse(
+    readFileSync(join(PACKAGE, "generated/schemas/settings/SettingsApplyPoint.schema.json"), "utf8"),
+  );
+  assert.ok(isRecord(schema));
+  assert.equal(schema.$id, "urn:factory:settings:SettingsApplyPoint:1");
+  assert.ok(Array.isArray(schema.enum) && schema.enum.length > 0);
+});

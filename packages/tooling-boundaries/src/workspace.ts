@@ -27,6 +27,7 @@ export type Placement = { ok: true; kind: Kind; name: string } | { ok: false; re
 
 export interface PackageManifest {
   readonly name?: string;
+  readonly sourceOnlyFixture?: boolean;
   readonly dependencies?: Readonly<Record<string, string>>;
   readonly optionalDependencies?: Readonly<Record<string, string>>;
   readonly peerDependencies?: Readonly<Record<string, string>>;
@@ -116,6 +117,7 @@ function readManifest(data: unknown): Result<PackageManifest, string> {
   if (name !== undefined && typeof name !== "string") return err('"name" is not a string');
   const manifest: { -readonly [K in keyof PackageManifest]: PackageManifest[K] } = {};
   if (name !== undefined) manifest.name = name;
+  if (Reflect.get(data, "sourceOnlyFixture") === true) manifest.sourceOnlyFixture = true;
   for (const field of [...DEPENDENCY_FIELDS, "devDependencies"] as const) {
     const value: unknown = Reflect.get(data, field);
     if (value === undefined) continue;

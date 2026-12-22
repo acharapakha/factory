@@ -1,0 +1,674 @@
+# Each mutation names the payload inside Command or MachineCommand.
+# A pending row reserves its route until its public shape is authored.
+operations:
+  - operationId: GetVersions
+    method: GET
+    path: /versions
+    actors: [public]
+    scope: bootstrap
+    idempotency: R
+    problems: [invalid_request]
+    status: 200
+    outputSchemaId: urn:factory:bootstrap:VersionsResponse:1
+
+  - operationId: GetCapabilities
+    method: GET
+    path: /v1/capabilities
+    actors: [scoped_client]
+    scope: discovery
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:projects:Capabilities:1
+    pending: true
+
+  - operationId: GetProjectCapabilities
+    method: GET
+    path: /v1/projects/{projectId}/capabilities
+    actors: [scoped_client]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:projects:ProjectCapabilities:1
+    pending: true
+
+  - operationId: SubmitIntake
+    method: POST
+    path: /v1/projects/{projectId}/intakes
+    actors: [owner, bound_source_connector]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+        unroutable,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:intake:SubmitIntake:1
+    pending: true
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: GetWorkStatus
+    method: GET
+    path: /v1/projects/{projectId}/work/{id}
+    actors: [reader]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:work:WorkStatus:1
+    pending: true
+
+  - operationId: GetWorkContext
+    method: GET
+    path: /v1/projects/{projectId}/work/{id}/context
+    actors: [reader, communicator]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        quarantined,
+        redacted,
+        transcript_expired,
+      ]
+    status: 200
+    outputSchemaId: urn:factory:evidence:WorkContext:1
+
+  - operationId: GetWorkLinks
+    method: GET
+    path: /v1/projects/{projectId}/work/{id}/links
+    actors: [reader]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:work:WorkLinks:1
+    pending: true
+
+  - operationId: GetSpend
+    method: GET
+    path: /v1/projects/{projectId}/work/{id}/spend
+    actors: [usage_reader]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:usage:SpendRollup:1
+
+  - operationId: SubmitSteer
+    method: POST
+    path: /v1/projects/{projectId}/work/{id}/commands/steer
+    actors: [owner, delegated_controller]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        attempt_superseded,
+        MIGRATION_REQUIRED,
+        runtime_revoked,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:work:SubmitSteer:1
+    pending: true
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: PauseWork
+    method: POST
+    path: /v1/projects/{projectId}/work/{id}/commands/pause
+    actors: [owner, delegated_controller]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        attempt_superseded,
+        MIGRATION_REQUIRED,
+        runtime_revoked,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:work:PauseWork:1
+    pending: true
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: StopWork
+    method: POST
+    path: /v1/projects/{projectId}/work/{id}/commands/stop
+    actors: [owner, delegated_controller]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        attempt_superseded,
+        MIGRATION_REQUIRED,
+        runtime_revoked,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:work:StopWork:1
+    pending: true
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: ResumeWork
+    method: POST
+    path: /v1/projects/{projectId}/work/{id}/commands/resume
+    actors: [owner, delegated_controller]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        attempt_superseded,
+        MIGRATION_REQUIRED,
+        runtime_revoked,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:work:ResumeWork:1
+    pending: true
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: CancelWork
+    method: POST
+    path: /v1/projects/{projectId}/work/{id}/commands/cancel
+    actors: [owner, delegated_controller]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        attempt_superseded,
+        MIGRATION_REQUIRED,
+        runtime_revoked,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:work:CancelWork:1
+    pending: true
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: ExtendWork
+    method: POST
+    path: /v1/projects/{projectId}/work/{id}/commands/extend
+    actors: [owner, delegated_controller]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        attempt_superseded,
+        MIGRATION_REQUIRED,
+        runtime_revoked,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:work:ExtendWork:1
+    pending: true
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: RequestMigration
+    method: POST
+    path: /v1/projects/{projectId}/work/{id}/commands/request-migration
+    actors: [owner, delegated_controller]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        attempt_superseded,
+        MIGRATION_REQUIRED,
+        runtime_revoked,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:work:RequestMigration:1
+    pending: true
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: SubmitMessage
+    method: POST
+    path: /v1/projects/{projectId}/pipelines/{id}/messages
+    actors: [participant]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        attempt_superseded,
+        unroutable,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:messaging:SubmitMessage:1
+    pending: true
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: SubmitApprovalDecision
+    method: POST
+    path: /v1/projects/{projectId}/approvals/{id}/responses
+    actors: [eligible_approver]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:security:SubmitApprovalDecision:1
+    pending: true
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: HumanReport
+    method: POST
+    path: /v1/projects/{projectId}/human-steps/{id}/reports
+    actors: [assigned_human]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:human-desk:HumanReport:1
+    pending: true
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: GetAttachInstructions
+    method: GET
+    path: /v1/projects/{projectId}/runs/{id}/attach
+    actors: [human]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        quarantined,
+        redacted,
+        transcript_expired,
+      ]
+    status: 200
+    outputSchemaId: urn:factory:session:AttachInstructions:1
+    pending: true
+
+  - operationId: RegisterResource
+    method: POST
+    path: /v1/projects/{projectId}/resources
+    actors: [resource_administrator]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:resources:RegisterResource:1
+    pending: true
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: AcquireLease
+    method: POST
+    path: /v1/projects/{projectId}/leases
+    actors: [run_gateway]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        attempt_superseded,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:resources:AcquireLease:1
+    pending: true
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: GetEffectiveSettings
+    method: GET
+    path: /v1/projects/{projectId}/settings/effective
+    actors: [settings_reader]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:settings:EffectiveSettings:1
+    pending: true
+
+  - operationId: UpdateProjectSettings
+    method: PATCH
+    path: /v1/projects/{projectId}/settings/{layer}
+    actors: [settings_administrator]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        FORBIDDEN_AGENT_CONFIG_WRITE,
+        INVARIANT_FLOOR_VIOLATION,
+        PRIVILEGED_KEY_UNCITED,
+        SETTINGS_VALIDATION_FAILED,
+        EMPTY_ACTIVE_BINDING,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:settings:UpdateProjectSettings:1
+    pending: true
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: QueryLedger
+    method: GET
+    path: /v1/projects/{projectId}/ledger
+    actors: [reader]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        cursor_expired,
+        quarantined,
+        redacted,
+      ]
+    status: 200
+    outputSchemaId: urn:factory:evidence:LedgerPage:1
+    pending: true
+
+  - operationId: StreamEvents
+    method: GET
+    path: /v1/projects/{projectId}/events
+    actors: [subscriber]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        cursor_expired,
+      ]
+    status: 200
+    outputSchemaId: urn:factory:events:EventStream:1
+    pending: true
+
+  - operationId: GetCommand
+    method: GET
+    path: /v1/projects/{projectId}/commands/{commandId}
+    actors: [originator, auditor]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: CreateProject
+    method: POST
+    path: /v1/instance/projects
+    actors: [instance_administrator]
+    scope: instance
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:projects:CreateProject:1
+    pending: true
+    outputSchemaId: urn:factory:commands:MachineCommandReceipt:1
+
+  - operationId: UpdateUserSettings
+    method: PATCH
+    path: /v1/instance/settings/user
+    actors: [owner]
+    scope: instance
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        FORBIDDEN_AGENT_CONFIG_WRITE,
+        INVARIANT_FLOOR_VIOLATION,
+        PRIVILEGED_KEY_UNCITED,
+        SETTINGS_VALIDATION_FAILED,
+        EMPTY_ACTIVE_BINDING,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:settings:UpdateUserSettings:1
+    pending: true
+    outputSchemaId: urn:factory:commands:MachineCommandReceipt:1
+
+  - operationId: UpdateMachineSettings
+    method: PATCH
+    path: /v1/instance/machines/{machineId}/settings
+    actors: [machine_administrator]
+    scope: instance
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        FORBIDDEN_AGENT_CONFIG_WRITE,
+        INVARIANT_FLOOR_VIOLATION,
+        PRIVILEGED_KEY_UNCITED,
+        SETTINGS_VALIDATION_FAILED,
+        EMPTY_ACTIVE_BINDING,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:settings:UpdateMachineSettings:1
+    pending: true
+    outputSchemaId: urn:factory:commands:MachineCommandReceipt:1
+
+  - operationId: RequestPromotion
+    method: POST
+    path: /v1/instance/releases/{id}/promotions
+    actors: [release_operator]
+    scope: instance
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        runtime_revoked,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:releases:RequestPromotion:1
+    pending: true
+    outputSchemaId: urn:factory:commands:MachineCommandReceipt:1
+
+  - operationId: RequestFactoryRollback
+    method: POST
+    path: /v1/instance/releases/{id}/rollbacks
+    actors: [release_operator]
+    scope: instance
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        runtime_revoked,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:releases:RequestFactoryRollback:1
+    pending: true
+    outputSchemaId: urn:factory:commands:MachineCommandReceipt:1
+
+  - operationId: RevokeRelease
+    method: POST
+    path: /v1/instance/releases/{id}/revocations
+    actors: [release_operator]
+    scope: instance
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        POLICY_STORE_UNAVAILABLE,
+        runtime_revoked,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:releases:RevokeRelease:1
+    pending: true
+    outputSchemaId: urn:factory:commands:MachineCommandReceipt:1
+
+  - operationId: GetMachineCommand
+    method: GET
+    path: /v1/instance/commands/{commandId}
+    actors: [originator, instance_auditor]
+    scope: instance
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:commands:MachineCommandReceipt:1

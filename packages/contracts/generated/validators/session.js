@@ -3211,6 +3211,7 @@ const schema80 = {
     "PRIVILEGED_KEY_UNCITED",
     "SETTINGS_VALIDATION_FAILED",
     "EMPTY_ACTIVE_BINDING",
+    "UNVERIFIED_CLOSING_EVIDENCE",
   ],
 };
 const func3 = req0.default;
@@ -4820,7 +4821,8 @@ function validate34(
           data3 === "INVARIANT_FLOOR_VIOLATION" ||
           data3 === "PRIVILEGED_KEY_UNCITED" ||
           data3 === "SETTINGS_VALIDATION_FAILED" ||
-          data3 === "EMPTY_ACTIVE_BINDING"
+          data3 === "EMPTY_ACTIVE_BINDING" ||
+          data3 === "UNVERIFIED_CLOSING_EVIDENCE"
         )
       ) {
         const err17 = {

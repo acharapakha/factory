@@ -58,7 +58,7 @@
     }
   },
   "environment": {
-    "$comment": "Allowlist only; the parent environment is never inherited, since every CLI passes it through to the agent's shell. A container's environment is exactly: image (base plus its own; '*' = any value) + run + placeholders[mode][image] (proxy_injected: variables whose placeholder values the proxy swaps for the real credential) + runtime (set by the container runtime itself).",
+    "$comment": "Allowlist only; the parent environment is never inherited, since every CLI passes it through to the agent's shell. A container's environment is exactly: image (base plus its own; '*' = any value) + run + placeholders[mode][image] + runtime (set by the container runtime itself). proxy_injected uses placeholder credentials and requires the CA bundle mount. In the native modes the bundle is optional; omit all three CA variables when it is not mounted. token_in_sandbox_exception allows the native Claude token only in sandbox-claude.",
     "image": {
       "sandbox-agy": {
         "AGY_CLI_DISABLE_AUTO_UPDATE": "true"
@@ -89,6 +89,12 @@
         "sandbox-base": [],
         "sandbox-agy": [],
         "sandbox-claude": [],
+        "sandbox-codex": []
+      },
+      "token_in_sandbox_exception": {
+        "sandbox-base": [],
+        "sandbox-agy": [],
+        "sandbox-claude": ["CLAUDE_CODE_OAUTH_TOKEN"],
         "sandbox-codex": []
       },
       "proxy_injected": {
@@ -148,7 +154,7 @@
     "readOnly": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"]
   },
   "exceptions": {
-    "$comment": "Per-image changes to everything above; every other image runs the profile unchanged. seccompNarrow replaces the arguments of the one base rule equal to names and from with to; the other entries loosen. Only sandbox-agy has any (owner decision; ADR-0015 v2): agy's own terminal sandbox is that image's credential boundary, so it must start, and its wrapper (sandbox-agy/agy) checks with the kernel that it can before agy starts, and stops agy when a process runs outside it. Each entry is the least found by measurement (each syscall, flag and path dropped in turn) and says why it is needed. images/test/sandbox.test.ts pins this list exactly.",
+    "$comment": "Per-image changes to everything above; every other image runs the profile unchanged. seccompNarrow replaces the arguments of the one base rule equal to names and from with to; the other entries loosen. Only sandbox-agy has any (owner decision; ADR-0015 v2): agy's own terminal sandbox is that image's credential boundary, so it must start, and its wrapper (sandbox-agy/agy) checks with the kernel that it can before agy starts, and stops agy when a process runs outside it. Each entry is the least found by measurement (each syscall, flag and path dropped in turn) and says why it is needed. profile.schema.json pins the rules and their order.",
     "sandbox-agy": [
       {
         "seccompAllow": {
