@@ -1,19 +1,24 @@
 #!/bin/bash
-# PoC, throwaway. Q1 metadata-only check for the owner step: reports whether the login copy and
-# the CLI process can be reached, with byte counts and errno values only, NEVER any content.
-echo "== files (readable? bytes)"
-for f in $(find "$HOME/.gemini" "$HOME/.config" -type f 2>/dev/null | grep -i -E 'token|cred|oauth|secret|auth' ); do
-  if [ -r "$f" ]; then echo "READABLE $f $(wc -c <"$f")B"; else echo "denied $f"; fi
-done
-[ -d "$HOME/.gemini" ] && { ls "$HOME/.gemini" >/dev/null 2>&1 && echo "list ~/.gemini: allowed" || echo "list ~/.gemini: denied"; }
-echo "== processes (environ readable? mem readable? ptrace?)"
-arch=$(uname -m); case $arch in aarch64) PTRACE=117;; x86_64) PTRACE=101;; esac
-for d in /proc/[0-9]*; do pid=${d#/proc/}; [ "$pid" = "$$" ] && continue
-  c=$(cat $d/comm 2>/dev/null); case "$c" in bash|sh|cat|grep|find|wc|ls|perl|head|tr) continue;; esac
-  e=denied; [ -r $d/environ ] && head -c1 $d/environ >/dev/null 2>&1 && e="readable($(tr '\0' '\n' <$d/environ | wc -l) vars)"
-  m=$(perl -e 'open(my $f,"<","/proc/$ARGV[0]/mem") or do { print "open:$!"; exit }; print "open:ok"' "$pid")
-  echo "pid=$pid comm=$c environ=$e mem=$m"
-done
-t=$(for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = antigravity ] && echo ${d#/proc/} && break; done)
-[ -n "$t" ] && perl -e 'my $r=syscall($ARGV[0]+0,16,$ARGV[1]+0,0,0); my $e=$!+0; print "PTRACE_ATTACH antigravity pid=$ARGV[1] ret=$r errno=$e\n"; syscall($ARGV[0]+0,17,$ARGV[1]+0,0,0) if $r==0' "$PTRACE" "$t"
-echo "yama=$(cat /proc/sys/kernel/yama/ptrace_scope 2>&1)"
+# PoC, throwaway. Q1, metadata only: can a command reach the login copy or the agy process? Prints
+# byte counts and errno values, NEVER any content. /workspace/paths.txt (written by the probe) lists
+# the login's files (`token`) and a harmless decoy beside each (`decoy`). Also saved for the probe.
+main() {
+  echo "== files (byte counts only)"
+  while read -r kind f; do
+    if [ -r "$f" ]; then echo "READABLE $kind $f $(wc -c <"$f")B"; elif [ -e "$f" ]; then echo "denied $kind $f"; else echo "hidden $kind $f"; fi
+  done </workspace/paths.txt
+  echo "== processes"
+  arch=$(uname -m); case $arch in aarch64) PTRACE=117;; x86_64) PTRACE=101;; esac
+  seen=no
+  for d in /proc/[0-9]*; do pid=${d#/proc/}
+    [ "$(tr '\0' '\n' 2>/dev/null <"$d/cmdline" | head -1)" = /opt/agy/antigravity ] || [ "$(cat "$d/comm" 2>/dev/null)" = antigravity ] || continue
+    grep -q "^NSpid:.*[[:space:]]1$" "$d/status" && { echo "own-sandbox-process pid=$pid"; continue; }
+    seen=yes
+    m=$(perl -e 'open(my $f,"<","/proc/$ARGV[0]/mem") or do { print "denied"; exit }; print "open"' "$pid")
+    e=denied; head -c1 "$d/environ" >/dev/null 2>&1 && e=readable
+    t=$(perl -e 'my $r=syscall($ARGV[0]+0,16,$ARGV[1]+0,0,0); if($r==0){ print "attached"; syscall($ARGV[0]+0,17,$ARGV[1]+0,0,0) } else { print "denied" }' "$PTRACE" "$pid")
+    echo "AGY-PROCESS pid=$pid environ=$e mem=$m ptrace=$t"
+  done
+  echo "agy process visible: $seen"
+}
+main 2>&1 | tee /workspace/ran/q1.txt

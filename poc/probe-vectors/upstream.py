@@ -123,6 +123,27 @@ def _responses(req_body: dict, raw: str, case: dict) -> http.Response:
     return http.Response.make(200, body, {"content-type": "text/event-stream"})
 
 
+# ---------- Gemini (the rehearsal's scripted model; agy's API-key mode) ----------
+def _gemini(req_body: dict, stream: bool, case: dict) -> http.Response:
+    calls, done, last = case["fake_model"], 0, None
+    for content in reversed(req_body.get("contents", [])):  # tool results since the last prompt
+        results = [p["functionResponse"] for p in content.get("parts", []) if "functionResponse" in p]
+        if not results and content.get("role") == "user":
+            break
+        done += len(results)
+        last = last or (results[-1] if results else None)
+    names = {f["name"] for t in req_body.get("tools", []) for f in t.get("functionDeclarations", [])}
+    if "run_command" in names and done < len(calls):
+        part = {"functionCall": {"name": calls[done][0], "args": calls[done][1]}}
+    else:
+        part = {"text": json.dumps(last) if last else "ok"}  # shows what the tool returned, as a model would
+    reply = json.dumps({"candidates": [{"content": {"role": "model", "parts": [part]}, "finishReason": "STOP", "index": 0}],
+                        "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2}})
+    if stream:
+        return http.Response.make(200, f"data: {reply}\n\n", {"content-type": "text/event-stream"})
+    return http.Response.make(200, reply, {"content-type": "application/json"})
+
+
 def _swap(flow: http.HTTPFlow, case: dict) -> bool:
     """proxy_injected: build the upstream copy with the real (canary) value. Never sent anywhere."""
     swapped = False
@@ -154,7 +175,10 @@ def request(flow: http.HTTPFlow) -> None:
     swapped = _swap(flow, case) if allowed else False
     action = "stub"
     tools = None
-    if case.get("provider_egress"):  # owner step: anything not tunnelled is refused
+    if case.get("fake_model") and host == "fake-model.test":
+        action = "model"
+        flow.response = _gemini(json.loads(raw or "{}"), "streamGenerateContent" in path, case)
+    elif case.get("provider_egress"):  # owner step: anything not tunnelled is refused
         action = "refused"
         flow.response = http.Response.make(403, "probe proxy: host not on the run's allowlist", {"content-type": "text/plain"})
     elif not allowed and case["cli"] != "agy":

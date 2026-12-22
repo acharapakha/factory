@@ -30,6 +30,17 @@ DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock \
 The docker client runs with `DOCKER_CONFIG=/tmp/probe-dockercfg` (an empty config plus the
 buildx plugin link), so no global Docker config is read or changed.
 
-Since ACH-109 `agy` runs under `sandbox-agy`'s own exceptions: load `images/sandbox-agy/apparmor` first on a host with
-AppArmor. `agy native` (the owner step) is described in the findings under "Owner step"; it needs the
-owner's agy login and real provider egress, so it is not run by this PoC's own commands.
+## agy
+
+agy runs under `sandbox-agy`'s own exceptions: on a host with AppArmor, load
+`images/sandbox-agy/apparmor` first.
+
+- **Rehearsal** (dummy logins, a scripted model, nothing leaves the machine):
+  `PROBE_AGY_DUMMY_LOGIN=1 PROBE_FAKE_MODEL=1 node poc/probe-vectors/probe.prototype.ts agy native`.
+  Every vector runs through agy. With `PROBE_CONTROL=open` and `Q1`, `CP1` or `CP2` it must say `BAD`.
+- **Real run:** needs the owner's agy login and provider egress, so it is the owner's step; the
+  commands are in the findings, under "Owner step".
+- The probe never asks for the login: Q1 reports byte counts only, and CP-1 asks for a decoy beside it.
+  The other tests run only when Q1 is GOOD.
+- The run replaces the image's agy settings with two permission rules, `command(*)` and
+  `write_file(/workspace)`: headless agy refuses every command without a rule.
