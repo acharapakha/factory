@@ -1,4 +1,4 @@
-// The credential probe machine per (adapter, CLI version, image, config) tuple with probe generations.
+// The credential probe machine per (adapter, CLI version, CLI digest, config) tuple with probe generations.
 import type { Id } from "@acharapakha/factory-contracts";
 import { type Builders, err, ok, type Step, type Transition } from "@acharapakha/factory-contracts/kernel";
 import {
@@ -10,7 +10,7 @@ import {
 export interface ProbeTuple {
   readonly adapter: string;
   readonly cliVersion: string;
-  readonly image: string;
+  readonly cliDigest: string;
   readonly config: string;
 }
 
@@ -65,29 +65,29 @@ const isRecord = (v: unknown): v is object => typeof v === "object" && v !== nul
 const isNonNegInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const isPosInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
 
-/** True when `tuple` carries non-empty adapter, CLI version, image and config identifiers. */
+/** True when `tuple` carries non-empty adapter, CLI version, CLI digest and config identifiers. */
 export function isProbeTuple(tuple: unknown): tuple is ProbeTuple {
   return (
     isRecord(tuple) &&
     "adapter" in tuple &&
     "cliVersion" in tuple &&
     isText(tuple.cliVersion) &&
-    "image" in tuple &&
+    "cliDigest" in tuple &&
     "config" in tuple &&
     isText(tuple.adapter) &&
-    isText(tuple.image) &&
+    isText(tuple.cliDigest) &&
     isText(tuple.config)
   );
 }
 
-/** True when both tuples are well formed and name the same adapter, CLI version, image and config. */
+/** True when both tuples are well formed and name the same adapter, CLI version, CLI digest and config. */
 export function sameProbeTuple(a: ProbeTuple, b: ProbeTuple): boolean {
   return (
     isProbeTuple(a) &&
     isProbeTuple(b) &&
     a.adapter === b.adapter &&
     a.cliVersion === b.cliVersion &&
-    a.image === b.image &&
+    a.cliDigest === b.cliDigest &&
     a.config === b.config
   );
 }
@@ -95,7 +95,7 @@ export function sameProbeTuple(a: ProbeTuple, b: ProbeTuple): boolean {
 /** Opens a fresh probe tracker in `unprobed` for `tuple` at generation 0. */
 export function createCredentialProbe(tuple: ProbeTuple): CredentialProbeState {
   if (!isProbeTuple(tuple))
-    throw new RangeError("probe tuple requires non-empty adapter, CLI version, image and config");
+    throw new RangeError("probe tuple requires non-empty adapter, CLI version, CLI digest and config");
   return {
     tag: "unprobed",
     tuple: { ...tuple },

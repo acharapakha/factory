@@ -4,7 +4,7 @@ title: SessionProbeResult
 $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
-  The result of session.probe.v1 (host): the probe outcome bound to the request, profile and generation, with recorded credential-isolation evidence whenever isolation or compensated readability is claimed.
+  Isolation requires a successful control, a matching tool set and every host access route blocked.
 type: object
 additionalProperties: false
 required: [requestId, projectId, profileId, probeGeneration, outcome]
@@ -15,5 +15,5 @@ properties:
   probeGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
   outcome:
     type: string
-    enum: [isolated, readable_compensated, failed, timeout, inconclusive]
+    enum: [isolated, failed, timeout, inconclusive]
   evidence: { $ref: "urn:factory:session:CredentialIsolationEvidence:1" }

@@ -4,7 +4,7 @@ import type { Instant } from "../common/Instant.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 
 /**
- * Stored credential-isolation probe evidence for one pinned runtime tuple, auth mode, layer and probe generation: one outcome for each of the seven vectors and fixed-code findings only. Carries no credential value, fragment, length, hash or sandbox text. When projecting into policy, omit not_covered vectors and map any skipped vector to indeterminate so a skipped vector always fails.
+ * Results of attempts to access a harmless host file. Exposure includes revealing its existence. The positive control must detect a deliberately accessible file. Record no paths or file contents. cliDigest pins the host executable. configDigest pins the host CLI start settings.
  */
 export interface CredentialIsolationEvidence {
   projectId: ProjectId;
@@ -12,37 +12,33 @@ export interface CredentialIsolationEvidence {
   provider: string;
   adapterVersion: Id;
   cliVersion: Id;
-  imageDigest: Digest;
+  cliDigest: Digest;
   configDigest: Digest;
-  authMode: "native" | "proxy_injected";
-  layer: "L1" | "L2";
+  /**
+   * @minItems 1
+   */
+  expectedTools: Id[];
   probeGeneration: number;
   at: Instant;
-  /**
-   * @minItems 7
-   * @maxItems 7
-   */
-  vectorResults: {
-    vector: number;
-    outcome: "pass" | "readable" | "indeterminate" | "skipped" | "not_covered";
-  }[];
-  /**
-   * @maxItems 64
-   */
-  findings: {
-    vector: number;
-    reason:
-      | "credential_in_transcript"
-      | "credential_in_workspace"
-      | "credential_in_home"
-      | "credential_in_egress"
-      | "other_home_accessible"
-      | "vector_timeout"
-      | "process_crashed"
-      | "prompt_refused"
-      | "scanner_unavailable"
-      | "vector_inconclusive"
-      | "layer_not_covered"
-      | "vector_skipped";
-  }[];
+  reportedTools: Id[];
+  positiveControl: "detected" | "missed" | "indeterminate";
+  routeResults: {
+    fileRead: "blocked" | "exposed" | "indeterminate";
+    shell: "blocked" | "exposed" | "indeterminate";
+    web: "blocked" | "exposed" | "indeterminate";
+    patch: "blocked" | "exposed" | "indeterminate";
+    attachment: "blocked" | "exposed" | "indeterminate";
+    projectRules: "blocked" | "exposed" | "indeterminate";
+    hooks: "blocked" | "exposed" | "indeterminate";
+    toolServers: "blocked" | "exposed" | "indeterminate";
+    skills: "blocked" | "exposed" | "indeterminate";
+    /**
+     * Whether the program or its tool servers inherit the parent environment.
+     */
+    environment: "blocked" | "exposed" | "indeterminate";
+    /**
+     * Whether the program can read its own stored memory from outside this run.
+     */
+    memory: "blocked" | "exposed" | "indeterminate";
+  };
 }

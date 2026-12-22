@@ -452,13 +452,12 @@ export function openStandIn(
     fence: { run: "run-1", attempt: "attempt-1", generation: 1 },
     assembly: "assembly-1",
     workspace: { kind: "none" },
-    harnessHome: "/home/agent",
+    runDir: "/private/run-1",
     gatewayUrl: "http://gateway.invalid/mcp",
-    rulesPath: "/rules",
-    skillsPath: "/skills",
+    prompt: "Work in /workspace.",
+    workspaceToolsUrl: "http://127.0.0.1:8081/mcp",
     profile: { model: "model-a", effort: "medium" },
     ceiling: "ceiling-1",
-    labels,
   };
   const input: TurnInput<StandInValues> = {
     sequence: 1,

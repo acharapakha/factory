@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import type { RunCommandSignal, TurnExecution } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
-import { at, completion, exhausted, fixture, Lab, projectId, selected } from "./harness.ts";
+import { at, completion, exhausted, fixture, Lab, projectId, selected, turnContentDigest } from "./harness.ts";
 
 const lab = new Lab();
 before(() => lab.open());
@@ -17,6 +17,7 @@ function keepWorking(f: Fixture, turnOutcome: "continue" | "approval_requested" 
   f.fakes["session.readTurn.v1"] = async (i) => ({
     ...i,
     turnOutcome,
+    ...(turnOutcome === "approval_requested" ? { approvalId: "approval-1" } : {}),
     askIds: [],
     failureObservations: [],
     checkIns: [],
@@ -37,6 +38,7 @@ test("runs on the granted host and returns the committed result", async () => {
   for (const activity of scheduled ?? []) {
     if (activity.taskQueue?.name === "run.host") assert.equal(Number(activity.scheduleToStartTimeout?.seconds), 60);
   }
+  assert.equal(f.executions[0]?.turnContentDigest, turnContentDigest);
   assert.equal(f.commits[0]?.journalRef, "journal");
 });
 
@@ -632,6 +634,7 @@ test("a changed objective fails closed and returns the slot", async () => {
     variant: "objective_only",
     batchId,
     objectiveRef: "other",
+    turnContentDigest,
     possiblySeen: false,
     stripped: false,
     refused: [],
@@ -715,6 +718,7 @@ function winner(f: Fixture, outcome: "continue" | "approval_requested" | "waitin
     checkIns: [],
     failureObservations: [],
     turnOutcome: i.checkpointId === "winner" ? outcome : "result",
+    ...(i.checkpointId === "winner" && outcome === "approval_requested" ? { approvalId: "approval-1" } : {}),
     askIds: i.checkpointId === "winner" && outcome === "waiting_for" ? ["ask"] : [],
     ...(i.logicalTurn.logicalTurnSeq > 1 ? { resultRef: "result" } : {}),
   });

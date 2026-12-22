@@ -925,6 +925,12 @@
       "major": 1,
       "digest": "sha256:211ade4101b072a418db2c167a0ad4b657d9256b57963c54bc75c96123b7d79e"
     },
+    "urn:factory:intake:SubmitIntake:1": {
+      "family": "intake",
+      "name": "SubmitIntake",
+      "major": 1,
+      "digest": "sha256:94ab1ef67fbb7588fc2c39c3967c2dd2aa2c70cd5c20a3a8410976859514bd4a"
+    },
     "urn:factory:inventory:ContractConsumer:1": {
       "family": "inventory",
       "name": "ContractConsumer",
@@ -1013,7 +1019,7 @@
       "family": "messaging",
       "name": "PresentationDisposition",
       "major": 1,
-      "digest": "sha256:f44f49ba0288cc3cf7f5465d03dc9c5f354da36495f91ddb002e4d39d10ec6b6"
+      "digest": "sha256:f0f0b8c0306ac9d304cd7e64760e987082600802bd4859039224f80eb3cd7ae2"
     },
     "urn:factory:messaging:PresentationRequest:1": {
       "family": "messaging",
@@ -1313,7 +1319,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:87d801a97aac014d226504a5948d55e6db543c249b222cbef8ef73d29cb42939"
+      "digest": "sha256:6b166c4baf163b3b2d4089fd640caeb17a246714b0e3848480bac3302bfed680"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -1991,7 +1997,7 @@
       "family": "session",
       "name": "AssemblyReceipt",
       "major": 1,
-      "digest": "sha256:19451207e2b1c9a679214be87ce293bb7197c154419bd2aa728ec5f0a381b391"
+      "digest": "sha256:38b065e0e967731220732da2f8cf0b99e342ffee57349b4acc4ac5a2816f32e4"
     },
     "urn:factory:session:AssemblyRefusal:1": {
       "family": "session",
@@ -2027,13 +2033,13 @@
       "family": "session",
       "name": "CommittedTurn",
       "major": 1,
-      "digest": "sha256:af04f42409bc858d0fcebb7f45f1df040d4090ecbad97488313a6c568ce82591"
+      "digest": "sha256:a5df0fd3b087efde4f053faf4621647505f19817cec275334c0c8135cb09141b"
     },
     "urn:factory:session:CredentialIsolationEvidence:1": {
       "family": "session",
       "name": "CredentialIsolationEvidence",
       "major": 1,
-      "digest": "sha256:827b9789045879939226e70bb149cd6332fbdcf998aca332f103c7cabfa8449b"
+      "digest": "sha256:47cb013f27c5102dd7ff4f5f72a1b5415c29047c115177e93d000052ea3f9de3"
     },
     "urn:factory:session:FailureObservations:1": {
       "family": "session",
@@ -2059,6 +2065,12 @@
       "major": 1,
       "digest": "sha256:4bffef3745d8205907e08b25fe0bd7e2fed8108f8c424d9788d6779f87593517"
     },
+    "urn:factory:session:LaunchContent:1": {
+      "family": "session",
+      "name": "LaunchContent",
+      "major": 1,
+      "digest": "sha256:033f5a8df8d08e892c96ffe03ca79f7728c250b3b4754d57eedb9d86ce0abd52"
+    },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
       "name": "MailboxWakeup",
@@ -2075,7 +2087,7 @@
       "family": "session",
       "name": "ProvisionDisposition",
       "major": 1,
-      "digest": "sha256:8f695bdf0f4d5195c42b91ac10748c82f09fe593ba1d8c96e0bfbe6358e58da4"
+      "digest": "sha256:7f16c69a5091fec7b144a2f693b1be529bfd3deaaa168afdcde68a3148ffa512"
     },
     "urn:factory:session:QuotaPollRequest:1": {
       "family": "session",
@@ -2125,17 +2137,23 @@
       "major": 1,
       "digest": "sha256:f02e9932ab061d835ae41dbf0bccc6982dde449ba2d9533c60cdae08b58f36b6"
     },
+    "urn:factory:session:SessionApprovalResolved:1": {
+      "family": "session",
+      "name": "SessionApprovalResolved",
+      "major": 1,
+      "digest": "sha256:54b09adea72040ec75dab5fcbef2dfb81f42c44a8950c5979e26d493673e033e"
+    },
     "urn:factory:session:SessionProbeRequest:1": {
       "family": "session",
       "name": "SessionProbeRequest",
       "major": 1,
-      "digest": "sha256:91de7f6efad5e31e6a092a0139c33c873be9c74d1d6baa893adcb270e457d64e"
+      "digest": "sha256:10b67d7f167da5cff79bd9c67f1db0719fafe364698cb576c0fd46881dd1f798"
     },
     "urn:factory:session:SessionProbeResult:1": {
       "family": "session",
       "name": "SessionProbeResult",
       "major": 1,
-      "digest": "sha256:4a51ff72e586fe7139b49f8d4248372bd206462e252d5fc957f0827636f0ad30"
+      "digest": "sha256:77a8b327010219fed8b0412c9195a8deefbe79c6edf96a1f11cf69ca8a8698a8"
     },
     "urn:factory:session:SpawnResolvedSignal:1": {
       "family": "session",
@@ -2179,11 +2197,17 @@
       "major": 1,
       "digest": "sha256:37c7d49671b9fde56f3e2f30e356181c571fcfb22ef6d093faa8f9e02d80cd08"
     },
+    "urn:factory:session:TurnContent:1": {
+      "family": "session",
+      "name": "TurnContent",
+      "major": 1,
+      "digest": "sha256:859ac7a24c71bf90bd5e1e8d6a04271ccd87d635feb62f47391f80c6d68d9ec3"
+    },
     "urn:factory:session:TurnExecution:1": {
       "family": "session",
       "name": "TurnExecution",
       "major": 1,
-      "digest": "sha256:5295cff9ca96e4df865e1868c91d0bee098209a7f1ad5fe89616a63abccd5c26"
+      "digest": "sha256:709e5651950f7ca8cecaf418f0814ebe6d7f212177b3577b350590534c005133"
     },
     "urn:factory:session:TurnExecutionResult:1": {
       "family": "session",
@@ -3472,7 +3496,7 @@
       "inputDigest": "sha256:5f38b48eefbab84aee24270b934c18df8f8f1725046ffd49ab0dac94fefc0c48",
       "output": ["urn:factory:messaging:PresentationDisposition:1"],
       "outputDigests": {
-        "urn:factory:messaging:PresentationDisposition:1": "sha256:f44f49ba0288cc3cf7f5465d03dc9c5f354da36495f91ddb002e4d39d10ec6b6"
+        "urn:factory:messaging:PresentationDisposition:1": "sha256:f0f0b8c0306ac9d304cd7e64760e987082600802bd4859039224f80eb3cd7ae2"
       },
       "identity": "fenceAndBatchId",
       "authority": "activeAttempt",
@@ -4666,6 +4690,23 @@
       "version": "1.0.0"
     },
     {
+      "id": "session.approvalResolved.v1",
+      "kind": "signal",
+      "owner": "session",
+      "callers": ["humanDesk.dispatcher"],
+      "receivers": ["session.RunWorkflow"],
+      "input": "urn:factory:session:SessionApprovalResolved:1",
+      "inputDigest": "sha256:54b09adea72040ec75dab5fcbef2dfb81f42c44a8950c5979e26d493673e033e",
+      "output": [],
+      "outputDigests": {},
+      "identity": "operationKey",
+      "authority": "authenticatedDispatcher",
+      "evidence": ["ApprovalResolved"],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "session.bindRunToken.v1",
       "kind": "activity",
       "execution": "control",
@@ -4808,10 +4849,10 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:SessionProbeRequest:1",
-      "inputDigest": "sha256:91de7f6efad5e31e6a092a0139c33c873be9c74d1d6baa893adcb270e457d64e",
+      "inputDigest": "sha256:10b67d7f167da5cff79bd9c67f1db0719fafe364698cb576c0fd46881dd1f798",
       "output": ["urn:factory:session:SessionProbeResult:1"],
       "outputDigests": {
-        "urn:factory:session:SessionProbeResult:1": "sha256:4a51ff72e586fe7139b49f8d4248372bd206462e252d5fc957f0827636f0ad30"
+        "urn:factory:session:SessionProbeResult:1": "sha256:77a8b327010219fed8b0412c9195a8deefbe79c6edf96a1f11cf69ca8a8698a8"
       },
       "identity": "requestIdentity",
       "authority": "workflowControl",
@@ -4828,10 +4869,10 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:AssemblyReceipt:1",
-      "inputDigest": "sha256:19451207e2b1c9a679214be87ce293bb7197c154419bd2aa728ec5f0a381b391",
+      "inputDigest": "sha256:38b065e0e967731220732da2f8cf0b99e342ffee57349b4acc4ac5a2816f32e4",
       "output": ["urn:factory:session:ProvisionDisposition:1"],
       "outputDigests": {
-        "urn:factory:session:ProvisionDisposition:1": "sha256:8f695bdf0f4d5195c42b91ac10748c82f09fe593ba1d8c96e0bfbe6358e58da4"
+        "urn:factory:session:ProvisionDisposition:1": "sha256:7f16c69a5091fec7b144a2f693b1be529bfd3deaaa168afdcde68a3148ffa512"
       },
       "identity": "fence",
       "authority": "activeAttempt",
@@ -4877,7 +4918,7 @@
       "inputDigest": "sha256:e58e9425eda4459062d43c827ae8efc9275dc7c98686ee3ee1b3a5e20234cdd1",
       "output": ["urn:factory:session:CommittedTurn:1"],
       "outputDigests": {
-        "urn:factory:session:CommittedTurn:1": "sha256:af04f42409bc858d0fcebb7f45f1df040d4090ecbad97488313a6c568ce82591"
+        "urn:factory:session:CommittedTurn:1": "sha256:a5df0fd3b087efde4f053faf4621647505f19817cec275334c0c8135cb09141b"
       },
       "identity": "none",
       "authority": "workflowControl",
@@ -4897,7 +4938,7 @@
       "inputDigest": "sha256:37c3e2fe59f76aee29b36416ed659c1e408af3074ffca4bf66bbc48c180d0015",
       "output": ["urn:factory:session:AssemblyReceipt:1", "urn:factory:session:AssemblyRefusal:1"],
       "outputDigests": {
-        "urn:factory:session:AssemblyReceipt:1": "sha256:19451207e2b1c9a679214be87ce293bb7197c154419bd2aa728ec5f0a381b391",
+        "urn:factory:session:AssemblyReceipt:1": "sha256:38b065e0e967731220732da2f8cf0b99e342ffee57349b4acc4ac5a2816f32e4",
         "urn:factory:session:AssemblyRefusal:1": "sha256:31c345027b6e6f73eabbe4b910e000e32e4984c06885be84d3bd225846b395d0"
       },
       "identity": "fence",
@@ -4995,7 +5036,7 @@
       "callers": ["session.RunWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:TurnExecution:1",
-      "inputDigest": "sha256:5295cff9ca96e4df865e1868c91d0bee098209a7f1ad5fe89616a63abccd5c26",
+      "inputDigest": "sha256:709e5651950f7ca8cecaf418f0814ebe6d7f212177b3577b350590534c005133",
       "output": ["urn:factory:session:TurnExecutionResult:1"],
       "outputDigests": {
         "urn:factory:session:TurnExecutionResult:1": "sha256:f601f37ca290d80c7ba900923b64b92bcb2e8bdf955671973634c2e07ff68bd6"
@@ -6763,6 +6804,32 @@
       "resultDigest": "sha256:3d119e41d635342f975bde3e7395dc825d01825d2d339376f011917929f5fe9e"
     },
     {
+      "operationId": "SubmitIntake",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/intakes",
+      "actors": ["owner", "bound_source_connector"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "unroutable",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:intake:SubmitIntake:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "inputDigest": "sha256:94ab1ef67fbb7588fc2c39c3967c2dd2aa2c70cd5c20a3a8410976859514bd4a",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
       "operationId": "SubmitSteer",
       "method": "POST",
       "path": "/v1/projects/{projectId}/work/{id}/commands/steer",
@@ -7074,9 +7141,7 @@
     "partial-disposition",
     "plan-graph",
     "probe-evidence-bound",
-    "probe-findings-consistent",
     "probe-outcome-consistent",
-    "probe-vectors-complete",
     "problem-consistent",
     "proposal-approval",
     "publication-mapping-bound",
@@ -7121,6 +7186,7 @@
     "tool-privileged",
     "transcript-expiry",
     "turn-adoption",
+    "turn-approval",
     "turn-journal",
     "turn-result",
     "turn-wait",

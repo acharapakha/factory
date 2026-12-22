@@ -3,7 +3,14 @@
 
 import { createHash } from "node:crypto";
 import { PACK_SETS } from "../documents/pack-sets.ts";
-import type { PackManifest, WorkTypePackEntry } from "../generated/index.ts";
+import type {
+  AssemblyReceipt,
+  LaunchContent,
+  PackManifest,
+  TurnContent,
+  TurnExecution,
+  WorkTypePackEntry,
+} from "../generated/index.ts";
 import type { CommandReceiptKey } from "../generated/types/commands/CommandReceiptKey.ts";
 import type { AssignmentId } from "../generated/types/common/AssignmentId.ts";
 import type { AttemptId } from "../generated/types/common/AttemptId.ts";
@@ -27,6 +34,7 @@ import {
 } from "../generated/validators/common.js";
 import { validatePackManifest, validateWorkTypePackEntry } from "../generated/validators/packs.js";
 import { validateApprovalScope, validateApprovalStepScope } from "../generated/validators/security.js";
+import { validateLaunchContent, validateTurnContent } from "../generated/validators/session.js";
 import { canonicalJson, type JsonValue, plainJson, sortSet } from "./canonical.ts";
 import { checkRules } from "./rules.ts";
 import { declaredFiles, type PackFile } from "./rules-pack.ts";
@@ -50,6 +58,36 @@ export function digestBytes(bytes: Uint8Array): Digest {
 /** The digest of a JSON value: SHA-256 over the UTF-8 bytes of its canonical form. */
 export function digest(value: JsonValue): Digest {
   return digestBytes(Buffer.from(canonicalJson(value), "utf8"));
+}
+
+function contentSnapshot(content: unknown): JsonValue | undefined {
+  try {
+    return plainJson(content);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Return only the copy verified against the authenticated receipt. */
+export function verifyLaunchContent(receipt: AssemblyReceipt, content: unknown): LaunchContent | undefined {
+  const snapshot = contentSnapshot(content);
+  return validateLaunchContent(snapshot) &&
+    checkRules(snapshot, { schemaId: "urn:factory:session:LaunchContent:1" }).length === 0 &&
+    digest(snapshot) === receipt.launchContentDigest
+    ? snapshot
+    : undefined;
+}
+
+/** Check the final presentation, including message order, before passing text to the runtime. */
+export function verifyTurnContent(execution: TurnExecution, content: unknown): TurnContent | undefined {
+  const snapshot = contentSnapshot(content);
+  return validateTurnContent(snapshot) &&
+    checkRules(snapshot, { schemaId: "urn:factory:session:TurnContent:1" }).length === 0 &&
+    snapshot.messages.length === execution.deliveryIds.length &&
+    snapshot.messages.every((message, index) => message.deliveryId === execution.deliveryIds[index]) &&
+    digest(snapshot) === execution.turnContentDigest
+    ? snapshot
+    : undefined;
 }
 
 // --- stepScopeDigest: the one implementation of the approval step-scope digest rule ---------

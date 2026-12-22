@@ -18,10 +18,10 @@ const initial = createProviderHealth("provider", "host");
 const subject = { provider: "provider", machineId: "host" };
 const a = {
   ...subject,
-  tuple: { adapter: "adapter", cliVersion: "1", image: "A", config: "settings" },
+  tuple: { adapter: "adapter", cliVersion: "1", cliDigest: "A", config: "settings" },
   registrationGeneration: 1,
 } as const;
-const b = { ...subject, tuple: { ...a.tuple, image: "B" }, registrationGeneration: 2 } as const;
+const b = { ...subject, tuple: { ...a.tuple, cliDigest: "B" }, registrationGeneration: 2 } as const;
 type Registration = typeof subject & { tuple: typeof a.tuple | typeof b.tuple; registrationGeneration: number };
 const register = (r: Registration, probeGeneration = r.registrationGeneration) =>
   ({ type: "adapter_registered", ...r, probeGeneration }) as const;
@@ -278,7 +278,7 @@ test("a self-test and eligible probe suffice when nothing is open", () => {
   assert.equal(run(...replacement, credentials(b, 2), selfTest(b)).state.tag, "healthy");
 });
 
-test("each drift survives replacement until its own evaluation passes on the current image", () => {
+test("each drift survives replacement until its own evaluation passes on the current tuple", () => {
   const replacement = [registered, pass(a), drift, { ...drift, incidentId: "other" }, register(b)];
   assert.equal(run(...replacement).state.tag, "unverified");
   const verified = [...replacement, pass(b), evaluate];
@@ -599,7 +599,7 @@ test("the incident after a failed ramp still withdraws selection", () => {
 
 test("current registration conflicts cannot disappear from a batch", () => {
   const state = run(...healthy).state;
-  for (const change of [{ cliVersion: "2" }, { image: "B" }, { config: "other" }, { adapter: "other" }]) {
+  for (const change of [{ cliVersion: "2" }, { cliDigest: "B" }, { config: "other" }, { adapter: "other" }]) {
     const tuple = { ...a.tuple, ...change };
     for (const event of [incompatible, fail(1), { ...fail(1), type: "image_promoted_probe_failed" }] as const) {
       const conflict = { ...event, tuple };

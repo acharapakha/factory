@@ -8,9 +8,10 @@ description: >-
   Changed input for that turn and fence conflicts. Never relaunch on uncertain dispatch. After native
   adoption, the new fence starts a new invocation on the same batch, with possiblySeen set when prior
   disclosure is possible. Reject superseded fences.
+  Verify the canonical digest of TurnContent before use.
 type: object
 additionalProperties: false
-required: [logicalTurn, fence, batchId, objectiveRef, deliveryIds, possiblySeen]
+required: [logicalTurn, fence, batchId, objectiveRef, deliveryIds, turnContentDigest, possiblySeen]
 properties:
   logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
   fence: { $ref: "urn:factory:common:Fence:1" }
@@ -21,5 +22,6 @@ properties:
     type: array
     uniqueItems: true
     items: { $ref: "urn:factory:common:Id:1" }
+  turnContentDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
   possiblySeen: { type: boolean }
   abandonedStagedRequests: { type: array, items: { $ref: "urn:factory:common:RequestIdentity:1" } }

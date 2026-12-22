@@ -1,0 +1,11 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "assignmentId": "asg-1",
+    "runId": "run-1",
+    "approvalId": "approval-1",
+    "state": "approved",
+    "voidCause": "revoked"
+  },
+  "rejectedBy": "approval-void-cause"
+}

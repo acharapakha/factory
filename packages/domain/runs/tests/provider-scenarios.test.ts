@@ -37,8 +37,18 @@ const PROFILES: Readonly<Record<string, ModelProfile>> = {
   "codex-deep": { provider: "codex", model: "m-b", effort: "high", modelClass: "deep" },
 };
 
-const TUPLE_1: ProbeTuple = { cliVersion: "1", adapter: "claude@1.0.0", image: "sha256:img-1", config: "sha256:cfg-1" };
-const TUPLE_2: ProbeTuple = { cliVersion: "1", adapter: "claude@1.0.1", image: "sha256:img-2", config: "sha256:cfg-1" };
+const TUPLE_1: ProbeTuple = {
+  cliVersion: "1",
+  adapter: "claude@1.0.0",
+  cliDigest: "sha256:cli-1",
+  config: "sha256:cfg-1",
+};
+const TUPLE_2: ProbeTuple = {
+  cliVersion: "1",
+  adapter: "claude@1.0.1",
+  cliDigest: "sha256:cli-2",
+  config: "sha256:cfg-1",
+};
 const subject = { provider: "claude", machineId: "host-1" };
 const first = { ...subject, tuple: TUPLE_1, registrationGeneration: 1 };
 const secondImage = { ...subject, tuple: TUPLE_2, registrationGeneration: 2 };

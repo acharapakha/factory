@@ -1,12 +1,17 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { parseArgs } from "node:util";
+import { InputCancelled, NoTerminal } from "./input-errors.ts";
 import { refusalMessage } from "./refusal-message.ts";
 
 export { commandVerb, createCommands, environmentBinding } from "./commands.ts";
 
 export interface Io {
-  readonly input: Readable & { readonly isTTY?: boolean };
+  readonly input: Readable & {
+    readonly isTTY?: boolean;
+    readonly isRaw?: boolean;
+    setRawMode?(enabled: boolean): void;
+  };
   readonly out: Writable;
   readonly err: Writable;
 }
@@ -44,6 +49,9 @@ export interface Verb {
      * Without a terminal the command ends as wrong usage, reading nothing.
      */
     ask(question: string): Promise<string>;
+    requireHiddenInput(): void;
+    askHidden(question: string): Promise<string>;
+    show(lines: readonly string[]): void;
   }): Promise<Outcome>;
 }
 
@@ -61,9 +69,7 @@ const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/;
 
 /** Option names that would put a credential on the command line, where other processes and shell history see it. */
 const CREDENTIAL =
-  /token|bearer|secret|password|passwd|passphrase|pwd|credential|(api|access|private|auth)[-_]?key|^key$/i;
-
-class NoTerminal extends Error {}
+  /token|bearer|secret|password|passwd|passphrase|pwd|credential|(api|access|private|auth)[-_]?key|^(key|code|otp)$/i;
 
 /** Shows every control and bidirectional code instead of sending it; a block of text keeps its newlines and tabs. */
 function escaped(text: string, block: boolean): string {
@@ -86,6 +92,30 @@ async function ask(io: Io, question: string): Promise<string> {
   } finally {
     // A terminal never ends its input: left open, the command would not exit.
     lines.close();
+  }
+}
+
+function requireHiddenInput(input: Io["input"]): void {
+  if (!input.isTTY || !input.setRawMode) throw new NoTerminal();
+}
+
+async function askHidden(io: Io, question: string): Promise<string> {
+  const { input, err } = io;
+  requireHiddenInput(input);
+  const wasRaw = input.isRaw === true;
+  // readline disables terminal echo and edits the line without an output stream or history.
+  const lines = createInterface({ input, terminal: true, historySize: 0 });
+  const cancel = () => lines.close();
+  lines.on("SIGINT", cancel).on("SIGTSTP", cancel);
+  process.on("SIGINT", cancel).on("SIGTERM", cancel);
+  try {
+    writeLine(err, question);
+    for await (const line of lines) return line;
+    throw new InputCancelled();
+  } finally {
+    lines.close();
+    if (wasRaw) input.setRawMode?.(true);
+    process.off("SIGINT", cancel).off("SIGTERM", cancel);
   }
 }
 
@@ -122,14 +152,15 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
 
     // No message about the command line repeats an argument: a mistyped one may be a secret.
     async run(argv, io) {
+      const { tokens } = parseArgs({ args: [...argv], options: GLOBALS, strict: false, tokens: true });
+      const json = tokens.some((token) => token.kind === "option" && token.name === "json");
       const fail = (status: "refused" | "usage", message: string): number => {
-        writeLine(io.err, `factory: ${message}`);
+        writeLine(io.err, json ? JSON.stringify({ status, message }) : `factory: ${message}`);
         return EXIT[status];
       };
       if (broken !== undefined) return fail("refused", `a command could not be added: ${broken}`);
 
       // The verb is the first argument that is neither a global option nor the value of one.
-      const { tokens } = parseArgs({ args: [...argv], options: GLOBALS, strict: false, tokens: true });
       const at = tokens.find((token) => token.kind === "positional")?.index;
       let verb: Verb | undefined;
       let parsed: ReturnType<typeof parseArgs>;
@@ -152,21 +183,27 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
       const project = typeof values.project === "string" ? values.project : undefined;
       if (project !== undefined && !PROJECT_ID.test(project)) return fail("usage", "--project is not a project ID");
       if (verb === undefined) {
-        writeBlock(values.help === true ? io.out : io.err, help());
+        writeBlock(values.help === true ? io.out : io.err, json ? JSON.stringify({ help: help() }) : help());
         return values.help === true ? EXIT.ok : EXIT.usage;
       }
       if (values.help === true) {
-        writeBlock(io.out, usage(verb));
+        writeBlock(io.out, json ? JSON.stringify({ help: usage(verb) }) : usage(verb));
         return EXIT.ok;
       }
 
-      const json = values.json === true;
+      const prompt = (question: string) => (json ? JSON.stringify({ question }) : question);
       try {
         const outcome = await verb.run({
           args: positionals,
           options: values,
           project,
-          ask: (question) => ask(io, question),
+          ask: (question) => ask(io, prompt(question)),
+          requireHiddenInput: () => requireHiddenInput(io.input),
+          askHidden: (question) => askHidden(io, prompt(question)),
+          show: (lines) => {
+            if (json) return writeLine(io.err, JSON.stringify({ lines }));
+            for (const line of lines) writeLine(io.err, line);
+          },
         });
         switch (outcome.status) {
           case "ok":
@@ -223,9 +260,9 @@ export function createRegistry(): { add(verb: Verb): void; run(argv: readonly st
         return EXIT[outcome.status];
       } catch (error) {
         // Neither the message nor the stack is printed: they may carry private text.
-        return error instanceof NoTerminal
-          ? fail("usage", "this needs an answer typed at a terminal")
-          : fail("refused", "the command failed");
+        if (error instanceof NoTerminal) return fail("usage", "this needs an answer typed at a terminal");
+        if (error instanceof InputCancelled) return fail("usage", "terminal input cancelled");
+        return fail("refused", "the command failed");
       }
     },
   };

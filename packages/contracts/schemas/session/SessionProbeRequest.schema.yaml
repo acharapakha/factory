@@ -4,7 +4,8 @@ title: SessionProbeRequest
 $comment: >-
   lifecycle: draft. The owning feature sets the final fields before it moves to published.
 description: >-
-  The input of session.probe.v1 (host): run the credential-isolation probe for one pinned runtime tuple bound to a profile and probe generation. Carries no credential material and no authority-granting fields.
+  Check the host CLI against the tool set and start settings selected for this profile.
+  cliDigest pins the host executable. configDigest pins the host CLI start settings.
 type: object
 additionalProperties: false
 required:
@@ -15,10 +16,9 @@ required:
     provider,
     adapterVersion,
     cliVersion,
-    imageDigest,
+    cliDigest,
     configDigest,
-    authMode,
-    layer,
+    expectedTools,
     probeGeneration,
     trigger,
   ]
@@ -29,9 +29,13 @@ properties:
   provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
   adapterVersion: { $ref: "urn:factory:common:Id:1" }
   cliVersion: { $ref: "urn:factory:common:Id:1" }
-  imageDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+  cliDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
   configDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
-  authMode: { type: string, enum: [native, proxy_injected] }
-  layer: { type: string, enum: [L1, L2] }
+  expectedTools:
+    type: array
+    minItems: 1
+    uniqueItems: true
+    x-factory-set: true
+    items: { $ref: "urn:factory:common:Id:1" }
   probeGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
   trigger: { type: string, enum: [probe_started, material_change] }

@@ -1,9 +1,36 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { checkRules, validateContract } from "@acharapakha/factory-contracts";
+import { checkRules, validateContract, validateId } from "@acharapakha/factory-contracts";
 import type { HttpOperation } from "@acharapakha/factory-contracts/operations";
 
 type Params = Readonly<Record<string, string>>;
 type Input = { readonly value: unknown };
+
+export interface StepUp {
+  readonly challengeId: string;
+  readonly proof: string;
+}
+
+const CHALLENGE = "factory-challenge-id";
+const PROOF = "factory-step-up";
+
+// The exported route metadata omits the step-up annotation.
+const STEP_UP = new Map<string, "optional" | "required">([
+  ["SubmitApprovalDecision", "optional"],
+  ["VerifySettingsChallenge", "required"],
+  ["VerifyInstanceSettingsChallenge", "required"],
+]);
+
+export function readStepUp(request: IncomingMessage, operation: string): { readonly stepUp?: StepUp } | undefined {
+  const mode = STEP_UP.get(operation);
+  const challenge = request.headersDistinct[CHALLENGE];
+  const proofHeaders = request.headersDistinct[PROOF];
+  if (!challenge && !proofHeaders) return mode === "required" ? undefined : {};
+  if (!mode || challenge?.length !== 1 || proofHeaders?.length !== 1) return;
+  const [challengeId] = challenge;
+  const [proof] = proofHeaders;
+  if (!validateId(challengeId) || proof === undefined || !/^[!-~]+$/.test(proof) || proof.includes(",")) return;
+  return { stepUp: { challengeId, proof } };
+}
 
 const MAX_BODY_BYTES = 64 * 1024;
 const integer = /^-?(?:0|[1-9]\d*)$/;
@@ -120,6 +147,7 @@ export async function readInput(
   request: IncomingMessage,
   response: ServerResponse,
   timeout: number,
+  stepUp: StepUp | undefined,
 ): Promise<Input | undefined> {
   if (claimsCaller(request.headers)) return;
   const { expect, "transfer-encoding": encoding, "content-length": length } = request.headers;
@@ -140,12 +168,22 @@ export async function readInput(
 
   if (expect !== undefined) response.writeContinue();
   const bytes = await readBody(request, timeout);
-  if (!bytes || claimsCaller(request.trailers) || request.trailers.authorization !== undefined) return;
+  if (
+    !bytes ||
+    claimsCaller(request.trailers) ||
+    request.trailers.authorization !== undefined ||
+    request.trailers[CHALLENGE] !== undefined ||
+    request.trailers[PROOF] !== undefined
+  )
+    return;
   let value: unknown;
   try {
     value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
     return;
+  }
+  if (stepUp && route.operationId === "SubmitApprovalDecision") {
+    if (!object(value) || !object(value.payload) || value.payload.decision !== "approve") return;
   }
   return decodeCommand(route.input, value, params);
 }

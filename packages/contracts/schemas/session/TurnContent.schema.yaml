@@ -1,0 +1,22 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:TurnContent:1
+title: TurnContent
+$comment: "lifecycle: draft."
+description: >-
+  Text approved for presentation, pinned by TurnExecution.turnContentDigest. Messages correspond
+  to deliveryIds in order. An objective-only turn has an empty list.
+type: object
+additionalProperties: false
+required: [objective, messages]
+properties:
+  objective: { type: string, minLength: 1 }
+  messages:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [deliveryId, body, labels]
+      properties:
+        deliveryId: { $ref: "urn:factory:common:Id:1" }
+        body: { type: string, minLength: 1 }
+        labels: { $ref: "urn:factory:common:Labels:1" }
