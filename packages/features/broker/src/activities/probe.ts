@@ -4,14 +4,14 @@ import { classifyProbe } from "@acharapakha/factory-domain/effects";
 import type { CodeHostProbeObservation, CodeHostProbeOutcome } from "@acharapakha/factory-ports/code-host";
 import { settleInvocation } from "./authority.ts";
 import { listed } from "./facts.ts";
-import { disposition, move, operation, receipt, required, step } from "./records.ts";
-import type { BrokerDependencies, BrokerOperation, Observation } from "./types.ts";
+import { disposition, move, operation, Refusal, receipt, required, step } from "./records.ts";
+import type { BrokerDependencies, BrokerOperation, BrokerTransaction, Observation } from "./types.ts";
 
 function observe(deps: BrokerDependencies, op: BrokerOperation, stepId: string): Promise<CodeHostProbeOutcome> {
   const snapshot = step(op, stepId);
   const { repo, branch, headRevision, baseBranch, baseRevision, mergeMethod, openPr } = op.source;
   if (!listed(deps, op.source) || snapshot.destination.connectorInstanceId !== deps.connectorInstanceId)
-    throw new Error("repository_not_allowed");
+    throw new Refusal("repository_not_allowed");
   if (snapshot.action === "git_push") return deps.host.probeRef({ repo, branch, expectedSha: headRevision });
   const { digest } = required(snapshot.rendered, "missing_render");
   if (snapshot.action === "merge")
@@ -95,8 +95,20 @@ function wire(
   }
 }
 
-function verify(op: BrokerOperation, observation: Observation) {
+async function verify(tx: BrokerTransaction, op: BrokerOperation, observation: Observation) {
   const { stepId } = observation;
+  const current = receipt(op, stepId);
+  if (current.tag === "verified") return;
+  if (current.tag === "reconciling" && current.invocation === "reserved") {
+    const attempt = required(
+      op.attempts.findLast((a) => a.request.stepId === stepId && a.authorization?.tag === "authorized"),
+      "missing_attempt",
+    );
+    const key = required(attempt.request.approval, "missing_approval");
+    const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
+    settleInvocation(grant, attempt, true);
+  }
+
   move(op, stepId, { type: "probe_present_matching" });
   const action = step(op, stepId).action;
   if (action === "open_pr" || action === "update_pr")
@@ -109,15 +121,16 @@ export function probe(deps: BrokerDependencies, input: StepProbeRequest) {
     const op = operation(tx, input);
     const previous = op.observations.findLast((o) => o.stepId === stepId);
     const state = receipt(op, stepId);
-    if (state.tag === "verified" || state.tag === "needs_owner" || previous?.reconcileAttempt)
-      return required(previous, "no_probe").result;
+    if (state.tag === "verified" || state.tag === "needs_owner") return required(previous, "no_probe").result;
+    if (previous && "variant" in previous.result && previous.result.variant === "present_matching") {
+      if (input.from === "observed") await verify(tx, op, previous);
+      return previous.result;
+    }
     // The writer may have died before recording either success or ambiguity.
     if (state.tag === "dispatching") move(op, stepId, { type: "call_ambiguous" });
     if (receipt(op, stepId).tag === "uncertain") move(op, stepId, { type: "reconcile_started" });
     const current = receipt(op, stepId);
-    if (current.tag !== "observed" && current.tag !== "reconciling") throw new Error("step_not_dispatched");
-    if (input.from === "observed" && current.tag === "reconciling" && current.invocation === "reserved")
-      throw new Error("reconciliation_required");
+    if (current.tag !== "observed" && current.tag !== "reconciling") throw new Refusal("step_not_dispatched");
     const outcome = await observe(deps, op, stepId).catch(() => null);
     const ref = randomUUID();
     const result = outcome
@@ -132,10 +145,8 @@ export function probe(deps: BrokerDependencies, input: StepProbeRequest) {
       { lastDispatchAt: current.lastDispatchAt, observedAt: at },
     );
     if (type === "probe_present_matching") {
-      // A retry can still say observed after an earlier inconclusive reply was lost.
-      if (input.from === "reconciling")
-        observation.reconcileAttempt = current.tag === "reconciling" ? current.missedProbes + 1 : 1;
-      else verify(op, observation);
+      // An observed dispatch can also be a lost reply. Prove and consume it in the same transaction.
+      if (input.from === "observed") await verify(tx, op, observation);
     } else if (type === "probe_present_conflicting") move(op, stepId, { type });
     else move(op, stepId, { type, at });
     return result;
@@ -144,30 +155,18 @@ export function probe(deps: BrokerDependencies, input: StepProbeRequest) {
 
 export function reconcile(deps: BrokerDependencies, input: StepReconciliation) {
   return deps.store.transaction(input.operationId, async (tx) => {
-    if (input.variant !== "probe") throw new Error("owner_reconciliation_unsupported");
+    if (input.variant !== "probe") throw new Refusal("owner_reconciliation_unsupported");
     const { stepId } = input;
     const op = operation(tx, input);
     const proof = op.observations.findLast((o) => o.stepId === stepId);
     if (
       !proof ||
       proof.ref !== input.probeEvidenceRef ||
-      proof.reconcileAttempt !== input.reconcileAttempt ||
       !("variant" in proof.result) ||
       proof.result.variant !== "present_matching"
     )
-      throw new Error("probe_evidence_mismatch");
-    const current = receipt(op, stepId);
-    if (current.tag === "verified") return disposition(op, stepId);
-    if (current.tag === "reconciling" && current.invocation === "reserved") {
-      const attempt = required(
-        op.attempts.findLast((a) => a.request.stepId === stepId && a.authorization?.tag === "authorized"),
-        "missing_attempt",
-      );
-      const key = required(attempt.request.approval, "missing_approval");
-      const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
-      settleInvocation(grant, attempt, true);
-    }
-    verify(op, proof);
+      throw new Refusal("probe_evidence_mismatch");
+    await verify(tx, op, proof);
     return disposition(op, stepId);
   });
 }

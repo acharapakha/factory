@@ -42,5 +42,8 @@ It returns the four validated activity handlers.
 
 The store serializes changes to an operation and locks its approval together with invocation rows.
 It commits the changed records and approval notifications together, rolling back on error.
-A write runs between transactions. A lost result leaves the invocation reserved until proved.
+After committing the reservation, the broker locks the approval again immediately before the write.
+A withdrawal before that check stops the write. Once the check passes, the call is in flight.
+A withdrawal between the check and the host receiving the call cannot recall it.
+The write runs outside the transaction. A lost result leaves the invocation reserved until proved.
 Code-host probes cannot prove absence, so an unclear result never releases a use.

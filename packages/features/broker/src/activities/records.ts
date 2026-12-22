@@ -3,15 +3,17 @@ import type { Scope, StepDisposition } from "@acharapakha/factory-contracts";
 import { applyStepEvent, type StepEvent } from "@acharapakha/factory-domain/effects";
 import type { BrokerOperation, BrokerTransaction } from "./types.ts";
 
+export class Refusal extends Error {}
+
 export function required<T>(value: T | undefined | null, code: string): T {
-  if (value == null) throw new Error(code);
+  if (value == null) throw new Refusal(code);
   return value;
 }
 
 export function operation(tx: BrokerTransaction, input: { operationId: string; scope: Scope }) {
   const op = required(tx.operation, "unknown_operation");
   if (op.operationId !== input.operationId || !isDeepStrictEqual(op.proposal.scope, input.scope))
-    throw new Error("scope_mismatch");
+    throw new Refusal("scope_mismatch");
   return op;
 }
 
@@ -31,7 +33,7 @@ export function receipt(op: BrokerOperation, stepId: string) {
 
 export function move(op: BrokerOperation, stepId: string, event: StepEvent) {
   const result = applyStepEvent(op.plan, stepId, event);
-  if (!result.ok) throw new Error(result.error.rejected);
+  if (!result.ok) throw new Refusal(result.error.rejected);
   op.plan = result.value.plan;
 }
 

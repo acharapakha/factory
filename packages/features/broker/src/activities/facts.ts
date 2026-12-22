@@ -15,8 +15,13 @@ import {
   type LiveFacts,
   reachOf,
 } from "@acharapakha/factory-domain/policy";
-import { type CodeHostLiveFacts, GIT_BRANCH_NAME, GIT_OBJECT_ID } from "@acharapakha/factory-ports/code-host";
-import { required } from "./records.ts";
+import {
+  type ChecksSummary,
+  type CodeHostLiveFacts,
+  GIT_BRANCH_NAME,
+  GIT_OBJECT_ID,
+} from "@acharapakha/factory-ports/code-host";
+import { Refusal, required } from "./records.ts";
 import type { BrokerDependencies, ShipSource, Snapshot } from "./types.ts";
 
 function json(value: unknown): value is JsonValue {
@@ -30,7 +35,7 @@ function json(value: unknown): value is JsonValue {
 }
 
 export function fingerprint(value: unknown) {
-  if (!json(value)) throw new Error("invalid_fact");
+  if (!json(value)) throw new Refusal("invalid_fact");
   return digest(value);
 }
 
@@ -87,6 +92,22 @@ function paths(
   };
 }
 
+function checkStatus({ overall, entries }: ChecksSummary, requiredChecks: readonly string[]) {
+  if (overall === "failed") return "red";
+  if (overall === "pending") return "running";
+  if (overall !== "green") return "missing";
+  const required = entries.filter((e) => requiredChecks.includes(e.name));
+  if (required.some((e) => e.status === "completed" && e.conclusion !== "success" && e.conclusion !== "pending"))
+    return "red";
+  if (required.some((e) => e.status !== "completed" || e.conclusion === "pending")) return "running";
+  if (
+    !entries.some((e) => e.status === "completed" && e.conclusion === "success") ||
+    requiredChecks.some((name) => !required.some((e) => e.name === name))
+  )
+    return "missing";
+  return "green";
+}
+
 export async function inspect(
   deps: BrokerDependencies,
   proposal: EffectProposal,
@@ -109,7 +130,7 @@ export async function inspect(
     (action === "open_pr" && source.openPr !== null) ||
     (action === "update_pr" && source.openPr === null)
   )
-    throw new Error("invalid_step_contract");
+    throw new Refusal("invalid_step_contract");
   const declaration = checked.value;
   const read = await deps.host
     .liveFacts({
@@ -126,12 +147,7 @@ export async function inspect(
   const factsRevision = fingerprint([proposal.operationKey, step.stepId, live]);
   const checkedAt = new Date(live?.checkedAtMs ?? deps.clock.now()).toISOString();
   const reach = reachOf(declaration, paths(deps, live, source.destination));
-  const audience = fingerprint([
-    live?.repo_visibility ?? null,
-    live?.audience ?? null,
-    live?.integrations ?? null,
-    reach,
-  ]);
+  const audience = fingerprint([live?.repo_visibility ?? null, live?.audience ?? null, live?.integrations ?? null]);
   const jobs = live?.triggers_executor;
   const destination: Destination = {
     connectorInstanceId: deps.connectorInstanceId,
@@ -167,7 +183,7 @@ export async function inspect(
         payload: { kind: "pr", head: branch, base: baseBranch, title: source.title, body: source.body },
       });
   if (render && (!render.ok || render.value.head !== branch || render.value.base !== baseBranch))
-    throw new Error("render_failed");
+    throw new Refusal("render_failed");
   const rendered = render?.value;
   const ancestry = live?.headIncludesBase;
   const checks = live?.checks_on_head;
@@ -199,9 +215,8 @@ export async function inspect(
   )
     facts.headIncludesBase = ancestry.includesBase;
   if (checks?.status === "known" && checks.checks.headSha === headRevision) {
-    const status = { green: "green", failed: "red", pending: "running", none: "missing" } as const;
-    facts.checks = { status: status[checks.checks.overall], evidenceRef: factsRevision };
+    facts.checks = { status: checkStatus(checks.checks, source.requiredChecks), evidenceRef: factsRevision };
   }
-  if (!validateContract("urn:factory:effects:StepScopeFacts:1", facts).ok) throw new Error("invalid_step_facts");
+  if (!validateContract("urn:factory:effects:StepScopeFacts:1", facts).ok) throw new Refusal("invalid_step_facts");
   return { facts, destination, decision, action, live, ...(rendered ? { rendered } : {}) };
 }

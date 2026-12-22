@@ -11,19 +11,20 @@ import {
   finalCheckEvent,
   receiveRequest,
   type VoidCause,
+  widerReach,
 } from "@acharapakha/factory-domain/policy";
-import { move, required, step } from "./records.ts";
+import { move, Refusal, required, step } from "./records.ts";
 import type { Attempt, BrokerAccess, BrokerApproval, BrokerOperation, Snapshot } from "./types.ts";
 
 function advance(state: AuthorizationState, event: AuthorizationEvent) {
   const result = authorize(state, event);
-  if (!result.ok) throw new Error(result.error.rejected);
+  if (!result.ok) throw new Refusal(result.error.rejected);
   return result.value.state;
 }
 
 function change(grant: BrokerApproval, event: ApprovalEvent) {
   const result = approval(grant.state, event);
-  if (!result.ok) throw new Error(result.error.rejected);
+  if (!result.ok) throw new Refusal(result.error.rejected);
   grant.state = result.value.state;
   grant.notifications.push(...result.value.effects);
 }
@@ -138,13 +139,16 @@ export function check(
   if (auth.tag === "rejected") return auth.reason;
   if (auth.tag === "denied") {
     if (auth.denial.reason === "policy_changed") invalidate(grant, "policy_tightened");
+    move(op, stepId, { type: "authorization_denied" });
     return auth.denial.reason;
   }
-  if (auth.tag !== "rechecking") throw new Error("authorization_incomplete");
+  if (auth.tag !== "rechecking") throw new Refusal("authorization_incomplete");
 
   const targetPreconditionsMatch = targetMatches(op, planned, current);
   const digestMatches = current.facts.finalRepresentationDigest === finalRepresentationDigest;
-  const audienceMatches = current.facts.audience === planned.facts.audience;
+  const audienceMatches =
+    current.facts.audience === planned.facts.audience &&
+    widerReach(current.destination.reach, planned.destination.reach) === planned.destination.reach;
   const conditionsSatisfied = action !== "merge" || current.facts.checks?.status === "green";
   const changed = !targetPreconditionsMatch || !digestMatches || !audienceMatches;
   const result =
@@ -184,11 +188,16 @@ export function check(
   return null;
 }
 
+export function reservation(grant: BrokerApproval, attempt: Attempt) {
+  const key = required(attempt.request.approval, "missing_approval");
+  return grant.rows.find(
+    (r) => r.state === "reserved" && r.approvalId === key.approvalId && r.stepScopeDigest === key.stepScopeDigest,
+  );
+}
+
 export function settleInvocation(grant: BrokerApproval, attempt: Attempt, consumed: boolean) {
   const auth = required(attempt.authorization, "missing_authorization");
-  const key = required(attempt.request.approval, "missing_approval");
-  const row = grant.rows.find((r) => r.approvalId === key.approvalId && r.stepScopeDigest === key.stepScopeDigest);
-  if (row?.state !== "reserved") throw new Error("missing_reservation");
+  const row = required(reservation(grant, attempt), "missing_reservation");
   attempt.authorization = advance(
     auth,
     consumed ? { type: "effect_observed" } : { type: "dispatch_ended_without_effect", reserved: true },

@@ -34,8 +34,8 @@ test("concurrent dispatch, duplicate attempts and changed attempts cannot write 
   await writing.promise;
   assert.equal(f.store.op.plan.steps[0]?.receipt.tag, "dispatching");
   assert.equal(f.store.grant?.rows[0]?.state, "reserved");
-  assert.equal((await f.dispatch(f.request())).receiptState, "dispatching");
-  assert.equal((await f.dispatch(request)).receiptState, "dispatching");
+  assert.equal((await f.dispatch(f.request())).receiptState, "observed");
+  assert.equal((await f.dispatch(request)).receiptState, "observed");
   finish.resolve();
   const answer = await sent;
   assert.equal(answer.receiptState, "observed");
@@ -58,7 +58,7 @@ test("a crash after sending recovers by probe and consumes once", async () => {
   await assert.rejects(f.dispatch(request), /commit_failed/);
   const api = brokerActivities(f.deps);
   assert.equal(f.store.grant?.rows[0]?.state, "reserved");
-  assert.equal((await api["effect.dispatch.v1"](request)).receiptState, "dispatching");
+  assert.equal((await api["effect.dispatch.v1"](request)).receiptState, "observed");
   const { operationId, stepId, scope } = request;
   const proof = await api["effect.probe.v1"]({ operationId, stepId, scope, from: "reconciling" });
   assert.ok("variant" in proof && proof.variant === "present_matching");
@@ -71,12 +71,13 @@ test("a crash after sending recovers by probe and consumes once", async () => {
     reconcileAttempt: 1,
   } as const;
   const reconcile = api["effect.reconcile.v1"];
-  for (const bad of [{ probeEvidenceRef: "invented" }, { stepId: "pr" }, { reconcileAttempt: 2 }])
+  for (const bad of [{ probeEvidenceRef: "invented" }, { stepId: "pr" }])
     await assert.rejects(reconcile({ ...settle, ...bad }), /probe_evidence_mismatch/);
   assert.equal(f.store.grant?.rows[0]?.state, "reserved");
   const answer = await reconcile(settle);
   assert.equal(answer.receiptState, "verified");
   assert.equal(answer.completionEvidenceRef, proof.evidenceRef);
+  assert.equal((await api["effect.dispatch.v1"](request)).receiptState, "observed");
   assert.deepEqual(await reconcile(settle), answer);
   assert.equal(f.store.grant?.rows[0]?.state, "consumed");
   assert.equal(f.sends.length, 1);
@@ -94,8 +95,8 @@ test("ambiguous PR creation can recover the exact merge target", async () => {
     throw new Error("disconnected");
   };
   const { operationId } = f.store.op;
-  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "uncertain");
-  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "uncertain");
+  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "observed");
+  assert.equal((await f.dispatch(f.request("pr"))).receiptState, "observed");
   const probe = f.host.probePr;
   const markers: string[] = [];
   f.host.probePr = async (input) => {
@@ -118,15 +119,15 @@ test("ambiguous PR creation can recover the exact merge target", async () => {
   assert.equal(f.store.grant?.state.tag, "consumed");
 });
 
-// Only definite non-mutation releases a reserved invocation. A fresh attempt runs every check again.
-test("a definite rejection releases exactly once and only a new checked attempt sends", async () => {
+// A lost refusal must replay without another reservation.
+test("a definite push rejection releases once and replays as denied", async () => {
   const f = fixture();
   await f.ready();
   const push = f.host.pushBranch;
   f.host.pushBranch = async () => ({ ok: false, error: { kind: "precondition_failed", expected: head, actual: old } });
   const request = f.request();
   const answer = await f.dispatch(request);
-  assert.equal(answer.receiptState, "proposed");
+  assert.equal(answer.receiptState, "denied");
   assert.deepEqual(
     f.store.grant?.rows.map((r) => r.state),
     ["released"],
@@ -134,13 +135,7 @@ test("a definite rejection releases exactly once and only a new checked attempt 
   f.host.pushBranch = push;
   assert.deepEqual(await f.dispatch(request), answer);
   assert.equal(f.sends.length, 0);
-  await f.send("push");
-  assert.equal(f.reads.length, 5);
-  assert.deepEqual(
-    f.store.grant?.rows.map((r) => r.state),
-    ["consumed"],
-  );
-  assert.equal(f.sends.length, 1);
+  assert.equal(f.store.op.plan.tag, "refused");
 });
 
 // An unavailable probe, absence, or another target cannot be used to retry or forge completion.

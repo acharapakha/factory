@@ -162,9 +162,14 @@ test("repository allowlist, checked mirror and base branch are mandatory", async
 test("push approval is refused for merge, another ref, and a second invocation", async () => {
   const f = fixture();
   await f.ready();
-  const request = f.request();
-  assert.equal((await f.dispatch({ ...request, stepId: "merge" })).receiptState, "denied");
-  assert.equal(f.store.op.attempts.at(-1)?.reason, "scope_mismatch");
+  const wrong = fixture();
+  await wrong.ready();
+  const request = wrong.request();
+  await wrong.send("push");
+  await wrong.send("pr");
+  assert.equal((await wrong.dispatch({ ...request, stepId: "merge" })).receiptState, "denied");
+  assert.equal(wrong.sends.length, 2);
+  assert.equal(wrong.store.op.attempts.at(-1)?.reason, "scope_mismatch");
   const grant = f.store.approve();
   const { scopeDigest, ...scope } = grant.state.scope;
   const entry = scope.steps[0];
@@ -230,8 +235,9 @@ test("no PR before a verified push and no dispatch for a foreign item", async ()
   const req = f.request();
   await assert.rejects(f.dispatch({ ...req, scope: { ...req.scope, traversalId: "other" } }), /scope_mismatch/);
   await assert.rejects(f.dispatch({ ...req, operationKey: "other" }), /scope_mismatch/);
-  f.remote.ref = head;
   await assert.rejects(f.dispatch(f.request("pr")), /dependencies_not_verified/);
+  assert.equal(f.store.grant?.state.tag, "approved");
+  assert.equal(f.reads.length, 3);
   assert.deepEqual(f.store.grant?.rows, []);
   assert.equal(f.sends.length, 0);
 });

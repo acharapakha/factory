@@ -116,6 +116,7 @@ export class Memory implements BrokerStore {
   private queue = Promise.resolve();
   private commands = new Map<string, string>();
   failCommit = false;
+  afterCommit?: () => Promise<void>;
 
   async transaction<T>(id: string, work: (tx: BrokerTransaction) => Promise<T>) {
     const next = Promise.withResolvers<void>();
@@ -143,6 +144,12 @@ export class Memory implements BrokerStore {
       this.commands = commands;
       this.operation = structuredClone(tx.operation);
       this.grant = structuredClone(grant);
+      const hook = this.afterCommit;
+      if (hook) {
+        delete this.afterCommit;
+        next.resolve();
+        await hook();
+      }
       return answer;
     } finally {
       next.resolve();
@@ -253,7 +260,14 @@ export function fixture(existing = false) {
             : { status: "known", state: "absent" },
           branch_protection: { status: "unknown", reason: "missing_permission" },
           headIncludesBase: { status: "known", headSha: head, baseSha: base, baseBranch: "main", includesBase: true },
-          checks_on_head: { status: "known", checks: { headSha: remote.checksHead, overall: remote.ci, entries: [] } },
+          checks_on_head: {
+            status: "known",
+            checks: {
+              headSha: remote.checksHead,
+              overall: remote.ci,
+              entries: [{ name: "test", kind: "check_run", status: "completed", conclusion: "success" }],
+            },
+          },
           pr_state: input.prNumber
             ? {
                 status: "known",

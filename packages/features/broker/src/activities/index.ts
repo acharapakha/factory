@@ -1,7 +1,8 @@
-import { implementActivity, registerActivities } from "@acharapakha/factory-contracts";
+import { ActivityContractError, implementActivity, registerActivities } from "@acharapakha/factory-contracts";
 import { dispatch } from "./dispatch.ts";
 import { probe, reconcile } from "./probe.ts";
 import { propose } from "./propose.ts";
+import { Refusal } from "./records.ts";
 import type { BrokerDependencies } from "./types.ts";
 
 export type {
@@ -15,12 +16,26 @@ export type {
   ShipSource,
 } from "./types.ts";
 
+// Only permanent refusals cross the worker boundary as final failures. Store outages remain retryable.
+async function run<T>(name: ActivityContractError["activity"], call: Promise<T>) {
+  try {
+    return await call;
+  } catch (error) {
+    if (
+      error instanceof Refusal ||
+      (error instanceof Error && ["idempotency_conflict", "scope_mismatch"].includes(error.message))
+    )
+      throw new ActivityContractError("invalid_request", name, [error.message]);
+    throw error;
+  }
+}
+
 export function brokerActivities(bindings: BrokerDependencies) {
   const deps = { ...bindings, repositories: structuredClone(bindings.repositories) };
   return registerActivities([
-    implementActivity("effect.propose.v1", (input) => propose(deps, input)),
-    implementActivity("effect.dispatch.v1", (input) => dispatch(deps, input)),
-    implementActivity("effect.probe.v1", (input) => probe(deps, input)),
-    implementActivity("effect.reconcile.v1", (input) => reconcile(deps, input)),
+    implementActivity("effect.propose.v1", (input) => run("effect.propose.v1", propose(deps, input))),
+    implementActivity("effect.dispatch.v1", (input) => run("effect.dispatch.v1", dispatch(deps, input))),
+    implementActivity("effect.probe.v1", (input) => run("effect.probe.v1", probe(deps, input))),
+    implementActivity("effect.reconcile.v1", (input) => run("effect.reconcile.v1", reconcile(deps, input))),
   ]);
 }
