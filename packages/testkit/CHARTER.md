@@ -25,7 +25,7 @@ Test support for the run lifecycle: arming one fault point of `platform-fault-ho
   - `aHookSpec`, `aLeaseStatus`, and `aResourceStatus` build and validate default hook, held lease, and active resource values with optional overrides.
   - `aProjectPair()` builds turns with matching local IDs, distinct project IDs, and distinct canaries for isolation tests.
   - `FakeResourceProvider` keeps test targets and live handles in memory. A test registers project targets, probes a live handle with `use()`, and can lose the reply to revocation or reset on either side of the effect.
-- `./isolation-manifest` exports `required`, the registered top-level PostgreSQL proof names, and `unverified`, the isolation cases still awaiting proof.
+- `./isolation-manifest` exports `required`, the registered top-level PostgreSQL and NATS proof names, and `unverified`, the isolation cases still awaiting proof.
 
 ## State
 

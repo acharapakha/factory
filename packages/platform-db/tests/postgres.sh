@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A private Compose project ensures the drift probes never touch a developer's stack.
 set -euo pipefail
-export POSTGRES_PORT=0 POSTGRES_USER=factory POSTGRES_DB=factory PGHOST=127.0.0.1 PGDATABASE=factory
+export NATS_PORT=0 POSTGRES_PORT=0 POSTGRES_USER=factory POSTGRES_DB=factory PGHOST=127.0.0.1 PGDATABASE=factory
 export POSTGRES_PASSWORD FACTORY_PASSWORD TEMPORAL_DB_PASSWORD
 POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 FACTORY_PASSWORD="$POSTGRES_PASSWORD"
@@ -14,7 +14,7 @@ FACTORY_SECRETS_ROOT="$(mktemp -d)"
 FACTORY_SECRETS_ROOT="$(cd "$FACTORY_SECRETS_ROOT" && pwd -P)"
 cleanup() {
   rm -rf -- "$FACTORY_SECRETS_ROOT"
-  "${compose[@]}" down --volumes
+  "${compose[@]}" down --volumes --remove-orphans
 }
 trap cleanup EXIT
 mkdir "$FACTORY_SECRETS_ROOT/postgres"
@@ -24,8 +24,18 @@ for role in factory_migrator factory_app factory_proxy factory_ingress factory_s
   name="$(printf '%s' "$role" | tr '[:lower:]' '[:upper:]')_PASSWORD"
   export "$name=$password"
 done
-"${compose[@]}" up -d --wait --wait-timeout 120 postgres
+"${compose[@]}" up -d --wait --wait-timeout 120 postgres nats
 "${compose[@]}" run --rm --no-deps -T postgres-bootstrap
 address="$("${compose[@]}" port postgres 5432)"
 export PGPORT="${address##*:}" POSTGRES_PORT="${address##*:}"
-node --test --test-reporter=./scripts/isolation-reporter.ts packages/platform-db/tests/postgres.ts
+export NATS_PROVISIONING="$FACTORY_SECRETS_ROOT/nats" NATS_ANONYMOUS_PORT
+mkdir "$NATS_PROVISIONING"
+"${compose[@]}" run --rm --no-deps -T --entrypoint tar nats-bootstrap -C /provisioning -cf - operator-signing.nk sys.creds |
+  tar -xpf - --no-same-owner -C "$NATS_PROVISIONING"
+# A broker without the operator accepts any login. Clients must not trust it.
+anonymous="$("${compose[@]}" run -d --no-deps --publish 127.0.0.1::4222 --entrypoint nats-server nats --port 4222)"
+address="$(docker port "$anonymous" 4222/tcp)"
+NATS_ANONYMOUS_PORT="${address##*:}"
+address="$("${compose[@]}" port nats 4222)"
+export NATS_PORT="${address##*:}"
+node --test --test-reporter=./scripts/isolation-reporter.ts packages/platform-db/tests/postgres.ts packages/platform-bus/tests/nats.ts
