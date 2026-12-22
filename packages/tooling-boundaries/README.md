@@ -6,14 +6,14 @@ The `boundaries` CLI reads every unit's `CHARTER.md` and checks that the code ke
 
 Run these from the repo root:
 
-| Command | What it does |
-|---|---|
-| `pnpm run boundaries` | Runs every check except the bundle check (`boundaries check`). |
-| `pnpm run boundaries:bundle` | Bundles each workflow zone and checks every module it holds (`boundaries bundle`). |
-| `pnpm run boundaries:fixtures` | Proves each rule: every `fixtures/fx-*` tree must fail its own check alone, and the clean tree must pass (`boundaries fixtures`). |
-| `pnpm run boundaries:protected` | Lists changed protected paths (`boundaries protected`). |
-| `node packages/tooling-boundaries/src/cli.ts generate` | Rewrites the generated files from the charters. Never edit those files by hand. |
-| `node packages/tooling-boundaries/src/cli.ts new <kind> <name> --purpose "…"` | Scaffolds a unit. |
+| Command                                                                       | What it does                                                                                                                      |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm run boundaries`                                                         | Runs every check except the bundle check (`boundaries check`).                                                                    |
+| `pnpm run boundaries:bundle`                                                  | Bundles each workflow zone and checks every module it holds (`boundaries bundle`).                                                |
+| `pnpm run boundaries:fixtures`                                                | Proves each rule: every `fixtures/fx-*` tree must fail its own check alone, and the clean tree must pass (`boundaries fixtures`). |
+| `pnpm run boundaries:protected`                                               | Lists changed protected paths (`boundaries protected`).                                                                           |
+| `node packages/tooling-boundaries/src/cli.ts generate`                        | Rewrites the generated files from the charters. Never edit those files by hand.                                                   |
+| `node packages/tooling-boundaries/src/cli.ts new <kind> <name> --purpose "…"` | Scaffolds a unit.                                                                                                                 |
 
 Add `--only <check>` to `check` to run one check, and `--root <dir>` to check another tree.
 
