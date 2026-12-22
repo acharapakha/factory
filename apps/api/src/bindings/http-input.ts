@@ -122,22 +122,19 @@ export async function readInput(
   timeout: number,
 ): Promise<Input | undefined> {
   if (claimsCaller(request.headers)) return;
-  const {
-    expect,
-    "transfer-encoding": encoding,
-    "content-length": length,
-    "content-type": contentType,
-  } = request.headers;
+  const { expect, "transfer-encoding": encoding, "content-length": length } = request.headers;
+  const contentTypes = request.headersDistinct["content-type"];
   if (route.input?.kind !== "command") {
     if (expect !== undefined || encoding !== undefined || !/^0*$/.test(length ?? "")) return;
     return readQuery(route.input, query, params);
   }
   if (
     query !== undefined ||
+    contentTypes?.length !== 1 ||
     (expect !== undefined && expect.toLowerCase() !== "100-continue") ||
     (encoding !== undefined && encoding.toLowerCase() !== "chunked") ||
     (length !== undefined && (Number(length) === 0 || Number(length) > MAX_BODY_BYTES)) ||
-    !/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(contentType ?? "")
+    !/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(contentTypes?.[0] ?? "")
   )
     return;
 

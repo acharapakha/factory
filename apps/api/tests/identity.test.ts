@@ -94,7 +94,13 @@ test("login precedes version, and version precedes target and input", { timeout:
 
 test("store failures are retryable and discard details, including thrown credentials", { timeout: 5000 }, async (t) => {
   const { observed, send } = await open(t);
-  for (const token of ["synthetic-down", "synthetic-throw", "synthetic-timeout"]) {
+  for (const token of [
+    "synthetic-down",
+    "synthetic-throw",
+    "synthetic-timeout",
+    "synthetic-unknown-failure",
+    "synthetic-no-outcome",
+  ]) {
     const problem = await expectProblem(await send("/v2/unknown", token), 503, "login_unavailable", true);
     assert.deepEqual(problem, {
       type: "urn:factory:problem:login_unavailable",
@@ -106,6 +112,7 @@ test("store failures are retryable and discard details, including thrown credent
   }
   await expectProblem(await send(route, "synthetic-malformed"), 401, "unauthenticated");
   await expectProblem(await send(route, "synthetic-echo"), 401, "unauthenticated");
+  await expectProblem(await send(route, "synthetic-echo-actor"), 401, "unauthenticated");
   assert.deepEqual((await observed()).calls, []);
 });
 
@@ -180,6 +187,19 @@ test("slow and oversized bodies are refused and the connection closes", { timeou
     assert.match(response, /Connection: close/i);
     assert.match(response, /"code":"invalid_request"/);
   }
+  assert.deepEqual((await observed()).calls, []);
+});
+
+test("a request with two content types is refused", { timeout: 5000 }, async (t) => {
+  const { base, observed } = await open(t);
+  const refused = request(base + route, {
+    method: "POST",
+    headers: { authorization: "Bearer synthetic-alice", "content-type": ["application/json", "text/plain"] as never },
+  });
+  refused.end(JSON.stringify(body));
+  const [reply] = (await once(refused, "response")) as [IncomingMessage];
+  reply.resume();
+  assert.equal(reply.statusCode, 400);
   assert.deepEqual((await observed()).calls, []);
 });
 

@@ -49,7 +49,15 @@ export function sessions() {
             return { ok: true, value };
           }
           case "synthetic-echo":
-            return { ok: true, value: principal(credential) };
+            return { ok: true, value: { ...principal("alice"), sessionId: `session-${credential}` } };
+          case "synthetic-echo-actor": {
+            const value = principal("alice");
+            return { ok: true, value: { ...value, actor: { ...value.actor, instanceId: `instance-${credential}` } } };
+          }
+          case "synthetic-unknown-failure":
+            return JSON.parse('{"ok":false,"error":"store_crashed"}');
+          case "synthetic-no-outcome":
+            return JSON.parse("{}");
         }
         const login = logins.get(credential);
         if (!login || login.revoked || login.expiresAt <= 10) return { ok: false, error: "unauthenticated" };
