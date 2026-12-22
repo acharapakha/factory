@@ -63,16 +63,16 @@ const hook = (body: string) =>
   `create or replace function public.note_added() returns trigger language plpgsql security definer set search_path=pg_catalog,pg_temp as $$${body}$$`;
 const fixture: Expansion = {
   tables: {
-    attempts: {
+    fixture_attempts: {
       scope: "tenant",
       columns: { project_id: "uuid", run_id: "integer", generation: "integer", attempt_id: "integer" },
       key: ["project_id", "run_id", "generation", "attempt_id"],
     },
-    turns: {
+    fixture_turns: {
       scope: "tenant",
       columns: { project_id: "uuid", run_id: "integer", generation: "integer", attempt_id: "integer" },
       key: ["project_id", "run_id", "generation", "attempt_id"],
-      references: { attempts: ["project_id", "run_id", "generation", "attempt_id"] },
+      references: { fixture_attempts: ["project_id", "run_id", "generation", "attempt_id"] },
     },
     notes: { scope: "tenant", columns: { project_id: "uuid", id: "integer" }, key: ["project_id", "id"] },
     protected_rows: { scope: "tenant", columns: { project_id: "uuid", id: "integer" }, key: ["project_id", "id"] },
@@ -82,15 +82,11 @@ const fixture: Expansion = {
     "grant select(consumer) on public.inbox to factory_app",
     hook("begin return new; end;"),
     "create constraint trigger recorded after insert on public.inbox deferrable initially deferred for each row execute function public.note_added()",
-    "grant select,insert on public.turns to factory_app",
+    "grant select,insert on public.fixture_turns to factory_app",
     "grant select,insert on public.notes to factory_app",
-    "grant update(project_id) on public.turns to factory_app",
+    "grant update(project_id) on public.fixture_turns to factory_app",
     "create view public.visible_rows with (security_barrier=true) as select id from public.protected_rows",
     "grant select on public.visible_rows to factory_app",
-    "create schema auth",
-    "grant usage on schema auth to factory_app, factory_proxy",
-    "create function auth.lookup_run_token(bytea) returns boolean language sql security definer set search_path=pg_catalog,pg_temp as 'SELECT false'",
-    "grant execute on function auth.lookup_run_token(bytea) to factory_app,factory_proxy",
     tombstone(""),
     tombstone(namedArgs),
     "create function auth.tombstone() returns boolean language sql security definer set search_path=pg_catalog,pg_temp as 'SELECT false'",
@@ -101,19 +97,14 @@ const fixture: Expansion = {
     ["grant", "column", "public", "inbox", "consumer", "factory_app", "SELECT"],
     ["routine", "public", "note_added", "", "trigger", "begin return new; end;"],
     ["trigger", "inbox", "recorded", "note_added"],
-    ["grant", "table", "public", "turns", "", "factory_app", "SELECT"],
-    ["grant", "table", "public", "turns", "", "factory_app", "INSERT"],
+    ["grant", "table", "public", "fixture_turns", "", "factory_app", "SELECT"],
+    ["grant", "table", "public", "fixture_turns", "", "factory_app", "INSERT"],
     ["grant", "table", "public", "notes", "", "factory_app", "SELECT"],
     ["grant", "table", "public", "notes", "", "factory_app", "INSERT"],
-    ["grant", "column", "public", "turns", "project_id", "factory_app", "UPDATE"],
+    ["grant", "column", "public", "fixture_turns", "project_id", "factory_app", "UPDATE"],
     ["view", "visible_rows", "SELECT id FROM public.protected_rows;"],
     ["grant", "view", "public", "visible_rows", "", "factory_app", "SELECT"],
-    ["schema", "auth"],
-    ...["factory_app", "factory_proxy"].map((role) => ["grant", "schema", "", "auth", "", role, "USAGE"]),
-    ["function", "auth", "lookup_run_token", "bytea", "boolean", "SELECT false"],
     ["function", "public", "tombstone", "", "boolean", "SELECT false"],
-    ["grant", "function", "auth", "lookup_run_token", "bytea", "factory_app", "EXECUTE"],
-    ["grant", "function", "auth", "lookup_run_token", "bytea", "factory_proxy", "EXECUTE"],
     ["function", "public", "tombstone", namedArgs, "boolean", "SELECT false"],
     ["function", "auth", "tombstone", "", "boolean", "SELECT false"],
     ["grant", "function", "public", "tombstone", "", "factory_remediation_svc", "EXECUTE"],
@@ -129,8 +120,8 @@ const readPositions = declare<[]>("select position from public.fact_feed");
 const sql = {
   one: declare<[]>("select 1"),
   scope: declare<[]>("select current_setting('app.project_id',true) as scope"),
-  turns: declare<[]>("select project_id from public.turns"),
-  served: declare<[]>("select project_id, pg_backend_pid() as pid from public.turns"),
+  turns: declare<[]>("select project_id from public.fixture_turns"),
+  served: declare<[]>("select project_id, pg_backend_pid() as pid from public.fixture_turns"),
   addNote: declare<[project: string, id: number]>("insert into public.notes values ($1,$2)"),
   notes: declare<[from: number, to: number]>("select id from public.notes where id between $1 and $2"),
   fail: declare<[]>("select 1/0"),
@@ -191,8 +182,8 @@ test("raw service SQL enforces visibility, write checks and complete references"
   } of [first, second]) {
     await owner.query("begin");
     await owner.query(`set local app.project_id='${project}'`);
-    await owner.query("insert into public.attempts values ($1,1,1,1),($1,2,1,$2)", [project, id]);
-    if (project === p2) await owner.query("insert into public.attempts values ($1,3,1,1)", [p2]);
+    await owner.query("insert into public.fixture_attempts values ($1,1,1,1),($1,2,1,$2)", [project, id]);
+    if (project === p2) await owner.query("insert into public.fixture_attempts values ($1,3,1,1)", [p2]);
     await owner.query("insert into public.protected_rows values ($1,$2)", [project, id]);
     await owner.query("commit");
   }
@@ -202,25 +193,25 @@ test("raw service SQL enforces visibility, write checks and complete references"
   } of [first, second]) {
     await app.query("begin");
     await app.query(`set local app.project_id='${project}'`);
-    await app.query("insert into public.turns values ($1,1,1,1)", [project]);
+    await app.query("insert into public.fixture_turns values ($1,1,1,1)", [project]);
     assert.deepEqual((await app.query("select * from public.visible_rows")).rows, [{ id }]);
     const visible = (id: number) => app.query("select id from public.visible_rows where id=$1", [id]);
     const foreignId = project === p1 ? second.canary : first.canary;
     const missing = await visible(0);
     assert.deepEqual(missing.rows, []);
     assert.deepEqual((await visible(foreignId)).rows, missing.rows);
-    assert.deepEqual((await app.query("select project_id from public.turns")).rows, [{ project_id: project }]);
+    assert.deepEqual((await app.query("select project_id from public.fixture_turns")).rows, [{ project_id: project }]);
     await app.query("commit");
   }
   const worker = await login("factory_app");
   t.after(() => worker.end());
   for (const client of [worker, app, owner]) {
-    assert.deepEqual((await client.query("select * from public.turns")).rows, []);
+    assert.deepEqual((await client.query("select * from public.fixture_turns")).rows, []);
     assert.deepEqual((await client.query("select * from public.visible_rows")).rows, []);
   }
   await worker.query("begin");
   await worker.query("set local app.project_id=''");
-  assert.deepEqual((await worker.query("select * from public.turns")).rows, []);
+  assert.deepEqual((await worker.query("select * from public.fixture_turns")).rows, []);
   assert.deepEqual((await worker.query("select * from public.visible_rows")).rows, []);
   await worker.query("rollback");
   const denied = async (sql: string, code: string, project?: string) => {
@@ -229,18 +220,18 @@ test("raw service SQL enforces visibility, write checks and complete references"
     await assert.rejects(worker.query(sql), (err: unknown) => err instanceof DatabaseError && err.code === code);
     await worker.query("rollback");
   };
-  const foreign = `insert into public.turns values ('${p2}',2,1,2)`;
+  const foreign = `insert into public.fixture_turns values ('${p2}',2,1,2)`;
   await denied(foreign, "42501");
   await denied(foreign, "42501", p1);
-  await denied(`update public.turns set project_id='${p2}'`, "42501", p1);
-  await denied("select * from public.turns", "22P02", "bad");
-  await denied(`insert into public.turns values ('${p1}',3,1,1)`, "23503", p1);
-  await denied(`insert into public.turns values ('${p1}',2,1,2)`, "23503", p1);
+  await denied(`update public.fixture_turns set project_id='${p2}'`, "42501", p1);
+  await denied("select * from public.fixture_turns", "22P02", "bad");
+  await denied(`insert into public.fixture_turns values ('${p1}',3,1,1)`, "23503", p1);
+  await denied(`insert into public.fixture_turns values ('${p1}',2,1,2)`, "23503", p1);
   await denied("select * from public.protected_rows", "42501", p1);
   for (const project of [p1, p2]) {
     await app.query("begin");
     await app.query(`set local app.project_id='${project}'`);
-    assert.deepEqual((await app.query("select * from public.turns")).rows, [
+    assert.deepEqual((await app.query("select * from public.fixture_turns")).rows, [
       { project_id: project, run_id: 1, generation: 1, attempt_id: 1 },
     ]);
     await app.query("commit");
@@ -1253,6 +1244,10 @@ test("service admission closes on reconnect and catalog or role drift", async (t
   const enforcement = (enabled: boolean) =>
     `update pg_constraint set conenforced=${enabled} where conrelid='public.schema_migrations'::regclass
       and contype='n' and conkey=array[(select attnum from pg_attribute where attrelid=conrelid and attname='phase')]`;
+  const lookupDefinition = (
+    await admin.query("select pg_get_functiondef('auth.lookup_run_token(bytea)'::regprocedure) as ddl")
+  ).rows[0]?.ddl;
+  assert.ok(typeof lookupDefinition === "string");
   const replaceNamed = (args: string) =>
     `set role factory_migrator; drop function public.tombstone(uuid,uuid); ${tombstone(args)}; reset role`;
   for (const [change, restore] of [
@@ -1311,14 +1306,17 @@ test("service admission closes on reconnect and catalog or role drift", async (t
     ],
     ["alter role factory_proxy bypassrls", "alter role factory_proxy nobypassrls"],
     ["grant factory_remediation_svc to factory_app", "revoke factory_remediation_svc from factory_app"],
-    ["alter table public.turns no force row level security", "alter table public.turns force row level security"],
     [
-      "alter policy project_scope on public.turns using(true)",
-      `alter policy project_scope on public.turns using(${scope})`,
+      "alter table public.fixture_turns no force row level security",
+      "alter table public.fixture_turns force row level security",
     ],
     [
-      "alter policy project_scope on public.turns with check(true)",
-      `alter policy project_scope on public.turns with check(${scope})`,
+      "alter policy project_scope on public.fixture_turns using(true)",
+      `alter policy project_scope on public.fixture_turns using(${scope})`,
+    ],
+    [
+      "alter policy project_scope on public.fixture_turns with check(true)",
+      `alter policy project_scope on public.fixture_turns with check(${scope})`,
     ],
     ["alter view public.visible_rows owner to factory", "alter view public.visible_rows owner to factory_migrator"],
     ["grant select on public.protected_rows to factory_app", "revoke select on public.protected_rows from factory_app"],
@@ -1347,13 +1345,13 @@ test("service admission closes on reconnect and catalog or role drift", async (t
       "alter function auth.lookup_run_token(bytea) set search_path=pg_catalog,pg_temp",
     ],
     [
-      "create or replace function auth.lookup_run_token(bytea) returns boolean language sql security definer set search_path=pg_catalog,pg_temp as 'SELECT true'",
-      "create or replace function auth.lookup_run_token(bytea) returns boolean language sql security definer set search_path=pg_catalog,pg_temp as 'SELECT false'",
+      "create or replace function auth.lookup_run_token(bytea) returns jsonb language sql security definer set search_path=pg_catalog,pg_temp as 'SELECT null::jsonb'",
+      lookupDefinition,
     ],
-    ["create policy extra on public.turns using (true)", "drop policy extra on public.turns"],
+    ["create policy extra on public.fixture_turns using (true)", "drop policy extra on public.fixture_turns"],
     ["create schema extra", "drop schema extra"],
     ["create table public.extra(id uuid)", "drop table public.extra"],
-    ["create index extra on public.turns(run_id)", "drop index public.extra"],
+    ["create index extra on public.fixture_turns(run_id)", "drop index public.extra"],
     ...["text", "jsonb", "varchar", "bytea"].map(
       (type) =>
         [
@@ -2039,4 +2037,673 @@ test("owner citations require the authenticated channel and list only local rows
   const app = await login("factory_app");
   t.after(() => app.end());
   await assert.rejects(app.query("select count(*) from public.citations"), { code: "42501" });
+});
+
+// Session and channel storage
+import type { AssemblyRequest, Fence, LogicalTurn, SessionAssembly, TurnCommit } from "@acharapakha/factory-contracts";
+import {
+  aFence,
+  aLogicalTurn,
+  aTurnCommit,
+  testChannelRules as channelRules,
+  testRunRules as runRules,
+} from "@acharapakha/factory-testkit";
+import * as session from "../src/index.ts";
+
+async function setupRun(t: TestContext, name: string, projectId = p1) {
+  const { db, owner } = await repositories(t);
+  const scope = await db.resolveScope(worker, projectId);
+  assert.ok(scope.ok);
+  const ctx = scope.value;
+  const itemId = `item-${name}`;
+  assert.ok(validateItemId(itemId));
+  const assignmentId = aLogicalTurn({ assignmentId: name }).assignmentId;
+  const { runId, attemptId } = aFence({ runId: name, attemptId: `${name}-first` });
+  const start = { projectId, runId, variant: "new_attempt", attemptId, requestId: `${name}-first` } as const;
+  const fence = await session.fenceAttempt(ctx, start, runRules);
+  assert.deepEqual(await session.fenceAttempt(ctx, start, runRules), fence);
+  const base = { projectId, assignmentId, fence };
+  await assert.rejects(session.reserveTurn(ctx, { ...base, requestId: name }, runRules), /attempt_superseded/);
+  const traversalId = `traversal-${name}`;
+  await owner.query(`set app.project_id='${projectId}'`);
+  await owner.query(
+    `insert into public.items_projection values ($1,$2,'task','running',0,'{"variant":"stable"}','manifest',$3,1,'origin')`,
+    [projectId, itemId, JSON.stringify([{ stageId: "build", traversalId }])],
+  );
+  const machineId = `machine-${name}`;
+  const snapshot = await recordSnapshot(
+    ctx,
+    { ...identity(machineId), machineId, resolvedAt: now, labels: clear, provenanceRef: "settings" },
+    { scope: { projectId }, applyPoint: "next_session" },
+    resolveTestSettings,
+  );
+  const selectors = {
+    projectId,
+    itemId,
+    assignmentId,
+    traversalId,
+    sessionId: name,
+    provider: "local",
+    profileId: "profile",
+    runtimeManifestRef: "runtime",
+  };
+  const request: AssemblyRequest = {
+    ...selectors,
+    fence,
+    selectionRevision: 1,
+    roleMode: "default",
+    purpose: "standard",
+  };
+  const assembly: SessionAssembly = {
+    ...selectors,
+    runId,
+    attemptId,
+    machineId,
+    itemManifestRef: "manifest",
+    resolvedComponents: ["sandbox_image", "cli", "adapter"].map((kind) => ({
+      kind,
+      family: kind,
+      version: "1",
+      digest: digest(kind),
+      sourceRevision: "source",
+      provenanceRef: "provenance",
+      contractRefs: [],
+    })),
+    toolSchemaRefs: [],
+    toolDigests: [],
+    skillDigests: [],
+    sandboxImageDigest: digest("sandbox_image"),
+    cliDigest: digest("cli"),
+    adapterDigest: digest("adapter"),
+    contractVersions: {},
+    policyRevision: "policy",
+    authorityCeilingRef: "ceiling",
+    credentialProbeRef: "probe",
+    credentialIsolationEvidenceRef: "isolated",
+  };
+  const content = {
+    model: "local",
+    effort: "medium",
+    sandboxImageDigest: assembly.sandboxImageDigest,
+    skills: [],
+    rules: "only this run",
+    workspace: { repository: "repo", baseRevision: "a".repeat(40) },
+  };
+  const data = { assembly, content, snapshotId: snapshot.snapshotRef.id };
+  const receipt = await session.recordAssembly(ctx, request, data);
+  assert.ok(!("refused" in receipt));
+  const bump = (suffix: string) =>
+    session.fenceAttempt(
+      ctx,
+      { ...start, requestId: `${name}-${suffix}`, attemptId: aFence({ attemptId: `${name}-${suffix}` }).attemptId },
+      runRules,
+    );
+  const reserve = (suffix: string, current = fence) =>
+    session.reserveTurn(ctx, { ...base, fence: current, requestId: `${name}-${suffix}` }, runRules);
+  return { ctx, owner, base, request, data, receipt, bump, reserve, start };
+}
+
+function turnInput(logicalTurn: LogicalTurn, fence: Fence) {
+  const batchId = `batch-${logicalTurn.assignmentId}-${logicalTurn.logicalTurnSeq}`;
+  const batch = {
+    logicalTurn,
+    batchId,
+    variant: "objective_only",
+    objectiveRef: "objective",
+    possiblySeen: false,
+    refused: [],
+  } as const;
+  const command = aTurnCommit({ logicalTurn, fence, batchId, checkpointId: `checkpoint-${batchId}` });
+  return { batch: { ...batch, refused: [] }, command };
+}
+function completion(c: TurnCommit) {
+  return {
+    labels: clear,
+    completion: {
+      variant: "completed",
+      logicalTurn: c.logicalTurn,
+      fence: c.fence,
+      journalRef: c.journalRef,
+      journalDigest: digest(c.journalRef),
+      usageRef: "usage",
+      consumedDeliveryIds: c.consumedDeliveryIds,
+      stagedRequests: c.stagedRequestIds,
+      turnOutcome: "continue",
+      failureObservations: [],
+      stopReason: "end",
+    },
+  } satisfies Parameters<typeof session.commitTurn>[2];
+}
+
+// The first fence grants no launch authority. Every immutable selector and the active traversal must agree.
+test("assemblies pin run identity, launch content and per-head change summaries", async (t) => {
+  const { ctx, owner, request, data, receipt, bump, base } = await setupRun(t, "assembly");
+  assert.deepEqual(await session.recordAssembly(ctx, request, data), receipt);
+  assert.deepEqual(await session.readLaunchContent(ctx, receipt), data.content);
+  await assert.rejects(
+    owner.query(
+      "insert into public.run_fences select $1,run_id,generation,attempt_id,attempt_id,'new_attempt',false,run_state,0 from public.run_fences where run_id='assembly'",
+      [p2],
+    ),
+    { code: "42501" },
+  );
+  await assert.rejects(
+    session.readLaunchContent(ctx, { ...receipt, launchContentDigest: digest("other") }),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  await assert.rejects(session.recordAssembly(ctx, { ...request, selectionRevision: 2 }, data), /IDEMPOTENCY_CONFLICT/);
+  await assert.rejects(
+    session.recordAssembly(ctx, request, { ...data, content: { ...data.content, rules: "changed" } }),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  const summary = {
+    ...data.content.workspace,
+    headRevision: "b".repeat(40),
+    truncated: false,
+    files: [],
+    diffRef: "diff",
+    diffDigest: digest("diff"),
+    commitCount: 1,
+    labels: clear,
+  };
+  await assert.rejects(session.recordChangeSummary(ctx, receipt, { ...summary, baseRevision: "stale" }), /STALE_BASE/);
+  const hash = await session.recordChangeSummary(ctx, receipt, summary);
+  assert.equal(await session.recordChangeSummary(ctx, receipt, summary), hash);
+  await assert.rejects(
+    session.recordChangeSummary(ctx, receipt, { ...summary, diffDigest: digest("changed") }),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  assert.deepEqual(await session.readChangeSummary(ctx, request.itemId, summary.headRevision), summary);
+  const foreign = (await repositories(t)).db;
+  const other = await foreign.resolveScope(worker, p2);
+  assert.ok(other.ok);
+  assert.equal(await session.readChangeSummary(other.value, request.itemId, summary.headRevision), undefined);
+  await assert.rejects(session.readLaunchContent(other.value, receipt), /attempt_superseded/);
+  await assert.rejects(session.recordTranscript(ctx, receipt, "record", "missing", now), code("rejected"));
+  await recordActivity(ctx, { ...identity("transcript"), operation: "transcript", input: {} }, async (ops) => ({
+    result: true,
+    artifacts: [{ ...artifact, artifactId: "transcript", labelCursor: await ops.labelCursor() }],
+  }));
+  assert.equal(await session.recordTranscript(ctx, receipt, "record", "transcript", now), "record");
+  await assert.rejects(
+    session.recordTranscript(ctx, receipt, "record", "transcript", "2099-01-01T00:00:00.000Z"),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  const fence = await bump("next");
+  await assert.rejects(session.recordAssembly(ctx, request, data), /attempt_superseded/);
+  const reject = { refused: true, errors: [{ variant: "invalid_input" }] } satisfies Parameters<
+    typeof session.recordAssembly
+  >[2];
+  await assert.rejects(
+    session.recordAssembly(ctx, { ...request, fence, traversalId: "absent" }, reject),
+    /STALE_TRAVERSAL/,
+  );
+  await assert.rejects(
+    session.recordAssembly(ctx, { ...request, fence, assignmentId: first.turn.assignmentId }, reject),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  await assert.rejects(
+    session.recordAssembly(
+      ctx,
+      { ...request, fence, sessionId: "new" },
+      { ...data, snapshotId: "missing", assembly: { ...data.assembly, sessionId: "new", attemptId: fence.attemptId } },
+    ),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  assert.deepEqual(await session.recordAssembly(ctx, { ...request, fence }, reject), reject);
+  await assert.rejects(
+    session.reserveTurn(ctx, { ...base, fence, requestId: "refused" }, runRules),
+    /attempt_superseded/,
+  );
+  assert.equal((await owner.query("select from public.session_assemblies where session_id='new'")).rowCount, 0);
+});
+
+// A pre-scope hash must not confer authority across projects, through stale reads or after expiry.
+test("both token callers lose the binding on a fence bump or expiry", async (t) => {
+  const { ctx, owner, request, data, receipt, bump, base, start } = await setupRun(t, "token");
+  const { assemblyDigest } = receipt;
+  const tokenHash = digest("synthetic host binding");
+  const token = { projectId: p1, fence: base.fence, assemblyDigest, tokenHash };
+  const expiry = "2099-01-01T00:00:00.000Z";
+  const roles = await Promise.all(["factory_proxy", "factory_app"].map(login));
+  for (const client of roles) t.after(() => client.end());
+  const lookup = async (client: Client, hash = tokenHash) =>
+    (await client.query("select auth.lookup_run_token(decode($1,'hex')) as result", [hash.slice(7)])).rows[0]?.result;
+  for (const client of roles) {
+    assert.equal(await lookup(client), null);
+    await assert.rejects(client.query("select token_hash from public.run_tokens"), { code: "42501" });
+  }
+  for (const role of ["factory_ingress", "factory_remediation_svc", "factory_supervisor"]) {
+    const other = await login(role);
+    t.after(() => other.end());
+    await assert.rejects(lookup(other), { code: "42501" });
+  }
+  await assert.rejects(
+    session.bindRunToken(ctx, { ...token, assemblyDigest: digest("wrong") }, expiry),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  await assert.rejects(session.bindRunToken(ctx, token, now), /IDEMPOTENCY_CONFLICT/);
+  const bound = await Promise.all([session.bindRunToken(ctx, token, expiry), session.bindRunToken(ctx, token, expiry)]);
+  assert.deepEqual(bound, [base.fence, base.fence]);
+  await assert.rejects(
+    session.bindRunToken(ctx, { ...token, tokenHash: digest("other") }, expiry),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  const second = await setupRun(t, "token", p2);
+  await assert.rejects(
+    session.bindRunToken(
+      second.ctx,
+      { ...token, projectId: p2, assemblyDigest: second.receipt.assemblyDigest },
+      expiry,
+    ),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  await assert.rejects(session.bindRunToken(second.ctx, { ...token, projectId: p2 }, expiry), /IDEMPOTENCY_CONFLICT/);
+  for (const client of roles) {
+    assert.deepEqual(await lookup(client), { ...base.fence, projectId: p1, assemblyDigest, expiresAt: expiry });
+    assert.equal(await lookup(client, digest("unknown")), null);
+    await client.query(`set app.project_id='${p2}'`);
+    assert.equal(await lookup(client), null);
+    await client.query("reset app.project_id");
+  }
+  const fence = await bump("again");
+  for (const client of roles) assert.equal(await lookup(client), null);
+  await assert.rejects(session.bindRunToken(ctx, token, expiry), /attempt_superseded/);
+  await assert.rejects(session.readLaunchContent(ctx, receipt), /attempt_superseded/);
+  await assert.rejects(
+    session.fenceAttempt(ctx, { ...start, attemptId: fence.attemptId }, runRules),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  await assert.rejects(
+    owner.query(
+      "insert into public.run_tokens values (sha256('wrong'::bytea),$1,$2,2,$3,sha256('assembly'::bytea),clock_timestamp(),null)",
+      [p1, start.runId, start.attemptId],
+    ),
+    { code: "23503" },
+  );
+  const resume = await session.recordAssembly(ctx, { ...request, fence, resumeFromDigest: assemblyDigest }, data);
+  assert.ok(!("refused" in resume));
+  const another = digest("second binding");
+  await session.bindRunToken(ctx, { ...token, fence, tokenHash: another }, expiry);
+  await owner.query(
+    "update public.run_tokens set expires_at=clock_timestamp()-interval '1 second' where bound_project_id=$1 and run_id=$2 and generation=2",
+    [p1, start.runId],
+  );
+  for (const client of roles) assert.equal(await lookup(client, another), null);
+  await assert.rejects(
+    session.bindRunToken(ctx, { ...token, fence, tokenHash: another }, expiry),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  const stopped = await session.fenceAttempt(
+    ctx,
+    { projectId: p1, runId: start.runId, requestId: "stop-token", variant: "stop" },
+    runRules,
+  );
+  await assert.rejects(session.recordAssembly(ctx, { ...request, fence: stopped }, data), /attempt_superseded/);
+  await session.fenceAttempt(
+    ctx,
+    { projectId: p1, runId: start.runId, requestId: "end-token", variant: "successor" },
+    runRules,
+  );
+  await assert.rejects(bump("terminal"), /attempt_superseded/);
+});
+
+// A replacement must prove ownership and continuity. Neither a losing race nor failed adoption allocates another number.
+test("one reservation wins and native adoption and cleanup preserve its number", async (t) => {
+  const { ctx, base, reserve, bump, request, data, receipt, owner } = await setupRun(t, "race");
+  const results = await Promise.allSettled([reserve("left"), reserve("right")]);
+  const winner = results.find((r) => r.status === "fulfilled");
+  assert.ok(winner);
+  assert.equal(
+    results.filter((r) => r.status === "rejected" && r.reason.message === "turn_already_reserved").length,
+    1,
+  );
+  const turn = winner.value;
+  assert.equal(turn.logicalTurnSeq, 1);
+  const winningRequest = results[0]?.status === "fulfilled" ? "left" : "right";
+  assert.deepEqual(await reserve(winningRequest), turn);
+  await assert.rejects(
+    session.reserveTurn(
+      ctx,
+      { ...base, requestId: `race-${winningRequest}`, assignmentId: first.turn.assignmentId },
+      runRules,
+    ),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  await assert.rejects(
+    owner.query(
+      "insert into public.turns(project_id,assignment_id,logical_turn_seq,run_id,generation,attempt_id,lineage,reserved) values ($1,$2,99,$3,1,$4,'[]',true)",
+      [p1, turn.assignmentId, base.fence.runId, base.fence.attemptId],
+    ),
+    { code: "23505" },
+  );
+  const { command, batch } = turnInput(turn, base.fence);
+  const objective = digest("objective");
+  await session.bindBatch(ctx, commandForBatch(command), batch, channelRules, objective);
+  const proposal = {
+    tool: "pipeline_send",
+    inputDigest: digest("one"),
+    admissionRef: "admitted",
+    proposalRef: "first",
+  };
+  for (const tool of ["pipeline_ask", "request_approval", "check_in"])
+    await assert.rejects(
+      session.stageMessage(ctx, commandForBatch(command), { ...proposal, tool }, channelRules),
+      /Invalid staging request/,
+    );
+  const staged = await session.stageMessage(ctx, commandForBatch(command), proposal, channelRules);
+  const fence = await bump("second");
+  await assert.rejects(reserve(winningRequest), /attempt_superseded/);
+  await assert.rejects(session.commitTurn(ctx, command, completion(command), channelRules), /attempt_superseded/);
+  const adoption = { variant: "adopt_native_resume", turn, priorFence: base.fence } as const;
+  const take = { ...base, requestId: "adopt", fence, adoption };
+  await assert.rejects(session.reserveTurn(ctx, take, runRules), /Missing native continuity/);
+  await session.recordAssembly(ctx, { ...request, fence, resumeFromDigest: receipt.assemblyDigest }, data);
+  await assert.rejects(
+    session.reserveTurn(ctx, { ...take, adoption: { ...adoption, priorFence: aFence() } }, runRules),
+    /Invalid reservation|attempt_superseded/,
+  );
+  assert.deepEqual(await session.reserveTurn(ctx, take, runRules), turn);
+  assert.deepEqual(await session.readBinding(ctx, { logicalTurn: turn, fence }), { batch, objectiveDigest: objective });
+  const reused = await session.stageMessage(ctx, { logicalTurn: turn, fence }, proposal, channelRules);
+  assert.deepEqual(reused.requestIdentity, staged.requestIdentity);
+  assert.deepEqual(reused.adoptedFences, [fence]);
+  const abandon = { logicalTurn: turn, fence, event: "nothing_presented" } as const;
+  await assert.rejects(session.abandonTurn(ctx, { ...abandon, fence: base.fence }, runRules), /attempt_superseded/);
+  const disposition = await session.abandonTurn(ctx, abandon, runRules);
+  assert.deepEqual(disposition, { variant: "abandoned", logicalTurn: turn, event: abandon.event });
+  assert.deepEqual(await session.abandonTurn(ctx, abandon, runRules), disposition);
+  await assert.rejects(
+    session.abandonTurn(ctx, { ...abandon, event: "stop_or_cancel" }, runRules),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  await assert.rejects(
+    session.stageMessage(ctx, { logicalTurn: turn, fence }, proposal, channelRules),
+    /attempt_superseded/,
+  );
+  const next = await reserve("after", fence);
+  assert.equal(next.logicalTurnSeq, 2);
+  await session.fenceAttempt(
+    ctx,
+    { variant: "stop", runId: fence.runId, requestId: "cleanup", projectId: p1 },
+    runRules,
+  );
+  await assert.rejects(session.abandonTurn(ctx, { ...abandon, logicalTurn: next }, runRules), /attempt_superseded/);
+  assert.equal(
+    (await session.abandonTurn(ctx, { logicalTurn: next, fence, event: "stop_or_cancel" }, runRules)).variant,
+    "abandoned",
+  );
+});
+
+function commandForBatch({ logicalTurn, fence }: TurnCommit) {
+  return { logicalTurn, fence };
+}
+
+// A sealed completion can be adopted before replacement provisioning. A different seal cannot be substituted.
+test("a sealed checkpoint survives attempt replacement without a second launch", async (t) => {
+  const { ctx, owner, reserve, base, bump } = await setupRun(t, "sealed");
+  const turn = await reserve("original");
+  const { command, batch } = turnInput(turn, base.fence);
+  await session.bindBatch(ctx, commandForBatch(command), batch, channelRules, digest("objective"));
+  const { completion: result } = completion(command);
+  const fence = await bump("recovered");
+  const journal = {
+    variant: "found",
+    projectId: p1,
+    runId: fence.runId,
+    logicalTurn: turn,
+    fence: base.fence,
+    batchId: batch.batchId,
+    phase: "completed",
+    result,
+    journalId: command.journalRef,
+    digest: result.journalDigest,
+  } as const;
+  const take = {
+    ...base,
+    fence,
+    requestId: "sealed-take",
+    adoption: { variant: "adopt_completed_journal", turn, priorFence: base.fence, journalDigest: journal.digest },
+  } as const;
+  await assert.rejects(session.reserveTurn(ctx, take, runRules), /Invalid completion journal/);
+  await assert.rejects(
+    session.reserveTurn(ctx, take, runRules, { ...journal, digest: digest("wrong") }),
+    /Invalid completion journal/,
+  );
+  await assert.rejects(
+    session.reserveTurn(ctx, take, runRules, { ...journal, batchId: "foreign" }),
+    /Invalid completion journal/,
+  );
+  assert.deepEqual(await session.reserveTurn(ctx, take, runRules, journal), turn);
+  const adopted = { ...command, fence };
+  await assert.rejects(
+    session.commitTurn(ctx, adopted, { labels: clear, completion: { ...result, usageRef: "changed" } }, channelRules),
+    /attempt_superseded/,
+  );
+  await assert.rejects(
+    session.commitTurn(
+      ctx,
+      adopted,
+      { labels: clear, completion: { ...result, journalDigest: digest("wrong") } },
+      channelRules,
+    ),
+    /attempt_superseded/,
+  );
+  // An adopted completion still inherits labels raised since the journal was sealed.
+  await owner.query("select public.raise_labels($1)", [
+    JSON.stringify({ kind: "run", id: fence.runId, labels: marked, source: "source" }),
+  ]);
+  await assert.rejects(
+    session.commitTurn(ctx, adopted, { labels: clear, completion: result }, channelRules),
+    /Missing context labels/,
+  );
+  const stored = await session.commitTurn(ctx, adopted, { labels: marked, completion: result }, channelRules);
+  assert.deepEqual(stored.committedFence, fence);
+  assert.deepEqual(stored.labels, marked);
+});
+
+// A failed commit leaves no posted message or consumed delivery. Exact competitors observe one saved checkpoint.
+test("checkpoint replay, publication and delivery acknowledgement are atomic", async (t) => {
+  const { ctx, owner, base, reserve } = await setupRun(t, "sender");
+  const recipient = await setupRun(t, "recipient");
+  const logicalTurn = await reserve("one");
+  const { command, batch } = turnInput(logicalTurn, base.fence);
+  const input = commandForBatch(command);
+  const objective = digest("objective");
+  assert.deepEqual(await session.bindBatch(ctx, input, batch, channelRules, objective), batch);
+  await assert.rejects(
+    session.bindBatch(ctx, input, { ...batch, objectiveRef: "changed" }, channelRules, objective),
+    /IDEMPOTENCY_CONFLICT/,
+  );
+  await assert.rejects(session.bindBatch(ctx, input, batch, channelRules, digest("changed")), /IDEMPOTENCY_CONFLICT/);
+  const stage = (proposalRef: string) =>
+    session.stageMessage(
+      ctx,
+      input,
+      { tool: "pipeline_send", inputDigest: digest(proposalRef), admissionRef: "admitted", proposalRef },
+      channelRules,
+    );
+  const first = await stage("first");
+  assert.deepEqual(await stage("first"), first);
+  const omitted = await stage("omitted");
+  const last = await stage("last");
+  command.stagedRequestIds = [last.requestIdentity, first.requestIdentity];
+  const {
+    assignmentId,
+    fence: { runId },
+  } = recipient.base;
+  const pipelineId = "pipeline";
+  const publication = {
+    pipelineId,
+    roster: [{ projectId: p1, assignmentId, runId, role: "reader", pipelineId, eligible: true }],
+    proposals: [first, last].map(({ requestIdentity, proposalRef }) => ({
+      proposalRef,
+      address: { variant: "run" as const, runId },
+      admittedAssignments: [assignmentId],
+      recipients: [{ assignmentId, deliveryId: proposalRef }],
+      message: {
+        projectId: p1,
+        messageId: proposalRef,
+        identity: { variant: "turn" as const, requestIdentity },
+        pipelineId,
+        from: { instanceId: "local", kind: "run" as const, actorId: base.fence.runId },
+        address: "run" as const,
+        targetRef: runId,
+        kind: "status" as const,
+        body: {
+          schemaId: "urn:factory:messaging:TypedMessageBody:1" as const,
+          value: { variant: "inline" as const, data: { variant: "status" as const, text: "ready" } },
+          labels: clear,
+          provenanceRef: "source",
+          disclosureScopeRef: "local",
+        },
+        artifactRefs: [],
+        createdAt: now,
+      },
+    })),
+  };
+  const prepared = { ...completion(command), publication };
+  const commit = (c = command) => session.commitTurn(ctx, c, prepared, channelRules);
+  const status = async () =>
+    (
+      await owner.query(
+        "select request->>'state' as state from public.staged_messages where assignment_id='sender' order by publication_slot",
+      )
+    ).rows.map((r) => r.state);
+  const before = await status();
+  assert.deepEqual(before, ["staged", "staged", "staged"]);
+  for (const turnOutcome of ["waiting_for", "approval_requested"] as const)
+    await assert.rejects(
+      session.commitTurn(
+        ctx,
+        command,
+        { ...prepared, completion: { ...prepared.completion, turnOutcome } },
+        channelRules,
+      ),
+      /unsupported/,
+    );
+  for (const unsupported of [{ wait: {} }, { spawn: {} }, { ask: {} }]) {
+    const proposals = publication.proposals.map((p) => ({ ...p, ...unsupported }));
+    await assert.rejects(
+      session.commitTurn(ctx, command, { ...prepared, publication: { ...publication, proposals } }, channelRules),
+      /unsupported/,
+    );
+  }
+  await assert.rejects(commit({ ...command, evidenceIds: ["absent"] }), /Missing evidence/);
+  const missingSlot = { ...command, stagedRequestIds: [{ logicalTurn, publicationSlot: 100 }] };
+  await assert.rejects(session.commitTurn(ctx, missingSlot, completion(missingSlot), channelRules), /invalid_request/);
+  await assert.rejects(commit({ ...command, batchId: "foreign" }), /Invalid batch/);
+  await assert.rejects(
+    session.commitTurn(
+      ctx,
+      command,
+      { ...prepared, intents: [{ kind: "wake", topic: "", eventId: "invalid" }] },
+      channelRules,
+    ),
+    /Invalid outbox intent/,
+  );
+  assert.deepEqual(await status(), before);
+  assert.equal((await owner.query("select from public.messages where pipeline_id='pipeline'")).rowCount, 0);
+  const [left, right] = await Promise.all([commit(), commit()]);
+  assert.deepEqual(left, right);
+  assert.deepEqual(left.postedMessageIds, ["first", "last"]);
+  assert.deepEqual(await commit({ ...command, stagedRequestIds: [first.requestIdentity, last.requestIdentity] }), left);
+  assert.equal(omitted.requestIdentity.publicationSlot, 2);
+  assert.deepEqual(await status(), ["posted", "abandoned", "posted"]);
+  await assert.rejects(commit({ ...command, outcomeRef: "changed" }), /IDEMPOTENCY_CONFLICT/);
+  await assert.rejects(commit({ ...command, checkpointId: "changed" }), /IDEMPOTENCY_CONFLICT/);
+  const read = { logicalTurn, checkpointId: command.checkpointId };
+  assert.equal((await session.readTurn(ctx, read)).turnOutcome, "continue");
+  await assert.rejects(session.readTurn(ctx, { ...read, checkpointId: "absent" }), /Checkpoint missing/);
+  assert.deepEqual(await session.abandonTurn(ctx, { ...input, event: "stop_or_cancel" }, runRules), {
+    variant: "already_committed",
+    ...read,
+  });
+  const inbox = turnInput(await recipient.reserve("two"), recipient.base.fence);
+  const received = { ...inbox.batch, variant: "bound" as const, deliveryIds: ["last", "first"] };
+  await session.bindBatch(recipient.ctx, commandForBatch(inbox.command), received, channelRules, objective);
+  const consume = (id: string) => {
+    const c = { ...inbox.command, consumedDeliveryIds: [id] };
+    return session.commitTurn(recipient.ctx, c, completion(c), channelRules);
+  };
+  await assert.rejects(consume("missing"), /invalid_request/);
+  await consume("last");
+  const deliveries = await owner.query(
+    "select delivery->>'state' as state,delivery->'possibly_seen' as seen from public.deliveries where assignment_id='recipient' order by delivery_id",
+  );
+  assert.deepEqual(deliveries.rows, [
+    { state: "pending", seen: true },
+    { state: "acknowledged", seen: false },
+  ]);
+});
+
+// A caller cannot invent an edge or replay an accepted transition over a different stored state.
+test("run facts follow the machine and compare the prior state before assembly", async (t) => {
+  const { db } = await repositories(t);
+  const scope = await db.resolveScope(worker, p1);
+  assert.ok(scope.ok);
+  const ctx = scope.value;
+  const { runId, attemptId } = aFence({ runId: "edges", attemptId: "edges-first" });
+  await session.fenceAttempt(
+    ctx,
+    { variant: "new_attempt", requestId: "start-edges", projectId: p1, runId, attemptId },
+    runRules,
+  );
+  const request = {
+    ...identity("run/edges"),
+    runId,
+    projectId: p1,
+    fromState: "requested",
+    toState: "provisioning",
+    causation: observation.causation,
+  };
+  const edge = {
+    from: { runId, tag: "requested" },
+    event: { type: "slots_granted" },
+    runTransition: runRules.runTransition,
+  } as const;
+  const fact = { ...observation, eventId: "provisioning", contexts: [{ kind: "run", id: runId }] } satisfies Parameters<
+    typeof session.recordRunTransition
+  >[3];
+  await assert.rejects(
+    session.recordRunTransition(ctx, { ...request, toState: "completed" }, edge, fact),
+    /Invalid run transition/,
+  );
+  const after = (await listPositions(ctx)).at(-1) ?? 0;
+  const saved = await session.recordRunTransition(ctx, request, edge, fact);
+  assert.equal(saved.revision, 1);
+  assert.deepEqual(await session.recordRunTransition(ctx, request, edge, fact), saved);
+  await assert.rejects(session.recordRunTransition(ctx, { ...request, effectSeq: 2 }, edge, fact), /stale_revision/);
+  const page = await readLedger(ctx, after, 2);
+  assert.deepEqual(
+    page.map((row) => row.eventId),
+    [fact.eventId],
+  );
+});
+
+// A bump either follows a complete checkpoint or prevents it, including a retry after the reply was lost.
+test("a concurrent fence bump admits no partial or late checkpoint", async (t) => {
+  const { ctx, base, reserve, bump } = await setupRun(t, "bump-race");
+  const { batch, command } = turnInput(await reserve("initial"), base.fence);
+  const input = commandForBatch(command);
+  await session.bindBatch(ctx, input, batch, channelRules, digest("objective"));
+  const proposal = {
+    tool: "pipeline_send",
+    inputDigest: digest("pending"),
+    proposalRef: "pending",
+    admissionRef: "accepted",
+  };
+  await session.stageMessage(ctx, input, proposal, channelRules);
+  const commit = () => session.commitTurn(ctx, command, completion(command), channelRules);
+  const [checkpoint, replacement] = await Promise.allSettled([commit(), bump("replacement")]);
+  assert.equal(replacement.status, "fulfilled");
+  const read = () => session.readTurn(ctx, { logicalTurn: command.logicalTurn, checkpointId: command.checkpointId });
+  if (checkpoint.status === "fulfilled") assert.equal((await read()).checkpointId, command.checkpointId);
+  else {
+    assert.match(checkpoint.reason.message, /attempt_superseded/);
+    await assert.rejects(read(), /Checkpoint missing/);
+  }
+  await assert.rejects(commit(), /attempt_superseded/);
+  await assert.rejects(session.stageMessage(ctx, input, proposal, channelRules), /attempt_superseded/);
+  await assert.rejects(session.bindBatch(ctx, input, batch, channelRules, digest("objective")), /attempt_superseded/);
 });

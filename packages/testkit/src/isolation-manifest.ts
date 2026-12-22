@@ -37,3 +37,18 @@ export const unverified = [
   "Scoped search and resource leasing, telemetry canaries and secret scanning",
   "Quarantine and rebuild visibility, remediation and restore before admission",
 ];
+
+// Promote the session cases together so a partial run cannot certify this group.
+required.push(
+  "assemblies pin run identity, launch content and per-head change summaries",
+  "both token callers lose the binding on a fence bump or expiry",
+  "one reservation wins and native adoption and cleanup preserve its number",
+  "a sealed checkpoint survives attempt replacement without a second launch",
+  "checkpoint replay, publication and delivery acknowledgement are atomic",
+  "run facts follow the machine and compare the prior state before assembly",
+  "a concurrent fence bump admits no partial or late checkpoint",
+);
+const sessionProof = unverified.indexOf(
+  "Live run-token lookup and fencing, checkpoint races and activity crash recovery",
+);
+if (sessionProof >= 0) unverified.splice(sessionProof, 1);

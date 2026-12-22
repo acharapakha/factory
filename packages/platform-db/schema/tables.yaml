@@ -83,3 +83,25 @@ tables:
   edge_counter_projection: { owner: pipeline, scope: tenant }
   stage_outputs: { owner: pipeline, scope: tenant }
   citations: { owner: human-desk, scope: tenant }
+
+  # Session storage and channel custody
+  attempts: { owner: session, scope: tenant }
+  run_fences: { owner: session, scope: tenant }
+  runs: { owner: session, scope: tenant }
+  turns: { owner: session, scope: tenant }
+  turn_reservations: { owner: session, scope: tenant }
+  session_assemblies: { owner: session, scope: tenant }
+  assembly_results: { owner: session, scope: tenant }
+  transcripts: { owner: session, scope: tenant }
+  change_summaries: { owner: session, scope: tenant }
+  run_tokens: { owner: session, scope: global }
+  staged_messages: { owner: messaging, scope: tenant }
+  messages: { owner: messaging, scope: tenant }
+  deliveries: { owner: messaging, scope: tenant }
+  resolutions: { owner: messaging, scope: tenant }
+  asks: { owner: messaging, scope: tenant }
+  spawn_intents: { owner: messaging, scope: tenant }
+co_writes:
+  activity: session.commitTurn
+  owner: messaging
+  tables: [deliveries, messages, staged_messages, asks, spawn_intents]
