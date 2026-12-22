@@ -4,6 +4,8 @@
 
 import { ACTIVITY_VALIDATORS } from "../documents/activity-validators.ts";
 import type { ActivityName, ActivityRef, AllActivities } from "../documents/temporal.ts";
+import type { ResolutionScope } from "../generated/types/releases/ResolutionScope.ts";
+import type { RuntimeResolution } from "../generated/types/releases/RuntimeResolution.ts";
 import type { GateAssessmentInput } from "../generated/types/ship/GateAssessmentInput.ts";
 import type { GateVerdict } from "../generated/types/ship/GateVerdict.ts";
 import { type JsonValue, plainJson } from "./canonical.ts";
@@ -17,6 +19,13 @@ const ACTIVITY_PAIR_CHECKS: Partial<
     checkGateVerdict(input as unknown as GateAssessmentInput, output as unknown as GateVerdict).map(
       (v) => `${v.rule}: ${v.what}`,
     ),
+  "releases.resolveRuntime.v1": (input, output) => {
+    const scope = input as unknown as ResolutionScope;
+    const result = output as unknown as RuntimeResolution;
+    return result.variant === "revocation_not_affecting" && scope.trigger.variant !== "runtime_revoked"
+      ? ["revocation_not_affecting requires a runtime_revoked trigger"]
+      : [];
+  },
 };
 
 /** Failure codes raised by implementActivity at the activity boundary. */

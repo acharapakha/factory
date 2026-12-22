@@ -5,7 +5,7 @@ import type { ItemId } from "../common/ItemId.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 
 /**
- * Resolve a runtime against the item's manifest. Retries reuse (projectId, workflowId, effectSeq) from the original workflow effect. The workflow ID is local to the project, without a namespace prefix. Stage entry, revocation and promotion after a park select for the traversal. Only a fresh session selects for one assignment and session. Native resume keeps its assembly.
+ * Resolve a runtime against the item's manifest. Retries reuse (projectId, workflowId, effectSeq) from the original workflow effect. Stage entry, revocation and promotion after a park use wi/<itemId> for this item and select for the traversal. Fresh session provisioning uses run/<runId> and selects for one assignment and session. Native resume keeps its assembly.
  */
 export interface ResolutionScope {
   projectId: ProjectId;

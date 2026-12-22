@@ -3,12 +3,12 @@
     "projectId": "proj-1",
     "itemId": "item-1",
     "itemManifestRef": "im-1",
-    "workflowId": "wi/item-1",
-    "effectSeq": 3,
+    "workflowId": "run/run-1",
+    "effectSeq": 1,
     "traversalId": "trav-1",
     "trigger": {
-      "variant": "new_eligible_set_promoted"
+      "variant": "stage_entered"
     }
   },
-  "rejectedBy": "schema"
+  "rejectedBy": "release-workflow-bound"
 }
