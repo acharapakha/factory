@@ -15,6 +15,8 @@ entries:
   - ./worker-runtime
   - ./worker-runtime/conformance
   - ./container-runtime
+  - ./work-source
+  - ./work-source/conformance
   - ./code-host
   - ./code-host/conformance
 ---
@@ -61,6 +63,13 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - `ContainerRuntime` covers image inspection, isolated network lifecycle (`createNetwork`, `inspectNetwork`, `connectNetwork`, `disconnectNetwork`, `removeNetwork`), separate `createSandbox` and `createResource` methods, `start`, streaming `exec` (with `OutputScanner` for exact secret blocking and confirmed `cancel`), `wait`, `stop`, `remove`, `inspect` and resource-only `logs`.
   - Every fallible call returns `ContainerRuntimeResult<T>` over the closed `ContainerRuntimeError` union; `ContainerExit` reports exit codes and sticky `oomKillSeen` without signal names.
   - `transitionNetwork(state, event)` and `transitionContainer(state, event)` are pure state-transition functions for `NetworkState` and `ContainerState`, failing closed with `invalid_state`, `invalid_spec`, `policy_violation` or `not_found`.
+- `./work-source`: the `WorkSource` effect port for issue trackers.
+  - `capabilities()` declares webhook, polling, client-supplied ID, per-revision authorship, blocking-relation and milestone support; `effectDeclarations()` declares the five write effect classes (`work_source_create_issue`, `work_source_update_issue`, `work_source_update_status`, `work_source_comment`, `work_source_create_relation`); `health()` reports workspace readiness without secret values.
+  - `render(destination, payload, labels)` deterministically renders and canonicalizes the complete dispatched fields (including `title`) under monotonic provenance labels, sanitizes or rejects unsafe constructs for untrusted-and-sensitive content, and embeds canonical markers; `liveFacts(target)` reads uncached `teamVisibility`, `audience` and `integrations`, failing closed to `"unknown"`.
+  - Reads (`getIssue`, `listIssues`, `listWorkflowStates`) enforce allowed-team scope (`not_found` across teams), map the seven `WorkflowStateCategory` values (failing closed on unknown categories), and emit per-revision `ObjectAuthorshipEvidence`.
+  - Inbound synchronization separates raw-byte HMAC webhook authentication (`authenticateWebhook`, deduplicated by signed bytes) from async team-scope resolution (`resolveWebhookScope`), alongside bounded-window Relay polling (`pollChanges`).
+  - Writes (`createIssue`, `updateIssue`, `updateIssueStatus`, `createComment`, `createBlockingRelation`) validate lowercase `UUID_V4` client IDs and rendered bytes, restrict relation mutations to `blocks` with bidirectional conflict checks, and reconcile through `probe()` without mapping errors to `absent`.
+- `./work-source/conformance`: `workSourceConformance(label, open)` registers the black-box suite every work-source connector must pass, covering capabilities, health, effect declarations, deterministic rendering and sanitization, uncached live facts, workflow states, team-scope isolation, authorship evidence, mutations, blocking-relation conflicts, probes, two-stage webhooks, multi-page polling, and secret-canary non-leakage.
 - `./code-host`: the `CodeHost` effect port.
   - `capabilities()` declares the port, the connector, non-human service authentication, SHA-256 repository support, branch-protection verification support, and whether per-revision edit authorship is proven; `manifest()` returns the four effect declarations (`git_push`, `open_pr`, `update_pr`, and `merge` with `reach_floor: "project_active"`, `shipping: true`, and `absenceAuthoritativeAfter: "never"`); `health(repo?)` reports `ok` or `unavailable` naming no secret.
   - `render(req)` deterministically renders a pull request payload against a strict `Destination` and mandatory `proposerLabels`, rejects spoofed factory markers, strips remote images, raw HTML and external links for untrusted-and-sensitive content, and returns a canonical SHA-256 representation digest.
