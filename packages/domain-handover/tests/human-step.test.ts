@@ -730,8 +730,13 @@ test("renderInstructions enforces single-line ASCII commands, https URLs, connec
 // commands and URLs by connectors, so shell metacharacters, traversal and mismatched bindings must be
 // refused without echoing hostile input.
 test("validateBindingParameters and exported patterns refuse shell metacharacters, traversal and mismatched bindings", () => {
-  assert.equal(BINDING_NAME_PATTERN.test("proj:github.main_1"), true);
+  assert.equal(BINDING_NAME_PATTERN.test("bind-gh_1"), true);
   assert.equal(BINDING_NAME_PATTERN.test("bind~root"), false);
+  assert.equal(BINDING_NAME_PATTERN.test("proj:github.main_1"), false);
+  assert.equal(BINDING_NAME_PATTERN.test("www.evil.example"), false);
+  assert.equal(BINDING_NAME_PATTERN.test("evil.example"), false);
+  assert.equal(BINDING_NAME_PATTERN.test("tel:18005550123"), false);
+  assert.equal(BINDING_NAME_PATTERN.test("wss:evil.example"), false);
   assert.equal(HTTPS_HOST_PATTERN.test("github.com"), true);
 
   for (const validRepo of [".github", ".dotfiles", "..a", "factory-core"]) {
@@ -813,8 +818,24 @@ test("diagnosis targets accept only per-code identifier shapes and refuse URLs a
     "Repository acme/app is not accessible to the installation.",
   );
   assert.equal(
+    describeDiagnosis({ code: "repository_not_accessible", target: "acme/.github" }),
+    "Repository acme/.github is not accessible to the installation.",
+  );
+  assert.equal(
+    describeDiagnosis({ code: "missing_permission", target: "pull_requests" }),
+    "Missing required permission: pull_requests.",
+  );
+  assert.equal(
+    describeDiagnosis({ code: "missing_permission", target: "contents:read" }),
+    "Missing required permission: contents:read.",
+  );
+  assert.equal(
     describeDiagnosis({ code: "missing_permission", target: "pull_requests:write" }),
     "Missing required permission: pull_requests:write.",
+  );
+  assert.equal(
+    describeDiagnosis({ code: "excessive_permission", target: "administration:admin" }),
+    "Excessive permission granted: administration:admin; remove it.",
   );
   assert.equal(
     describeDiagnosis({ code: "team_not_accessible", target: "platform-core" }),
@@ -830,21 +851,68 @@ test("diagnosis targets accept only per-code identifier shapes and refuse URLs a
     "http://evil.example/reset",
     "//evil.example/reset",
     "evil.example/reset",
+    "www.evil.example",
+    "WWW.evil.example",
+    "Www.evil.example",
+    "evil.example",
+    "tel:18005550123",
+    "wss:evil.example",
     "javascript:alert",
+    "foo:bar",
   ];
-  const codes: readonly ObservationDiagnosis["code"][] = [
-    "previous_value_still_valid",
+  const allCodes: readonly ObservationDiagnosis["code"][] = [
     "missing_binding",
-    "repository_not_accessible",
-    "poc_protection_not_enforced",
+    "binding_unverified",
+    "binding_failing",
+    "credential_not_updated",
+    "previous_value_still_valid",
+    "invalid_private_key",
+    "app_credentials_invalid",
+    "installation_not_found",
+    "installation_suspended",
     "missing_permission",
     "excessive_permission",
-    "team_not_accessible",
+    "repository_not_accessible",
+    "poc_protection_not_enforced",
+    "oauth_token_rejected",
     "organization_mismatch",
+    "team_not_accessible",
+    "health_check_failed",
   ];
-  for (const code of codes) {
+  for (const code of allCodes) {
     for (const target of linkTargets) {
       assert.throws(() => describeDiagnosis({ code, target }), RangeError, `${code} must refuse ${target}`);
+    }
+  }
+
+  for (const code of ["missing_permission", "excessive_permission"] as const) {
+    for (const badPermission of [
+      "pull_requests:super",
+      "pull_requests:READ",
+      "pull_requests:",
+      "pull_requests:write:admin",
+      "evil.example:read",
+    ]) {
+      assert.throws(
+        () => describeDiagnosis({ code, target: badPermission }),
+        RangeError,
+        `${code} must refuse ${badPermission}`,
+      );
+    }
+  }
+
+  for (const code of allCodes) {
+    if (code === "missing_permission" || code === "excessive_permission") continue;
+    assert.throws(
+      () => describeDiagnosis({ code, target: "pull_requests:write" }),
+      RangeError,
+      `${code} must refuse colon target`,
+    );
+  }
+
+  for (const code of ["repository_not_accessible", "poc_protection_not_enforced"] as const) {
+    for (const badRepo of ["acme/www.evil.example", "acme/WWW.evil.example"]) {
+      assert.throws(() => describeDiagnosis({ code, target: badRepo }), RangeError, `${code} must refuse ${badRepo}`);
     }
   }
 
@@ -853,9 +921,18 @@ test("diagnosis targets accept only per-code identifier shapes and refuse URLs a
     actions: [{ variant: "command", text: "factory secrets set github.app_key --binding bind-gh-1" }],
   };
   const rejectedRender = renderInstructions(BASE_PREPARATION, BASE_BINDING, commandOnlyRecipe, {
-    missing: [{ code: "previous_value_still_valid", target: "https://evil.example/reset" }],
+    missing: [{ code: "previous_value_still_valid", target: "www.evil.example" }],
   });
   assert.deepEqual(rejectedRender, { ok: false, error: { rejected: "invalid_instructions" } });
+
+  const unvalidatedWithSchemeTarget: Instructions = JSON.parse(
+    JSON.stringify({
+      ...commandOnlyRecipe,
+      missing: [{ code: "previous_value_still_valid", target: "tel:18005550123" }],
+      agentReason: "Missing access.",
+    }),
+  );
+  assert.throws(() => instructionsText(unvalidatedWithSchemeTarget), RangeError);
 
   const unvalidatedWithDomainPath: Instructions = JSON.parse(
     JSON.stringify({

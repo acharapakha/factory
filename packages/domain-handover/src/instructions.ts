@@ -15,8 +15,8 @@ import {
 } from "@acharapakha/factory-contracts";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
 
-/** Stricter than contract Id: forbids `~` so binding and detection IDs stay shell-safe. */
-export const BINDING_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+/** Stricter than contract Id: forbids `~`, `:` and `.` so binding and detection IDs stay shell-safe and never form URIs or host names. */
+export const BINDING_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 export const HTTPS_HOST_PATTERN = /^(?!.*\.\.)[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[1-9][0-9]{0,4})?$/;
 
 const DNS_LABEL_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
@@ -24,12 +24,11 @@ const HTTPS_URL_AUTHORITY_PATTERN =
   /^https:\/\/([A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(?::([1-9][0-9]{0,4}))?(?:[/?#].*)?$/;
 const HOST_PORT_SPLIT_PATTERN = /^([A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(?::([1-9][0-9]{0,4}))?$/;
 
-const SCHEME_PREFIX_PATTERN = /^(?:https?|ftp|file|mailto|javascript|data):/i;
-const PERMISSION_TARGET_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}(?::[A-Za-z][A-Za-z0-9_.-]{0,31})?$/;
-const ORG_OR_TEAM_TARGET_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-// Owner segment before `/` forbids `.` so bare domain/path values (for example `evil.example/reset`) are refused.
+const PERMISSION_TARGET_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}(?::(?:read|write|admin))?$/;
+const ORG_OR_TEAM_TARGET_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+// First segment forbids `.` so bare host names (`www.evil.example`, `evil.example`) and domain/paths (`evil.example/reset`) are refused.
 const REPO_TARGET_PATTERN =
-  /^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/)?(?:[A-Za-z0-9][A-Za-z0-9._-]{0,127}|\.[A-Za-z0-9_-][A-Za-z0-9._-]{0,126}|\.\.[A-Za-z0-9._-]{1,126})$/;
+  /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}(?:\/(?![Ww]{3}\.)(?:[A-Za-z0-9][A-Za-z0-9._-]{0,127}|\.[A-Za-z0-9_-][A-Za-z0-9._-]{0,126}|\.\.[A-Za-z0-9._-]{1,126}))?$/;
 
 const DIAGNOSIS_TARGET_PATTERN: Readonly<Record<ObservationDiagnosis["code"], RegExp>> = {
   missing_binding: BINDING_NAME_PATTERN,
@@ -141,10 +140,7 @@ function parseHttpsUrlHost(url: string): string | null {
 /** True when `diagnosis` passes the contract validator and its optional target matches the code's identifier shape. */
 export function isValidDiagnosis(diagnosis: unknown): diagnosis is ObservationDiagnosis {
   if (!validateObservationDiagnosis(diagnosis)) return false;
-  if (diagnosis.target === undefined) return true;
-  const { target } = diagnosis;
-  if (target.length > 128 || target.includes("//") || SCHEME_PREFIX_PATTERN.test(target)) return false;
-  return DIAGNOSIS_TARGET_PATTERN[diagnosis.code].test(target);
+  return diagnosis.target === undefined || DIAGNOSIS_TARGET_PATTERN[diagnosis.code].test(diagnosis.target);
 }
 
 /**
