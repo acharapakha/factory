@@ -142,6 +142,40 @@ for (const [name, input, result, change] of [
   });
 }
 
+// Live execution, sealed recovery and committed reads must attribute failures to the same work turn.
+test("only completed work carries bounded failure observations for its own turn", () => {
+  const completed = fixture("session/TurnExecutionResult/completed");
+  const journal = fixture("session/JournalRef/completed");
+  const committed = fixture("session/CommittedTurn/basic");
+  const observation = {
+    logicalTurn: turn,
+    checkId: "tests",
+    failureClass: "assertion",
+    targetId: "suite",
+    resultRef: "result-1",
+  };
+  for (const [schema, value] of [
+    ["TurnExecutionResult", completed],
+    ["CommittedTurn", committed],
+  ] as const) {
+    const valid = (failureObservations: unknown) =>
+      validateContract(`urn:factory:session:${schema}:1`, { ...value, failureObservations }).ok;
+    assert.ok(valid([]));
+    assert.ok(valid([observation]));
+    assert.ok(!valid(undefined));
+    assert.ok(!valid(Array.from({ length: 33 }, (_, i) => ({ ...observation, targetId: `suite-${i}` }))));
+    assert.ok(!valid([{ ...observation, failureClass: "free text from logs" }]));
+    assert.ok(!valid([{ ...observation, logicalTurn: { ...turn, assignmentId: "other" } }]));
+  }
+  const result = {
+    ...completed,
+    failureObservations: [{ ...observation, logicalTurn: { ...turn, logicalTurnSeq: 8 } }],
+  };
+  assert.ok(!validateContract("urn:factory:session:JournalRef:1", { ...journal, result }).ok);
+  const limit = fixture("session/TurnExecutionResult/limit-hit");
+  assert.ok(!validateContract("urn:factory:session:TurnExecutionResult:1", { ...limit, failureObservations: [] }).ok);
+});
+
 // A sealed completion is recoverable without a second model invocation, even without a clone.
 test("recovery prepares the published command under the replacement fence", async () => {
   const journal = fixture("session/JournalRef/completed");

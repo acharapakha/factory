@@ -280,6 +280,7 @@ export type { AttemptRequest } from "./types/session/AttemptRequest.ts";
 export type { BindRunTokenRequest } from "./types/session/BindRunTokenRequest.ts";
 export type { CheckInGateSignal } from "./types/session/CheckInGateSignal.ts";
 export type { CommittedTurn } from "./types/session/CommittedTurn.ts";
+export type { FailureObservations } from "./types/session/FailureObservations.ts";
 export type { FenceReason } from "./types/session/FenceReason.ts";
 export type { JournalRef } from "./types/session/JournalRef.ts";
 export type { JournalRequest } from "./types/session/JournalRequest.ts";
@@ -711,6 +712,7 @@ export {
   validateBindRunTokenRequest,
   validateCheckInGateSignal,
   validateCommittedTurn,
+  validateFailureObservations,
   validateFenceReason,
   validateJournalRef,
   validateJournalRequest,

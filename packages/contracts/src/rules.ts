@@ -28,6 +28,7 @@ export const RULES = [
   "problem-consistent",
   "fence-advances",
   "staged-in-turn",
+  "failure-in-turn",
   "message-identity",
   "message-body-kind",
   "message-labels-retained",
@@ -1908,6 +1909,22 @@ function stagedInTurn(node: Readonly<Record<string, unknown>>, path: string): Ru
   return out;
 }
 
+/** Apply the same turn check to live results, sealed journal results and committed reads. */
+function failureInTurn(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!Array.isArray(node.failureObservations) || !isRecord(node.logicalTurn)) return [];
+  for (const [index, observation] of node.failureObservations.entries()) {
+    if (isRecord(observation) && !sameJson(observation.logicalTurn, node.logicalTurn))
+      return [
+        {
+          rule: "failure-in-turn",
+          path: `${path}/failureObservations/${index}/logicalTurn`,
+          what: "check failure belongs to another turn",
+        },
+      ];
+  }
+  return [];
+}
+
 /** The kinds only the system sends; mirrors schemas/messaging/SystemMessageKind. */
 const SYSTEM_KINDS: ReadonlySet<unknown> = new Set(["no_answer", "redirect_notice"]);
 
@@ -2982,6 +2999,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...problemRules(node, path),
       ...fenceRules(node, path),
       ...stagedInTurn(node, path),
+      ...failureInTurn(node, path),
       ...messageIdentity(node, path),
       ...messageBodyKind(node, path),
       ...messageLabels(node, path),

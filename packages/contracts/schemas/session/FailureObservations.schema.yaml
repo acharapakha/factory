@@ -1,0 +1,20 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:FailureObservations:1
+title: FailureObservations
+$comment: "lifecycle: draft."
+description: >-
+  Failures from trusted checks on completed work for the enclosing logical turn. Never derive them from
+  adapter retries or log text. Compare the check ID, normalized failure class and stable target ID across
+  committed turns. Write an empty list when no check reported a failure.
+type: array
+maxItems: 32
+items:
+  type: object
+  additionalProperties: false
+  required: [logicalTurn, checkId, failureClass, targetId, resultRef]
+  properties:
+    logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+    checkId: { $ref: "urn:factory:common:Id:1" }
+    failureClass: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+    targetId: { $ref: "urn:factory:common:Id:1" }
+    resultRef: { $ref: "urn:factory:common:Id:1" }

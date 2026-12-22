@@ -4,8 +4,9 @@ title: TurnExecutionResult
 $comment: "lifecycle: draft."
 description: >-
   The checked host result. Verify WIP or unchanged HEAD for a clone and forbid WIP without a workspace using
-  the authenticated mount plan. Preserve the latest quota reading on either path. A lost turn is an activity
-  failure.
+  the authenticated mount plan. Preserve the latest quota reading on either path. Report a lost turn as
+  the turn_lost activity failure with TurnLoss details. An SDK timeout remains a timeout. Handle
+  cancellation as an interrupt.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
@@ -20,6 +21,7 @@ oneOf:
         journalDigest,
         consumedDeliveryIds,
         stagedRequests,
+        failureObservations,
         stopReason,
         turnOutcome,
         usageRef,
@@ -36,6 +38,7 @@ oneOf:
         { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
       stagedRequests:
         { type: array, uniqueItems: true, x-factory-set: true, items: { $ref: "urn:factory:common:RequestIdentity:1" } }
+      failureObservations: { $ref: "urn:factory:session:FailureObservations:1" }
       stopReason: { type: string, enum: [end, waiting, max_steps] }
       turnOutcome: { type: string, enum: [continue, waiting_for, approval_requested, result] }
       usageRef: { $ref: "urn:factory:common:Id:1" }

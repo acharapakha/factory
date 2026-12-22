@@ -10179,7 +10179,7 @@ const schema125 = {
   $comment:
     "lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.",
   description:
-    "The result of messaging.present.v1: the deliveries presented and those stripped before presentation, an objective alone, or nothing presented. Strip flags record confirmed revocation.",
+    "The result of messaging.present.v1: the deliveries presented and those stripped before presentation, an objective alone, or nothing presented. Strip flags record confirmed revocation. When the objective is stripped, withhold its content and retain its opaque ID on the bound batch. The workflow rebinds when no safe objective remains.",
   type: "object",
   discriminator: { propertyName: "variant" },
   oneOf: [

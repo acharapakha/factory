@@ -947,6 +947,13 @@ test("the catalogue distinguishes a pending assessment from conflicting messagin
   assert.ok(failures("messaging.resolveWait.v1")?.includes("IDEMPOTENCY_CONFLICT"));
 });
 
+test("runTurn declares turn_lost as a shared service failure", () => {
+  const { declarations } = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
+  const runTurn = declarations.find((d) => d.id === "session.runTurn.v1");
+  assert.ok(runTurn?.failures.includes("turn_lost"));
+  assert.equal(HTTP_STATUS.turn_lost, 503);
+});
+
 // Reusing an attempt, admission or turn identity with different arguments must be distinguishable from a retry.
 test("run writes declare conflicting replay", () => {
   const { declarations } = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;

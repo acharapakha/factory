@@ -14,5 +14,6 @@ failures:
   - invalid_request
   - attempt_superseded
   - IDEMPOTENCY_CONFLICT
+  - turn_lost # Failure details use urn:factory:session:TurnLoss:1.
 lifecycle: draft
 version: 1.0.0

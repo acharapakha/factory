@@ -191,7 +191,7 @@
       "family": "common",
       "name": "ProblemCode",
       "major": 1,
-      "digest": "sha256:b6032f68bf85760754e09172633932e15f393940fd489d955f4babe637e36e21"
+      "digest": "sha256:4712aa7b66acab1a365547f37b591be6d6cb50b399f18d15801aca81083869ae"
     },
     "urn:factory:common:ProjectId:1": {
       "family": "common",
@@ -785,7 +785,7 @@
       "family": "messaging",
       "name": "PresentationDisposition",
       "major": 1,
-      "digest": "sha256:2cdc6f36d89e9ac0cbe5a42f8943c6b6ea36556250ffbd3d7dc3fa52515f9f5c"
+      "digest": "sha256:b7651fe2d5ce6f38177b3af476d3cd9a2551388f2c44a87907a364f7209eab3a"
     },
     "urn:factory:messaging:PresentationRequest:1": {
       "family": "messaging",
@@ -1691,7 +1691,13 @@
       "family": "session",
       "name": "CommittedTurn",
       "major": 1,
-      "digest": "sha256:b4b7b5e914874fa404ce8ade0255a6283c6826ca518cddacf31eb5b08a8dfabd"
+      "digest": "sha256:6c91d7ed0efc0327f226a5b7d664c8026403065786c1f98513ef725360e5f36b"
+    },
+    "urn:factory:session:FailureObservations:1": {
+      "family": "session",
+      "name": "FailureObservations",
+      "major": 1,
+      "digest": "sha256:98b08332d674378a4a26c4ea6850be17b45645174f5deea2ef9c8fc589401db3"
     },
     "urn:factory:session:FenceReason:1": {
       "family": "session",
@@ -1763,7 +1769,7 @@
       "family": "session",
       "name": "RunStart",
       "major": 1,
-      "digest": "sha256:9e8c5ea596a166e3b2fe0965f498d7c63d490b51e02ca5b107a840b9e5b72652"
+      "digest": "sha256:5a3db04d6c7537c4cc2b7146fde68f852e73214c8d45843fb7a6031e212586f5"
     },
     "urn:factory:session:RunTransitionReceipt:1": {
       "family": "session",
@@ -1823,7 +1829,7 @@
       "family": "session",
       "name": "TurnExecutionResult",
       "major": 1,
-      "digest": "sha256:ca4bed3ac5f2b819625a912922f11f284225248c05ea12fa3967a2f65c8f5e65"
+      "digest": "sha256:f601f37ca290d80c7ba900923b64b92bcb2e8bdf955671973634c2e07ff68bd6"
     },
     "urn:factory:session:TurnLoss:1": {
       "family": "session",
@@ -2902,7 +2908,7 @@
       "inputDigest": "sha256:a76b827d5dc01c221030129f3a2d90e5e4178ff6c52a638b3a184c7c9f646976",
       "output": ["urn:factory:messaging:PresentationDisposition:1"],
       "outputDigests": {
-        "urn:factory:messaging:PresentationDisposition:1": "sha256:2cdc6f36d89e9ac0cbe5a42f8943c6b6ea36556250ffbd3d7dc3fa52515f9f5c"
+        "urn:factory:messaging:PresentationDisposition:1": "sha256:b7651fe2d5ce6f38177b3af476d3cd9a2551388f2c44a87907a364f7209eab3a"
       },
       "identity": "logicalTurn",
       "authority": "activeAttempt",
@@ -3968,7 +3974,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:RunStart:1",
-      "inputDigest": "sha256:9e8c5ea596a166e3b2fe0965f498d7c63d490b51e02ca5b107a840b9e5b72652",
+      "inputDigest": "sha256:5a3db04d6c7537c4cc2b7146fde68f852e73214c8d45843fb7a6031e212586f5",
       "output": ["urn:factory:session:RunOutcome:1"],
       "outputDigests": {
         "urn:factory:session:RunOutcome:1": "sha256:b9f659498f76e44bdb8861004010f7420770c5767dfe2ce64c05e7db38a6f598"
@@ -4192,7 +4198,7 @@
       "inputDigest": "sha256:e58e9425eda4459062d43c827ae8efc9275dc7c98686ee3ee1b3a5e20234cdd1",
       "output": ["urn:factory:session:CommittedTurn:1"],
       "outputDigests": {
-        "urn:factory:session:CommittedTurn:1": "sha256:b4b7b5e914874fa404ce8ade0255a6283c6826ca518cddacf31eb5b08a8dfabd"
+        "urn:factory:session:CommittedTurn:1": "sha256:6c91d7ed0efc0327f226a5b7d664c8026403065786c1f98513ef725360e5f36b"
       },
       "identity": "none",
       "authority": "workflowControl",
@@ -4313,12 +4319,12 @@
       "inputDigest": "sha256:9919be6ca0c305c821155248c34fa9f64e5aea1c7c6a6b35c2c265d84d0ab8c5",
       "output": ["urn:factory:session:TurnExecutionResult:1"],
       "outputDigests": {
-        "urn:factory:session:TurnExecutionResult:1": "sha256:ca4bed3ac5f2b819625a912922f11f284225248c05ea12fa3967a2f65c8f5e65"
+        "urn:factory:session:TurnExecutionResult:1": "sha256:f601f37ca290d80c7ba900923b64b92bcb2e8bdf955671973634c2e07ff68bd6"
       },
       "identity": "logicalTurn",
       "authority": "activeAttempt",
       "evidence": ["TurnExecuted"],
-      "failures": ["invalid_request", "attempt_superseded", "IDEMPOTENCY_CONFLICT"],
+      "failures": ["invalid_request", "attempt_superseded", "IDEMPOTENCY_CONFLICT", "turn_lost"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -5177,6 +5183,7 @@
     "evidence-labels-retained",
     "evidence-read-mode",
     "fact-data",
+    "failure-in-turn",
     "fence-advances",
     "final-check-result",
     "gate-approval-bound",
