@@ -12,7 +12,7 @@ import {
   type ConformanceRuntime,
   containerRuntimeConformance,
 } from "@acharapakha/factory-ports/container-runtime/conformance";
-import { attempt, daemon, docker, idOf, isRecord, node, removeLabelled, serve } from "./docker.ts";
+import { attempt, daemon, docker, idOf, node, removeLabelled, serve, withHostConfig } from "./docker.ts";
 
 const testLabel = "factory-conformance";
 
@@ -37,17 +37,7 @@ function faulty(faults: Faults): EngineTransport {
     const reply = await httpTransport(request);
     if (!faults.readback || method !== "GET" || !/^\/containers\/\w+\/json$/.test(path)) return reply;
     faults.readback = false;
-    const chunks: Uint8Array[] = [];
-    for await (const chunk of reply.body) chunks.push(chunk);
-    const seen: unknown = JSON.parse(Buffer.concat(chunks).toString());
-    assert.ok(isRecord(seen) && isRecord(seen.HostConfig));
-    seen.HostConfig.ReadonlyRootfs = false;
-    return {
-      ...reply,
-      body: (async function* () {
-        yield Buffer.from(JSON.stringify(seen));
-      })(),
-    };
+    return withHostConfig(reply, { ReadonlyRootfs: false });
   };
 }
 

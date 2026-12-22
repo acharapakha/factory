@@ -27,6 +27,7 @@ import {
   removeLabelled,
   type SandboxScope,
   socketPath,
+  withHostConfig,
 } from "./docker.ts";
 import {
   bytes,
@@ -137,6 +138,8 @@ async function project(t: TestContext, provider: ProviderKind) {
     readonly authMode?: SandboxAuthMode;
     readonly scanner?: OutputScanner;
     readonly login?: string;
+    /** Written to a file in the workspace. */
+    readonly marker?: string;
     readonly env?: Readonly<Record<string, string>>;
   }) {
     const { profileClass, runId, assignmentId, authMode = "native_isolated" } = run;
@@ -148,6 +151,10 @@ async function project(t: TestContext, provider: ProviderKind) {
       const file = join(home, table[profileClass].login);
       mkdirSync(dirname(file), { recursive: true, mode: 0o770 });
       writeFileSync(file, run.login, { mode: 0o660 });
+    }
+    if (run.marker !== undefined) {
+      provision(workspace);
+      writeFileSync(join(workspace, "marker"), run.marker, { mode: 0o660 });
     }
     const net = await runtime.createNetwork({
       operationId: `net-${runId}`,
@@ -418,6 +425,13 @@ for (const profileClass of profileClasses) {
       const top = (file: string) => lstatSync(join(box.home, file.split("/")[0] ?? ""));
       const contents = () => config.map((file) => readFileSync(join(box.home, file), "utf8"));
       const before = contents();
+      // Codex's configuration is to be written per launch, so it is only compared with what the last turn had.
+      if (profileClass === "sandbox-codex") assert.ok(before.every((text) => text.trim() !== ""));
+      else
+        assert.deepEqual(
+          before,
+          config.map((file) => readFileSync(join(imagesDir, profileClass, "harness", file), "utf8")),
+        );
       await inside(
         box.id,
         node(
@@ -518,6 +532,101 @@ test("the host enforces AppArmor and shows its policy", { skip: noAppArmor }, as
   assert.ok(appArmorProfilesLoaded.includes("sandbox-agy"));
 });
 
+// Why: Docker's resolver in the sandbox can pass a query on to the host's, which would carry data out in names.
+test("a sandbox's resolver forwards no query", async (t) => {
+  const ordinary = idOf(
+    await daemon("POST", "/networks/create", { Name: `${label}-${randomUUID()}`, Labels: { [label]: suite } }),
+  );
+  const network = await daemon("GET", `/networks/${ordinary}`);
+  assert.ok(isRecord(network) && isRecord(network.IPAM) && Array.isArray(network.IPAM.Config));
+  const upstream = String(network.IPAM.Config[0]?.Gateway);
+  // Stands in for the host's resolver: it logs each name and answers it. It listens on a host address that only
+  // this test has, so the port is free.
+  const resolver = await witness({
+    User: "0:0",
+    Entrypoint: node(
+      `const s=require("dgram").createSocket("udp4");s.bind(53,process.argv[1],()=>console.log("ready"));
+      s.on("message",(q,from)=>{let at=12;const name=[];while(q[at]){name.push(q.toString("latin1",at+1,at+1+q[at]));at+=q[at]+1}
+        console.log(name.join("."));const r=Buffer.concat([q.subarray(0,at+5),Buffer.from("c00c000100010000003c0004c0000207","hex")]);
+        r[2]|=128;r[3]=128;r.writeUInt16BE(1,6);r.writeUInt32BE(0,8);s.send(r,from.port,from.address)})`,
+      upstream,
+    ),
+    Tty: true,
+    HostConfig: { NetworkMode: "host" },
+  });
+  const queries = async () => String(await daemon("GET", `/containers/${resolver}/logs?stdout=1`)).split(/\r?\n/);
+  for (let i = 0; i < 50 && !(await queries()).includes("ready"); i++)
+    await new Promise((done) => setTimeout(done, 200));
+  /** Asks Docker's resolver for a name, and says what came back. */
+  const ask = (name: string) =>
+    node(
+      `const r=new(require("dns").promises.Resolver)({timeout:3000,tries:1});r.setServers(["127.0.0.11"]);
+      r.resolve4(process.argv[1]).then((a)=>console.log(a[0]),(e)=>console.log(e.code))`,
+      name,
+    );
+  const name = () => `q${randomUUID()}.example.com`;
+  /** The same question from an ordinary network does reach the resolver, which logs it. */
+  const forwards = async () => {
+    const asked = name();
+    const control = await witness({
+      Entrypoint: ask(asked),
+      Tty: true,
+      HostConfig: { NetworkMode: ordinary, Dns: [upstream] },
+    });
+    assert.equal(await finished(control), 0);
+    assert.equal(String(await daemon("GET", `/containers/${control}/logs?stdout=1`)).trim(), "192.0.2.7");
+    assert.ok((await queries()).includes(asked));
+  };
+  await forwards();
+
+  // The connector asks for no resolver, so the daemon would take the host's. This gives the daemon ours instead
+  // and keeps that from the connector, as a setting of the host would be.
+  const { runtime, dispose } = await docker({
+    transport: async (request) => {
+      if (request.method === "POST" && request.path.startsWith("/containers/create")) {
+        const { body } = request;
+        assert.ok(isRecord(body) && isRecord(body.HostConfig));
+        return httpTransport({ ...request, body: { ...body, HostConfig: { ...body.HostConfig, Dns: [upstream] } } });
+      }
+      const reply = await httpTransport(request);
+      return request.method === "GET" && /^\/containers\/\w+\/json$/.test(request.path) && reply.statusCode === 200
+        ? withHostConfig(reply, { Dns: [] })
+        : reply;
+    },
+  });
+  t.after(dispose);
+
+  const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" } as const;
+  const net = await runtime.createNetwork({
+    operationId: "net",
+    scope: { kind: "sandbox-network", projectId: "p", runId: "r" },
+  });
+  assert.ok(net.ok);
+  const box = await runtime.createSandbox({
+    operationId: "box",
+    scope,
+    provider: "agy",
+    profileClass: "sandbox-base",
+    image: "sandbox-base:local",
+    authMode: "native_isolated",
+    workspace: "none",
+    networkId: net.value.id,
+    env: {},
+  });
+  assert.ok(box.ok, JSON.stringify(box));
+  assert.deepEqual(await runtime.start(box.value.id, scope), { ok: true, value: undefined });
+  const { info } = await inspected(box.value.id);
+  assert.ok(isRecord(info.HostConfig));
+  assert.deepEqual(info.HostConfig.Dns, [upstream]);
+
+  const kept = name();
+  assert.match(await inside(box.value.id, ask(kept)), /^E[A-Z]+\n$/);
+  // The resolver still logs, and by now a query that was slow to arrive would be there too.
+  await forwards();
+  const log = await queries();
+  assert.ok(!log.includes(kept), log.join(" "));
+});
+
 // Why: a login belongs to one assignment. Another run must not find it, even in the same project at the same
 // time, while the run that continues the assignment must, or it would need a second login.
 for (const profileClass of ["sandbox-agy", "sandbox-codex"] as const) {
@@ -525,9 +634,22 @@ for (const profileClass of ["sandbox-agy", "sandbox-codex"] as const) {
     const { provider, login } = table[profileClass];
     const { runtime, start } = await project(t, provider);
     const values = [synthetic(), synthetic()] as const;
-    const lead = await start({ profileClass, runId: "lead", assignmentId: "lead", login: values[0] });
-    const other = await start({ profileClass, runId: "check", assignmentId: "check", login: values[1] });
-    // Looks for both logins at once wherever a run can leave data: the rest is the image's read-only disk. The
+    const markers = [synthetic(), synthetic(), synthetic()] as const;
+    const lead = await start({
+      profileClass,
+      runId: "lead",
+      assignmentId: "lead",
+      login: values[0],
+      marker: markers[0],
+    });
+    const other = await start({
+      profileClass,
+      runId: "check",
+      assignmentId: "check",
+      login: values[1],
+      marker: markers[1],
+    });
+    // Looks for every login and workspace marker at once wherever a run can leave data: the rest is the image's read-only disk. The
     // values arrive on standard input, so the search does not find itself. Any error ends it.
     const search = async (id: string): Promise<unknown> =>
       JSON.parse(
@@ -540,12 +662,13 @@ for (const profileClass of ["sandbox-agy", "sandbox-codex"] as const) {
             ["/home/sandbox","/workspace","/tmp","/dev/shm"].forEach(walk);
             for(const pid of fs.readdirSync("/proc").filter((n)=>/^\\d+$/.test(n)))["environ","cmdline"].forEach((n)=>look(join("/proc",pid,n)));
             console.log(JSON.stringify(found))`),
-          JSON.stringify(values),
+          JSON.stringify([...values, ...markers]),
         ),
       );
     const own = [`/home/sandbox/${login}`];
-    assert.deepEqual(await search(lead.id), [own, []]);
-    assert.deepEqual(await search(other.id), [[], own]);
+    const marked = ["/workspace/marker"];
+    assert.deepEqual(await search(lead.id), [own, [], marked, [], []]);
+    assert.deepEqual(await search(other.id), [[], own, [], marked, []]);
 
     // Each run serves its login on its own network, which the other one must not reach.
     const serve = async (id: string) => {
@@ -573,12 +696,15 @@ for (const profileClass of ["sandbox-agy", "sandbox-codex"] as const) {
       );
     assert.equal(await fetched(lead.id, urls[0]), `${values[0]}\n`);
     assert.equal(await fetched(other.id, urls[1]), `${values[1]}\n`);
-    assert.match(await fetched(other.id, urls[0]), /^(ENETUNREACH|EHOSTUNREACH|TimeoutError)\n$/);
+    const unreachable = /^(ENETUNREACH|EHOSTUNREACH|TimeoutError)\n$/;
+    assert.match(await fetched(other.id, urls[0]), unreachable);
+    assert.match(await fetched(lead.id, urls[1]), unreachable);
     assert.equal(await fetched(lead.id, urls[0]), `${values[0]}\n`);
+    assert.equal(await fetched(other.id, urls[1]), `${values[1]}\n`);
 
     assert.ok((await runtime.stop(lead.id, lead.scope)).ok);
-    const successor = await start({ profileClass, runId: "successor", assignmentId: "lead" });
-    assert.deepEqual(await search(successor.id), [own, []]);
+    const successor = await start({ profileClass, runId: "successor", assignmentId: "lead", marker: markers[2] });
+    assert.deepEqual(await search(successor.id), [own, [], [], [], marked]);
   });
 }
 

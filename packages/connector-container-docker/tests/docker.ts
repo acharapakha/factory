@@ -10,6 +10,7 @@ import {
   type DockerRuntimeOptions,
   dockerRuntime,
   type EngineRequest,
+  type EngineResponse,
   httpTransport,
 } from "@acharapakha/factory-connector-container-docker";
 import type {
@@ -46,6 +47,21 @@ export async function listed(path: string, label: string): Promise<string[]> {
   const items = await daemon("GET", `${path}${query}`);
   assert.ok(Array.isArray(items));
   return items.map(idOf);
+}
+
+/** The daemon's reply about a container, with its HostConfig changed on the way. */
+export async function withHostConfig(reply: EngineResponse, change: object): Promise<EngineResponse> {
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of reply.body) chunks.push(chunk);
+  const seen: unknown = JSON.parse(Buffer.concat(chunks).toString());
+  assert.ok(isRecord(seen) && isRecord(seen.HostConfig));
+  Object.assign(seen.HostConfig, change);
+  return {
+    ...reply,
+    body: (async function* () {
+      yield Buffer.from(JSON.stringify(seen));
+    })(),
+  };
 }
 
 /** Runs every step, even after one failed, so one leftover never hides or keeps another. */
