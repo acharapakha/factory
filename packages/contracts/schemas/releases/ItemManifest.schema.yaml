@@ -1,0 +1,40 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:releases:ItemManifest:1
+title: ItemManifest
+description: >-
+  The immutable selection an item is admitted under: workflow build, work-type pack (identified by its component
+  identity and family), effective work definition, contract majors per family and cohort. Changing it needs a
+  recorded migration at a safe boundary; pinnedRuntimeRef is set when the project follows a pinned runtime.
+type: object
+additionalProperties: false
+required:
+  [
+    manifestId,
+    projectId,
+    itemId,
+    admittedReleaseRef,
+    workflowBuild,
+    pack,
+    effectiveWorkDefinitionRef,
+    contractMajors,
+    cohort,
+    followPolicyRef,
+    admittedAt,
+  ]
+properties:
+  manifestId: { $ref: "urn:factory:common:Id:1" }
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  admittedReleaseRef: { $ref: "urn:factory:common:Id:1" }
+  workflowBuild: { $ref: "urn:factory:releases:ComponentRef:1" }
+  pack: { $ref: "urn:factory:releases:ComponentRef:1" }
+  effectiveWorkDefinitionRef: { $ref: "urn:factory:common:Id:1" }
+  contractMajors:
+    type: object
+    description: The contract major the item runs against, per contract family.
+    x-factory-map: { key: "^[a-z][a-z0-9-]{0,63}$" }
+    additionalProperties: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  cohort: { $ref: "urn:factory:releases:Cohort:1" }
+  followPolicyRef: { $ref: "urn:factory:common:Id:1" }
+  pinnedRuntimeRef: { $ref: "urn:factory:common:Id:1" }
+  admittedAt: { $ref: "urn:factory:common:Instant:1" }

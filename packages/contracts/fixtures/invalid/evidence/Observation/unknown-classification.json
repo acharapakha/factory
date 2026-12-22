@@ -17,6 +17,7 @@
     "digest": "sha256:abababababababababababababababababababababababababababababababab",
     "classification": "verified",
     "content": {
+      "schemaId": "urn:factory:evidence:EvidenceBody:1",
       "value": {
         "variant": "inline",
         "data": {

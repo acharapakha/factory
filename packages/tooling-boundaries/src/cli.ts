@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { CHECKS, type CheckId } from "./checks.ts";
+import { CHECK_RUN, CHECKS, type CheckId } from "./checks.ts";
 import { FIXTURES_DIR, type FixtureMode, runFixtures } from "./fixtures.ts";
 import { formatRun, runGate } from "./gate.ts";
 import { writeGenerated } from "./generate.ts";
@@ -12,7 +12,9 @@ import { discover } from "./workspace.ts";
 
 const USAGE = `Usage:
   boundaries check [--only <check>] [--json] [--root <dir>]
-      Runs the boundary checks (${CHECKS.join(", ")}) over the workspace. Exit 0 when all pass, 1 otherwise.
+      Runs the boundary checks (${CHECKS.join(", ")}; C7 only when named) over the workspace. Exit 0 when all pass, 1 otherwise.
+  boundaries bundle [--json] [--root <dir>]
+      Runs C7: bundles every workflow zone with the real bundler and checks it against its allowlist.
   boundaries generate [--root <dir>]
       Writes the generated files from the charters. C2 fails when they are stale.
   boundaries fixtures [--isolated | --combined] [--dir <fixtures>]
@@ -38,12 +40,13 @@ function usage(message: string): number {
 
 function main(argv: readonly string[]): number {
   const [command, ...rest] = argv;
-  if (command === "check") {
+  if (command === "check" || command === "bundle") {
     const { values } = parseArgs({
       args: [...rest],
       options: { only: { type: "string", multiple: true }, json: { type: "boolean" }, root: { type: "string" } },
     });
-    const only = values.only ?? [...CHECKS];
+    if (command === "bundle" && values.only !== undefined) return usage("bundle runs C7 only; it takes no --only");
+    const only = command === "bundle" ? ["C7"] : (values.only ?? CHECK_RUN);
     const unknown = only.filter((id) => !CHECKS.some((check) => check === id));
     if (unknown.length > 0) return usage(`unknown check ${unknown.join(", ")}; available: ${CHECKS.join(", ")}`);
     const checks = CHECKS.filter((check: CheckId) => only.includes(check));

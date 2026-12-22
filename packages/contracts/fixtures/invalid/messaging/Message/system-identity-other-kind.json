@@ -20,6 +20,7 @@
     "resolvedAssignmentIds": ["asg-2"],
     "kind": "redirect_notice",
     "body": {
+      "schemaId": "urn:factory:messaging:TypedMessageBody:1",
       "value": {
         "variant": "inline",
         "data": {

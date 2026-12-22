@@ -140,8 +140,9 @@ test("the generated validators give the gate's schema verdict on every family fi
 });
 
 // Why: Content is a template with no fixtures of its own; a field that instantiates it must accept a
-// value typed with the hand-written Content<T> (so the TS generic and the YAML template agree), and
-// must reject a wrong argument, a reference to another shape or another project (wherever the
+// value typed with the hand-written Content<T, S> (so the TS generic and the YAML template agree), and
+// must reject a wrong argument, a missing or foreign schemaId (alone, in an array, or beside a
+// reference), a reference to another shape or another project (wherever the
 // record's project sits), and an envelope whose labels lose what the referenced object carries.
 test("a Content<Instant> field accepts typed Content and rejects wrong shapes, foreign projects and label loss", () => {
   withCopy((dir) => {
@@ -165,7 +166,9 @@ test("a Content<Instant> field accepts typed Content and rejects wrong shapes, f
     );
     const clean = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
     const marked = { untrusted: true, sensitive: true, uSources: ["prov-1"], sSources: ["src-1"] };
-    const inline: contracts.Content<contracts.Instant> = {
+    const ID = "urn:factory:common:Instant:1";
+    const inline: contracts.Content<contracts.Instant, typeof ID> = {
+      schemaId: ID,
       value: { variant: "inline", data: "2026-12-22T10:00:00.000Z" },
       labels: clean,
       provenanceRef: "prov-1",
@@ -179,17 +182,24 @@ test("a Content<Instant> field accepts typed Content and rejects wrong shapes, f
       labels: marked,
       provenanceRef: "prov-1",
     });
-    const byRef: contracts.Content<contracts.Instant> = {
+    const byRef: contracts.Content<contracts.Instant, typeof ID> = {
       ...inline,
       value: { variant: "ref", ref: refTo("proj-1") },
       labels: { ...marked, uSources: ["prov-0", "prov-1"] },
       released: "rr-1",
     };
     const at = (content: object, projectId = "proj-1"): object => ({ scope: { projectId }, at: content });
+    const OTHER = "urn:factory:common:Labels:1";
+    const noId = ({ schemaId: _id, ...rest }: contracts.Content<contracts.Instant, typeof ID>): object => rest;
     const cases: [string, string | undefined, object, string?][] = [
       ["inline", undefined, at(inline)],
       ["by-ref", undefined, { ...at(byRef), more: [byRef, inline] }],
       ["bad-arg", "schema", at({ ...inline, value: { variant: "inline", data: "today" } })],
+      ["id-missing", "schema", at(noId(inline))],
+      ["id-of-other-shape", "schema", at({ ...inline, schemaId: OTHER })],
+      ["id-missing-in-array", "schema", { ...at(byRef), more: [inline, noId(byRef)] }],
+      ["id-of-other-shape-in-array", "schema", { ...at(byRef), more: [{ ...inline, schemaId: OTHER }] }],
+      ["id-of-other-shape-beside-ref", "schema", at({ ...byRef, schemaId: OTHER })],
       [
         "ref-to-other-shape",
         "schema",
@@ -228,4 +238,19 @@ test("a Content<Instant> field accepts typed Content and rejects wrong shapes, f
     }
     assert.deepEqual(fixtureFindings(dir), { code: 0, findings: [] });
   });
+});
+
+/** True only when A and B are the same type, neither wider. */
+type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+
+// Why: the validator refuses an instance whose schemaId names another shape; the generated types must
+// refuse it at compile time too, so each concrete generic use carries its argument's ID as a literal.
+test("generated generic uses type schemaId as the argument's literal schema ID", () => {
+  const ids: [
+    Same<contracts.Message["body"]["schemaId"], "urn:factory:messaging:TypedMessageBody:1">,
+    Same<NonNullable<contracts.Problem["message"]>["schemaId"], "urn:factory:common:Text:1">,
+  ] = [true, true];
+  // @ts-expect-error another schema's ID is not this body's
+  const wrong: contracts.Message["body"]["schemaId"] = "urn:factory:common:Text:1";
+  assert.deepEqual([...ids, wrong], [true, true, "urn:factory:common:Text:1"]);
 });

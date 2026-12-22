@@ -23,7 +23,7 @@ export interface Message {
   targetRef?: Id;
   resolvedAssignmentIds: AssignmentId[];
   kind: MessageKind;
-  body: Content<TypedMessageBody>;
+  body: Content<TypedMessageBody, "urn:factory:messaging:TypedMessageBody:1">;
   correlationId: Id;
   replyTo?: Id;
   ask_deadline?: Instant;

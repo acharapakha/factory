@@ -8,6 +8,7 @@
     "correlationId": "corr-7",
     "currentRevision": "rev-12",
     "message": {
+      "schemaId": "urn:factory:common:Text:1",
       "value": { "variant": "inline", "data": "The plan changed while you were editing it." },
       "labels": { "untrusted": false, "sensitive": false, "uSources": [], "sSources": [] },
       "provenanceRef": "prov-1",

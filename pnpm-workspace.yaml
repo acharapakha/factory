@@ -1,6 +1,11 @@
 packages:
   - apps/*
   - packages/*
+# Build scripts stay off: @swc/core ships its binary as an optional dependency, and
+# protobufjs's script only prints a version check.
+allowBuilds:
+  "@swc/core": false
+  protobufjs: false
 # Temporary supply-chain exception, pinned to this exact version: 0.1.0 was published on
 # 2026-12-21 at 23:23 UTC, inside the release-age window. Remove it once that window has passed.
 minimumReleaseAgeExclude:

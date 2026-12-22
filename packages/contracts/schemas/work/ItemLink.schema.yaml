@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:ItemLink:1
+title: ItemLink
+description: >-
+  A typed link between two items of one project; an item never links to itself (rule link-not-self in
+  src/rules-work.ts). Only spawned consumes lineage depth.
+type: object
+additionalProperties: false
+required: [projectId, sourceItemId, targetItemId, kind, evidenceRef]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  sourceItemId: { $ref: "urn:factory:common:ItemId:1" }
+  targetItemId: { $ref: "urn:factory:common:ItemId:1" }
+  kind: { type: string, enum: [spawned, blocks, informs, revisits, relates] }
+  evidenceRef: { $ref: "urn:factory:common:Id:1" }

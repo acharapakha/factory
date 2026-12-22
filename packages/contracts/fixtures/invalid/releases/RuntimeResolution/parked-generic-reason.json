@@ -1,0 +1,8 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "variant": "parked",
+    "reason": "parked",
+    "evidenceRef": "rev-ev-1"
+  }
+}

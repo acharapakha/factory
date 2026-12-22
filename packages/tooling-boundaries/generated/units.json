@@ -2,6 +2,12 @@
   "generatedBy": "boundaries generate, from every CHARTER.md. Do not edit: run boundaries generate",
   "units": [
     {
+      "dir": "packages/connector-secrets-file",
+      "kind": "connector",
+      "name": "secrets-file",
+      "package": "@acharapakha/factory-connector-secrets-file"
+    },
+    {
       "dir": "packages/contracts",
       "kind": "contracts",
       "name": "contracts",
@@ -12,6 +18,12 @@
       "kind": "kernel",
       "name": "kernel",
       "package": "@acharapakha/factory-kernel"
+    },
+    {
+      "dir": "packages/ports",
+      "kind": "ports",
+      "name": "ports",
+      "package": "@acharapakha/factory-ports"
     },
     {
       "dir": "packages/tooling-boundaries",

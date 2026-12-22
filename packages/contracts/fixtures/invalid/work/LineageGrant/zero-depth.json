@@ -1,0 +1,9 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "planRevision": "plan-rev-2",
+    "permittedChildren": ["node-a", "node-b"],
+    "maximumDepth": 0,
+    "citationRef": "cite-7"
+  }
+}

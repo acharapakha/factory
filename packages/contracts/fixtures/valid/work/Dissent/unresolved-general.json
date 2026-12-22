@@ -1,0 +1,9 @@
+{
+  "value": {
+    "memberRef": "member-3",
+    "scenarioRefs": [],
+    "positionRef": "pos-3",
+    "strongestArgumentRef": "arg-3",
+    "disposition": "unresolved"
+  }
+}

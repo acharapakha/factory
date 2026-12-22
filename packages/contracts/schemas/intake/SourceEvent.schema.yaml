@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:intake:SourceEvent:1
+title: SourceEvent
+description: >-
+  One event a connector instance reported; (connectorInstanceId, sourceEventId) is the deduplication key, kept
+  apart from the object key, so one object can receive many revisions and a repeated event admits nothing twice.
+type: object
+additionalProperties: false
+required: [connectorInstanceId, sourceEventId, observedAt, provenanceRef]
+properties:
+  connectorInstanceId: { $ref: "urn:factory:common:Id:1" }
+  sourceEventId: { $ref: "urn:factory:common:Id:1" }
+  sourceRevision: { $ref: "urn:factory:common:Id:1" }
+  observedAt: { $ref: "urn:factory:common:Instant:1" }
+  provenanceRef: { $ref: "urn:factory:common:Id:1" }

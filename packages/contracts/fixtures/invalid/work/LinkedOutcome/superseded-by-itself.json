@@ -1,0 +1,16 @@
+{
+  "rejectedBy": "linked-outcome",
+  "value": {
+    "sourceItemId": "item-2",
+    "outcomeRef": "out-1",
+    "waitingItems": [
+      {
+        "itemId": "item-3",
+        "disposition": {
+          "variant": "superseded_by",
+          "itemIds": ["item-3"]
+        }
+      }
+    ]
+  }
+}

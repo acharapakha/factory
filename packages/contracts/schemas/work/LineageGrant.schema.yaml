@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:LineageGrant:1
+title: LineageGrant
+description: >-
+  A bounded lineage extension, approved with a plan review: it covers only the reviewed children named here, up to
+  maximumDepth, and never resets ancestry or counts or authorizes grandchildren. In a reviewed plan it is bound to
+  the plan's revision and nodes (rule lineage-grant-bound in src/rules-work.ts).
+type: object
+additionalProperties: false
+required: [planRevision, permittedChildren, maximumDepth, citationRef]
+properties:
+  planRevision: { $ref: "urn:factory:common:Id:1" }
+  permittedChildren:
+    { type: array, minItems: 1, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  maximumDepth: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  citationRef: { $ref: "urn:factory:common:Id:1" }

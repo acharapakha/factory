@@ -1,16 +1,31 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "extends": ["./packages/tooling-boundaries/generated/biome.purity.json"],
   "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
-  "files": { "includes": ["**", "!**/dist", "!**/.turbo", "!pnpm-lock.yaml"] },
+  "files": {
+    "includes": [
+      "**",
+      "!**/dist",
+      "!**/.turbo",
+      "!pnpm-lock.yaml",
+      "!packages/tooling-boundaries/fixtures/*/tree",
+      "!!packages/tooling-boundaries/fixtures/**/biome.json"
+    ]
+  },
   "markdown": { "parser": { "frontmatter": true } },
   "formatter": {
-    "includes": ["**", "!**/src/machines/*.generated.ts"],
+    "includes": [
+      "**",
+      "!**/generated",
+      "!packages/tooling-boundaries/fixtures/**/tree",
+      "!**/src/machines/*.generated.ts"
+    ],
     "indentStyle": "space",
     "indentWidth": 2,
     "lineWidth": 120
   },
   "linter": {
-    "includes": ["**", "!**/generated"],
+    "includes": ["**", "!**/generated", "!packages/tooling-boundaries/fixtures/**/tree"],
     "rules": {
       "preset": "recommended",
       "suspicious": { "noExplicitAny": "error" }

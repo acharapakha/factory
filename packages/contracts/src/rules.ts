@@ -5,6 +5,7 @@
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
+import { WORK_RULES, workRules } from "./rules-work.ts";
 
 /** The rules, by the names findings and the catalogue use. */
 export const RULES = [
@@ -54,6 +55,7 @@ export const RULES = [
   "usage-correction",
   "tool-privileged",
   "correction-chain",
+  ...WORK_RULES,
 ] as const;
 export type RuleName = (typeof RULES)[number];
 
@@ -73,6 +75,34 @@ export interface RuleContext {
    * Without it, every project ID in the value must equal the first one (in document order).
    */
   readonly projectId?: string;
+  /**
+   * Counts the steps the graph rules take (edge visits, onCap traversals, dominator hops), so a test can hold them
+   * to a budget linear in the input. The rules only add to `steps`.
+   */
+  readonly meter?: RuleMeter;
+}
+
+/** A step counter the caller owns; see RuleContext.meter. */
+export interface RuleMeter {
+  steps: number;
+}
+
+/** Past this many violations of one rule, checkRules reports one more saying how many it left out. */
+export const RULE_REPORT_CAP = 100;
+
+/** The first RULE_REPORT_CAP violations of each rule, then one per rule that counts the rest. */
+function capped(all: readonly RuleViolation[]): RuleViolation[] {
+  const counts = new Map<RuleName, number>();
+  const out: RuleViolation[] = [];
+  for (const v of all) {
+    const n = (counts.get(v.rule) ?? 0) + 1;
+    counts.set(v.rule, n);
+    if (n <= RULE_REPORT_CAP) out.push(v);
+  }
+  for (const [rule, n] of counts) {
+    if (n > RULE_REPORT_CAP) out.push({ rule, path: "", what: `${n - RULE_REPORT_CAP} more violations of ${rule}` });
+  }
+  return out;
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -1192,7 +1222,8 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       return;
     }
     if (!isRecord(node)) return;
-    out.push(
+    // Appended one by one: spreading a long list into push() overflows the call's argument limit.
+    for (const violation of [
       ...labelRules(node, path),
       ...retainedLabels(node, path),
       ...bundleLabels(node, path),
@@ -1232,7 +1263,10 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...toolAudience(node, path),
       ...usageCorrection(node, path),
       ...toolPrivileged(node, path),
-    );
+      ...workRules(node, path, context.meter),
+    ]) {
+      out.push(violation);
+    }
     for (const [key, child] of Object.entries(node)) visit(child, `${path}/${pointer(key)}`);
   };
   visit(value, "");
@@ -1260,5 +1294,5 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       });
     }
   }
-  return out;
+  return capped(out);
 }

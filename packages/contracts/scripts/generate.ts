@@ -58,6 +58,25 @@ function genericOf(node: JsonObject): { readonly of: string; readonly arg: strin
   return isObject(g) && typeof g.of === "string" && typeof g.arg === "string" ? { of: g.of, arg: g.arg } : undefined;
 }
 
+/**
+ * An instance names the shape it carries: every instance has a required `schemaId` that is `const: <arg>`,
+ * the template's own (description kept) or one added, so a value encoded in one schema cannot pass as
+ * another and a value without an ID is refused. A template that is not an object cannot carry it.
+ */
+function pinSchemaId(file: string, body: JsonObject, arg: string): JsonObject {
+  if (body.type !== "object" || !isObject(body.properties)) {
+    throw new GenerationError(`${file}: a template must be an object, so each instance can carry its schemaId`);
+  }
+  const own = body.properties.schemaId;
+  const description = isObject(own) && typeof own.description === "string" ? { description: own.description } : {};
+  const required = Array.isArray(body.required) ? body.required : [];
+  return {
+    ...body,
+    required: required.includes("schemaId") ? required : [...required, "schemaId"],
+    properties: { ...body.properties, schemaId: { ...description, const: arg } },
+  };
+}
+
 function argName(file: string, arg: string): string {
   const p = parseId(arg);
   if (p === undefined) throw new GenerationError(`${file}: ${arg} is not a schema URN`);
@@ -69,8 +88,8 @@ function argName(file: string, arg: string): string {
  * - a generic (`x-factory-generic: { of: <Template>, arg: <id> }`) becomes a `$ref` to the concrete closed
  *   schema `urn:factory:<template family>:<Template>Of<Arg>:<template major>`, which is the template with
  *   its `x-factory-param` node replaced by `$ref: <arg>`, and each common Ref in it inlined with
- *   `schemaId` pinned to `<arg>`, so a reference cannot stand in for another shape. Templates themselves
- *   are not published;
+ *   `schemaId` pinned to `<arg>`, so a reference cannot stand in for another shape; the instance itself
+ *   has a required `schemaId` pinned to `<arg>` too (pinSchemaId). Templates themselves are not published;
  * - a declared map (`x-factory-map` with `additionalProperties: <value>`) becomes
  *   `patternProperties: { <key>: <value> }` with `additionalProperties: false`;
  * - an open enum (`x-factory-open`) keeps its known members as `x-extensible-enum`, the form oasdiff
@@ -104,7 +123,11 @@ export function expand(schemas: readonly Authored[]): Authored[] {
         if (node["x-factory-param"] === true) return { $ref: arg };
         return (typeof node.$ref === "string" ? refTo(node.$ref, arg) : undefined) ?? node;
       });
-      instances.set(id, { ...template, name, schema: { ...body, $id: id, title: name } });
+      instances.set(id, {
+        ...template,
+        name,
+        schema: { ...pinSchemaId(template.file, body, arg), $id: id, title: name },
+      });
     }
     return id;
   };
@@ -161,6 +184,15 @@ export function bundle(schemas: readonly Authored[]): Record<string, JsonObject>
   return out;
 }
 
+/**
+ * Types JSON Schema cannot spell, by schema ID: the TS type a schema's module declares instead of the
+ * one json-schema-to-typescript derives (it reads any pattern as plain string). Each holds the pattern it
+ * spells, and a schema whose pattern differs fails generation, so the type cannot drift from the wire.
+ */
+const SPELLED: ReadonlyMap<string, { readonly pattern: string; readonly ts: string }> = new Map([
+  ["urn:factory:common:Digest:1", { pattern: "^sha256:[0-9a-f]{64}$", ts: `\`sha256:\${string}\`` }],
+]);
+
 /** Step 5, types: one module per schema, generated/types/<family>/<Name>.ts. */
 async function emitTypes(schemas: readonly Authored[]): Promise<Map<string, string>> {
   const files = new Map<string, string>();
@@ -176,14 +208,19 @@ async function emitTypes(schemas: readonly Authored[]): Promise<Map<string, stri
       imports.set(module, names);
     };
     const used = new Map<string, string>();
+    const spelled = SPELLED.get(idOf(s));
+    if (spelled !== undefined && s.schema.pattern !== spelled.pattern) {
+      throw new GenerationError(`${s.file}: its TS type spells the pattern ${spelled.pattern}; change both together`);
+    }
     const prepared = mapSchema(s.schema, (node) => {
+      if (spelled !== undefined && node === s.schema) return { ...node, tsType: spelled.ts };
       const generic = genericOf(node);
       if (generic !== undefined) {
         const arg = argName(s.file, generic.arg);
         need(GENERICS_MODULE, generic.of);
         const p = parseId(generic.arg);
         if (p !== undefined && (p.family !== s.family || p.name !== s.name)) need(`../${p.family}/${p.name}.ts`, arg);
-        return { tsType: `${generic.of}<${arg}>` };
+        return { tsType: `${generic.of}<${arg}, ${JSON.stringify(generic.arg)}>` };
       }
       if (typeof node.$ref === "string") {
         const p = parseId(node.$ref);

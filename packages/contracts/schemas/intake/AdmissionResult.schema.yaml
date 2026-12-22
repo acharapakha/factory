@@ -1,0 +1,47 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:intake:AdmissionResult:1
+title: AdmissionResult
+description: >-
+  The result of admitting an intake record. held is a reversible precondition (publication barrier, open blocker);
+  refused_depth is a lineage refusal with its extension path. Neither creates an item. A repeated event returns
+  already_admitted with the item it admitted, never a second item.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, itemId, itemManifestRef]
+    properties:
+      variant: { const: admitted }
+      itemId: { $ref: "urn:factory:common:ItemId:1" }
+      itemManifestRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, questionRef]
+    properties:
+      variant: { const: awaiting_input }
+      questionRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, reasonRef]
+    properties:
+      variant: { const: held }
+      reasonRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, reasonRef]
+    properties:
+      variant: { const: refused_depth }
+      reasonRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, reasonRef]
+    properties:
+      variant: { const: rejected }
+      reasonRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, itemId]
+    properties:
+      variant: { const: already_admitted }
+      itemId: { $ref: "urn:factory:common:ItemId:1" }

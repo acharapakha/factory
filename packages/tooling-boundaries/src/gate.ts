@@ -1,6 +1,8 @@
+import { checkBundles } from "./bundle.ts";
 import { type CheckId, checkCharters, checkDevOnlyDependencies, type Finding } from "./checks.ts";
 import { checkParity } from "./parity.ts";
 import { checkProtectedOwners } from "./protected.ts";
+import { checkPurity } from "./purity.ts";
 import { discover, type Unit } from "./workspace.ts";
 
 export type CheckOutcome =
@@ -18,6 +20,8 @@ export interface GateRun {
 const RUN: Record<CheckId, (root: string, units: readonly Unit[]) => readonly Finding[]> = {
   C1: checkCharters,
   C2: checkParity,
+  C4: checkPurity,
+  C7: checkBundles,
   C9: checkDevOnlyDependencies,
   C10: checkProtectedOwners,
 };

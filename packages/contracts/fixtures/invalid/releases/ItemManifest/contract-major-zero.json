@@ -1,0 +1,36 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "manifestId": "im-1",
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "admittedReleaseRef": "rel-7",
+    "workflowBuild": {
+      "kind": "workflow_build",
+      "family": "factory-worker",
+      "version": "1.4.0",
+      "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "sourceRevision": "rev-factory-worker",
+      "provenanceRef": "prov-factory-worker",
+      "contractRefs": ["contract-work-1"]
+    },
+    "pack": {
+      "kind": "work_type_pack",
+      "family": "feature",
+      "version": "2.0.1",
+      "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "sourceRevision": "rev-feature",
+      "provenanceRef": "prov-feature",
+      "contractRefs": []
+    },
+    "effectiveWorkDefinitionRef": "wd-feature-2",
+    "contractMajors": {
+      "work": 0
+    },
+    "cohort": {
+      "variant": "stable"
+    },
+    "followPolicyRef": "follow-promoted",
+    "admittedAt": "2026-12-22T10:00:00.000Z"
+  }
+}

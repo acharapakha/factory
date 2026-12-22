@@ -1,0 +1,18 @@
+{
+  "name": "@acharapakha/factory-connector-secrets-file",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Reads and writes secrets as permission-checked local files.",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test 'tests/**/*.test.ts'"
+  },
+  "dependencies": {
+    "@acharapakha/factory-ports": "workspace:*"
+  }
+}

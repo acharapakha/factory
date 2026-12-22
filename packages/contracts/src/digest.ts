@@ -3,6 +3,7 @@
 
 import { createHash } from "node:crypto";
 import type { CommandReceiptKey } from "../generated/types/commands/CommandReceiptKey.ts";
+import type { Digest } from "../generated/types/common/Digest.ts";
 import type { ApprovalStepScope } from "../generated/types/security/ApprovalStepScope.ts";
 import type { StepTarget } from "../generated/types/security/StepTarget.ts";
 import { validateCommandReceiptKey } from "../generated/validators/commands.js";
@@ -10,13 +11,12 @@ import { validateApprovalStepScope } from "../generated/validators/security.js";
 import { canonicalJson, type JsonValue, plainJson } from "./canonical.ts";
 
 export type { CommandReceiptKey } from "../generated/types/commands/CommandReceiptKey.ts";
+/** `sha256:` and 64 lowercase hex digits (the common Digest schema). */
+export type { Digest } from "../generated/types/common/Digest.ts";
 export type { ApprovalStepScope } from "../generated/types/security/ApprovalStepScope.ts";
 export type { DeterministicCondition } from "../generated/types/security/DeterministicCondition.ts";
 export type { StepTarget } from "../generated/types/security/StepTarget.ts";
 export { canonicalInstant, canonicalJson, type JsonValue, sortSet } from "./canonical.ts";
-
-/** `sha256:` and 64 lowercase hex digits. */
-export type Digest = `sha256:${string}`;
 
 /** The digest of raw bytes, with no canonicalization. */
 export function digestBytes(bytes: Uint8Array): Digest {
