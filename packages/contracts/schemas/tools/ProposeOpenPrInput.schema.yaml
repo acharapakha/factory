@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:ProposeOpenPrInput:1
+title: ProposeOpenPrInput
+description: Propose opening a pull request between two branches with a stored body.
+type: object
+additionalProperties: false
+required: [commandId, headBranch, baseBranch, title, bodyRef]
+properties:
+  commandId: { $ref: "urn:factory:common:CommandId:1" }
+  headBranch: { $ref: "urn:factory:tools:GitBranchName:1" }
+  baseBranch: { $ref: "urn:factory:tools:GitBranchName:1" }
+  title: { type: string, minLength: 1, maxLength: 1024, pattern: '^(?=.*\S)[^\r\n\u0000]+$' }
+  bodyRef: { $ref: "urn:factory:common:InputRef:1" }
