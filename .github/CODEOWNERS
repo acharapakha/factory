@@ -8,3 +8,6 @@
 /packages/contracts/schemas/** @acharapakha
 /.github/** @acharapakha
 /evals/** @acharapakha
+/packages/contracts/published/** @acharapakha
+/packages/contracts/scripts/frozen.ts @acharapakha
+/packages/contracts/settings/keys.yaml @acharapakha

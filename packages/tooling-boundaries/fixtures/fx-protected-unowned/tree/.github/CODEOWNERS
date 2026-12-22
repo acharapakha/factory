@@ -5,3 +5,6 @@
 /packages/contracts/schemas/** @fixture-owner
 /.github/** @fixture-owner
 /evals/** @fixture-owner
+/packages/contracts/published/** @fixture-owner
+/packages/contracts/scripts/frozen.ts @fixture-owner
+/packages/contracts/settings/keys.yaml @fixture-owner
