@@ -17,11 +17,11 @@ import {
 const at = (ms: number): Instant => JSON.parse(String(ms));
 const DIGEST = "sha256:write-1";
 
-function verified(challengeId: string, digest: string): StepUpState {
-  const issued = issueChallenge({ challengeId, approvalId: "ap-1", aggregateDigest: digest, issuedAt: at(0) });
+function verified(challengeId: string, digest: string, issuedAt: Instant = at(1_000)): StepUpState {
+  const issued = issueChallenge({ challengeId, approvalId: "ap-1", aggregateDigest: digest, issuedAt });
   const next = stepUpTransition(issued, {
     type: "code_submitted",
-    at: at(1),
+    at: issuedAt,
     codeValid: true,
     timeStep: 1,
     timeStepUsed: false,
@@ -43,6 +43,7 @@ const CTX: SettingsWriteContext = {
   below: {},
   baseline: { "policy.preset": "supervised", "project.boundary": ["sys-a"], "project.ship_gate.policy": "always_ask" },
   writeDigest: DIGEST,
+  now: at(1_000),
   stepUp: verified("su-1", DIGEST),
   grant: GRANT,
 };
@@ -168,6 +169,48 @@ test("a gated write needs a verified step-up for this write's digest", () => {
     assert.deepEqual(rules(checkSettingsWrite(write, { ...CTX, ...over })), ["step_up_invalid"], what);
   const { stepUp: _, ...noStepUp } = CTX;
   assert.deepEqual(rules(checkSettingsWrite(write, noStepUp)), ["step_up_invalid"], "missing");
+});
+
+// Why: a verified step-up is not an open-ended capability: it authorizes its write only within the challenge's own
+// five-minute life, and a missing, unreadable or out-of-window time fails closed.
+test("a verified step-up authorizes a gated write only within the challenge's life", () => {
+  const write = project({ "policy.preset": "restricted" });
+  const issuedMs = 1_000;
+  const expiresMs = 1_000 + 5 * 60_000;
+  assert.deepEqual(checkSettingsWrite(write, { ...CTX, now: at(issuedMs) }), [], "at issue");
+  assert.deepEqual(checkSettingsWrite(write, { ...CTX, now: at(expiresMs - 1) }), [], "1ms before expiry");
+  assert.deepEqual(
+    rules(checkSettingsWrite(write, { ...CTX, now: at(expiresMs) })),
+    ["step_up_invalid"],
+    "at exact expiry",
+  );
+  assert.deepEqual(
+    rules(checkSettingsWrite(write, { ...CTX, now: at(expiresMs + 1) })),
+    ["step_up_invalid"],
+    "after expiry",
+  );
+  assert.deepEqual(
+    rules(checkSettingsWrite(write, { ...CTX, now: at(issuedMs - 1) })),
+    ["step_up_invalid"],
+    "challenge issued in the future",
+  );
+  const proof = CTX.stepUp;
+  assert.ok(proof?.tag === "verified");
+  const shorter: StepUpState = { ...proof, challenge: { ...proof.challenge, expiresAt: at(2_000) } };
+  assert.deepEqual(checkSettingsWrite(write, { ...CTX, stepUp: shorter, now: at(1_999) }), [], "before shorter expiry");
+  assert.deepEqual(
+    rules(checkSettingsWrite(write, { ...CTX, stepUp: shorter, now: at(2_000) })),
+    ["step_up_invalid"],
+    "at shorter expiry",
+  );
+  const { now: _, ...noNow } = CTX;
+  assert.deepEqual(rules(checkSettingsWrite(write, noNow)), ["step_up_invalid"], "missing time");
+  for (const bad of [null, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1.5, -1, "1000"])
+    assert.deepEqual(
+      rules(checkSettingsWrite(write, { ...CTX, now: bad as Instant })),
+      ["step_up_invalid"],
+      `unreadable time ${bad}`,
+    );
 });
 
 // Why: a t3_citation key also needs an active privileged grant that covers that key for this write, and a widening
