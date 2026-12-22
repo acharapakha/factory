@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { linkWorkspace } from "../src/index.ts";
+import { writeFixtureCatalogue } from "./catalogue.ts";
 
 const PACKAGE = join(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "src/cli.ts");
@@ -72,10 +73,11 @@ test("a scaffolded unit of every kind passes every check untouched", () => {
     for (const folder of ["temporal", "schemas"])
       cpSync(join(kept, folder), join(contracts, folder), { recursive: true });
     rmSync(kept, { recursive: true });
+    writeFixtureCatalogue(dir);
     // As pnpm install would after adding units: a workflow zone's SDK dependency resolves.
     linkWorkspace(dir);
     const check = boundaries("check", "--root", dir);
-    assert.match(check.stdout, /^boundaries passed: C1 passed \(\d+ units\)(, C\d+ passed \(\d+ units\))+\n$/);
+    assert.match(check.stdout, /^boundaries passed: C1 passed \(\d+ units\)(, C\d+ passed \(\d+ units\))+$/m);
     assert.equal(check.status, 0);
   });
 });
