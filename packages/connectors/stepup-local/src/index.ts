@@ -28,7 +28,7 @@ export interface StepUpStore {
   transact<T>(operation: (state: OwnerState) => T): Promise<T>;
 }
 
-/** Test storage. Queue the whole transaction, including the yield before commit. */
+/** Storage of one process, for tests and the check during setup. Queue the whole transaction, including the yield before commit. */
 export function memoryStepUpStore(): StepUpStore {
   let state: OwnerState = {
     pending: new Map(),

@@ -3,7 +3,7 @@ import { migrationPlan } from "@acharapakha/factory-platform-db/migrate";
 
 try {
   const store = fileSecretStore({ root: process.env.FACTORY_SECRETS_ROOT ?? "" });
-  const outcome = await migrationPlan([]).run({
+  const outcome = await migrationPlan().run({
     host: process.env.PGHOST ?? "",
     database: process.env.PGDATABASE ?? "",
     port: Number(process.env.PGPORT ?? 5432),

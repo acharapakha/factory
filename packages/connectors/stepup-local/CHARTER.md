@@ -17,7 +17,7 @@ Verifies one-time codes locally for approvals bound to a digest. It implements t
 - Owns the code check, replay protection, failure count and lockout.
 - The caller authenticates the owner, checks the approval is open and acts on the result. The challenge machine belongs to domain-policy.
 - Imports only its own port and Node built-ins.
-- Database persistence, the human-desk route including owner notices, and the human-only `factory stepup enroll` command are still to come.
+- Database persistence and the human-desk route including owner notices are still to come. The human-only setup command is in the API app.
 
 ## Interface
 
@@ -30,4 +30,4 @@ Verifies one-time codes locally for approvals bound to a digest. It implements t
 
 ## State
 
-Use one `StepUpStore` per owner across calls. Its `transact` serializes issue and verification across all challenges, clock readings, failures, the lock deadline, used steps and spent recovery hashes. Commit changes together before returning even an error result, since a wrong answer spends an attempt. Discard changes on exceptions or commit failure and retry only from a fresh snapshot. Successful verification or lock expiry resets the count. Storage errors fail closed. `memoryStepUpStore()` is for tests only and loses state at restart.
+Use one `StepUpStore` per owner across calls. Its `transact` serializes issue and verification across all challenges, clock readings, failures, the lock deadline, used steps and spent recovery hashes. Commit changes together before returning even an error result, since a wrong answer spends an attempt. Discard changes on exceptions or commit failure and retry only from a fresh snapshot. Successful verification or lock expiry resets the count. Storage errors fail closed. `memoryStepUpStore()` loses its state with the process: use it for tests and for the single check during setup, never for approvals.
