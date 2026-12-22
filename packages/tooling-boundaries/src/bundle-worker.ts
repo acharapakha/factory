@@ -70,6 +70,18 @@ function moduleList(into: Set<string>, others: Set<string>): Plugin {
   };
 }
 
+// A standalone contracts export can be a single file. Keep the module cache that
+// Temporal patches even when webpack could inline the entire entry.
+const contractsRuntime: Plugin = {
+  apply(compiler) {
+    compiler.hooks.compilation.tap("boundaries-c7", (compilation) => {
+      compilation.hooks.additionalTreeRuntimeRequirements.tap("boundaries-c7", (_, requirements) => {
+        requirements.add(compiler.webpack.RuntimeGlobals.require);
+      });
+    });
+  },
+};
+
 async function bundle(request: BundleRequest): Promise<BundleResult[]> {
   const results: BundleResult[] = [];
   for (const { zone, entry } of request.zones) {
@@ -83,7 +95,11 @@ async function bundle(request: BundleRequest): Promise<BundleResult[]> {
       // Measure contracts alone, without the SDK imports in Temporal's synthetic entry.
       ...(zone === "packages/contracts" ? { entry: [entry] } : {}),
       resolve: { ...config.resolve, modules: [...(config.resolve?.modules ?? []), ...request.modules] },
-      plugins: [...(config.plugins ?? []), moduleList(modules, others)],
+      plugins: [
+        ...(config.plugins ?? []),
+        zone === "packages/contracts" && contractsRuntime,
+        moduleList(modules, others),
+      ],
     });
     try {
       await bundleWorkflowCode({

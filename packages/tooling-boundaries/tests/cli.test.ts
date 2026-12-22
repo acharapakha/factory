@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -377,6 +378,7 @@ function installContracts(dir: string): string {
   const contracts = join(dir, "packages/contracts");
   cpSync(join(INSTALLED_CONTRACTS, "package.json"), join(contracts, "package.json"));
   mkdirSync(join(contracts, "src"), { recursive: true });
+  writeFileSync(join(contracts, "src/temporal.ts"), "export {};");
   mkdirSync(join(contracts, "node_modules"), { recursive: true });
   for (const name of ["ajv", "canonicalize"]) {
     symlinkSync(join(INSTALLED_CONTRACTS, "node_modules", name), join(contracts, "node_modules", name), "dir");
@@ -463,6 +465,8 @@ for (const suffix of ["?", "#"]) {
 
 for (const [kind, location] of [
   ["another version", ".pnpm/fast-deep-equal@2.0.1/node_modules/fast-deep-equal"],
+  ["another SDK dependency version", ".pnpm/long@4.0.0/node_modules/long"],
+  ["unrelated top-level SDK dependency", "ms"],
   ["nested install", ".pnpm/pkg@1/node_modules/pkg/node_modules/fast-deep-equal"],
   ["nested SDK install", ".pnpm/pkg@1/node_modules/pkg/node_modules/long"],
   ["outside symlink", "fast-deep-equal"],
@@ -485,6 +489,78 @@ for (const [kind, location] of [
     });
   });
 }
+
+test("C7 rejects an ignored converter requested by a different copy of an SDK dependency", () => {
+  withCopy(join(FIXTURES, "clean"), (dir) => {
+    const copy = join(dir, "node_modules/long/lib");
+    mkdirSync(copy, { recursive: true });
+    writeFileSync(join(copy, "index.js"), 'import "__temporal_custom_payload_converter";');
+    writeFileSync(join(dir, FLOW), 'import "long/lib";');
+    expectRefusal(dir, FLOW, "the ignored module __temporal_custom_payload_converter");
+  });
+});
+
+test("C7 follows a workflow's SDK link when it switches installations", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "boundaries-sdk-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  cpSync(join(FIXTURES, "clean"), dir, { recursive: true });
+  linkWorkspace(dir);
+  const link = join(dir, "packages/feature-flow/node_modules/@temporalio/workflow");
+  const sdk = realpathSync(join(PACKAGE, "node_modules/@temporalio/workflow"));
+  const copy = join(dir, "node_modules/second-sdk");
+  cpSync(sdk, copy, { recursive: true });
+  symlinkSync(join(sdk, "../.."), join(copy, "node_modules"), "dir");
+  for (const target of [sdk, copy]) {
+    rmSync(link);
+    symlinkSync(target, link, "dir");
+    const run = await runGate(dir, ["C7"]);
+    assert.equal(run.state, "passed", JSON.stringify(run.outcomes));
+  }
+});
+
+test("C7 checks every contracts ./temporal target without allowing root runtime files", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "boundaries-contracts-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  cpSync(join(FIXTURES, "clean/pnpm-workspace.yaml"), join(dir, "pnpm-workspace.yaml"));
+  const contracts = installContracts(dir);
+  writeFileSync(
+    join(contracts, "package.json"),
+    JSON.stringify({
+      name: "@acharapakha/factory-contracts",
+      exports: { ".": "./src/index.ts", "./temporal": { import: "./src/other.ts", default: "./src/temporal.ts" } },
+    }),
+  );
+  writeFileSync(join(contracts, "src/index.ts"), RUNTIME);
+  writeFileSync(join(contracts, "src/other.ts"), VALIDATORS);
+  expectRefusal(dir, "packages/contracts/src/other.ts", "ajv/dist/runtime/equal.js");
+});
+
+test("C7 checks fixture contracts when documents exist", () => {
+  withCopy(join(FIXTURES, "clean"), (dir) => {
+    const contracts = join(dir, "packages/contracts");
+    mkdirSync(join(contracts, "documents"));
+    const run = boundaries("bundle", "--root", dir);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(run.stdout, /C7 unavailable: packages\/contracts: package.json exports no \. target/);
+  });
+});
+
+test("C7 rechecks a source-only fixture when only the install changes", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "boundaries-install-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  cpSync(join(FIXTURES, "clean"), dir, { recursive: true });
+  linkWorkspace(dir);
+  const dependency = join(dir, "packages/feature-flow/node_modules/extra");
+  symlinkSync(join(dir, "packages/domain-alpha"), dependency, "dir");
+  writeFileSync(join(dir, FLOW), 'export { step } from "extra";');
+  const first = await runGate(dir, ["C7"]);
+  assert.equal(first.state, "passed", JSON.stringify(first.outcomes));
+  rmSync(dependency);
+  mkdirSync(dependency);
+  writeFileSync(join(dependency, "index.js"), "export const step = 1;");
+  const second = await runGate(dir, ["C7"]);
+  assert.match(JSON.stringify(second.outcomes), /module-not-allowed.*extra\/index.js/);
+});
 
 // The boundaries job runs C7 even when no feature has a workflow zone.
 for (const [change, source, file] of [

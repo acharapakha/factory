@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   existsSync,
   globSync,
@@ -7,7 +6,6 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -30,7 +28,7 @@ import type { Unit } from "./workspace.ts";
  * bundler, and every module webpack put in the bundle must be on the feature's allowlist:
  * its own workflow files, the units its charter's `workflow.imports` names, the
  * `@temporalio/workflow` closure, and exact runtime files if it imports contracts.
- * The contracts root is bundled separately so both added and missing runtime files fail C7.
+ * The contracts root must use exactly its runtime files. Its ./temporal export may use none.
  * The bundler's own guard only names the Node built-ins a package pulls in, misses a
  * pure-JavaScript client, and `ignoreModules` turns it off; so C7 also fails on any
  * file that names `ignoreModules`.
@@ -515,28 +513,34 @@ function contractsRuntime(top: string, contracts: Unit): Map<string, string> {
 
 const WORKER = fileURLToPath(new URL("./bundle-worker.ts", import.meta.url));
 
-/** Fixture trees can reach the SDK installed here. Only its resolved package directories qualify. */
-function sdkRoots(): string[] {
-  const workflow = createRequire(import.meta.url).resolve("@temporalio/workflow/package.json");
-  const common = createRequire(workflow).resolve("@temporalio/common/package.json");
+function packageManifest(name: string, from: string): string {
+  const manifest = findPackageJSON(name, from);
+  if (!manifest) throw new Error(`cannot resolve the workflow SDK dependency ${name}`);
+  return realpathSync(manifest);
+}
+
+/** Resolve from the workflow entry, falling back to the same SDK link as the bundler. */
+function sdkRoots(entry: string): string[] {
+  let installed: string;
+  try {
+    installed = packageManifest("@temporalio/workflow", entry);
+  } catch (error) {
+    if (field(error, "code") !== "ERR_MODULE_NOT_FOUND") throw error;
+    installed = packageManifest("@temporalio/workflow", import.meta.url);
+  }
+  // Resolve the exported manifest from the current real directory. The fixture
+  // stub forwards it to the same SDK that webpack loads.
+  const workflow = createRequire(installed).resolve("@temporalio/workflow/package.json");
+  const common = packageManifest("@temporalio/common", workflow);
   return SDK_CLOSURE.map((name) => {
-    const from = name === "ms" ? common : workflow;
-    const manifest = name === "@temporalio/workflow" ? workflow : findPackageJSON(name, from);
-    if (!manifest) throw new Error(`cannot resolve the workflow SDK dependency ${name}`);
-    return dirname(realpathSync(manifest));
+    if (name === "@temporalio/workflow") return dirname(workflow);
+    if (name === "@temporalio/common") return dirname(common);
+    return dirname(packageManifest(name, name === "ms" ? common : workflow));
   });
 }
 
-/** Accept a top-level package or a single pnpm store entry, never a package installed within one. */
-function inSdk(top: string, path: string, roots: readonly string[]): boolean {
-  const rel = relative(top, path).split(sep).join("/");
-  const installed = /^node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?(.+)$/.exec(rel)?.[1];
-  if (
-    installed &&
-    !installed.includes("/node_modules/") &&
-    SDK_CLOSURE.some((name) => installed.startsWith(`${name}/`))
-  )
-    return true;
+/** A nested install is not part of its parent package. */
+function inSdk(path: string, roots: readonly string[]): boolean {
   return roots.some((root) => path.startsWith(root + sep) && !relative(root, path).split(sep).includes("node_modules"));
 }
 
@@ -577,8 +581,9 @@ export function matchResults(
 /** An npm package name: `name` or `@scope/name`, lower case, no traversal. */
 const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
 
-/** A workflow export or the contracts root. */
+/** A workflow or contracts export. */
 interface Entry {
+  readonly subpath: "./workflows" | "." | "./temporal";
   readonly unit: Unit;
   /** From the workspace root. */
   readonly file: string;
@@ -716,40 +721,14 @@ function exportEntries(root: string, unit: Unit, entry: string): { files: string
 /** Modules with no file the workflow SDK itself leaves out of every bundle. */
 const SDK_IGNORED = ["__temporal_custom_failure_converter", "__temporal_custom_payload_converter"];
 
-/** C7 outcomes by the content of the tree they read: the fixture runs check one tree more than once. */
-const outcomes = new Map<string, Finding[]>();
-
-/** A digest of every file under the root but installs and git's own, links by their target. */
-function treeDigest(root: string): string {
-  const hash = createHash("sha256");
-  const walk = (path: string, rel: string): void => {
-    const stat = lstatSync(path);
-    if (stat.isSymbolicLink()) hash.update(`L ${rel} ${readlinkSync(path)}\0`);
-    else if (stat.isDirectory()) {
-      for (const entry of readdirSync(path).sort())
-        if (entry !== "node_modules" && entry !== ".git") walk(join(path, entry), `${rel}/${entry}`);
-    } else {
-      hash.update(`F ${rel}\0`);
-      hash.update(readFileSync(path));
-      hash.update("\0");
-    }
-  };
-  walk(root, "");
-  return hash.digest("hex");
-}
-
 /** C7: no source names `ignoreModules`, and every workflow bundle holds only allowlisted modules. */
 export async function checkBundles(root: string, units: readonly Unit[]): Promise<Finding[]> {
   const contracts = units.find((unit) => unit.placement.ok && unit.placement.kind === "contracts");
-  // The digest omits installs. Only the fixture runner controls those between repeated checks.
-  if (contracts?.manifest.name !== "@fixture/contracts" || !contracts.manifest.sourceOnlyFixture)
-    return bundleFindings(root, units, contracts);
-  const digest = treeDigest(root);
-  const cached = outcomes.get(digest);
-  if (cached !== undefined) return cached;
-  const findings = await bundleFindings(root, units);
-  outcomes.set(digest, findings);
-  return findings;
+  const sourceOnly =
+    contracts?.manifest.name === "@fixture/contracts" &&
+    contracts.manifest.sourceOnlyFixture &&
+    lstatSync(join(root, contracts.dir, "documents"), { throwIfNoEntry: false }) === undefined;
+  return bundleFindings(root, units, sourceOnly ? undefined : contracts);
 }
 
 async function bundleFindings(root: string, units: readonly Unit[], contracts?: Unit): Promise<Finding[]> {
@@ -797,29 +776,31 @@ async function bundleFindings(root: string, units: readonly Unit[], contracts?: 
       });
       continue;
     }
-    for (const file of found.files) entries.push({ unit, file });
+    for (const file of found.files) entries.push({ unit, file, subpath: "./workflows" });
   }
   if (contracts) {
-    const found = exportEntries(root, contracts, ".");
-    if ("problem" in found) throw new Error(`${contracts.dir}: ${found.problem}`);
-    for (const file of found.files) entries.push({ unit: contracts, file });
+    for (const subpath of [".", "./temporal"] as const) {
+      const found = exportEntries(root, contracts, subpath);
+      if ("problem" in found) throw new Error(`${contracts.dir}: ${found.problem}`);
+      for (const file of found.files) entries.push({ unit: contracts, file, subpath });
+    }
   }
   if (entries.length === 0) return findings;
 
   const top = realpathSync(root);
   const runtime = contracts ? contractsRuntime(top, contracts) : new Map<string, string>();
-  const sdk = sdkRoots();
   const results = await bundleEntries(root, units, entries);
   for (const [index, result] of results.entries()) {
     const entry = entries[index];
     if (entry === undefined) throw new Error("the bundle worker reported more results than entries");
-    const { unit, file } = entry;
-    const checkingContracts = unit === contracts;
+    const { unit, file, subpath } = entry;
+    const checkingContracts = subpath !== "./workflows";
+    const sdk = checkingContracts ? [] : sdkRoots(result.entry);
     const allow = checkingContracts
-      ? { workspace: [`${unit.dir}/`, "packages/kernel/"], files: CONTRACTS_RUNTIME_FILES }
+      ? { workspace: [`${unit.dir}/`, "packages/kernel/"], files: subpath === "." ? CONTRACTS_RUNTIME_FILES : [] }
       : allowlistFor(unit, charters.get(unit.dir), units);
     const outside = new Set<string>();
-    const missing = new Set(checkingContracts ? CONTRACTS_RUNTIME_FILES : []);
+    const missing = new Set(checkingContracts ? allow.files : []);
     const { dir, name } = posix.parse(file);
     const generated = join(top, dir, `${name}-autogenerated-entrypoint.cjs`);
     for (const module of result.modules) {
@@ -835,7 +816,7 @@ async function bundleFindings(root: string, units: readonly Unit[], contracts?: 
         missing.delete(helper);
         continue;
       }
-      if (!checkingContracts && inSdk(top, path, sdk)) continue;
+      if (inSdk(path, sdk)) continue;
       const rel = relative(top, path).split(sep).join("/");
       if (rel.includes("/node_modules/") || !allow.workspace.some((prefix) => rel.startsWith(prefix))) outside.add(rel);
     }
@@ -846,7 +827,7 @@ async function bundleFindings(root: string, units: readonly Unit[], contracts?: 
       const identifier = rest.join(" ");
       if (kind === "RawModule" && identifier.startsWith("ignored|")) {
         const [, context = "", request = ""] = identifier.split("|");
-        if (!checkingContracts && SDK_IGNORED.includes(request) && inSdk(top, context, sdk)) continue;
+        if (!checkingContracts && SDK_IGNORED.includes(request) && inSdk(realpathSync(context), sdk)) continue;
         outside.add(`the ignored module ${request}`);
         continue;
       }

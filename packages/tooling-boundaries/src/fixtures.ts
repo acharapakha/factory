@@ -18,7 +18,7 @@ import { Worker } from "node:worker_threads";
 import { bundleTimeoutMs, closeBundleWorker, countWorkflowTargets } from "./bundle.ts";
 import { CHECK_RUN, CHECKS, type CheckId, dependencySource, dependencyUnit, RULES, type Rule } from "./checks.ts";
 import type { FixtureWorkerData, FixtureWorkerReply, FixtureWorkerRequest } from "./fixture-worker.ts";
-import { type GateRun, runGate } from "./gate.ts";
+import { type CheckOutcome, type GateRun, runGate } from "./gate.ts";
 import { render } from "./generate.ts";
 import { BIOME_TIMEOUT_MS, canaryCacheEntries } from "./purity.ts";
 import { request } from "./worker.ts";
@@ -144,10 +144,20 @@ function stubPackage(root: string, name: string): string {
   if (existsSync(path)) return dir;
   mkdirSync(path, { recursive: true });
   const entries = name === SDK ? sdkEntries() : [{ key: ".", file: "" }];
-  const exports: Record<string, { types: string; default: string }> = {};
+  const exports: Record<string, string | { types: string; webpack?: string; default: string }> = {};
+  // Webpack and C7 must resolve the real SDK. C3 still sees the in-tree stub.
+  if (name === SDK) {
+    symlinkSync(require.resolve(`${SDK}/package.json`), join(path, "sdk.json"));
+    exports["./package.json"] = "./sdk.json";
+  }
   for (const [index, { key, file }] of entries.entries()) {
     const base = index === 0 ? "index" : `entry${index}`;
-    exports[key] = { types: `./${base}.d.ts`, default: `./${base}.js` };
+    if (file) symlinkSync(file, join(path, `${base}.webpack.js`));
+    exports[key] = {
+      types: `./${base}.d.ts`,
+      ...(file ? { webpack: `./${base}.webpack.js` } : {}),
+      default: `./${base}.js`,
+    };
     const body = file === "" ? "export {};\n" : `export * from ${JSON.stringify(file)};\n`;
     writeFileSync(join(path, `${base}.js`), body);
     writeFileSync(join(path, `${base}.d.ts`), body);
@@ -219,8 +229,11 @@ export async function runFixture(
       return [{ name: fixture.name, mode: "isolated", ok, detail: `${fixture.check} alone: ${got}` }];
     }
     const out: FixtureResult[] = [];
+    // Only the two proofs on this immutable copy can share a bundle result.
+    let bundle: CheckOutcome | undefined;
     if (wantIsolated) {
       const outcome = (await runGate(root, [fixture.check])).outcomes[0];
+      if (fixture.check === "C7") bundle = outcome;
       const ok =
         outcome?.kind === "failed" &&
         outcome.findings.every((f) => f.rule === fixture.rule) &&
@@ -230,15 +243,17 @@ export async function runFixture(
       out.push({ name: fixture.name, mode: "isolated", ok, detail: `${fixture.check} alone: ${got}` });
     }
     if (wantCombined) {
-      const checks = CHECK_RUN.includes(fixture.check) ? CHECK_RUN : [...CHECK_RUN, fixture.check];
+      const checks = bundle || CHECK_RUN.includes(fixture.check) ? CHECK_RUN : [...CHECK_RUN, fixture.check];
       const run = await runGate(root, checks);
-      const findings = run.outcomes.flatMap((o) => (o.kind === "failed" ? o.findings : []));
-      const ok = run.state === "failed" && findings.some((f) => f.rule === fixture.rule);
+      const outcomes = bundle ? [...run.outcomes, bundle] : run.outcomes;
+      const findings = outcomes.flatMap((o) => (o.kind === "failed" ? o.findings : []));
+      const state = bundle && bundle.kind !== "passed" ? "failed" : run.state;
+      const ok = state === "failed" && findings.some((f) => f.rule === fixture.rule);
       out.push({
         name: fixture.name,
         mode: "combined",
         ok,
-        detail: `whole gate: ${run.state}${findings.length > 0 ? ` with ${rulesOf(findings)}` : ""}`,
+        detail: `whole gate: ${state}${findings.length > 0 ? ` with ${rulesOf(findings)}` : ""}`,
       });
     }
     return out;
