@@ -6,7 +6,6 @@
     "probeGeneration": 4,
     "outcome": "inconclusive",
     "evidence": {
-      "evidenceId": "ev-probe-4",
       "projectId": "proj-1",
       "profileId": "profile-claude-default",
       "provider": "claude",

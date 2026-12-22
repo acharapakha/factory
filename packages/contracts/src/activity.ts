@@ -57,6 +57,11 @@ export interface ImplementedActivity<N extends ActivityName = ActivityName> {
   readonly run: ActivityHandler<N>;
 }
 
+function redactResultError(detail: string): string {
+  const colon = detail.indexOf(":");
+  return colon > 0 ? detail.slice(0, colon) : "pair-check";
+}
+
 /**
  * Wraps an activity implementation for a declared activity name or reference:
  * validates the input against the declared input schema and cross-field rules, runs `fn`,
@@ -88,8 +93,8 @@ export function implementActivity<N extends ActivityName>(
     let plainResult: JsonValue;
     try {
       plainResult = plainJson(result);
-    } catch (e) {
-      throw new ActivityContractError("contract_violation", name, [e instanceof Error ? e.message : String(e)]);
+    } catch {
+      throw new ActivityContractError("contract_violation", name, ["plain-json: /"]);
     }
     const outputErrors = validators.validateOutput(plainResult);
     if (outputErrors.length > 0) {
@@ -99,7 +104,7 @@ export function implementActivity<N extends ActivityName>(
     if (pairCheck !== undefined) {
       const pairErrors = pairCheck(inputSnapshot, plainResult);
       if (pairErrors.length > 0) {
-        throw new ActivityContractError("contract_violation", name, pairErrors);
+        throw new ActivityContractError("contract_violation", name, pairErrors.map(redactResultError));
       }
     }
     return plainResult;

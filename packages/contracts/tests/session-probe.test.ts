@@ -7,10 +7,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   ActivityContractError,
+  type AttemptId,
   type CredentialIsolationEvidence,
   checkRules,
   implementActivity,
   type ProjectId,
+  type RunId,
   type SessionProbeRequest,
   type SessionProbeResult,
   validateContract,
@@ -53,7 +55,6 @@ const validRequest = (over: Partial<SessionProbeRequest> = {}): SessionProbeRequ
 });
 
 const validEvidence = (over: Partial<CredentialIsolationEvidence> = {}): CredentialIsolationEvidence => ({
-  evidenceId: "ev-probe-1",
   projectId: PROJECT,
   profileId: "profile-claude-default",
   provider: "claude",
@@ -208,6 +209,12 @@ test("CredentialIsolationEvidence enforces all seven vectors and consistent fixe
   // Fewer than 7 vectors fails schema.
   assert.equal(
     validateCredentialIsolationEvidence({ ...validEvidence(), vectorResults: allVectors("pass").slice(0, 6) }),
+    false,
+  );
+
+  // Caller-supplied evidenceId is forbidden: stored evidence is keyed by project and requestId.
+  assert.equal(
+    validateCredentialIsolationEvidence({ ...validEvidence(), evidenceId: "sk-ant-secret" } as unknown),
     false,
   );
 
@@ -564,4 +571,115 @@ test("session.probe.v1 declaration validates input and output through implementA
       label,
     );
   }
+
+  // Result errors from schema validation or cross-field rules must never repeat a result value
+  // or an unexpected property name, for session.probe.v1 or any other activity.
+  const secretInProjectId = implementActivity(activities["session.probe.v1"], async () =>
+    validResult({ evidence: validEvidence({ projectId: secretSentinel as ProjectId }) }),
+  );
+  await assert.rejects(
+    () => secretInProjectId.run(validRequest()),
+    (err: unknown) => {
+      if (!(err instanceof ActivityContractError)) return false;
+      assert.equal(err.code, "contract_violation");
+      assert.equal(err.message.includes(secretSentinel), false, "evidence.projectId value must not appear in message");
+      assert.ok(
+        err.details.some((d) => d.includes("ref-in-project") && d.includes("/evidence")),
+        `expected rule and path in details, got ${JSON.stringify(err.details)}`,
+      );
+      for (const detail of err.details) {
+        assert.equal(detail.includes(secretSentinel), false, "evidence.projectId value must not appear in details");
+      }
+      return true;
+    },
+  );
+
+  const secretAsUnexpectedProp = implementActivity(activities["session.probe.v1"], async () =>
+    validResult({
+      evidence: { ...validEvidence(), [secretSentinel]: "x" } as unknown as CredentialIsolationEvidence,
+    }),
+  );
+  await assert.rejects(
+    () => secretAsUnexpectedProp.run(validRequest()),
+    (err: unknown) => {
+      if (!(err instanceof ActivityContractError)) return false;
+      assert.equal(err.code, "contract_violation");
+      assert.equal(err.message.includes(secretSentinel), false, "unexpected property name must not appear in message");
+      assert.ok(
+        err.details.some((d) => d.includes("additionalProperties") && d.includes("/evidence")),
+        `expected schema keyword and path in details, got ${JSON.stringify(err.details)}`,
+      );
+      for (const detail of err.details) {
+        assert.equal(detail.includes(secretSentinel), false, "unexpected property name must not appear in details");
+      }
+      return true;
+    },
+  );
+
+  // Another activity's result errors are redacted the same way, while input errors stay unchanged.
+  const secretInVectorOutcome = implementActivity(activities["session.probe.v1"], async () =>
+    validResult({
+      evidence: validEvidence({
+        vectorResults: withVector(1, secretSentinel as unknown as VectorOutcome),
+      }),
+    }),
+  );
+  await assert.rejects(
+    () => secretInVectorOutcome.run(validRequest()),
+    (err: unknown) => {
+      if (!(err instanceof ActivityContractError)) return false;
+      assert.equal(err.code, "contract_violation");
+      assert.equal(err.message.includes(secretSentinel), false);
+      assert.ok(
+        err.details.some((d) => d.includes("enum") && d.includes("/evidence/vectorResults/0/outcome")),
+        `expected keyword and indexed path in details, got ${JSON.stringify(err.details)}`,
+      );
+      for (const detail of err.details) {
+        assert.equal(detail.includes(secretSentinel), false);
+      }
+      return true;
+    },
+  );
+
+  const otherActivityBadResult = implementActivity("session.fenceAttempt.v1", (async () => ({
+    runId: "run-1",
+    attemptId: "att-1",
+    generation: 1,
+    [secretSentinel]: "leaked",
+  })) as unknown as Parameters<typeof implementActivity<"session.fenceAttempt.v1">>[1]);
+  await assert.rejects(
+    () =>
+      otherActivityBadResult.run({
+        variant: "new_attempt",
+        projectId: PROJECT,
+        runId: "run-1" as RunId,
+        attemptId: "att-1" as AttemptId,
+      }),
+    (err: unknown) => {
+      if (!(err instanceof ActivityContractError)) return false;
+      assert.equal(err.code, "contract_violation");
+      assert.equal(err.message.includes(secretSentinel), false);
+      assert.ok(err.details.some((d) => d.includes("additionalProperties") && d.includes("/")));
+      for (const detail of err.details) {
+        assert.equal(detail.includes(secretSentinel), false);
+      }
+      return true;
+    },
+  );
+  await assert.rejects(
+    () =>
+      otherActivityBadResult.run({
+        variant: "new_attempt",
+        projectId: PROJECT,
+        runId: "run-1",
+        attemptId: "att-1",
+        [secretSentinel]: true,
+      } as unknown as Parameters<typeof otherActivityBadResult.run>[0]),
+    (err: unknown) => {
+      if (!(err instanceof ActivityContractError)) return false;
+      assert.equal(err.code, "invalid_request");
+      assert.equal(err.message.includes(secretSentinel), true, "input errors stay as they are");
+      return true;
+    },
+  );
 });

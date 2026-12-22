@@ -6,7 +6,6 @@
     "probeGeneration": 2,
     "outcome": "readable_compensated",
     "evidence": {
-      "evidenceId": "ev-probe-2",
       "projectId": "proj-1",
       "profileId": "profile-claude-default",
       "provider": "claude",

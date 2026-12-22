@@ -7,7 +7,6 @@ import type { ProjectId } from "../common/ProjectId.ts";
  * Stored credential-isolation probe evidence for one pinned runtime tuple, auth mode, layer and probe generation: one outcome for each of the seven vectors and fixed-code findings only. Carries no credential value, fragment, length, hash or sandbox text. When projecting into policy, omit not_covered vectors and map any skipped vector to indeterminate so a skipped vector always fails.
  */
 export interface CredentialIsolationEvidence {
-  evidenceId: Id;
   projectId: ProjectId;
   profileId: Id;
   provider: string;

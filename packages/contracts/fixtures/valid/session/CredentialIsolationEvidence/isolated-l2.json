@@ -1,6 +1,5 @@
 {
   "value": {
-    "evidenceId": "ev-probe-1",
     "projectId": "proj-1",
     "profileId": "profile-claude-default",
     "provider": "claude",

@@ -47,7 +47,8 @@ function isRecord(value: unknown): value is Node {
 
 function isEvidenceNode(node: Node): boolean {
   return (
-    typeof node.evidenceId === "string" &&
+    typeof node.projectId === "string" &&
+    typeof node.profileId === "string" &&
     Array.isArray(node.vectorResults) &&
     Array.isArray(node.findings) &&
     typeof node.layer === "string"
