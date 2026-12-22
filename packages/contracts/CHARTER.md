@@ -25,6 +25,30 @@ external:
     }
   - { name: "@asyncapi/specs", verdict: direct, reason: "official AsyncAPI 3 meta-schemas", dev: true }
   - { name: "@readme/openapi-schemas", verdict: direct, reason: "official OpenAPI 3.1 meta-schema", dev: true }
+  - {
+      name: "@modelcontextprotocol/server",
+      verdict: direct,
+      reason: "standard MCP server for the real-client round-trip check",
+      dev: true,
+    }
+  - {
+      name: "@modelcontextprotocol/client",
+      verdict: direct,
+      reason: "standard MCP client for the real-client round-trip check",
+      dev: true,
+    }
+  - {
+      name: eventsource,
+      verdict: direct,
+      reason: "standard SSE client for the real-client round-trip check",
+      dev: true,
+    }
+  - {
+      name: openapi-fetch,
+      verdict: direct,
+      reason: "independent OpenAPI fetch client for the real-client round-trip check",
+      dev: true,
+    }
 entries: [".", "./temporal", "./sdk", "./digest"]
 ---
 
