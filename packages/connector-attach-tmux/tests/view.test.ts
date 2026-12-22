@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { ChildProcess, execFileSync } from "node:child_process";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import {
   chmodSync,
   existsSync,
@@ -13,6 +14,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { Server, Socket } from "node:net";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -149,8 +151,11 @@ test("a change to socket permissions ends access", async (t) => {
   const { root, view, start, watch } = fixture(t);
   const handle = await start();
   const viewer = value(await view.open(handle, "grant", (await watch()).terminal));
-  chmodSync(socket(root), 0o666);
+  const path = socket(root);
+  chmodSync(path, 0o666);
   assert.equal(await Promise.race([viewer.ended, delay(3000, "pending", { ref: false })]), "revoked");
+  assert.equal(lstatSync(path).mode & 0o077, 0);
+  assert.equal((await view.open(handle, "grant", (await watch()).terminal)).ok, false);
 });
 
 // Why: renderer loss must close viewers, fail further appends and require a clean start.
@@ -195,4 +200,168 @@ test("a terminal lost during authorization cannot receive a viewer", async (t) =
   });
   const result = await view.open(await start(), "grant", watching.terminal);
   assert.equal(result.ok ? "opened" : result.error.kind, "invalid_terminal");
+});
+
+// Why: tmux can mark the socket attached again as another client disconnects.
+test("detaching one viewer keeps the other live and permits a fresh open", { timeout: 5000 }, async (t) => {
+  let onCheck = () => {};
+  const { root, view, start, watch } = fixture(t, async () => {
+    onCheck();
+    return true;
+  });
+  const handle = await start();
+  const path = socket(root);
+  const watching = await watch();
+  const first = value(await view.open(handle, "grant", watching.terminal));
+  const tty = inspect(path, "list-clients", "-F", "#{client_tty}");
+  const second = value(await view.open(handle, "grant", (await watch()).terminal));
+  inspect(path, "detach-client", "-t", tty);
+  // Drive the mode change before Node handles the client's exit, even on tmux versions that omit it.
+  chmodSync(path, 0o700);
+  assert.equal(await first.ended, "detached");
+  assert.equal(lstatSync(path).mode & 0o7777, 0o600);
+  value(view.append(handle, { phase: "still-live" }));
+  const again = value(await view.open(handle, "grant", watching.terminal));
+  const closing = view.close(again);
+  chmodSync(path, 0o700);
+  await closing;
+  assert.equal(lstatSync(path).mode & 0o7777, 0o600);
+  // A mode change during renewal must allow the following renewal to run.
+  const renewed = Promise.withResolvers<void>();
+  onCheck = () => {
+    chmodSync(path, 0o700);
+    onCheck = renewed.resolve;
+  };
+  assert.equal(await Promise.race([renewed.promise, second.ended]), undefined);
+  assert.equal(lstatSync(path).mode & 0o7777, 0o600);
+  await view.close(second);
+  assert.equal(await second.ended, "closed");
+});
+
+// Report a command failure only after real tmux has performed the action under test.
+function failCommand(t: TestContext, command: string, when: () => boolean) {
+  const emit = ChildProcess.prototype.emit;
+  t.mock.method(ChildProcess.prototype, "emit", function (this: ChildProcess, event: string, ...args: unknown[]) {
+    if (event === "close" && this.spawnargs.includes(command) && when()) return emit.call(this, event, 1, null);
+    return emit.call(this, event, ...args);
+  });
+}
+
+// Why: a failed client query after attach must release only the new client.
+test("a failed open after attach leaves the first viewer alone", async (t) => {
+  const { root, view, start, watch } = fixture(t);
+  const handle = await start();
+  const path = socket(root);
+  const first = value(await view.open(handle, "grant", (await watch()).terminal));
+  const original = inspect(path, "list-clients", "-F", "#{client_pid}");
+  let failed = false;
+  failCommand(t, "list-clients", () => {
+    if (inspect(path, "list-clients", "-F", "#{client_pid}").split("\n").length !== 2) return false;
+    failed = true;
+    chmodSync(path, 0o700);
+    return true;
+  });
+  const result = await view.open(handle, "grant", (await watch()).terminal);
+  assert.ok(failed);
+  assert.equal(result.ok, false);
+  assert.equal(lstatSync(path).mode & 0o7777, 0o600);
+  assert.equal(inspect(path, "list-clients", "-F", "#{client_pid}"), original);
+  await view.close(first);
+  assert.equal(await first.ended, "closed");
+});
+
+function suspendRenderer(t: TestContext, root: string) {
+  const [server, renderer] = inspect(socket(root), "list-panes", "-F", "#{pid} #{pane_pid}").split(" ").map(Number);
+  assert.ok(server && server > 1 && renderer && renderer > 1);
+  process.kill(renderer, "SIGSTOP");
+  const alive = () =>
+    [server, renderer].filter((pid) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (error) {
+        assert.equal((error as NodeJS.ErrnoException).code, "ESRCH");
+        return false;
+      }
+    });
+  t.after(() => {
+    for (const pid of alive()) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    }
+  });
+  return alive;
+}
+
+// Why: unlinking the directory cannot prove that a blocked renderer and its server exited.
+test("stop waits for both processes even with a suspended renderer", async (t) => {
+  const { root, start, view } = fixture(t);
+  const handle = await start();
+  const alive = suspendRenderer(t, root);
+  await view.stop(handle);
+  assert.deepEqual(alive(), []);
+  assert.deepEqual(readdirSync(root), []);
+});
+
+// Why: the renderer can stall before the host accepts its feed.
+test("failed startup reaps both processes before returning", async (t) => {
+  const { root, view } = fixture(t);
+  const other = fixture(t);
+  await other.start();
+  const foreign = socket(other.root);
+  const sibling = inspect(foreign, "list-panes", "-F", "#{pid} #{pane_pid}");
+  let alive: (() => number[]) | undefined;
+  const emit = Server.prototype.emit;
+  t.mock.method(Server.prototype, "emit", function (this: Server, event: string, ...args: unknown[]) {
+    if (event === "connection" && args[0] instanceof Socket) {
+      alive = suspendRenderer(t, root);
+      const path = socket(root);
+      renameSync(path, `${path}.old`);
+      symlinkSync(foreign, path);
+      args[0].destroy();
+      return emit.call(this, "error", new Error("feed failed"));
+    }
+    return emit.call(this, event, ...args);
+  });
+  const result = await view.start("run");
+  assert.equal(result.ok, false);
+  assert.ok(alive);
+  assert.equal(inspect(foreign, "list-panes", "-F", "#{pid} #{pane_pid}"), sibling);
+  assert.deepEqual(alive(), []);
+  assert.deepEqual(readdirSync(root), []);
+});
+
+// Why: no process may start while binding the feed can still fail.
+test("the feed is listening before tmux starts", async (t) => {
+  const { start } = fixture(t);
+  let listening = false;
+  const emit = Server.prototype.emit;
+  t.mock.method(Server.prototype, "emit", function (this: Server, event: string, ...args: unknown[]) {
+    if (event === "listening") listening = true;
+    return emit.call(this, event, ...args);
+  });
+  const launches: boolean[] = [];
+  const spawned = () => launches.push(listening);
+  subscribe("child_process", spawned);
+  try {
+    await start();
+  } finally {
+    unsubscribe("child_process", spawned);
+  }
+  assert.equal(launches[0], true);
+});
+
+// Why: the session command can fail after tmux has already forked its pane.
+test("a failed session command leaves no process behind", async (t) => {
+  const { root, view } = fixture(t);
+  let alive: (() => number[]) | undefined;
+  failCommand(t, "new-session", () => {
+    alive = suspendRenderer(t, root);
+    return true;
+  });
+  const result = await view.start("run");
+  assert.equal(result.ok, false);
+  assert.ok(alive);
+  assert.deepEqual(alive(), []);
 });
