@@ -1,8 +1,9 @@
+import { once } from "node:events";
 import { promises as fs } from "node:fs";
 import { request } from "node:http";
 import { userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { addAbortSignal } from "node:stream";
+import { addAbortSignal, type Duplex } from "node:stream";
 import type { ContainerRuntimeError, ContainerRuntimeResult } from "@acharapakha/factory-ports/container-runtime";
 
 export type Outcome<T> = ContainerRuntimeResult<T>;
@@ -19,6 +20,8 @@ export interface EngineRequest {
   readonly body?: unknown;
   readonly signal?: AbortSignal;
   readonly upgrade?: boolean;
+  /** Sent after an upgrade, then the write side is closed. */
+  readonly stdin?: AsyncIterable<Uint8Array> | Uint8Array;
 }
 
 export interface EngineResponse {
@@ -45,7 +48,10 @@ export interface DockerEngineOptions {
   readonly timeoutMs?: number;
   readonly transport?: EngineTransport;
   readonly fs?: HostFiles;
-  readonly sensitiveValues?: readonly string[];
+  /** Marks this connector's probes, so a later start can remove those a crash left behind. */
+  readonly instanceId?: string;
+  /** Milliseconds since the Unix epoch, for creation labels. Defaults to the system clock. */
+  readonly now?: () => number;
 }
 
 export const hostFiles: HostFiles = {
@@ -89,7 +95,22 @@ export async function resolveSocket(options: DockerEngineOptions): Promise<Outco
   return ok(path);
 }
 
-export const httpTransport: EngineTransport = ({ socketPath, method, path, body, signal, upgrade }) =>
+// A process may exit without reading its input, so a closed socket ends the copy quietly.
+// A failing source destroys the socket: a half-sent input must not look complete.
+async function send(stdin: AsyncIterable<Uint8Array> | Uint8Array, socket: Duplex) {
+  try {
+    for await (const chunk of stdin instanceof Uint8Array ? [stdin] : stdin) {
+      if (socket.destroyed) return;
+      if (!socket.write(chunk)) await Promise.race([once(socket, "drain"), once(socket, "close")]);
+    }
+    socket.end();
+  } catch {
+    socket.destroy(new Error("exec input failed"));
+  }
+}
+
+/** The default transport. Exported so a caller can wrap it. */
+export const httpTransport: EngineTransport = ({ socketPath, method, path, body, signal, upgrade, stdin }) =>
   new Promise((resolve, reject) => {
     const data = body === undefined ? undefined : JSON.stringify(body);
     const req = request({
@@ -114,6 +135,7 @@ export const httpTransport: EngineTransport = ({ socketPath, method, path, body,
       if (head.length) socket.unshift(head);
       if (signal) addAbortSignal(signal, socket);
       resolve({ statusCode: 101, body: socket });
+      if (stdin !== undefined) void send(stdin, socket);
     });
     req.end(data);
   });
@@ -127,10 +149,15 @@ const success = {
   createContainer: [201],
   createNetwork: [201],
   removeNetwork: [204],
+  connectNetwork: [200],
+  disconnectNetwork: [200],
+  listContainers: [200],
+  listNetworks: [200],
   start: [204, 304],
   startProbe: [204],
   stop: [204, 304],
   kill: [204],
+  wait: [200],
   remove: [204],
   createExec: [201],
   startExec: [101, 200],
@@ -139,52 +166,16 @@ const success = {
 } satisfies Record<string, number[]>;
 type Operation = keyof typeof success;
 
-const lowerEscapes = (text: string) => text.replace(/%../g, (part) => part.toLowerCase());
-
-export function redact(text: string, values: readonly string[]): string {
-  let result = text.replace(/(https?:\/\/)[^\s/]*@/gi, "$1[redacted]@");
-  const variants = new Map<string, string | RegExp>();
-  for (const value of values) {
-    if (!value) continue;
-    const bytes = Buffer.from(value);
-    const hex = bytes.toString("hex");
-    const encoded = encodeURIComponent(value.toWellFormed());
-    const form = new URLSearchParams({ v: value }).toString().slice(2);
-    for (const variant of [
-      value,
-      bytes.toString("base64"),
-      bytes.toString("base64").replace(/=+$/, ""),
-      bytes.toString("base64url"),
-      encoded,
-      lowerEscapes(encoded),
-      form,
-      lowerEscapes(form),
-    ]) {
-      if (!variants.has(variant)) variants.set(variant, variant);
-    }
-    variants.set(hex, new RegExp(hex, "gi"));
-  }
-  for (const [, variant] of [...variants].sort(([a], [b]) => b.length - a.length))
-    result = result.replaceAll(variant, "[redacted]");
-  return result;
-}
-
 /** Interpret the status in the context of the operation. Only exec start can upgrade. */
 export function daemonAnswer(
   operation: Operation,
   id: string,
   response: EngineResponse,
-  values: readonly string[] = [],
 ): Promise<Outcome<EngineResponse>> {
-  return bounded(operation, defaultTimeoutMs, undefined, () => interpret(operation, id, response, values));
+  return bounded(operation, defaultTimeoutMs, undefined, () => interpret(operation, id, response));
 }
 
-async function interpret(
-  operation: Operation,
-  id: string,
-  response: EngineResponse,
-  values: readonly string[] = [],
-): Promise<Outcome<EngineResponse>> {
+async function interpret(operation: Operation, id: string, response: EngineResponse): Promise<Outcome<EngineResponse>> {
   const status = response.statusCode;
   if (success[operation].includes(status)) return ok(response);
   if (status === 404) {
@@ -194,10 +185,7 @@ async function interpret(
     if (operation !== "version" && operation !== "info")
       return fail({
         kind: "not_found",
-        resource:
-          operation === "inspectNetwork" || operation === "removeNetwork" || operation === "createNetwork"
-            ? "network"
-            : "container",
+        resource: operation.endsWith("Network") ? "network" : "container",
         id,
       });
   }
@@ -210,15 +198,12 @@ async function interpret(
   if (operation === "removeNetwork" && status === 403) return fail({ kind: "network_in_use", id });
   if (operation === "logs" && status === 501)
     return fail({ kind: "unsupported", capability: "logs", reason: "logging driver does not support reading" });
-  const data = await readJson(response);
-  const message =
-    data.ok && record(data.value) && typeof data.value.message === "string"
-      ? data.value.message
-      : "Docker request failed";
-  const safe = redact(message, values);
-  if ((operation === "start" && (status === 400 || status === 500)) || (operation === "startProbe" && status === 400))
-    return fail({ kind: "start_failed", id, exit: { exitCode: null, oomKillSeen: false, error: safe } });
-  return io(safe, status);
+  // The daemon's own text can quote a request, so only the status is passed on.
+  if ((operation === "start" && (status === 400 || status === 500)) || (operation === "startProbe" && status === 400)) {
+    const error = `the daemon refused the start with status ${status}`;
+    return fail({ kind: "start_failed", id, exit: { exitCode: null, oomKillSeen: false, error } });
+  }
+  return io("Docker request failed", status);
 }
 
 export function record(value: unknown): value is Record<string, unknown> {
@@ -229,7 +214,7 @@ function isTimeout(error: unknown): boolean {
   return error instanceof Error && error.name === "TimeoutError";
 }
 
-async function readJson(response: EngineResponse): Promise<Outcome<unknown>> {
+export async function readJson(response: EngineResponse): Promise<Outcome<unknown>> {
   try {
     const chunks: Uint8Array[] = [];
     let size = 0;
@@ -285,15 +270,16 @@ async function bounded<T>(
 
 export function client(options: DockerEngineOptions, socketPath: string) {
   const transport = options.transport ?? httpTransport;
-  function send<T>(
+  function exchange<T>(
     operation: Operation,
     id: string,
     request: Omit<EngineRequest, "socketPath">,
     read: (response: EngineResponse) => Promise<Outcome<T>>,
+    extraMs = 0,
   ): Promise<Outcome<T>> {
-    return bounded(operation, options.timeoutMs ?? defaultTimeoutMs, request.signal, async (signal) => {
+    return bounded(operation, (options.timeoutMs ?? defaultTimeoutMs) + extraMs, request.signal, async (signal) => {
       const response = await transport({ ...request, socketPath, signal });
-      const reply = await interpret(operation, id, response, options.sensitiveValues);
+      const reply = await interpret(operation, id, response);
       return reply.ok ? read(reply.value) : reply;
     });
   }
@@ -305,25 +291,16 @@ export function client(options: DockerEngineOptions, socketPath: string) {
     path: string,
     body?: unknown,
     signal?: AbortSignal,
+    extraMs?: number,
   ): Promise<Outcome<unknown>> {
-    return send(operation, id, { method, path, body, ...(signal && { signal }) }, readJson);
+    return exchange(operation, id, { method, path, body, ...(signal && { signal }) }, readJson, extraMs);
   }
 
-  function startExec(id: string, signal?: AbortSignal) {
-    return send(
-      "startExec",
-      id,
-      {
-        method: "POST",
-        path: `/exec/${id}/start`,
-        body: { Detach: false, Tty: false },
-        upgrade: true,
-        ...(signal && { signal }),
-      },
-      async (response) => ok(response),
-    );
+  /** The deadline covers only the headers. The caller reads the body for as long as it lasts. */
+  function open(operation: Operation, id: string, request: Omit<EngineRequest, "socketPath">) {
+    return exchange(operation, id, request, async (response) => ok(response));
   }
-  return { call, startExec };
+  return { call, open };
 }
 export type Client = ReturnType<typeof client>;
 

@@ -6,11 +6,20 @@
 import {
   type PolicyWidenDelta,
   SETTINGS_LAYERS,
+  type SettingsKeyMeta,
   type SettingsPatch,
   type SettingsValues,
   type SettingsWriteCommand,
+  settingsDefaults,
   settingsKeyMeta,
   validateSettingsPatch,
+  validateSettingsPatchForMachine,
+  validateSettingsPatchForProject,
+  validateSettingsPatchForRole,
+  validateSettingsPatchForSession,
+  validateSettingsPatchForStage,
+  validateSettingsPatchForUser,
+  validateSettingsPatchForWorkType,
   validateSettingsWriteCommand,
   type WidenablePolicyKey,
   type WritableSettingsLayer,
@@ -178,10 +187,45 @@ const isGrant = (g: PrivilegedGrant | undefined): g is PrivilegedGrant =>
   [g.grantRef, g.writeDigest, g.citationRef].every(isText) &&
   strings(g.keys) !== undefined;
 
+const LAYER_PATCH_VALIDATORS: { readonly [L in WritableSettingsLayer]: (value: unknown) => boolean } = {
+  machine: validateSettingsPatchForMachine,
+  user: validateSettingsPatchForUser,
+  project: validateSettingsPatchForProject,
+  work_type: validateSettingsPatchForWorkType,
+  role: validateSettingsPatchForRole,
+  stage: validateSettingsPatchForStage,
+  session: validateSettingsPatchForSession,
+};
+
+const layerRank = (layer: WritableSettingsLayer): number => SETTINGS_LAYERS.indexOf(layer);
+
 /** The one check of stored values: what the catalogue accepts, without the `null` that only a patch may carry. */
-const isStoredValues = (values: unknown): boolean =>
-  validateSettingsPatch(values) &&
+const isStoredValues = (
+  values: unknown,
+  validate: (value: unknown) => boolean = validateSettingsPatch,
+): values is Record<string, unknown> =>
+  validate(values) &&
+  isRecord(values) &&
   Object.values(values).every((v: unknown) => v !== null && !(isRecord(v) && Object.values(v).includes(null)));
+
+/** Stored values resolved below `layer`: valid catalogue values, with any key below its minLayer at its default. */
+function isValidBelow(layer: WritableSettingsLayer, below: unknown): boolean {
+  if (!isStoredValues(below)) return false;
+  const rank = layerRank(layer);
+  for (const [key, value] of Object.entries(below)) {
+    if (!isKey(key)) return false;
+    const meta: SettingsKeyMeta = settingsKeyMeta[key];
+    const minLayer = meta.minLayer;
+    if (minLayer !== undefined && rank <= layerRank(minLayer)) {
+      if (Object.hasOwn(settingsDefaults, key)) {
+        if (!same(value, read(settingsDefaults, key))) return false;
+      } else if (!isRecord(value) || Object.keys(value).length > 0) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 /** Why the write cannot be judged at all, or nothing when the command and the stored state are well formed. */
 function malformed(command: unknown, ctx: SettingsWriteContext): readonly SettingsWriteViolation[] {
@@ -192,8 +236,10 @@ function malformed(command: unknown, ctx: SettingsWriteContext): readonly Settin
     return unknown.length > 0 ? unknown.map((key) => ({ rule: "unknown_key", key })) : [{ rule: "invalid_command" }];
   }
   const out: SettingsWriteViolation[] = [];
-  for (const part of ["prior", "below", "baseline"] as const)
-    if (!isStoredValues(ctx[part])) out.push({ rule: "invalid_context", part });
+  if (!isStoredValues(ctx.prior, LAYER_PATCH_VALIDATORS[command.layer]))
+    out.push({ rule: "invalid_context", part: "prior" });
+  if (!isValidBelow(command.layer, ctx.below)) out.push({ rule: "invalid_context", part: "below" });
+  if (!isStoredValues(ctx.baseline)) out.push({ rule: "invalid_context", part: "baseline" });
   if (!isText(ctx.writeDigest)) out.push({ rule: "invalid_context", part: "writeDigest" });
   return out;
 }

@@ -1,0 +1,21 @@
+{
+  "value": {
+    "to": {
+      "variant": "run",
+      "runId": "run-2"
+    },
+    "kind": "steer",
+    "body": {
+      "variant": "steer",
+      "text": "Change the approach."
+    },
+    "refs": [
+      {
+        "kind": "artifact",
+        "id": "art-1"
+      }
+    ],
+    "requestHandle": "req-1"
+  },
+  "rejectedBy": "schema"
+}

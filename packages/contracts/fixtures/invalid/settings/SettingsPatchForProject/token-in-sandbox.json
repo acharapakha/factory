@@ -1,0 +1,6 @@
+{
+  "rejectedBy": "schema",
+  "value": {
+    "auth.allow_token_in_sandbox.claude": true
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "value": {
+    "commandId": "cmd-1",
+    "headBranch": "topic/example",
+    "baseBranch": "main",
+    "title": "Clarify the example",
+    "bodyRef": {
+      "kind": "artifact",
+      "id": "art-1"
+    }
+  }
+}

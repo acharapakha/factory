@@ -122,6 +122,7 @@ export interface SettingsPatch {
   "usage.quota.stale_after"?: SettingsValues["usage.quota.stale_after"] | null;
   "ledger.chain"?: SettingsValues["ledger.chain"] | null;
   "artifacts.root"?: SettingsValues["artifacts.root"] | null;
+  "project.configuration"?: SettingsValues["project.configuration"] | null;
   "decide.local.endpoint"?: SettingsValues["decide.local.endpoint"] | null;
   "decide.local.model"?: SettingsValues["decide.local.model"] | null;
   "decide.chains.{kind}"?: { [key: string]: SettingsValues["decide.chains.{kind}"][string] | null };

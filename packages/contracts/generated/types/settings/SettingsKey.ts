@@ -114,6 +114,7 @@ export type SettingsKey =
   | "usage.quota.stale_after"
   | "ledger.chain"
   | "artifacts.root"
+  | "project.configuration"
   | "decide.local.endpoint"
   | "decide.local.model"
   | "decide.chains.{kind}"

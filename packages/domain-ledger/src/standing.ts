@@ -144,7 +144,7 @@ export function isBoundBirthCheck(
   return check.outcome === "passed" && evidenceItemIds(body.evidence).has(check.subjectId);
 }
 
-function isValidPosition(pos: number): boolean {
+export function isValidPosition(pos: number): boolean {
   return Number.isSafeInteger(pos) && pos >= 0;
 }
 

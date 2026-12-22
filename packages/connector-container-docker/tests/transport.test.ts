@@ -45,13 +45,14 @@ for (const phase of ["headers", "body"]) {
     assert.equal(path, "/version");
   });
 
-  for (const operation of ["startExec", "inspectExec"]) {
+  // The body of an error answer is never read, so only its headers can stall.
+  for (const operation of phase === "headers" ? ["startExec", "inspectExec"] : ["inspectExec"]) {
     test(`${operation} times out on stalled ${phase} and stops the container`, async (t) => {
       let path: string | undefined;
       const job = await daemon(t, (req, res) => {
         path = req.url;
         if (operation === "inspectExec" && req.url === "/exec/job/start") return res.end();
-        if (phase === "body") res.writeHead(operation === "startExec" ? 500 : 200).write("{");
+        if (phase === "body") res.write("{");
       });
       const result = await job.run();
       assert.equal(path, operation === "startExec" ? "/exec/job/start" : "/exec/job/json");
@@ -72,7 +73,7 @@ for (const status of [101, 200]) {
         if (req.url === "/exec/job/start") {
           res.flushHeaders();
           finish(res);
-        } else res.end(JSON.stringify({ Pid: 42, Running: false, ExitCode: 7 }));
+        } else res.end(JSON.stringify({ ID: "job", ContainerID: "box", Pid: 42, Running: false, ExitCode: 7 }));
       });
       if (status === 101) {
         job.server.on("upgrade", (_req, socket) => {

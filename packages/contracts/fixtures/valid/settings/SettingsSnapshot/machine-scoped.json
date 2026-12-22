@@ -177,6 +177,7 @@
       "usage.quota.stale_after": "2m",
       "ledger.chain": "off",
       "artifacts.root": "/srv/factory/projects",
+      "project.configuration": "empty",
       "decide.local.endpoint": "http://127.0.0.1:8080",
       "decide.local.model": "example-model",
       "decide.chains.{kind}": {
@@ -888,6 +889,12 @@
         "revision": 0,
         "mergeRule": "override",
         "widenGate": "none"
+      },
+      "project.configuration": {
+        "layer": "defaults",
+        "revision": 0,
+        "mergeRule": "override",
+        "widenGate": "t3"
       },
       "decide.local.endpoint": {
         "layer": "defaults",

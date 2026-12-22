@@ -72,6 +72,7 @@
       "project.knowledge.shared_scopes",
       "retention.transcripts",
       "retention.summaries",
+      "project.configuration",
       "decide.chains.{kind}",
       "decide.thresholds.{kind}",
       "decide.ship_gate.quorum_voters",

@@ -116,6 +116,7 @@ export interface SettingsProvenance {
   "usage.quota.stale_after": SettingsKeyProvenance;
   "ledger.chain": SettingsKeyProvenance;
   "artifacts.root": SettingsKeyProvenance;
+  "project.configuration": SettingsKeyProvenance;
   "decide.local.endpoint": SettingsKeyProvenance;
   "decide.local.model": SettingsKeyProvenance;
   "decide.chains.{kind}": { [key: string]: SettingsKeyProvenance };
