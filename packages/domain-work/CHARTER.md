@@ -27,7 +27,9 @@ Decides how a work item moves: which intake records may be admitted, which stage
 - Cancel reaches every child: a cancelled item emits `cancel_task` for each open task its `human_cancel` event names, and voids its approvals; a cancelled task emits `cancel_run` for its run and `cancel_human_step` for an open human step.
 - A revocation affects a traversal when it names any artifact digest of the traversal's runtime set. Every entry into `gating` requests the gates, also for a failed outcome. `runtime_available` is delivered to both the blocked traversal and the parked item.
 - Every terminal outcome of an item names its linked waiters: `linked_resumed` (with the updated criteria and inputs, which the waiting task keeps for its next run) or `linked_superseded` (with the replacing items) as the delivered outcome says, `linked_ended_unresolved` otherwise.
-- Still to come with their own changes: routing (`candidateEdges`, `route`), edge counters and caps, lineage, joins and the wait-for cycle check, `admit` and `validateWorkType`.
+- `admit(record: IntakeRecord, manifest: ItemManifestRef): Result<AdmittedItem, AdmissionRejection>`: structural shape only. A record that already admitted an item is refused as `already_admitted`, a manifest of another project as `project_mismatch`; an admitted item carries what the intake machine's `admission_selected` event needs.
+- `validateWorkType(definition: WorkTypeDefinition): Result<ValidWorkType, readonly DefinitionError[]>`: structural shape only, every error reported. Refuses no stages, a duplicate stage, an undeclared initial stage, an edge end on an undeclared stage, and a duplicate required output. The full definition format comes later.
+- Still to come with their own changes: routing (`candidateEdges`, `route`), edge counters and caps, lineage, joins and the wait-for cycle check.
 
 ## State
 
