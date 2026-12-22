@@ -68,7 +68,7 @@ export const DEPENDENCY_FIELDS = ["dependencies", "optionalDependencies", "peerD
 
 /** Keeps the manifest fields the checks read, each checked for its shape. */
 function readManifest(data: unknown): Result<PackageManifest, string> {
-  if (typeof data !== "object" || data === null) return err("not a JSON object");
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return err("not a JSON object");
   const name: unknown = Reflect.get(data, "name");
   if (name !== undefined && typeof name !== "string") return err('"name" is not a string');
   const manifest: { -readonly [K in keyof PackageManifest]: PackageManifest[K] } = {};
@@ -114,6 +114,7 @@ export function discover(root: string): Result<readonly Unit[], string> {
       units.push({ dir, folder: entry.name, placement: placementOf(dir), manifest: manifest.value });
     }
   }
-  units.sort((a, b) => a.dir.localeCompare(b.dir));
+  // Ordinal, not locale order, so output is the same on every machine.
+  units.sort((a, b) => (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0));
   return ok(units);
 }

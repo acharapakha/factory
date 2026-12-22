@@ -15,7 +15,7 @@ export interface GateRun {
 
 const RUN: Record<CheckId, (root: string, units: readonly Unit[]) => readonly Finding[]> = {
   C1: checkCharters,
-  C9: (_root, units) => checkDevOnlyDependencies(units),
+  C9: checkDevOnlyDependencies,
 };
 
 /** Runs the given checks over the workspace at `root`. Every check runs, so one run lists every finding. */

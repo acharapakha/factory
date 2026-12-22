@@ -27,9 +27,8 @@ const validate = new Ajv({ allErrors: true }).compile<CharterFrontMatter>(schema
 
 /** Splits `---` front matter from the body and validates it against the charter schema. */
 export function parseCharter(text: string): Result<Charter, readonly string[]> {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
-  if (match?.[1] === undefined || match[2] === undefined)
-    return err(["no YAML front matter between --- lines at the top"]);
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/.exec(text);
+  if (match?.[1] === undefined) return err(["no YAML front matter between --- lines at the top"]);
   const doc = parseDocument(match[1]);
   if (doc.errors.length > 0)
     return err(doc.errors.map((e) => `front matter is not valid YAML: ${e.message.split("\n")[0]}`));
@@ -44,7 +43,7 @@ export function parseCharter(text: string): Result<Charter, readonly string[]> {
       }),
     );
   }
-  return ok({ frontMatter: data, body: match[2] });
+  return ok({ frontMatter: data, body: match[2] ?? "" });
 }
 
 /** The sections every charter needs; a domain also defines its language. */

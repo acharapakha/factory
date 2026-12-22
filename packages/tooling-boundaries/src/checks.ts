@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { emptySections, parseCharter } from "./charter.ts";
 import { DEPENDENCY_FIELDS, DEV_ONLY_KINDS, type Unit } from "./workspace.ts";
 
@@ -74,19 +74,33 @@ export function checkCharters(root: string, units: readonly Unit[]): Finding[] {
   return findings;
 }
 
+/**
+ * What a dependency entry points at, the way pnpm reads it: an alias
+ * (`workspace:<name>@<range>`), a relative path (`workspace:../x`, `link:`, `file:`,
+ * `portal:`), or else the key itself.
+ */
+function dependencyTarget(key: string, spec: string): { name: string } | { path: string } {
+  const local = /^(?:workspace|link|file|portal):(\.{1,2}\/.*|\.{1,2}|\/.*)$/.exec(spec)?.[1];
+  if (local !== undefined) return { path: local };
+  const alias = /^workspace:((?:@[^/@]+\/)?[^@]+)@/.exec(spec)?.[1];
+  return { name: alias ?? key };
+}
+
 /** C9: no unit lists a dev-only unit (tooling, testkit) as a runtime dependency. */
-export function checkDevOnlyDependencies(units: readonly Unit[]): Finding[] {
-  const devOnly = new Map<string, string>();
+export function checkDevOnlyDependencies(root: string, units: readonly Unit[]): Finding[] {
+  const byName = new Map<string, string>();
+  const byPath = new Map<string, string>();
   for (const unit of units) {
-    if (unit.manifest.name !== undefined && unit.placement.ok && DEV_ONLY_KINDS.has(unit.placement.kind)) {
-      devOnly.set(unit.manifest.name, unit.placement.kind);
-    }
+    if (!unit.placement.ok || !DEV_ONLY_KINDS.has(unit.placement.kind)) continue;
+    if (unit.manifest.name !== undefined) byName.set(unit.manifest.name, unit.placement.kind);
+    byPath.set(resolve(root, unit.dir), unit.placement.kind);
   }
   const findings: Finding[] = [];
   for (const unit of units) {
     for (const field of DEPENDENCY_FIELDS) {
-      for (const dependency of Object.keys(unit.manifest[field] ?? {})) {
-        const kind = devOnly.get(dependency);
+      for (const [dependency, spec] of Object.entries(unit.manifest[field] ?? {})) {
+        const target = dependencyTarget(dependency, spec);
+        const kind = "path" in target ? byPath.get(resolve(root, unit.dir, target.path)) : byName.get(target.name);
         if (kind === undefined) continue;
         findings.push({
           check: "C9",

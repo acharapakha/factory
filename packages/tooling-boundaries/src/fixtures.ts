@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,8 +49,7 @@ function readFixture(dir: string, name: string): Fixture {
 }
 
 /** The clean tree with the fixture's removals and its `tree/` overlay applied, in a temporary folder. */
-function materialize(dir: string, fixture: Fixture): string {
-  const root = mkdtempSync(join(tmpdir(), `boundaries-${fixture.name}-`));
+function materialize(dir: string, fixture: Fixture, root: string): void {
   cpSync(join(dir, "clean"), root, { recursive: true });
   for (const path of fixture.remove) {
     const target = resolve(root, path);
@@ -60,7 +59,13 @@ function materialize(dir: string, fixture: Fixture): string {
   }
   const overlay = join(dir, fixture.name, "tree");
   if (existsSync(overlay)) cpSync(overlay, root, { recursive: true });
-  return root;
+}
+
+/** Fixture trees come from pull requests: a symlink could make a removal or copy reach outside the temporary tree. */
+function refuseSymlinks(path: string): void {
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink()) throw new Error(`fixtures may not contain symlinks: ${path}`);
+  if (stat.isDirectory()) for (const entry of readdirSync(path)) refuseSymlinks(join(path, entry));
 }
 
 const rulesOf = (findings: readonly { rule: string }[]): string => [...new Set(findings.map((f) => f.rule))].join(", ");
@@ -71,6 +76,7 @@ const rulesOf = (findings: readonly { rule: string }[]): string => [...new Set(f
  * fails the whole gate with its rule among the findings (combined). Every rule has a fixture.
  */
 export function runFixtures(dir: string, modes: readonly FixtureMode[]): FixtureResult[] {
+  refuseSymlinks(dir);
   const results: FixtureResult[] = [];
   const clean = runGate(join(dir, "clean"), CHECKS);
   results.push({
@@ -86,8 +92,9 @@ export function runFixtures(dir: string, modes: readonly FixtureMode[]): Fixture
     .map((name) => readFixture(dir, name));
 
   for (const fixture of fixtures) {
-    const root = materialize(dir, fixture);
+    const root = mkdtempSync(join(tmpdir(), `boundaries-${fixture.name}-`));
     try {
+      materialize(dir, fixture, root);
       if (modes.includes("isolated")) {
         const outcome = runGate(root, [fixture.check]).outcomes[0];
         const ok =

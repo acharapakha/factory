@@ -4,7 +4,16 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -14,7 +23,14 @@ const CLI = join(PACKAGE, "src/cli.ts");
 const FIXTURES = join(PACKAGE, "fixtures");
 
 function boundaries(...args: string[]): { status: number | null; stdout: string; stderr: string } {
-  const run = spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
+  return boundariesIn({}, ...args);
+}
+
+function boundariesIn(
+  env: Readonly<Record<string, string>>,
+  ...args: string[]
+): { status: number | null; stdout: string; stderr: string } {
+  const run = spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", env: { ...process.env, ...env } });
   return { status: run.status, stdout: run.stdout, stderr: run.stderr };
 }
 
@@ -102,4 +118,90 @@ test("a check with no workspace to read is unavailable and fails", () => {
   } finally {
     rmSync(empty, { recursive: true, force: true });
   }
+});
+
+// Why: fixtures come from pull requests; a symlink in a fixture tree must not let the
+// runner delete or copy anything outside its temporary folder.
+test("the fixture runner refuses symlinks in fixture trees and deletes nothing outside", () => {
+  const outside = mkdtempSync(join(tmpdir(), "boundaries-outside-"));
+  try {
+    writeFileSync(join(outside, "sentinel"), "keep");
+    withCopy(FIXTURES, (dir) => {
+      symlinkSync(outside, join(dir, "clean/packages/escape"), "dir");
+      writeFileSync(
+        join(dir, "fx-no-charter/fixture.json"),
+        JSON.stringify({ check: "C1", rule: "charter-missing", remove: ["packages/escape/sentinel"] }),
+      );
+
+      const run = boundaries("fixtures", "--dir", dir);
+
+      assert.equal(run.status, 1);
+      assert.match(run.stderr, /symlink/);
+      assert.ok(existsSync(join(outside, "sentinel")), "the file outside the fixtures was deleted");
+    });
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+// Why: a failed materialization must not leave temporary trees behind on CI runners.
+test("the fixture runner removes its temporary tree when a fixture cannot be built", () => {
+  const temp = mkdtempSync(join(tmpdir(), "boundaries-tmp-"));
+  try {
+    withCopy(FIXTURES, (dir) => {
+      writeFileSync(
+        join(dir, "fx-no-charter/fixture.json"),
+        JSON.stringify({ check: "C1", rule: "charter-missing", remove: ["packages/missing"] }),
+      );
+      const run = boundariesIn({ TMPDIR: temp }, "fixtures", "--dir", dir);
+      assert.equal(run.status, 1);
+      assert.deepEqual(readdirSync(temp), []);
+    });
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+// Why: pnpm also reaches a workspace package through an alias or a relative path; C9
+// must follow both to the unit they name, not only match the dependency key.
+test("C9 follows workspace aliases and relative workspace paths to dev-only units", () => {
+  withCopy(join(FIXTURES, "clean"), (dir) => {
+    writeFileSync(
+      join(dir, "apps/api/package.json"),
+      JSON.stringify({
+        name: "@fixture/api",
+        dependencies: {
+          "@fixture/domain-alpha": "workspace:*",
+          helper: "workspace:@fixture/testkit@*",
+          kit: "workspace:../../packages/testkit",
+          local: "link:../../packages/testkit",
+        },
+      }),
+    );
+    const run = boundaries("check", "--only", "C9", "--root", dir);
+    assert.equal(run.status, 1);
+    const lines = run.stdout.split("\n").filter((l) => l.startsWith("C9 dev-only-in-runtime-deps"));
+    assert.equal(lines.length, 3, run.stdout);
+  });
+});
+
+// Why: malformed input must stop the gate as unavailable, never pass as an empty unit.
+test("a package.json that is not an object makes the checks unavailable", () => {
+  withCopy(join(FIXTURES, "clean"), (dir) => {
+    writeFileSync(join(dir, "apps/api/package.json"), "[]");
+    const run = boundaries("check", "--root", dir);
+    assert.equal(run.status, 1);
+    assert.match(run.stdout, /^C1 unavailable: apps\/api\/package\.json: not a JSON object$/m);
+  });
+});
+
+// Why: the front matter must end at a line that is exactly ---.
+test("a front matter closed by anything but a bare --- line is invalid", () => {
+  withCopy(join(FIXTURES, "clean"), (dir) => {
+    const path = join(dir, "packages/kernel/CHARTER.md");
+    writeFileSync(path, readFileSync(path, "utf8").replace(/\n---\n/, "\n---oops\n"));
+    const run = boundaries("check", "--only", "C1", "--root", dir);
+    assert.equal(run.status, 1);
+    assert.match(run.stdout, /^C1 charter-invalid packages\/kernel\/CHARTER\.md: no YAML front matter/m);
+  });
 });
