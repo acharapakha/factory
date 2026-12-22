@@ -17,6 +17,8 @@ if [[ ${1:-} == --stack ]]; then
   export OTLP_GRPC_PORT=0 OTLP_HTTP_PORT=0 JAEGER_UI_PORT=0
   up=(pnpm stack:up)
   smoke=(pnpm stack:check)
+  # A second checkout of the same stack, differing only in its project name.
+  second="$COMPOSE_PROJECT_NAME-b"
   wipe=(pnpm stack:reset)
 else
   up=("${compose[@]}" up -d --wait nats)
@@ -28,6 +30,7 @@ cleanup() {
   local result=$?
   if (( result != 0 )); then "${compose[@]}" logs --no-color --tail 100 >&2 || true; fi
   if (( stack_mode == 0 )); then rm -rf "$runtime"; fi
+  if [[ -n ${second:-} ]]; then COMPOSE_PROJECT_NAME="$second" pnpm stack:reset >/dev/null 2>&1 || true; fi
   "${wipe[@]}" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -55,6 +58,22 @@ started="$(docker inspect -f '{{.State.StartedAt}}' "$broker")"
   fail "published monitoring port"
 "${smoke[@]}"
 [[ "$(docker inspect -f '{{.State.StartedAt}}' "$broker")" == "$started" ]] || fail "broker restarted during push"
+
+# Two checkouts run side by side: both pass the whole check at once, and wiping one
+# leaves the other's containers, data and exported credentials alone.
+if (( stack_mode == 1 )); then
+  COMPOSE_PROJECT_NAME="$second" pnpm stack:up
+  COMPOSE_PROJECT_NAME="$second" pnpm stack:check &
+  other=$!
+  "${smoke[@]}" || fail "the first stack failed its check next to a second one"
+  wait "$other" || fail "the second stack failed its check"
+  [[ -d "$runtime" && -d "$here/.runtime/$second" ]] || fail "the stacks do not have their own .runtime"
+  running="$("${compose[@]}" ps -q | sort)"
+  COMPOSE_PROJECT_NAME="$second" pnpm stack:reset
+  [[ "$("${compose[@]}" ps -q | sort)" == "$running" && -d "$runtime" && ! -e "$here/.runtime/$second" ]] ||
+    fail "resetting the second stack touched the first"
+  echo "ok    stack: two checkouts pass side by side and reset alone"
+fi
 
 # No new claims or replacement keys should be needed after a recreate.
 "${compose[@]}" up -d --wait --force-recreate nats

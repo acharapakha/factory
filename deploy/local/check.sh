@@ -147,9 +147,13 @@ fi
 for _ in $(seq 1 20); do
   if has "$trace_id" "http://$jaeger/api/traces/$trace_id"; then
     pass "jaeger: trace-gate active, OTLP span stored and queryable; OTLP gRPC $otlp_grpc, HTTP $otlp; UI at http://$jaeger"
-    echo "All local stack services are healthy."
-    exit 0
+    break
   fi
   sleep 0.5
 done
-fail "jaeger: span $trace_id was not found through the query API"
+has "$trace_id" "http://$jaeger/api/traces/$trace_id" ||
+  fail "jaeger: span $trace_id was not found through the query API"
+
+# 8. Who can reach what: probed from temporary containers, which it removes again.
+node "$here/check-network.ts" || fail "networks: access rules are broken"
+echo "All local stack services are healthy."
