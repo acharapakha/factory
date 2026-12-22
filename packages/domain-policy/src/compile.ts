@@ -96,7 +96,11 @@ interface CompiledRule {
 function compileRule(written: string): CompiledRule | undefined {
   const folded = foldPlain(written);
   if (folded === undefined || UNSUPPORTED.test(written) || UNSUPPORTED.test(folded)) return undefined;
-  const chars = [...folded];
+  return tokenize(folded);
+}
+
+function tokenize(glob: string): CompiledRule {
+  const chars = [...glob];
   const tokens: Token[] = [];
   let literal: string[] = [];
   const push = (token: Token): void => {
@@ -159,7 +163,7 @@ function preparePath(raw: string): PreparedPath | undefined {
 }
 
 /** Linear-per-token DP glob matcher over Unicode code points (no exponential backtracking). */
-function matchTokens(tokens: readonly Token[], chars: readonly string[], spans: readonly number[]): boolean {
+function matchTokens(tokens: readonly Token[], chars: readonly string[], spans: readonly number[] = []): boolean {
   const n = chars.length;
   let reach = new Uint8Array(n + 1);
   reach[0] = 1;
@@ -243,4 +247,28 @@ export function matchProtected(paths: readonly string[], rules: readonly string[
     }
   }
   return hits;
+}
+
+/**
+ * The tokens of a scope glob, or undefined if it grants nothing. A scope permits, so it is read narrowly: `**` must be
+ * a whole segment, and a trailing one covers what is below its folder, not the folder's own path. Folding only decides
+ * whether the spelling is plain; matching stays exact.
+ */
+function scopeTokens(glob: string): readonly Token[] | undefined {
+  if (foldPlain(glob) === undefined || UNSUPPORTED.test(glob)) return undefined;
+  if (glob.split("/").some((s) => s !== "**" && s.includes("**"))) return undefined;
+  return tokenize(glob.endsWith("/**") ? `${glob}/*` : glob).tokens;
+}
+
+/** Returns paths that lack a matching scope glob, in input order. Unreadable paths and invalid globs grant no scope. */
+export function outsideScope(paths: readonly string[], scope: readonly string[]): string[] {
+  const globs = scope.flatMap((glob) => {
+    const tokens = scopeTokens(glob);
+    return tokens === undefined ? [] : [tokens];
+  });
+  return paths.filter((path) => {
+    if (foldPlain(path) === undefined) return true;
+    const chars = [...path];
+    return !globs.some((tokens) => matchTokens(tokens, chars));
+  });
 }

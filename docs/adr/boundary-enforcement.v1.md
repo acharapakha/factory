@@ -2,11 +2,11 @@
 id: ADR-0002
 feature: boundary-enforcement
 version: 1
-status: accepted
+status: superseded
 date: 2026-12-22
 repos: [factory]
 supersedes: null
-superseded_by: null
+superseded_by: boundary-enforcement.v2.md
 related: [ADR-0001, ADR-0003, ADR-0004]
 knowledge_links: []
 ---
