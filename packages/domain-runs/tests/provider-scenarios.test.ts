@@ -147,7 +147,6 @@ test("scenario rate-limit-then-outage across provider_health, run, turn_executio
     ...first,
     probeGeneration: 1,
   }).state;
-  ph = accept(providerHealthTransition, ph, { type: "evaluation_passed", ...first }).state;
   ph = accept(providerHealthTransition, ph, {
     type: "self_test_and_probe_passed",
     ...first,
@@ -260,7 +259,6 @@ test("scenario cli-update-breaks-failover across provider_health, credential_pro
     ...first,
     probeGeneration: 1,
   }).state;
-  ph = accept(providerHealthTransition, ph, { type: "evaluation_passed", ...first }).state;
   ph = accept(providerHealthTransition, ph, {
     type: "self_test_and_probe_passed",
     ...first,
@@ -307,7 +305,6 @@ test("scenario cli-update-breaks-failover across provider_health, credential_pro
 
   // Promoted fix on a new tuple resets probe evidence to unprobed -> health stays unverified until probed!
   ph = accept(providerHealthTransition, ph, { type: "adapter_registered", ...secondImage, probeGeneration: 2 }).state;
-  ph = accept(providerHealthTransition, ph, { type: "evaluation_passed", ...secondImage }).state;
   ph = accept(providerHealthTransition, ph, {
     type: "adapter_or_pin_promoted_self_test_passed",
     ...secondImage,

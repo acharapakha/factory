@@ -126,22 +126,6 @@
     },
     {
       "i": "ph",
-      "e": "evaluation_passed",
-      "expect": "unverified"
-    },
-    {
-      "i": "ph",
-      "e": "assess",
-      "g": {
-        "probe_ineligible": false,
-        "self_test_failed": false,
-        "proof_missing": true,
-        "drift_open": false
-      },
-      "expect": "unverified"
-    },
-    {
-      "i": "ph",
       "e": "cred_probe_passed",
       "expect": "unverified"
     },

@@ -34,14 +34,13 @@ export const PROVIDER_HEALTH_EVENTS = [
   "owner_exception_revoked",
   "cred_probe_started",
   "self_test_passed",
-  "evaluation_passed",
   "assess",
 ] as const;
 export const PROVIDER_HEALTH_GUARDS = [
   "probe_ineligible",
   "self_test_failed",
-  "drift_open",
   "proof_missing",
+  "drift_open",
   "outage_open",
   "ramping",
   "window_open",
@@ -74,7 +73,6 @@ export type ProviderHealthTransitionId =
   | "unverified.owner_exception_revoked.unverified"
   | "unverified.cred_probe_started.unverified"
   | "unverified.self_test_passed.unverified"
-  | "unverified.evaluation_passed.unverified"
   | "healthy.adapter_registered.unverified"
   | "healthy.self_test_and_probe_passed.unverified"
   | "healthy.cred_probe_failed.unverified"
@@ -96,7 +94,6 @@ export type ProviderHealthTransitionId =
   | "healthy.owner_exception_revoked.unverified"
   | "healthy.cred_probe_started.unverified"
   | "healthy.self_test_passed.unverified"
-  | "healthy.evaluation_passed.unverified"
   | "disabled.adapter_registered.unverified"
   | "disabled.self_test_and_probe_passed.unverified"
   | "disabled.cred_probe_failed.unverified"
@@ -118,7 +115,6 @@ export type ProviderHealthTransitionId =
   | "disabled.owner_exception_revoked.unverified"
   | "disabled.cred_probe_started.unverified"
   | "disabled.self_test_passed.unverified"
-  | "disabled.evaluation_passed.unverified"
   | "degraded_incompatible.adapter_registered.unverified"
   | "degraded_incompatible.self_test_and_probe_passed.unverified"
   | "degraded_incompatible.cred_probe_failed.unverified"
@@ -140,7 +136,6 @@ export type ProviderHealthTransitionId =
   | "degraded_incompatible.owner_exception_revoked.unverified"
   | "degraded_incompatible.cred_probe_started.unverified"
   | "degraded_incompatible.self_test_passed.unverified"
-  | "degraded_incompatible.evaluation_passed.unverified"
   | "degraded_behaviour.adapter_registered.unverified"
   | "degraded_behaviour.self_test_and_probe_passed.unverified"
   | "degraded_behaviour.cred_probe_failed.unverified"
@@ -162,7 +157,6 @@ export type ProviderHealthTransitionId =
   | "degraded_behaviour.owner_exception_revoked.unverified"
   | "degraded_behaviour.cred_probe_started.unverified"
   | "degraded_behaviour.self_test_passed.unverified"
-  | "degraded_behaviour.evaluation_passed.unverified"
   | "rate_limited.adapter_registered.unverified"
   | "rate_limited.self_test_and_probe_passed.unverified"
   | "rate_limited.cred_probe_failed.unverified"
@@ -184,7 +178,6 @@ export type ProviderHealthTransitionId =
   | "rate_limited.owner_exception_revoked.unverified"
   | "rate_limited.cred_probe_started.unverified"
   | "rate_limited.self_test_passed.unverified"
-  | "rate_limited.evaluation_passed.unverified"
   | "down.adapter_registered.unverified"
   | "down.self_test_and_probe_passed.unverified"
   | "down.cred_probe_failed.unverified"
@@ -206,7 +199,6 @@ export type ProviderHealthTransitionId =
   | "down.owner_exception_revoked.unverified"
   | "down.cred_probe_started.unverified"
   | "down.self_test_passed.unverified"
-  | "down.evaluation_passed.unverified"
   | "recovering.adapter_registered.unverified"
   | "recovering.self_test_and_probe_passed.unverified"
   | "recovering.cred_probe_failed.unverified"
@@ -228,11 +220,10 @@ export type ProviderHealthTransitionId =
   | "recovering.owner_exception_revoked.unverified"
   | "recovering.cred_probe_started.unverified"
   | "recovering.self_test_passed.unverified"
-  | "recovering.evaluation_passed.unverified"
   | "unverified.assess.disabled"
   | "unverified.assess.degraded_incompatible"
-  | "unverified.assess.degraded_behaviour"
   | "unverified.assess.unverified"
+  | "unverified.assess.degraded_behaviour"
   | "unverified.assess.down"
   | "unverified.assess.recovering"
   | "unverified.assess.rate_limited"
@@ -330,14 +321,11 @@ export function providerHealthStep(
       if (type === "self_test_passed") {
         return { id: "unverified.self_test_passed.unverified", to: "unverified" };
       }
-      if (type === "evaluation_passed") {
-        return { id: "unverified.evaluation_passed.unverified", to: "unverified" };
-      }
       if (type === "assess") {
         if (guard("probe_ineligible")) return { id: "unverified.assess.disabled", to: "disabled" };
         if (guard("self_test_failed")) return { id: "unverified.assess.degraded_incompatible", to: "degraded_incompatible" };
-        if (guard("drift_open")) return { id: "unverified.assess.degraded_behaviour", to: "degraded_behaviour" };
         if (guard("proof_missing")) return { id: "unverified.assess.unverified", to: "unverified" };
+        if (guard("drift_open")) return { id: "unverified.assess.degraded_behaviour", to: "degraded_behaviour" };
         if (guard("outage_open")) return { id: "unverified.assess.down", to: "down" };
         if (guard("ramping")) return { id: "unverified.assess.recovering", to: "recovering" };
         if (guard("window_open")) return { id: "unverified.assess.rate_limited", to: "rate_limited" };
@@ -409,9 +397,6 @@ export function providerHealthStep(
       if (type === "self_test_passed") {
         return { id: "healthy.self_test_passed.unverified", to: "unverified" };
       }
-      if (type === "evaluation_passed") {
-        return { id: "healthy.evaluation_passed.unverified", to: "unverified" };
-      }
       return null;
     case "disabled":
       if (type === "adapter_registered") {
@@ -476,9 +461,6 @@ export function providerHealthStep(
       }
       if (type === "self_test_passed") {
         return { id: "disabled.self_test_passed.unverified", to: "unverified" };
-      }
-      if (type === "evaluation_passed") {
-        return { id: "disabled.evaluation_passed.unverified", to: "unverified" };
       }
       return null;
     case "degraded_incompatible":
@@ -545,9 +527,6 @@ export function providerHealthStep(
       if (type === "self_test_passed") {
         return { id: "degraded_incompatible.self_test_passed.unverified", to: "unverified" };
       }
-      if (type === "evaluation_passed") {
-        return { id: "degraded_incompatible.evaluation_passed.unverified", to: "unverified" };
-      }
       return null;
     case "degraded_behaviour":
       if (type === "adapter_registered") {
@@ -612,9 +591,6 @@ export function providerHealthStep(
       }
       if (type === "self_test_passed") {
         return { id: "degraded_behaviour.self_test_passed.unverified", to: "unverified" };
-      }
-      if (type === "evaluation_passed") {
-        return { id: "degraded_behaviour.evaluation_passed.unverified", to: "unverified" };
       }
       return null;
     case "rate_limited":
@@ -681,9 +657,6 @@ export function providerHealthStep(
       if (type === "self_test_passed") {
         return { id: "rate_limited.self_test_passed.unverified", to: "unverified" };
       }
-      if (type === "evaluation_passed") {
-        return { id: "rate_limited.evaluation_passed.unverified", to: "unverified" };
-      }
       return null;
     case "down":
       if (type === "adapter_registered") {
@@ -749,9 +722,6 @@ export function providerHealthStep(
       if (type === "self_test_passed") {
         return { id: "down.self_test_passed.unverified", to: "unverified" };
       }
-      if (type === "evaluation_passed") {
-        return { id: "down.evaluation_passed.unverified", to: "unverified" };
-      }
       return null;
     case "recovering":
       if (type === "adapter_registered") {
@@ -816,9 +786,6 @@ export function providerHealthStep(
       }
       if (type === "self_test_passed") {
         return { id: "recovering.self_test_passed.unverified", to: "unverified" };
-      }
-      if (type === "evaluation_passed") {
-        return { id: "recovering.evaluation_passed.unverified", to: "unverified" };
       }
       return null;
     default:

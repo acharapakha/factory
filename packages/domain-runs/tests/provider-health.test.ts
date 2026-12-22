@@ -37,7 +37,6 @@ const pass = (
     probeGeneration,
     exceptionEnabled: true,
   }) as const;
-const evaluated = (r: Registration): Event => ({ ...r, type: "evaluation_passed" });
 const fail = (probeGeneration: number, r: Registration = a) =>
   ({ type: "cred_probe_failed", ...r, probeGeneration }) as const;
 const grant = (authRevision: number): Event => ({ ...subject, type: "owner_exception_enabled", authRevision });
@@ -69,8 +68,8 @@ function run(...events: (Event | Event[])[]) {
   return { state, effects };
 }
 const registered = register(a);
-const healthy = [registered, evaluated(a), pass(a)];
-const readable = [registered, evaluated(a), grant(1), pass(a, "readable_compensated")];
+const healthy = [registered, pass(a)];
+const readable = [registered, grant(1), pass(a, "readable_compensated")];
 const ends =
   (tag: State["tag"], ...events: (Event | Event[])[]) =>
   () =>
@@ -132,7 +131,7 @@ const regressions: Record<string, () => void> = {
     revoke(3),
     fail(2),
   ),
-  "completion snapshot cannot revive a revoked grant": ends("disabled", registered, evaluated(a), grant(1), [
+  "completion snapshot cannot revive a revoked grant": ends("disabled", registered, grant(1), [
     pass(a, "readable_compensated"),
     revoke(2),
   ]),
@@ -191,13 +190,12 @@ const regressions: Record<string, () => void> = {
     assert.equal(result.ok && result.value.choice.variant, "selected");
   },
   "replayed reset": ends("rate_limited", ...healthy, limit, reset, { ...limit, windowGeneration: 2 }, reset),
-  "registration under a limit": ends("rate_limited", ...healthy, limit, register(b), evaluated(b), pass(b)),
+  "registration under a limit": ends("rate_limited", ...healthy, limit, register(b), pass(b)),
   "delayed first proof after A B A": ends(
     "unverified",
     registered,
     register(b),
     register({ ...a, registrationGeneration: 3 }),
-    evaluated({ ...a, registrationGeneration: 3 }),
     pass(a),
   ),
   "outage recovery replay": ends(
@@ -229,7 +227,7 @@ const regressions: Record<string, () => void> = {
   "batch keeps new registration failure": () => {
     const result = applyProviderHealthEvents(run(...healthy).state, [register(b), fail(3, b)]);
     assert.ok(result.ok);
-    const delayed = applyProviderHealthEvents(result.value.state, [evaluated(b), pass(b)]);
+    const delayed = applyProviderHealthEvents(result.value.state, [pass(b)]);
     assert.equal(delayed.ok && delayed.value.state.tag, "disabled");
   },
   "evaluation does not prove a new self-test": ends(
@@ -246,7 +244,6 @@ const regressions: Record<string, () => void> = {
     outage,
     fail(2),
     register(b, 3),
-    evaluated(b),
     pass(b, "isolated", 3),
   ),
   "limit before failure": ends("disabled", ...healthy, [limit, fail(2)]),
@@ -270,8 +267,27 @@ const credentials = (
 });
 const selfTest = (r: Registration): Event => ({ ...r, type: "self_test_passed" });
 
+test("a self-test and eligible probe suffice when nothing is open", () => {
+  assert.equal(run(registered, pass(a)).state.tag, "healthy");
+  assert.equal(run(registered, selfTest(a), credentials(a, 1)).state.tag, "healthy");
+  const replacement = [registered, pass(a), register(b)];
+  assert.equal(run(...replacement, selfTest(b)).state.tag, "unverified");
+  assert.equal(run(...replacement, credentials(b, 2)).state.tag, "unverified");
+  assert.equal(run(...replacement, credentials(b, 2), selfTest(b)).state.tag, "healthy");
+});
+
+test("each drift survives replacement until its own evaluation passes on the current image", () => {
+  const replacement = [registered, pass(a), drift, { ...drift, incidentId: "other" }, register(b)];
+  assert.equal(run(...replacement).state.tag, "unverified");
+  const verified = [...replacement, pass(b), evaluate];
+  assert.equal(run(...verified).state.tag, "degraded_behaviour");
+  const oneClosed = [...verified, { ...evaluate, ...b, incidentId: "other" }];
+  assert.equal(run(...oneClosed).state.tag, "degraded_behaviour");
+  assert.equal(run(...oneClosed, { ...evaluate, ...b }).state.tag, "healthy");
+});
+
 test("registration, CLI, probe reservation and provider identity are exact", () => {
-  const pending = run(registered, evaluated(a), selfTest(a)).state;
+  const pending = run(registered, selfTest(a)).state;
   for (const e of [
     credentials(a, 2),
     credentials(a, 0),
@@ -280,7 +296,6 @@ test("registration, CLI, probe reservation and provider identity are exact", () 
     register(b, 1),
   ] as const)
     assert.equal(providerHealthTransition(pending, e).ok, false);
-  assert.equal(run(registered, pass(a)).state.tag, "unverified");
   assert.equal(run(...healthy, startProbe(a, 2), credentials(a, 1)).state.tag, "unverified");
   assert.equal(run(...healthy, fail(2), credentials(a, 2)).state.tag, "disabled");
   assert.equal(run(...healthy, fail(2), startProbe(a, 3), credentials(a, 3)).state.tag, "healthy");
@@ -299,7 +314,6 @@ test("each problem needs its own recovery even across a replacement and a failed
     drift,
     incompatible,
     register(b),
-    evaluated(b),
     pass(b),
     fix,
     evaluate,
@@ -318,7 +332,7 @@ test("each problem needs its own recovery even across a replacement and a failed
 });
 
 test("authorization and containment never substitute for each other", () => {
-  const pending = [registered, evaluated(a), pass(a, "readable_compensated")];
+  const pending = [registered, pass(a, "readable_compensated")];
   assert.equal(run(...pending).state.tag, "disabled");
   assert.equal(run(...pending, grant(1)).state.tag, "healthy");
   assert.equal(run(...pending, grant(1), revoke(1), grant(1)).state.tag, "disabled");
@@ -342,7 +356,7 @@ test("authorization and containment never substitute for each other", () => {
 test("every state recovers, with independent containment and fencing from each registered state", () => {
   const starts: [State["tag"], Event[], Event[]][] = [
     ["unregistered", [], healthy],
-    ["unverified", [registered, grant(1), pass(a, "readable_compensated")], [evaluated(a)]],
+    ["unverified", [registered, grant(1), credentials(a, 1, "readable_compensated")], [selfTest(a)]],
     ["healthy", readable, []],
     ["disabled", [...readable, revoke(2, false)], [grant(3)]],
     ["rate_limited", [...readable, limit], [reset]],
@@ -413,7 +427,6 @@ test("seeded walk requires every current proof, including simultaneous problems 
       if (!queue.length) owed.delete(key);
       if (answer.type === "cred_probe_passed") readableProof = answer.probe === "readable_compensated";
       if (answer.type === "adapter_or_pin_promoted_self_test_passed") owed.delete("self");
-      if (answer.type === "fix_or_pin_promoted_evals_passed") owed.delete("eval");
       deliver(answer);
       delayed.push(answer);
     }
@@ -433,7 +446,6 @@ test("seeded walk requires every current proof, including simultaneous problems 
               requireProof(key, { ...answer, ...registration });
           }
           requireProof("self", selfTest(registration));
-          requireProof("eval", evaluated(registration));
           requireProof("credential", credentials(registration, n));
           return deliver(register(registration, n));
         case "auth":
@@ -460,7 +472,6 @@ test("seeded walk requires every current proof, including simultaneous problems 
       }
     }
     requireProof("self", selfTest(a));
-    requireProof("eval", evaluated(a));
     requireProof("credential", credentials(a, 1));
     deliver(registered);
     for (const key of owed.keys()) prove(key);
@@ -486,7 +497,6 @@ test("batch equals the sequential fold, or rolls back on the first invalid deliv
   const events: Event[] = [
     register(b),
     pass(b),
-    evaluated(b),
     fail(3, b),
     startProbe(a, 2),
     credentials(a, 2),

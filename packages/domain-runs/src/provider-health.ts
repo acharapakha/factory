@@ -38,9 +38,8 @@ interface Problem {
 }
 
 export interface ProviderHealthFacts extends Attempt {
-  // A promotion proves only its own check on this registration. No proof survives registration.
+  // Self-test and credential evidence apply only to this registration.
   readonly selfTest: number | "failed" | null;
-  readonly evaluation: number | "failed" | null;
   readonly probe: "unprobed" | CredentialProbeVerdict;
   readonly exceptionEnabled: boolean;
   readonly authRevision: number;
@@ -66,7 +65,7 @@ export type ProviderHealthEvent = Subject &
     | EachType<"adapter_registered" | "cred_probe_started" | "image_promoted_probe_failed", Attempt>
     | EachType<"self_test_and_probe_passed" | "cred_probe_passed", Attempt & { readonly probe: Verdict }>
     | EachType<"cred_probe_failed", Attempt & { readonly probe?: "failed" | "readable_compensated" }>
-    | EachType<"self_test_passed" | "evaluation_passed", Registration>
+    | EachType<"self_test_passed", Registration>
     | EachType<
         | "self_test_failed"
         | "cli_changed_self_test_failed"
@@ -110,13 +109,12 @@ export function deriveProviderHealthTag(f: ProviderHealthFacts): RegisteredTag {
     generation(f.registrationGeneration) &&
     generation(f.probeGeneration) &&
     eligible &&
-    f.selfTest === f.registrationGeneration &&
-    f.evaluation === f.registrationGeneration;
+    f.selfTest === f.registrationGeneration;
   const guards: Record<ProviderHealthGuard, boolean> = {
     probe_ineligible: f.probe !== "unprobed" && !eligible,
     self_test_failed: open("incompatibility") && f.selfTest !== null,
     proof_missing: !proven,
-    drift_open: open("drift") && f.evaluation !== null,
+    drift_open: open("drift"),
     outage_open: open("outage"),
     ramping: open("outage", "recovering"),
     window_open: open("window"),
@@ -144,7 +142,6 @@ function register(s: ProviderHealthState, e: Attempt): Update {
     registrationGeneration: e.registrationGeneration,
     probeGeneration: e.probeGeneration,
     selfTest: null,
-    evaluation: null,
     probe: "unprobed",
     contained: false,
   };
@@ -208,27 +205,16 @@ function update(s: Registered, e: Exclude<ProviderHealthEvent, { type: "adapter_
   switch (e.type) {
     case "self_test_passed":
       return { ...s, selfTest: e.registrationGeneration };
-    case "evaluation_passed":
-      return { ...s, evaluation: e.registrationGeneration };
+    case "drift_correlated":
+    case "fix_or_pin_promoted_evals_passed":
+      return problem(s, "drift", e.incidentId, e.incidentGeneration, e.type === "drift_correlated" ? "open" : "closed");
     case "self_test_failed":
     case "cli_changed_self_test_failed":
-    case "drift_correlated":
-    case "adapter_or_pin_promoted_self_test_passed":
-    case "fix_or_pin_promoted_evals_passed": {
-      const drift = e.type === "drift_correlated" || e.type === "fix_or_pin_promoted_evals_passed";
-      const promoted =
-        e.type === "adapter_or_pin_promoted_self_test_passed" || e.type === "fix_or_pin_promoted_evals_passed";
-      const next = problem(
-        s,
-        drift ? "drift" : "incompatibility",
-        e.incidentId,
-        e.incidentGeneration,
-        promoted ? "closed" : "open",
-      );
+    case "adapter_or_pin_promoted_self_test_passed": {
+      const promoted = e.type === "adapter_or_pin_promoted_self_test_passed";
+      const next = problem(s, "incompatibility", e.incidentId, e.incidentGeneration, promoted ? "closed" : "open");
       if (typeof next === "string") return next;
-      return drift
-        ? { ...next, evaluation: promoted ? e.registrationGeneration : "failed" }
-        : { ...next, selfTest: promoted ? e.registrationGeneration : "failed" };
+      return { ...next, selfTest: promoted ? e.registrationGeneration : "failed" };
     }
   }
 
