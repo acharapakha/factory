@@ -1,0 +1,63 @@
+// The contracts gate: named checks over the package tree, each returning findings.
+// Dev-only: not exported, run through cli.ts.
+
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+/** One fault, printed as `<check> <rule> <file>: <what>. <fix>`. */
+export interface Finding {
+  readonly check: string;
+  readonly rule: string;
+  /** Path relative to the package root. */
+  readonly file: string;
+  /** What is wrong, with no closing period. */
+  readonly what: string;
+  /** How to fix it, with no closing period. */
+  readonly fix: string;
+}
+
+export function formatFinding(f: Finding): string {
+  return `${f.check} ${f.rule} ${f.file}: ${f.what}. ${f.fix}`;
+}
+
+type Check = (root: string) => readonly Finding[];
+
+function readManifest(root: string): { readonly exports?: unknown } {
+  const path = join(root, "package.json");
+  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`${path} is not a JSON object`);
+  }
+  return parsed;
+}
+
+/** Every entry in `exports` points at a file that exists. */
+const layout: Check = (root) => {
+  const { exports } = readManifest(root);
+  if (typeof exports !== "object" || exports === null || Array.isArray(exports)) {
+    throw new Error(`${join(root, "package.json")} has no exports map`);
+  }
+  return Object.entries(exports).flatMap(([entry, target]): Finding[] => {
+    if (typeof target === "string" && existsSync(join(root, target))) return [];
+    return [
+      {
+        check: "layout",
+        rule: "entry-missing",
+        file: "package.json",
+        what:
+          typeof target === "string"
+            ? `export ${entry} points at ${target}, which does not exist`
+            : `export ${entry} is not a single file path`,
+        fix: "Create the file, or remove the entry from exports and from the charter's entries",
+      },
+    ];
+  });
+};
+
+/** Registered checks, in run order. Later tickets add profile, fixtures, digest vectors and the rest. */
+export const CHECKS: ReadonlyMap<string, Check> = new Map([["layout", layout]]);
+
+/** Runs the named check, or every check. The caller rejects unknown names first. */
+export function runChecks(root: string, only: string | undefined): readonly Finding[] {
+  return [...CHECKS].filter(([name]) => only === undefined || name === only).flatMap(([, check]) => check(root));
+}
