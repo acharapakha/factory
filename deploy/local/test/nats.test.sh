@@ -92,6 +92,8 @@ rejected "unexpected broker mounts" check push
 echo "ok    nats: refused extra broker mount"
 
 # Losing both operator volumes must not strand accounts in the broker's own store.
+# The container's shell expands this, not the host's.
+# shellcheck disable=SC2016
 "${compose[@]}" exec -T nats sh -ec 'test -n "$(ls /data/jwt/*.jwt)"'
 "${compose[@]}" rm -sf nats nats-bootstrap
 docker volume rm "${COMPOSE_PROJECT_NAME}_nats-provisioning" "${COMPOSE_PROJECT_NAME}_nats-resolver"

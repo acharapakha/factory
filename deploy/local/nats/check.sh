@@ -42,6 +42,8 @@ fi
 jsz="$("${broker[@]}" wget -qO- http://127.0.0.1:8222/jsz)"
 [[ "$jsz" == *'"store_dir"'* ]] || fail "missing JetStream config"
 # Scan the broker's filesystem and its mounts separately. Never print key material.
+# The container's shell expands this, not the host's.
+# shellcheck disable=SC2016
 "${broker[@]}" sh -ec '
   files="$(find / -xdev \( -name "*.nk" -o -name "*.creds" \))"
   mounted="$(find /resolver /data /etc/nats \( -name "*.nk" -o -name "*.creds" \))"
