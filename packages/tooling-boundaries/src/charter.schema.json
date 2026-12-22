@@ -46,7 +46,32 @@
     "implements_port": { "$ref": "#/definitions/text" },
     "entries": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/text" } },
     "bin": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/text" } },
-    "tables": { "type": "object" },
+    "tables": {
+      "type": "object",
+      "description": "Tables as the persistence registry (packages/platform-db/schema/tables.yaml) lists them; C2 compares the two",
+      "additionalProperties": false,
+      "properties": {
+        "owns": { "$ref": "#/definitions/tables" },
+        "reads": { "$ref": "#/definitions/tables" },
+        "appends": { "$ref": "#/definitions/tables" },
+        "co_writes": {
+          "oneOf": [
+            { "const": "none" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["activity", "tables", "owner", "reason"],
+              "properties": {
+                "activity": { "$ref": "#/definitions/text" },
+                "tables": { "$ref": "#/definitions/tables" },
+                "owner": { "$ref": "#/definitions/text" },
+                "reason": { "$ref": "#/definitions/text" }
+              }
+            }
+          ]
+        }
+      }
+    },
     "workflow": { "$ref": "#/definitions/zone" },
     "activities": { "$ref": "#/definitions/zone" },
     "host_activities": { "$ref": "#/definitions/zone" },
@@ -59,6 +84,12 @@
       "uniqueItems": true,
       "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]*(/[a-z0-9-]+)?$" }
     },
-    "zone": { "oneOf": [{ "type": "object" }, { "const": "none" }] }
+    "tables": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" } },
+    "zone": {
+      "oneOf": [
+        { "type": "object", "properties": { "imports": { "$ref": "#/definitions/units" } } },
+        { "const": "none" }
+      ]
+    }
   }
 }

@@ -1,0 +1,23 @@
+{
+  "generatedBy": "boundaries generate, from every CHARTER.md. Do not edit: run boundaries generate",
+  "units": [
+    {
+      "dir": "packages/contracts",
+      "kind": "contracts",
+      "name": "contracts",
+      "package": "@acharapakha/factory-contracts"
+    },
+    {
+      "dir": "packages/kernel",
+      "kind": "kernel",
+      "name": "kernel",
+      "package": "@acharapakha/factory-kernel"
+    },
+    {
+      "dir": "packages/tooling-boundaries",
+      "kind": "tooling",
+      "name": "boundaries",
+      "package": "@acharapakha/factory-tooling-boundaries"
+    }
+  ]
+}

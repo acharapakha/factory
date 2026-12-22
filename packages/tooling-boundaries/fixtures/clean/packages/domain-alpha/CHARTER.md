@@ -2,6 +2,7 @@
 kind: domain
 name: alpha
 purpose: A fixture unit of kind domain.
+imports: [kernel]
 ---
 
 # alpha (domain)
