@@ -16,6 +16,7 @@ export type { Digest } from "./types/common/Digest.ts";
 export type { Duration } from "./types/common/Duration.ts";
 export type { Fence } from "./types/common/Fence.ts";
 export type { Id } from "./types/common/Id.ts";
+export type { InputRef } from "./types/common/InputRef.ts";
 export type { Instant } from "./types/common/Instant.ts";
 export type { ItemId } from "./types/common/ItemId.ts";
 export type { Labels } from "./types/common/Labels.ts";
@@ -250,6 +251,7 @@ export {
   validateDuration,
   validateFence,
   validateId,
+  validateInputRef,
   validateInstant,
   validateItemId,
   validateLabels,
