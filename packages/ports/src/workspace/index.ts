@@ -12,7 +12,7 @@ export interface WorkspaceRepository {
   /** Absolute path of a Git repository on this host. An address on a network is refused. */
   readonly path: string;
   /** The full ID of the commit the run starts from: 40 or 64 lowercase hex digits. */
-  readonly revision: string;
+  readonly baseRevision: string;
 }
 
 export interface WorkspaceSpec {

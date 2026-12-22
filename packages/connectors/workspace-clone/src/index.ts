@@ -56,7 +56,10 @@ async function privateFolder(path: string) {
   await run("setfacl", ["-m", acl, path], { env, timeout });
 }
 
-async function clone(target: string, { path, revision }: WorkspaceRepository): Promise<WorkspaceResult<void>> {
+async function clone(
+  target: string,
+  { path, baseRevision: revision }: WorkspaceRepository,
+): Promise<WorkspaceResult<void>> {
   const git = (...args: string[]) =>
     run("git", [...settings, "-C", target, ...args], { env, timeout, maxBuffer: 256 * 1024 * 1024 });
   const format = revision.length === 64 ? "sha256" : "sha1";
@@ -122,8 +125,8 @@ export function workspaceClone({ dataRoot }: WorkspaceCloneOptions): Workspace {
       if (!place) return badScope();
       if (repository && (!isAbsolute(repository.path) || repository.path.includes("\0")))
         return invalid("repository.path", "must be an absolute path on this host, network addresses are unsupported");
-      if (repository && !REVISION.test(repository.revision))
-        return invalid("repository.revision", "must be a full commit ID");
+      if (repository && !REVISION.test(repository.baseRevision))
+        return invalid("repository.baseRevision", "must be a full commit ID");
       const { root, homes, folders, owned } = place;
       for (const path of owned)
         if (await stat(path).then(Boolean, () => false)) return fail({ kind: "already_prepared" });

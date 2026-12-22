@@ -35,7 +35,7 @@ test("the machine's Git settings and hooks don't apply", async (t) => {
   t.mock.property(process, "env", { ...process.env, GIT_CONFIG_GLOBAL: join(scratch, "settings") });
   const workspace = workspaceClone({ dataRoot });
   const scope = { projectId: "p", runId: "r", assignmentId: "a" };
-  const made = await workspace.prepare({ scope, repository: { path: scratch, revision } });
+  const made = await workspace.prepare({ scope, repository: { path: scratch, baseRevision: revision } });
   assert.ok(made.ok, JSON.stringify(made));
   assert.ok(!existsSync(mark));
   // The same hook runs for a Git that reads the settings.

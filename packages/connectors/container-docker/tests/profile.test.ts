@@ -314,7 +314,7 @@ function stagedSkill(project: string) {
   writeFileSync(join(root, "review/scripts/check"), "#!/bin/sh\n", { mode: 0o555 });
   const sha = (text: string) => createHash("sha256").update(text).digest("hex");
   const listing = `${sha("read this\n")} - SKILL.md\n${sha("#!/bin/sh\n")} x scripts/check\n`;
-  return { root, skills: [{ name: "review", digest: `sha256:${sha(listing)}` }] };
+  return { root, skills: [{ skillId: "review", digest: `sha256:${sha(listing)}` }] };
 }
 test("a checking run's workspace and the skills are mounted read-only", async (t) => {
   const { project, load, workspace, home } = fixture(t);

@@ -26,7 +26,8 @@ export type ProviderKind = "claude" | "codex" | "agy";
 
 /** One skill folder the host staged for the run, and the digest its content must have. */
 export interface SkillMount {
-  readonly name: SafeId;
+  /** Also the name of its folder. */
+  readonly skillId: SafeId;
   /**
    * `sha256:` and the SHA-256, in hex, of one line per file, sorted by path in UTF-8 byte order:
    * the content's SHA-256 in hex, a space, `x` if the owner may execute it or else `-`, a space, the path
@@ -651,7 +652,7 @@ const SANDBOX_SPEC_KEYS: ReadonlySet<string> = new Set([
   "outputScanner",
   "oneshotCommand",
 ]);
-const SKILL_MOUNT_KEYS: ReadonlySet<string> = new Set(["name", "digest"]);
+const SKILL_MOUNT_KEYS: ReadonlySet<string> = new Set(["skillId", "digest"]);
 const RESOURCE_SPEC_KEYS: ReadonlySet<string> = new Set([
   "operationId",
   "scope",
@@ -1907,15 +1908,15 @@ function checkProviderProfileConsistency(
 
 function checkSkills(skills: unknown): ContainerRuntimeError | null {
   if (!Array.isArray(skills) || skills.length === 0) return invalidSpec("skills", "must be a non-empty array");
-  const names = new Set<unknown>();
+  const ids = new Set<unknown>();
   for (const skill of skills) {
     if (!isPlainObject(skill)) return invalidSpec("skills", "must hold skill mounts");
-    const err = checkClosedKeys(skill, SKILL_MOUNT_KEYS, "skills") ?? checkSafeId(skill.name, "skills.name");
+    const err = checkClosedKeys(skill, SKILL_MOUNT_KEYS, "skills") ?? checkSafeId(skill.skillId, "skills.skillId");
     if (err !== null) return err;
     if (typeof skill.digest !== "string" || !SHA256_IMAGE_ID.test(skill.digest))
       return invalidSpec("skills.digest", "must be sha256: and 64 lowercase hex digits");
-    if (names.has(skill.name)) return invalidSpec("skills.name", "must be unique");
-    names.add(skill.name);
+    if (ids.has(skill.skillId)) return invalidSpec("skills.skillId", "must be unique");
+    ids.add(skill.skillId);
   }
   return null;
 }

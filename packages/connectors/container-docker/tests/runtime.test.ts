@@ -305,7 +305,7 @@ test("a skill changed after the create stops the start", async (t) => {
   const sha = (text: string) => createHash("sha256").update(text).digest("hex");
   const digest = `sha256:${sha(`${sha("one")} - SKILL.md\n`)}`;
   writeFileSync(join(skill, "SKILL.md"), "one", { mode: 0o444 });
-  const { id } = value((await sandbox(runtime, { skills: [{ name: "review", digest }] })).box);
+  const { id } = value((await sandbox(runtime, { skills: [{ skillId: "review", digest }] })).box);
   rmSync(join(skill, "SKILL.md"));
   writeFileSync(join(skill, "SKILL.md"), "two", { mode: 0o444 });
   const refused = error(await runtime.start(id, scope));

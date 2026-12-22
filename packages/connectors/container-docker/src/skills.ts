@@ -42,13 +42,13 @@ export async function verifySkills(
     if (
       staged.join("/") !==
       skills
-        .map(({ name }) => name)
+        .map(({ skillId }) => skillId)
         .sort()
         .join("/")
     )
       return refused;
-    for (const { name, digest } of skills)
-      if (!(await lstat(join(root, name))).isDirectory() || (await skillDigest(join(root, name))) !== digest)
+    for (const { skillId, digest } of skills)
+      if (!(await lstat(join(root, skillId))).isDirectory() || (await skillDigest(join(root, skillId))) !== digest)
         return refused;
     return ok(undefined);
   } catch {

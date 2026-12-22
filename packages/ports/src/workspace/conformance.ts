@@ -79,8 +79,8 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
     test("two runs of one repository share no file, and start at their own commit", async () => {
       const { workspace, scratch } = await fresh();
       const { path, first, head } = repository(scratch);
-      const one = value(await workspace.prepare({ scope: scope("one"), repository: { path, revision: first } }));
-      const two = value(await workspace.prepare({ scope: scope("two"), repository: { path, revision: head } }));
+      const one = value(await workspace.prepare({ scope: scope("one"), repository: { path, baseRevision: first } }));
+      const two = value(await workspace.prepare({ scope: scope("two"), repository: { path, baseRevision: head } }));
       assert.ok(one.workspace && two.workspace);
       assert.equal(readFileSync(join(one.workspace, "file.txt"), "utf8"), "first\n");
       assert.equal(readFileSync(join(two.workspace, "file.txt"), "utf8"), "second\n");
@@ -105,7 +105,7 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
     test("the copy has no remote, no login and no hook, and no hook ran", async () => {
       const { workspace, scratch } = await fresh();
       const { path, head } = repository(scratch);
-      const made = value(await workspace.prepare({ scope: scope("r"), repository: { path, revision: head } }));
+      const made = value(await workspace.prepare({ scope: scope("r"), repository: { path, baseRevision: head } }));
       assert.ok(made.workspace);
       assert.equal(git(made.workspace, "remote"), "");
       for (const file of files(join(made.workspace, ".git"))) {
@@ -122,10 +122,10 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
       const { path, head } = repository(scratch);
       const gone = "0123456789".repeat(4);
       for (const [repo, kind] of [
-        [{ path: join(scratch, "nowhere"), revision: head }, "source_unavailable"],
-        [{ path, revision: gone }, "revision_missing"],
-        [{ path, revision: "main" }, "invalid_spec"],
-        [{ path: LOGIN, revision: head }, "invalid_spec"],
+        [{ path: join(scratch, "nowhere"), baseRevision: head }, "source_unavailable"],
+        [{ path, baseRevision: gone }, "revision_missing"],
+        [{ path, baseRevision: "main" }, "invalid_spec"],
+        [{ path: LOGIN, baseRevision: head }, "invalid_spec"],
       ] as const) {
         assert.equal(failure(await workspace.prepare({ scope: scope("r"), repository: repo })), kind);
         const made = value(await workspace.prepare({ scope: scope("r") }));
@@ -152,7 +152,7 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
         [submodule, "submodules"],
         [large, "large_file_storage"],
       ] as const)
-        assert.deepEqual(await workspace.prepare({ scope: scope("r"), repository: { path, revision } }), {
+        assert.deepEqual(await workspace.prepare({ scope: scope("r"), repository: { path, baseRevision: revision } }), {
           ok: false,
           error: { kind: "unsupported", feature },
         });
@@ -162,7 +162,7 @@ export function workspaceConformance(label: string, open: () => Promise<Conforma
     test("a run's folders are private and empty, are never reused, and go without touching the rest", async () => {
       const { workspace, scratch } = await fresh();
       const { path, head } = repository(scratch);
-      const spec = { scope: scope("r"), repository: { path, revision: head } };
+      const spec = { scope: scope("r"), repository: { path, baseRevision: head } };
       const made = value(await workspace.prepare(spec));
       assert.ok(made.workspace);
       for (const folder of [made.home, made.skills]) assert.deepEqual(readdirSync(folder), []);

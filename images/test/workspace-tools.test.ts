@@ -118,7 +118,9 @@ function engine(t: TestContext) {
   ) {
     const ids = { projectId: "p", runId, assignmentId: "a" };
     const scope = { kind: "sandbox", ...ids } as const;
-    const folders = value(await workspace.prepare({ scope: ids, repository: { path: source, revision } }));
+    const folders = value(
+      await workspace.prepare({ scope: ids, repository: { path: source, baseRevision: revision } }),
+    );
     const skills = options.skills?.(folders.skills);
     const network = value(
       await runtime.createNetwork({ operationId: "net", scope: { kind: "sandbox-network", projectId: "p", runId } }),
@@ -365,7 +367,7 @@ test("a checking run can't write, and skills are read but never changed", async 
     skills: (folder) => {
       mkdirSync(join(folder, "review"), { mode: 0o755 });
       writeFileSync(join(folder, "review/SKILL.md"), "read me\n", { mode: 0o444 });
-      return [{ name: "review", digest: `sha256:${sha(`${sha("read me\n")} - SKILL.md\n`)}` }];
+      return [{ skillId: "review", digest: `sha256:${sha(`${sha("read me\n")} - SKILL.md\n`)}` }];
     },
   });
   for (const path of ["a.txt", "new.txt", "new/a.txt"])
