@@ -2,6 +2,7 @@
 kind: app
 name: api
 purpose: A fixture unit of kind app.
+imports: [domain-alpha]
 ---
 
 # api (app)

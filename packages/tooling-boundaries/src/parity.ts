@@ -1,0 +1,282 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { parse } from "yaml";
+import { type CharterFrontMatter, type CoWrite, validCharters } from "./charter.ts";
+import { dependencyTarget, type Finding, type Rule } from "./checks.ts";
+import { staleFiles } from "./generate.ts";
+import { DEPENDENCY_FIELDS, type Kind, type Unit } from "./workspace.ts";
+
+/** The persistence registry, from the workspace root. `platform-db` owns it; C2 only reads it. */
+export const REGISTRY = "packages/platform-db/schema/tables.yaml";
+
+/** The owner the registry gives platform-appended tables. */
+const PLATFORM = "platform";
+
+interface Registry {
+  /** Table name to its owning feature, or `platform`. */
+  readonly owners: ReadonlyMap<string, string>;
+  readonly coWrite?: Omit<CoWrite, "reason">;
+}
+
+const isStrings = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((v) => typeof v === "string");
+
+/** Reads the fields C2 compares: `tables.<name>.owner` and the one `co_writes` entry. Any other shape throws. */
+function readRegistry(path: string): Registry {
+  const data: unknown = parse(readFileSync(path, "utf8"));
+  const get = (from: unknown, key: string): unknown =>
+    typeof from === "object" && from !== null ? Reflect.get(from, key) : undefined;
+  const tables = get(data, "tables");
+  if (typeof tables !== "object" || tables === null || Array.isArray(tables))
+    throw new Error(`${REGISTRY}: "tables" must map each table to { owner }`);
+  const owners = new Map<string, string>();
+  for (const [table, entry] of Object.entries(tables)) {
+    const owner = get(entry, "owner");
+    if (typeof owner !== "string") throw new Error(`${REGISTRY}: table ${table} has no owner`);
+    owners.set(table, owner);
+  }
+  const coWrite = get(data, "co_writes");
+  if (coWrite === undefined) return { owners };
+  const activity = get(coWrite, "activity");
+  const coTables = get(coWrite, "tables");
+  const owner = get(coWrite, "owner");
+  if (typeof activity !== "string" || !isStrings(coTables) || typeof owner !== "string")
+    throw new Error(`${REGISTRY}: "co_writes" must have activity, tables and owner`);
+  return { owners, coWrite: { activity, tables: coTables, owner } };
+}
+
+const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
+  new Set(a).size === new Set(b).size && a.every((x) => b.includes(x));
+const list = (items: Iterable<string>): string => [...items].sort().join(", ");
+
+/** Every workspace unit the charter names: `imports`, `domains`, `ports` and each zone's `imports`. */
+function declaredUnits(charter: CharterFrontMatter): string[] {
+  const zones = [charter.workflow, charter.activities, charter.host_activities, charter.api];
+  const refs = [
+    ...(charter.imports ?? []),
+    ...(charter.domains ?? []),
+    ...(charter.ports ?? []),
+    ...zones.flatMap((zone) => (zone === undefined || zone === "none" ? [] : (zone.imports ?? []))),
+  ];
+  // `ports/worker-runtime` is an entry of the `ports` unit.
+  return [...new Set(refs.map((ref) => ref.split("/")[0] ?? ref))];
+}
+
+/** The entries a charter without `entries` has: `"."` for the kinds whose package exports one root module. */
+const DEFAULT_ENTRIES: Readonly<Record<Kind, readonly string[]>> = {
+  kernel: ["."],
+  domain: ["."],
+  platform: ["."],
+  connector: ["."],
+  tooling: ["."],
+  testkit: ["."],
+  contracts: [],
+  ports: [],
+  feature: [],
+  pack: [],
+  app: [],
+};
+
+/** `"workflows"` and `"./workflows"` name the same entry. */
+const entryPath = (entry: string): string => (entry === "." || entry.startsWith("./") ? entry : `./${entry}`);
+
+/**
+ * C2: generated files are fresh; each unit's package.json matches its charter (workspace
+ * dependencies = declared units, third-party = `external`, `exports` = `entries`); `tables`
+ * match the registry; at most one charter declares `co_writes`, and it matches the registry.
+ */
+export function checkParity(root: string, units: readonly Unit[]): Finding[] {
+  const findings: Finding[] = [];
+  const add = (rule: Rule, file: string, detail: string): void => {
+    findings.push({ check: "C2", rule, file, detail });
+  };
+
+  for (const { path, why } of staleFiles(root, units)) {
+    add("generated-stale", path, `${why}; generated files are never edited by hand. Run boundaries generate`);
+  }
+
+  const charters = validCharters(root, units);
+  const byFolder = new Map(units.map((u) => [u.folder, u]));
+  const byName = new Map(units.flatMap((u) => (u.manifest.name === undefined ? [] : [[u.manifest.name, u]])));
+  const byPath = new Map(units.map((u) => [resolve(root, u.dir), u]));
+
+  for (const unit of units) {
+    const charter = charters.get(unit.dir);
+    if (charter === undefined) continue;
+    const manifest = `${unit.dir}/package.json`;
+    const charterFile = `${unit.dir}/CHARTER.md`;
+
+    // Workspace dependencies against the declared units; third-party against `external`.
+    const declared = declaredUnits(charter);
+    const external = charter.external ?? [];
+    const runtimeExternal = new Set(external.filter((e) => e.dev !== true).map((e) => e.name));
+    const devExternal = new Set(external.filter((e) => e.dev === true).map((e) => e.name));
+    const usedUnits = new Set<string>();
+    const usedRuntime = new Set<string>();
+    const usedDev = new Set<string>();
+    for (const field of [...DEPENDENCY_FIELDS, "devDependencies"] as const) {
+      const dev = field === "devDependencies";
+      for (const [dependency, spec] of Object.entries(unit.manifest[field] ?? {})) {
+        const target = dependencyTarget(dependency, spec);
+        const local = "path" in target ? byPath.get(resolve(root, unit.dir, target.path)) : byName.get(target.name);
+        if (local === undefined && ("path" in target || spec.startsWith("workspace:"))) {
+          add("undeclared-dep", manifest, `${field} lists ${dependency}, which is no workspace unit. Remove it`);
+          continue;
+        }
+        if (local !== undefined) {
+          // Workspace dev dependencies (testkit, tooling) are for tests; C3 rules their imports.
+          if (dev) continue;
+          usedUnits.add(local.folder);
+          if (!declared.includes(local.folder))
+            add(
+              "undeclared-dep",
+              manifest,
+              `${field} lists ${dependency} (${local.folder}), which the charter does not import. Declare it in the charter's imports or remove it`,
+            );
+          continue;
+        }
+        (dev ? usedDev : usedRuntime).add(dependency);
+        if (!(dev ? devExternal : runtimeExternal).has(dependency))
+          add(
+            "undeclared-dep",
+            manifest,
+            `${field} lists ${dependency}, which the charter's external does not list${dev ? " with dev: true" : " as a runtime package"}. Declare it with a verdict and reason, or remove it`,
+          );
+      }
+    }
+    for (const folder of declared) {
+      if (folder === unit.folder || usedUnits.has(folder)) continue;
+      const target = byFolder.get(folder);
+      add(
+        "missing-dep",
+        charterFile,
+        target === undefined
+          ? `imports ${folder}, which is no workspace unit. Create the unit or drop the import`
+          : `imports ${folder}, but package.json does not depend on ${target.manifest.name ?? folder}. Add it as "workspace:*" or drop the import`,
+      );
+    }
+    for (const name of runtimeExternal) {
+      if (!usedRuntime.has(name))
+        add(
+          "missing-dep",
+          charterFile,
+          `external lists ${name}, but package.json does not depend on it. Add it or drop it`,
+        );
+    }
+    for (const name of devExternal) {
+      if (!usedDev.has(name))
+        add(
+          "missing-dep",
+          charterFile,
+          `external lists ${name} (dev), but devDependencies does not. Add it or drop it`,
+        );
+    }
+
+    // `exports` against `entries`.
+    const entries = (charter.entries ?? DEFAULT_ENTRIES[charter.kind]).map(entryPath);
+    const exported = unit.manifest.exports ?? [];
+    for (const path of exported) {
+      if (!entries.includes(path))
+        add(
+          "extra-export",
+          manifest,
+          `exports "${path}", which is not among the charter's entries. Remove it, or add it to entries`,
+        );
+    }
+    for (const path of entries) {
+      if (!exported.includes(path))
+        add(
+          "missing-export",
+          charterFile,
+          `entries lists "${path}", which package.json does not export. Export it or drop it`,
+        );
+    }
+  }
+
+  findings.push(...checkTables(root, units, charters));
+  return findings;
+}
+
+/** `tables` against the registry, and the single co-write. */
+function checkTables(
+  root: string,
+  units: readonly Unit[],
+  charters: ReadonlyMap<string, CharterFrontMatter>,
+): Finding[] {
+  const findings: Finding[] = [];
+  const add = (rule: Rule, file: string, detail: string): void => {
+    findings.push({ check: "C2", rule, file, detail });
+  };
+  const all = units.flatMap((unit) => {
+    const charter = charters.get(unit.dir);
+    return charter === undefined ? [] : [{ file: `${unit.dir}/CHARTER.md`, charter }];
+  });
+
+  const coWriters = all.flatMap(({ file, charter }) => {
+    const coWrite = charter.tables?.co_writes;
+    return coWrite === undefined || coWrite === "none" ? [] : [{ file, coWrite }];
+  });
+  if (coWriters.length > 1) {
+    for (const { file } of coWriters)
+      add(
+        "second-cowrite",
+        file,
+        `declares co_writes, as do ${coWriters.length - 1} other charters (${list(coWriters.map((c) => c.file).filter((f) => f !== file))}); only one co-write exists. Remove all but the registry's exception`,
+      );
+  }
+
+  const path = join(root, REGISTRY);
+  if (!existsSync(path)) {
+    for (const { file, charter } of all) {
+      if (charter.tables !== undefined)
+        add(
+          "registry-missing",
+          file,
+          `declares tables, but there is no ${REGISTRY} to check them against. Add the registry first`,
+        );
+    }
+    return findings;
+  }
+  const registry = readRegistry(path);
+
+  for (const { file, charter } of all) {
+    const tables = charter.tables;
+    if (charter.kind === "feature") {
+      const registered = [...registry.owners].filter(([, owner]) => owner === charter.name).map(([t]) => t);
+      const owns = tables?.owns ?? [];
+      if (!sameSet(owns, registered))
+        add(
+          "tables-drift",
+          file,
+          `owns [${list(owns)}], but ${REGISTRY} gives ${charter.name} [${list(registered)}]. Make tables.owns match the registry`,
+        );
+    }
+    const notPlatform = (tables?.appends ?? []).filter((t) => registry.owners.get(t) !== PLATFORM);
+    if (notPlatform.length > 0)
+      add(
+        "tables-drift",
+        file,
+        `appends [${list(notPlatform)}], which ${REGISTRY} does not list as platform-appended. Append only to platform tables`,
+      );
+  }
+
+  const [only] = coWriters;
+  if (coWriters.length === 1 && only !== undefined) {
+    const expected = registry.coWrite;
+    const { activity, tables, owner } = only.coWrite;
+    if (
+      expected === undefined ||
+      expected.activity !== activity ||
+      expected.owner !== owner ||
+      !sameSet(expected.tables, tables)
+    )
+      add(
+        "cowrite-table-drift",
+        only.file,
+        expected === undefined
+          ? `declares co_writes, but ${REGISTRY} records no co-write exception. Remove it`
+          : `co_writes is ${activity} on [${list(tables)}] for ${owner}, but ${REGISTRY} records ${expected.activity} on [${list(expected.tables)}] for ${expected.owner}. Make them match`,
+      );
+  }
+  return findings;
+}

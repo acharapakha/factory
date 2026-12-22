@@ -1,6 +1,7 @@
 ---
 kind: domain
 name: alpha
+imports: [kernel]
 purpose: A fixture unit of kind domain.
 ---
 

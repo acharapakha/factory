@@ -4,12 +4,23 @@ import { emptySections, parseCharter } from "./charter.ts";
 import { DEPENDENCY_FIELDS, DEV_ONLY_KINDS, type Unit } from "./workspace.ts";
 
 /** The checks implemented so far. */
-export const CHECKS = ["C1", "C9"] as const;
+export const CHECKS = ["C1", "C2", "C9"] as const;
 export type CheckId = (typeof CHECKS)[number];
 
 /** Every rule each check can report. The fixture runner proves each one with a fixture. */
 export const RULES = {
   C1: ["charter-missing", "charter-invalid", "kind-mismatch", "section-empty", "folder-not-unique"],
+  C2: [
+    "generated-stale",
+    "undeclared-dep",
+    "missing-dep",
+    "extra-export",
+    "missing-export",
+    "registry-missing",
+    "tables-drift",
+    "second-cowrite",
+    "cowrite-table-drift",
+  ],
   C9: ["dev-only-in-runtime-deps"],
 } as const satisfies Record<CheckId, readonly string[]>;
 export type Rule = (typeof RULES)[CheckId][number];
@@ -79,7 +90,7 @@ export function checkCharters(root: string, units: readonly Unit[]): Finding[] {
  * (`workspace:<name>@<range>`), a relative path (`workspace:../x`, `link:`, `file:`,
  * `portal:`), or else the key itself.
  */
-function dependencyTarget(key: string, spec: string): { name: string } | { path: string } {
+export function dependencyTarget(key: string, spec: string): { name: string } | { path: string } {
   const local = /^(?:workspace|link|file|portal):(\.{1,2}\/.*|\.{1,2}|\/.*)$/.exec(spec)?.[1];
   if (local !== undefined) return { path: local };
   const alias = /^workspace:((?:@[^/@]+\/)?[^@]+)@/.exec(spec)?.[1];

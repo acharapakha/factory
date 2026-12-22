@@ -5,10 +5,14 @@ import { parseArgs } from "node:util";
 import { CHECKS, type CheckId } from "./checks.ts";
 import { FIXTURES_DIR, type FixtureMode, runFixtures } from "./fixtures.ts";
 import { formatRun, runGate } from "./gate.ts";
+import { writeGenerated } from "./generate.ts";
+import { discover } from "./workspace.ts";
 
 const USAGE = `Usage:
   boundaries check [--only <check>] [--json] [--root <dir>]
       Runs the boundary checks (${CHECKS.join(", ")}) over the workspace. Exit 0 when all pass, 1 otherwise.
+  boundaries generate [--root <dir>]
+      Writes the generated files from the charters. C2 fails when they are stale.
   boundaries fixtures [--isolated | --combined] [--dir <fixtures>]
       Proves every check still catches its fixtures. Both modes run unless one is named.`;
 
@@ -39,6 +43,19 @@ function main(argv: readonly string[]): number {
     const run = runGate(values.root === undefined ? workspaceRoot(process.cwd()) : resolve(values.root), checks);
     process.stdout.write(`${values.json === true ? JSON.stringify(run, null, 2) : formatRun(run)}\n`);
     return run.state === "passed" ? 0 : 1;
+  }
+  if (command === "generate") {
+    const { values } = parseArgs({ args: [...rest], options: { root: { type: "string" } } });
+    const root = values.root === undefined ? workspaceRoot(process.cwd()) : resolve(values.root);
+    const units = discover(root);
+    if (!units.ok) {
+      process.stderr.write(`boundaries: ${units.error}\n`);
+      return 1;
+    }
+    const changed = writeGenerated(root, units.value);
+    for (const line of changed) process.stdout.write(`${line}\n`);
+    process.stdout.write(`generated: ${changed.length === 0 ? "up to date" : `${changed.length} changed`}\n`);
+    return 0;
   }
   if (command === "fixtures") {
     const { values } = parseArgs({

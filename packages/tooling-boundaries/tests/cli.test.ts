@@ -50,7 +50,16 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
   const run = boundaries("fixtures");
   assert.equal(run.stderr, "");
   assert.equal(run.status, 0, run.stdout);
-  for (const fixture of ["fx-no-charter", "fx-kind-mismatch", "fx-runtime-dep-on-testkit"]) {
+  for (const fixture of [
+    "fx-no-charter",
+    "fx-kind-mismatch",
+    "fx-runtime-dep-on-testkit",
+    "fx-generated-stale",
+    "fx-undeclared-dep",
+    "fx-extra-export",
+    "fx-second-cowrite",
+    "fx-cowrite-table-drift",
+  ]) {
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));
   }
@@ -83,7 +92,7 @@ test("check prints one line per finding and the same finding as JSON, and exits 
       text.stdout,
       /^C9 dev-only-in-runtime-deps apps\/api\/package\.json: dependencies lists @fixture\/testkit, a dev-only testkit unit\. Move it to devDependencies$/m,
     );
-    assert.match(text.stdout, /^boundaries failed: C1 passed \(4 units\), C9 failed$/m);
+    assert.match(text.stdout, /^boundaries failed: C1 passed \(7 units\), C2 failed, C9 failed$/m);
 
     const json = boundaries("check", "--only", "C9", "--json", "--root", dir);
     assert.equal(json.status, 1);
@@ -114,7 +123,7 @@ test("a check with no workspace to read is unavailable and fails", () => {
     const run = boundaries("check", "--root", empty);
     assert.equal(run.status, 1);
     assert.match(run.stdout, /^C1 unavailable: no pnpm-workspace\.yaml in /m);
-    assert.match(run.stdout, /^boundaries failed: C1 unavailable, C9 unavailable$/m);
+    assert.match(run.stdout, /^boundaries failed: C1 unavailable, C2 unavailable, C9 unavailable$/m);
   } finally {
     rmSync(empty, { recursive: true, force: true });
   }
@@ -204,4 +213,47 @@ test("a front matter closed by anything but a bare --- line is invalid", () => {
     assert.equal(run.status, 1);
     assert.match(run.stdout, /^C1 charter-invalid packages\/kernel\/CHARTER\.md: no YAML front matter/m);
   });
+});
+
+// Why: generate is how a stale tree is fixed; it must rewrite what changed, drop files
+// it does not generate, and leave a tree C2 passes.
+test("generate rewrites a hand-edited generated file, removes strays, and C2 then passes", () => {
+  withCopy(join(FIXTURES, "clean"), (dir) => {
+    const generated = join(dir, "packages/tooling-boundaries/generated");
+    writeFileSync(join(generated, "units.json"), "{}\n");
+    writeFileSync(join(generated, "stray.json"), "{}\n");
+    const stale = boundaries("check", "--only", "C2", "--root", dir);
+    assert.equal(stale.status, 1);
+    assert.match(stale.stdout, /^C2 generated-stale packages\/tooling-boundaries\/generated\/units\.json: /m);
+    assert.match(stale.stdout, /^C2 generated-stale packages\/tooling-boundaries\/generated\/stray\.json: /m);
+
+    const run = boundaries("generate", "--root", dir);
+    assert.equal(run.status, 0, run.stderr);
+    assert.ok(!existsSync(join(generated, "stray.json")));
+    assert.equal(
+      readFileSync(join(generated, "units.json"), "utf8"),
+      readFileSync(join(FIXTURES, "clean/packages/tooling-boundaries/generated/units.json"), "utf8"),
+    );
+    assert.equal(boundaries("check", "--root", dir).status, 0);
+  });
+});
+
+// Why: generate deletes stray files; a symlinked generated folder must not let it
+// delete or write outside the workspace.
+test("generate refuses a generated folder that points outside the workspace", () => {
+  const outside = mkdtempSync(join(tmpdir(), "boundaries-outside-"));
+  try {
+    writeFileSync(join(outside, "sentinel"), "keep");
+    withCopy(join(FIXTURES, "clean"), (dir) => {
+      const generated = join(dir, "packages/tooling-boundaries/generated");
+      rmSync(generated, { recursive: true });
+      symlinkSync(outside, generated, "dir");
+      const run = boundaries("generate", "--root", dir);
+      assert.equal(run.status, 1);
+      assert.match(run.stderr, /leaves the workspace/);
+      assert.deepEqual(readdirSync(outside), ["sentinel"]);
+    });
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
 });

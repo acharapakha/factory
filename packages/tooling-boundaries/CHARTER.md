@@ -24,10 +24,16 @@ Reads every `CHARTER.md` and the contract declarations, generates the committed 
 ## Interface
 
 - `boundaries check [--only <check>] [--json] [--root <dir>]` exits 0 when every check passes and 1 otherwise. It prints one line per finding, `<check> <rule> <file>: <what is wrong>. <how to fix>`, then a verdict line; `--json` prints the run instead.
+- `boundaries generate [--root <dir>]` writes the generated files under `packages/tooling-boundaries/generated/` from the charters and removes any other file there. Generated files are committed and never edited by hand. So far it writes `units.json`: each unit's path, kind, name and package name.
 - `boundaries fixtures [--isolated | --combined] [--dir <fixtures>]` proves the checks bite: the clean tree passes; each `fx-*` fixture fails its own check alone with only its rule, and fails the whole gate; every rule has a fixture.
 - A check that cannot run reports `unavailable` and fails the run; it is never a pass.
-- Implemented so far: C1 (charter present, front matter valid, kind and name match the folder, no empty section) and C9 (no dev-only unit in runtime dependencies). The other checks, `generate`, `bundle` and `new` arrive with their own changes.
+- Implemented so far:
+  - C1: charter present, front matter valid, kind and name match the folder, no empty section.
+  - C2: generated files are fresh; runtime workspace dependencies equal the units the charter imports (`imports`, `domains`, `ports` and each zone's `imports`); third-party dependencies equal `external` (`dev: true` ones in `devDependencies`); `exports` equal `entries` (without `entries`, kernel, domain, platform, connector, tooling and testkit units export `"."`); `tables` match the registry `packages/platform-db/schema/tables.yaml`, and a charter with `tables` fails while there is no registry; at most one charter declares `co_writes`, and it matches the registry's `co_writes` entry.
+  - C9: no dev-only unit in runtime dependencies.
+- The registry fields C2 reads: `tables.<table>.owner` (a feature name, or `platform` for platform-appended tables) and `co_writes: { activity, tables, owner }`.
+- The other checks, `bundle` and `new` arrive with their own changes.
 
 ## State
 
-The gate run: `checking → passed | failed` for `check`, `proving → passed | failed` for `fixtures`; `generating` joins with the generator. Nothing is stored between runs.
+The gate run: `checking → passed | failed` for `check`, `proving → passed | failed` for `fixtures`. `check` regenerates in memory and C2 fails on any difference, rather than running a separate `generating` step. Nothing is stored between runs.

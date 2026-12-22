@@ -1,6 +1,9 @@
 {
   "name": "@fixture/domain-alpha",
   "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "dependencies": {
     "@fixture/kernel": "workspace:*"
   },

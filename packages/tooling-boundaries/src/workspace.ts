@@ -30,6 +30,9 @@ export interface PackageManifest {
   readonly dependencies?: Readonly<Record<string, string>>;
   readonly optionalDependencies?: Readonly<Record<string, string>>;
   readonly peerDependencies?: Readonly<Record<string, string>>;
+  readonly devDependencies?: Readonly<Record<string, string>>;
+  /** The subpaths of `exports` (`"."` for a string or conditions-only value); absent when there is no `exports`. */
+  readonly exports?: readonly string[];
 }
 
 /** One workspace package. */
@@ -73,7 +76,7 @@ function readManifest(data: unknown): Result<PackageManifest, string> {
   if (name !== undefined && typeof name !== "string") return err('"name" is not a string');
   const manifest: { -readonly [K in keyof PackageManifest]: PackageManifest[K] } = {};
   if (name !== undefined) manifest.name = name;
-  for (const field of DEPENDENCY_FIELDS) {
+  for (const field of [...DEPENDENCY_FIELDS, "devDependencies"] as const) {
     const value: unknown = Reflect.get(data, field);
     if (value === undefined) continue;
     if (typeof value !== "object" || value === null || Array.isArray(value)) return err(`"${field}" is not an object`);
@@ -82,6 +85,15 @@ function readManifest(data: unknown): Result<PackageManifest, string> {
       return err(`"${field}" has a version that is not a string`);
     }
     manifest[field] = Object.fromEntries(entries);
+  }
+  const exports: unknown = Reflect.get(data, "exports");
+  if (exports !== undefined) {
+    if (typeof exports === "string") manifest.exports = ["."];
+    else if (typeof exports === "object" && exports !== null && !Array.isArray(exports)) {
+      const keys = Object.keys(exports);
+      // Keys that are not subpaths are conditions ("import", "default"): the whole value is ".".
+      manifest.exports = keys.some((key) => key.startsWith(".")) ? keys : ["."];
+    } else return err('"exports" is not a string or an object');
   }
   return ok(manifest);
 }

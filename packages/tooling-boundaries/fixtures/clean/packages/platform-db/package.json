@@ -1,0 +1,7 @@
+{
+  "name": "@fixture/platform-db",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

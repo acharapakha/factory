@@ -2,6 +2,7 @@
 kind: testkit
 name: testkit
 purpose: A fixture unit of kind testkit.
+imports: [kernel]
 ---
 
 # testkit (testkit)

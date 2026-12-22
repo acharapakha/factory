@@ -1,14 +1,52 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
 import { Ajv, type SchemaObject } from "ajv";
 import { parseDocument } from "yaml";
-import { KINDS, type Kind } from "./workspace.ts";
+import { KINDS, type Kind, type Unit } from "./workspace.ts";
 
-/** The front matter fields C1 relies on. The schema file is the full definition. */
+/** A third-party package the unit uses, with its verdict. */
+export interface External {
+  readonly name: string;
+  readonly verdict: "direct" | "contract";
+  readonly reason: string;
+  /** A dev-only tool, listed in devDependencies. */
+  readonly dev?: boolean;
+}
+
+/** The one write a feature may make to tables it does not own. */
+export interface CoWrite {
+  readonly activity: string;
+  readonly tables: readonly string[];
+  readonly owner: string;
+  readonly reason: string;
+}
+
+export interface Tables {
+  readonly owns?: readonly string[];
+  readonly reads?: readonly string[];
+  readonly appends?: readonly string[];
+  readonly co_writes?: CoWrite | "none";
+}
+
+/** A feature zone; only its imports are read here. */
+export type Zone = { readonly imports?: readonly string[] } | "none";
+
+/** The front matter fields the checks read. The schema file is the full definition. */
 export interface CharterFrontMatter {
   readonly kind: Kind;
   readonly name: string;
   readonly purpose: string;
+  readonly imports?: readonly string[];
+  readonly domains?: readonly string[];
+  readonly ports?: readonly string[];
+  readonly external?: readonly External[];
+  readonly entries?: readonly string[];
+  readonly tables?: Tables;
+  readonly workflow?: Zone;
+  readonly activities?: Zone;
+  readonly host_activities?: Zone;
+  readonly api?: Zone;
 }
 
 export interface Charter {
@@ -80,4 +118,16 @@ export function emptySections(body: string, kind: Kind): readonly string[] {
     else if (!hasText(section)) problems.push(`"## ${section}" is empty`);
   }
   return problems;
+}
+
+/** The front matter of every unit whose charter is present and valid, by unit dir. C1 reports the rest. */
+export function validCharters(root: string, units: readonly Unit[]): ReadonlyMap<string, CharterFrontMatter> {
+  const charters = new Map<string, CharterFrontMatter>();
+  for (const unit of units) {
+    const path = join(root, unit.dir, "CHARTER.md");
+    if (!existsSync(path)) continue;
+    const charter = parseCharter(readFileSync(path, "utf8"));
+    if (charter.ok) charters.set(unit.dir, charter.value.frontMatter);
+  }
+  return charters;
 }

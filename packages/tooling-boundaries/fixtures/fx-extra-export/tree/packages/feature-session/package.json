@@ -1,0 +1,11 @@
+{
+  "name": "@fixture/feature-session",
+  "private": true,
+  "exports": {
+    "./activities": "./src/activities/index.ts",
+    "./internal": "./src/internal.ts"
+  },
+  "dependencies": {
+    "@fixture/kernel": "workspace:*"
+  }
+}
