@@ -19,6 +19,7 @@
     "@acharapakha/factory-kernel": "workspace:*",
     "ajv": "^8.20.0",
     "dependency-cruiser": "^18.9.1",
+    "typescript": "^7.1.2",
     "yaml": "^2.9.1"
   }
 }

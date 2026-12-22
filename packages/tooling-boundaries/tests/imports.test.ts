@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -76,6 +76,42 @@ test("a workflow may import contracts types from . and names from ./temporal", (
     );
     const run = boundaries("check", "--only", "C3", "--root", dir);
     assert.equal(run.stdout, "boundaries passed: C3 passed (9 units)\n");
+    assert.equal(run.status, 0);
+  });
+});
+
+// Why: a package folder of its own inside a unit (here a symlink, as a stray install or a
+// hand-made link would leave) must not become a back door past another unit's exports:
+// a cross-unit import counts only by the target's package name, to one of its entry files.
+test("a unit-local node_modules link into another unit is not a way past its entry points", () => {
+  withTree(undefined, (dir) => {
+    const modules = join(dir, "packages/feature-pipeline/node_modules");
+    symlinkSync("../../platform-db/src", join(modules, "shortcut"), "dir");
+    writeFileSync(
+      join(dir, "packages/feature-pipeline/src/api/index.ts"),
+      'import { db } from "shortcut/index.ts";\n\nexport const api = db;\n',
+    );
+    const run = boundaries("check", "--only", "C3", "--root", dir);
+    assert.match(
+      run.stdout,
+      /^C3 entry-points-only packages\/feature-pipeline\/src\/api\/index\.ts: imports packages\/platform-db\/src\/index\.ts as "shortcut\/index\.ts"\. /m,
+    );
+    assert.equal(run.status, 1);
+  });
+});
+
+// Why: `import("./a.ts").A` in a type position is erased like `import type`; a cycle that
+// needs it is no cycle at run time, so no-circular must not report it.
+test("a type-position import() does not close a runtime cycle", () => {
+  withTree(undefined, (dir) => {
+    const src = join(dir, "packages/domain-alpha/src");
+    writeFileSync(
+      join(src, "a.ts"),
+      'import { b } from "./b.ts";\n\nexport type A = { readonly n: number };\nexport const a = b;\n',
+    );
+    writeFileSync(join(src, "b.ts"), 'export type B = import("./a.ts").A;\nexport const b = 1;\n');
+    const run = boundaries("check", "--only", "C3", "--root", dir);
+    assert.equal(run.stdout, "boundaries passed: C3 passed (8 units)\n");
     assert.equal(run.status, 0);
   });
 });

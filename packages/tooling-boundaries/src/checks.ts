@@ -39,6 +39,7 @@ export const RULES = {
     "cowrite-type-confined",
     "sql-tag-in-platform-db-only",
     "no-circular",
+    "import-matrix",
   ],
   C9: ["dev-only-in-runtime-deps"],
   C10: ["protected-glob-unowned"],

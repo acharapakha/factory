@@ -1,0 +1,173 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Node, SourceFile } from "typescript/ast";
+import { SyntaxKind } from "typescript/ast";
+import {
+  isCallExpression,
+  isClassDeclaration,
+  isExportAssignment,
+  isExportDeclaration,
+  isFunctionDeclaration,
+  isIdentifier,
+  isImportDeclaration,
+  isMetaProperty,
+  isNoSubstitutionTemplateLiteral,
+  isPropertyAccessExpression,
+  isStringLiteral,
+  isVariableStatement,
+} from "typescript/ast/is";
+import { API } from "typescript/sync";
+import type { CharterFrontMatter } from "./charter.ts";
+import type { Finding } from "./checks.ts";
+import type { Unit } from "./workspace.ts";
+
+/**
+ * The part of C3 that reads source text instead of the import graph: what
+ * dependency-cruiser cannot see (a loader it cannot trace, a type passed on by
+ * re-export, a path mapping only the type checker follows, a zone entry outside its
+ * zone folder). Parsed with the TypeScript compiler, never with regular expressions.
+ */
+
+/** The folder each feature zone's files live in: the zone rules match these paths. */
+const ZONE_FOLDERS: Readonly<Record<string, string>> = {
+  "./workflows": "./src/workflows/",
+  "./activities": "./src/activities/",
+  "./activities/host": "./src/activities/host/",
+  "./api": "./src/api/",
+};
+
+/**
+ * Names that load a module by a value the import graph never sees: `require` in any form
+ * (aliased included), `createRequire`, and `getBuiltinModule`, which hands out `module`.
+ */
+const LOADERS: ReadonlySet<string> = new Set(["require", "createRequire", "getBuiltinModule"]);
+
+/** The built-in that makes loaders. Importing it at all is refused; its members can be reached by computed names. */
+const LOADER_MODULES: ReadonlySet<string> = new Set(["module", "node:module"]);
+
+/** Kinds whose code loads modules by design (the checks, the test harness). */
+const LOADING_KINDS: ReadonlySet<CharterFrontMatter["kind"]> = new Set(["tooling", "testkit"]);
+
+const CODE = /\.(c|m)?(t|j)sx?$/;
+
+/** camelCase to kebab-case: `commitTurn` → `commit-turn`. */
+const kebab = (name: string): string => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+
+function walk(node: Node, visit: (node: Node) => void): void {
+  visit(node);
+  node.forEachChild((child) => {
+    walk(child, visit);
+    return undefined;
+  });
+}
+
+const isLiteral = (node: Node | undefined): boolean =>
+  node !== undefined && (isStringLiteral(node) || isNoSubstitutionTemplateLiteral(node));
+
+/** Why a node loads a module untraceably, or undefined. */
+function untraceable(node: Node): string | undefined {
+  if (isCallExpression(node) && node.expression.kind === SyntaxKind.ImportKeyword) {
+    return isLiteral(node.arguments[0]) ? undefined : "imports a computed specifier";
+  }
+  if (isPropertyAccessExpression(node) && isMetaProperty(node.expression) && node.name.text === "resolve")
+    return "uses import.meta.resolve";
+  if (isIdentifier(node) && LOADERS.has(node.text)) return `uses ${node.text}`;
+  if ((isImportDeclaration(node) || isExportDeclaration(node)) && node.moduleSpecifier !== undefined) {
+    const specifier = node.moduleSpecifier;
+    if (isStringLiteral(specifier) && LOADER_MODULES.has(specifier.text)) return `imports ${specifier.text}`;
+  }
+  return undefined;
+}
+
+/** An export that could pass a type on: anything but an exported function, class or variable. */
+function passesTypesOn(statement: Node): boolean {
+  if (isExportDeclaration(statement) || isExportAssignment(statement)) return true;
+  const exported = (statement.getModifiers() ?? []).some((m) => m.kind === SyntaxKind.ExportKeyword);
+  if (!exported) return false;
+  return !(isFunctionDeclaration(statement) || isClassDeclaration(statement) || isVariableStatement(statement));
+}
+
+/** What the source checks read. */
+interface SourceContext {
+  readonly root: string;
+  readonly units: readonly Unit[];
+  readonly charters: ReadonlyMap<string, CharterFrontMatter>;
+  /** Every cruised file, by path from the root. */
+  readonly files: readonly string[];
+}
+
+/** C3's source-level findings. Starts the TypeScript compiler process once and closes it. */
+export function checkSources({ root, units, charters, files }: SourceContext): Finding[] {
+  const findings: Finding[] = [];
+  const add = (rule: Finding["rule"], file: string, detail: string): void => {
+    findings.push({ check: "C3", rule, file, detail });
+  };
+  const api = new API({ cwd: root });
+  try {
+    const parse = (path: string): SourceFile => {
+      const retained = api.createSourceFile(path, readFileSync(join(root, path), "utf8"));
+      retained.dispose();
+      return retained.sourceFile;
+    };
+
+    for (const unit of units) {
+      const kind = charters.get(unit.dir)?.kind;
+      // A path mapping makes the type checker resolve a specifier to another file than Node does.
+      const tsconfig = join(root, unit.dir, "tsconfig.json");
+      if (existsSync(tsconfig)) {
+        const paths = api.parseConfigFile(tsconfig).options.paths ?? {};
+        if (Object.keys(paths).length > 0)
+          add(
+            "entry-points-only",
+            `${unit.dir}/tsconfig.json`,
+            `maps ${Object.keys(paths).join(", ")} through compilerOptions.paths (its own or an extended config's), so the type checker resolves imports Node does not. Remove paths; import units by their package names`,
+          );
+      }
+      if (kind === "feature")
+        for (const [key, targets] of Object.entries(unit.manifest.exportTargets ?? {})) {
+          const folder = ZONE_FOLDERS[key];
+          for (const target of targets.filter((t) => folder === undefined || !t.startsWith(folder) || t.includes("..")))
+            add(
+              "entry-points-only",
+              `${unit.dir}/package.json`,
+              `exports "${key}" as ${target}, outside ${folder ?? "any zone folder"}. Point each zone entry into its zone's folder, so the zone rules see its code`,
+            );
+        }
+      if (kind === undefined || LOADING_KINDS.has(kind)) continue;
+      const own = files.filter(
+        (file) => file.startsWith(`${unit.dir}/`) && !file.startsWith(`${unit.dir}/scripts/`) && CODE.test(file),
+      );
+      for (const file of own) {
+        const seen = new Set<string>();
+        walk(parse(file), (node) => {
+          const why = untraceable(node);
+          if (why === undefined || seen.has(why)) return;
+          seen.add(why);
+          add(
+            "entry-points-only",
+            file,
+            `${why}, which loads a module the import rules cannot trace. Import by a string literal with import or import()`,
+          );
+        });
+      }
+    }
+
+    for (const charter of charters.values()) {
+      const coWrite = charter.kind === "feature" ? charter.tables?.co_writes : undefined;
+      if (coWrite === undefined || coWrite === "none") continue;
+      const [feature, method] = coWrite.activity.split(".");
+      if (feature === undefined || method === undefined) continue;
+      const path = `packages/feature-${feature}/src/activities/${kebab(method)}.ts`;
+      if (!existsSync(join(root, path))) continue;
+      if (parse(path).statements.some(passesTypesOn))
+        add(
+          "cowrite-type-confined",
+          path,
+          "exports a type, an export list, a re-export or a default, any of which could pass the co-write transaction type on. Export only the activity's functions, classes and constants",
+        );
+    }
+  } finally {
+    api.close();
+  }
+  return findings;
+}

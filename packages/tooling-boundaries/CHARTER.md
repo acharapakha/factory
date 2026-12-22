@@ -8,6 +8,11 @@ external:
   - { name: dependency-cruiser, verdict: direct, reason: "standard import-rule engine; reads TypeScript 7.1" }
   - { name: ajv, verdict: direct, reason: "standard JSON Schema validator for charter front matter" }
   - { name: yaml, verdict: direct, reason: "front matter parsing" }
+  - {
+      name: typescript,
+      verdict: direct,
+      reason: "parses sources for what the import graph cannot show (loaders, exports, path mappings)",
+    }
 entries: ["."]
 bin: [boundaries]
 ---
@@ -26,25 +31,68 @@ Reads every `CHARTER.md` and the contract declarations, generates the committed 
 
 - `boundaries check [--only <check>] [--json] [--root <dir>]` exits 0 when every check passes and 1 otherwise. It prints one line per finding, `<check> <rule> <file>: <what is wrong>. <how to fix>`, then a verdict line; `--json` prints the run instead.
 - `boundaries generate [--root <dir>]` writes the generated files under `packages/tooling-boundaries/generated/` from the charters and removes any other file there. Generated files are committed and never edited by hand. It fails, and C2 is `unavailable`, while any unit lacks a valid charter. So far it writes `units.json` (each unit's path, kind, name and package name) and `depcruise.json` (C3's dependency-cruiser options and rules; the root `.dependency-cruiser.cjs` loads it, to run dependency-cruiser by hand).
-- `boundaries fixtures [--isolated | --combined] [--dir <fixtures>]` proves the checks bite: the clean tree passes; each `fx-*` fixture fails its own check alone with only its rule, and fails the whole gate; every rule has a fixture. Each tree is built in a temporary folder, with each unit's workspace dependencies linked into its `node_modules` as `pnpm install` does; fixture sources may hold no symlinks.
+- `boundaries fixtures [--isolated | --combined] [--dir <fixtures>]` proves the checks bite: the clean tree passes; each `fx-*` fixture fails its own check alone with only its rule, and fails the whole gate; every rule has a fixture. Each tree is built in a temporary folder, with each unit's dependencies linked into its `node_modules` as `pnpm install` does (workspace ones to their unit, registry ones to a stub that exports only its root); fixture sources may hold no symlinks.
 - `boundaries protected --base <rev> [--root <dir>]` prints, as Markdown, every protected path changed from `<rev>` to HEAD and the diff of the generated files; the `boundaries` CI job writes it to its summary.
 - `boundaries new <kind> <name> --purpose <text> [--entry <entry>]... [--root <dir>]` creates `packages/<kind>-<name>` (`packages/<kind>` for kernel, contracts, ports and testkit; `apps/<name>` for an app) with `package.json` (named `@acharapakha/factory-<folder>`, `exports` and scripts by kind), `tsconfig.json`, an empty source file per entry, and a `CHARTER.md` whose front matter is valid and whose sections hold placeholder text (the purpose under the title, the entries under Interface), then regenerates. The untouched unit passes every check. `--entry` picks a feature's zones (default all four) or names each port of the ports unit (each with its `conformance` entry). It refuses, before reading the units or writing anything: an unknown kind, a malformed name or purpose, a feature named `platform`, a folder name already in use (case ignored), a package name already in use, a symlink anywhere on the path to the new folder, an area or the generated folder, and a file in the generated folder that is not generated; it never overwrites. `generate` also refuses a symlinked folder above the generated folder.
 - A check that cannot run reports `unavailable` and fails the run; it is never a pass.
 - Implemented so far:
   - C1: charter present, front matter valid, kind and name match the folder, no empty section.
   - C2: generated files are fresh; runtime workspace dependencies equal the units the charter imports (`imports`, `domains`, `ports` and each zone's `imports`); third-party dependencies equal `external` (`dev: true` ones in `devDependencies`), each dependency is resolved from its spec, never its key alone (an `npm:` alias is checked by its target, a path by the unit it reaches; git and URL specs fail); a workspace unit in `devDependencies` never satisfies an import; workspace `devDependencies` other than testkit and tooling units must be imported too; ports and pack units have no runtime dependencies; `exports` equal `entries` (without `entries`, kernel, domain, platform, connector, tooling and testkit units export `"."`); `tables` match the registry `packages/platform-db/schema/tables.yaml` (a feature's `owns` equals what the registry gives it, `appends` are platform tables, `reads` are registered, only features own or co-write, and no feature is named `platform`), and a charter with `tables` fails while there is no registry; exactly one charter, the feature whose activity it is, declares `co_writes`, and it matches the registry's `co_writes` entry, whose tables the registry gives to its `owner` (until that feature exists, none does).
-  - C3: the import matrix, run by dependency-cruiser over every unit folder. Nothing is excluded: `node_modules` and the fixture trees are only not followed, so an import into either still shows. Every import form counts: static, type-only, dynamic, re-export, and imports in tests. Rules match on paths, since workspace imports resolve through their symlinks to `packages/...`; an import that cannot be resolved keeps its specifier as its path. The rules:
+  - C3: the import matrix, in three passes over every unit folder. It fails closed: an import it cannot trace or resolve is a finding.
+    - dependency-cruiser runs the generated per-edge rules. Nothing is excluded: `node_modules` (whole path segments) and the fixture trees are only not followed, so an import into either still shows. Every import form counts: static, type-only, dynamic, re-export, and imports in tests. Rules match on paths, since workspace imports resolve through their symlinks to `packages/...`. An import that cannot be resolved keeps its specifier as its path.
+    - A graph walk over the cruise checks the matrix per kind and feature zone. A feature's zone carries through the feature's own files that the zone reaches, so a shared file is held to every zone that uses it. The walk also checks that a cross-unit import uses the target's package name and reaches one of its entry files, and it finds cycles.
+    - The TypeScript compiler parses sources for loaders, exports and path mappings.
+  - Its rules:
     - `no-domain-to-domain`, `no-feature-to-feature`, `no-feature-to-connector`.
-    - `workflow-zone-pure`: a feature's `src/workflows/` imports only kernel, contracts' `./temporal` (and `.` type-only), the domains its `workflow.imports` lists, its own workflow files and `@temporalio/workflow`. `workflow-not-own-activities`.
-    - `host-zone-no-db` (`src/activities/host/` never reaches platform-db, `pg` or `kysely`) and `api-zone-no-temporal` (`src/api/` never reaches platform-temporal or `@temporalio/*`): reachability, so a zone cannot get there through its unit's other files.
-    - `app-not-to-domain` and `app-ports-type-only` for server apps; `client-contracts-only` for client apps (an app whose charter has `bin`): its own files, the contracts `./sdk` entry, installed packages and Node built-ins.
-    - `connector-own-port-only`: only the ports entries of its `implements_port`. `ports-no-runtime`: ports code imports at run time only kernel and ports, and never a conformance suite (suites are dev-only code and exempt themselves).
-    - `entry-points-only`: any import that does not resolve, other than of a third-party package the unit declares (a deep import past `exports`, an undeclared unit, an alias only the type checker follows); a relative import into another unit; an import of anything outside every unit and the root `node_modules`, of a package folder inside a unit, or of a fixture tree; `node:module` (`createRequire`) in domain, feature, connector, platform and app code; and a feature zone entry whose `exports` target is outside its zone folder (`./src/<zone>/`).
-    - `tests-through-entry-points`: a unit's test code (`tests/`, `test/`, `__tests__/`, `*.test.*`, `*.spec.*`) reaches its `src/` only through the files its `exports` name.
-    - `cowrite-type-confined`: for the `co_writes` activity `<feature>.<method>`, only `src/activities/<method-kebab>.ts` imports `src/generated/<method-kebab>-tx.ts`, and that file exports no types, lists or re-exports.
+    - `workflow-zone-pure`: a workflow zone imports only these:
+      - kernel;
+      - contracts' `./temporal` (and `.` type-only);
+      - the domains its `workflow.imports` lists;
+      - its own workflow files;
+      - `@temporalio/workflow`.
+    - `workflow-not-own-activities`.
+    - `host-zone-no-db`: host activities never import platform-db, `pg` or `kysely`.
+    - `api-zone-no-temporal`: an api zone never imports platform-temporal or `@temporalio/*`.
+    - `app-not-to-domain` and `app-ports-type-only` apply to server apps.
+    - `client-contracts-only` applies to client apps (an app whose charter has `bin`). A client app imports only these:
+      - its own files;
+      - the contracts `./sdk` entry;
+      - installed packages;
+      - Node built-ins.
+    - `connector-own-port-only`: a connector imports only the ports entries of its `implements_port`.
+    - `ports-no-runtime`: ports code imports at run time only kernel and ports, and never a conformance suite. Suites are dev-only code and exempt themselves.
+    - `import-matrix`: the matrix cells no rule above covers:
+      - kernel and pack import nothing;
+      - contracts imports kernel;
+      - domain imports kernel and contracts;
+      - ports imports kernel and contracts;
+      - a connector imports kernel, contracts, ports, and platform except platform-temporal;
+      - platform imports kernel, contracts and platform;
+      - a control-activities zone imports kernel, contracts, its declared domains, ports and platform;
+      - a host zone imports kernel, contracts, its declared domains, ports, platform-otel and platform-scan;
+      - an api zone imports kernel, contracts, its declared domains, ports, and platform except platform-temporal;
+      - only platform-temporal, server apps, and the activity zones (`@temporalio/activity` only) import `@temporalio/*`;
+      - testkit and tooling are imported only from tests and dev-only units;
+      - nothing imports an app;
+      - a feature file that no zone reaches breaks only what every zone forbids.
+    - `entry-points-only`, the ways past a unit's entry points:
+      - any import that does not resolve, third-party subpaths included: a deep import past `exports`, an undeclared package, or an alias only the type checker follows;
+      - a relative import into another unit;
+      - a cross-unit import that does not use the target's package name, or that resolves to a file its `exports` does not name;
+      - an import of anything outside every unit and the root `node_modules`, of a package folder inside a unit, or of a fixture tree;
+      - a loader the import graph cannot trace: computed `import()`, `import.meta.resolve`, `require` in any form, `createRequire`, `getBuiltinModule`, or importing `node:module`. Tooling and testkit units, and every unit's `scripts/`, are exempt;
+      - `compilerOptions.paths` in a unit's effective `tsconfig.json`;
+      - a feature zone entry whose `exports` target is outside its zone folder (`./src/<zone>/`).
+    - `tests-through-entry-points`: a unit's test code reaches its `src/` only through the files its `exports` name. Test code is `tests/`, `test/`, `__tests__/`, `*.test.*` and `*.spec.*`.
+    - `cowrite-type-confined`: take the `co_writes` activity `<feature>.<method>`.
+      - Only `src/activities/<method-kebab>.ts` imports `src/generated/<method-kebab>-tx.ts`.
+      - That file exports only functions, classes and constants: no types, export lists, re-exports or defaults (checked on its syntax tree).
     - `sql-tag-in-platform-db-only`: only platform-db imports `kysely` at run time.
-    - `no-circular`: cycles of runtime imports; a cycle with a type-only step is allowed.
-    - The rules are cut so that one import breaks one rule where they can be; the fixtures prove each rule alone. Zero modules cruised makes C3 unavailable.
+    - `no-circular`: cycles of runtime imports. `import type` and a type-position `import()` are erased; a cycle that needs them is none.
+  - How C3 reports:
+    - Each import is reported once. The graph walk skips an edge a dependency-cruiser rule already reported.
+    - The fixtures prove each rule alone.
+    - Zero modules cruised makes C3 unavailable.
   - C9: no dev-only unit in runtime dependencies.
   - C10: every protected glob has its own owned line in `.github/CODEOWNERS`, with no owner-less line after it.
 - The registry fields C2 reads: `tables.<table>.owner` (a feature name, or `platform` for platform-appended tables) and `co_writes: { activity, tables, owner }`.

@@ -1,17 +1,17 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { realpathSync } from "node:fs";
 import {
   cruise,
   type ICruiseOptions,
   type ICruiseResult,
   type IForbiddenRuleType,
-  type IReachabilityForbiddenRuleType,
   type IRegularForbiddenRuleType,
   type IViolation,
 } from "dependency-cruiser";
 import { type CharterFrontMatter, validCharters } from "./charter.ts";
-import { dependencySource, type Finding, RULES } from "./checks.ts";
-import { DEPENDENCY_FIELDS, type Unit } from "./workspace.ts";
+import { type Finding, RULES } from "./checks.ts";
+import { checkGraph, edgesOf } from "./import-graph.ts";
+import { checkSources } from "./import-sources.ts";
+import type { Unit } from "./workspace.ts";
 
 /**
  * Check C3: the import rules of the matrix, generated from the charters and run by
@@ -49,6 +49,8 @@ const FIX: Record<ImportRule, string> = {
   "sql-tag-in-platform-db-only":
     "Only platform-db imports kysely at runtime (the sql tag). Use import type, or a platform-db function",
   "no-circular": "Break the cycle",
+  "import-matrix":
+    "Each kind and feature zone imports only what the import matrix allows (see tooling-boundaries' charter). Move the code, or compose the units in a feature or app",
 };
 
 /** Conformance suites inside the ports unit: a `conformance.ts` file or a `conformance/` folder. */
@@ -118,11 +120,12 @@ const FIXTURE_TREES = "^packages/tooling-boundaries/fixtures/";
 /** The dependency-cruiser options every C3 run uses. Nothing is excluded; `node_modules` is only not followed. */
 const OPTIONS: ICruiseOptions = {
   tsPreCompilationDeps: true,
-  doNotFollow: { path: ["node_modules", FIXTURE_TREES] },
+  // Whole path segments only: `node_modules_helper.ts` is code, and followed.
+  doNotFollow: { path: ["(^|/)node_modules/", FIXTURE_TREES] },
   enhancedResolveOptions: {
     exportsFields: ["exports"],
     conditionNames: ["import", "types", "node", "default"],
-    extensions: [".ts", ".mts", ".js", ".mjs", ".json"],
+    extensions: [".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".json"],
   },
 };
 
@@ -138,13 +141,6 @@ export function depcruiseConfig(
   const ofKind = (kind: CharterFrontMatter["kind"]): Charted[] => charted.filter((c) => c.charter.kind === kind);
   const rules: IForbiddenRuleType[] = [];
   const add = (name: string, from: IRegularForbiddenRuleType["from"], to: IRegularForbiddenRuleType["to"]): void => {
-    rules.push({ name, severity: "error", from, to });
-  };
-  const reach = (
-    name: string,
-    from: IReachabilityForbiddenRuleType["from"],
-    to: IReachabilityForbiddenRuleType["to"],
-  ): void => {
     rules.push({ name, severity: "error", from, to });
   };
 
@@ -208,14 +204,14 @@ export function depcruiseConfig(
     { path: "^packages/(feature-[^/]+)/src/workflows/" },
     { path: "^packages/$1/src/activities/" },
   );
-  // Reachability, not direct imports only: a zone may not get there through its unit's
-  // other files (host code importing the control activities, which use the database).
-  reach(
+  // Direct imports here; the files of the feature a zone reaches are held to the same rule
+  // by the graph walk (import-graph.ts).
+  add(
     "host-zone-no-db",
     { path: "^packages/feature-[^/]+/src/activities/host/" },
-    { path: ["^packages/platform-db/", ...pkg("pg"), ...pkg("kysely")], reachable: true },
+    { path: ["^packages/platform-db/", ...pkg("pg"), ...pkg("kysely")] },
   );
-  reach(
+  add(
     "api-zone-no-temporal",
     { path: "^packages/feature-[^/]+/src/api/" },
     {
@@ -225,7 +221,6 @@ export function depcruiseConfig(
         "^node_modules/\\.pnpm/[^/]+/node_modules/@temporalio/",
         "^@temporalio/",
       ],
-      reachable: true,
     },
   );
 
@@ -273,21 +268,9 @@ export function depcruiseConfig(
   }
 
   const unitPath = "^((packages|apps)/[^/]+)/";
-  // Every import a unit makes must resolve, except of the third-party packages it declares
-  // (installed in the repo, not in fixture trees). An alias, a `#` import or a TypeScript
-  // path mapping that only the type checker follows is reported here too.
-  for (const { unit } of charted) {
-    const declared = [...DEPENDENCY_FIELDS, "devDependencies" as const].flatMap((field) =>
-      Object.entries(unit.manifest[field] ?? {}).flatMap(([key, spec]) =>
-        dependencySource(key, spec).from === "registry" ? [`^${esc(key)}(/|$)`] : [],
-      ),
-    );
-    add(
-      `entry-points-only:unresolved:${unit.folder}`,
-      { path: under(unit.dir) },
-      declared.length === 0 ? { couldNotResolve: true } : { couldNotResolve: true, pathNot: declared },
-    );
-  }
+  // Every import must resolve, third-party subpaths included: one that does not is a deep
+  // import past `exports`, an undeclared package, or an alias only the type checker follows.
+  add("entry-points-only:unresolved", { path: unitPath }, { couldNotResolve: true });
   add(
     "entry-points-only:relative",
     { path: unitPath },
@@ -306,12 +289,6 @@ export function depcruiseConfig(
   );
   add("entry-points-only:nested-modules", { path: unitPath }, { path: "^(packages|apps)/[^/]+/(|.*/)node_modules/" });
   add("entry-points-only:fixtures", { path: unitPath, pathNot: FIXTURE_TREES }, { path: FIXTURE_TREES });
-  // createRequire loads modules by a string the import graph never sees.
-  add(
-    "entry-points-only:create-require",
-    { path: ["^packages/(domain|feature|connector|platform)-[^/]+/", "^apps/"] },
-    { path: "^(node:)?module$" },
-  );
 
   for (const { unit } of charted) {
     const entries = targetFiles(unit);
@@ -353,12 +330,9 @@ export function depcruiseConfig(
     },
     { path: pkg("kysely"), dependencyTypesNot: ["type-only"] },
   );
-  // A cycle with a type-only step changes nothing at run time; one of runtime imports does.
-  add(
-    "no-circular",
-    { path: unitPath },
-    { circular: true, dependencyTypesNot: ["type-only"], viaOnly: { dependencyTypesNot: ["type-only"] } },
-  );
+  // no-circular, the matrix cells without a rule of their own, and the zones carried through
+  // a feature's files are checked over the graph (import-graph.ts); loaders, re-exports and
+  // path mappings over the source (import-sources.ts).
 
   return { options: OPTIONS, forbidden: rules };
 }
@@ -371,58 +345,6 @@ function describe(violation: IViolation): string {
     : violation.via !== undefined && violation.via.length > 0
       ? `reaches ${violation.to} through ${violation.via.map((step) => step.name).join(" → ")}`
       : `imports ${violation.to}`;
-}
-
-/** The folder each feature zone's files live in: the zone rules match these paths. */
-const ZONE_FOLDERS: Readonly<Record<string, string>> = {
-  "./workflows": "./src/workflows/",
-  "./activities": "./src/activities/",
-  "./activities/host": "./src/activities/host/",
-  "./api": "./src/api/",
-};
-
-/**
- * The checks dependency-cruiser cannot make: a feature's zone entries point into their
- * zone's folder (or a zone rule would never see the code), and the co-write activity's file
- * does not pass its transaction type on (or any file could reach it through that one).
- */
-function checkSources(
-  root: string,
-  units: readonly Unit[],
-  charters: ReadonlyMap<string, CharterFrontMatter>,
-): Finding[] {
-  const findings: Finding[] = [];
-  for (const unit of units) {
-    if (charters.get(unit.dir)?.kind !== "feature") continue;
-    for (const [key, targets] of Object.entries(unit.manifest.exportTargets ?? {})) {
-      const folder = ZONE_FOLDERS[key];
-      const outside = targets.filter((t) => folder === undefined || !t.startsWith(folder) || t.includes(".."));
-      for (const target of outside)
-        findings.push({
-          check: "C3",
-          rule: "entry-points-only",
-          file: `${unit.dir}/package.json`,
-          detail: `exports "${key}" as ${target}, outside ${folder ?? "any zone folder"}. Point each zone entry into its zone's folder, so the zone rules see its code`,
-        });
-    }
-  }
-  for (const charter of charters.values()) {
-    const coWrite = charter.kind === "feature" ? charter.tables?.co_writes : undefined;
-    if (coWrite === undefined || coWrite === "none") continue;
-    const [feature, method] = coWrite.activity.split(".");
-    if (feature === undefined || method === undefined) continue;
-    const path = `packages/feature-${feature}/src/activities/${kebab(method)}.ts`;
-    if (!existsSync(join(root, path))) continue;
-    // Only plain declarations may be exported: no types, no re-exports, no export lists.
-    if (/^\s*export\s+(type\b|interface\b|\*|\{|default\s+\w+\s*;)/m.test(readFileSync(join(root, path), "utf8")))
-      findings.push({
-        check: "C3",
-        rule: "cowrite-type-confined",
-        file: path,
-        detail: `exports a type, a list or a re-export, which could pass the co-write transaction type on. ${FIX["cowrite-type-confined"]}; export only the activity`,
-      });
-  }
-  return findings;
 }
 
 /** C3: cruises every unit folder with the rules the charters give. Zero modules cruised means it could not run. */
@@ -449,7 +371,11 @@ export async function checkImports(root: string, units: readonly Unit[]): Promis
     if (!isImportRule(name)) throw new Error(`dependency-cruiser reported an unknown rule ${violation.rule.name}`);
     return { check: "C3", rule: name, file: violation.from, detail: `${describe(violation)}. ${FIX[name]}` };
   });
-  return [...imports, ...checkSources(root, units, charters)];
+  const reported = new Set(output.summary.violations.map((v) => `${v.from}\0${v.to}`));
+  const entries = (unit: Unit): RegExp[] => targetFiles(unit).map((pattern) => new RegExp(pattern));
+  const graph = checkGraph({ units, charters, edges: edgesOf(output), reported, entries });
+  const files = output.modules.map((module) => module.source);
+  return [...imports, ...graph, ...checkSources({ root, units, charters, files })];
 }
 
 function isCruiseResult(value: unknown): value is ICruiseResult {

@@ -104,10 +104,31 @@ function regenerate(root: string, overlay: string, removed: readonly string[]): 
 const PACKAGE_NAME = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
 
 /**
- * Links each unit's workspace dependencies into its `node_modules`, as `pnpm install`
- * does, so imports in a fixture tree resolve the way they do in the repo: through
- * `exports`, and only for declared dependencies. The links are made here, inside the
- * temporary tree; fixture sources may hold none.
+ * A registry package as a stub in pnpm's store layout (`node_modules/.pnpm/<name>@stub/...`):
+ * only its root entry, so an import of it resolves and an import of a subpath does not.
+ */
+function stubPackage(root: string, name: string): string {
+  const dir = `node_modules/.pnpm/${name.replace("/", "+")}@stub/node_modules/${name}`;
+  const path = join(root, dir);
+  if (existsSync(path)) return dir;
+  mkdirSync(path, { recursive: true });
+  const manifest = {
+    name,
+    version: "0.0.0",
+    type: "module",
+    exports: { ".": { types: "./index.d.ts", default: "./index.js" } },
+  };
+  writeFileSync(join(path, "package.json"), `${JSON.stringify(manifest)}\n`);
+  writeFileSync(join(path, "index.js"), "export {};\n");
+  writeFileSync(join(path, "index.d.ts"), "export {};\n");
+  return dir;
+}
+
+/**
+ * Links each unit's dependencies into its `node_modules`, as `pnpm install` does, so
+ * imports in a fixture tree resolve the way they do in the repo: through `exports`, and
+ * only for declared dependencies. Workspace ones link to their unit, registry ones to a
+ * stub. The links are made here, inside the temporary tree; fixture sources may hold none.
  */
 export function linkWorkspace(root: string): void {
   const units = discover(root);
@@ -120,12 +141,15 @@ export function linkWorkspace(root: string): void {
     for (const field of [...DEPENDENCY_FIELDS, "devDependencies"] as const) {
       for (const [key, spec] of Object.entries(unit.manifest[field] ?? {})) {
         const from = resolve(root, unit.dir);
-        const target = dependencyUnit(dependencySource(key, spec), from, byName, byPath);
-        if (target === undefined || !PACKAGE_NAME.test(key)) continue;
+        if (!PACKAGE_NAME.test(key)) continue;
+        const source = dependencySource(key, spec);
         const link = join(from, "node_modules", key);
         if (existsSync(link)) continue;
+        const target =
+          source.from === "registry" ? stubPackage(root, key) : dependencyUnit(source, from, byName, byPath)?.dir;
+        if (target === undefined) continue;
         mkdirSync(dirname(link), { recursive: true });
-        symlinkSync(relative(dirname(link), resolve(root, target.dir)), link, "dir");
+        symlinkSync(relative(dirname(link), resolve(root, target)), link, "dir");
       }
     }
   }

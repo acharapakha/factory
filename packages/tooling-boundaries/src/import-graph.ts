@@ -1,0 +1,335 @@
+import type { ICruiseResult } from "dependency-cruiser";
+import type { CharterFrontMatter } from "./charter.ts";
+import type { Finding, Rule } from "./checks.ts";
+import type { Unit } from "./workspace.ts";
+
+/**
+ * The part of C3 that walks the import graph dependency-cruiser built, for what its
+ * per-edge rules cannot say: the import matrix per kind and per feature zone, carried
+ * through a feature's own files to every file a zone reaches; cross-unit imports that do
+ * not go through the target's package name and entry files; and cycles of runtime imports.
+ */
+
+/** One import, as dependency-cruiser resolved it. */
+export interface Edge {
+  readonly from: string;
+  /** The resolved path, or the specifier when it could not be resolved. */
+  readonly to: string;
+  readonly specifier: string;
+  readonly types: readonly string[];
+  readonly unresolved: boolean;
+  readonly core: boolean;
+}
+
+export function edgesOf(result: ICruiseResult): Edge[] {
+  return result.modules.flatMap((module) =>
+    module.dependencies.map((d) => ({
+      from: module.source,
+      to: d.resolved,
+      specifier: d.module,
+      types: d.dependencyTypes,
+      unresolved: d.couldNotResolve,
+      core: d.coreModule,
+    })),
+  );
+}
+
+/** Erased at compile time: `import type`, and `import("x").T` in a type. */
+const ERASED: ReadonlySet<string> = new Set(["type-only", "type-import"]);
+const erased = (edge: Edge): boolean => edge.types.some((type) => ERASED.has(type));
+
+type Zone = "workflows" | "activities" | "host" | "api";
+const ZONES: readonly Zone[] = ["workflows", "activities", "host", "api"];
+/** Zone folders, most specific first. */
+const ZONE_DIRS: readonly (readonly [Zone, string])[] = [
+  ["host", "src/activities/host/"],
+  ["activities", "src/activities/"],
+  ["workflows", "src/workflows/"],
+  ["api", "src/api/"],
+];
+const ZONE_FIELD = { workflows: "workflow", activities: "activities", host: "host_activities", api: "api" } as const;
+
+/** Test code anywhere in a unit: a tests folder or a test file. */
+const TEST = /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[cm]?[jt]sx?$/;
+
+/** The package a third-party edge reaches, from its resolved path; undefined for anything else. */
+function thirdParty(edge: Edge): string | undefined {
+  if (edge.core || edge.unresolved) return undefined;
+  return /^node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?((?:@[^/]+\/)?[^/]+)/.exec(edge.to)?.[1];
+}
+
+interface Charted {
+  readonly unit: Unit;
+  readonly charter: CharterFrontMatter;
+}
+
+/** Where an importing file stands in the matrix. */
+interface Position {
+  readonly from: Charted;
+  /** The zones that reach this file (a feature's); every zone when none does. */
+  readonly zones: readonly Zone[];
+  readonly test: boolean;
+}
+
+/** The rule a forbidden edge breaks, or undefined when the matrix allows it. */
+function verdict(position: Position, to: Charted | undefined, pkg: string | undefined): Rule | undefined {
+  const { from, zones, test } = position;
+  if (to?.unit === from.unit) return undefined;
+  const kind = from.charter.kind;
+  if (kind === "tooling" || kind === "testkit") return to?.charter.kind === "app" ? "import-matrix" : undefined;
+  if (to === undefined) {
+    // Third-party: C2 holds them to what the charter declares; here only Temporal is placed.
+    if (pkg === undefined || !pkg.startsWith("@temporalio/") || test) return undefined;
+    if (kind === "app" && from.charter.bin === undefined) return undefined;
+    if (kind === "platform" && from.unit.folder === "platform-temporal") return undefined;
+    if (kind !== "feature") return "import-matrix";
+    const rules = zones.map((zone): Rule | undefined => {
+      if (zone === "workflows") return pkg === "@temporalio/workflow" ? undefined : "workflow-zone-pure";
+      if (zone === "api") return "api-zone-no-temporal";
+      return pkg === "@temporalio/activity" ? undefined : "import-matrix";
+    });
+    return pick(rules, zones === ZONES);
+  }
+  const target = to.charter.kind;
+  if (target === "testkit" || target === "tooling") return test ? undefined : "import-matrix";
+  const folder = to.unit.folder;
+  switch (kind) {
+    case "kernel":
+    case "pack":
+      return "import-matrix";
+    case "contracts":
+      return target === "kernel" ? undefined : "import-matrix";
+    case "domain":
+      return target === "kernel" || target === "contracts" ? undefined : "import-matrix";
+    case "ports":
+      return target === "kernel" || target === "contracts" ? undefined : "import-matrix";
+    case "connector":
+      return ["kernel", "contracts", "ports"].includes(target) ||
+        (target === "platform" && folder !== "platform-temporal")
+        ? undefined
+        : "import-matrix";
+    case "platform":
+      return ["kernel", "contracts", "platform"].includes(target) ? undefined : "import-matrix";
+    case "app":
+      // A client's allowlist is client-contracts-only; a server app's domain and port
+      // imports have rules of their own.
+      if (from.charter.bin !== undefined) return undefined;
+      return target === "app" ? "import-matrix" : undefined;
+    case "feature": {
+      const rules = zones.map((zone) => zoneVerdict(zone, from.charter, to));
+      return pick(rules, position.zones === ZONES);
+    }
+  }
+  return "import-matrix";
+}
+
+/** Reached by one zone, a file breaks the first rule a zone gives; reached by none, only what every zone forbids. */
+function pick(rules: readonly (Rule | undefined)[], unreached: boolean): Rule | undefined {
+  if (unreached) return rules.every((rule) => rule !== undefined) ? "import-matrix" : undefined;
+  return rules.find((rule) => rule !== undefined);
+}
+
+function zoneVerdict(zone: Zone, charter: CharterFrontMatter, to: Charted): Rule | undefined {
+  const field = charter[ZONE_FIELD[zone]];
+  const declared = field === undefined || field === "none" ? [] : (field.imports ?? []);
+  const target = to.charter.kind;
+  const folder = to.unit.folder;
+  if (target === "kernel" || target === "contracts") return undefined;
+  if (target === "domain") {
+    if (declared.includes(folder)) return undefined;
+    return zone === "workflows" ? "workflow-zone-pure" : "import-matrix";
+  }
+  switch (zone) {
+    case "workflows":
+      return "workflow-zone-pure";
+    case "activities":
+      return target === "ports" || target === "platform" ? undefined : "import-matrix";
+    case "host":
+      if (target === "ports" || folder === "platform-otel" || folder === "platform-scan") return undefined;
+      return folder === "platform-db" ? "host-zone-no-db" : "import-matrix";
+    case "api":
+      if (target === "ports" || (target === "platform" && folder !== "platform-temporal")) return undefined;
+      return folder === "platform-temporal" ? "api-zone-no-temporal" : "import-matrix";
+  }
+}
+
+const FIX: Partial<Record<Rule, string>> = {
+  "import-matrix":
+    "Each kind and feature zone imports only what the import matrix allows (see tooling-boundaries' charter). Move the code, or compose the units in a feature or app",
+  "workflow-zone-pure":
+    "A workflow zone, and every file of its feature it reaches, imports only kernel, contracts, its declared domains and @temporalio/workflow",
+  "host-zone-no-db": "Host activities, and every file of their feature they reach, never reach the database",
+  "api-zone-no-temporal": "An api zone, and every file of its feature it reaches, never drives Temporal",
+  "entry-points-only":
+    "Import another unit only by its package name and an exported entry, after declaring it in the charter and package.json",
+  "no-circular": "Break the cycle: move the shared part into one of the files, or make one import type-only",
+};
+
+interface GraphContext {
+  readonly units: readonly Unit[];
+  readonly charters: ReadonlyMap<string, CharterFrontMatter>;
+  readonly edges: readonly Edge[];
+  /** `from\0to` of every edge the dependency-cruiser rules already reported: never reported twice. */
+  readonly reported: ReadonlySet<string>;
+  /** Each unit's entry files, as path patterns. */
+  readonly entries: (unit: Unit) => readonly RegExp[];
+}
+
+export function checkGraph({ units, charters, edges, reported, entries }: GraphContext): Finding[] {
+  const findings: Finding[] = [];
+  const charted = units.flatMap((unit): Charted[] => {
+    const charter = charters.get(unit.dir);
+    return charter === undefined ? [] : [{ unit, charter }];
+  });
+  const unitOf = (path: string): Charted | undefined => charted.find((c) => path.startsWith(`${c.unit.dir}/`));
+  const key = (edge: Edge): string => `${edge.from}\0${edge.to}`;
+  const fresh = edges.filter((edge) => !reported.has(key(edge)));
+
+  // Zones: from each zone folder, through the feature's own files.
+  const zonesOf = new Map<string, Set<Zone>>();
+  for (const { unit, charter } of charted) {
+    if (charter.kind !== "feature") continue;
+    const queue: [string, Zone][] = [];
+    const files = new Set(edges.filter((e) => e.from.startsWith(`${unit.dir}/`)).map((e) => e.from));
+    for (const file of files) {
+      const rest = file.slice(unit.dir.length + 1);
+      const zone = ZONE_DIRS.find(([, dir]) => rest.startsWith(dir))?.[0];
+      if (zone !== undefined) queue.push([file, zone]);
+    }
+    while (queue.length > 0) {
+      const [file, zone] = queue.pop() ?? ["", "api"];
+      const zones = zonesOf.get(file) ?? new Set<Zone>();
+      if (zones.has(zone)) continue;
+      zones.add(zone);
+      zonesOf.set(file, zones);
+      for (const edge of fresh)
+        if (edge.from === file && !edge.unresolved && edge.to.startsWith(`${unit.dir}/`)) queue.push([edge.to, zone]);
+    }
+  }
+
+  for (const edge of fresh) {
+    const from = unitOf(edge.from);
+    if (from === undefined || edge.unresolved || edge.core) continue;
+    const to = unitOf(edge.to);
+    const pkg = to === undefined ? thirdParty(edge) : undefined;
+    if (to === undefined && pkg === undefined) continue; // outside every unit: the entry-point rules report it
+    const reached = [...(zonesOf.get(edge.from) ?? [])];
+    const position: Position = {
+      from,
+      zones: reached.length === 0 ? ZONES : ZONES.filter((zone) => reached.includes(zone)),
+      test: TEST.test(edge.from.slice(from.unit.dir.length + 1)),
+    };
+    const rule = verdict(position, to, pkg);
+    if (rule !== undefined) {
+      findings.push({ check: "C3", rule, file: edge.from, detail: `imports ${edge.to}. ${FIX[rule] ?? ""}` });
+      continue;
+    }
+    // Into another unit: by its package name, to one of its entry files. A relative path is
+    // already reported by the dependency-cruiser rules.
+    if (to !== undefined && to.unit !== from.unit && !/^[./]/.test(edge.specifier)) {
+      const name = to.unit.manifest.name;
+      const byName = name !== undefined && (edge.specifier === name || edge.specifier.startsWith(`${name}/`));
+      if (!byName || !entries(to.unit).some((entry) => entry.test(edge.to)))
+        findings.push({
+          check: "C3",
+          rule: "entry-points-only",
+          file: edge.from,
+          detail: `imports ${edge.to} as "${edge.specifier}". ${FIX["entry-points-only"]}`,
+        });
+    }
+  }
+
+  findings.push(...runtimeCycles(edges, (path) => unitOf(path) !== undefined));
+  return findings;
+}
+
+/** Cycles of runtime imports only: an erased step breaks a cycle, a mixed cycle hides no runtime one. */
+function runtimeCycles(edges: readonly Edge[], inUnit: (path: string) => boolean): Finding[] {
+  const next = new Map<string, string[]>();
+  for (const edge of edges) {
+    if (edge.unresolved || edge.core || erased(edge) || !inUnit(edge.from) || !inUnit(edge.to)) continue;
+    next.set(edge.from, [...(next.get(edge.from) ?? []), edge.to]);
+  }
+  // Tarjan's strongly connected components, iterative.
+  const index = new Map<string, number>();
+  const low = new Map<string, number>();
+  const stack: string[] = [];
+  const onStack = new Set<string>();
+  const components: string[][] = [];
+  let counter = 0;
+  for (const start of [...next.keys()].sort()) {
+    if (index.has(start)) continue;
+    const work: [string, number][] = [[start, 0]];
+    while (work.length > 0) {
+      const top = work[work.length - 1];
+      if (top === undefined) break;
+      const [node, i] = top;
+      if (i === 0) {
+        index.set(node, counter);
+        low.set(node, counter);
+        counter++;
+        stack.push(node);
+        onStack.add(node);
+      }
+      const targets = next.get(node) ?? [];
+      if (i < targets.length) {
+        top[1] = i + 1;
+        const target = targets[i] ?? "";
+        if (!index.has(target)) work.push([target, 0]);
+        else if (onStack.has(target)) low.set(node, Math.min(low.get(node) ?? 0, index.get(target) ?? 0));
+        continue;
+      }
+      work.pop();
+      const parent = work[work.length - 1];
+      if (parent !== undefined) low.set(parent[0], Math.min(low.get(parent[0]) ?? 0, low.get(node) ?? 0));
+      if (low.get(node) === index.get(node)) {
+        const component: string[] = [];
+        let member: string | undefined;
+        do {
+          member = stack.pop();
+          if (member === undefined) break;
+          onStack.delete(member);
+          component.push(member);
+        } while (member !== node);
+        const selfLoop = component.length === 1 && (next.get(node) ?? []).includes(node);
+        if (component.length > 1 || selfLoop) components.push(component.sort());
+      }
+    }
+  }
+  return components.map((component) => {
+    const first = component[0] ?? "";
+    const members = new Set(component);
+    // The shortest way back to the first file, inside the component.
+    const previous = new Map<string, string>();
+    const queue = [first];
+    let found = false;
+    while (queue.length > 0 && !found) {
+      const node = queue.shift() ?? "";
+      for (const target of next.get(node) ?? []) {
+        if (!members.has(target)) continue;
+        if (target === first) {
+          previous.set(first, node);
+          found = true;
+          break;
+        }
+        if (!previous.has(target)) {
+          previous.set(target, node);
+          queue.push(target);
+        }
+      }
+    }
+    const path: string[] = [first];
+    let at = previous.get(first);
+    while (at !== undefined && at !== first) {
+      path.unshift(at);
+      at = previous.get(at);
+    }
+    path.unshift(first);
+    return {
+      check: "C3",
+      rule: "no-circular",
+      file: first,
+      detail: `is in a cycle of runtime imports: ${path.join(" → ")}. ${FIX["no-circular"]}`,
+    };
+  });
+}

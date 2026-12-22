@@ -8,11 +8,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import formats from "../src/formats.ts";
 import * as contracts from "../src/index.ts";
 import {
   type BootstrapProblem,
   decodeProblemCore,
+  formats,
   HTTP_STATUS,
   type Problem,
   problemType,

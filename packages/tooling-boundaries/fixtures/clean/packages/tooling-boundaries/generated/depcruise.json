@@ -4,7 +4,7 @@
     "tsPreCompilationDeps": true,
     "doNotFollow": {
       "path": [
-        "node_modules",
+        "(^|/)node_modules/",
         "^packages/tooling-boundaries/fixtures/"
       ]
     },
@@ -21,8 +21,12 @@
       "extensions": [
         ".ts",
         ".mts",
+        ".cts",
+        ".tsx",
         ".js",
         ".mjs",
+        ".cjs",
+        ".jsx",
         ".json"
       ]
     }
@@ -158,8 +162,7 @@
           "^node_modules/kysely(/|$)",
           "^node_modules/\\.pnpm/[^/]+/node_modules/kysely(/|$)",
           "^kysely(/|$)"
-        ],
-        "reachable": true
+        ]
       }
     },
     {
@@ -174,8 +177,7 @@
           "^node_modules/@temporalio/",
           "^node_modules/\\.pnpm/[^/]+/node_modules/@temporalio/",
           "^@temporalio/"
-        ],
-        "reachable": true
+        ]
       }
     },
     {
@@ -210,80 +212,10 @@
       }
     },
     {
-      "name": "entry-points-only:unresolved:api",
+      "name": "entry-points-only:unresolved",
       "severity": "error",
       "from": {
-        "path": "^apps/api/"
-      },
-      "to": {
-        "couldNotResolve": true
-      }
-    },
-    {
-      "name": "entry-points-only:unresolved:domain-alpha",
-      "severity": "error",
-      "from": {
-        "path": "^packages/domain-alpha/"
-      },
-      "to": {
-        "couldNotResolve": true
-      }
-    },
-    {
-      "name": "entry-points-only:unresolved:feature-messaging",
-      "severity": "error",
-      "from": {
-        "path": "^packages/feature-messaging/"
-      },
-      "to": {
-        "couldNotResolve": true
-      }
-    },
-    {
-      "name": "entry-points-only:unresolved:feature-pipeline",
-      "severity": "error",
-      "from": {
-        "path": "^packages/feature-pipeline/"
-      },
-      "to": {
-        "couldNotResolve": true
-      }
-    },
-    {
-      "name": "entry-points-only:unresolved:feature-session",
-      "severity": "error",
-      "from": {
-        "path": "^packages/feature-session/"
-      },
-      "to": {
-        "couldNotResolve": true
-      }
-    },
-    {
-      "name": "entry-points-only:unresolved:kernel",
-      "severity": "error",
-      "from": {
-        "path": "^packages/kernel/"
-      },
-      "to": {
-        "couldNotResolve": true
-      }
-    },
-    {
-      "name": "entry-points-only:unresolved:platform-db",
-      "severity": "error",
-      "from": {
-        "path": "^packages/platform-db/"
-      },
-      "to": {
-        "couldNotResolve": true
-      }
-    },
-    {
-      "name": "entry-points-only:unresolved:testkit",
-      "severity": "error",
-      "from": {
-        "path": "^packages/testkit/"
+        "path": "^((packages|apps)/[^/]+)/"
       },
       "to": {
         "couldNotResolve": true
@@ -339,19 +271,6 @@
       },
       "to": {
         "path": "^packages/tooling-boundaries/fixtures/"
-      }
-    },
-    {
-      "name": "entry-points-only:create-require",
-      "severity": "error",
-      "from": {
-        "path": [
-          "^packages/(domain|feature|connector|platform)-[^/]+/",
-          "^apps/"
-        ]
-      },
-      "to": {
-        "path": "^(node:)?module$"
       }
     },
     {
@@ -508,24 +427,6 @@
         "dependencyTypesNot": [
           "type-only"
         ]
-      }
-    },
-    {
-      "name": "no-circular",
-      "severity": "error",
-      "from": {
-        "path": "^((packages|apps)/[^/]+)/"
-      },
-      "to": {
-        "circular": true,
-        "dependencyTypesNot": [
-          "type-only"
-        ],
-        "viaOnly": {
-          "dependencyTypesNot": [
-            "type-only"
-          ]
-        }
       }
     }
   ]
