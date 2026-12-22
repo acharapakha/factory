@@ -780,7 +780,7 @@ test("merge-step-bound requires merge revisions and matching base_precondition a
     ["merge-step-bound"],
   );
 
-  // Merge step recognition uses the closed action set ("merge", "vcs.pull_request.merge"), never stepId.
+  // A merge step is recognised by its action, whatever connector names it, never by its stepId.
   const shortMergeMissingBinding = {
     ...GATE_STEP,
     stepId: "step-3",
@@ -813,7 +813,7 @@ test("merge-step-bound requires merge revisions and matching base_precondition a
     conditions: [],
   };
   assert.deepEqual(checkRules({ ...GATE_APPROVAL_SCOPE, steps: [pushNamedMerge] }), []);
-  // An action outside the closed set (e.g. custom.merge) is NOT treated as a merge step.
+  // An unknown connector's merge must not slip past the binding check.
   const customMergeAction = {
     ...GATE_STEP,
     stepId: "step-3",
@@ -821,7 +821,9 @@ test("merge-step-bound requires merge revisions and matching base_precondition a
     targetRef: { system: "vcs", object: "example-org/example-repo#42" },
     conditions: [],
   };
-  assert.deepEqual(checkRules({ ...GATE_APPROVAL_SCOPE, steps: [customMergeAction] }), []);
+  assert.ok(
+    checkRules({ ...GATE_APPROVAL_SCOPE, steps: [customMergeAction] }).some((v) => v.rule === "merge-step-bound"),
+  );
 
   // Every ship step in a gate ApprovalScope must carry a present, common artifactRevision.
   const pushWithSameHead = {

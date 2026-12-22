@@ -43,7 +43,6 @@ const PASSING_ANSWERS: Readonly<Record<(typeof REQUIRED_QUESTIONS)[number], Read
 };
 
 const SUPPORTED_GATE_KINDS: ReadonlySet<string> = new Set(["ship"]);
-const MERGE_ACTIONS: ReadonlySet<string> = new Set(["merge", "vcs.pull_request.merge"]);
 
 /** A ship gate input or assessment names both its itemId and traversalId in scope. */
 function gateScope(node: Node, path: string): Violation[] {
@@ -406,7 +405,8 @@ export function checkAcceptedRevisionLabels(
 }
 
 function isMergeStep(step: Node): boolean {
-  return typeof step.action === "string" && MERGE_ACTIONS.has(step.action);
+  // Actions are open strings, so any connector's merge counts, not a fixed list.
+  return typeof step.action === "string" && /(^|[._])merge$/.test(step.action);
 }
 
 function checkMergeStep(step: Node, path: string): Violation[] {
