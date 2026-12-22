@@ -1,0 +1,10 @@
+{
+  "value": {
+    "ref": {
+      "kind": "ledger_entry",
+      "id": "ev-1"
+    },
+    "itemId": "item-1"
+  },
+  "rejectedBy": "evidence-read-mode"
+}

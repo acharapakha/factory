@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:tools:LeaseForceReleaseInput:1
+title: LeaseForceReleaseInput
+description: >-
+  Input to the human-only lease_force_release MCP tool: move a quarantined lease into resetting with a fresh
+  generation and verified reset.
+type: object
+additionalProperties: false
+required: [leaseId, leaseGeneration, reason]
+properties:
+  leaseId: { $ref: "urn:factory:common:Id:1" }
+  leaseGeneration: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  reason: { type: string, minLength: 1, maxLength: 512 }

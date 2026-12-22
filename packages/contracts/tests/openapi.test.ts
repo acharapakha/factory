@@ -5,6 +5,9 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { parse } from "yaml";
+import type { ToolCatalogueEntry } from "../generated/index.ts";
+import type { Operation } from "../scripts/http.ts";
 
 const PACKAGE = resolve(import.meta.dirname, "..");
 const CLI = join(PACKAGE, "scripts", "cli.ts");
@@ -74,7 +77,7 @@ test("a resolved input cannot give the caller authority", () => {
 test("the gate reports each missing schema and only ready operations are published", () => {
   const r = spawnSync(process.execPath, [CLI, "check", "--only", "http"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(rows.length, 33);
+  assert.equal(rows.length, 41);
   const pending = rows.filter((row) => row.includes("pending: true"));
   assert.equal(pending.length, 28);
   for (const row of pending) {
@@ -88,7 +91,21 @@ test("the gate reports each missing schema and only ready operations are publish
   for (const [doc, paths] of [
     [
       pub,
-      ["/versions", ...["work/{id}/context", "work/{id}/spend", "commands/{commandId}"].map((p) => `${project}/${p}`)],
+      [
+        "/versions",
+        ...[
+          "work/{id}/context",
+          "work/{id}/spend",
+          "commands/{commandId}",
+          "resources",
+          "resources/{resourceId}/retire",
+          "leases",
+          "leases/queue/{requestId}",
+          "leases/{leaseId}/renew",
+          "leases/{leaseId}/release",
+          "leases/{leaseId}/force-release",
+        ].map((p) => `${project}/${p}`),
+      ],
     ],
     [instance, ["/v1/instance/commands/{commandId}"]],
   ] as const) {
@@ -135,6 +152,49 @@ test("leases and messaging report stale attempts", () => {
     assert.ok(rows.find((row) => row.startsWith(name))?.includes("attempt_superseded"), name);
 });
 
+test("lease and resource operations share tool contracts and keep privileged commands human-only", () => {
+  const { operations: declarations } = parse(operations) as { operations: Operation[] };
+  const { tools } = parse(readFileSync(join(PACKAGE, "mcp/tools.yaml"), "utf8")) as {
+    tools: ToolCatalogueEntry[];
+  };
+  const pairs = [
+    ["RegisterResource", "resource_register", "resource_administrator", "administrator"],
+    ["RetireResource", "resource_retire", "resource_administrator", "administrator"],
+    ["AcquireLease", "lease_acquire", "run_gateway", "run"],
+    ["ListLeases", "lease_list", "run_gateway", "run"],
+    ["GetLeaseQueuePosition", "lease_queue_position", "requesting_run", "run"],
+    ["RenewLease", "lease_renew", "holding_run", "run"],
+    ["ReleaseLease", "lease_release", "holding_run", "run"],
+    ["ForceReleaseLease", "lease_force_release", "human_owner", "human"],
+  ] as const;
+  // People follow these two over HTTP. The matching tools stay for runs only.
+  const people: Readonly<Record<string, string[]>> = {
+    ListLeases: ["reader", "run_gateway"],
+    GetLeaseQueuePosition: ["requesting_run", "resource_administrator"],
+  };
+  const httpOnly = ["unauthenticated", "invalid_request", "unsupported_version", "client_too_old"];
+  for (const [operationId, name, actor, audience] of pairs) {
+    const operation = declarations.find((entry) => entry.operationId === operationId);
+    const tool = tools.find((entry) => entry.name === name);
+    assert.ok(operation && tool, operationId);
+    assert.equal(operation.pending, undefined, operationId);
+    assert.deepEqual(operation.actors, people[operationId] ?? [actor], operationId);
+    assert.equal(tool.audience, audience, name);
+    assert.deepEqual(tool.actors, [audience === "run" ? "run" : "human"], name);
+    assert.equal(operation.inputSchemaId, tool.inputSchemaId, operationId);
+    assert.equal(operation.resultSchemaId ?? operation.outputSchemaId, tool.outputSchemaId, operationId);
+    assert.deepEqual([operation.idempotency], tool.idempotency, operationId);
+    assert.deepEqual(
+      operation.problems.filter((code) => !httpOnly.includes(code)).sort(),
+      [...tool.failures].sort(),
+      operationId,
+    );
+  }
+  assert.deepEqual(declarations.find((entry) => entry.operationId === "ExtendVerificationHold")?.actors, [
+    "human_owner",
+  ]);
+});
+
 test("a read cannot publish an unrelated result", () => {
   const pending = "urn:factory:work:WorkStatus:1\n    pending: true";
   for (const shape of ["common:Id", "work:ItemLink", "work:LinkedOutcome"])
@@ -161,7 +221,8 @@ test("the client cannot become a thenable or replace its polling method", () => 
 function generated(text: string, exercise: string) {
   const dir = mkdtempSync(join(tmpdir(), "contracts-sdk-"));
   try {
-    for (const part of ["schemas", "settings", "http", "src"])
+    // The SDK's cross-field rules import the schema registry emitted with the Temporal declarations.
+    for (const part of ["schemas", "settings", "http", "temporal", "src"])
       cpSync(join(PACKAGE, part), join(dir, part), { recursive: true });
     symlinkSync(join(PACKAGE, "node_modules"), join(dir, "node_modules"), "dir");
     writeFileSync(join(dir, FILE), text);
@@ -225,7 +286,7 @@ test("a newly served item read must match its path even without a query", () => 
   );
 });
 
-// Why: the real writes are pending. Exercise a ready row with a known payload so a command can
+// Why: exercise a ready work row with a known payload so a command can
 // never bypass the closed envelope or turn acceptance into a synchronous result.
 test("a resolved write publishes the command and validates it before sending", () => {
   const payload = "urn:factory:common:Id:1";
@@ -250,4 +311,62 @@ test("a resolved write publishes the command and validates it before sending", (
   );
   assert.match(doc, /"202":/);
   assert.match(doc, /"\$ref": "#\/components\/schemas\/CommandOfId_v1"/);
+});
+
+test("lease reads publish and validate the shared path and query inputs", () => {
+  const doc = generated(
+    operations,
+    `
+      let calls=0;
+      globalThis.fetch=async (url, init)=>{
+        calls++;
+        assert.equal(init.method, "GET");
+        assert.equal(init.body, undefined);
+        const path=new URL(url);
+        if(path.pathname.endsWith("/queue/req-1")) {
+          return Response.json({requestId:calls===1?"req-1":"other",status:"queued",position:1,resourceIds:["res-1"]});
+        }
+        assert.equal(path.pathname,"/v1/projects/proj-1/leases");
+        assert.equal(path.searchParams.get("limit"),"2");
+        assert.equal(path.searchParams.get("cursor"),"a+b&c");
+        return Response.json({items:[]});
+      };
+      assert.equal((await client.getLeaseQueuePosition("req-1")).requestId,"req-1");
+      await assert.rejects(client.getLeaseQueuePosition("req-1"),/Invalid response target/);
+      await assert.rejects(client.listLeases({limit:201}),/Invalid request/);
+      await assert.rejects(client.listLeases({projectId:"foreign"}),/Invalid request/);
+      assert.deepEqual(await client.listLeases({limit:2,cursor:"a+b&c"}),{items:[]});
+      assert.equal(calls,3);
+    `,
+  );
+  assert.match(doc, /LeaseQueuePositionInput_v1\/properties\/requestId/);
+  assert.match(doc, /LeaseListInput_v1\/properties\/cursor/);
+});
+
+test("resource commands bind duplicated IDs and applied receipts to the declared result", () => {
+  const doc = generated(
+    operations,
+    `
+      const schemaId="urn:factory:tools:ResourceRetireInput:1";
+      const body={commandId:"cmd-1",schemaId,payload:{commandId:"cmd-1",resourceId:"res-1",reason:"unused"}};
+      let calls=0;
+      globalThis.fetch=async (url,init)=>{
+        calls++;
+        assert.equal(url,"https://factory.example/v1/projects/proj-1/resources/res-1/retire");
+        assert.deepEqual(JSON.parse(init.body),body);
+        return Response.json({
+          ...fixture.value,originalSchemaId:schemaId,operationName:"RetireResource",disposition:"applied",
+          resultingRef:{projectId:"proj-1",kind:"resource",id:"res-1",provenanceRef:"prov-1",
+            schemaId:calls===1?"urn:factory:tools:ResourceStatus:1":"urn:factory:common:Id:1",
+            labels:{untrusted:false,sensitive:false,uSources:[],sSources:[]}}
+        }, {status:202});
+      };
+      await assert.rejects(client.retireResource("other",body),/Invalid request/);
+      await assert.rejects(client.retireResource("res-1",{...body,commandId:"other"}),/Invalid request/);
+      assert.equal(calls,0);
+      assert.equal((await client.retireResource("res-1",body)).disposition,"applied");
+      await assert.rejects(client.retireResource("res-1",body),/Invalid response target/);
+    `,
+  );
+  assert.match(doc, /"x-factory-result": \{\s*"\$ref": "#\/components\/schemas\/ResourceStatus_v1"/);
 });

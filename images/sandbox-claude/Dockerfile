@@ -16,5 +16,8 @@ COPY harness/ /etc/factory/harness/
 # the settings turn every hook off. The wrapper loads no other settings file.
 COPY managed/managed-mcp.json managed/managed-settings.json /etc/claude-code/
 COPY --chmod=0755 claude /usr/local/bin/claude
+RUN mv /usr/local/bin/sandbox-entry /usr/local/bin/sandbox-rewrite \
+ && ln -s claude /usr/local/bin/sandbox-entry
+CMD ["claude"]
 ENV DISABLE_AUTOUPDATER=1
 USER 10001:10001

@@ -62,7 +62,6 @@ tools:
     effects: []
     failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
   - name: get_work_context
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:GetWorkContextInput:1
     outputSchemaId: urn:factory:evidence:WorkContext:1
@@ -76,7 +75,6 @@ tools:
     effects: []
     failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE]
   - name: evidence_read
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:EvidenceReadInput:1
     outputSchemaId: urn:factory:tools:EvidenceView:1
@@ -90,9 +88,8 @@ tools:
     effects: []
     failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE]
   - name: record_evidence
-    pending: true
     version: 1.0.0
-    inputSchemaId: urn:factory:evidence:EvidenceBody:1
+    inputSchemaId: urn:factory:tools:RecordEvidenceInput:1
     outputSchemaId: urn:factory:evidence:EvidenceAcceptance:1
     owner: context
     requiredScope: evidence.report
@@ -102,7 +99,7 @@ tools:
     labels: [L]
     reach: [local]
     effects: []
-    failures: [access_denied, attempt_superseded]
+    failures: [access_denied, attempt_superseded, stale_revision]
     outageSafe: true
   - name: knowledge_search
     pending: true
@@ -147,7 +144,6 @@ tools:
     effects: []
     failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE]
   - name: lease_acquire
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:LeaseAcquireInput:1
     outputSchemaId: urn:factory:tools:LeaseDisposition:1
@@ -161,7 +157,6 @@ tools:
     effects: []
     failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
   - name: lease_queue_position
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:LeaseQueuePositionInput:1
     outputSchemaId: urn:factory:tools:QueuePosition:1
@@ -175,7 +170,6 @@ tools:
     effects: []
     failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE]
   - name: lease_renew
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:LeaseRenewInput:1
     outputSchemaId: urn:factory:tools:LeaseStatus:1
@@ -189,7 +183,6 @@ tools:
     effects: []
     failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
   - name: lease_release
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:LeaseReleaseInput:1
     outputSchemaId: urn:factory:tools:LeaseStatus:1
@@ -203,7 +196,6 @@ tools:
     effects: []
     failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
   - name: lease_list
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:LeaseListInput:1
     outputSchemaId: urn:factory:tools:LeasePage:1
@@ -217,7 +209,6 @@ tools:
     effects: []
     failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE]
   - name: lease_force_release
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:LeaseForceReleaseInput:1
     outputSchemaId: urn:factory:tools:LeaseStatus:1
@@ -229,14 +220,26 @@ tools:
     labels: [L, F]
     reach: [local]
     effects: []
-    failures: [access_denied, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+    failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
   - name: resource_register
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:ResourceRegisterInput:1
     outputSchemaId: urn:factory:tools:ResourceRef:1
     owner: resources
     requiredScope: resource.register
+    actors: [human]
+    audience: administrator
+    idempotency: [C]
+    labels: [L, F]
+    reach: [local]
+    effects: []
+    failures: [access_denied, quarantined, POLICY_STORE_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
+  - name: resource_retire
+    version: 1.0.0
+    inputSchemaId: urn:factory:tools:ResourceRetireInput:1
+    outputSchemaId: urn:factory:tools:ResourceStatus:1
+    owner: resources
+    requiredScope: resource.retire
     actors: [human]
     audience: administrator
     idempotency: [C]
@@ -259,10 +262,9 @@ tools:
     effects: []
     failures: [access_denied, attempt_superseded, POLICY_STORE_UNAVAILABLE]
   - name: request_human_step
-    pending: true
     version: 1.0.0
     inputSchemaId: urn:factory:tools:RequestHumanStepInput:1
-    outputSchemaId: urn:factory:tools:HumanStepRef:1
+    outputSchemaId: urn:factory:tools:RequestHumanStepResult:1
     owner: human-desk
     requiredScope: handover.request
     actors: [run]

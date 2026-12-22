@@ -1,0 +1,60 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "itemRef": "item-1",
+    "asOfRevision": "rev-5",
+    "depth": "decisions",
+    "status": "in_progress",
+    "entries": [
+      {
+        "ref": {
+          "projectId": "proj-1",
+          "kind": "ledger_entry",
+          "id": "ev-1",
+          "schemaId": "urn:factory:evidence:EvidenceBody:1",
+          "labels": {
+            "untrusted": false,
+            "sensitive": false,
+            "uSources": [],
+            "sSources": []
+          },
+          "provenanceRef": "prov-1"
+        },
+        "kind": "decision",
+        "statement": "Fold entry standing over follow-ups.",
+        "standing": "user_confirmed",
+        "disputed": false,
+        "observedAt": "2026-12-22T10:01:00.000Z",
+        "producer": {
+          "instanceId": "inst-1",
+          "actorId": "run-1",
+          "kind": "run"
+        },
+        "rationale": "Preserves append-only history."
+      }
+    ],
+    "approvals": [],
+    "omitted": [],
+    "summaryRefs": [],
+    "timelineRefs": [],
+    "decisions": [],
+    "artifactRefs": [],
+    "sessionRefs": [],
+    "pullRequestRefs": [],
+    "checkIns": [],
+    "adrRefs": [],
+    "knowledgeRefs": [],
+    "openThreads": [],
+    "openSteers": [],
+    "humanSteps": [],
+    "linkedItems": [],
+    "transcriptAvailability": [],
+    "labels": {
+      "untrusted": false,
+      "sensitive": false,
+      "uSources": [],
+      "sSources": []
+    }
+  },
+  "rejectedBy": "entry-standing"
+}

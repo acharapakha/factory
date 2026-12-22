@@ -1,0 +1,14 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:resources:ResourceHealthChangedEvent:1
+title: ResourceHealthChangedEvent
+description: >-
+  Payload of factory.resource.health_changed.v1: a resource transitioned between active and unhealthy
+  following a health probe.
+type: object
+additionalProperties: false
+required: [resourceId, previousStatus, status]
+properties:
+  resourceId: { $ref: "urn:factory:common:Id:1" }
+  previousStatus: { type: string, enum: [active, unhealthy] }
+  status: { type: string, enum: [active, unhealthy] }
+  reasonCode: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }

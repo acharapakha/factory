@@ -54,7 +54,7 @@ async function runConformanceAgainstFault(fault: FaultyConnectorName): Promise<C
     .map((line) => /^\s*not ok \d+ - (.+)$/.exec(line)?.[1]?.trim())
     .filter((name): name is string => name !== undefined && !name.startsWith("code-host conformance:"));
   assert.ok(
-    passedTests.length + failedTests.length >= 11,
+    passedTests.length + failedTests.length >= 12,
     `conformance runner did not execute all conformance cases (passed=${passedTests.length}, failed=${failedTests.length}):\n${stdout}\n${stderr}`,
   );
   return { exitCode, passedTests, failedTests, output: `${stdout}\n${stderr}` };
@@ -183,6 +183,12 @@ describe("code-host conformance rejects faulty connectors", { concurrency: true 
       expectedFailedTest:
         "liveFacts returns uncached repository facts and provenance reads keep unproven authorship unknown",
       why: "a connector that caches liveFacts responses for identical target parameters must be rejected",
+    },
+    {
+      fault: "head-includes-base-ignores-moved-base",
+      expectedFailedTest:
+        "liveFacts reports known headIncludesBase across base movement and unknown when ancestry cannot be proved",
+      why: "a connector that reports headIncludesBase=true after base advances past the branch point must be rejected",
     },
     {
       fault: "webhook-signature-mismatch-leaks-secret",

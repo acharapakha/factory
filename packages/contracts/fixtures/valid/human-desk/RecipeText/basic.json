@@ -1,0 +1,28 @@
+{
+  "value": {
+    "goal": "Install and bind the GitHub App for acme/app.",
+    "whyHuman": "Creating a GitHub App installation requires repository owner authorization.",
+    "removal": "Once bound, the factory reuses the installation for all future work on this project.",
+    "environment": { "kind": "both" },
+    "actions": [
+      {
+        "variant": "visit",
+        "url": "https://github.com/settings/apps",
+        "what": "Install the app on acme/app with Contents and Pull requests read/write."
+      },
+      {
+        "variant": "command",
+        "text": "factory secrets set github.app_key --binding bind-gh-1"
+      }
+    ],
+    "success": ["The app appears under acme/app installations and the binding check passes."],
+    "failureModes": [
+      {
+        "symptom": "Permission denied on pull requests",
+        "meaning": "Pull requests permission is read-only.",
+        "next": "Set Pull requests to Read and write in the app settings."
+      }
+    ],
+    "reportBack": "Run factory steps report <id> done once finished."
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "rejectedBy": "lease-release-input",
+  "value": {
+    "leaseId": "lease-1",
+    "reason": "holder_released",
+    "stageDeclaresHold": false
+  }
+}

@@ -1,7 +1,47 @@
 // Entry ".": the run machines as pure transition functions, their state and event types, and the fence rule.
+
+export type { InvalidTransition } from "@acharapakha/factory-kernel";
+export { type AssemblyError, type AssemblyInput, assembleSession } from "./assemble-session.ts";
 export { type AttachSessionEvent, type AttachSessionState, attachSessionTransition } from "./attach-session.ts";
+export {
+  type CredentialProbeEvent,
+  type CredentialProbeRejection,
+  type CredentialProbeState,
+  type CredentialProbeVerdict,
+  createCredentialProbe,
+  credentialProbeTransition,
+  type ProbeObservation,
+  type ProbeTuple,
+  probeOutcomeEvent,
+  sameProbeTuple,
+} from "./credential-probe.ts";
 export { type LogicalTurnEvent, type LogicalTurnState, logicalTurnTransition } from "./logical-turn.ts";
-export type { InvalidTransition } from "./machine.ts";
+export {
+  type ModelProfile,
+  nextProfile,
+  type ProfileCandidateFacts,
+  type ProfileChoice,
+  type ProfileSelection,
+  type ProfileSelectionError,
+  type ProfileSelectionInput,
+  type ProfileSkipReason,
+  parseWireInstant,
+  profileRetryDelayMs,
+  type RequiredCapabilities,
+  type RoleBinding,
+  type RuntimeCapabilityFacts,
+  type SkippedProfile,
+} from "./next-profile.ts";
+export {
+  applyProviderHealthEvents,
+  createProviderHealth,
+  type ProviderHealthEffect,
+  type ProviderHealthEvent,
+  type ProviderHealthFacts,
+  type ProviderHealthRejection,
+  type ProviderHealthState,
+  providerHealthTransition,
+} from "./provider-health.ts";
 export {
   type Continuation,
   type ContinuationRefused,
@@ -16,6 +56,15 @@ export {
 } from "./recovery.ts";
 export { holdsTurnSlot, type RunEvent, type RunFailure, type RunState, runTransition } from "./run.ts";
 export { isCurrent, type RunFenceEvent, type RunFenceState, runFenceTransition } from "./run-fence.ts";
+export {
+  classifyRuntimeError,
+  type RuntimeErrorClass,
+  type RuntimeErrorClassification,
+  type RuntimeErrorReport,
+  type RuntimeFailureKind,
+  type SubmissionPhase,
+  type TurnLossStep,
+} from "./runtime-error.ts";
 export {
   type RecoveryCause,
   type TurnExecutionEvent,

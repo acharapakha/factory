@@ -1,0 +1,1214 @@
+import {
+  type AudienceFact,
+  type BranchProtectionFact,
+  type CheckConclusion,
+  type CheckEntry,
+  type ChecksOnHeadFact,
+  type ChecksOverallStatus,
+  CODE_HOST_EFFECT_CLASSES,
+  type CodeHostAppInstallationSummary,
+  type CodeHostAudienceMember,
+  type CodeHostEffectClass,
+  type CodeHostError,
+  type CodeHostGrantedPermissions,
+  type CodeHostLiveFacts,
+  type CodeHostLiveFactsTarget,
+  type CodeHostPermissionLevel,
+  type CodeHostRepo,
+  type CodeHostResult,
+  type CodeHostTeamSummary,
+  type CodeHostUnknownFact,
+  type CodeHostUnknownFactReason,
+  type CodeHostWebhookSummary,
+  GIT_BRANCH_NAME,
+  GIT_OBJECT_ID,
+  type HeadIncludesBaseFact,
+  type IntegrationsFact,
+  type PrStateFact,
+  type RefStateFact,
+  type RepoVisibilityFact,
+  type TriggersExecutorFact,
+  type WorkflowFileSnapshot,
+} from "@acharapakha/factory-ports/code-host";
+import { invalid, ok, type Reply, record, validRepo } from "./http.ts";
+import { splitOperation } from "./operation.ts";
+import { normalizePrText, prRepresentationDigest } from "./render.ts";
+import { analyzeWorkflowTriggers } from "./workflows.ts";
+
+export interface ReadSession {
+  readonly baseUrl: string;
+  readonly repoUrl: string;
+  setPaginationIds(repoId: number | undefined, orgId: number | undefined): void;
+  invalidated(): boolean;
+  hasPermission(name: string): boolean;
+  get(url: string): Promise<CodeHostResult<Reply>>;
+  getPages(url: string): Promise<CodeHostResult<readonly unknown[]>>;
+}
+
+export type OpenReadSession = (repo: CodeHostRepo) => Promise<CodeHostResult<ReadSession>>;
+
+const EFFECT_CLASSES: ReadonlySet<string> = new Set(CODE_HOST_EFFECT_CLASSES);
+const RELEVANT_HOOK_EVENTS = new Set([
+  "*",
+  "push",
+  "pull_request",
+  "pull_request_review",
+  "pull_request_review_comment",
+  "issue_comment",
+]);
+const CHECK_CONCLUSIONS: ReadonlySet<string> = new Set([
+  "success",
+  "neutral",
+  "skipped",
+  "failure",
+  "cancelled",
+  "timed_out",
+  "action_required",
+  "stale",
+  "pending",
+]);
+const FAILING_CONCLUSIONS: ReadonlySet<string> = new Set([
+  "failure",
+  "cancelled",
+  "timed_out",
+  "action_required",
+  "stale",
+]);
+const PERMISSION_LEVELS: ReadonlySet<string> = new Set(["read", "write", "admin"]);
+
+const unknownFact = (reason: CodeHostUnknownFactReason): CodeHostUnknownFact => ({ status: "unknown", reason });
+
+function encodeRefPath(branch: string): string {
+  return branch.split("/").map(encodeURIComponent).join("/");
+}
+
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function isPermissionLevel(value: unknown): value is CodeHostPermissionLevel {
+  return typeof value === "string" && PERMISSION_LEVELS.has(value);
+}
+
+function isCheckConclusion(value: unknown): value is CheckConclusion {
+  return typeof value === "string" && CHECK_CONCLUSIONS.has(value);
+}
+
+function isEffectClass(value: unknown): value is CodeHostEffectClass {
+  return typeof value === "string" && EFFECT_CLASSES.has(value);
+}
+
+function is404(error: CodeHostError): boolean {
+  return error.kind === "unavailable" && error.statusCode === 404;
+}
+
+function isTimeout(error: CodeHostError): boolean {
+  return error.kind === "unavailable" && error.statusCode === null && error.reason === "GitHub request timed out";
+}
+
+function isTruncatedPagination(error: CodeHostError): boolean {
+  return error.kind === "unavailable" && error.statusCode === null && error.reason === "Incomplete pagination";
+}
+
+function mapErrorReason(error: CodeHostError, truncationReason?: CodeHostUnknownFactReason): CodeHostUnknownFactReason {
+  if (isTimeout(error)) return "timeout";
+  if (truncationReason !== undefined && isTruncatedPagination(error)) return truncationReason;
+  if (error.kind === "permission_denied") return "missing_permission";
+  if (is404(error)) return "unverified_404";
+  return "upstream_error";
+}
+
+function matchesFullName(value: unknown, owner: string, name: string): boolean {
+  return typeof value === "string" && value.toLowerCase() === `${owner}/${name}`.toLowerCase();
+}
+
+// Repository names are case insensitive. Ref names and object IDs must match exactly.
+function matchesUrl(url: unknown, scope: string, path: string): boolean {
+  return (
+    typeof url === "string" &&
+    url.slice(0, scope.length).toLowerCase() === scope.toLowerCase() &&
+    url.slice(scope.length) === path
+  );
+}
+
+function entity(value: unknown, scope: string, path: string): value is Record<string, unknown> {
+  return record(value) && (value.url === undefined || matchesUrl(value.url, scope, path));
+}
+
+function gitObject(
+  value: unknown,
+  repoUrl: string,
+  kind: "commits" | "trees" | "blobs",
+): value is Record<string, unknown> & { sha: string } {
+  return (
+    record(value) &&
+    typeof value.sha === "string" &&
+    GIT_OBJECT_ID.test(value.sha) &&
+    entity(value, repoUrl, `/git/${kind}/${value.sha}`)
+  );
+}
+
+function validateTarget(target: unknown): CodeHostResult<CodeHostLiveFactsTarget> {
+  if (!record(target)) return invalid("target");
+  if (!record(target.repo) || !validRepo(target.repo.owner, target.repo.name)) return invalid("repo");
+  const owner = target.repo.owner;
+  const name = target.repo.name;
+  if (typeof owner !== "string" || typeof name !== "string") return invalid("repo");
+  const defaultBranch = target.repo.defaultBranch;
+  if (defaultBranch !== undefined && (typeof defaultBranch !== "string" || !GIT_BRANCH_NAME.test(defaultBranch))) {
+    return invalid("repo.defaultBranch");
+  }
+  if (!isEffectClass(target.effectClass)) return invalid("effectClass");
+  if (typeof target.branch !== "string" || !GIT_BRANCH_NAME.test(target.branch)) return invalid("branch");
+  const baseBranch = target.baseBranch;
+  if (baseBranch !== undefined && (typeof baseBranch !== "string" || !GIT_BRANCH_NAME.test(baseBranch))) {
+    return invalid("baseBranch");
+  }
+  const headSha = target.headSha;
+  if (headSha !== undefined && (typeof headSha !== "string" || !GIT_OBJECT_ID.test(headSha))) {
+    return invalid("headSha");
+  }
+  const prNumber = target.prNumber;
+  if (prNumber !== undefined && !isPositiveInt(prNumber)) return invalid("prNumber");
+  let pushedCommitTree: CodeHostLiveFactsTarget["pushedCommitTree"];
+  if (target.pushedCommitTree !== undefined) {
+    if (!record(target.pushedCommitTree)) return invalid("pushedCommitTree");
+    const commitSha = target.pushedCommitTree.commitSha;
+    if (typeof commitSha !== "string" || !GIT_OBJECT_ID.test(commitSha)) {
+      return invalid("pushedCommitTree.commitSha");
+    }
+    const mirrorPath = target.pushedCommitTree.mirrorPath;
+    if (
+      mirrorPath !== undefined &&
+      (typeof mirrorPath !== "string" || mirrorPath.trim().length === 0 || mirrorPath.includes("\0"))
+    ) {
+      return invalid("pushedCommitTree.mirrorPath");
+    }
+    let workflowFiles: WorkflowFileSnapshot[] | undefined;
+    if (target.pushedCommitTree.workflowFiles !== undefined) {
+      if (!Array.isArray(target.pushedCommitTree.workflowFiles)) return invalid("pushedCommitTree.workflowFiles");
+      workflowFiles = [];
+      for (const file of target.pushedCommitTree.workflowFiles) {
+        if (
+          !record(file) ||
+          !isNonEmptyString(file.path) ||
+          file.path.includes("..") ||
+          file.path.includes("\0") ||
+          typeof file.content !== "string"
+        ) {
+          return invalid("pushedCommitTree.workflowFiles");
+        }
+        workflowFiles.push({ path: file.path, content: file.content });
+      }
+    }
+    pushedCommitTree = {
+      commitSha,
+      ...(mirrorPath === undefined ? {} : { mirrorPath }),
+      ...(workflowFiles === undefined ? {} : { workflowFiles }),
+    };
+  }
+  return ok({
+    repo: { owner, name, ...(defaultBranch === undefined ? {} : { defaultBranch }) },
+    effectClass: target.effectClass,
+    branch: target.branch,
+    ...(baseBranch === undefined ? {} : { baseBranch }),
+    ...(headSha === undefined ? {} : { headSha }),
+    ...(prNumber === undefined ? {} : { prNumber }),
+    ...(pushedCommitTree === undefined ? {} : { pushedCommitTree }),
+  });
+}
+
+function parsePermissionsMap(value: unknown): CodeHostGrantedPermissions | null {
+  if (!record(value)) return null;
+  const result: Record<string, CodeHostPermissionLevel> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (!isPermissionLevel(v)) return null;
+    result[k] = v;
+  }
+  return Object.freeze(result);
+}
+
+async function fetchRepoVisibility(session: ReadSession, owner: string, name: string): Promise<RepoVisibilityFact> {
+  const res = await session.get(session.repoUrl);
+  if (!res.ok) return unknownFact(mapErrorReason(res.error));
+  const { body } = res.value;
+  if (!entity(body, session.repoUrl, "")) return unknownFact("upstream_error");
+  const { visibility, default_branch: defaultBranch, owner: repoOwner, full_name: fullName } = body;
+  if (!matchesFullName(fullName, owner, name)) return unknownFact("upstream_error");
+  if (visibility !== "public" && visibility !== "private" && visibility !== "internal") {
+    return unknownFact("upstream_error");
+  }
+  if (
+    !record(repoOwner) ||
+    (repoOwner.type !== "User" && repoOwner.type !== "Organization") ||
+    typeof repoOwner.login !== "string" ||
+    repoOwner.login.toLowerCase() !== owner.toLowerCase()
+  ) {
+    return unknownFact("upstream_error");
+  }
+  if (typeof defaultBranch !== "string" || !GIT_BRANCH_NAME.test(defaultBranch)) {
+    return unknownFact("upstream_error");
+  }
+  session.setPaginationIds(
+    isPositiveInt(body.id) ? body.id : undefined,
+    repoOwner.type === "Organization" && isPositiveInt(repoOwner.id) ? repoOwner.id : undefined,
+  );
+  return { status: "known", visibility, ownerType: repoOwner.type, defaultBranch };
+}
+
+type OrgInstallationsOutcome =
+  | { readonly ok: true; readonly installations: readonly CodeHostAppInstallationSummary[] }
+  | { readonly ok: false; readonly reason: CodeHostUnknownFactReason };
+
+async function fetchOrgInstallations(
+  session: ReadSession,
+  org: string,
+  truncationReason: CodeHostUnknownFactReason,
+): Promise<OrgInstallationsOutcome> {
+  const pagesRes = await session.getPages(`${session.baseUrl}/orgs/${org}/installations?per_page=100`);
+  if (!pagesRes.ok) {
+    if (isTimeout(pagesRes.error)) return { ok: false, reason: "timeout" };
+    if (isTruncatedPagination(pagesRes.error)) return { ok: false, reason: truncationReason };
+    if (pagesRes.error.kind === "permission_denied" || is404(pagesRes.error)) {
+      return { ok: false, reason: "app_installations_unenumerable" };
+    }
+    return { ok: false, reason: "upstream_error" };
+  }
+  const installations: CodeHostAppInstallationSummary[] = [];
+  let expectedTotal: number | undefined;
+  for (const page of pagesRes.value) {
+    if (!record(page) || !isNonNegativeInt(page.total_count) || !Array.isArray(page.installations)) {
+      return { ok: false, reason: "upstream_error" };
+    }
+    if (expectedTotal === undefined) expectedTotal = page.total_count;
+    else if (expectedTotal !== page.total_count) return { ok: false, reason: "upstream_error" };
+    for (const item of page.installations) {
+      if (!record(item) || !isPositiveInt(item.id) || !isPositiveInt(item.app_id)) {
+        return { ok: false, reason: "upstream_error" };
+      }
+      const perms = parsePermissionsMap(item.permissions);
+      if (perms === null) return { ok: false, reason: "upstream_error" };
+      const appSlug = isNonEmptyString(item.app_slug) ? item.app_slug : undefined;
+      installations.push({
+        installationId: String(item.id),
+        appId: String(item.app_id),
+        ...(appSlug === undefined ? {} : { appSlug }),
+        permissions: perms,
+      });
+    }
+  }
+  if (expectedTotal === undefined || installations.length !== expectedTotal) {
+    return {
+      ok: false,
+      reason: expectedTotal !== undefined && installations.length < expectedTotal ? truncationReason : "upstream_error",
+    };
+  }
+  return { ok: true, installations };
+}
+
+async function fetchAudience(
+  session: ReadSession,
+  repoVisibility: RepoVisibilityFact,
+  orgInstallations: OrgInstallationsOutcome | null,
+): Promise<AudienceFact> {
+  if (repoVisibility.status !== "known") return unknownFact(repoVisibility.reason);
+  if (repoVisibility.ownerType === "User") return unknownFact("app_installations_unenumerable");
+
+  const [collabRes, outsideRes, teamsRes] = await Promise.all([
+    session.getPages(`${session.repoUrl}/collaborators?affiliation=all&per_page=100`),
+    session.getPages(`${session.repoUrl}/collaborators?affiliation=outside&per_page=100`),
+    session.getPages(`${session.repoUrl}/teams?per_page=100`),
+  ]);
+
+  if (!collabRes.ok) return unknownFact(mapErrorReason(collabRes.error, "truncated_audience"));
+  if (!outsideRes.ok) return unknownFact(mapErrorReason(outsideRes.error, "truncated_audience"));
+  if (!teamsRes.ok) return unknownFact(mapErrorReason(teamsRes.error, "truncated_audience"));
+
+  const outsideIds = new Set<number>();
+  for (const page of outsideRes.value) {
+    if (!Array.isArray(page)) return unknownFact("upstream_error");
+    for (const item of page) {
+      if (!record(item) || !isPositiveInt(item.id)) return unknownFact("upstream_error");
+      outsideIds.add(item.id);
+    }
+  }
+
+  const allIds = new Set<number>();
+  const members: CodeHostAudienceMember[] = [];
+  for (const page of collabRes.value) {
+    if (!Array.isArray(page)) return unknownFact("upstream_error");
+    for (const item of page) {
+      if (!record(item) || !isPositiveInt(item.id)) return unknownFact("upstream_error");
+      allIds.add(item.id);
+      const role = isNonEmptyString(item.role_name) ? item.role_name : "member";
+      const login = isNonEmptyString(item.login) ? item.login : undefined;
+      members.push({
+        accountId: `github:user:${item.id}`,
+        ...(login === undefined ? {} : { login }),
+        affiliation: outsideIds.has(item.id) ? "outside" : "direct",
+        role,
+      });
+    }
+  }
+  for (const id of outsideIds) {
+    if (!allIds.has(id)) return unknownFact("upstream_error");
+  }
+
+  const teams: CodeHostTeamSummary[] = [];
+  for (const page of teamsRes.value) {
+    if (!Array.isArray(page)) return unknownFact("upstream_error");
+    for (const item of page) {
+      if (!record(item) || !isPositiveInt(item.id) || !isNonEmptyString(item.slug)) {
+        return unknownFact("upstream_error");
+      }
+      const permission = isNonEmptyString(item.permission) ? item.permission : "pull";
+      teams.push({ teamId: String(item.id), slug: item.slug, permission });
+    }
+  }
+
+  if (orgInstallations === null) return unknownFact("app_installations_unenumerable");
+  if (!orgInstallations.ok) return unknownFact(orgInstallations.reason);
+
+  return {
+    status: "known",
+    members,
+    teams,
+    appInstallations: orgInstallations.installations,
+  };
+}
+
+function parseHooksPages(
+  pages: readonly unknown[],
+  scope: "repo" | "org",
+  scopeUrl: string,
+): readonly CodeHostWebhookSummary[] | null {
+  const hooks: CodeHostWebhookSummary[] = [];
+  for (const page of pages) {
+    if (!Array.isArray(page)) return null;
+    for (const item of page) {
+      if (
+        !record(item) ||
+        !isPositiveInt(item.id) ||
+        !entity(item, scopeUrl, `/hooks/${item.id}`) ||
+        typeof item.active !== "boolean" ||
+        !Array.isArray(item.events)
+      ) {
+        return null;
+      }
+      const events: string[] = [];
+      for (const ev of item.events) {
+        if (typeof ev !== "string") return null;
+        events.push(ev);
+      }
+      if (!events.some((ev) => RELEVANT_HOOK_EVENTS.has(ev))) continue;
+      const url = record(item.config) && isNonEmptyString(item.config.url) ? item.config.url : undefined;
+      hooks.push({
+        id: String(item.id),
+        scope,
+        active: item.active,
+        events,
+        ...(url === undefined ? {} : { url }),
+      });
+    }
+  }
+  return hooks;
+}
+
+async function fetchIntegrations(
+  session: ReadSession,
+  owner: string,
+  repoVisibility: RepoVisibilityFact,
+  orgInstallations: OrgInstallationsOutcome | null,
+): Promise<IntegrationsFact> {
+  if (!session.hasPermission("repository_hooks")) return unknownFact("missing_permission");
+  if (repoVisibility.status !== "known") return unknownFact(repoVisibility.reason);
+
+  const repoHooksRes = await session.getPages(`${session.repoUrl}/hooks?per_page=100`);
+  if (!repoHooksRes.ok) return unknownFact(mapErrorReason(repoHooksRes.error, "truncated_integrations"));
+  const repoHooks = parseHooksPages(repoHooksRes.value, "repo", session.repoUrl);
+  if (repoHooks === null) return unknownFact("upstream_error");
+
+  if (repoVisibility.ownerType === "User") return unknownFact("app_installations_unenumerable");
+
+  const orgHooksRes = await session.getPages(`${session.baseUrl}/orgs/${owner}/hooks?per_page=100`);
+  if (!orgHooksRes.ok) return unknownFact(mapErrorReason(orgHooksRes.error, "truncated_integrations"));
+  const orgHooks = parseHooksPages(orgHooksRes.value, "org", `${session.baseUrl}/orgs/${owner}`);
+  if (orgHooks === null) return unknownFact("upstream_error");
+
+  if (orgInstallations === null) return unknownFact("app_installations_unenumerable");
+  if (!orgInstallations.ok) {
+    const reason =
+      orgInstallations.reason === "truncated_audience" ? "truncated_integrations" : orgInstallations.reason;
+    return unknownFact(reason);
+  }
+
+  const readCapableApps = orgInstallations.installations.filter(
+    (app) => app.permissions.contents !== undefined || app.permissions.pull_requests !== undefined,
+  );
+  return {
+    status: "known",
+    webhooks: [...repoHooks, ...orgHooks],
+    appInstallations: readCapableApps,
+  };
+}
+
+interface RefLookupResult {
+  readonly state: "present" | "absent_404" | "error";
+  readonly sha?: string;
+  readonly error?: CodeHostError;
+}
+
+async function lookupBranchRef(session: ReadSession, branch: string): Promise<RefLookupResult> {
+  const res = await session.get(`${session.repoUrl}/git/ref/heads/${encodeRefPath(branch)}`);
+  if (!res.ok) {
+    if (is404(res.error)) return { state: "absent_404", error: res.error };
+    return { state: "error", error: res.error };
+  }
+  const { body } = res.value;
+  if (
+    !record(body) ||
+    body.ref !== `refs/heads/${branch}` ||
+    !matchesUrl(body.url, session.repoUrl, `/git/refs/heads/${encodeRefPath(branch)}`) ||
+    !gitObject(body.object, session.repoUrl, "commits") ||
+    body.object.type !== "commit"
+  ) {
+    return { state: "error" };
+  }
+  return { state: "present", sha: body.object.sha };
+}
+
+type TreeWorkflowsOutcome =
+  | { readonly ok: true; readonly files: readonly WorkflowFileSnapshot[] }
+  | { readonly ok: false; readonly reason: CodeHostUnknownFactReason };
+
+async function fetchWorkflowFilesAtCommit(
+  session: ReadSession,
+  commitSha: string,
+  unverifiedReason: "base_workflows_unverified" | "pushed_workflows_unverified",
+): Promise<TreeWorkflowsOutcome> {
+  const commitRes = await session.get(`${session.repoUrl}/git/commits/${commitSha}`);
+  if (!commitRes.ok) {
+    return { ok: false, reason: isTimeout(commitRes.error) ? "timeout" : unverifiedReason };
+  }
+  const commitBody = commitRes.value.body;
+  if (
+    !entity(commitBody, session.repoUrl, `/git/commits/${commitSha}`) ||
+    commitBody.sha !== commitSha ||
+    !gitObject(commitBody.tree, session.repoUrl, "trees")
+  ) {
+    return { ok: false, reason: unverifiedReason };
+  }
+
+  let treeSha = commitBody.tree.sha;
+  let entries: readonly unknown[] = [];
+  for (const directory of [".github", "workflows", null]) {
+    const path = `/git/trees/${treeSha}`;
+    const res = await session.get(session.repoUrl + path);
+    if (!res.ok) return { ok: false, reason: isTimeout(res.error) ? "timeout" : unverifiedReason };
+    const tree = res.value.body;
+    if (
+      !entity(tree, session.repoUrl, path) ||
+      tree.sha !== treeSha ||
+      typeof tree.truncated !== "boolean" ||
+      !Array.isArray(tree.tree)
+    ) {
+      return { ok: false, reason: unverifiedReason };
+    }
+    if (tree.truncated) return { ok: false, reason: "truncated_tree" };
+    entries = tree.tree;
+    if (directory === null) break;
+    const child = entries.find((entry) => record(entry) && entry.path === directory);
+    if (!child) return { ok: true, files: [] };
+    if (!gitObject(child, session.repoUrl, "trees") || child.type !== "tree") {
+      return { ok: false, reason: unverifiedReason };
+    }
+    treeSha = child.sha;
+  }
+
+  const files: WorkflowFileSnapshot[] = [];
+  for (const entry of entries) {
+    if (!record(entry) || entry.type !== "blob" || typeof entry.path !== "string") continue;
+    if (!/\.ya?ml$/i.test(entry.path)) continue;
+    if (!gitObject(entry, session.repoUrl, "blobs")) {
+      return { ok: false, reason: unverifiedReason };
+    }
+    const blobRes = await session.get(`${session.repoUrl}/git/blobs/${entry.sha}`);
+    if (!blobRes.ok) {
+      return { ok: false, reason: isTimeout(blobRes.error) ? "timeout" : unverifiedReason };
+    }
+    const blob = blobRes.value.body;
+    if (
+      !entity(blob, session.repoUrl, `/git/blobs/${entry.sha}`) ||
+      blob.sha !== entry.sha ||
+      blob.encoding !== "base64" ||
+      typeof blob.content !== "string"
+    ) {
+      return { ok: false, reason: unverifiedReason };
+    }
+    const content = Buffer.from(blob.content.replace(/\s+/g, ""), "base64").toString("utf8");
+    files.push({ path: `.github/workflows/${entry.path}`, content });
+  }
+  return { ok: true, files };
+}
+
+async function fetchTriggersExecutor(
+  session: ReadSession,
+  target: CodeHostLiveFactsTarget,
+  baseBranch: string | undefined,
+  defaultBranch: string | undefined,
+  refState: RefStateFact,
+  lookup: (branch: string) => Promise<RefLookupResult>,
+): Promise<TriggersExecutorFact> {
+  if (!session.hasPermission("contents")) return unknownFact("missing_permission");
+  const { owner, name } = target.repo;
+  if (baseBranch === undefined) return unknownFact("base_workflows_unverified");
+  if (!target.headSha) return unknownFact("pushed_workflows_unverified");
+  const snapshot = target.pushedCommitTree;
+  let pushedFiles = snapshot?.commitSha === target.headSha ? snapshot.workflowFiles : undefined;
+  if (!pushedFiles) {
+    const fetched = await fetchWorkflowFilesAtCommit(session, target.headSha, "pushed_workflows_unverified");
+    if (!fetched.ok) return unknownFact(fetched.reason);
+    pushedFiles = fetched.files;
+  }
+
+  const prBases = new Set<string>();
+  if (target.effectClass === "git_push") {
+    if (refState.status !== "known") return unknownFact(refState.reason);
+    if (!session.hasPermission("pull_requests")) return unknownFact("missing_permission");
+    const openPrsRes = await session.getPages(
+      `${session.repoUrl}/pulls?state=open&head=${encodeURIComponent(`${owner}:${target.branch}`)}&per_page=100`,
+    );
+    if (!openPrsRes.ok) return unknownFact(mapErrorReason(openPrsRes.error));
+    for (const page of openPrsRes.value) {
+      if (!Array.isArray(page)) return unknownFact("upstream_error");
+      for (const item of page) {
+        if (
+          !record(item) ||
+          item.state !== "open" ||
+          !record(item.head) ||
+          item.head.ref !== target.branch ||
+          !entity(item.head.repo, session.repoUrl, "") ||
+          !matchesFullName(item.head.repo.full_name, owner, name) ||
+          !record(item.base) ||
+          typeof item.base.ref !== "string" ||
+          !GIT_BRANCH_NAME.test(item.base.ref) ||
+          !entity(item.base.repo, session.repoUrl, "") ||
+          !matchesFullName(item.base.repo.full_name, owner, name)
+        ) {
+          return unknownFact("upstream_error");
+        }
+        prBases.add(item.base.ref);
+      }
+    }
+  } else {
+    prBases.add(baseBranch);
+  }
+
+  // pull_request_target reads the default branch but filters on each PR's base.
+  const branches = new Set([baseBranch, ...prBases]);
+  if (prBases.size) {
+    if (!defaultBranch) return unknownFact("base_workflows_unverified");
+    branches.add(defaultBranch);
+  }
+  const baseFiles = new Map<string, readonly WorkflowFileSnapshot[]>();
+  for (const branch of branches) {
+    const ref = await lookup(branch);
+    if (ref.state !== "present" || !ref.sha) {
+      return unknownFact(ref.error && isTimeout(ref.error) ? "timeout" : "base_workflows_unverified");
+    }
+    const tree = await fetchWorkflowFilesAtCommit(session, ref.sha, "base_workflows_unverified");
+    if (!tree.ok) return unknownFact(tree.reason);
+    baseFiles.set(branch, tree.files);
+  }
+
+  return analyzeWorkflowTriggers({
+    effectClass: target.effectClass,
+    branch: target.branch,
+    creating: refState.status === "known" && refState.state === "absent",
+    baseBranch,
+    defaultBranch,
+    prBases,
+    pushedFiles,
+    baseFiles,
+  });
+}
+
+function collectClassicBypassActors(classic: Record<string, unknown>, out: Set<string>): boolean {
+  if (!record(classic.enforce_admins) || typeof classic.enforce_admins.enabled !== "boolean") return false;
+  if (!classic.enforce_admins.enabled) out.add("RepositoryRole:admin");
+  if (
+    record(classic.required_pull_request_reviews) &&
+    record(classic.required_pull_request_reviews.bypass_pull_request_allowances)
+  ) {
+    const allowances = classic.required_pull_request_reviews.bypass_pull_request_allowances;
+    if (allowances.users !== undefined) {
+      if (!Array.isArray(allowances.users)) return false;
+      for (const user of allowances.users) {
+        if (!record(user) || !isPositiveInt(user.id)) return false;
+        out.add(`github:user:${user.id}`);
+      }
+    }
+    if (allowances.teams !== undefined) {
+      if (!Array.isArray(allowances.teams)) return false;
+      for (const team of allowances.teams) {
+        if (!record(team) || !isPositiveInt(team.id)) return false;
+        out.add(`Team:${team.id}`);
+      }
+    }
+    if (allowances.apps !== undefined) {
+      if (!Array.isArray(allowances.apps)) return false;
+      for (const app of allowances.apps) {
+        if (!record(app) || !isPositiveInt(app.id)) return false;
+        out.add(`Integration:${app.id}`);
+      }
+    }
+  }
+  return true;
+}
+
+async function fetchBranchProtection(
+  session: ReadSession,
+  owner: string,
+  name: string,
+  branch: string,
+  repoVisibility: RepoVisibilityFact,
+  refState: RefStateFact,
+): Promise<BranchProtectionFact> {
+  if (!session.hasPermission("administration")) return unknownFact("missing_permission");
+  if (repoVisibility.status !== "known") return unknownFact(repoVisibility.reason);
+  if (refState.status !== "known") return unknownFact(refState.reason);
+
+  const encoded = encodeRefPath(branch);
+  const rulesRes = await session.getPages(`${session.repoUrl}/rules/branches/${encoded}?per_page=100`);
+  if (!rulesRes.ok) return unknownFact(mapErrorReason(rulesRes.error));
+
+  const rules: Record<string, unknown>[] = [];
+  for (const page of rulesRes.value) {
+    if (!Array.isArray(page)) return unknownFact("upstream_error");
+    for (const rule of page) {
+      if (!record(rule)) return unknownFact("upstream_error");
+      rules.push(rule);
+    }
+  }
+
+  const classicRes = await session.get(`${session.repoUrl}/branches/${encoded}/protection`);
+  let classic: Record<string, unknown> | null = null;
+  if (!classicRes.ok) {
+    // Classic protection returns 404 when none is configured; accept only because administration:read, repo, and rulesets all succeeded.
+    if (!is404(classicRes.error)) return unknownFact(mapErrorReason(classicRes.error));
+  } else {
+    if (!entity(classicRes.value.body, session.repoUrl, `/branches/${encoded}/protection`))
+      return unknownFact("upstream_error");
+    classic = classicRes.value.body;
+  }
+
+  const requiredChecks = new Set<string>();
+  let strictRequiredStatusChecks = false;
+  let requirePullRequest = false;
+  let requireCodeOwnerReviews = false;
+  const bypassActorIds = new Set<string>();
+  const rulesetsToResolve = new Map<
+    string,
+    { readonly id: number; readonly sourceType: "Repository" | "Organization" }
+  >();
+
+  for (const rule of rules) {
+    if (
+      !isPositiveInt(rule.ruleset_id) ||
+      (rule.ruleset_source_type !== "Repository" && rule.ruleset_source_type !== "Organization") ||
+      !isNonEmptyString(rule.ruleset_source)
+    ) {
+      return unknownFact("upstream_error");
+    }
+    if (rule.ruleset_source_type === "Repository" && !matchesFullName(rule.ruleset_source, owner, name)) {
+      return unknownFact("upstream_error");
+    }
+    if (rule.ruleset_source_type === "Organization" && rule.ruleset_source.toLowerCase() !== owner.toLowerCase()) {
+      return unknownFact("upstream_error");
+    }
+    rulesetsToResolve.set(`${rule.ruleset_source_type}:${rule.ruleset_id}`, {
+      id: rule.ruleset_id,
+      sourceType: rule.ruleset_source_type,
+    });
+
+    if (rule.type === "required_status_checks" && record(rule.parameters)) {
+      if (rule.parameters.strict_required_status_checks_policy === true) strictRequiredStatusChecks = true;
+      if (Array.isArray(rule.parameters.required_status_checks)) {
+        for (const check of rule.parameters.required_status_checks) {
+          if (record(check) && isNonEmptyString(check.context)) requiredChecks.add(check.context);
+        }
+      }
+    }
+    if (rule.type === "pull_request") {
+      requirePullRequest = true;
+      if (record(rule.parameters) && rule.parameters.require_code_owner_review === true) {
+        requireCodeOwnerReviews = true;
+      }
+    }
+  }
+
+  for (const rs of rulesetsToResolve.values()) {
+    const url =
+      rs.sourceType === "Repository"
+        ? `${session.repoUrl}/rulesets/${rs.id}`
+        : `${session.baseUrl}/orgs/${owner}/rulesets/${rs.id}`;
+    const rsRes = await session.get(url);
+    if (!rsRes.ok) return unknownFact(mapErrorReason(rsRes.error));
+    const rsBody = rsRes.value.body;
+    if (!record(rsBody) || rsBody.id !== rs.id || !Array.isArray(rsBody.bypass_actors)) {
+      return unknownFact("upstream_error");
+    }
+    if (rs.sourceType === "Repository" && rsBody.source !== undefined && !matchesFullName(rsBody.source, owner, name)) {
+      return unknownFact("upstream_error");
+    }
+    if (
+      rs.sourceType === "Organization" &&
+      rsBody.source !== undefined &&
+      (typeof rsBody.source !== "string" || rsBody.source.toLowerCase() !== owner.toLowerCase())
+    ) {
+      return unknownFact("upstream_error");
+    }
+    for (const actor of rsBody.bypass_actors) {
+      if (!record(actor) || !isNonEmptyString(actor.actor_type)) return unknownFact("upstream_error");
+      const actorId =
+        actor.actor_id === null || actor.actor_id === undefined
+          ? "all"
+          : isPositiveInt(actor.actor_id)
+            ? String(actor.actor_id)
+            : null;
+      if (actorId === null) return unknownFact("upstream_error");
+      bypassActorIds.add(`${actor.actor_type}:${actorId}`);
+    }
+  }
+
+  if (classic !== null) {
+    if (!collectClassicBypassActors(classic, bypassActorIds)) return unknownFact("upstream_error");
+    if (record(classic.required_status_checks)) {
+      if (classic.required_status_checks.strict === true) strictRequiredStatusChecks = true;
+      if (Array.isArray(classic.required_status_checks.contexts)) {
+        for (const ctx of classic.required_status_checks.contexts) {
+          if (isNonEmptyString(ctx)) requiredChecks.add(ctx);
+        }
+      }
+      if (Array.isArray(classic.required_status_checks.checks)) {
+        for (const check of classic.required_status_checks.checks) {
+          if (record(check) && isNonEmptyString(check.context)) requiredChecks.add(check.context);
+        }
+      }
+    }
+    if (record(classic.required_pull_request_reviews)) {
+      requirePullRequest = true;
+      if (classic.required_pull_request_reviews.require_code_owner_reviews === true) {
+        requireCodeOwnerReviews = true;
+      }
+    }
+  }
+
+  return {
+    status: "known",
+    branch,
+    protected: rules.length > 0 || classic !== null,
+    requiredStatusChecks: [...requiredChecks],
+    strictRequiredStatusChecks,
+    requirePullRequest,
+    requireCodeOwnerReviews,
+    bypassActorIds: [...bypassActorIds],
+  };
+}
+
+async function fetchChecksOnHead(
+  session: ReadSession,
+  target: Pick<CodeHostLiveFactsTarget, "repo" | "effectClass" | "headSha">,
+  evidenceIds?: (number | null)[],
+): Promise<ChecksOnHeadFact> {
+  if (target.headSha === undefined) {
+    return target.effectClass === "merge" || target.effectClass === "git_push"
+      ? unknownFact("upstream_error")
+      : { status: "not_applicable" };
+  }
+  if (!session.hasPermission("checks") || !session.hasPermission("statuses")) {
+    return unknownFact("missing_permission");
+  }
+  const { owner, name } = target.repo;
+  const sha = target.headSha;
+
+  const runsRes = await session.getPages(`${session.repoUrl}/commits/${sha}/check-runs?per_page=100`);
+  if (!runsRes.ok) return unknownFact(mapErrorReason(runsRes.error, "truncated_checks"));
+
+  const entries: CheckEntry[] = [];
+  let expectedRunsTotal: number | undefined;
+  const runIds = new Set<number>();
+  for (const page of runsRes.value) {
+    if (!record(page) || !isNonNegativeInt(page.total_count) || !Array.isArray(page.check_runs)) {
+      return unknownFact("upstream_error");
+    }
+    if (expectedRunsTotal === undefined) expectedRunsTotal = page.total_count;
+    else if (expectedRunsTotal !== page.total_count) return unknownFact("upstream_error");
+    for (const run of page.check_runs) {
+      if (!record(run)) return unknownFact("upstream_error");
+      const status =
+        run.status === "waiting" || run.status === "requested" || run.status === "pending" ? "queued" : run.status;
+      if (
+        !isPositiveInt(run.id) ||
+        runIds.has(run.id) ||
+        !matchesUrl(run.url, session.repoUrl, `/check-runs/${run.id}`) ||
+        run.head_sha !== sha ||
+        !isNonEmptyString(run.name) ||
+        (status !== "queued" && status !== "in_progress" && status !== "completed") ||
+        (run.conclusion !== null && !isCheckConclusion(run.conclusion))
+      ) {
+        return unknownFact("upstream_error");
+      }
+      runIds.add(run.id);
+      evidenceIds?.push(run.id);
+      entries.push({
+        name: run.name,
+        kind: "check_run",
+        status,
+        conclusion: run.conclusion,
+      });
+    }
+  }
+  if (expectedRunsTotal === undefined || runIds.size !== expectedRunsTotal) {
+    return unknownFact(
+      expectedRunsTotal !== undefined && runIds.size < expectedRunsTotal ? "truncated_checks" : "upstream_error",
+    );
+  }
+
+  const statusRes = await session.getPages(`${session.repoUrl}/commits/${sha}/status?per_page=100`);
+  if (!statusRes.ok) return unknownFact(mapErrorReason(statusRes.error, "truncated_checks"));
+  let expectedStatusTotal: number | undefined;
+  const contexts = new Set<string>();
+  let statusGreen = true;
+  for (const page of statusRes.value) {
+    if (
+      !entity(page, session.repoUrl, `/commits/${sha}/status`) ||
+      page.sha !== sha ||
+      !entity(page.repository, session.repoUrl, "") ||
+      !matchesFullName(page.repository.full_name, owner, name) ||
+      !isNonNegativeInt(page.total_count) ||
+      !Array.isArray(page.statuses)
+    ) {
+      return unknownFact("upstream_error");
+    }
+    if (page.state !== undefined && page.state !== "success" && !(page.state === "pending" && page.total_count === 0))
+      statusGreen = false;
+    if (expectedStatusTotal === undefined) expectedStatusTotal = page.total_count;
+    else if (expectedStatusTotal !== page.total_count) return unknownFact("upstream_error");
+    for (const item of page.statuses) {
+      if (
+        !entity(item, session.repoUrl, `/statuses/${sha}`) ||
+        !isNonEmptyString(item.context) ||
+        contexts.has(item.context) ||
+        (item.id !== undefined && !isPositiveInt(item.id)) ||
+        typeof item.state !== "string"
+      ) {
+        return unknownFact("upstream_error");
+      }
+      let status: "in_progress" | "completed";
+      let conclusion: CheckConclusion;
+      if (item.state === "success") {
+        status = "completed";
+        conclusion = "success";
+      } else if (item.state === "pending") {
+        status = "in_progress";
+        conclusion = "pending";
+      } else if (item.state === "failure" || item.state === "error") {
+        status = "completed";
+        conclusion = "failure";
+      } else {
+        return unknownFact("upstream_error");
+      }
+      contexts.add(item.context);
+      evidenceIds?.push(isPositiveInt(item.id) ? item.id : null);
+      entries.push({ name: item.context, kind: "commit_status", status, conclusion });
+    }
+  }
+  if (expectedStatusTotal === undefined || contexts.size !== expectedStatusTotal) {
+    return unknownFact(
+      expectedStatusTotal !== undefined && contexts.size < expectedStatusTotal ? "truncated_checks" : "upstream_error",
+    );
+  }
+
+  let overall: ChecksOverallStatus;
+  if (entries.length === 0) {
+    overall = "none";
+  } else if (entries.some((e) => e.conclusion !== null && FAILING_CONCLUSIONS.has(e.conclusion))) {
+    overall = "failed";
+  } else if (entries.some((e) => e.status !== "completed" || e.conclusion === null || e.conclusion === "pending")) {
+    overall = "pending";
+  } else {
+    overall = "green";
+  }
+
+  if (overall === "green" && !statusGreen) return unknownFact("upstream_error");
+  return { status: "known", checks: { headSha: sha, overall, entries } };
+}
+
+async function fetchPrState(session: ReadSession, target: CodeHostLiveFactsTarget): Promise<PrStateFact> {
+  if (target.prNumber === undefined) {
+    return target.effectClass === "update_pr" || target.effectClass === "merge"
+      ? unknownFact("upstream_error")
+      : { status: "not_applicable" };
+  }
+  if (!session.hasPermission("pull_requests")) return unknownFact("missing_permission");
+  const res = await session.get(`${session.repoUrl}/pulls/${target.prNumber}`);
+  if (!res.ok) return unknownFact(mapErrorReason(res.error));
+  return parsePr(session, target.repo, target.prNumber, res.value.body);
+}
+
+export function parsePr(
+  session: ReadSession,
+  { owner, name }: CodeHostRepo,
+  prNumber: number,
+  body: unknown,
+): PrStateFact {
+  if (
+    !entity(body, session.repoUrl, `/pulls/${prNumber}`) ||
+    body.number !== prNumber ||
+    (body.state !== "open" && body.state !== "closed") ||
+    typeof body.merged !== "boolean" ||
+    typeof body.draft !== "boolean" ||
+    !record(body.head) ||
+    typeof body.head.ref !== "string" ||
+    !GIT_BRANCH_NAME.test(body.head.ref) ||
+    typeof body.head.sha !== "string" ||
+    !GIT_OBJECT_ID.test(body.head.sha) ||
+    !entity(body.head.repo, session.repoUrl, "") ||
+    !matchesFullName(body.head.repo.full_name, owner, name) ||
+    !record(body.base) ||
+    typeof body.base.ref !== "string" ||
+    !GIT_BRANCH_NAME.test(body.base.ref) ||
+    typeof body.base.sha !== "string" ||
+    !GIT_OBJECT_ID.test(body.base.sha) ||
+    !entity(body.base.repo, session.repoUrl, "") ||
+    !matchesFullName(body.base.repo.full_name, owner, name) ||
+    typeof body.title !== "string" ||
+    !body.title.isWellFormed() ||
+    (body.body !== null && (typeof body.body !== "string" || !body.body.isWellFormed()))
+  ) {
+    return unknownFact("upstream_error");
+  }
+  const normalized = normalizePrText({ title: body.title, body: splitOperation(body.body ?? "").body });
+  const representationDigest = prRepresentationDigest({
+    head: body.head.ref,
+    base: body.base.ref,
+    title: normalized.title,
+    body: normalized.body,
+  });
+  return {
+    status: "known",
+    pr: {
+      prNumber,
+      state: body.state,
+      merged: body.merged,
+      draft: body.draft,
+      headRef: body.head.ref,
+      headSha: body.head.sha,
+      baseRef: body.base.ref,
+      baseSha: body.base.sha,
+      title: normalized.title,
+      body: normalized.body,
+      representationDigest,
+    },
+  };
+}
+
+async function fetchHeadIncludesBase(
+  session: ReadSession,
+  target: CodeHostLiveFactsTarget,
+  baseBranch: string | undefined,
+  baseRefLookup: RefLookupResult | null,
+): Promise<HeadIncludesBaseFact> {
+  if (!session.hasPermission("contents")) return unknownFact("missing_permission");
+  if (
+    baseBranch === undefined ||
+    baseRefLookup === null ||
+    baseRefLookup.state !== "present" ||
+    baseRefLookup.sha === undefined
+  ) {
+    if (baseRefLookup?.error && isTimeout(baseRefLookup.error)) return unknownFact("timeout");
+    return unknownFact("ancestry_unverified");
+  }
+  const { headSha } = target;
+  if (headSha === undefined) return unknownFact("ancestry_unverified");
+
+  const baseSha = baseRefLookup.sha;
+  const res = await session.get(`${session.repoUrl}/compare/${baseSha}...${headSha}`);
+  if (!res.ok) {
+    if (isTimeout(res.error)) return unknownFact("timeout");
+    if (res.error.kind === "permission_denied") return unknownFact("missing_permission");
+    if (is404(res.error)) return unknownFact("ancestry_unverified");
+    return unknownFact("upstream_error");
+  }
+  const { body } = res.value;
+  if (
+    !record(body) ||
+    !matchesUrl(body.url, session.repoUrl, `/compare/${baseSha}...${headSha}`) ||
+    !record(body.base_commit) ||
+    body.base_commit.sha !== baseSha ||
+    !record(body.merge_base_commit) ||
+    typeof body.merge_base_commit.sha !== "string" ||
+    !GIT_OBJECT_ID.test(body.merge_base_commit.sha) ||
+    !isNonNegativeInt(body.ahead_by) ||
+    !isNonNegativeInt(body.behind_by)
+  ) {
+    return unknownFact("upstream_error");
+  }
+
+  const mergeBaseSha = body.merge_base_commit.sha;
+  const lastCommitMatchesHead = (): boolean => {
+    if (!Array.isArray(body.commits)) return false;
+    if (body.commits.length === 0) return true;
+    const allReturned = body.total_commits === body.commits.length || body.ahead_by === body.commits.length;
+    if (!allReturned) return true;
+    const last: unknown = body.commits.at(-1);
+    return record(last) && last.sha === headSha;
+  };
+
+  let includesBase: boolean;
+  if (body.status === "identical") {
+    if (headSha !== baseSha || body.ahead_by !== 0 || body.behind_by !== 0 || mergeBaseSha !== baseSha) {
+      return unknownFact("upstream_error");
+    }
+    includesBase = true;
+  } else if (body.status === "ahead") {
+    if (body.ahead_by <= 0 || body.behind_by !== 0 || mergeBaseSha !== baseSha || !lastCommitMatchesHead()) {
+      return unknownFact("upstream_error");
+    }
+    includesBase = true;
+  } else if (body.status === "behind") {
+    if (body.ahead_by !== 0 || body.behind_by <= 0 || mergeBaseSha !== headSha) {
+      return unknownFact("upstream_error");
+    }
+    includesBase = false;
+  } else if (body.status === "diverged") {
+    if (body.ahead_by <= 0 || body.behind_by <= 0 || mergeBaseSha === baseSha || !lastCommitMatchesHead()) {
+      return unknownFact("upstream_error");
+    }
+    includesBase = false;
+  } else {
+    return unknownFact("upstream_error");
+  }
+
+  return { status: "known", headSha, baseBranch, baseSha, includesBase };
+}
+
+/** Gathers fresh, uncached repository facts for a code-host effect target. */
+export async function gatherLiveFacts(
+  openReadSession: OpenReadSession,
+  now: () => number,
+  rawTarget: CodeHostLiveFactsTarget,
+): Promise<CodeHostResult<CodeHostLiveFacts>> {
+  const validated = validateTarget(rawTarget);
+  if (!validated.ok) return validated;
+  const target = validated.value;
+
+  const sessionRes = await openReadSession(target.repo);
+  if (!sessionRes.ok) return sessionRes;
+  // Access proofs and dependent reads must share one token. Retry the whole read once on renewal.
+  const facts = await readFacts(sessionRes.value, now, target);
+  if (!sessionRes.value.invalidated()) return facts;
+  const renewed = await openReadSession(target.repo);
+  return renewed.ok ? readFacts(renewed.value, now, target) : facts;
+}
+
+async function readFacts(
+  session: ReadSession,
+  now: () => number,
+  target: CodeHostLiveFactsTarget,
+): Promise<CodeHostResult<CodeHostLiveFacts>> {
+  const { owner, name } = target.repo;
+
+  const repo_visibility = await fetchRepoVisibility(session, owner, name);
+
+  // Resolve each branch once per token so all dependent facts use the same commit.
+  const refs = new Map<string, RefLookupResult>();
+  async function lookup(branch: string): Promise<RefLookupResult> {
+    const ref = refs.get(branch) ?? (await lookupBranchRef(session, branch));
+    refs.set(branch, ref);
+    return ref;
+  }
+  const defaultBranch = repo_visibility.status === "known" ? repo_visibility.defaultBranch : undefined;
+  const baseBranch = target.baseBranch ?? defaultBranch;
+  let baseRefLookup: RefLookupResult | null = null;
+  let ref_state: RefStateFact;
+  if (!session.hasPermission("contents")) {
+    ref_state = unknownFact("missing_permission");
+  } else {
+    const defaultRef = defaultBranch ? await lookup(defaultBranch) : null;
+    const branchRef = await lookup(target.branch);
+    if (branchRef.state === "present" && branchRef.sha !== undefined) {
+      ref_state = { status: "known", state: "present", sha: branchRef.sha };
+    } else if (branchRef.state === "absent_404" && defaultRef?.state === "present") {
+      ref_state = { status: "known", state: "absent" };
+    } else {
+      ref_state = unknownFact(branchRef.error ? mapErrorReason(branchRef.error) : "upstream_error");
+    }
+    if (baseBranch) baseRefLookup = await lookup(baseBranch);
+  }
+
+  // Resolve the subject once for workflows, checks and ancestry. A push replaces the current ref.
+  const headSha =
+    target.headSha ??
+    (target.effectClass === "git_push"
+      ? target.pushedCommitTree?.commitSha
+      : ref_state.status === "known" && ref_state.state === "present"
+        ? ref_state.sha
+        : undefined);
+  const subject = headSha ? { ...target, headSha } : target;
+  const orgInstallations =
+    repo_visibility.status === "known" && repo_visibility.ownerType === "Organization"
+      ? await fetchOrgInstallations(session, owner, "truncated_audience")
+      : null;
+
+  const protectionBranch = target.effectClass === "git_push" ? target.branch : (baseBranch ?? target.branch);
+
+  const [audience, integrations, triggers_executor, branch_protection, checks_on_head, pr_state, headIncludesBase] =
+    await Promise.all([
+      fetchAudience(session, repo_visibility, orgInstallations),
+      fetchIntegrations(session, owner, repo_visibility, orgInstallations),
+      fetchTriggersExecutor(session, subject, baseBranch, defaultBranch, ref_state, lookup),
+      fetchBranchProtection(session, owner, name, protectionBranch, repo_visibility, ref_state),
+      fetchChecksOnHead(session, subject),
+      fetchPrState(session, target),
+      fetchHeadIncludesBase(session, subject, baseBranch, baseRefLookup),
+    ]);
+
+  return ok({
+    checkedAtMs: now(),
+    repo_visibility,
+    audience,
+    triggers_executor,
+    integrations,
+    ref_state,
+    branch_protection,
+    checks_on_head,
+    pr_state,
+    headIncludesBase,
+  });
+}
+
+export {
+  entity,
+  fetchBranchProtection,
+  fetchChecksOnHead,
+  fetchHeadIncludesBase,
+  fetchRepoVisibility,
+  fetchWorkflowFilesAtCommit,
+  gitObject,
+  is404,
+  isPositiveInt,
+  isTimeout,
+  lookupBranchRef,
+  matchesFullName,
+  matchesUrl,
+};

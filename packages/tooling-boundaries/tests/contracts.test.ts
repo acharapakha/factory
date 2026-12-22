@@ -65,6 +65,82 @@ function catalogueFixture(): string {
   return root;
 }
 
+const OBLIGATIONS = "packages/tooling-boundaries/pending.yaml";
+
+// No feature is a valid starting point only when every missing side is accounted for.
+test("C6 checks all three sides before the first feature and counts only listed gaps", (t) => {
+  const root = catalogueFixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const folder of readdirSync(join(root, "packages")))
+    if (folder.startsWith("feature-")) rmSync(join(root, "packages", folder), { recursive: true });
+  const missing = c6(root);
+  assert.equal(missing.status, 1, missing.stdout);
+  assert.match(missing.stdout, /^C6 wrong-implementer .*flow\.greet\.v1/m);
+  assert.match(missing.stdout, /^C6 undeclared-caller .*flow\.poke\.v1.*messaging\.dispatcher/m);
+  assert.match(missing.stdout, /^C6 receiver-mismatch .*flow\.poke\.v1.*flow\.FlowWorkflow/m);
+
+  writeFileSync(
+    join(root, OBLIGATIONS),
+    `session:
+  implementer: [flow.greet.v1]
+flow:
+  implementer: [flow.poke.v1]
+  caller: [flow.greet.v1]
+  receiver: [flow.poke.v1]
+messaging:
+  caller: [flow.poke.v1]
+`,
+  );
+  const run = c6(root);
+  assert.equal(run.status, 0, run.stdout);
+  assert.match(run.stdout, /^C6 pending obligations: 5$/m);
+  const json = spawnSync(process.execPath, [CLI, "check", "--only", "C6", "--root", root, "--json"], {
+    encoding: "utf8",
+  });
+  assert.deepEqual(JSON.parse(json.stdout).conformance.pendingObligations, [
+    "flow caller flow.greet.v1",
+    "flow implementer flow.poke.v1",
+    "flow receiver flow.poke.v1",
+    "messaging caller flow.poke.v1",
+    "session implementer flow.greet.v1",
+  ]);
+  assert.match(run.stdout, /^C6 pending: flow\.future$/m);
+});
+
+test("C6 rejects each completed side and duplicate keys in the pending list", (t) => {
+  const root = catalogueFixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, OBLIGATIONS);
+  writeFileSync(file, "flow: { caller: [flow.greet.v1], receiver: [flow.poke.v1] }\n");
+  const stale = c6(root);
+  assert.equal(stale.status, 1, stale.stdout);
+  assert.match(stale.stdout, /^C6 stale-obligation .*flow caller flow\.greet\.v1/m);
+  assert.match(stale.stdout, /^C6 stale-obligation .*flow receiver flow\.poke\.v1/m);
+  writeFileSync(file, "flow: { caller: [flow.greet.v1], caller: [flow.poke.v1] }\n");
+  assert.match(c6(root).stdout, /^C6 contracts-unreadable .*pending\.yaml/m);
+  writeFileSync(file, "flow: { !!unknown caller: [flow.greet.v1] }\n");
+  assert.match(c6(root).stdout, /^C6 contracts-unreadable .*pending\.yaml/m);
+  renameSync(file, join(root, "saved"));
+  symlinkSync(join(root, "saved"), file);
+  assert.match(c6(root).stdout, /^C6 contracts-unreadable .*pending\.yaml: is a symlink/m);
+});
+
+// A dispatcher cannot call an activity, even if its feature has yet to be built.
+test("C6 rejects an impossible pending dispatch", (t) => {
+  const root = catalogueFixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  rmSync(join(root, TEMPORAL), { recursive: true });
+  const file = join(root, "packages/contracts/documents/catalogue.json");
+  writeFileSync(
+    file,
+    readFileSync(file, "utf8").replace('["flow.FlowWorkflow"]', '["flow.FlowWorkflow","review.dispatcher"]'),
+  );
+  writeFileSync(join(root, OBLIGATIONS), "review: { caller: [flow.greet.v1] }\n");
+  const run = c6(root);
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stdout, /^C6 undeclared-caller .*review\.dispatcher/m);
+});
+
 // Why: matching charters can be checked from published data alone, and pending names grant no rights.
 test("C6 reports conformance by feature and lists pending names separately", (t) => {
   const root = catalogueFixture();
@@ -126,7 +202,7 @@ test("C6 follows every generated settings schema and checks published map values
   const contracts = join(root, "packages/contracts");
   mkdirSync(join(contracts, "documents"), { recursive: true });
   const source = join(PACKAGE, "../contracts");
-  for (const part of ["package.json", "schemas/common", "generated/schemas/settings"])
+  for (const part of ["package.json", "schemas", "generated/schemas/settings"])
     cpSync(join(source, part), join(contracts, part), { recursive: true });
   const generated = join(contracts, "generated/schemas/settings");
   const files = readdirSync(generated);
@@ -153,6 +229,9 @@ test("C6 follows every generated settings schema and checks published map values
     };
   });
   writeFileSync(join(contracts, "documents/catalogue.json"), JSON.stringify({ version: 1, declarations, pending: [] }));
+  mkdirSync(join(root, "packages/tooling-boundaries"));
+  const ids = declarations.map(({ id }) => id);
+  writeFileSync(join(root, OBLIGATIONS), JSON.stringify({ flow: { implementer: ids, caller: ids } }));
   const run = c6(root);
   assert.equal(run.status, 0, run.stdout);
   const values = join(generated, "SettingsValues.schema.json");

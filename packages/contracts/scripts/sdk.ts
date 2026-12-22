@@ -8,12 +8,50 @@ export function queryOf(o: Operation) {
   return undefined;
 }
 
-// Only bind an {id} read when the result identifies one unambiguous target of the route's kind.
+export function pathParameterNames(path: string): string[] {
+  return Array.from(path.matchAll(/\{(\w+)\}/g), (match) => String(match[1]));
+}
+
+// Reads take either a complete path input or a flat collection filter.
+export function readFields(o: Operation, schema: JsonObject | undefined) {
+  if (schema?.type !== "object" || schema.additionalProperties !== false || !isObject(schema.properties)) return;
+  const path = pathParameterNames(o.path).filter((name) => name !== "projectId");
+  const props = Object.entries(schema.properties);
+  const required = Array.isArray(schema.required) ? schema.required : [];
+  if (path.length && path.length !== props.length) return;
+  if (
+    props.some(
+      ([name, field]) =>
+        !/^[a-z][A-Za-z0-9]*$/.test(name) ||
+        !isObject(field) ||
+        (path.length
+          ? !path.includes(name) || !required.includes(name) || field.$ref !== "urn:factory:common:Id:1"
+          : field.type !== "string" && field.type !== "integer" && field.$ref !== "urn:factory:common:Id:1"),
+    )
+  )
+    return;
+  return props.map(([name]) => ({ name, in: path.length ? "path" : "query", required: required.includes(name) }));
+}
+
+// Only bind a targeted read when the result identifies one unambiguous ID of the route's kind.
 export function targetField(path: string, schema: JsonObject): string | undefined {
-  const kind = path.includes("/work/{id}") ? "ItemId" : path.includes("/runs/{id}") ? "RunId" : undefined;
+  const kind = path.includes("/work/{id}")
+    ? "ItemId"
+    : path.includes("/runs/{id}")
+      ? "RunId"
+      : path.endsWith("/queue/{requestId}")
+        ? "Id"
+        : undefined;
   const { properties, required } = schema;
   if (!kind || !isObject(properties) || !Array.isArray(required)) return undefined;
-  const candidates = kind === "RunId" ? ["runId"] : path.endsWith("/spend") ? ["rootItemId"] : ["itemId", "itemRef"];
+  const candidates =
+    kind === "Id"
+      ? ["requestId"]
+      : kind === "RunId"
+        ? ["runId"]
+        : path.endsWith("/spend")
+          ? ["rootItemId"]
+          : ["itemId", "itemRef"];
   const fields = candidates.filter((key) => {
     const field = properties[key];
     return required.includes(key) && isObject(field) && field.$ref === `urn:factory:common:${kind}:1`;
@@ -48,13 +86,15 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
     const checks: string[] = [];
     const bindings: string[] = [];
     const output = guard(o.outputSchemaId);
+    const inputSchema = o.inputSchemaId ? byId.get(o.inputSchemaId)?.schema : undefined;
+    let setup = "";
     let path = o.path.replace(/\{(\w+)\}/g, (_, name: string) => {
       if (name !== "projectId") params.push(`${name}:string`);
       if (name === "commandId") bindings.push("result.commandId === commandId");
-      if (name === "id" && o.method === "GET") {
+      if ((name === "id" || name === "requestId") && o.method === "GET") {
         const field = targetField(o.path, byId.get(o.outputSchemaId)?.schema ?? {});
         if (!field) throw new Error(`Missing response target for ${o.operationId}`);
-        bindings.push(`result.${field} === id`);
+        bindings.push(`result.${field} === ${name}`);
       }
       return `\${segment(${name})}`;
     });
@@ -66,18 +106,35 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
       use("../generated/index.ts", `type ${output}`);
       params.push(`${query}: ${output}["${query}"]`);
       path += `?${query}=\${${query}}`;
-      if (query === "depth") {
+      if (query === "depth" && field.type === "integer") {
         if (typeof field.minimum !== "number" || typeof field.maximum !== "number")
           throw new Error("Missing depth bounds");
         checks.push(`!Number.isInteger(depth) || depth < ${field.minimum} || depth > ${field.maximum}`);
-        bindings.push("result.depth === depth");
       } else {
-        if (!Array.isArray(field.enum)) throw new Error("Missing spend scopes");
-        checks.push(`!${JSON.stringify(field.enum)}.includes(scope)`);
-        bindings.push("result.scope === scope");
+        if (!Array.isArray(field.enum)) throw new Error(`Missing query choices for ${query}`);
+        checks.push(`!${JSON.stringify(field.enum)}.includes(${query})`);
+      }
+      bindings.push(`result.${query} === ${query}`);
+    }
+    if (o.inputSchemaId && o.method === "GET") {
+      const input = guard(o.inputSchemaId);
+      const fields = readFields(o, inputSchema);
+      if (!fields) throw new Error(`Invalid read input for ${o.operationId}`);
+      if (fields.some((field) => field.in === "path")) {
+        checks.push(`!validate${input}({${fields.map((field) => field.name).join(",")}})`);
+      } else {
+        use("../generated/index.ts", `type ${input}`);
+        params.push(`filters: ${input}${fields.some((field) => field.required) ? "" : " = {}"}`);
+        checks.push(`!validate${input}(filters)`);
+        setup = `const query = new URLSearchParams();
+          for (const [name, value] of Object.entries(filters)) {
+            if (value !== undefined) query.set(name, String(value));
+          }`;
+        path += `\${query.size ? \`?\${query.toString()}\` : ""}`;
       }
     }
-    if (o.inputSchemaId) {
+    const hasBody = o.inputSchemaId !== undefined && o.method !== "GET";
+    if (o.inputSchemaId && hasBody) {
       const template = envelope(o);
       const input = guard(o.inputSchemaId);
       use("../src/generics.ts", `type ${template}`);
@@ -100,12 +157,20 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
         const bad = `!validate${guard(field.$ref)}(body.${key})`;
         checks.push(schema.required.includes(key) ? bad : `(body.${key}!==undefined && ${bad})`);
       }
+      const targets = pathParameterNames(o.path).filter((name) => name === "resourceId" || name === "leaseId");
+      for (const name of targets) checks.push(`body.payload.${name} !== ${name}`);
+      if (isObject(inputSchema?.properties) && Object.hasOwn(inputSchema.properties, "commandId"))
+        checks.push("body.payload.commandId !== body.commandId");
       checks.push("checkRules(body).length");
       bindings.push(
         "result.commandId === body.commandId",
         "result.originalSchemaId === body.schemaId",
         `result.operationName === ${JSON.stringify(o.operationId)}`,
       );
+      if (o.resultSchemaId)
+        bindings.push(
+          `(result.resultingRef === undefined || result.resultingRef.schemaId === ${JSON.stringify(o.resultSchemaId)})`,
+        );
     }
     const name = methodName(o);
     const url = path.includes("$") ? `\`${path}\`` : JSON.stringify(path);
@@ -113,7 +178,8 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
     const matches = bindings.length ? `,result=>${bindings.join("&&")}` : "";
     return `async ${name}(${params.join(",")}) {
       ${checks.length ? `if(${checks.join("||")}) throw new TypeError("Invalid request");` : ""}
-      return request(${url},"${o.method}",${o.status},validate${output},call${matches}${o.inputSchemaId ? ",body" : ""});
+      ${setup}
+      return request(${url},"${o.method}",${o.status},validate${output},call${matches}${hasBody ? ",body" : ""});
     }`;
   });
   return `// Generated from http/operations.yaml. Do not edit.

@@ -31,6 +31,7 @@
     "no_credential",
     "slots_granted",
     "lease_granted",
+    "lease_denied",
     "answer",
     "no_answer",
     "approved",
@@ -107,6 +108,11 @@
     {
       "from": "waiting_lease",
       "event": "lease_granted",
+      "to": "ready"
+    },
+    {
+      "from": "waiting_lease",
+      "event": "lease_denied",
       "to": "ready"
     },
     {

@@ -1,0 +1,8 @@
+{
+  "value": {
+    "leaseId": "lease-1",
+    "leaseGeneration": 1,
+    "heartbeatId": "hb-1",
+    "extendTtlMs": 60000
+  }
+}

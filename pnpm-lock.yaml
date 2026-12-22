@@ -191,12 +191,24 @@ importers:
       '@types/node':
         specifier: ^26.6.12
         version: 26.6.12
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
       turbo:
         specifier: ^2.11.17
         version: 2.11.17
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
+
+  apps/migrate:
+    dependencies:
+      '@acharapakha/factory-connector-secrets-file':
+        specifier: workspace:*
+        version: link:../../packages/connector-secrets-file
+      '@acharapakha/factory-platform-db':
+        specifier: workspace:*
+        version: link:../../packages/platform-db
 
   packages/connector-attach-tmux:
     dependencies:
@@ -207,6 +219,34 @@ importers:
       '@xterm/headless':
         specifier: 6.0.0
         version: 6.0.0
+
+  packages/connector-container-docker:
+    dependencies:
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+
+  packages/connector-github:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
+    devDependencies:
+      marked:
+        specifier: 18.4.4
+        version: 18.4.4
+
+  packages/connector-linear:
+    dependencies:
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
 
   packages/connector-secrets-file:
     dependencies:
@@ -268,6 +308,27 @@ importers:
 
   packages/domain-handover:
     dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@acharapakha/factory-kernel':
+        specifier: workspace:*
+        version: link:../kernel
+
+  packages/domain-leases:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@acharapakha/factory-kernel':
+        specifier: workspace:*
+        version: link:../kernel
+
+  packages/domain-ledger:
+    dependencies:
+      '@acharapakha/factory-contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@acharapakha/factory-kernel':
         specifier: workspace:*
         version: link:../kernel
@@ -318,6 +379,18 @@ importers:
         specifier: 2.9.1
         version: 2.9.1
 
+  packages/feature-session:
+    dependencies:
+      '@acharapakha/factory-kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@acharapakha/factory-platform-scan':
+        specifier: workspace:*
+        version: link:../platform-scan
+      '@acharapakha/factory-ports':
+        specifier: workspace:*
+        version: link:../ports
+
   packages/kernel: {}
 
   packages/pack-core: {}
@@ -330,7 +403,14 @@ importers:
         specifier: 2.9.1
         version: 2.9.1
 
-  packages/platform-db: {}
+  packages/platform-db:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
 
   packages/platform-fault-hook: {}
 
@@ -1420,6 +1500,11 @@ packages:
 
   long@5.3.2:
     resolution: {integrity: sha512-mNAgZ1GmyNhD7AuqnTG3/VQ26o760+ZYBPKjPvugO8+nLbYfX6TVpJPseBvopbdY+qpZ/lKUnmEc1LeZYS3QAA==}
+
+  marked@18.4.4:
+    resolution: {integrity: sha512-ckL5Z3LCJOwBqkBvc8CyXeLTQEuudO3UPs7aqAt//ffRQX8vsX/T5aIHmyl4ppMXUwQbZCRzGCQVtlYRgPbGkA==}
+    engines: {node: '>= 20'}
+    hasBin: true
 
   memfs@4.80.1:
     resolution: {integrity: sha512-TpBOB/np/5Uw1c9Z+NHhrbVVrnvfGyUMM0imlMaMB8pe3glseKeHDPFViNsg59tnoeAI6ubHCs3tWdzqBq3YdQ==}
@@ -2680,6 +2765,8 @@ snapshots:
   lodash@4.18.1: {}
 
   long@5.3.2: {}
+
+  marked@18.4.4: {}
 
   memfs@4.80.1:
     dependencies:

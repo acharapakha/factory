@@ -1,0 +1,9 @@
+{
+  "value": {
+    "variant": "refused",
+    "refusal": {
+      "refused": true,
+      "reason": "unsupported_step"
+    }
+  }
+}

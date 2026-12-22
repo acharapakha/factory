@@ -475,10 +475,14 @@
       }
     },
     "human_step.remind_schedule": {
-      "type": ["array", "null"],
-      "items": {
-        "$ref": "urn:factory:common:Duration:1"
-      }
+      "oneOf": [
+        {
+          "$ref": "urn:factory:human-desk:RemindSchedule:1"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "machine.providers.claude.cli_version": {
       "type": ["string", "null"],
@@ -811,7 +815,7 @@
     "reconcile.interval": {
       "oneOf": [
         {
-          "$ref": "urn:factory:common:Duration:1"
+          "$ref": "urn:factory:common:ScheduleDuration:1"
         },
         {
           "type": "null"

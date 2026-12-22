@@ -1,0 +1,60 @@
+#!/bin/sh
+# Keep the override ahead of every subcommand, including exec resume. A second config
+# override can win. Refuse config and profile options, including attached and clustered forms.
+set -eu
+# The profile entrypoint accepts only this launcher, then runs the base rewrite hook.
+if [ "${0##*/}" = sandbox-entry ]; then
+  case ${1-} in
+    codex | /usr/local/bin/codex) shift ;;
+    *) echo "sandbox-codex: expected codex launcher" >&2; exit 2 ;;
+  esac
+  exec /usr/local/bin/sandbox-rewrite /usr/local/bin/codex "$@"
+fi
+# Codex 0.179.0 launch, exec, resume, fork and review options. Keep values opaque:
+# in a short cluster the first value-taking option owns the rest of the word.
+fixed() {
+  echo "sandbox-codex: web search and config overrides are fixed by the image" >&2
+  exit 2
+}
+unknown() {
+  printf 'sandbox-codex: unknown option %s (use -- before a prompt)\n' "$1" >&2
+  exit 2
+}
+value=false
+for arg in "$@"; do
+  [ "$arg" != -- ] || break
+  if $value; then value=false; continue; fi
+  case $arg in
+    --*)
+      option=${arg%%=*}
+      case $option in
+        --config | --profile | --search | --enable) fixed ;;
+        --disable | --remote | --remote-auth-token-env | --env | --image | --model | --local-provider | \
+        --sandbox | --cd | --add-dir | --ask-for-approval | --thread-source | --cyber-access-program | \
+        --output-schema | --color | --output-last-message | --base | --commit | --title)
+          if [ "$arg" = "$option" ]; then value=true; fi ;;
+        --strict-config | --cloud | --oss | --approve-for-me | --dangerously-bypass-approvals-and-sandbox | \
+        --dangerously-bypass-hook-trust | --worktree | --no-alt-screen | --no-daemon | --help | --version | \
+        --subagents | --no-subagents | --skip-git-repo-check | --trust | --ephemeral | --ignore-user-config | \
+        --ignore-rules | --json | --experimental-json | --yolo | --last | --all | --include-non-interactive | --uncommitted) ;;
+        *) unknown "$option" ;;
+      esac ;;
+    -?*)
+      rest=${arg#-}
+      while [ -n "$rest" ]; do
+        short=${rest%"${rest#?}"}
+        rest=${rest#?}
+        case $short in
+          c | p) fixed ;;
+          C | s | m | o | i | a)
+            if [ -z "$rest" ]; then value=true; fi
+            break ;;
+          h | V) ;;
+          *) unknown "-$short" ;;
+        esac
+      done ;;
+  esac
+done
+# This shell re-exports PWD after sandbox-rewrite removed it.
+unset PWD
+exec /opt/codex/node_modules/.bin/codex -c 'web_search="disabled"' "$@"

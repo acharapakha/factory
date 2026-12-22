@@ -1,0 +1,15 @@
+id: pipeline.humanStepRequested.v1
+kind: signal
+owner: pipeline
+callers:
+  - humanDesk.dispatcher
+receivers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:human-desk:HumanStepRequestedSignal:1
+identity: stepKey
+authority: authenticatedDispatcher
+evidence:
+  - HumanStepRequested
+failures: []
+lifecycle: draft
+version: 1.0.0

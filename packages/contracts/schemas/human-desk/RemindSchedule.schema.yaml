@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:RemindSchedule:1
+title: RemindSchedule
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Reminder schedule for a human step: non-empty list of positive durations, matching the
+  bounds of OpenStepResult.remindAfterMs.
+type: array
+minItems: 1
+items: { $ref: "urn:factory:common:ScheduleDuration:1" }

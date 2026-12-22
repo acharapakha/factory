@@ -46,6 +46,7 @@ for (const fixture of [
   "fx-api-imports-temporal",
   "fx-cowrite-type-elsewhere",
   "fx-domain-date-now",
+  "fx-kernel-date-now",
   "fx-domain-math-random",
   "fx-domain-math-computed",
   "fx-domain-math-alias",
@@ -111,6 +112,13 @@ for (const fixture of [
   "fx-two-implementers",
   "fx-wrong-implementer",
   "fx-owner-not-implementing",
+  "fx-pending-duplicate",
+  "fx-pending-met",
+  "fx-pending-unknown-contract",
+  "fx-pending-unknown-key",
+  "fx-pending-unknown-unit",
+  "fx-pending-wrong-side",
+
   "fx-contract-kind-mismatch",
   "fx-host-in-control",
   "fx-caller-not-authorized",
@@ -215,6 +223,7 @@ for (const fixture of [
 }
 // The type-only import of pg is erased by the bundler, so it passes C7 (C3 and C4 reject it).
 assert.match(stdout, /^ok {3}ok-bundle-type-only-pg \[isolated\] C7 alone: passed$/m);
+assert.match(stdout, /^ok {3}ok-empty-feature \[isolated\] C6 alone: passed$/m);
 // Every kind of contract, each implemented, called and received as declared, passes C6.
 assert.match(stdout, /^ok {3}ok-contracts-every-kind \[isolated\] C6 alone: passed$/m);
 // Arrays, declared maps, nullable objects, scalar unions and a discriminator are closed shapes.

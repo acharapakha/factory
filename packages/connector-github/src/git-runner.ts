@@ -1,0 +1,106 @@
+import childProcess, { type ChildProcess } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { debuglog } from "node:util";
+
+export interface GitReply {
+  readonly code: number | null;
+  readonly stdout: string;
+  readonly timedOut?: boolean;
+}
+
+export type GitExec = (command: {
+  readonly args: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+  readonly cwd: string;
+  readonly timeoutMs: number;
+  readonly signal: AbortSignal;
+}) => Promise<GitReply>;
+
+const groups = new Set<number>();
+function killGroup(pid: number) {
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    // The group may already have exited.
+  }
+}
+const onExit = () => groups.forEach(killGroup);
+
+const runGit: GitExec = ({ args, env, cwd, timeoutMs, signal }) =>
+  new Promise((resolve) => {
+    const failed = { code: null, stdout: "" };
+    // Node's child-process debug output includes the entire environment.
+    if (debuglog("child_process").enabled) return resolve(failed);
+    let child: ChildProcess;
+    try {
+      child = childProcess.spawn("git", args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "ignore"] });
+    } catch {
+      return resolve(failed);
+    }
+    const { pid, stdout: pipe } = child;
+    let stdout = "";
+    let failure: GitReply | undefined;
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const cancel = AbortSignal.any([signal, deadline]);
+
+    function stop() {
+      if (failure) return;
+      failure = { ...failed, timedOut: deadline.aborted };
+      pipe?.destroy();
+      if (pid === undefined) return resolve(failure);
+      killGroup(pid);
+    }
+    child.on("error", stop);
+    pipe?.on("error", stop);
+    if (pid === undefined) return stop();
+    if (!groups.size) process.on("exit", onExit);
+    groups.add(pid);
+    cancel.addEventListener("abort", stop);
+    // Helpers can keep stdout open after Git exits. Reap the group, then drain the pipe.
+    child.once("exit", () => {
+      cancel.removeEventListener("abort", stop);
+      if (!failure) killGroup(pid);
+      groups.delete(pid);
+      if (!groups.size) process.off("exit", onExit);
+    });
+    child.once("close", (code) => resolve(failure ?? { code, stdout }));
+    if (!pipe) return stop();
+    pipe.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk;
+      if (stdout.length > 65536) stop();
+    });
+  });
+
+type Command = (args: readonly string[], env: Readonly<Record<string, string>>) => Promise<GitReply>;
+
+export function gitRunner(timeoutMs: number, execute: GitExec = runGit) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const pending = new Set<Promise<unknown>>();
+
+  async function dispose() {
+    controller.abort();
+    await Promise.allSettled(pending);
+  }
+
+  async function run<T>(operation: (exec: Command) => Promise<T>) {
+    signal.throwIfAborted();
+    const task = mkdtemp(join(tmpdir(), "github-git-")).then(async (cwd) => {
+      try {
+        return await operation((args, env) => {
+          signal.throwIfAborted();
+          return execute({ args, env, cwd, timeoutMs, signal });
+        });
+      } finally {
+        // Cleanup cannot change a completed push receipt.
+        await rm(cwd, { recursive: true, force: true }).catch(() => {});
+      }
+    });
+    pending.add(task);
+    return task.finally(() => pending.delete(task));
+  }
+
+  return { run, dispose, signal };
+}

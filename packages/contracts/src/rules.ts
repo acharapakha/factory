@@ -2,10 +2,14 @@
 // already passed its schema check; the contracts gate runs them on every fixture, and features run
 // them wherever they accept such a value.
 
+import { type RegisteredSchemaId, SCHEMA_VALIDATORS } from "../documents/schema-validators.ts";
 import type { StagedRequest } from "../generated/types/messaging/StagedRequest.ts";
 import type { UsageEntry } from "../generated/types/usage/UsageEntry.ts";
 import { HTTP_STATUS, problemType } from "./problems.ts";
+import { checkAcceptedRevisionLabels, checkGateVerdict, SHIP_RULES, shipRules } from "./rules-ship.ts";
 import { WORK_RULES, workRules } from "./rules-work.ts";
+
+export { checkAcceptedRevisionLabels, checkGateVerdict };
 
 /** The rules, by the names findings and the catalogue use. */
 export const RULES = [
@@ -45,6 +49,12 @@ export const RULES = [
   "observation-origin",
   "context-labels-retained",
   "context-item-bound",
+  "entry-standing",
+  "transcript-expiry",
+  "evidence-read-mode",
+  "fact-data",
+  "interpretation-citation",
+  "evidence-basis",
   "keys-distinct",
   "quota-window",
   "spend-members",
@@ -54,7 +64,20 @@ export const RULES = [
   "tool-audience",
   "usage-correction",
   "tool-privileged",
+  "lease-wait-cycle-denial",
+  "lease-generation-advances",
+  "lease-release-input",
+  "lease-release-outcomes-disjoint",
+  "lease-queue-position",
+  "lease-status-state",
+  "resource-status-state",
   "correction-chain",
+  ...SHIP_RULES,
+  "human-step-verified",
+  "record-step-bound",
+  "assignment-consistent",
+  "human-step-size",
+  "human-step-view",
   "quarantine-targets",
   "remediation-disposition",
   "summary-run-bound",
@@ -78,6 +101,11 @@ export interface RuleContext {
    * Without it, every project ID in the value must equal the first one (in document order).
    */
   readonly projectId?: string;
+  /**
+   * The schema $id the root value was validated against, when known. It scopes rules to the
+   * intended schema when fields are all optional or shared with another schema.
+   */
+  readonly schemaId?: string;
   /**
    * Counts the steps the graph rules take (edge visits, onCap traversals, dominator hops), so a test can hold them
    * to a budget linear in the input. The rules only add to `steps`.
@@ -188,26 +216,49 @@ function droppedLabels(outer: Readonly<Record<string, unknown>>, inner: Readonly
 }
 
 /**
- * An evidence bundle (`labels` beside `items` of `{ ref }`) keeps the labels of every artifact it
- * references, so the approver is never shown evidence as cleaner than it is.
+ * Evidence label retention: an evidence bundle keeps the labels of every artifact it references, a read
+ * ledger entry (`LedgerEntryView`) keeps the labels of everything it contains or refers to (via `droppedFrom`),
+ * and a `quoted_third_party` citation is always labelled `untrusted`.
  */
 function bundleLabels(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   const { labels, items } = node;
-  if (!isRecord(labels) || !Array.isArray(items)) return [];
+  if (!isRecord(labels)) return [];
   const out: RuleViolation[] = [];
-  items.forEach((item: unknown, i) => {
-    const ref = isRecord(item) ? item.ref : undefined;
-    const inner = isRecord(ref) ? ref.labels : undefined;
-    if (!isRecord(inner)) return;
-    const lost = droppedLabels(labels, inner);
+  if (Array.isArray(items)) {
+    items.forEach((item: unknown, i) => {
+      const ref = isRecord(item) ? item.ref : undefined;
+      const inner = isRecord(ref) ? ref.labels : undefined;
+      if (!isRecord(inner)) return;
+      const lost = droppedLabels(labels, inner);
+      if (lost.length > 0) {
+        out.push({
+          rule: "evidence-labels-retained",
+          path,
+          what: `the bundle's labels drop item ${i}'s ${lost.join(", ")}`,
+        });
+      }
+    });
+  }
+  if (isLedgerEntryView(node)) {
+    const { labels: _own, ...carried } = node;
+    const lost = droppedFrom(labels, carried);
     if (lost.length > 0) {
       out.push({
         rule: "evidence-labels-retained",
         path,
-        what: `the bundle's labels drop item ${i}'s ${lost.join(", ")}`,
+        what: `the entry's labels drop ${lost.join(", ")}`,
       });
     }
-  });
+  }
+  if (typeof node.citationId === "string" && typeof node.text === "string" && node.kind === "quoted_third_party") {
+    if (labels.untrusted !== true) {
+      out.push({
+        rule: "evidence-labels-retained",
+        path,
+        what: "a quoted_third_party citation must be labelled untrusted",
+      });
+    }
+  }
   return out;
 }
 
@@ -334,8 +385,8 @@ function stepsDistinct(node: Readonly<Record<string, unknown>>, path: string): R
 
 /**
  * An approval's kind decides its shape (`kind` beside `steps` and `scopeDigest`): an action approval covers
- * exactly one step and expires; a gate has no action kind and no time expiry. So a release, which is an
- * action, cannot pass as a gate.
+ * exactly one step and expires; a gate has no action kind, no time expiry and riskTier T3. So a release,
+ * which is an action, cannot pass as a gate, and a gate cannot be downgraded below step-up tier T3.
  */
 function approvalKind(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   const { kind, steps } = node;
@@ -344,6 +395,7 @@ function approvalKind(node: Readonly<Record<string, unknown>>, path: string): Ru
   if (kind === "gate") {
     if (node.actionKind !== undefined) return violation("a gate approval has an actionKind");
     if (node.expiresAt !== undefined) return violation("a gate approval has an expiresAt; gates never expire by time");
+    if (node.riskTier !== "T3") return violation(`a gate approval has riskTier ${String(node.riskTier)}, not T3`);
     return [];
   }
   if (steps.length !== 1) return violation(`an action approval covers ${steps.length} steps, not exactly one`);
@@ -393,21 +445,130 @@ function problemRules(node: Readonly<Record<string, unknown>>, path: string): Ru
 /** The factory's trusted machine actors: the only kinds that observe; any other kind's word is a claim. */
 const OBSERVERS: ReadonlySet<unknown> = new Set(["service", "instance", "connector"]);
 
+/** Entry variants a run may report (everything except machine facts). */
+const RUN_REPORTABLE_VARIANTS: ReadonlySet<unknown> = new Set([
+  "claim",
+  "decision",
+  "suggestion",
+  "interpretation",
+  "correction",
+]);
+
+/** Entry bases a run may report. */
+const RUN_REPORTABLE_BASES: ReadonlySet<unknown> = new Set(["unverified", "reported"]);
+
+/** Entry variants that may carry a trusted or owner basis. */
+const TRUSTED_OR_OWNER_VARIANTS: ReadonlySet<unknown> = new Set(["claim", "decision", "correction"]);
+
+/** Entry variants a trusted machine actor may observe directly. */
+const OBSERVABLE_VARIANTS: ReadonlySet<unknown> = new Set(["fact", "claim", "decision", "correction"]);
+
+/** A direct trusted machine actor (service, instance, connector) acting for itself. */
+function isTrustedMachine(producer: Readonly<Record<string, unknown>>): boolean {
+  return OBSERVERS.has(producer.kind) && producer.onBehalfOf === undefined && producer.via === undefined;
+}
+
+/** Checks producer, optional classification, and EvidenceBody compatibility. */
+function bodyOriginViolations(
+  producer: Readonly<Record<string, unknown>>,
+  body: Readonly<Record<string, unknown>>,
+  path: string,
+  classification: "observed" | "reported" | undefined,
+): RuleViolation[] {
+  const variant = body.variant;
+  if (typeof variant !== "string") return [];
+  const basisVariant = isRecord(body.basis) ? body.basis.variant : undefined;
+  const violation = (what: string): RuleViolation[] => [{ rule: "observation-origin", path, what }];
+
+  if (classification === "reported") {
+    if (!RUN_REPORTABLE_VARIANTS.has(variant)) {
+      return violation(`a reported observation cannot carry a ${variant} body`);
+    }
+    const ownerReport = basisVariant === "owner" && isHumanOwner(producer) && TRUSTED_OR_OWNER_VARIANTS.has(variant);
+    if (basisVariant !== undefined && !RUN_REPORTABLE_BASES.has(basisVariant) && !ownerReport) {
+      return violation(`a reported observation cannot carry basis ${String(basisVariant)}`);
+    }
+  } else if (classification === "observed") {
+    if (!OBSERVABLE_VARIANTS.has(variant)) {
+      return violation(`an observed observation cannot carry a ${variant} body`);
+    }
+    if (basisVariant === "owner") {
+      return violation("an observed observation cannot carry an owner basis");
+    }
+  }
+
+  if (variant === "fact" && !isTrustedMachine(producer)) {
+    return violation(`only a direct trusted machine actor may produce a fact, not ${String(producer.kind)}`);
+  }
+  if (basisVariant === "verified") {
+    if (!isTrustedMachine(producer)) {
+      return violation(
+        `only a direct trusted machine actor may produce a verified basis, not ${String(producer.kind)}`,
+      );
+    }
+    if (!TRUSTED_OR_OWNER_VARIANTS.has(variant)) {
+      return violation(`a ${variant} cannot carry a verified basis`);
+    }
+  }
+  if (basisVariant === "owner") {
+    if (!isHumanOwner(producer)) {
+      return violation(`only a human owner may produce an owner basis, not ${String(producer.kind)}`);
+    }
+    if (!TRUSTED_OR_OWNER_VARIANTS.has(variant)) {
+      return violation(`a ${variant} cannot carry an owner basis`);
+    }
+  }
+  return [];
+}
+
 /**
- * An observation (`evidenceId` beside `classification` and `producer`) is `observed` only when a trusted
- * machine actor (service, instance, connector) observed it itself: anything from another kind, or relayed for
- * another actor (`onBehalfOf` or `via`), is a claim and stays `reported`, so a sandbox claim can never pass as
- * a measurement.
+ * Producer, classification and body compatibility on Observation envelopes and read LedgerEntryView entries:
+ * only a direct trusted machine actor (service, instance, connector) may record `observed` or a `fact` or
+ * `verified` basis; a `reported` observation carries only what a run may report; and an `owner` basis requires
+ * a human producer on claim, decision, or correction.
  */
 function observationOrigin(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
   const { producer, classification } = node;
-  if (node.evidenceId === undefined || classification !== "observed" || !isRecord(producer)) return [];
-  const relayed = producer.onBehalfOf !== undefined || producer.via !== undefined;
-  if (OBSERVERS.has(producer.kind) && !relayed) return [];
-  const who = relayed ? `a ${String(producer.kind)} relaying another actor` : `a ${String(producer.kind)} producer`;
-  return [
-    { rule: "observation-origin", path, what: `${who} classifies its observation observed; a claim is reported` },
-  ];
+  if (
+    node.evidenceId !== undefined &&
+    (classification === "observed" || classification === "reported") &&
+    isRecord(producer)
+  ) {
+    if (classification === "observed" && !isTrustedMachine(producer)) {
+      const relayed = producer.onBehalfOf !== undefined || producer.via !== undefined;
+      const who = relayed ? `a ${String(producer.kind)} relaying another actor` : `a ${String(producer.kind)} producer`;
+      return [
+        { rule: "observation-origin", path, what: `${who} classifies its observation observed; a claim is reported` },
+      ];
+    }
+    const body = inlineData(node.content);
+    if (body !== undefined) {
+      return bodyOriginViolations(producer, body, path, classification);
+    }
+    return [];
+  }
+  if (isLedgerEntryView(node) && isRecord(node.body) && isRecord(node.producer)) {
+    return bodyOriginViolations(node.producer, node.body, path, undefined);
+  }
+  if (typeof node.citationId === "string" && typeof node.text === "string" && node.kind === "owner_verbatim") {
+    const out: RuleViolation[] = [];
+    if (!isHumanOwner(node.actor)) {
+      out.push({
+        rule: "observation-origin",
+        path,
+        what: "an owner_verbatim citation must be authored by a human owner",
+      });
+    }
+    if (!OWNER_CHANNELS.has(node.channel)) {
+      out.push({
+        rule: "observation-origin",
+        path,
+        what: `an owner_verbatim citation must come from an authenticated owner channel, not ${String(node.channel)}`,
+      });
+    }
+    return out;
+  }
+  return [];
 }
 
 /** A work context: `labels` beside `itemRef` and `asOfRevision`. */
@@ -438,6 +599,608 @@ function contextItem(node: Readonly<Record<string, unknown>>, path: string): Rul
       what: `the spend is rooted at ${String(spend.rootItemId)}, not the context's item ${String(itemRef)}`,
     },
   ];
+}
+
+/** A read ledger entry (`LedgerEntryView`). */
+function isLedgerEntryView(node: Readonly<Record<string, unknown>>): boolean {
+  return (
+    isRef(node.ref) &&
+    isRecord(node.body) &&
+    isRecord(node.producer) &&
+    typeof node.committedAt === "string" &&
+    typeof node.disputed === "boolean" &&
+    Array.isArray(node.followUps) &&
+    isRecord(node.labels)
+  );
+}
+
+/** Authenticated owner channels that may carry an owner_verbatim citation (never a tracker or third-party source). */
+const OWNER_CHANNELS: ReadonlySet<unknown> = new Set(["cli", "web", "ios", "macos", "api"]);
+
+/** A human owner acting for themselves (never a run, service, connector, client, or delegated actor). */
+function isHumanOwner(actor: unknown): boolean {
+  return isRecord(actor) && actor.kind === "human" && actor.onBehalfOf === undefined;
+}
+
+/** Whether a citation record is an owner_verbatim citation from an authenticated owner channel authored by a human owner. */
+function isOwnerVerbatimCitation(citation: Readonly<Record<string, unknown>>): boolean {
+  return citation.kind === "owner_verbatim" && isHumanOwner(citation.actor) && OWNER_CHANNELS.has(citation.channel);
+}
+
+type RecordedStanding =
+  | "unverified"
+  | "reported"
+  | "verified"
+  | "user_confirmed"
+  | "pending"
+  | "accepted"
+  | "rejected"
+  | "refuted"
+  | "superseded";
+
+const FINAL_STANDINGS: ReadonlySet<RecordedStanding> = new Set(["accepted", "rejected", "refuted", "superseded"]);
+
+interface StandingLookup {
+  readonly citationsById?: ReadonlyMap<string, Readonly<Record<string, unknown>>>;
+  readonly entriesById?: ReadonlyMap<string, Readonly<Record<string, unknown>>>;
+}
+
+/** Whether two actor references identify the same principal in the same factory instance. */
+function sameActor(a: unknown, b: unknown): boolean {
+  return (
+    isRecord(a) &&
+    isRecord(b) &&
+    typeof a.actorId === "string" &&
+    typeof a.instanceId === "string" &&
+    a.actorId === b.actorId &&
+    a.instanceId === b.instanceId
+  );
+}
+
+/**
+ * Whether a citation ID resolves to an owner_verbatim citation from an authenticated owner channel authored
+ * by the same human owner in the same instance. When checking a page (citationsById is provided), a missing
+ * citation is refused.
+ */
+function isValidOwnerCitation(
+  citationId: string,
+  citationsById: ReadonlyMap<string, Readonly<Record<string, unknown>>> | undefined,
+  producer?: Readonly<Record<string, unknown>>,
+): boolean {
+  if (citationsById === undefined) return true;
+  const cited = citationsById.get(citationId);
+  if (cited === undefined || !isOwnerVerbatimCitation(cited)) return false;
+  return producer === undefined || sameActor(producer, cited.actor);
+}
+
+/** Collects the referenced IDs from an entry's own evidence items (citation, object, command output, test report). */
+function evidenceItemIds(evidence: unknown): ReadonlySet<string> {
+  const ids = new Set<string>();
+  if (!Array.isArray(evidence)) return ids;
+  for (const item of evidence) {
+    if (!isRecord(item)) continue;
+    if (item.variant === "citation" && typeof item.citationId === "string") {
+      ids.add(item.citationId);
+    } else if (item.variant === "object" && isRef(item.ref) && typeof item.ref.id === "string") {
+      ids.add(item.ref.id);
+    } else if (item.variant === "command" && isRef(item.output) && typeof item.output.id === "string") {
+      ids.add(item.output.id);
+    } else if (item.variant === "test" && isRef(item.report) && typeof item.report.id === "string") {
+      ids.add(item.report.id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Whether a verified birth check, when present on the page, satisfies check binding: with confirms it passed
+ * and its subject is the target; with refutes it failed and its subject is the target; otherwise it passed
+ * and its subject is one of the entry's own evidence items.
+ */
+function isValidVerifiedBirthCheck(
+  checkId: string,
+  body: Readonly<Record<string, unknown>>,
+  entriesById: ReadonlyMap<string, Readonly<Record<string, unknown>>> | undefined,
+): boolean {
+  const checkEntry = entriesById?.get(checkId);
+  if (checkEntry === undefined) return true;
+  if (!isRecord(checkEntry.body) || !isRecord(checkEntry.producer)) return false;
+  if (checkEntry.body.variant !== "fact" || !isTrustedMachine(checkEntry.producer)) return false;
+  const follows = isRecord(body.follows) ? body.follows : undefined;
+  if (follows !== undefined && (follows.relation === "confirms" || follows.relation === "refutes")) {
+    const expectedOutcome = follows.relation === "refutes" ? "failed" : "passed";
+    return (
+      typeof follows.entryId === "string" &&
+      checkEntry.body.outcome === expectedOutcome &&
+      checkEntry.body.subjectId === follows.entryId
+    );
+  }
+  return (
+    checkEntry.body.outcome === "passed" &&
+    typeof checkEntry.body.subjectId === "string" &&
+    evidenceItemIds(body.evidence).has(checkEntry.body.subjectId)
+  );
+}
+
+/** Whether a check ID, if resolved on the page, is a trusted machine fact with the required outcome and target. */
+function isValidCheckFact(
+  checkId: string,
+  targetId: string | undefined,
+  outcome: "passed" | "failed",
+  entriesById: ReadonlyMap<string, Readonly<Record<string, unknown>>> | undefined,
+): boolean {
+  const checkEntry = entriesById?.get(checkId);
+  if (checkEntry === undefined) return true;
+  if (!isRecord(checkEntry.body) || !isRecord(checkEntry.producer)) return false;
+  if (checkEntry.body.variant !== "fact" || !isTrustedMachine(checkEntry.producer)) return false;
+  if (checkEntry.body.outcome !== outcome) return false;
+  return targetId === undefined || checkEntry.body.subjectId === targetId;
+}
+
+/**
+ * Derive a non-fact ledger entry's standing by folding its birth basis and effective follow-ups in ledger order
+ * under the entry_standing transition table. Returns undefined for facts or entries whose birth cannot be derived.
+ */
+function deriveStanding(
+  entry: Readonly<Record<string, unknown>>,
+  lookup: StandingLookup = {},
+): RecordedStanding | undefined {
+  const { body, producer, followUps } = entry;
+  if (!isRecord(body) || !isRecord(producer) || !Array.isArray(followUps)) return undefined;
+  const variant = body.variant;
+  if (variant === "fact") return undefined;
+
+  let state: RecordedStanding;
+  if (variant === "suggestion") {
+    state = "pending";
+  } else if (isRecord(body.basis)) {
+    const basisVariant = body.basis.variant;
+    if (basisVariant === "unverified") {
+      state = "unverified";
+    } else if (basisVariant === "reported") {
+      state = "reported";
+    } else if (basisVariant === "verified") {
+      if (
+        !isTrustedMachine(producer) ||
+        typeof body.basis.checkId !== "string" ||
+        !isValidVerifiedBirthCheck(body.basis.checkId, body, lookup.entriesById)
+      ) {
+        return undefined;
+      }
+      state = "verified";
+    } else if (basisVariant === "owner") {
+      if (
+        !isHumanOwner(producer) ||
+        typeof body.basis.citationId !== "string" ||
+        !isValidOwnerCitation(body.basis.citationId, lookup.citationsById, producer)
+      ) {
+        return undefined;
+      }
+      state = "user_confirmed";
+    } else {
+      return undefined;
+    }
+  } else {
+    return undefined;
+  }
+
+  const targetId = isRef(entry.ref) && typeof entry.ref.id === "string" ? entry.ref.id : undefined;
+  const targetIsAgent = !isHumanOwner(producer) && !isTrustedMachine(producer);
+
+  for (const f of followUps) {
+    if (!isRecord(f)) return undefined;
+    if (FINAL_STANDINGS.has(state)) {
+      if (f.effective || f.disputed) return undefined;
+      continue;
+    }
+    const before: RecordedStanding = state;
+    const { relation, authority, checkId } = f;
+    const source = typeof f.entryId === "string" ? lookup.entriesById?.get(f.entryId) : undefined;
+    if (isRecord(source?.body) && isRecord(source.body.basis) && source.body.basis.variant === "verified") {
+      if (authority !== "trusted" || checkId !== source.body.basis.checkId) return undefined;
+    }
+    let dispute = false;
+    if (authority === "owner") {
+      if (relation === "confirms") {
+        if (state === "pending") state = "accepted";
+        else if (state !== "user_confirmed") state = "user_confirmed";
+      } else if (relation === "refutes") {
+        state = state === "pending" ? "rejected" : "refuted";
+      } else if (relation === "replaces") {
+        state = "superseded";
+      }
+    } else if (relation === "confirms") {
+      if (typeof checkId === "string") {
+        if (authority !== "trusted" || !isValidCheckFact(checkId, targetId, "passed", lookup.entriesById))
+          return undefined;
+        if (state === "unverified" || state === "reported") state = "verified";
+      } else if (state === "unverified" && f.effective) {
+        // With no check the trail alone cannot distinguish reported from unverified evidence.
+        state = "reported";
+      }
+    } else if (relation === "refutes") {
+      if (typeof checkId === "string") {
+        if (authority !== "trusted" || !isValidCheckFact(checkId, targetId, "failed", lookup.entriesById))
+          return undefined;
+        if (state === "user_confirmed") dispute = true;
+        else if (state !== "pending") state = "refuted";
+      } else {
+        dispute = true;
+      }
+    } else if (relation === "replaces") {
+      if (typeof checkId === "string") {
+        if (authority !== "trusted" || !isValidCheckFact(checkId, undefined, "passed", lookup.entriesById))
+          return undefined;
+        dispute = state === "user_confirmed";
+      } else {
+        // The trail omits the replacement's basis rank. It can only win within these bounds.
+        dispute =
+          state === "user_confirmed" ||
+          state === "verified" ||
+          (authority === "agent" && !targetIsAgent) ||
+          f.disputed === true;
+      }
+      if (!dispute) state = "superseded";
+    }
+    if ((f.disputed === true) !== dispute || f.effective !== (dispute || state !== before)) return undefined;
+  }
+  return state;
+}
+
+/**
+ * Standing consistency on read ledger entries (standalone or on EvidenceView pages) and briefing entries:
+ * machine facts have no standing while every other entry kind carries the standing derived by folding its
+ * birth basis and effective follow-ups in ledger order; owner citations must be owner_verbatim by a human;
+ * and `confirmedBy` on briefings must name a human confirmer.
+ */
+function entryStanding(
+  node: Readonly<Record<string, unknown>>,
+  path: string,
+  instanceCitations: Set<string>,
+): RuleViolation[] {
+  const out: RuleViolation[] = [];
+  if (isLedgerEntryView(node) && isRecord(node.body) && isRecord(node.producer) && Array.isArray(node.followUps)) {
+    const { body, standing, followUps } = node;
+    const variant = body.variant;
+    if (node.machineScope === true && variant !== "decision") {
+      out.push({ rule: "entry-standing", path, what: "only a decision may have machine scope" });
+    }
+    if (variant === "fact" && (standing !== undefined || followUps.length > 0)) {
+      out.push({ rule: "entry-standing", path, what: "a fact entry has no standing or follow-ups" });
+    } else if (variant !== "fact" && standing === undefined) {
+      out.push({ rule: "entry-standing", path, what: `a ${String(variant)} entry has no standing` });
+    } else if (variant !== "fact" && bodyOriginViolations(node.producer, body, path, undefined).length === 0) {
+      const derived = deriveStanding(node);
+      if (standing !== derived) {
+        out.push({
+          rule: "entry-standing",
+          path,
+          what:
+            derived === undefined
+              ? "inconsistent standing basis or follow-up flags"
+              : `standing ${String(standing)} does not match derived standing ${derived}`,
+        });
+      }
+    }
+    if (node.disputed !== followUps.some((f: unknown) => isRecord(f) && f.disputed === true)) {
+      out.push({ rule: "entry-standing", path, what: "the dispute flag must match the follow-up trail" });
+    }
+    followUps.forEach((f: unknown, i) => {
+      if (!isRecord(f)) return;
+      if (f.authority === "owner" && (!isHumanOwner(f.producer) || typeof f.citationId !== "string")) {
+        out.push({
+          rule: "entry-standing",
+          path: `${path}/followUps/${i}`,
+          what: "an owner follow-up requires a human producer and a citationId",
+        });
+      } else if (f.authority === "trusted" && (!isRecord(f.producer) || !isTrustedMachine(f.producer))) {
+        out.push({
+          rule: "entry-standing",
+          path: `${path}/followUps/${i}`,
+          what: "a trusted follow-up requires a direct trusted machine producer",
+        });
+      }
+    });
+  }
+  if (Array.isArray(node.entries) && Array.isArray(node.citations)) {
+    // Every use of an instance citation must have its own decision scope, even when IDs overlap.
+    const scoped = new Map<string, boolean>();
+    const cite = (id: unknown, allowed: boolean): void => {
+      if (typeof id === "string") scoped.set(id, allowed && scoped.get(id) !== false);
+    };
+    const citationsById = new Map<string, Readonly<Record<string, unknown>>>();
+    for (const c of node.citations) {
+      if (isRecord(c) && typeof c.citationId === "string") citationsById.set(c.citationId, c);
+    }
+    const entriesById = new Map<string, Readonly<Record<string, unknown>>>();
+    for (const e of node.entries) {
+      if (isRecord(e) && isRef(e.ref) && typeof e.ref.id === "string") entriesById.set(e.ref.id, e);
+    }
+    node.entries.forEach((entry: unknown, i) => {
+      if (!isRecord(entry) || !isLedgerEntryView(entry) || !isRecord(entry.body) || !isRecord(entry.producer)) return;
+      const where = `${path}/entries/${i}`;
+      const machineDecision = entry.machineScope === true && entry.body.variant === "decision";
+      if (entry.body.variant === "interpretation") cite(entry.body.citationId, false);
+      if (Array.isArray(entry.body.evidence)) {
+        for (const item of entry.body.evidence) {
+          if (isRecord(item) && item.variant === "citation") cite(item.citationId, machineDecision);
+        }
+      }
+      let badRef = false;
+      if (isRecord(entry.body.basis) && entry.body.basis.variant === "owner") {
+        const cid = entry.body.basis.citationId;
+        cite(cid, machineDecision);
+        const cited = typeof cid === "string" ? citationsById.get(cid) : undefined;
+        if (cited === undefined) {
+          badRef = true;
+          out.push({
+            rule: "entry-standing",
+            path: where,
+            what: `owner basis names citation ${String(cid)}, which is missing from citations`,
+          });
+        } else if (!isOwnerVerbatimCitation(cited) || !sameActor(entry.producer, cited.actor)) {
+          badRef = true;
+          out.push({
+            rule: "entry-standing",
+            path: where,
+            what: `owner basis names citation ${String(cid)}, which is not an owner_verbatim citation from an authenticated owner channel authored by the same human owner`,
+          });
+        }
+      }
+      if (Array.isArray(entry.followUps)) {
+        entry.followUps.forEach((f: unknown, j) => {
+          if (!isRecord(f) || typeof f.citationId !== "string") return;
+          const source = typeof f.entryId === "string" ? entriesById.get(f.entryId) : undefined;
+          cite(
+            f.citationId,
+            f.authority === "owner" &&
+              f.machineScope === true &&
+              (source === undefined ||
+                (source.machineScope === true && isRecord(source.body) && source.body.variant === "decision")),
+          );
+          if (f.authority !== "owner") return;
+          const cited = citationsById.get(f.citationId);
+          if (f.effective === true && cited === undefined) {
+            badRef = true;
+            out.push({
+              rule: "entry-standing",
+              path: `${where}/followUps/${j}`,
+              what: `effective owner follow-up names citation ${f.citationId}, which is missing from citations`,
+            });
+          } else if (cited !== undefined && (!isOwnerVerbatimCitation(cited) || !sameActor(f.producer, cited.actor))) {
+            badRef = true;
+            out.push({
+              rule: "entry-standing",
+              path: `${where}/followUps/${j}`,
+              what: `owner follow-up names citation ${f.citationId}, which is not an owner_verbatim citation from an authenticated owner channel authored by the same human owner`,
+            });
+          }
+        });
+      }
+      if (
+        !badRef &&
+        entry.body.variant !== "fact" &&
+        entry.standing !== undefined &&
+        bodyOriginViolations(entry.producer, entry.body, where, undefined).length === 0
+      ) {
+        const standalone = deriveStanding(entry);
+        const resolved = deriveStanding(entry, { citationsById, entriesById });
+        if (entry.standing === standalone && entry.standing !== resolved) {
+          out.push({
+            rule: "entry-standing",
+            path: where,
+            what: `standing ${String(entry.standing)} does not match derived standing ${String(resolved)} against page references`,
+          });
+        }
+      }
+    });
+    node.citations.forEach((c: unknown, i) => {
+      if (!isRecord(c) || c.projectId !== "_instance") return;
+      const where = `${path}/citations/${i}`;
+      // Check these paths here so _instance never sets the inferred project of the page.
+      instanceCitations.add(where);
+      if (typeof c.citationId !== "string" || !scoped.get(c.citationId)) {
+        out.push({
+          rule: "ref-in-project",
+          path: where,
+          what: "an instance citation requires a machine-scope decision for every use",
+        });
+      }
+    });
+  }
+  if (isWorkContext(node) && Array.isArray(node.entries)) {
+    node.entries.forEach((entry: unknown, i) => {
+      if (!isRecord(entry) || typeof entry.kind !== "string") return;
+      const where = `${path}/entries/${i}`;
+      if (entry.kind === "fact" && entry.standing !== undefined) {
+        out.push({ rule: "entry-standing", path: where, what: "a fact brief entry has no standing" });
+      } else if (entry.kind !== "fact" && entry.standing === undefined) {
+        out.push({ rule: "entry-standing", path: where, what: `a ${entry.kind} brief entry has no standing` });
+      }
+      if (entry.standing === "accepted" && entry.kind !== "suggestion") {
+        out.push({
+          rule: "entry-standing",
+          path: where,
+          what: `standing accepted is only for suggestions, not ${entry.kind}`,
+        });
+      }
+      if (entry.standing === "user_confirmed" && entry.kind === "suggestion") {
+        out.push({ rule: "entry-standing", path: where, what: "a suggestion brief entry cannot be user_confirmed" });
+      }
+      if (entry.standing === "user_confirmed" || entry.standing === "accepted") {
+        if (!isRecord(entry.confirmedBy)) {
+          out.push({
+            rule: "entry-standing",
+            path: where,
+            what: `a ${String(entry.standing)} brief entry has no confirmedBy`,
+          });
+        } else if (!isHumanOwner(entry.confirmedBy.actor)) {
+          out.push({
+            rule: "entry-standing",
+            path: `${where}/confirmedBy`,
+            what: "confirmedBy.actor must be a human",
+          });
+        }
+      } else if (isRecord(entry.confirmedBy) && !isHumanOwner(entry.confirmedBy.actor)) {
+        out.push({
+          rule: "entry-standing",
+          path: `${where}/confirmedBy`,
+          what: "confirmedBy.actor must be a human",
+        });
+      }
+    });
+  }
+  return out;
+}
+
+/** An expired transcript in a work context records expiredAt; non-expired transcripts carry none. */
+function transcriptExpiry(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!isWorkContext(node) || !Array.isArray(node.transcriptAvailability)) return [];
+  const out: RuleViolation[] = [];
+  node.transcriptAvailability.forEach((row: unknown, i) => {
+    if (!isRecord(row) || typeof row.status !== "string") return;
+    const where = `${path}/transcriptAvailability/${i}`;
+    if (row.status === "expired" && row.expiredAt === undefined) {
+      out.push({ rule: "transcript-expiry", path: where, what: "an expired transcript has no expiredAt" });
+    } else if (row.status !== "expired" && row.expiredAt !== undefined) {
+      out.push({ rule: "transcript-expiry", path: where, what: `a ${row.status} transcript carries expiredAt` });
+    }
+  });
+  return out;
+}
+
+const EVIDENCE_READ_SCHEMA = "urn:factory:tools:EvidenceReadInput:1";
+const EVIDENCE_READ_FILTERS = ["text", "itemId", "kinds", "standing"] as const;
+const EVIDENCE_READ_SEARCH = [...EVIDENCE_READ_FILTERS, "limit", "cursor"] as const;
+const EVIDENCE_READ_KEYS: ReadonlySet<string> = new Set(["ref", ...EVIDENCE_READ_SEARCH]);
+
+/** A caller-supplied InputRef: `kind` and `id` with no project or labels. */
+function isInputRef(node: unknown): boolean {
+  return (
+    isRecord(node) &&
+    typeof node.kind === "string" &&
+    typeof node.id === "string" &&
+    node.projectId === undefined &&
+    node.labels === undefined
+  );
+}
+
+/**
+ * EvidenceReadInput selects exactly one mode: direct lookup by `ref` alone, or search with at least one
+ * filter (`text`, `itemId`, `kinds` or `standing`) and optional `limit` and `cursor`.
+ */
+function evidenceReadMode(
+  node: Readonly<Record<string, unknown>>,
+  path: string,
+  schemaId: string | undefined,
+): RuleViolation[] {
+  if (path !== "") return [];
+  const keys = Object.keys(node);
+  const recognised =
+    schemaId === EVIDENCE_READ_SCHEMA || (isInputRef(node.ref) && keys.every((k) => EVIDENCE_READ_KEYS.has(k)));
+  if (!recognised) return [];
+  if (node.ref !== undefined) {
+    const mixed = EVIDENCE_READ_SEARCH.filter((k) => node[k] !== undefined);
+    if (mixed.length === 0) return [];
+    return [{ rule: "evidence-read-mode", path, what: `ref cannot be combined with ${mixed.join(", ")}` }];
+  }
+  if (EVIDENCE_READ_FILTERS.some((k) => node[k] !== undefined)) return [];
+  return [
+    {
+      rule: "evidence-read-mode",
+      path,
+      what: "evidence_read requires either ref or at least one of text, itemId, kinds, standing",
+    },
+  ];
+}
+
+const FACT_DATA_MAX_BYTES = 65_536;
+const UTF8 = new TextEncoder();
+
+/**
+ * A machine fact's typed data payload must fit within 64 KiB of UTF-8 JSON bytes and validate against the
+ * registered schema named by data.schemaId; unknown schema names are refused.
+ */
+function factData(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (node.variant !== "fact" || typeof node.factType !== "string" || !isRecord(node.data)) return [];
+  const { schemaId, value } = node.data;
+  if (typeof schemaId !== "string") return [];
+  const out: RuleViolation[] = [];
+  const encoded = JSON.stringify(value) ?? "";
+  const byteLength = UTF8.encode(encoded).byteLength;
+  if (byteLength > FACT_DATA_MAX_BYTES) {
+    out.push({
+      rule: "fact-data",
+      path: `${path}/data/value`,
+      what: `fact data is ${byteLength} UTF-8 bytes, over the ${FACT_DATA_MAX_BYTES}-byte limit`,
+    });
+  }
+  if (!Object.hasOwn(SCHEMA_VALIDATORS, schemaId)) {
+    out.push({ rule: "fact-data", path: `${path}/data/schemaId`, what: `unknown registered schema ${schemaId}` });
+    return out;
+  }
+  const validate = SCHEMA_VALIDATORS[schemaId as RegisteredSchemaId];
+  if (!validate(value)) {
+    const first = validate.errors?.[0];
+    const detail =
+      first === undefined
+        ? "schema validation failed"
+        : `${first.instancePath || "/"} ${first.message ?? "is invalid"}`;
+    out.push({
+      rule: "fact-data",
+      path: `${path}/data/value`,
+      what: `data value does not match ${schemaId}: ${detail}`,
+    });
+  }
+  return out;
+}
+
+/**
+ * Every interpretation on an EvidenceView page (`entries` beside `citations`) must carry its matching
+ * citation in `citations`, and its `quote` must appear verbatim inside that citation's `text`.
+ */
+function interpretationCitation(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!Array.isArray(node.entries) || !Array.isArray(node.citations)) return [];
+  const citations = new Map<string, string>();
+  for (const c of node.citations) {
+    if (isRecord(c) && typeof c.citationId === "string" && typeof c.text === "string") {
+      citations.set(c.citationId, c.text);
+    }
+  }
+  const out: RuleViolation[] = [];
+  node.entries.forEach((entry: unknown, i) => {
+    if (!isRecord(entry) || !isRecord(entry.body) || entry.body.variant !== "interpretation") return;
+    const { citationId, quote } = entry.body;
+    if (typeof citationId !== "string" || typeof quote !== "string") return;
+    const where = `${path}/entries/${i}`;
+    const text = citations.get(citationId);
+    if (text === undefined) {
+      out.push({
+        rule: "interpretation-citation",
+        path: where,
+        what: `interpretation names citation ${citationId}, which is missing from citations`,
+      });
+    } else if (quote.length === 0 || !text.isWellFormed() || !quote.isWellFormed() || !text.includes(quote)) {
+      out.push({
+        rule: "interpretation-citation",
+        path: where,
+        what: `interpretation quote does not occur verbatim in citation ${citationId}`,
+      });
+    }
+  });
+  return out;
+}
+
+/**
+ * A reported entry (`basis.variant === "reported"` beside `evidence[]`) must carry at least one
+ * supporting evidence item, on both stored EvidenceBody and input RecordEvidenceInput shapes.
+ */
+function evidenceBasis(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!isRecord(node.basis) || !Array.isArray(node.evidence)) return [];
+  if (node.basis.variant === "reported" && node.evidence.length === 0) {
+    return [{ rule: "evidence-basis", path, what: "a reported entry requires at least one evidence item" }];
+  }
+  return [];
 }
 
 /** A stored-object reference: `projectId`, `kind`, `id`, `schemaId` and `labels`. */
@@ -472,7 +1235,20 @@ function keySpecs(node: Readonly<Record<string, unknown>>): KeySpec[] {
   if (node.rootItemId !== undefined && Array.isArray(node.byItem)) {
     specs.push(["byItem", ["itemId"]]);
   }
-  if (isWorkContext(node)) specs.push(["transcriptAvailability", ["sessionId"]]);
+  if (isWorkContext(node)) {
+    specs.push(
+      ["transcriptAvailability", ["sessionId"]],
+      ["entries", ["ref.projectId", "ref.kind", "ref.id", "ref.revision"]],
+      ["approvals", ["ref.projectId", "ref.kind", "ref.id", "ref.revision"]],
+      ["omitted", ["section"]],
+    );
+  }
+  if (Array.isArray(node.entries) && Array.isArray(node.citations)) {
+    specs.push(["citations", ["citationId"]], ["entries", ["ref.id"]]);
+  }
+  if (isLedgerEntryView(node)) {
+    specs.push(["followUps", ["entryId"]]);
+  }
   for (const [field, list] of Object.entries(node)) {
     // A list of references: one entry per stored object and revision, whatever labels each copy carries.
     if (Array.isArray(list) && list.length > 0 && list.every(isRef)) {
@@ -654,12 +1430,14 @@ function toolAudience(node: Readonly<Record<string, unknown>>, path: string): Ru
 const PRIVILEGED: ReadonlyMap<unknown, string> = new Map([
   ["lease_force_release", "human"],
   ["resource_register", "administrator"],
+  ["resource_retire", "administrator"],
 ]);
 
 /** The scopes of those tools: a tool that requires one is privileged whatever it is called. */
 const PRIVILEGED_SCOPES: ReadonlyMap<unknown, string> = new Map([
   ["lease.force_release", "human"],
   ["resource.register", "administrator"],
+  ["resource.retire", "administrator"],
 ]);
 
 /**
@@ -679,6 +1457,365 @@ function toolPrivileged(node: Readonly<Record<string, unknown>>, path: string): 
   return [
     { rule: "tool-privileged", path, what: `${String(node.name)} declares audience ${String(node.audience)}; ${why}` },
   ];
+}
+
+/**
+ * A wait_cycle denial in LeaseDisposition or LeaseDeniedSignal must carry both itemId and
+ * denialEvidenceId so workflow escalation can deduplicate. Other denials stay unchanged.
+ */
+function leaseWaitCycleDenial(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (node.reasonCode !== "wait_cycle") return [];
+  const isDeniedDisposition = node.variant === "denied";
+  const isDeniedSignal =
+    typeof node.requestId === "string" &&
+    typeof node.assignmentId === "string" &&
+    typeof node.runId === "string" &&
+    node.resourceIds === undefined;
+  if (!isDeniedDisposition && !isDeniedSignal) return [];
+  const out: RuleViolation[] = [];
+  if (typeof node.itemId !== "string") {
+    out.push({ rule: "lease-wait-cycle-denial", path, what: "wait_cycle denial must carry itemId" });
+  }
+  if (typeof node.denialEvidenceId !== "string") {
+    out.push({ rule: "lease-wait-cycle-denial", path, what: "wait_cycle denial must carry denialEvidenceId" });
+  }
+  return out;
+}
+
+/**
+ * A force-release must bump the generation strictly above previousGeneration, and a verified reset
+ * must enforce a minimum generation strictly above the revoked leaseGeneration with accessRevoked true.
+ */
+function leaseGenerationAdvances(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const out: RuleViolation[] = [];
+  if (typeof node.previousGeneration === "number" && typeof node.leaseGeneration === "number") {
+    if (node.leaseGeneration <= node.previousGeneration) {
+      out.push({
+        rule: "lease-generation-advances",
+        path,
+        what: `leaseGeneration ${node.leaseGeneration} must be strictly greater than previousGeneration ${node.previousGeneration}`,
+      });
+    }
+  }
+  if (typeof node.enforcedMinGeneration === "number" && typeof node.leaseGeneration === "number") {
+    if (node.enforcedMinGeneration <= node.leaseGeneration) {
+      out.push({
+        rule: "lease-generation-advances",
+        path,
+        what: `enforcedMinGeneration ${node.enforcedMinGeneration} must be strictly greater than leaseGeneration ${node.leaseGeneration}`,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * A lease release activity input names what each reason releases, pairs leaseId with leaseGeneration
+ * (both or neither), requires verificationRef on verification_done and declared verification holds,
+ * and allows stageDeclaresHold/holdMaxMs only on run_enters_wait.
+ */
+function leaseReleaseInput(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (typeof node.reason !== "string" || typeof node.stageDeclaresHold !== "boolean") return [];
+  const out: RuleViolation[] = [];
+  const fail = (what: string): void => {
+    out.push({ rule: "lease-release-input", path, what });
+  };
+
+  const hasRun = typeof node.runId === "string";
+  const hasAssignment = typeof node.assignmentId === "string";
+  const hasLeaseId = typeof node.leaseId === "string";
+  const hasLeaseGeneration = typeof node.leaseGeneration === "number";
+  const hasVerificationRef = typeof node.verificationRef === "string";
+
+  if (hasLeaseId !== hasLeaseGeneration) {
+    fail("targeted lease release must carry leaseId and leaseGeneration together (both or neither)");
+  }
+
+  if (node.stageDeclaresHold) {
+    if (node.reason !== "run_enters_wait") {
+      fail(`stageDeclaresHold may be true only for run_enters_wait, not ${node.reason}`);
+    }
+    if (!hasVerificationRef) {
+      fail("stageDeclaresHold true requires verificationRef");
+    }
+    if (!hasRun || !hasAssignment) {
+      fail("stageDeclaresHold true requires both runId and assignmentId");
+    }
+  } else if (node.holdMaxMs !== undefined) {
+    fail("holdMaxMs is allowed only when stageDeclaresHold is true");
+  }
+
+  switch (node.reason) {
+    case "run_enters_wait":
+      if (!hasRun && !hasAssignment) {
+        fail("run_enters_wait must carry runId or assignmentId");
+      }
+      break;
+    case "holder_fenced":
+    case "run_ended":
+      if (!hasRun) {
+        fail(`${node.reason} must carry runId`);
+      }
+      break;
+    case "verification_done":
+      if (!hasVerificationRef) {
+        fail("verification_done must carry verificationRef");
+      }
+      break;
+    case "holder_released":
+      if (!hasLeaseId || !hasLeaseGeneration) {
+        fail("holder_released must carry both leaseId and leaseGeneration");
+      }
+      break;
+    case "task_cancelled":
+      if (!hasAssignment) {
+        fail("task_cancelled must carry assignmentId");
+      }
+      break;
+    default:
+      break;
+  }
+
+  return out;
+}
+
+/** The three mutually exclusive lease outcome lists on a LeaseReleaseDisposition. */
+const LEASE_RELEASE_OUTCOME_LISTS = [
+  "releasedLeaseIds",
+  "alreadyReleasedLeaseIds",
+  "heldForVerificationLeaseIds",
+] as const;
+
+/**
+ * A single lease may appear in at most one outcome list of a LeaseReleaseDisposition
+ * (releasedLeaseIds, alreadyReleasedLeaseIds, heldForVerificationLeaseIds).
+ */
+function leaseReleaseOutcomesDisjoint(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (!LEASE_RELEASE_OUTCOME_LISTS.every((k) => Array.isArray(node[k]))) return [];
+  const out: RuleViolation[] = [];
+  const seen = new Map<string, string>();
+  for (const listName of LEASE_RELEASE_OUTCOME_LISTS) {
+    const list = node[listName] as readonly unknown[];
+    list.forEach((entry, i) => {
+      if (typeof entry !== "string") return;
+      const earlier = seen.get(entry);
+      if (earlier !== undefined && earlier !== listName) {
+        out.push({
+          rule: "lease-release-outcomes-disjoint",
+          path: `${path}/${listName}/${i}`,
+          what: `lease ${entry} appears in both ${earlier} and ${listName}`,
+        });
+      } else if (earlier === undefined) {
+        seen.set(entry, listName);
+      }
+    });
+  }
+  return out;
+}
+
+/**
+ * Each QueuePosition status carries exactly its own fields: queued carries position only,
+ * held carries leaseId and leaseGeneration only, denied and cancelled carry reasonCode only,
+ * and quarantined carries none of those optional fields.
+ */
+function leaseQueuePosition(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (typeof node.requestId !== "string" || typeof node.status !== "string" || !Array.isArray(node.resourceIds)) {
+    return [];
+  }
+  const out: RuleViolation[] = [];
+  const fail = (what: string): void => {
+    out.push({ rule: "lease-queue-position", path, what });
+  };
+
+  const hasPosition = node.position !== undefined;
+  const hasLeaseId = node.leaseId !== undefined;
+  const hasLeaseGeneration = node.leaseGeneration !== undefined;
+  const hasReasonCode = node.reasonCode !== undefined;
+
+  switch (node.status) {
+    case "queued":
+      if (!hasPosition) fail("queued QueuePosition must carry position");
+      if (hasLeaseId || hasLeaseGeneration) fail("queued QueuePosition must not carry leaseId or leaseGeneration");
+      if (hasReasonCode) fail("queued QueuePosition must not carry reasonCode");
+      break;
+    case "held":
+      if (!hasLeaseId || !hasLeaseGeneration) fail("held QueuePosition must carry both leaseId and leaseGeneration");
+      if (hasPosition) fail("held QueuePosition must not carry position");
+      if (hasReasonCode) fail("held QueuePosition must not carry reasonCode");
+      break;
+    case "denied":
+    case "cancelled":
+      if (!hasReasonCode) fail(`${node.status} QueuePosition must carry reasonCode`);
+      if (hasPosition) fail(`${node.status} QueuePosition must not carry position`);
+      if (hasLeaseId || hasLeaseGeneration) {
+        fail(`${node.status} QueuePosition must not carry leaseId or leaseGeneration`);
+      }
+      break;
+    case "quarantined":
+      if (hasPosition) fail("quarantined QueuePosition must not carry position");
+      if (hasLeaseId || hasLeaseGeneration) {
+        fail("quarantined QueuePosition must not carry leaseId or leaseGeneration");
+      }
+      if (hasReasonCode) fail("quarantined QueuePosition must not carry reasonCode");
+      break;
+    default:
+      break;
+  }
+  return out;
+}
+
+const LEASE_STATUS_OPTIONAL_FIELDS = [
+  "holderKind",
+  "holderRunId",
+  "itemId",
+  "assignmentId",
+  "verificationRef",
+  "expiresAt",
+  "holdDeadline",
+  "accessHandleRef",
+  "failureReason",
+] as const;
+
+type LeaseStatusOptionalField = (typeof LEASE_STATUS_OPTIONAL_FIELDS)[number];
+
+const LEASE_STATUS_SPEC: Readonly<
+  Record<
+    string,
+    {
+      readonly required: readonly LeaseStatusOptionalField[];
+      readonly allowed: ReadonlySet<LeaseStatusOptionalField>;
+      readonly holderKind?: "run" | "workflow";
+    }
+  >
+> = {
+  held_by_run: {
+    required: ["holderKind", "holderRunId", "itemId", "assignmentId", "expiresAt", "accessHandleRef"],
+    allowed: new Set(["holderKind", "holderRunId", "itemId", "assignmentId", "expiresAt", "accessHandleRef"]),
+    holderKind: "run",
+  },
+  held_for_verification: {
+    required: [
+      "holderKind",
+      "itemId",
+      "assignmentId",
+      "verificationRef",
+      "expiresAt",
+      "holdDeadline",
+      "accessHandleRef",
+    ],
+    allowed: new Set([
+      "holderKind",
+      "itemId",
+      "assignmentId",
+      "verificationRef",
+      "expiresAt",
+      "holdDeadline",
+      "accessHandleRef",
+    ]),
+    holderKind: "workflow",
+  },
+  release_pending: {
+    required: ["itemId"],
+    allowed: new Set(["itemId", "verificationRef"]),
+  },
+  resetting: {
+    required: [],
+    allowed: new Set(),
+  },
+  available: {
+    required: [],
+    allowed: new Set(),
+  },
+  quarantined: {
+    required: ["failureReason"],
+    allowed: new Set(["failureReason"]),
+  },
+};
+
+/**
+ * LeaseStatus ownership, holderKind, accessHandleRef, deadlines and failureReason must match the
+ * lease lifecycle state.
+ */
+function leaseStatusState(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.leaseId !== "string" ||
+    !Array.isArray(node.resourceIds) ||
+    typeof node.leaseGeneration !== "number" ||
+    typeof node.state !== "string" ||
+    typeof node.queueDepth !== "number"
+  ) {
+    return [];
+  }
+  const spec = LEASE_STATUS_SPEC[node.state];
+  if (spec === undefined) return [];
+  const out: RuleViolation[] = [];
+  for (const field of spec.required) {
+    if (node[field] === undefined) {
+      out.push({
+        rule: "lease-status-state",
+        path,
+        what: `LeaseStatus in state ${node.state} must carry ${field}`,
+      });
+    }
+  }
+  if (spec.holderKind !== undefined && node.holderKind !== undefined && node.holderKind !== spec.holderKind) {
+    out.push({
+      rule: "lease-status-state",
+      path,
+      what: `LeaseStatus in state ${node.state} must have holderKind ${spec.holderKind}, not ${String(node.holderKind)}`,
+    });
+  }
+  for (const field of LEASE_STATUS_OPTIONAL_FIELDS) {
+    if (node[field] !== undefined && !spec.allowed.has(field)) {
+      out.push({
+        rule: "lease-status-state",
+        path,
+        what: `LeaseStatus in state ${node.state} must not carry ${field}`,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * ResourceStatus must keep activeLeaseCount within capacity, zero when retired, registering or
+ * registration_failed, and at least one when draining.
+ */
+function resourceStatusState(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.resourceId !== "string" ||
+    typeof node.capacity !== "number" ||
+    typeof node.activeLeaseCount !== "number" ||
+    typeof node.status !== "string"
+  ) {
+    return [];
+  }
+  const out: RuleViolation[] = [];
+  if (node.activeLeaseCount > node.capacity) {
+    out.push({
+      rule: "resource-status-state",
+      path,
+      what: `activeLeaseCount ${node.activeLeaseCount} exceeds capacity ${node.capacity}`,
+    });
+  }
+  if (
+    (node.status === "retired" || node.status === "registering" || node.status === "registration_failed") &&
+    node.activeLeaseCount !== 0
+  ) {
+    out.push({
+      rule: "resource-status-state",
+      path,
+      what: `ResourceStatus in status ${node.status} must have activeLeaseCount 0, not ${node.activeLeaseCount}`,
+    });
+  }
+  if (node.status === "draining" && node.activeLeaseCount === 0) {
+    out.push({
+      rule: "resource-status-state",
+      path,
+      what: "ResourceStatus in status draining must have at least one active lease",
+    });
+  }
+  return out;
 }
 
 /** Within one run, the later fence has a higher generation; generations of different runs have no order. */
@@ -1169,6 +2306,240 @@ export function checkUsageCorrections(entries: readonly UsageEntry[]): RuleViola
   return out;
 }
 
+const PREPARATION_MAX_UTF8_BYTES = 16_384;
+const INSTRUCTIONS_MAX_UTF8_BYTES = 65_536;
+
+/** Exact UTF-8 byte length of a JS string without depending on Node-only buffer APIs. */
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+/**
+ * Shape-local invariants for a done VerifiedHumanOutcome: verificationEvidenceRef must be a "met"
+ * observation reference belonging to the same step, and observationHistory / reportHistory sequence
+ * numbers and counts must be self-consistent. This rule cannot look up stored rows; recordStep owns
+ * resolving verificationEvidenceRef against stored observations of the same project and step.
+ */
+function humanStepVerified(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    node.variant !== "done" ||
+    typeof node.stepId !== "string" ||
+    !("verificationEvidenceRef" in node) ||
+    !isRecord(node.observationHistory) ||
+    !isRecord(node.reportHistory)
+  ) {
+    return [];
+  }
+  const out: RuleViolation[] = [];
+  const stepId = node.stepId;
+  const ver = node.verificationEvidenceRef;
+  const verPath = `${path}/verificationEvidenceRef`;
+
+  if (!isRecord(ver) || ver.kind !== "observation") {
+    out.push({
+      rule: "human-step-verified",
+      path: verPath,
+      what: "verificationEvidenceRef is not an observation reference",
+    });
+  } else {
+    if (ver.result !== "met") {
+      out.push({
+        rule: "human-step-verified",
+        path: verPath,
+        what: `verificationEvidenceRef has result ${String(ver.result)}, not met`,
+      });
+    }
+    if (ver.stepId !== stepId) {
+      out.push({
+        rule: "human-step-verified",
+        path: verPath,
+        what: `verificationEvidenceRef belongs to step ${String(ver.stepId)}, not ${stepId}`,
+      });
+    }
+  }
+
+  const obs = node.observationHistory;
+  if (typeof obs.count === "number" && typeof obs.lastSeq === "number") {
+    if (obs.count < 1) {
+      out.push({
+        rule: "human-step-verified",
+        path: `${path}/observationHistory/count`,
+        what: `observationHistory.count ${obs.count} must be at least 1`,
+      });
+    }
+    if (obs.lastSeq < obs.count) {
+      out.push({
+        rule: "human-step-verified",
+        path: `${path}/observationHistory/lastSeq`,
+        what: `observationHistory.lastSeq ${obs.lastSeq} is less than count ${obs.count}`,
+      });
+    }
+  }
+
+  const rep = node.reportHistory;
+  if (typeof rep.count === "number" && typeof rep.lastSeq === "number") {
+    if (rep.count === 0 && rep.lastSeq !== 0) {
+      out.push({
+        rule: "human-step-verified",
+        path: `${path}/reportHistory/lastSeq`,
+        what: `reportHistory.lastSeq ${rep.lastSeq} must be 0 when count is 0`,
+      });
+    } else if (rep.count > 0 && rep.lastSeq < rep.count) {
+      out.push({
+        rule: "human-step-verified",
+        path: `${path}/reportHistory/lastSeq`,
+        what: `reportHistory.lastSeq ${rep.lastSeq} is less than count ${rep.count}`,
+      });
+    }
+  }
+
+  return out;
+}
+
+/**
+ * When a value carries both assignmentId and scope.assignmentId, they must identify the same
+ * assignment.
+ */
+function assignmentConsistent(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (typeof node.assignmentId !== "string" || !isRecord(node.scope) || typeof node.scope.assignmentId !== "string") {
+    return [];
+  }
+  if (node.assignmentId !== node.scope.assignmentId) {
+    return [
+      {
+        rule: "assignment-consistent",
+        path: `${path}/assignmentId`,
+        what: `assignmentId ${node.assignmentId} does not match scope.assignmentId ${node.scope.assignmentId}`,
+      },
+    ];
+  }
+  return [];
+}
+
+/**
+ * RecordStepRequest binds workflowId, stepId and outcome.stepId to the same human step
+ * (workflowId = hs/<stepId>).
+ */
+function recordStepBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.workflowId !== "string" ||
+    typeof node.effectSeq !== "number" ||
+    typeof node.stepId !== "string" ||
+    !isRecord(node.outcome) ||
+    typeof node.outcome.stepId !== "string"
+  ) {
+    return [];
+  }
+  const out: RuleViolation[] = [];
+  const expectedWorkflow = `hs/${node.stepId}`;
+  if (node.workflowId !== expectedWorkflow) {
+    out.push({
+      rule: "record-step-bound",
+      path: `${path}/workflowId`,
+      what: `workflowId ${node.workflowId} does not match ${expectedWorkflow}`,
+    });
+  }
+  if (node.outcome.stepId !== node.stepId) {
+    out.push({
+      rule: "record-step-bound",
+      path: `${path}/outcome/stepId`,
+      what: `outcome.stepId ${node.outcome.stepId} does not match stepId ${node.stepId}`,
+    });
+  }
+  return out;
+}
+
+/**
+ * HumanStepPreparation is capped at 16 KiB serialized UTF-8 bytes and Instructions at 64 KiB
+ * serialized UTF-8 bytes, preventing multibyte Unicode payloads from exceeding wire limits.
+ */
+function humanStepSize(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const isPrep = isRecord(node.recipe) && typeof node.reason === "string" && Array.isArray(node.prepared);
+  if (isPrep) {
+    const bytes = utf8ByteLength(JSON.stringify(node));
+    if (bytes > PREPARATION_MAX_UTF8_BYTES) {
+      return [
+        {
+          rule: "human-step-size",
+          path,
+          what: `HumanStepPreparation is ${bytes} UTF-8 bytes, over the ${PREPARATION_MAX_UTF8_BYTES}-byte limit`,
+        },
+      ];
+    }
+    return [];
+  }
+  const isInstructions =
+    typeof node.goal === "string" &&
+    typeof node.agentReason === "string" &&
+    Array.isArray(node.actions) &&
+    Array.isArray(node.missing);
+  if (isInstructions) {
+    const bytes = utf8ByteLength(JSON.stringify(node));
+    if (bytes > INSTRUCTIONS_MAX_UTF8_BYTES) {
+      return [
+        {
+          rule: "human-step-size",
+          path,
+          what: `Instructions is ${bytes} UTF-8 bytes, over the ${INSTRUCTIONS_MAX_UTF8_BYTES}-byte limit`,
+        },
+      ];
+    }
+  }
+  return [];
+}
+
+/**
+ * HumanStepView requires a human assignee and rendered instructions whenever the step is waiting for
+ * or has received a report from the person.
+ */
+function humanStepView(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.stepId !== "string" ||
+    typeof node.state !== "string" ||
+    !isRecord(node.recipe) ||
+    !isRecord(node.assignee) ||
+    !isRecord(node.reports) ||
+    !isRecord(node.waiters)
+  ) {
+    return [];
+  }
+  const out: RuleViolation[] = [];
+  if (node.assignee.kind !== "human") {
+    out.push({
+      rule: "human-step-view",
+      path: `${path}/assignee`,
+      what: `assignee kind ${String(node.assignee.kind)} is not human`,
+    });
+  }
+  if ((node.state === "with_human" || node.state === "reported") && !isRecord(node.instructions)) {
+    out.push({
+      rule: "human-step-view",
+      path,
+      what: `state ${node.state} requires instructions`,
+    });
+  }
+  return out;
+}
+
 /** Every `projectId` string in a value, in document order, with its pointer. */
 function projectIds(value: unknown): [string, string][] {
   return fieldValues(value, "projectId");
@@ -1321,6 +2692,7 @@ function pointer(key: string): string {
  */
 export function checkRules(value: unknown, context: RuleContext = {}): RuleViolation[] {
   const out: RuleViolation[] = [];
+  const instanceCitations = new Set<string>();
   const visit = (node: unknown, path: string): void => {
     if (Array.isArray(node)) {
       node.forEach((child, i) => {
@@ -1361,6 +2733,12 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...observationOrigin(node, path),
       ...contextLabels(node, path),
       ...contextItem(node, path),
+      ...entryStanding(node, path, instanceCitations),
+      ...transcriptExpiry(node, path),
+      ...evidenceReadMode(node, path, context.schemaId),
+      ...factData(node, path),
+      ...interpretationCitation(node, path),
+      ...evidenceBasis(node, path),
       ...keysDistinct(node, path),
       ...quotaWindows(node, path),
       ...spendMembers(node, path),
@@ -1370,6 +2748,19 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...toolAudience(node, path),
       ...usageCorrection(node, path),
       ...toolPrivileged(node, path),
+      ...shipRules(node, path, context.schemaId),
+      ...humanStepVerified(node, path),
+      ...recordStepBound(node, path),
+      ...assignmentConsistent(node, path),
+      ...humanStepSize(node, path),
+      ...humanStepView(node, path),
+      ...leaseWaitCycleDenial(node, path),
+      ...leaseGenerationAdvances(node, path),
+      ...leaseReleaseInput(node, path),
+      ...leaseReleaseOutcomesDisjoint(node, path),
+      ...leaseQueuePosition(node, path),
+      ...leaseStatusState(node, path),
+      ...resourceStatusState(node, path),
       ...quarantineTargets(node, path),
       ...remediationDisposition(node, path),
       ...summaryRunBound(node, path),
@@ -1380,7 +2771,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
     for (const [key, child] of Object.entries(node)) visit(child, `${path}/${pointer(key)}`);
   };
   visit(value, "");
-  const ids = projectIds(value);
+  const ids = projectIds(value).filter(([path]) => !instanceCitations.has(path));
   const [first] = ids;
   const project = context.projectId ?? first?.[1];
   const source = context.projectId !== undefined ? "the context" : `${first?.[0] || "the root"}`;
