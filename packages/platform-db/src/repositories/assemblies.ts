@@ -5,7 +5,8 @@ import type { ProjectContext } from "../bindings.ts";
 import * as sql from "../statements/assemblies.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
-import { assertFence, bytes, conflict, execution, json, superseded } from "./runs.ts";
+import { conflict, invalid, stale, superseded } from "./refusal.ts";
+import { assertFence, bytes, execution, isLive, json, reserved } from "./runs.ts";
 
 type Assembly = { assembly: C.SessionAssembly; content: C.LaunchContent; snapshotId: string };
 function receiptFor(request: C.AssemblyRequest, { assembly: a, content, snapshotId }: Assembly): C.AssemblyReceipt {
@@ -28,7 +29,7 @@ function receiptFor(request: C.AssemblyRequest, { assembly: a, content, snapshot
     content.sandboxImageDigest !== a.sandboxImageDigest ||
     !isDeepStrictEqual(sortSet(content.skills.map((s) => s.digest)), sortSet(a.skillDigests))
   )
-    throw new Error("Invalid assembly");
+    invalid("assembly");
   const assemblyDigest = digest(
     json({
       ...a,
@@ -71,8 +72,9 @@ export async function recordAssembly(
       return prior.result;
     }
     const [manifest] = await tx.query(sql.activeItem, itemId, traversalId);
-    if (manifest === undefined || ("assembly" in data && manifest !== data.assembly.itemManifestRef))
-      throw new Error("STALE_TRAVERSAL");
+    // A traversal the item has left never becomes active again. Another manifest needs a new selection.
+    if (manifest === undefined) superseded("STALE_TRAVERSAL");
+    if ("assembly" in data && manifest !== data.assembly.itemManifestRef) stale("item manifest");
     const identity = [fence.runId, itemId, traversalId, assignmentId, provider] as const;
     await tx.query(sql.saveRun, projectId, ...identity);
     if (!(await tx.query(sql.matchingRun, ...identity))[0]) conflict();
@@ -111,17 +113,35 @@ export async function recordAssembly(
   });
 }
 
+async function stored(tx: Tx, fence: C.Fence) {
+  const [row] = await tx.query(sql.result, ...execution(fence));
+  if (!row || "refused" in row.result) return undefined;
+  const { result: receipt, request } = row;
+  const [session] = await tx.query(sql.session, receipt.sessionId);
+  const content = verifyLaunchContent(receipt, session?.content);
+  if (!session || !content) conflict();
+  return { receipt, request, content, assembly: session.assembly };
+}
 async function launch(tx: Tx, project: string, receipt: C.AssemblyReceipt) {
   if (!C.validateAssemblyReceipt(receipt) || receipt.projectId !== project) superseded();
   const { runId, generation, attemptId } = receipt;
   const fence = { runId, generation, attemptId };
   await assertFence(tx, fence);
-  const [row] = await tx.query(sql.result, ...execution(fence));
-  if (!row || !isDeepStrictEqual(row.result, receipt)) conflict();
-  const [stored] = await tx.query(sql.session, receipt.sessionId);
-  const content = verifyLaunchContent(receipt, stored?.content);
-  if (!content) conflict();
-  return { content, request: row.request };
+  const found = await stored(tx, fence);
+  if (!found || !isDeepStrictEqual(found.receipt, receipt)) conflict();
+  return found;
+}
+/**
+ * What the live fence was launched with. A resumed session keeps its first assembly, so `assembly.attemptId` here
+ * names the current attempt. `receipt.assemblyDigest` stays the digest of the stored assembly.
+ */
+export async function readLaunchBinding(ctx: ProjectContext, input: C.Fence) {
+  const fence = structuredClone(input);
+  return repository(ctx).run(async (tx) => {
+    await assertFence(tx, fence);
+    const found = (await stored(tx, fence)) ?? invalid("the attempt has no assembly");
+    return { ...found, assembly: { ...found.assembly, attemptId: fence.attemptId } };
+  });
 }
 export function readLaunchContent(ctx: ProjectContext, receipt: C.AssemblyReceipt) {
   const input = structuredClone(receipt);
@@ -144,6 +164,22 @@ export function bindRunToken(ctx: ProjectContext, input: C.BindRunTokenRequest, 
     return request.fence;
   });
 }
+/** Changes nothing. A miss is `unbound`, so a host can ask again while the bind is in flight. */
+export async function checkRunTokenBinding(
+  ctx: ProjectContext,
+  input: C.BindRunTokenRequest,
+): Promise<"bound" | "unbound" | "attempt_superseded"> {
+  const request = structuredClone(input);
+  if (!C.validateBindRunTokenRequest(request) || request.projectId !== ctx.projectId) invalid("token binding");
+  const { projectId, fence, assemblyDigest, tokenHash } = request;
+  return repository(ctx).run(async (tx) => {
+    if (!(await isLive(tx, fence))) return "attempt_superseded";
+    const [found] = await tx.query(sql.lookupToken, bytes(tokenHash));
+    if (!found) return "unbound";
+    const { expiresAt: _, ...binding } = found;
+    return isDeepStrictEqual(binding, { projectId, fence, assemblyDigest }) ? "bound" : "unbound";
+  });
+}
 export async function recordTranscript(
   ctx: ProjectContext,
   input: C.AssemblyReceipt,
@@ -153,7 +189,7 @@ export async function recordTranscript(
 ) {
   const receipt = structuredClone(input);
   if (!C.validateId(transcriptId) || !C.validateId(artifactRef) || !C.validateInstant(retainedUntil))
-    throw new Error("Invalid transcript");
+    invalid("transcript");
   return repository(ctx).run(async (tx) => {
     await launch(tx, ctx.projectId, receipt);
     const fields = [transcriptId, receipt.sessionId, artifactRef, retainedUntil] as const;
@@ -165,20 +201,29 @@ export async function recordTranscript(
     return transcriptId;
   });
 }
-export async function recordChangeSummary(ctx: ProjectContext, input: C.AssemblyReceipt, value: C.ChangeSummary) {
-  const receipt = structuredClone(input);
+/** A recovered turn can have no assembly of its own. The newest one in its lineage then names the workspace. */
+export async function recordChangeSummary(ctx: ProjectContext, input: C.BatchRequest, value: C.ChangeSummary) {
+  const turn = structuredClone(input);
   const summary = structuredClone(value);
+  if (!C.validateBatchRequest(turn)) invalid("turn");
   if (!C.validateChangeSummary(summary) || C.checkRules(summary).length || !C.validateId(summary.headRevision))
-    throw new Error("Invalid change summary");
+    invalid("change summary");
   return repository(ctx).run(async (tx) => {
-    const { request, content } = await launch(tx, ctx.projectId, receipt);
+    const { lineage } = await reserved(tx, ctx.projectId, turn.logicalTurn, turn.fence, { shared: true, sealed: true });
+    let found: Awaited<ReturnType<typeof stored>>;
+    for (const fence of lineage.toReversed()) {
+      found = await stored(tx, fence);
+      if (found) break;
+    }
+    if (!found) invalid("the turn has no assembly");
+    const { request, content } = found;
     if (
       !content.workspace ||
       content.workspace.repository !== summary.repository ||
       content.workspace.baseRevision !== summary.baseRevision ||
       (await tx.query(sql.activeItem, request.itemId, request.traversalId))[0] === undefined
     )
-      throw new Error("STALE_BASE");
+      stale("STALE_BASE");
     const hash = digest(json(summary));
     const fields = [request.itemId, summary.headRevision, bytes(hash)] as const;
     if (
@@ -190,6 +235,6 @@ export async function recordChangeSummary(ctx: ProjectContext, input: C.Assembly
   });
 }
 export async function readChangeSummary(ctx: ProjectContext, itemId: string, headRevision: string) {
-  if (!C.validateItemId(itemId) || !C.validateId(headRevision)) throw new Error("Invalid summary identity");
+  if (!C.validateItemId(itemId) || !C.validateId(headRevision)) invalid("summary identity");
   return repository(ctx).run(async (tx) => (await tx.query(sql.summary, itemId, headRevision))[0]);
 }

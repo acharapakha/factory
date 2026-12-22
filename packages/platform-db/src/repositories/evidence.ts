@@ -18,6 +18,7 @@ import {
 import { digest, evidenceKey, type JsonValue, type RecordEvidenceInput } from "@acharapakha/factory-contracts/digest";
 import { appendContent, lockLabels, raiseLabels } from "../statements/evidence.ts";
 import type { Tx } from "../transaction.ts";
+import { conflict } from "./refusal.ts";
 
 type Subject = Omit<Aggregate, "revision">;
 interface Content {
@@ -120,7 +121,7 @@ export async function appendEntries(
         case "replay":
           return false;
         case "conflict":
-          throw new Error("IDEMPOTENCY_CONFLICT");
+          return conflict();
         case "stale":
           throw new Error("STALE_LABEL_CURSOR");
         default:
