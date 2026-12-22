@@ -321,3 +321,35 @@ test("aborting as an accepted receipt arrives leaves no listener", async (t) => 
   await assert.rejects(client.awaitDisposition("cmd-1"), { name: "AbortError" });
   assert.equal(getEventListeners(signal, "abort").length, 0);
 });
+
+// Why: a caller stores its command ID here. A stored ID must mean that the request may have been sent.
+test("beforeSend runs once per valid call, and its failure, deadline or abort stops the request", async (t) => {
+  const steps: string[] = [];
+  let hook = async () => {
+    steps.push("before");
+  };
+  const client = sdk.createClient({ ...options, beforeSend: () => hook() });
+  const tooOld = { ...fixture("bootstrap/BootstrapProblem/client-too-old") };
+  const status = "status" in tooOld ? Number(tooOld.status) : 0;
+  const requests = replies(
+    t,
+    Response.json(tooOld, { status, headers: { "Content-Type": "application/problem+json" } }),
+    Response.json(fixture("bootstrap/VersionsResponse/two-families")),
+  );
+  await assert.rejects(client.getCommand("not a valid id"), TypeError);
+  assert.deepEqual(steps, []);
+  await assert.rejects(client.getCommand("cmd-1"), (error) => error instanceof sdk.ApiError && !!error.versions);
+  assert.deepEqual([steps.length, requests.length], [1, 2]);
+
+  hook = async () => {
+    throw new Error("store failed");
+  };
+  await assert.rejects(client.getCommand("cmd-1"), /store failed/);
+  hook = () => new Promise(() => {});
+  await assert.rejects(client.getCommand("cmd-1", { timeoutMs: 5 }), { name: "TimeoutError" });
+  const controller = new AbortController();
+  const stopped = client.getCommand("cmd-1", { signal: controller.signal });
+  controller.abort(new Error("stopped by the caller"));
+  await assert.rejects(stopped, /stopped by the caller/);
+  assert.equal(requests.length, 2);
+});

@@ -13,7 +13,7 @@ export interface ClientOptions {
   readonly projectId?: string;
   readonly signal?: AbortSignal;
   readonly onDeprecation?: (notice: string) => void;
-  /** Runs after a request has been validated and serialized, before it is sent. A rejection stops dispatch. */
+  /** Runs once per call after validation, before the request is sent. A rejection, the call's deadline or its signal stops dispatch. Discovery of versions skips it. */
   readonly beforeSend?: () => Promise<void>;
 }
 
@@ -104,8 +104,15 @@ export function transport({
       headers.set("Factory-Step-Up", proof);
     }
     const requestBody = body === undefined ? undefined : JSON.stringify(body);
-    if (beforeSend) {
-      await beforeSend();
+    if (beforeSend && !bootstrap) {
+      const aborted = Promise.withResolvers<never>();
+      const abort = () => aborted.reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        await Promise.race([beforeSend(), aborted.promise]);
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
       signal.throwIfAborted();
     }
     let response: Response;
