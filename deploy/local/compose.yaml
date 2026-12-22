@@ -144,34 +144,77 @@ services:
       timeout: 3s
       retries: 30
 
+  # Only this offline job has the operator's private store.
+  nats-bootstrap:
+    <<: *no-caps
+    image: natsio/nats-box:0.20.2@sha256:5162fca0f56ebe6f78e612e1ded143ce978e088393476033020e6251358dba6f
+    network_mode: none
+    volumes:
+      - ./nats/bootstrap.sh:/bootstrap.sh:ro
+      - nats-data:/data:ro
+      - nats-resolver:/resolver
+      - nats-provisioning:/provisioning
+    entrypoint: ["/bin/sh", "/bootstrap.sh"]
+
   nats:
     <<: *no-caps
     image: nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
-    command: ["--jetstream", "--store_dir", "/data", "--http_port", "8222"]
+    depends_on:
+      nats-bootstrap:
+        condition: service_completed_successfully
+    command: ["-c", "/etc/nats/nats.conf"]
     ports:
       - "127.0.0.1:${NATS_PORT:-4222}:4222"
-      - "127.0.0.1:${NATS_MONITOR_PORT:-8222}:8222"
     volumes:
       - nats-data:/data
+      - nats-resolver:/resolver:ro
+      - ./nats/nats.conf:/etc/nats/nats.conf:ro
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8222/healthz?js-enabled-only=true"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
       interval: 2s
       timeout: 3s
       retries: 30
 
-  # Jaeger v2 all-in-one: OTLP in (gRPC 4317, HTTP 4318), UI and query API on 16686.
-  # In-memory storage: traces are lost on restart, which is fine for local work.
+  # Jaeger v2 with ephemeral Badger storage on a 1 GiB /tmp tmpfs (168h per-span API
+  # visibility TTL; restart/purge clears all traces and bytes). OTLP receivers listen on
+  # 127.0.0.1:14317/14318 only; trace-gate owns the external 4317/4318 ports.
   jaeger:
     <<: *no-caps
     image: jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
-    # The image declares /tmp a volume; tmpfs keeps each restart from leaving one behind.
-    tmpfs: [/tmp]
+    command: ["--config", "/etc/jaeger/config.yaml"]
+    environment:
+      JAEGER_LISTEN_HOST: 127.0.0.1
+      OTEL_TRACES_SAMPLER: always_off
+    volumes:
+      - ./jaeger/config.yaml:/etc/jaeger/config.yaml:ro
+    tmpfs:
+      - /tmp:size=1g
     ports:
       - "127.0.0.1:${OTLP_GRPC_PORT:-4317}:4317"
       - "127.0.0.1:${OTLP_HTTP_PORT:-4318}:4318"
       - "127.0.0.1:${JAEGER_UI_PORT:-16686}:16686"
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:13133/status"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:13133/status"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Admission gate sharing Jaeger's network namespace: listens on 4317 (OTLP/gRPC) and
+  # 4318 (OTLP/HTTP), enforces shared span/byte budgets before forwarding to Jaeger's
+  # loopback receivers, and persists reservations in a project-scoped volume.
+  trace-gate:
+    <<: *no-caps
+    image: node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
+    network_mode: service:jaeger
+    depends_on:
+      jaeger:
+        condition: service_healthy
+    command: ["node", "/app/trace-gate.mjs", "--container"]
+    volumes:
+      - ./jaeger/trace-gate.mjs:/app/trace-gate.mjs:ro
+      - trace-gate-state:/state
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:14319/healthz"]
       interval: 2s
       timeout: 3s
       retries: 30
@@ -179,3 +222,6 @@ services:
 volumes:
   postgres-data:
   nats-data:
+  nats-resolver:
+  nats-provisioning:
+  trace-gate-state:

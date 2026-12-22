@@ -1,0 +1,8 @@
+{
+  "value": {
+    "resourceId": "res-1",
+    "previousStatus": "active",
+    "status": "unhealthy",
+    "reasonCode": "probe_timeout"
+  }
+}

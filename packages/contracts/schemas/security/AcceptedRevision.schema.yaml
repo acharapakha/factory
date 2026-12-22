@@ -3,14 +3,45 @@ $id: urn:factory:security:AcceptedRevision:1
 title: AcceptedRevision
 description: >-
   An independent, digest-bound integrity decision on one revision, so a gate need not repeat it. It clears no
-  label for any reader, successor context or later disclosure.
+  label for any reader, successor context or later disclosure: snapshotLabels keeps the join of parents' and
+  changeSetLabels, and unknown ancestry counts as untrusted and sensitive (rule accepted-revision-labels in
+  src/rules-ship.ts).
 type: object
 additionalProperties: false
-required: [revisionRef, revisionDigest, integrityDecisionRef, approver, policyRevision, evidenceRefs]
+required:
+  [
+    revisionRef,
+    target,
+    revisionDigest,
+    integrityDecisionRef,
+    approver,
+    policyRevision,
+    evidenceRefs,
+    changeSetLabels,
+    parents,
+    snapshotLabels,
+  ]
 properties:
   revisionRef: { $ref: "urn:factory:common:Id:1" }
-  revisionDigest: { $ref: "urn:factory:common:Digest:1" }
+  target:
+    description: Target repository, branch and merged commit revision; revision is required.
+    type: object
+    additionalProperties: false
+    required: [system, object, revision]
+    properties:
+      system: { $ref: "urn:factory:common:Id:1" }
+      object: { type: string, minLength: 1 }
+      revision: { type: string, minLength: 1 }
+  revisionDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
   integrityDecisionRef: { $ref: "urn:factory:common:Id:1" }
   approver: { $ref: "urn:factory:common:ActorRef:1" }
   policyRevision: { $ref: "urn:factory:common:Id:1" }
   evidenceRefs: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
+  changeSetLabels: { $ref: "urn:factory:common:Labels:1" }
+  parents:
+    description: Accepted parent revisions on the same branch; empty when the baseline is unrecorded.
+    type: array
+    items: { $ref: "urn:factory:common:Id:1" }
+    uniqueItems: true
+    x-factory-set: true
+  snapshotLabels: { $ref: "urn:factory:common:Labels:1" }

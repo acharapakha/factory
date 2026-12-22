@@ -89,6 +89,7 @@ export function formatRun(run: GateRun): string {
   if (run.conformance) {
     for (const { name, rules } of run.conformance.features)
       lines.push(`C6 ${name} ${rules.length === 0 ? "passed" : `failed: ${rules.join(", ")}`}`);
+    lines.push(`C6 pending obligations: ${run.conformance.pendingObligations.length}`);
     if (run.conformance.pending.length) lines.push(`C6 pending: ${run.conformance.pending.join(", ")}`);
   }
   const summary = run.outcomes.map((o) =>

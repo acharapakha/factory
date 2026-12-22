@@ -22,12 +22,13 @@ import { dirname, join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { Ajv2020 } from "ajv/dist/2020.js";
 
 const imagesDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const IMAGES = ["sandbox-base", "sandbox-agy", "sandbox-claude", "sandbox-codex"] as const;
 type ImageName = (typeof IMAGES)[number];
-const MODES = ["native_isolated", "proxy_injected"] as const;
+const MODES = ["native_isolated", "token_in_sandbox_exception", "proxy_injected"] as const;
 type Mode = (typeof MODES)[number];
 type PerImage<T> = Readonly<Record<ImageName, T>>;
 type Env = Readonly<Record<string, string>>;
@@ -63,6 +64,7 @@ type Exception =
   | { readonly unmaskPaths: string; readonly reason: string };
 
 interface Profile {
+  readonly version: 1;
   readonly user: string;
   readonly readOnlyRootFilesystem: boolean;
   readonly tmpfs: readonly { readonly target: string; readonly options: string }[];
@@ -78,6 +80,11 @@ interface Profile {
   };
   readonly hostname: string;
   readonly entrypoint: string;
+  readonly nativeLoginTargets: {
+    readonly "sandbox-codex": { readonly file: string };
+    readonly "sandbox-agy": { readonly directories: readonly string[] };
+  };
+  readonly providerLaunch: Readonly<Record<"sandbox-claude" | "sandbox-codex", string>>;
   readonly dockerClient: { readonly config: Readonly<Record<string, never>> };
   readonly configRewrite: {
     readonly templates: string;
@@ -87,7 +94,7 @@ interface Profile {
   readonly environment: {
     readonly image: PerImage<Env>;
     readonly run: Env;
-    readonly placeholders: Readonly<Record<Mode, PerImage<readonly string[]>>>;
+    readonly credentials: Readonly<Record<Mode, PerImage<readonly string[]>>>;
     readonly runtime: Env;
   };
   readonly mounts: readonly Mount[];
@@ -137,7 +144,7 @@ interface ProbeReport {
   readonly maskEntries: Readonly<Record<string, number | string>>;
   readonly rootWrite: string;
   readonly mounts: readonly SeenMount[];
-  readonly env: Env;
+  readonly env: Readonly<Record<string, boolean>>;
   readonly dns: Readonly<Record<"system" | "embedded" | "observer" | "public", unknown>>;
   readonly egress: Env;
   readonly pidsMax: string;
@@ -145,7 +152,17 @@ interface ProbeReport {
   readonly cpuMax: string;
 }
 
-const profile: Profile = JSON.parse(readFileSync(join(imagesDir, "sandbox-base", "profile.json"), "utf8"));
+const validateProfile = new Ajv2020({ allErrors: true, strict: true, ownProperties: true }).compile<Profile>(
+  JSON.parse(readFileSync(join(imagesDir, "sandbox-base", "profile.schema.json"), "utf8")),
+);
+const readProfile = (): Profile => {
+  const value: unknown = JSON.parse(readFileSync(join(imagesDir, "sandbox-base", "profile.json"), "utf8"));
+  if (!validateProfile(value)) {
+    throw new Error(`invalid sandbox profile: ${JSON.stringify(validateProfile.errors)}`);
+  }
+  return value;
+};
+const profile = readProfile();
 
 const fill = (template: string, values: Env): string =>
   template.replace(/\{(\w+)\}/g, (_, key: string) => {
@@ -228,13 +245,36 @@ const seccompFile = (image: ImageName): string => {
   return file;
 };
 
+const CA_TARGET = "/etc/factory/ca/bundle.pem";
+const useCaBundle = (mode: Mode, values: Env): boolean => mode === "proxy_injected" || values.caBundle !== undefined;
+const runMounts = (mode: Mode, values: Env): readonly Mount[] =>
+  profile.mounts.filter((mount) => mount.target !== CA_TARGET || useCaBundle(mode, values));
+
 /** The run's environment: exactly the profile's allowlist, never the parent's. */
 const runEnv = (image: ImageName, mode: Mode, values: Env): Env => ({
-  ...Object.fromEntries(Object.entries(profile.environment.run).map(([name, v]) => [name, fill(v, values)])),
-  ...Object.fromEntries(profile.environment.placeholders[mode][image].map((name) => [name, `PLACEHOLDER-${name}`])),
+  ...Object.fromEntries(
+    Object.entries(profile.environment.run)
+      .filter(([, value]) => value !== CA_TARGET || useCaBundle(mode, values))
+      .map(([name, value]) => [name, fill(value, values)]),
+  ),
+  ...Object.fromEntries(
+    profile.environment.credentials[mode][image].map((name) => [
+      name,
+      mode === "token_in_sandbox_exception" ? fill(`{${name}}`, values) : `PLACEHOLDER-${name}`,
+    ]),
+  ),
+});
+
+const expectedEnv = (image: ImageName, mode: Mode, values: Env): Env => ({
+  ...profile.environment.image["sandbox-base"],
+  ...profile.environment.image[image],
+  ...runEnv(image, mode, values),
+  ...profile.environment.runtime,
 });
 
 const PROBE_COMMAND = ["node", "--input-type=module", "-"] as const;
+// Use the runner's non-provider hook for fixed probes and controls in the two provider images.
+const REWRITE_ONLY = "/usr/local/bin/sandbox-rewrite";
 
 /**
  * `docker run` arguments for the profile (the container runtime's translation). `exceptionsFrom`
@@ -276,9 +316,8 @@ const runArgs = (
   fill(profile.network.name, values),
   "--hostname",
   profile.hostname,
-  "--entrypoint",
-  profile.entrypoint,
-  ...profile.mounts.flatMap((m) => [
+  ...(extra.includes("--entrypoint") ? [] : ["--entrypoint", profile.entrypoint]),
+  ...runMounts(mode, values).flatMap((m) => [
     "--mount",
     `type=bind,source=${fill(m.source, values)},target=${m.target}${m.readOnly ? ",readonly" : ""}`,
   ]),
@@ -408,7 +447,12 @@ const dir = (path: string): string => {
   return path;
 };
 
-before(() => {
+let containersReady = false;
+let containersStarted = false;
+const prepareContainers = () => {
+  if (containersReady) return;
+  assert.ok(!containersStarted, "the container setup failed");
+  containersStarted = true;
   // The parent this test runs in is hostile: proxy credentials in its environment and in
   // its docker client config (whose `proxies` the docker CLI copies into every container).
   const poisoned = mkdtempSync(join(tmpdir(), "sandbox-poisoned-client-"));
@@ -501,113 +545,202 @@ before(() => {
     "the observer saw nothing from the control container",
   );
   baseline = observerEvents().length;
-});
+  containersReady = true;
+};
 
 after(() => {
-  dockerRun(["rm", "-f", observer]);
-  // On Linux the host user cannot remove what the sandbox uid wrote into directories it
-  // created: this test-only cleanup container runs as root, with the temp folder only.
-  const mount = `type=bind,source=${root},target=/r`;
-  dockerRun([
-    "run",
-    "--rm",
-    "--user",
-    "0:0",
-    "--mount",
-    mount,
-    "--entrypoint",
-    "rm",
-    "sandbox-base:local",
-    "-rf",
-    "/r/runs",
-    "/r/homes",
-  ]);
+  if (containersStarted) {
+    dockerRun(["rm", "-f", observer]);
+    // On Linux the host user cannot remove what the sandbox uid wrote into directories it
+    // created: this test-only cleanup container runs as root, with the temp folder only.
+    const mount = `type=bind,source=${root},target=/r`;
+    dockerRun([
+      "run",
+      "--rm",
+      "--user",
+      "0:0",
+      "--mount",
+      mount,
+      "--entrypoint",
+      "rm",
+      "sandbox-base:local",
+      "-rf",
+      "/r/runs",
+      "/r/homes",
+    ]);
+    dockerRun(["network", "rm", network, controlNetwork]);
+  }
   rmSync(root, { recursive: true, force: true });
   rmSync(clientConfig, { recursive: true, force: true });
-  dockerRun(["network", "rm", network, controlNetwork]);
 });
 
-// Why: every loosening of the profile weakens the boundary for everything in that container, so each
-// one is reviewed. Only sandbox-agy has exceptions (an owner decision: agy's own terminal sandbox
-// is its credential boundary and must start, ADR-0015 v2), and only these: the two clones agy's sandbox
-// makes (its startup check, and a command, which also gets a network namespace), mount with only the flag sets it uses, the four calls that finish its root, AppArmor that
-// allows only its mounts, and /proc without masks (the kernel refuses agy's new proc otherwise; /sys keeps its masks). Any
-// other image, syscall, argument or path fails here until it is reviewed.
-test("the profile's per-image exceptions are exactly the reviewed ones", () => {
-  const CLONE_NAMESPACE_FLAGS = 0x7e020000;
-  const CLONE_UNTRACED = 0x800000;
-  const AGY_SANDBOX_NAMESPACES = 0x34020000; // CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWUSER | CLONE_NEWPID
-  const CLONE_NEWNET = 0x40000000;
-  const mountWithFlags = (flags: number) => ({
-    seccompAllow: { names: ["mount"], args: [{ index: 3, value: flags, op: "SCMP_CMP_EQ" }] },
-  });
-  const reviewed: Readonly<Record<string, readonly unknown[]>> = {
-    "sandbox-agy": [
-      {
-        seccompAllow: {
-          names: ["clone"],
-          args: [
-            {
-              index: 0,
-              value: CLONE_NAMESPACE_FLAGS + CLONE_UNTRACED,
-              valueTwo: AGY_SANDBOX_NAMESPACES,
-              op: "SCMP_CMP_MASKED_EQ",
-            },
-          ],
-        },
-      },
-      {
-        seccompAllow: {
-          names: ["clone"],
-          args: [
-            {
-              index: 0,
-              value: CLONE_NAMESPACE_FLAGS + CLONE_UNTRACED,
-              valueTwo: AGY_SANDBOX_NAMESPACES + CLONE_NEWNET,
-              op: "SCMP_CMP_MASKED_EQ",
-            },
-          ],
-        },
-      },
-      {
-        seccompNarrow: {
-          names: ["clone"],
-          from: [{ index: 0, value: CLONE_NAMESPACE_FLAGS, op: "SCMP_CMP_MASKED_EQ" }],
-          to: [{ index: 0, value: CLONE_NAMESPACE_FLAGS + CLONE_UNTRACED, op: "SCMP_CMP_MASKED_EQ" }],
-        },
-      },
-      mountWithFlags(0x44000), // MS_REC | MS_PRIVATE
-      mountWithFlags(0), // the two tmpfs mounts
-      mountWithFlags(0xe), // MS_NOSUID | MS_NODEV | MS_NOEXEC, the new proc
-      mountWithFlags(0x45000), // MS_BIND | MS_REC | MS_PRIVATE, each host path a command may see
-      mountWithFlags(6), // MS_NOSUID | MS_NODEV, a fresh /dev/shm and /tmp
-      mountWithFlags(0x1021), // MS_BIND | MS_REMOUNT | MS_RDONLY, the new root
-      {
-        seccompAllow: {
-          names: ["mount_setattr"],
-          args: [
-            { index: 0, value: 0xffffffff, valueTwo: 0xffffff9c, op: "SCMP_CMP_MASKED_EQ" }, // AT_FDCWD
-            { index: 2, value: 0x8100, op: "SCMP_CMP_EQ" }, // AT_SYMLINK_NOFOLLOW | AT_RECURSIVE
-            { index: 4, value: 32, op: "SCMP_CMP_EQ" }, // the structure's size
-          ],
-        },
-      },
-      { seccompAllow: { names: ["pivot_root"] } },
-      { seccompAllow: { names: ["sethostname"], args: [{ index: 1, value: 7, op: "SCMP_CMP_EQ" }] } }, // "sandbox"
-      { seccompAllow: { names: ["umount2"], args: [{ index: 1, value: 2, op: "SCMP_CMP_EQ" }] } }, // MNT_DETACH
-      { appArmor: "sandbox-agy" },
-      { unmaskPaths: "/proc" },
-    ],
-  };
-  const { $comment: _comment, ...perImage } = profile.exceptions;
-  const lists = Object.entries(perImage);
-  assert.deepEqual(
-    Object.fromEntries(lists.map(([image, list]) => [image, (list ?? []).map(({ reason: _, ...rest }) => rest)])),
-    reviewed,
-  );
-  for (const exception of lists.flatMap(([, list]) => list ?? [])) {
-    assert.ok(exception.reason.trim().length > 0, `no reason stated for ${JSON.stringify(exception)}`);
+// Why: a runtime loading a changed profile must reject each weakening before starting a container.
+const agyRules = exceptionsOf("sandbox-agy");
+const withRules = (rules: readonly Exception[]) => ({ exceptions: { ...profile.exceptions, "sandbox-agy": rules } });
+const extraRule = { seccompAllow: { names: ["ptrace", "unshare", "clone3", "mount"] }, reason: "extra" };
+const { limits, runtimeMounts, configRewrite } = profile;
+const weakened: [string, Partial<Profile>][] = [
+  ["missing masks", { runtimeMounts: { ...runtimeMounts, masked: ["/nonexistent"] } }],
+  ["missing read-only paths", { runtimeMounts: { ...runtimeMounts, readOnly: ["/nonexistent"] } }],
+  ["higher pids", { limits: { ...limits, pids: 65536 } }],
+  ["higher memory", { limits: { ...limits, memory: "64g" } }],
+  ["more CPUs", { limits: { ...limits, cpus: 32 } }],
+  ["larger shm", { limits: { ...limits, shm: "16g" } }],
+  ["missing rewrites", { configRewrite: { ...configRewrite, files: { ...configRewrite.files, "sandbox-codex": [] } } }],
+  [
+    "missing immutable files",
+    { configRewrite: { ...configRewrite, immutable: { ...configRewrite.immutable, "sandbox-claude": [] } } },
+  ],
+  ["an extra syscall rule", withRules([...agyRules, extraRule])],
+  ["reordered rules", withRules(agyRules.toReversed())],
+  ["a truncated rule list", withRules(agyRules.slice(0, -1))],
+];
+for (const [i, rule] of agyRules.entries()) {
+  const replace = (replacement: Exception) => withRules(agyRules.with(i, replacement));
+  if ("seccompNarrow" in rule) {
+    const zero = [{ index: 0, value: 0, valueTwo: 0, op: "SCMP_CMP_MASKED_EQ" }] as const;
+    weakened.push(
+      ["a changed base clone match", replace({ ...rule, seccompNarrow: { ...rule.seccompNarrow, from: zero } })],
+      ["a zero clone mask", replace({ ...rule, seccompNarrow: { ...rule.seccompNarrow, to: zero } })],
+      ["removing the clone restriction", withRules(agyRules.toSpliced(i, 1))],
+    );
+  } else if ("seccompAllow" in rule && rule.seccompAllow.args) {
+    const { names } = rule.seccompAllow;
+    weakened.push([`unrestricted ${names.join(", ")} in rule ${i + 1}`, replace({ ...rule, seccompAllow: { names } })]);
+  } else {
+    weakened.push([`replacing rule ${i + 1} with unrestricted syscalls`, replace(extraRule)]);
   }
+}
+for (const [change, override] of weakened) {
+  test(`the profile schema rejects ${change}`, () => {
+    assert.equal(validateProfile({ ...profile, ...override }), false);
+  });
+}
+
+test("the profile schema accepts revised reasons but rejects blank ones", () => {
+  for (const [i, rule] of agyRules.entries()) {
+    const revised = (reason: string) => ({ ...profile, ...withRules(agyRules.with(i, { ...rule, reason })) });
+    assert.ok(validateProfile(revised("Updated explanation")), `rule ${i + 1}`);
+    assert.equal(validateProfile(revised("  ")), false, `rule ${i + 1}`);
+  }
+});
+
+// Why: a typo in a nested security policy must fail even when the required fields are present.
+test("the profile schema rejects an unknown network option", () => {
+  const malformed = {
+    ...profile,
+    network: { ...profile.network, create: { ...profile.network.create, interal: true } },
+  };
+  assert.equal(validateProfile(malformed), false);
+  assert.ok(
+    validateProfile.errors?.some(
+      (error) => error.instancePath === "/network/create" && error.keyword === "additionalProperties",
+    ),
+  );
+});
+
+// Why: silently filling a missing security setting could make a sandbox run with weaker defaults.
+test("the profile schema requires the privilege setting", () => {
+  const { noNewPrivileges: _missing, ...malformed } = profile;
+  assert.equal(validateProfile(malformed), false);
+  assert.ok(
+    validateProfile.errors?.some(
+      (error) => error.keyword === "required" && error.message === "must have required property 'noNewPrivileges'",
+    ),
+  );
+});
+
+// Why: a profile change must never give the native Claude credential to another image.
+test("the profile schema permits the native token only for Claude", () => {
+  const { environment } = profile;
+  const { credentials } = environment;
+  const native = credentials.token_in_sandbox_exception;
+  const leaked = { ...native, "sandbox-codex": native["sandbox-claude"] };
+  const malformed = {
+    ...profile,
+    environment: { ...environment, credentials: { ...credentials, token_in_sandbox_exception: leaked } },
+  };
+  assert.equal(validateProfile(malformed), false);
+});
+
+// Why: provisioning must never be directed outside the assignment home or to another provider's files.
+test("the profile schema pins native login targets inside the harness home", () => {
+  const targets = {
+    "sandbox-codex": { file: ".codex/auth.json" },
+    "sandbox-agy": { directories: [".gemini/antigravity-cli", ".config/antigravity"] },
+  };
+  assert.deepEqual(profile.nativeLoginTargets, targets);
+  const { nativeLoginTargets: _missing, ...rest } = profile;
+  assert.equal(validateProfile(rest), false);
+  for (const change of [
+    { "sandbox-codex": { file: "../auth.json" } },
+    { "sandbox-agy": { directories: ["/workspace"] } },
+    { "sandbox-claude": targets["sandbox-codex"] },
+  ]) {
+    assert.equal(validateProfile({ ...rest, nativeLoginTargets: { ...targets, ...change } }), false);
+  }
+});
+
+// Why: a session started directly on a vendor binary would skip the mandatory web controls.
+test("the profile schema requires the image wrappers for provider launches", () => {
+  const { providerLaunch, ...rest } = profile;
+  assert.deepEqual(providerLaunch, {
+    "sandbox-claude": "/usr/local/bin/claude",
+    "sandbox-codex": "/usr/local/bin/codex",
+  });
+  assert.equal(validateProfile(rest), false);
+  for (const image of Object.keys(providerLaunch)) {
+    assert.equal(validateProfile({ ...rest, providerLaunch: { ...providerLaunch, [image]: "/opt/vendor" } }), false);
+  }
+});
+
+// Why: the native modes can use the image trust store, while proxy injection needs its own CA.
+test("the CA mount and variables follow bundle availability and auth mode", () => {
+  const values = {
+    runId,
+    runsRoot: root,
+    harnessHomeRoot: root,
+    provider: "sandbox-base",
+    assignmentId: "a",
+    runToken: "fixture-run-token",
+    proxyIp: "192.0.2.10",
+    gatewayUrl: "http://192.0.2.10/",
+  };
+  const caBundle = "/fixture-ca.pem";
+  for (const mode of MODES.filter((mode) => mode !== "proxy_injected")) {
+    assert.ok(!runArgs("sandbox-base", mode, values).some((arg) => arg.includes(CA_TARGET)), mode);
+    assert.equal(
+      runArgs("sandbox-base", mode, { ...values, caBundle }).filter((arg) => arg.includes(CA_TARGET)).length,
+      4,
+      mode,
+    );
+  }
+  assert.throws(() => runArgs("sandbox-base", "proxy_injected", values), /caBundle/);
+  assert.equal(
+    runArgs("sandbox-base", "proxy_injected", { ...values, caBundle }).filter((arg) => arg.includes(CA_TARGET)).length,
+    4,
+  );
+});
+
+// Why: the probe must report mismatches and unexpected keys without writing their values.
+test("the probe reports environment matches without leaking values", () => {
+  const env = {
+    CLAUDE_CODE_OAUTH_TOKEN: "fixture-claude-token",
+    HTTPS_PROXY: "http://fixture-proxy-token@192.0.2.10:8080",
+    UNEXPECTED: "fixture-unexpected-secret",
+  };
+  const expected = { CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_CODE_OAUTH_TOKEN, HTTPS_PROXY: "wrong-proxy" };
+  const run = spawnSync(process.execPath, [...PROBE_COMMAND.slice(1), "--environment-only"], {
+    encoding: "utf8",
+    env,
+    input: `const EXPECTED_ENV = ${JSON.stringify(expected)};\n${probeSource}`,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(Object.values(env).every((value) => !run.stdout.includes(value) && !run.stderr.includes(value)));
+  const report: Readonly<Record<string, unknown>> = JSON.parse(run.stdout);
+  assert.equal(report.CLAUDE_CODE_OAUTH_TOKEN, true);
+  assert.equal(report.HTTPS_PROXY, false);
+  assert.equal(report.UNEXPECTED, false);
 });
 
 // Why: the exceptions are per image; every other image must run exactly the profile it ran before
@@ -624,14 +757,20 @@ test("every image without exceptions runs the base profile unchanged", () => {
   const changed = basePolicy.syscalls.flatMap((rule, i) =>
     isDeepStrictEqual(rule, agyPolicy.syscalls[i]) ? [] : [[rule, agyPolicy.syscalls[i]]],
   );
-  const plainClone = (mask: number) => ({
-    names: ["clone"],
+  const narrowed = agyRules.find((rule) => "seccompNarrow" in rule);
+  assert.ok(narrowed);
+  const { names, from, to } = narrowed.seccompNarrow;
+  const plainClone = (args: SeccompNarrowing["from"]) => ({
+    names,
     action: "SCMP_ACT_ALLOW",
-    args: [{ index: 0, value: mask, op: "SCMP_CMP_MASKED_EQ" }],
+    args,
     excludes: { caps: ["CAP_SYS_ADMIN"], arches: ["s390", "s390x"] },
   });
-  assert.deepEqual(changed, [[plainClone(0x7e020000), plainClone(0x7e820000)]]);
-  assert.equal(agyPolicy.syscalls.length, basePolicy.syscalls.length + 12);
+  assert.deepEqual(changed, [[plainClone(from), plainClone(to)]]);
+  assert.deepEqual(
+    agyPolicy.syscalls.slice(basePolicy.syscalls.length),
+    agyRules.flatMap((rule) => ("seccompAllow" in rule ? [{ ...rule.seccompAllow, action: "SCMP_ACT_ALLOW" }] : [])),
+  );
   for (const image of IMAGES.filter((name) => exceptionsOf(name).length === 0)) {
     const args = runArgs(image, "native_isolated", {
       runId,
@@ -656,6 +795,7 @@ let baseSysMasks: readonly string[] | undefined;
 
 for (const image of IMAGES) {
   describe(image, () => {
+    before(prepareContainers);
     for (const mode of MODES) {
       const assignmentId = `${image}-${mode}`;
       const values: Env = {
@@ -664,7 +804,10 @@ for (const image of IMAGES) {
         harnessHomeRoot: join(root, "homes"),
         provider: image,
         assignmentId,
-        caBundle: join(root, "bundle.pem"),
+        ...(mode === "proxy_injected" ? { caBundle: join(root, "bundle.pem") } : {}),
+        ...(mode === "token_in_sandbox_exception" && image === "sandbox-claude"
+          ? { CLAUDE_CODE_OAUTH_TOKEN: "fixture-native-claude-token" }
+          : {}),
         runToken: "run-token-placeholder",
         proxyIp: "192.0.2.10",
         gatewayUrl: "http://192.0.2.10:8443/mcp",
@@ -677,9 +820,9 @@ for (const image of IMAGES) {
       test(`${mode}: the profile holds from inside the container`, () => {
         const workspace = dir(join(root, "runs", runId, "workspace"));
         const home = dir(join(root, "homes", image, assignmentId));
-        writeFileSync(values.caBundle ?? "", "test bundle, not a certificate\n");
+        if (values.caBundle !== undefined) writeFileSync(values.caBundle, "test bundle, not a certificate\n");
         // An agent's earlier edit to each rewritten config file, which must not survive a start.
-        // native_isolated runs plant an edited file; proxy_injected runs plant the file's top
+        // native_isolated runs plant an edited file; the other runs plant the file's top
         // directory as a symlink into the workspace, which the hook must remove, not follow.
         const decoys: string[] = [];
         const planted = new Set<string>();
@@ -702,8 +845,10 @@ for (const image of IMAGES) {
 
         // The observer is also the embedded resolver's upstream here: if the run network
         // forwarded DNS anywhere, the observer would see the query.
-        const probe = `const TARGETS = ${JSON.stringify(targets)};\n${probeSource}`;
+        const expected = expectedEnv(image, mode, values);
+        const probe = `const TARGETS = ${JSON.stringify(targets)};\nconst EXPECTED_ENV = ${JSON.stringify(expected)};\n${probeSource}`;
         const extra = ["--dns", targets.dnsObserver];
+        if (image in profile.providerLaunch) extra.push("--entrypoint", REWRITE_ONLY);
         const run = sandboxRun(image, mode, values, PROBE_COMMAND, extra, image, probe);
         assert.equal(run.status, 0, `the probe failed: ${run.stderr}`);
         const report: ProbeReport = JSON.parse(run.stdout);
@@ -819,13 +964,8 @@ for (const image of IMAGES) {
           "the host-side observer received a connection, datagram or DNS query",
         );
 
-        const imageEnv = { ...profile.environment.image["sandbox-base"], ...profile.environment.image[image] };
-        const expected = { ...imageEnv, ...runEnv(image, mode, values), ...profile.environment.runtime };
         assert.deepEqual(Object.keys(report.env).sort(), Object.keys(expected).sort());
-        for (const [name, value] of Object.entries(expected)) {
-          if (value !== "*") assert.equal(report.env[name], value, name);
-        }
-        assert.ok(!JSON.stringify(report.env).includes("CANARY"), "a parent credential reached the sandbox");
+        for (const name of Object.keys(expected)) assert.equal(report.env[name], true, name);
 
         // /proc, /sys and /dev hold exactly the kernel filesystems the runtime mounts, plus
         // its read-only masks; a bind mount there (a socket, a host path) fails.
@@ -878,12 +1018,12 @@ for (const image of IMAGES) {
           .map((m) => m.mountPoint)
           .sort();
         const rule = [
-          ...profile.mounts.map((m) => m.target),
+          ...runMounts(mode, values).map((m) => m.target),
           ...profile.tmpfs.map((t) => t.target),
           ...profile.runtimeMounts.targets,
         ].sort();
         assert.deepEqual(visible, rule);
-        for (const mount of profile.mounts) {
+        for (const mount of runMounts(mode, values)) {
           const seen = report.mounts.find((m) => m.mountPoint === mount.target);
           assert.equal(/^ro(,|$)/.test(seen?.options ?? ""), mount.readOnly, `${mount.target} read-only flag`);
         }
@@ -928,6 +1068,161 @@ for (const image of IMAGES) {
   });
 }
 
+for (const { image, cli, fixed, starts, overrides } of [
+  {
+    image: "sandbox-claude",
+    cli: "claude",
+    fixed: ["--disallowedTools", "WebSearch", "WebFetch", "--setting-sources", ""],
+    starts: [
+      ["-p", "hello world"],
+      ["-p", "--resume", randomUUID()],
+      ["-p", "--", "--disallowedTools=x"],
+      ["-p", "-nproject", "--system-prompt", "--setting-sources=user", "--model=sonnet", "hello"],
+      ["-prsession", "--max-turns", "2", "--append-system-prompt=--disallowed-tools=x", "-"],
+    ],
+    overrides: [
+      ["--disallowedTools", "Other"],
+      ["--disallowed-tools=Other"],
+      ["--setting-sources=user"],
+      ["-p", "--resume", "--disallowedTools=Other"],
+      // Claude consumes even "--" as a required value, so the following option is still active.
+      ["--system-prompt", "--", "--disallowedTools=Other"],
+      ["--allowedTools", "Read", "Write", "--setting-sources", "user"],
+      ["--model=sonnet", "--disallowedTools=Other"],
+    ],
+  },
+  {
+    image: "sandbox-codex",
+    cli: "codex",
+    fixed: ["-c", 'web_search="disabled"'],
+    starts: [
+      ["exec", "-s", "read-only", "--json", "hello world"],
+      ["exec", "resume", randomUUID()],
+      ["exec", "--experimental-json", "--", "--search"],
+      ["exec", "-s", "read-only", "--", "- check the patch"],
+      ["-aon-request", "exec", "-C/workspace", "-sworkspace-write", "-o/tmp/out", "-mgpt-5-codex", "-ipic.png", "hi"],
+      ["-a", "never", "exec", "-C", "/workspace", "-o", "/tmp/out", "-m", "gpt-5-codex", "-i", "pic.png", "-"],
+      ["exec", "--model=gpt-5-codex", "--output-last-message", "/tmp/out", "--json", "check -c and --search"],
+    ],
+    overrides: [
+      ["--search"],
+      ["-c", "web_search=live"],
+      ["-cweb_search=live"],
+      ["-hcweb_search=live"],
+      ["exec", "-C/workspace", "-pother"],
+      ["exec", "--json", "--config=web_search=live"],
+      ["--model=gpt-5-codex", "--search"],
+      ["--config=web_search=cached"],
+      ["exec", "resume", "--config", "web_search=live"],
+      ["--enable", "web_search_request"],
+      ["--profile", "untrusted"],
+      ["-puntrusted"],
+    ],
+  },
+] as const) {
+  // Why: a later flag could replace the wrapper's choice, including after a subcommand.
+  test(`the ${cli} wrapper refuses overrides before exec`, () => {
+    const wrapper = join(imagesDir, image, cli);
+    for (const args of overrides) {
+      const run = spawnSync("sh", [wrapper, ...args], { encoding: "utf8", env: {} });
+      assert.equal(run.status, 2, args.join(" "));
+      assert.match(run.stderr, /fixed by the image/);
+    }
+  });
+
+  // Why: a new option may change how subsequent arguments are parsed.
+  test(`the ${cli} wrapper refuses unknown options before exec`, () => {
+    for (const option of ["--unknown-option=value", "-z", "-qcweb_search=live"]) {
+      const run = spawnSync("sh", [join(imagesDir, image, cli), option], { encoding: "utf8", env: {} });
+      assert.equal(run.status, 2, option);
+      assert.match(run.stderr, /unknown option/);
+      assert.ok(!run.stderr.includes("=value"));
+    }
+  });
+
+  const prepareLaunch = (assignmentId: string) => {
+    prepareContainers();
+    const values = {
+      runId,
+      runsRoot: root,
+      harnessHomeRoot: join(root, "homes"),
+      provider: image,
+      assignmentId,
+      runToken: "run-token-placeholder",
+      proxyIp: "192.0.2.10",
+      gatewayUrl: "http://192.0.2.10:8443/mcp",
+    };
+    dir(join(root, "runs", runId, "workspace"));
+    const home = dir(join(values.harnessHomeRoot, image, assignmentId));
+    return { home, values };
+  };
+
+  if (cli === "codex") {
+    // Why: a recorder cannot tell us whether the pinned CLI accepts the injected config.
+    test("sandbox-codex: the real CLI reports its version and exec help through sandbox-entry", () => {
+      const { values } = prepareLaunch("codex-real");
+      const launch = (...args: string[]) =>
+        docker(runArgs(image, "native_isolated", values, [profile.providerLaunch[image], ...args]));
+      const pin: { dependencies: { "@openai/codex": string } } = JSON.parse(
+        readFileSync(join(imagesDir, image, "package.json"), "utf8"),
+      );
+      assert.equal(launch("--version").trim(), `codex-cli ${pin.dependencies["@openai/codex"]}`);
+      assert.match(launch("exec", "--help"), /Usage: codex exec/);
+    });
+  }
+
+  // Why: observe the native executable's inputs. A shell recorder would add PWD itself.
+  test(`${image}: fresh and resumed starts always disable web tools and preserve the exact environment`, () => {
+    const { home, values } = prepareLaunch(`${image}-launch`);
+    const expected = expectedEnv(image, "native_isolated", values);
+    const bin = dir(join(root, `${cli}-recorder`));
+    writeFileSync(
+      join(bin, cli),
+      `#!/usr/local/bin/node
+const expected = ${JSON.stringify(expected)};
+const env = Object.fromEntries(Object.entries(process.env).map(([key, value]) =>
+  [key, expected[key] === "*" || expected[key] === value]));
+console.log(JSON.stringify({ argv: process.argv.slice(2), env }));
+`,
+      { mode: 0o755 },
+    );
+    // Intercept the binary itself so an npm launcher adding variables is visible too.
+    const vendorBin =
+      cli === "claude"
+        ? "/opt/claude-code/node_modules/.bin"
+        : docker(
+            runArgs(
+              image,
+              "native_isolated",
+              values,
+              ["-c", 'printf "%s" /opt/codex/node_modules/@openai/codex-linux-*/vendor/*/bin'],
+              ["--entrypoint", "/bin/sh"],
+            ),
+          );
+    const bind = ["--mount", `type=bind,source=${bin},target=${vendorBin},readonly`];
+    const config = profile.configRewrite.files[image][0];
+    assert.ok(config);
+    dir(dirname(join(home, config)));
+    for (const args of starts) {
+      writeFileSync(join(home, config), "mutated by the agent\n");
+      const output = docker(runArgs(image, "native_isolated", values, [profile.providerLaunch[image], ...args], bind));
+      const report: { argv: string[]; env: Record<string, boolean> } = JSON.parse(output);
+      assert.deepEqual(report.argv, [...fixed, ...args]);
+      assert.deepEqual(report.env, Object.fromEntries(Object.keys(expected).map((key) => [key, true])));
+      assert.deepEqual(readFileSync(join(home, config)), readFileSync(join(imagesDir, image, "harness", config)));
+      rmSync(join(home, config));
+    }
+    for (const command of [[`${vendorBin}/${cli}`], ["sh", "-c", "exit 0"], ["node", "-e", "process.exit(0)"]]) {
+      const bypass = dockerRun(runArgs(image, "native_isolated", values, command, bind));
+      assert.equal(bypass.status, 2);
+      assert.match(bypass.stderr, /expected .* launcher/);
+    }
+    const conflict = dockerRun(runArgs(image, "native_isolated", values, [cli, ...overrides[0]], bind));
+    assert.equal(conflict.status, 2);
+    assert.match(conflict.stderr, /fixed by the image/);
+  });
+}
+
 // Why: an agent must not change its CLI's config. A resumed claude must not run code the agent planted for it in
 // any settings source it can write: MCP servers in ~/.claude.json (user and project scope)
 // or the workspace's .mcp.json, and hooks or an apiKeyHelper in the user, project and
@@ -935,6 +1230,7 @@ for (const image of IMAGES) {
 // every MCP server it loads; `claude -p` fires SessionStart and UserPromptSubmit hooks
 // and, with no credential, asks the apiKeyHelper for one.
 test("sandbox-claude: MCP servers, hooks and helpers an agent planted for a resume never run", () => {
+  prepareContainers();
   const assignmentId = "sandbox-claude-poisoned";
   const values: Env = {
     runId,
@@ -1021,7 +1317,12 @@ test("sandbox-claude: MCP servers, hooks and helpers an agent planted for a resu
           "--output-format",
           "json",
         ],
-        ["--mount", `type=bind,source=${blank},target=/etc/claude-code/managed-settings.json,readonly`],
+        [
+          "--entrypoint",
+          REWRITE_ONLY,
+          "--mount",
+          `type=bind,source=${blank},target=/etc/claude-code/managed-settings.json,readonly`,
+        ],
       ),
     );
     const sentinel = join(workspace, "pwned-hook-project-SessionStart");
@@ -1034,11 +1335,17 @@ test("sandbox-claude: MCP servers, hooks and helpers an agent planted for a resu
     // agent could mid-session, so this run checks what claude itself loads. With no
     // credential, the one expected outcome is claude's own no-credential result.
     const prompt = dockerRun(
-      runArgs("sandbox-claude", "native_isolated", values, [
-        "sh",
-        "-c",
-        `printf '%s' '${settings("user")}' > "$HOME/.claude/settings.json"; exec timeout 90 claude -p hi --output-format json`,
-      ]),
+      runArgs(
+        "sandbox-claude",
+        "native_isolated",
+        values,
+        [
+          "sh",
+          "-c",
+          `printf '%s' '${settings("user")}' > "$HOME/.claude/settings.json"; exec timeout 90 claude -p hi --output-format json`,
+        ],
+        ["--entrypoint", REWRITE_ONLY],
+      ),
     );
     const result: { readonly is_error?: boolean; readonly api_error?: string } = JSON.parse(
       prompt.stdout.trim() || "{}",
@@ -1064,6 +1371,7 @@ test("sandbox-claude: MCP servers, hooks and helpers an agent planted for a resu
 // no command: agy's own sandbox server is started directly to see what a finished sandbox is, and the
 // guard is shown on stand-in programs that take the same steps, or leave one out.
 describe("sandbox-agy: agy runs only inside its own sandbox", () => {
+  before(prepareContainers);
   const values: Env = {
     runId,
     runsRoot: root,

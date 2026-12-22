@@ -1,8 +1,9 @@
 {
   "value": {
-    "projectId": "proj-1",
-    "stepId": "step-1",
-    "assigneeRef": "usr-1"
+    "stepId": "hs-1",
+    "scope": { "projectId": "proj-1" },
+    "notice": "instructions",
+    "noticeSeq": 0
   },
   "rejectedBy": "schema"
 }

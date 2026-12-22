@@ -2,11 +2,11 @@
 id: ADR-0026
 feature: privileged-settings
 version: 1
-status: accepted
+status: superseded
 date: 2026-12-22
 repos: [factory]
 supersedes: null
-superseded_by: null
+superseded_by: privileged-settings.v2.md
 related: [ADR-0009, ADR-0025, ADR-0015, ADR-0019, ADR-0013, ADR-0032]
 knowledge_links: []
 ---

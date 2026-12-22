@@ -1,0 +1,10 @@
+{
+  "value": {
+    "variant": "refused",
+    "refusal": {
+      "refused": true,
+      "reason": "unknown_refusal"
+    }
+  },
+  "rejectedBy": "schema"
+}

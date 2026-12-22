@@ -1,0 +1,11 @@
+{
+  "value": {
+    "variant": "test",
+    "name": "evidenceKey matches vectors",
+    "outcome": "passed",
+    "report": {
+      "kind": "artifact",
+      "id": "art-1"
+    }
+  }
+}

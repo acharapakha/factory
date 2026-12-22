@@ -1,0 +1,7 @@
+{
+  "rejectedBy": "lease-wait-cycle-denial",
+  "value": {
+    "variant": "denied",
+    "reasonCode": "wait_cycle"
+  }
+}

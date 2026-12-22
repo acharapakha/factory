@@ -36,11 +36,11 @@ addr() {
 tcp() { (exec 3<>"/dev/tcp/${1%:*}/${1##*:}") 2>/dev/null; }
 
 # 1. Containers: long-running services healthy, one-shot setup jobs exited 0.
-for svc in postgres temporal temporal-ui nats jaeger; do
+for svc in postgres temporal temporal-ui nats jaeger trace-gate; do
   state="$("${compose[@]}" ps -a --format '{{.Health}}' "$svc" 2>/dev/null || true)"
   [[ "$state" == healthy ]] || fail "$svc is not healthy (got '${state:-not running}'); run pnpm stack:up"
 done
-for job in postgres-bootstrap temporal-schema temporal-namespace; do
+for job in postgres-bootstrap temporal-schema temporal-namespace nats-bootstrap; do
   code="$("${compose[@]}" ps -a --format '{{.ExitCode}} {{.State}}' "$job" 2>/dev/null || true)"
   [[ "$code" == "0 exited" ]] || fail "$job did not finish cleanly (got '${code:-missing}'); see: docker compose -f $here/compose.yaml logs $job"
 done
@@ -84,15 +84,15 @@ awk '$1 == "ProjectId" && $2 == "Keyword" && NF == 2 { found = 1 } END { exit !f
   fail "temporal: namespace 'factory' is missing ProjectId (Keyword)"
 pass "temporal: namespaces '$ns' and 'factory' registered, ProjectId is Keyword; client port $grpc; UI at http://$ui"
 
-# 4. NATS is up with JetStream enabled.
-mon="$(addr nats 8222)"
+# 4. NATS checks monitoring inside the broker and account isolation from a peer.
 client="$(addr nats 4222)"
 tcp "$client" || fail "nats: no TCP connection on $client"
-http "http://$mon/healthz?js-enabled-only=true" >/dev/null || fail "nats: JetStream health check failed on $mon"
-has '"store_dir"' "http://$mon/jsz" || fail "nats: /jsz shows no JetStream config"
-pass "nats: JetStream enabled; client port $client"
+"$here/nats/check.sh" push "${compose[@]}" || fail "nats: account checks failed"
+pass "nats: JetStream enabled, accounts isolated; client port $client"
 
-# 5. Tracing: send one span over OTLP/HTTP, then find it through Jaeger's query API.
+# 5. Tracing: check trace-gate status, OTLP/gRPC, and send one span over OTLP/HTTP.
+gate_health="$("${compose[@]}" exec -T trace-gate wget -q -O - http://127.0.0.1:14319/healthz 2>/dev/null || true)"
+[[ -n "$gate_health" ]] || fail "jaeger: trace-gate /healthz did not answer"
 otlp="$(addr jaeger 4318)"
 otlp_grpc="$(addr jaeger 4317)"
 jaeger="$(addr jaeger 16686)"
@@ -102,11 +102,14 @@ span_id="$(openssl rand -hex 8)" || fail "openssl is needed to make a span id"
 now_ns="$(($(date +%s) * 1000000000))"
 span="$(printf '{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"stack-check"}}]},"scopeSpans":[{"spans":[{"traceId":"%s","spanId":"%s","name":"smoke","kind":1,"startTimeUnixNano":"%s","endTimeUnixNano":"%s"}]}]}]}' \
   "$trace_id" "$span_id" "$now_ns" "$((now_ns + 1000000))")"
-http -X POST "http://$otlp/v1/traces" -H 'Content-Type: application/json' -d "$span" >/dev/null ||
-  fail "jaeger: OTLP/HTTP export to $otlp was rejected"
+otlp_code="$(curl -sS --connect-timeout 2 --max-time 5 -o /dev/null -w '%{http_code}' -X POST "http://$otlp/v1/traces" -H 'Content-Type: application/json' -d "$span" 2>/dev/null || printf '000')"
+if [[ "$otlp_code" == 429 ]]; then
+  fail "jaeger: trace admission quota exhausted (HTTP 429); run deploy/local/jaeger/purge.sh to erase all local traces and reset the budget"
+fi
+[[ "$otlp_code" == 200 ]] || fail "jaeger: OTLP/HTTP export to $otlp failed (HTTP $otlp_code)"
 for _ in $(seq 1 20); do
   if has "$trace_id" "http://$jaeger/api/traces/$trace_id"; then
-    pass "jaeger: OTLP span stored and queryable; OTLP gRPC $otlp_grpc, HTTP $otlp; UI at http://$jaeger"
+    pass "jaeger: trace-gate active, OTLP span stored and queryable; OTLP gRPC $otlp_grpc, HTTP $otlp; UI at http://$jaeger"
     echo "All local stack services are healthy."
     exit 0
   fi

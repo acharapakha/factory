@@ -1,0 +1,32 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:OpenStepResult:1
+title: OpenStepResult
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  Result of humanDesk.openStep.v1: the stored instructions reference and the reminder, re-check and
+  reconciliation schedules resolved when the step opened.
+type: object
+additionalProperties: false
+required: [stepId, instructionsRef, remindAfterMs, recheckAfterMs, reconcileIntervalMs]
+properties:
+  stepId: { $ref: "urn:factory:common:Id:1" }
+  instructionsRef: { $ref: "urn:factory:common:Id:1" }
+  remindAfterMs:
+    type: array
+    minItems: 1
+    items:
+      type: integer
+      minimum: 1
+      maximum: 9007199254740991
+  recheckAfterMs:
+    type: array
+    minItems: 1
+    items:
+      type: integer
+      minimum: 1
+      maximum: 9007199254740991
+  reconcileIntervalMs:
+    type: integer
+    minimum: 1
+    maximum: 9007199254740991

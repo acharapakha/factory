@@ -1,0 +1,31 @@
+{
+  "description": "One character moved across projectId/assignmentId (proj-1a, ssign-1): distinct evidenceId and digest",
+  "input": {
+    "projectId": "proj-1a",
+    "assignmentId": "ssign-1",
+    "logicalTurnSeq": 1,
+    "input": {
+      "variant": "claim",
+      "statement": "Unit tests pass on the task branch.",
+      "basis": {
+        "variant": "reported"
+      },
+      "evidence": [
+        {
+          "variant": "command",
+          "command": "pnpm test",
+          "exitCode": 0,
+          "excerpt": "12 passed",
+          "output": {
+            "kind": "artifact",
+            "id": "art-1"
+          }
+        }
+      ]
+    }
+  },
+  "keyCanonical": "[\"proj-1a\",\"ssign-1\",1,\"record_evidence\",[\"content\",\"sha256:33f0f43da9910a918d69b333b29b168a5043602888db6cf867dbe9f3c1aa2c64\"]]",
+  "digestCanonical": "{\"body\":{\"basis\":{\"variant\":\"reported\"},\"evidence\":[{\"command\":\"pnpm test\",\"excerpt\":\"12 passed\",\"exitCode\":0,\"output\":{\"id\":\"art-1\",\"kind\":\"artifact\"},\"variant\":\"command\"}],\"statement\":\"Unit tests pass on the task branch.\",\"variant\":\"claim\"},\"evidenceId\":\"261cbc1c-be8d-5713-bed8-1542c4a87e97\",\"schemaId\":\"urn:factory:tools:RecordEvidenceInput:1\"}",
+  "evidenceId": "261cbc1c-be8d-5713-bed8-1542c4a87e97",
+  "digest": "sha256:91ce18322057645d6a87dceec7a5c26478aeeb9f479e0dde6d1dc63fd591e66b"
+}

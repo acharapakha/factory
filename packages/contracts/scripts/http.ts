@@ -13,7 +13,7 @@ import { bundle, expand, lintedSchemas } from "./generate.ts";
 import { contentFreeMachine } from "./machine.ts";
 import { isTemplate } from "./profile.ts";
 import { type Authored, isJson, isObject, type JsonObject, parseId } from "./schemas.ts";
-import { envelope, queryOf, renderSdk, targetField } from "./sdk.ts";
+import { envelope, pathParameterNames, queryOf, readFields, renderSdk, targetField } from "./sdk.ts";
 
 const FILE = "http/operations.yaml";
 const PROJECT = "/v1/projects/{projectId}";
@@ -24,7 +24,7 @@ const PROBLEM = "urn:factory:common:Problem:1";
 const CORE = "urn:factory:bootstrap:BootstrapProblem:1";
 const SDK = `${DOCUMENTS}/sdk.ts`;
 
-// Mirrors operations.schema.json. The input is the payload schema, without its command envelope.
+// Mirrors operations.schema.json. A write's input is the payload without its command envelope.
 export interface Operation {
   readonly operationId: string;
   readonly method: "GET" | "POST" | "PATCH";
@@ -36,6 +36,7 @@ export interface Operation {
   readonly status: number;
   readonly inputSchemaId?: string;
   readonly outputSchemaId: string;
+  readonly resultSchemaId?: string;
   readonly pending?: true;
 }
 
@@ -85,6 +86,7 @@ export function catalogueOperations(root: string, schemas: ReadonlyMap<string, {
       ...o,
       ...(o.inputSchemaId ? { inputDigest: schemas.get(o.inputSchemaId)?.digest } : {}),
       outputDigest: schemas.get(o.outputSchemaId)?.digest,
+      ...(o.resultSchemaId ? { resultDigest: schemas.get(o.resultSchemaId)?.digest } : {}),
     }))
     .sort((a, b) => (a.operationId < b.operationId ? -1 : 1));
 }
@@ -102,6 +104,15 @@ function validPath(o: Operation): boolean {
   if (path.startsWith("/commands/")) return path === LOOKUP && o.method === "GET";
   if (path.includes("/commands/"))
     return o.scope === "project" && o.method === "POST" && /^\/work\/\{id\}\/commands\/[a-z][a-z-]*$/.test(path);
+  if (o.scope === "project") {
+    if (path === "/leases/queue/{requestId}") return o.method === "GET";
+    if (
+      /^\/(?:leases\/\{leaseId\}\/(?:renew|release|force-release|extend-hold)|resources\/\{resourceId\}\/retire)$/.test(
+        path,
+      )
+    )
+      return o.method === "POST";
+  }
   return /^\/[a-z][a-z-]*(?:\/\{(?:id|machineId|layer)\})?(?:\/[a-z][a-z-]*)*$/.test(path);
 }
 
@@ -112,7 +123,7 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
   const authored = new Map(schemas.map((s) => [String(s.schema.$id), s.schema]));
   const published = new Map(expand(schemas).map((s) => [String(s.schema.$id), s.schema]));
   for (const o of rows) {
-    const { operationId: id, method, path, scope, inputSchemaId: input, outputSchemaId: output } = o;
+    const { operationId: id, method, path, scope, inputSchemaId: input, outputSchemaId: output, resultSchemaId } = o;
     const route = `${method} ${path.replace(/\{\w+\}/g, "{}")}`;
     const fail = (rule: string, what: string, fix: string) => out.push(finding(rule, `${id} ${what}`, fix));
     if (ids.has(id) || id === "AwaitDisposition")
@@ -123,8 +134,10 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
     if (routes.has(route)) fail("duplicate-route", `repeats ${method} ${path}`, "List each route once");
     routes.add(route);
     if (method === "GET") {
-      if (input || o.status !== 200 || o.idempotency !== "R")
-        fail("read", "is not a read", "Use R, 200 and no command payload");
+      if (o.status !== 200 || o.idempotency !== "R" || resultSchemaId)
+        fail("read", "is not a read", "Use R and 200 with a single response schema");
+      if (input && (queryOf(o) || (authored.has(input) && !readFields(o, authored.get(input)))))
+        fail("read-input", "has an unsupported read input", "Use a closed object of scalar path and query parameters");
     } else {
       if (!input || o.idempotency !== "C")
         fail("command", "has no scoped command", "Use C and name the payload schema");
@@ -134,7 +147,7 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
     for (const code of o.problems)
       if (!Object.hasOwn(HTTP_STATUS, code))
         fail("unknown-problem", `names unknown problem ${code}`, "Use a mapped problem code");
-    const refs = input ? [input, output] : [output];
+    const refs = [output, ...(input ? [input] : []), ...(resultSchemaId ? [resultSchemaId] : [])];
     if (refs.some((id) => isTemplate(authored.get(id) ?? {}))) {
       fail("template", "names a template", "Name the concrete payload or response schema");
       continue;
@@ -144,8 +157,8 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
     const props = published.get(output)?.properties;
     if (query && result && (!isObject(props) || !isObject(props[query])))
       fail("query", `has no result field for ${query}`, "Use the result schema that defines the query parameter");
-    else if (method === "GET" && path.includes("{id}") && result && !targetField(path, result))
-      fail("target", "has no unambiguous response target", "Require one matching item or run ID in the result");
+    else if (method === "GET" && /\{(?:id|requestId)\}/.test(path) && result && !targetField(path, result))
+      fail("target", "has no unambiguous response target", "Require one matching ID in the result");
     if (method === "GET" && path === `${PROJECT}/events` && !o.pending)
       fail("event-stream", "requires text/event-stream", "Keep the route pending until the client supports SSE");
     const missing = refs.filter((s) => !authored.has(s));
@@ -162,6 +175,17 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
       const fields = authorityFields(published, input);
       if (fields.length)
         fail("input-authority", `accepts ${fields.join(", ")}`, "Use an input without authority fields");
+      const schema = authored.get(input);
+      for (const name of pathParameterNames(path).filter((name) => name === "leaseId" || name === "resourceId")) {
+        const field = isObject(schema?.properties) ? schema.properties[name] : undefined;
+        if (
+          !isObject(field) ||
+          field.$ref !== "urn:factory:common:Id:1" ||
+          !Array.isArray(schema?.required) ||
+          !schema.required.includes(name)
+        )
+          fail("input-target", `has no matching payload field for ${name}`, "Require the same ID in the payload");
+      }
     }
   }
   for (const [id, path, output] of [
@@ -180,6 +204,7 @@ function known(code: string): code is KnownProblemCode {
 }
 
 function document(rows: Operation[], schemas: readonly Authored[], surface: string): JsonObject {
+  const byId = new Map(schemas.map(({ schema }) => [String(schema.$id), schema]));
   const roots = new Set<string>();
   function ref(id: string) {
     const p = parseId(id);
@@ -191,10 +216,16 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
   for (const o of rows) {
     const { operationId, method, path, scope, status, problems } = o;
     const parameters: JsonObject[] = [];
-    for (const [, name] of path.matchAll(/\{(\w+)\}/g)) {
-      if (!name) continue;
+    const fields = o.inputSchemaId && method === "GET" ? readFields(o, byId.get(o.inputSchemaId)) : undefined;
+    for (const name of pathParameterNames(path)) {
+      if (fields?.some((field) => field.name === name)) continue;
       const type = name === "commandId" ? "CommandId" : name === "projectId" ? "ProjectId" : "Id";
       parameters.push({ name, in: "path", required: true, schema: ref(`urn:factory:common:${type}:1`) });
+    }
+    if (fields && o.inputSchemaId) {
+      const input = ref(o.inputSchemaId);
+      for (const { name, ...field } of fields)
+        parameters.push({ name, ...field, schema: { $ref: `${input.$ref}/properties/${name}` } });
     }
     const result = ref(o.outputSchemaId);
     const query = queryOf(o);
@@ -231,8 +262,9 @@ function document(rows: Operation[], schemas: readonly Authored[], surface: stri
       "x-factory-scope": scope,
       "x-factory-idempotency": o.idempotency,
       "x-factory-problems": problems,
+      ...(o.resultSchemaId ? { "x-factory-result": ref(o.resultSchemaId) } : {}),
       ...(scope === "bootstrap" ? { security: [] } : {}),
-      ...(o.inputSchemaId
+      ...(o.inputSchemaId && method !== "GET"
         ? { requestBody: { required: true, content: { "application/json": { schema: ref(envelopeId(o)) } } } }
         : {}),
     };
@@ -269,7 +301,7 @@ function build(root: string, report: (line: string) => void = () => {}) {
   if (findings.length) return { findings, documents };
   const served = rows.filter((o) => !o.pending);
   const uses: Authored[] = served.flatMap((o) =>
-    o.inputSchemaId
+    o.inputSchemaId && o.method !== "GET"
       ? [
           {
             file: FILE,
