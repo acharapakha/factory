@@ -55,7 +55,7 @@
       "from": "needs_owner",
       "event": "owner_resolved",
       "to": "in_progress",
-      "guard": "retry_or_adopt"
+      "guard": "owner_resumes"
     },
     {
       "from": "needs_owner",
@@ -96,12 +96,23 @@
     {
       "from": "needs_owner",
       "event": "owner_resolved",
-      "to": "abandoned"
+      "to": "abandoned",
+      "guard": "owner_abandons"
     },
     {
       "from": "planned",
       "event": "step_condition_unmet",
       "to": "superseded_by_route"
+    },
+    {
+      "from": "needs_owner",
+      "event": "item_cancelled",
+      "to": "needs_owner"
+    },
+    {
+      "from": "compensating",
+      "event": "item_cancelled",
+      "to": "compensating"
     }
   ]
 }
