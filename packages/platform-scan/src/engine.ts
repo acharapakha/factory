@@ -58,22 +58,28 @@ export function runEngine(run: EngineRun): Promise<Result<Buffer, EngineError>> 
 
     child.stdout.on("data", (chunk: Buffer) => {
       size += chunk.byteLength;
-      if (size > run.maxOutputBytes) fail({ kind: "report-too-large", limit: run.maxOutputBytes });
-      else chunks.push(chunk);
+      if (size > run.maxOutputBytes) {
+        chunk.fill(0);
+        fail({ kind: "report-too-large", limit: run.maxOutputBytes });
+      } else chunks.push(chunk);
     });
     child.stdin.end(run.input);
 
     void exited.then(async (exit) => {
-      if ("spawnError" in exit) {
-        clearTimeout(timer);
-        resolve(err({ kind: "spawn-failed", code: exit.spawnError }));
-        return;
-      }
-      await stdinSettled;
+      if (!("spawnError" in exit)) await stdinSettled;
       clearTimeout(timer);
-      if (failure !== undefined) resolve(err(failure));
+      if ("spawnError" in exit) resolve(err({ kind: "spawn-failed", code: exit.spawnError }));
+      else if (failure !== undefined) resolve(err(failure));
       else if (exit.code !== 0) resolve(err({ kind: "engine-failed", exitCode: exit.code, signal: exit.signal }));
-      else resolve(ok(Buffer.concat(chunks)));
+      else {
+        // Keep the report out of the shared Buffer pool.
+        const output = Buffer.alloc(size);
+        let offset = 0;
+        for (const chunk of chunks) offset += chunk.copy(output, offset);
+        resolve(ok(output));
+      }
+      // An extraction report carries secret bytes. Clear the pipe buffers even on failure.
+      for (const chunk of chunks) chunk.fill(0);
     });
   });
 }
