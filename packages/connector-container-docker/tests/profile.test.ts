@@ -96,6 +96,7 @@ const resourceNetwork = {
   Driver: "bridge",
   Labels: { ...labels, "factory.kind": "resource-network" },
 };
+const rewrite = "/usr/local/bin/sandbox-rewrite";
 const entry = "/usr/local/bin/sandbox-entry";
 const probe = "e".repeat(64);
 
@@ -441,9 +442,9 @@ for (const armor of [true, false]) {
   test(`verified agy narrows clone and only unmasks proc, AppArmor ${armor ? "enabled" : "absent"}`, async (t) => {
     const { routes, load, home } = fixture(t, local);
     if (armor) routes["/info"] = { ID: "engine", SecurityOptions: ["name=seccomp", "name=apparmor"] };
-    const body = success(await load().sandbox({ ...agy, workspace: "none", oneshotCommand: ["true"] }));
+    const body = success(await load().sandbox({ ...agy, workspace: "none" }));
     assert.equal(body.Image, agyId);
-    assert.deepEqual(body.Cmd, ["true"]);
+    assert.deepEqual(body.Entrypoint, [entry]);
     const host = body.HostConfig;
     assert.deepEqual(host.Mounts, [{ Type: "bind", Source: home, Target: "/home/sandbox", ReadOnly: false }]);
     assert.deepEqual(host.MaskedPaths, ["/sys/devices/virtual/powercap", "/sys/firmware"]);
@@ -485,12 +486,23 @@ test("a class-specific token needs scanning and never enters ownership labels", 
       env: { CLAUDE_CODE_OAUTH_TOKEN: "canary" },
     }),
   );
+  assert.deepEqual(body.Entrypoint, [rewrite]);
   assert.deepEqual(body.Env, ["CLAUDE_CODE_OAUTH_TOKEN=canary"]);
   assert.ok(!JSON.stringify(body.Labels).includes("canary"));
   assert.deepEqual(body.HostConfig.SecurityOpt, ["no-new-privileges:true", security]);
 });
-test("every sandbox exec restores templates and enforces the same environment policy", (t) => {
-  const { load } = fixture(t);
+test("Codex uses the rewrite helper only for the keeper and enforces the exec environment", async (t) => {
+  const { load, project } = fixture(t, local);
+  mkdirSync(join(project, "harness-home/codex/task"), { recursive: true, mode: 0o700 });
+  const codex = { ...sandbox, profileClass: "sandbox-codex", provider: "codex", image: "codex:local" } as const;
+  const translate = load();
+  const argv = ["codex", "--version"];
+  const persistent = success(await translate.sandbox(codex));
+  assert.deepEqual(persistent.Entrypoint, [rewrite]);
+  const oneshot = success(await translate.sandbox({ ...codex, oneshotCommand: argv }));
+  assert.deepEqual(oneshot.Entrypoint, [entry]);
+  assert.deepEqual(oneshot.Cmd, argv);
+
   const state: Extract<ContainerState, { status: "running" }> = {
     status: "running",
     operationId: "op",
@@ -498,14 +510,12 @@ test("every sandbox exec restores templates and enforces the same environment po
     context: {
       kind: "sandbox",
       scope,
-      profileClass: "sandbox-base",
-      provider: "agy",
+      profileClass: codex.profileClass,
+      provider: codex.provider,
       authMode: "native_isolated",
       hasOutputScanner: false,
     },
   };
-  const translate = load();
-  const argv = ["node", "--version"];
   const body = success(translate.exec(state, { argv }));
   assert.deepEqual(body.Cmd, [entry, ...argv]);
   assert.equal(body.User, "10001:10001");

@@ -6,7 +6,7 @@ import { fail, ok, record } from "./transport.ts";
 
 // Pin the reviewed schema and filter, independently of the supplied profile directory.
 // Formatting and JSON object key order do not affect a pin or an operation digest.
-const schemaDigest = "ead9ab9f70009c3d94e593cfd725e29829074833323ccd7011a4bba369fa2148";
+const schemaDigest = "169af358317b170e10b917b75b037cbad1115dc4a7399dbd611405812058a19b";
 const filterDigest = "1bb2d830f91c1acd78dfe13e73de120c6d1fd2f6963a666617c40d29396f97d2";
 
 export function digest(value: unknown): string {
@@ -26,6 +26,7 @@ interface Profile {
   user: string;
   hostname: string;
   entrypoint: string;
+  providerLaunch: Record<"sandbox-claude" | "sandbox-codex", string>;
   readOnlyRootFilesystem: boolean;
   tmpfs: { target: string; options: string }[];
   capDrop: string[];

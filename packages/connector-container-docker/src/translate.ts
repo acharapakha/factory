@@ -143,7 +143,7 @@ export function dockerProfile(options: DockerProfileOptions) {
     } catch {
       return invalid("spec");
     }
-    const { scope, profileClass, networkId } = spec;
+    const { scope, profileClass, networkId, oneshotCommand } = spec;
     const requested = { ...ceiling, ...spec.limits };
     if (
       requested.pids > ceiling.pids ||
@@ -180,13 +180,15 @@ export function dockerProfile(options: DockerProfileOptions) {
     const retain = (path: string) => !exceptions || !path.startsWith("/proc/");
     const binds = await verifyMounts();
     if (!binds.ok) return binds;
+    // Provider entrypoints accept only their launcher, so only the fixed keeper bypasses them.
+    const rewrite = oneshotCommand === undefined && Object.hasOwn(profile.providerLaunch, profileClass);
     return ok({
       ...identity(instanceId, spec),
       Image: image.value,
       Hostname: profile.hostname,
       User: profile.user,
-      Entrypoint: [profile.entrypoint],
-      Cmd: spec.oneshotCommand ?? [...keeper],
+      Entrypoint: [rewrite ? "/usr/local/bin/sandbox-rewrite" : profile.entrypoint],
+      Cmd: oneshotCommand ?? [...keeper],
       Env: environment(spec.env),
       HostConfig: {
         ...quota.value,
