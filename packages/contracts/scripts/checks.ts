@@ -3,6 +3,8 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { freshness } from "./generate.ts";
+import { profile } from "./profile.ts";
 
 /** One fault, printed as `<check> <rule> <file>: <what>. <fix>`. */
 export interface Finding {
@@ -20,7 +22,7 @@ export function formatFinding(f: Finding): string {
   return `${f.check} ${f.rule} ${f.file}: ${f.what}. ${f.fix}`;
 }
 
-type Check = (root: string) => readonly Finding[];
+type Check = (root: string) => readonly Finding[] | Promise<readonly Finding[]>;
 
 function readManifest(root: string): { readonly exports?: unknown } {
   const path = join(root, "package.json");
@@ -54,10 +56,18 @@ const layout: Check = (root) => {
   });
 };
 
-/** Registered checks, in run order. Later tickets add profile, fixtures, digest vectors and the rest. */
-export const CHECKS: ReadonlyMap<string, Check> = new Map([["layout", layout]]);
+/** Registered checks, in run order. Later tickets add fixtures, digest vectors and the rest. */
+export const CHECKS: ReadonlyMap<string, Check> = new Map<string, Check>([
+  ["layout", layout],
+  ["profile", profile],
+  ["freshness", freshness],
+]);
 
-/** Runs the named check, or every check. The caller rejects unknown names first. */
-export function runChecks(root: string, only: string | undefined): readonly Finding[] {
-  return [...CHECKS].filter(([name]) => only === undefined || name === only).flatMap(([, check]) => check(root));
+/** Runs the named check, or every check, in order. The caller rejects unknown names first. */
+export async function runChecks(root: string, only: string | undefined): Promise<readonly Finding[]> {
+  const findings: Finding[] = [];
+  for (const [name, check] of CHECKS) {
+    if (only === undefined || name === only) findings.push(...(await check(root)));
+  }
+  return findings;
 }

@@ -1,13 +1,16 @@
 #!/usr/bin/env node
-// contracts: the gate over this package's schemas, declarations and generated files.
+// contracts: the gate over this package's schemas, declarations and generated files, and the generator.
 // Exit codes: 0 no findings, 1 findings, 2 usage or input error.
 
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { CHECKS, formatFinding, runChecks } from "./checks.ts";
+import { CHECKS, type Finding, formatFinding, runChecks } from "./checks.ts";
+import { writeGenerated } from "./generate.ts";
 
 const USAGE = `Usage: contracts <command> [options]
 
+  generate  Rewrite generated/ from schemas/ (types, validators), formatted with Biome
+            [--root <dir>]     package to generate (default: this package)
   check     Run the gate; prints one line per finding: <check> <rule> <file>: <what>. <fix>
             [--only <check>]   one of: ${[...CHECKS.keys()].join(", ")}
             [--json]           print {"findings":[{check,rule,file,what,fix}]} instead
@@ -19,7 +22,7 @@ function fail(message: string): never {
   process.exit(2);
 }
 
-function main(argv: readonly string[]): void {
+async function main(argv: readonly string[]): Promise<void> {
   const { values, positionals } = (() => {
     try {
       return parseArgs({
@@ -42,15 +45,25 @@ function main(argv: readonly string[]): void {
     process.stdout.write(USAGE);
     return;
   }
-  if (command !== "check") fail(`unknown command "${command}"\n${USAGE}`);
+  if (command !== "check" && command !== "generate") fail(`unknown command "${command}"\n${USAGE}`);
   if (extra.length > 0) fail(`unexpected argument "${extra.join(" ")}"`);
+  if (command === "generate") {
+    if (values.only !== undefined || values.json) fail("generate takes only --root");
+    try {
+      const count = await writeGenerated(values.root);
+      process.stdout.write(`contracts: wrote ${count} file(s) to generated/\n`);
+    } catch (e) {
+      fail(e instanceof Error ? e.message : String(e));
+    }
+    return;
+  }
   if (values.only !== undefined && !CHECKS.has(values.only)) {
     fail(`unknown check "${values.only}"; known: ${[...CHECKS.keys()].join(", ")}`);
   }
 
-  let findings: ReturnType<typeof runChecks>;
+  let findings: readonly Finding[];
   try {
-    findings = runChecks(values.root, values.only);
+    findings = await runChecks(values.root, values.only);
   } catch (e) {
     fail(e instanceof Error ? e.message : String(e));
   }
@@ -62,4 +75,4 @@ function main(argv: readonly string[]): void {
   process.exitCode = findings.length > 0 ? 1 : 0;
 }
 
-main(process.argv.slice(2));
+await main(process.argv.slice(2));

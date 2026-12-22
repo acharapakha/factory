@@ -213,6 +213,9 @@ importers:
       '@asyncapi/specs':
         specifier: 6.11.1
         version: 6.11.1
+      acorn:
+        specifier: 8.19.2
+        version: 8.19.2
       json-schema-to-typescript:
         specifier: 16.0.0
         version: 16.0.0
@@ -480,6 +483,11 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  acorn@8.19.2:
+    resolution: {integrity: sha512-UlXz1bm+5jr58+6wbIbp2doUeFW8j+aQzLQjdP5o3jymYJ4GzQcYgqEKrMXG+4GSaQ3UB6pF6TmtxQwLmLq6gA==}
+    engines: {node: '>=0.4.0'}
+    hasBin: true
+
   ajv@8.20.0:
     resolution: {integrity: sha512-Thbli+OlOj+iMPYFBVBfJ3OmCAnaSyNn4M1vz9T6Gka5Jt9ba/HIR56joy65tY6kx/FCF5VXNB819Y7/GUrBGA==}
 
@@ -710,6 +718,8 @@ snapshots:
 
   '@typescript/typescript-win32-x64@7.1.2':
     optional: true
+
+  acorn@8.19.2: {}
 
   ajv@8.20.0:
     dependencies:

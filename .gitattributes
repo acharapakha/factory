@@ -19,3 +19,7 @@ pnpm-lock.yaml linguist-generated=true -diff
 yarn.lock linguist-generated=true -diff
 uv.lock linguist-generated=true -diff
 poetry.lock linguist-generated=true -diff
+
+# Generator output: collapsed in pull request diffs; review the schemas and the generator instead.
+packages/contracts/generated/** linguist-generated=true
+packages/contracts/fixtures/generator/generated/** linguist-generated=true

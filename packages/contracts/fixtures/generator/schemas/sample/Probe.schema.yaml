@@ -1,0 +1,32 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:sample:Probe:1
+description: A tagged union with an empty variant.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, authoritative, at]
+    properties:
+      variant: { const: absent }
+      authoritative: { type: boolean }
+      at: { $ref: "urn:factory:common:Instant:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, projectId, tags]
+    properties:
+      variant: { const: present }
+      projectId:
+        type: string
+        pattern: ^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$
+        x-factory-brand: ProjectId
+      tags:
+        type: array
+        items: { type: string, maxLength: 16 }
+        uniqueItems: true
+        x-factory-set: true
+  - type: object
+    additionalProperties: false
+    required: [variant]
+    properties:
+      variant: { const: none }

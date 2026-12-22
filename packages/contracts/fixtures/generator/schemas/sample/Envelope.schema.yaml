@@ -1,0 +1,39 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:sample:Envelope:1
+title: Envelope
+description: A closed object that uses every other construct the profile allows.
+type: object
+additionalProperties: false
+required: [requestId, probe, labels, retryAfterMs]
+properties:
+  requestId: { type: string, format: uuid }
+  source: { type: string, format: uri }
+  channel: { $ref: "urn:factory:common:Channel:1" }
+  probe: { $ref: "urn:factory:sample:Probe:1" }
+  note:
+    $comment: Null is a stated value here; absent means "not asked".
+    type: [string, "null"]
+    minLength: 1
+  retryAfterMs: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  amount:
+    title: Channel
+    $comment: A nested title equal to an imported name must not clash with it.
+    type: object
+    additionalProperties: false
+    required: [amount, currency]
+    properties:
+      amount: { type: string, pattern: ^-?\d+(\.\d+)?$ }
+      currency: { type: string, enum: [EUR, USD] }
+  labels:
+    type: object
+    x-factory-map: { key: "^[a-z][a-z0-9-]*$" }
+    additionalProperties: { type: string, examples: ["€😀"] }
+  owner: { $ref: "urn:factory:common:ProjectId:1" }
+  literal:
+    $comment: Literal data that looks like schema keywords stays as written.
+    const: { x-factory-open: true, enum: [a], $ref: "urn:factory:common:Instant:1" }
+  attempts:
+    type: array
+    items: { type: integer }
+    minItems: 1
+    maxItems: 3

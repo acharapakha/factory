@@ -17,6 +17,12 @@ external:
     }
   - { name: json-schema-to-typescript, verdict: direct, reason: "standard schema-to-type generator", dev: true }
   - { name: yaml, verdict: direct, reason: "authoring format parser", dev: true }
+  - {
+      name: acorn,
+      verdict: direct,
+      reason: "standard JavaScript parser; rewrites the require calls of generated validators",
+      dev: true,
+    }
   - { name: "@asyncapi/specs", verdict: direct, reason: "official AsyncAPI 3 meta-schemas", dev: true }
 entries: [".", "./temporal", "./sdk", "./digest"]
 ---
@@ -40,6 +46,7 @@ What crosses every boundary of the factory: JSON Schema 2020-12 shapes, the Open
 - `./readers` (pure readers of earlier majors) is added together with the first major 2; there is no earlier major yet.
 - One authoritative declaration per shape; transports refer to it by schema ID and never copy it. Activity inputs are closed objects.
 - The gate: `pnpm run check`, or `node scripts/cli.ts check [--only <check>] [--json]`. It exits 0 with no findings, 1 with findings and 2 on a usage error, and prints one line per finding: `<check> <rule> <file>: <what>. <fix>`.
+- The generator: `pnpm run generate` rewrites `generated/` from `schemas/<family>/<Name>.schema.yaml`: one type module per schema, one standalone ESM validator per family (`.js` with a `.d.ts`), and `generated/index.ts`. Never edit `generated/` by hand: the `freshness` check fails on any difference. Authored files must pass `scripts/authoring.schema.json` and the wire-profile lint (`check --only profile`); each rule has a fixture in `fixtures/negative/profile/`.
 
 ## State
 
