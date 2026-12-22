@@ -27,6 +27,14 @@
       "m": "ask",
       "from": "held"
     },
+    "cancelledAsk": {
+      "m": "ask",
+      "from": "held"
+    },
+    "withdrawnDelivery": {
+      "m": "delivery",
+      "from": "held"
+    },
     "lead2": {
       "m": "run",
       "from": "awaiting_input"
@@ -124,7 +132,11 @@
       "e": "ask_no_answer",
       "expect": "idle",
       "note": "check-in assessment runs"
-    }
+    },
+    { "i": "cancelledAsk", "e": "ask_cancelled", "expect": "cancelled" },
+    { "i": "withdrawnDelivery", "e": "policy_refuses", "expect": "refused" },
+    { "i": "cancelledAsk", "e": "successor_started_or_resumed", "reject": true },
+    { "i": "withdrawnDelivery", "e": "recipient_available", "reject": true }
   ],
   "mustHold": [
     {
