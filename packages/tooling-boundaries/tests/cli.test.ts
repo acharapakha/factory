@@ -171,6 +171,7 @@ test("every fixture fails its own check alone and the whole gate; the clean tree
     "fx-open-prefix-items",
     "fx-open-nullable-root",
     "fx-open-unknown-scalar",
+    "fx-open-map-properties",
   ]) {
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[isolated\\]`, "m"));
     assert.match(run.stdout, new RegExp(`^ok {3}${fixture} \\[combined\\]`, "m"));

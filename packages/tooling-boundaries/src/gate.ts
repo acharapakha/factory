@@ -1,5 +1,6 @@
 import { checkBundles } from "./bundle.ts";
 import { type CheckId, checkCharters, checkDevOnlyDependencies, type Finding } from "./checks.ts";
+import { checkContracts } from "./contracts.ts";
 import { checkImports } from "./imports.ts";
 import { checkParity } from "./parity.ts";
 import { checkProtectedOwners } from "./protected.ts";

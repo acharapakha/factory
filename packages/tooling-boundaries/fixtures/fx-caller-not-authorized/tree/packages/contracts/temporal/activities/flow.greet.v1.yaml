@@ -2,6 +2,6 @@ id: flow.greet.v1
 kind: activity
 execution: control
 owner: session
-callers: [pipeline.WorkItemWorkflow]
+callers: [review.ReviewWorkflow]
 input: urn:fixture:flow:Greeting:1
 output: urn:fixture:flow:Greeting:1

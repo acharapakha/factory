@@ -92,7 +92,7 @@
           "^packages/feature-(?!flow/)[^/]+/",
           "^packages/connector-[^/]+/",
           "^(\\.|/)",
-          "^(@fixture/api|@fixture/domain-alpha|@fixture/feature-flow|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
+          "^(@fixture/api|@fixture/contracts|@fixture/domain-alpha|@fixture/feature-flow|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
         ]
       }
     },
@@ -113,7 +113,7 @@
           "^packages/feature-(?!messaging/)[^/]+/",
           "^packages/connector-[^/]+/",
           "^(\\.|/)",
-          "^(@fixture/api|@fixture/domain-alpha|@fixture/feature-flow|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
+          "^(@fixture/api|@fixture/contracts|@fixture/domain-alpha|@fixture/feature-flow|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
         ]
       }
     },
@@ -135,7 +135,7 @@
           "^packages/feature-(?!pipeline/)[^/]+/",
           "^packages/connector-[^/]+/",
           "^(\\.|/)",
-          "^(@fixture/api|@fixture/domain-alpha|@fixture/feature-flow|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
+          "^(@fixture/api|@fixture/contracts|@fixture/domain-alpha|@fixture/feature-flow|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
         ]
       }
     },
@@ -156,7 +156,7 @@
           "^packages/feature-(?!session/)[^/]+/",
           "^packages/connector-[^/]+/",
           "^(\\.|/)",
-          "^(@fixture/api|@fixture/domain-alpha|@fixture/feature-flow|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
+          "^(@fixture/api|@fixture/contracts|@fixture/domain-alpha|@fixture/feature-flow|@fixture/feature-messaging|@fixture/feature-pipeline|@fixture/feature-session|@fixture/kernel|@fixture/platform-db|@fixture/testkit)(/|$)"
         ]
       }
     },
@@ -307,6 +307,19 @@
       },
       "to": {
         "path": "^apps/api/src/"
+      }
+    },
+    {
+      "name": "tests-through-entry-points:contracts",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^packages/contracts/(|.*/)(tests?|__tests__)/",
+          "^packages/contracts/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
+      },
+      "to": {
+        "path": "^packages/contracts/src/"
       }
     },
     {

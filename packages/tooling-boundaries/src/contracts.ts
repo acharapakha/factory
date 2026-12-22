@@ -256,6 +256,8 @@ function openness(
   if (map !== undefined) {
     if (root) return "is a map, a generic envelope";
     if (types === undefined || types.length !== 1 || types[0] !== "object") return "is a map without type: object";
+    if (keys.some((key) => !["type", "x-factory-map", "additionalProperties"].includes(key)))
+      return "is a map with keys beside type, x-factory-map and additionalProperties, which C6 cannot read";
     if (typeof map !== "object" || map === null || typeof Reflect.get(map, "key") !== "string")
       return "is a map without a declared key";
     const values = openness(get("additionalProperties"), schemas, depth + 1, false);
