@@ -78,6 +78,13 @@ export function sentSignals(history: History): Sent[] {
   );
 }
 
+/** What the run handed on when it continued as new. */
+export function continuedInput(history: History): { state: Record<string, unknown> } {
+  const next = (history.events ?? []).find((event) => event.workflowExecutionContinuedAsNewEventAttributes);
+  assert.ok(next, "the run did not continue as new");
+  return first(next.workflowExecutionContinuedAsNewEventAttributes?.input) as { state: Record<string, unknown> };
+}
+
 export function childStarts(history: History, type: string): unknown[] {
   return (history.events ?? []).flatMap(({ startChildWorkflowExecutionInitiatedEventAttributes: child }) =>
     child?.workflowType?.name === type ? [first(child.input)] : [],
