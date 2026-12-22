@@ -4,6 +4,7 @@ name: testkit
 purpose: "Test support: named fault points for crash fixtures and builders for lifecycle values."
 imports: [contracts, platform-fault-hook, ports]
 external: []
+entries: [".", "./isolation-manifest"]
 ---
 
 # testkit (testkit)
@@ -12,7 +13,7 @@ Test support for the run lifecycle: arming one fault point of `platform-fault-ho
 
 ## Boundary
 
-- **Owns:** the `FACTORY_FAULTS` start check, its refusal outside `NODE_ENV=test`, the armed handler and its `SIGKILL` default (`src/faults.ts`), the builders (`src/builders/`) and the resource provider fake.
+- **Owns:** the `FACTORY_FAULTS` start check, its refusal outside `NODE_ENV=test`, the armed handler and its `SIGKILL` default (`src/faults.ts`), the builders (`src/builders/`), the resource provider fake, and the isolation proof manifest (`src/isolation-manifest.ts`).
 - **Does not own:** the point registry and the hook production code calls (`platform-fault-hook`), the wire shapes the builders fill (`contracts`), the crash fixtures and their expected outcomes (the suites that use this unit).
 - **May import:** `contracts`, `platform-fault-hook`, and `ports` for test doubles and conformance tests. Dev-only: never a runtime dependency of anything (C9), so no production artifact can arm a point or kill a process.
 
@@ -22,7 +23,9 @@ Test support for the run lifecycle: arming one fault point of `platform-fault-ho
   - `startFaults({ onTrigger? })`: called by test composition once, at process start; a second call throws. Reads `FACTORY_FAULTS`. Unset, nothing is armed. Set, it throws unless `NODE_ENV` is exactly `test` (unset, `production` and any other value refuse) and the value is exactly one registered point; then it installs a handler into `platform-fault-hook` that triggers that point once, the first time it is reached. A point reached while `NODE_ENV` is not `test` disarms it for good. `onTrigger` defaults to killing the process with `SIGKILL`.
   - `aFence`, `aLogicalTurn`, `aTurnCommit` (each `(overrides?) => value`): a default value with the named fields replaced; it throws unless the contract's generated validator and every cross-field rule accept the result, so a built ID is branded by the validator, never by a cast.
   - `aHookSpec`, `aLeaseStatus`, and `aResourceStatus` build and validate default hook, held lease, and active resource values with optional overrides.
+  - `aProjectPair()` builds turns with matching local IDs, distinct project IDs, and distinct canaries for isolation tests.
   - `FakeResourceProvider` keeps test targets and live handles in memory. A test registers project targets, probes a live handle with `use()`, and can lose the reply to revocation or reset on either side of the effect.
+- `./isolation-manifest` exports `required`, the registered top-level PostgreSQL proof names, and `unverified`, the isolation cases still awaiting proof.
 
 ## State
 
