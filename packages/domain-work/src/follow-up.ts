@@ -2,17 +2,15 @@
 // Machine file: machines/follow_up.machine.json; the transition table is generated from it.
 
 import type { Id } from "@acharapakha/factory-contracts";
-import type { ItemId, Transition } from "@acharapakha/factory-kernel";
-import type { FollowUpProposal, WorkEffect } from "./effects.ts";
-import { type Builder, type InvalidTransition, machine } from "./machine.ts";
 import {
-  type EventOf,
-  type FollowUpGuard,
-  type FollowUpTransitionId,
-  type FromOf,
-  followUpStep,
-  type ToOf,
-} from "./machines/follow_up.generated.ts";
+  type Builders,
+  type InvalidTransition,
+  type ItemId,
+  machine,
+  type Transition,
+} from "@acharapakha/factory-kernel";
+import type { FollowUpProposal, WorkEffect } from "./effects.ts";
+import { type FollowUpGuard, type FollowUpTransitionId, followUpStep } from "./machines/follow_up.generated.ts";
 
 /** Why an authorized spawn was refused. */
 export type SpawnRefusal = "depth_exceeded" | "no_edge_for_spawn";
@@ -40,19 +38,10 @@ export type FollowUpEvent =
   | { readonly type: "spawned"; readonly itemId: ItemId }
   | { readonly type: "spawn_refused"; readonly reason: SpawnRefusal };
 
-type Build<K extends FollowUpTransitionId> = Builder<
-  FollowUpState,
-  FollowUpEvent,
-  WorkEffect,
-  FromOf<K>,
-  EventOf<K>,
-  ToOf<K>
->;
-
 /** The follow-up machine has no guards; the empty table still fixes the state and event types. */
 const guards: Record<FollowUpGuard, (s: FollowUpState, e: FollowUpEvent) => boolean> = {};
 
-const build: { [K in FollowUpTransitionId]: Build<K> } = {
+const build: Builders<FollowUpState, FollowUpEvent, WorkEffect, FollowUpTransitionId> = {
   "proposed.owner_accepts.authorized": (s, e) => ({
     state: { tag: "authorized", proposal: s.proposal, decisionRef: e.decisionRef },
     effects: [{ kind: "admit_linked", proposal: s.proposal, decisionRef: e.decisionRef }],

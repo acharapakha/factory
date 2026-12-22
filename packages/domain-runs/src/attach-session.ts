@@ -1,6 +1,12 @@
 // The owner's control of a run's attach view. Authorization and audit are supplied by the caller.
-import type { Transition } from "@acharapakha/factory-kernel";
-import { type Builders, type Each, type EachType, type InvalidTransition, machine } from "./machine.ts";
+import {
+  type Builders,
+  type Each,
+  type EachType,
+  type InvalidTransition,
+  machine,
+  type Transition,
+} from "@acharapakha/factory-kernel";
 import {
   type AttachSessionGuard,
   type AttachSessionTag,
