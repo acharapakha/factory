@@ -2,9 +2,10 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
 import type { Outcome, Verb } from "./index.ts";
+import { InputCancelled, NoTerminal } from "./input-errors.ts";
 import { digest, ID, type Intent, IntentConflict, OPERATION, receiptStore, StoreUnavailable } from "./receipt-store.ts";
 
-type Client = ReturnType<typeof createClient>;
+export type Client = ReturnType<typeof createClient>;
 type Receipt = Awaited<ReturnType<Client["getCommand"]>>;
 type Versions = Awaited<ReturnType<Client["getVersions"]>>;
 type Json = string | number | boolean | null | readonly Json[] | { readonly [key: string]: Json };
@@ -38,11 +39,12 @@ function supportsPublicV1(versions: Versions): boolean {
   return versions.families.some(({ family, majors }) => family === "public" && majors.includes(1));
 }
 
-function knownFailure(error: unknown, commandId: string): Outcome | undefined {
-  if (error instanceof ApiError) return { status: "refused", code: error.problem.code, commandId };
-  if (error instanceof Refusal) return { status: "refused", code: error.code, commandId, projects: error.projects };
-  if (error instanceof StoreUnavailable) return { status: "refused", code: "receipt_store_unavailable", commandId };
-  if (error instanceof IntentConflict) return { status: "refused", code: "IDEMPOTENCY_CONFLICT", commandId };
+function knownFailure(error: unknown, commandId?: string): Outcome | undefined {
+  const id = commandId === undefined ? {} : { commandId };
+  if (error instanceof ApiError) return { status: "refused", code: error.problem.code, ...id };
+  if (error instanceof Refusal) return { status: "refused", code: error.code, ...id, projects: error.projects };
+  if (error instanceof StoreUnavailable) return { status: "refused", code: "receipt_store_unavailable", ...id };
+  if (error instanceof IntentConflict) return { status: "refused", code: "IDEMPOTENCY_CONFLICT", ...id };
 }
 
 function receiptOutcome(receipt: Awaited<ReturnType<Client["awaitDisposition"]>>, intent: Intent): Outcome {
@@ -99,7 +101,7 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
     if (operations.some((operation) => !capabilities.operations.includes(operation))) {
       throw new Refusal("operation_unavailable");
     }
-    return { client: scoped, project: selected };
+    return { client: scoped, project: selected, operations: capabilities.operations };
   }
 
   async function resolveReceipt(client: Client, receipt: Receipt, intent: Intent, call: CallOptions): Promise<Outcome> {
@@ -113,6 +115,19 @@ export function createCommands(binding: () => Binding, { requestMs = 30_000, dis
   }
 
   return {
+    async read(
+      project: string | undefined,
+      operations: readonly string[],
+      run: (scope: Awaited<ReturnType<typeof discover>>, call: CallOptions) => Promise<Outcome>,
+    ): Promise<Outcome> {
+      try {
+        const scope = await discover(context().client, project, operations);
+        return await run(scope, request);
+      } catch (error) {
+        if (error instanceof NoTerminal || error instanceof InputCancelled) throw error;
+        return knownFailure(error) ?? { status: "refused", code: "request_failed" };
+      }
+    },
     async submit<Input extends Json>(command: {
       readonly commandId: string;
       readonly project: string | undefined;

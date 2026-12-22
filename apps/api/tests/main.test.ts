@@ -86,12 +86,15 @@ test("shuts down with idle and active connections and handles a repeated signal"
 });
 
 // Discovery stays public and advertises only versions with a registered handler.
-test("serves the bootstrap version on an empty shell", { timeout: 5000 }, async (t) => {
+test("serves the public discovery family on an empty shell", { timeout: 5000 }, async (t) => {
   const { baseUrl } = await listening(t);
   const versions = await fetch(`${baseUrl}/versions`);
   assert.equal(versions.status, 200);
   assert.equal(versions.headers.get("content-type"), "application/json");
-  assert.deepEqual(await versions.json(), { bootstrap: 1, families: [] });
+  assert.deepEqual(await versions.json(), {
+    bootstrap: 1,
+    families: [{ family: "public", majors: [1], current: 1, deprecated: [] }],
+  });
   assert.equal((await fetch(`${baseUrl}/v1/instance/commands/example`)).status, 401);
 });
 
@@ -109,7 +112,10 @@ test("publishes only bound families and refuses protected requests", { timeout: 
   const versions = await fetch(`${baseUrl}/versions`);
   assert.deepEqual(await versions.json(), {
     bootstrap: 1,
-    families: [{ family: "instance", majors: [1], current: 1, deprecated: [] }],
+    families: [
+      { family: "instance", majors: [1], current: 1, deprecated: [] },
+      { family: "public", majors: [1], current: 1, deprecated: [] },
+    ],
   });
   const denied = await fetch(`${baseUrl}/v1/instance/commands/example`);
   assert.equal(denied.status, 401);
