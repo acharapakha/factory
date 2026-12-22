@@ -1,0 +1,28 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:DeskLink:1
+title: DeskLink
+$comment: "lifecycle: draft."
+description: >-
+  An authenticated project read. The client supplies its own origin.
+type: object
+additionalProperties: false
+required: [operationId, targetId]
+properties:
+  operationId:
+    {
+      type: string,
+      enum:
+        [
+          GetInbox,
+          GetInboxEntry,
+          GetEntryEvidence,
+          GetConversation,
+          GetApproval,
+          GetApprovalChallenge,
+          ListHumanSteps,
+          GetHumanStep,
+        ],
+    }
+  targetId: { $ref: "urn:factory:common:Id:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }

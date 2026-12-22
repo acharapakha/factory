@@ -394,7 +394,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
     ...gitOperations(verifiedToken, runner, base, now),
     health,
     render: renderPr,
-    liveFacts: (target) => gatherLiveFacts(openReadSession, now, target),
+    liveFacts: (target) => gatherLiveFacts(openReadSession, now, target, runner),
     checkAccess,
     dispose,
     verifyWebhook: (input) => verifyWebhook(auth, input),

@@ -1,0 +1,8 @@
+{
+  "value": {
+    "variant": "unavailable",
+    "reason": "runtime_revoked",
+    "evidenceRef": "ev-1"
+  },
+  "rejectedBy": "schema"
+}

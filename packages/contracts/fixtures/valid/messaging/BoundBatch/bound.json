@@ -14,6 +14,7 @@
         "deliveryId": "dl-3",
         "rule": "expired"
       }
-    ]
+    ],
+    "objectiveRef": "objective-1"
   }
 }

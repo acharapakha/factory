@@ -4,23 +4,35 @@ title: BoundBatch
 $comment: >-
   lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
 description: >-
-  The result of messaging.bindBatch.v1: a batch with its ordered delivery IDs and the deliveries refused by a named rule, or an empty inbox (nothing to bind, or everything refused).
+  The result of messaging.bindBatch.v1: an authorized objective with or without ordered delivery IDs, or no safe
+  input to bind. Each disposition names the deliveries refused by a rule.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
   - type: object
     additionalProperties: false
-    required: [variant, batchId, logicalTurn, deliveryIds, possiblySeen, refused]
+    required: [variant, batchId, logicalTurn, objectiveRef, deliveryIds, possiblySeen, refused]
     properties:
       variant: { const: bound }
       batchId: { $ref: "urn:factory:common:Id:1" }
       logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+      objectiveRef: { $ref: "urn:factory:common:Id:1" }
       deliveryIds:
         description: The bound deliveries in presentation order.
         type: array
         minItems: 1
         uniqueItems: true
         items: { $ref: "urn:factory:common:Id:1" }
+      possiblySeen: { type: boolean }
+      refused: { type: array, items: { $ref: "urn:factory:messaging:RefusedDelivery:1" } }
+  - type: object
+    additionalProperties: false
+    required: [variant, batchId, logicalTurn, objectiveRef, possiblySeen, refused]
+    properties:
+      variant: { const: objective_only }
+      batchId: { $ref: "urn:factory:common:Id:1" }
+      logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+      objectiveRef: { $ref: "urn:factory:common:Id:1" }
       possiblySeen: { type: boolean }
       refused: { type: array, items: { $ref: "urn:factory:messaging:RefusedDelivery:1" } }
   - type: object

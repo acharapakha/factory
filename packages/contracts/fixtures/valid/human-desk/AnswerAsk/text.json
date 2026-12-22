@@ -1,0 +1,10 @@
+{
+  "value": {
+    "askId": "ask-1",
+    "replyTo": "msg-2",
+    "choice": {
+      "variant": "text",
+      "text": "Other"
+    }
+  }
+}

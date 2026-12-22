@@ -1,0 +1,11 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "workflowId": "run/run-1",
+    "effectSeq": 0,
+    "fromState": "stopping",
+    "toState": "stopped"
+  },
+  "rejectedBy": "run-transition-source"
+}

@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:TurnLoss:1
+title: TurnLoss
+$comment: "lifecycle: draft."
+description: >-
+  Fixed host fault details for a lost turn. Classify them with the submission phase before choosing
+  recovery. Never include a provider message or transcript.
+type: object
+additionalProperties: false
+required: [kind, errorClass, submissionPhase, reason]
+properties:
+  kind: { type: string, enum: [runtime_error, process_killed, heartbeat_lost, timeout, protocol_mismatch] }
+  errorClass: { type: string, enum: [transient, auth, adapter_incompatible, fatal] }
+  submissionPhase: { type: string, enum: [before_input, submitted, unknown] }
+  reason: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  journalId: { $ref: "urn:factory:common:Id:1" }

@@ -1,0 +1,12 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:CheckInQuestionReceipt:1
+title: CheckInQuestionReceipt
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  The desk's durable receipt for the open or withdraw operation.
+type: object
+additionalProperties: false
+required: [receiptRef]
+properties:
+  receiptRef: { $ref: "urn:factory:common:Id:1" }

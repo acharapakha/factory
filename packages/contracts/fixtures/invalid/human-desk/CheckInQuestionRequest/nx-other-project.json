@@ -1,0 +1,10 @@
+{
+  "value": {
+    "projectId": "proj-2",
+    "itemId": "item-1",
+    "triggerId": "trigger-1",
+    "operation": "withdraw"
+  },
+  "rejectedBy": "ref-in-project",
+  "projectId": "proj-1"
+}

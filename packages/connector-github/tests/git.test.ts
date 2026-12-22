@@ -153,7 +153,8 @@ test("isolates credentials and requests separate write and read grants", async (
   }
   const args = calls[0]?.args ?? [];
   assert.ok(
-    args.includes("--atomic") &&
+    args.includes("core.multiPackIndex=false") &&
+      args.includes("--atomic") &&
       args.includes("--no-verify") &&
       args.includes("--force-with-lease=refs/heads/poc/test-1:"),
   );

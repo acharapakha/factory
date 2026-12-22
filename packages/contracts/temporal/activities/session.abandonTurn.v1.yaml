@@ -7,11 +7,12 @@ callers:
 input: urn:factory:session:TurnAbandonRequest:1
 output: urn:factory:session:TurnAbandonDisposition:1
 identity: logicalTurn
-authority: activeAttempt
+authority: workflowControl
 evidence:
   - TurnAbandoned
 failures:
   - invalid_request
   - attempt_superseded
+  - IDEMPOTENCY_CONFLICT
 lifecycle: draft
 version: 1.0.0

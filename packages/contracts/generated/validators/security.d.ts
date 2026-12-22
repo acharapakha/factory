@@ -11,6 +11,7 @@ import type { EffectDeclaration } from "../types/security/EffectDeclaration.ts";
 import type { FinalCheck } from "../types/security/FinalCheck.ts";
 import type { ReleaseReceipt } from "../types/security/ReleaseReceipt.ts";
 import type { StepTarget } from "../types/security/StepTarget.ts";
+import type { SubmitApprovalDecision } from "../types/security/SubmitApprovalDecision.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
 interface Validator<T> {
@@ -30,3 +31,4 @@ export declare const validateEffectDeclaration: Validator<EffectDeclaration>;
 export declare const validateFinalCheck: Validator<FinalCheck>;
 export declare const validateReleaseReceipt: Validator<ReleaseReceipt>;
 export declare const validateStepTarget: Validator<StepTarget>;
+export declare const validateSubmitApprovalDecision: Validator<SubmitApprovalDecision>;

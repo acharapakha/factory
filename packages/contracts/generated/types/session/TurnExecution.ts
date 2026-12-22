@@ -4,7 +4,7 @@ import type { LogicalTurn } from "../common/LogicalTurn.ts";
 import type { RequestIdentity } from "../common/RequestIdentity.ts";
 
 /**
- * The input of session.runTurn.v1 (host): run one reserved turn over a bound batch, by reference only. possiblySeen says whether the batch may already have been shown.
+ * Run the reserved logical turn once under this fence. An identical retry is the same invocation. Changed input for that turn and fence conflicts. Never relaunch on uncertain dispatch. After native adoption, the new fence starts a new invocation on the same batch, with possiblySeen set when prior disclosure is possible. Reject superseded fences.
  */
 export interface TurnExecution {
   logicalTurn: LogicalTurn;

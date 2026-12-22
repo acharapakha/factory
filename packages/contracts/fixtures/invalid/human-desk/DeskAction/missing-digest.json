@@ -1,0 +1,8 @@
+{
+  "value": {
+    "operationId": "SubmitApprovalDecision",
+    "targetId": "appr-1",
+    "stepUpRequired": true
+  },
+  "rejectedBy": "desk-action-precondition"
+}

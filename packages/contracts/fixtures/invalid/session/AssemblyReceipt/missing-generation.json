@@ -1,0 +1,13 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "assignmentId": "asg-1",
+    "runId": "run-1",
+    "attemptId": "att-1",
+    "sessionId": "sess-1",
+    "provider": "provider-a",
+    "assemblyDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "authorityCeilingRef": "ceil-1"
+  },
+  "rejectedBy": "schema"
+}

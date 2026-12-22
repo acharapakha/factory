@@ -1,0 +1,12 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:work:CancelWork:1
+title: CancelWork
+$comment: "lifecycle: draft."
+description: >-
+  Cancel the reviewed item or run.
+type: object
+additionalProperties: false
+required: [target]
+properties:
+  target: { $ref: "urn:factory:human-desk:DeskTarget:1" }
+  reason: { type: string, minLength: 1, maxLength: 65536 }

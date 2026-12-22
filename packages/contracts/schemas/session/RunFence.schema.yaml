@@ -7,7 +7,8 @@ description: >-
   The signal session.runFenced.v1: fence the receiving run because its release was revoked, its run was contained, or its binding was removed with stop_now. The workflow ID names the run; causeRef names the revocation, containment or settings change.
 type: object
 additionalProperties: false
-required: [reason]
+required: [projectId, reason]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
   reason: { $ref: "urn:factory:session:FenceReason:1" }
   causeRef: { $ref: "urn:factory:common:Id:1" }

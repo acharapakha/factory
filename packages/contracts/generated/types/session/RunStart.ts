@@ -6,7 +6,7 @@ import type { RunId } from "../common/RunId.ts";
 import type { StageRuntime } from "../releases/StageRuntime.ts";
 
 /**
- * The input that starts the child workflow session.RunWorkflow.v1 for one run of an assignment: its place in the item, its provider binding and its stage runtime. A successor run names its predecessor and why it follows it.
+ * The requested binding and execution mode of this assignment. Control verifies them against the recorded assignment and runtime selection. A successor identifies its predecessor. Allocate fresh attempt and session IDs deterministically in workflow history. A native resume keeps the original session ID. This contract does not authorize native transfer across runs. Such a transfer requires a verified predecessor link. Without one, use fresh failover.
  */
 export interface RunStart {
   projectId: ProjectId;
@@ -16,6 +16,8 @@ export interface RunStart {
   runId: RunId;
   provider: string;
   profileId: Id;
+  roleMode: "default" | "code" | "web";
+  purpose: "standard" | "released_question" | "check_in_validator";
   stageRuntime: StageRuntime;
   predecessor?: {
     runId: RunId;

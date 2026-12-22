@@ -12,5 +12,6 @@ evidence:
   - SummaryRecorded
 failures:
   - invalid_request
+  - IDEMPOTENCY_CONFLICT
 lifecycle: draft
 version: 1.0.0

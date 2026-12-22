@@ -1,0 +1,17 @@
+{
+  "value": {
+    "stepId": "hs-1",
+    "scope": {
+      "projectId": "proj-1"
+    },
+    "noticeSeq": 1,
+    "notice": "diagnosis",
+    "observation": {
+      "variant": "unavailable",
+      "stepId": "hs-1",
+      "cause": "timeout",
+      "observedAt": "2026-12-22T10:07:00.000Z"
+    }
+  },
+  "rejectedBy": "step-notice-observation"
+}

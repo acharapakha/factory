@@ -21,6 +21,11 @@ export interface CallOptions {
   readonly timeoutMs?: number;
 }
 
+export interface ApprovalDecisionOptions extends CallOptions {
+  /** Supply both values only when approving a scope that requires step-up. */
+  readonly stepUp?: { readonly challengeId: string; readonly proof: string };
+}
+
 function deadline(client: AbortSignal | undefined, call: CallOptions, defaultMs: number): AbortSignal {
   const ms = call.timeoutMs ?? defaultMs;
   if (!Number.isInteger(ms) || ms < 1 || ms > 2_147_483_647) throw new RangeError("Invalid timeout");
@@ -69,11 +74,13 @@ export function transport({
   if ((base.protocol !== "https:" && !localHttp) || base.username || base.password || base.search || base.hash)
     throw new TypeError("Invalid API base URL");
   let notified = false;
-  function notify(response: Response) {
+  function notify(response: Response, secrets: readonly string[]) {
     const date = response.headers.get("Deprecation");
     if (date && !notified) {
+      const notice = `Deprecation: ${date}. Sunset: ${response.headers.get("Sunset") ?? "unknown"}`;
+      if (secrets.some((secret) => notice.includes(secret))) return;
       notified = true;
-      onDeprecation(`Deprecation: ${date}. Sunset: ${response.headers.get("Sunset") ?? "unknown"}`);
+      onDeprecation(notice);
     }
   }
   async function request<T>(
@@ -84,7 +91,11 @@ export function transport({
     call: CallOptions = {},
     matches?: (result: T) => boolean,
     body?: unknown,
-    noStore = false,
+    {
+      stepUp,
+      attachment,
+      noStore,
+    }: { stepUp?: ApprovalDecisionOptions["stepUp"]; attachment?: boolean; noStore?: boolean } = {},
   ): Promise<T> {
     const signal = deadline(clientSignal, call, 30_000);
     signal.throwIfAborted();
@@ -95,22 +106,40 @@ export function transport({
       headers.set("Authorization", `Bearer ${token}`);
     }
     if (body !== undefined) headers.set("Content-Type", "application/json");
-    const response = await fetch(base.href.replace(/\/$/, "") + path, {
-      method,
-      headers,
-      redirect: "error",
-      credentials: "omit",
-      signal,
-      ...(noStore ? { cache: "no-store" } : {}),
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+    const secrets: string[] = [];
+    if (stepUp !== undefined) {
+      const { challengeId, proof } = stepUp ?? {};
+      if (!validateId(challengeId) || typeof proof !== "string" || !/^[!-~]+$/.test(proof))
+        throw new TypeError("Invalid step-up credentials");
+      secrets.push(challengeId, proof);
+      headers.set("Factory-Challenge-Id", challengeId);
+      headers.set("Factory-Step-Up", proof);
+    }
+    let response: Response;
+    try {
+      response = await fetch(base.href.replace(/\/$/, "") + path, {
+        method,
+        headers,
+        redirect: "error",
+        credentials: "omit",
+        signal,
+        ...(noStore ? { cache: "no-store" } : {}),
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    } catch (error) {
+      if (!stepUp) throw error;
+      signal.throwIfAborted();
+      throw new Error("Approval request failed");
+    }
     const media = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
     const failed = response.status >= 400;
     const invalid = failed ? "Invalid problem response" : "Invalid API response";
+    const missingAttachment = attachment && response.headers.get("Content-Disposition") !== "attachment";
+    const cacheable = noStore && !hasNoStore(response);
     if (
       failed
         ? media !== "application/problem+json"
-        : response.status !== status || media !== "application/json" || (noStore && !hasNoStore(response))
+        : missingAttachment || cacheable || response.status !== status || media !== "application/json"
     ) {
       void response.body?.cancel().catch(() => undefined);
       throw new Error(invalid);
@@ -126,7 +155,7 @@ export function transport({
     if (failed) {
       const problem = decodeProblemCore(value);
       if (!problem || problem.status !== response.status || checkRules(problem).length) throw new Error(invalid);
-      notify(response);
+      notify(response, secrets);
       const negotiate = !bootstrap && (problem.code === "client_too_old" || problem.code === "unsupported_version");
       // Discovery is supplementary. Keep the original upgrade hint if it fails.
       const versions = negotiate
@@ -134,12 +163,17 @@ export function transport({
         : undefined;
       // Running out of time here is part of that failure. The caller's own abort still wins.
       if (signal.reason?.name !== "TimeoutError") signal.throwIfAborted();
+      // Even a server that echoes a security header must not put it in ApiError.
+      if (stepUp) {
+        const details = JSON.stringify([problem, versions]);
+        if (secrets.some((secret) => details.includes(JSON.stringify(secret).slice(1, -1)))) throw new Error(invalid);
+      }
       throw new ApiError(problem, versions);
     }
     const context = projectId && path.startsWith("/v1/projects/") ? { projectId } : {};
     if (!validate(value) || checkRules(value, context).length) throw new Error(invalid);
     if (matches && !matches(value)) throw new Error("Invalid response target");
-    notify(response);
+    notify(response, secrets);
     return value;
   }
   return request;

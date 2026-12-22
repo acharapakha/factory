@@ -1,0 +1,20 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:check-in:CheckInPreparation:1
+title: CheckInPreparation
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  A prepared occurrence and, when there is an eligible next turn, its single collection offer.
+type: object
+additionalProperties: false
+required: [triggerId, revision]
+properties:
+  triggerId: { $ref: "urn:factory:common:Id:1" }
+  revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  offer:
+    type: object
+    additionalProperties: false
+    required: [offerRef, collectUntil]
+    properties:
+      offerRef: { $ref: "urn:factory:common:Id:1" }
+      collectUntil: { $ref: "urn:factory:common:Instant:1" }

@@ -1,7 +1,6 @@
 {
   "value": {
     "variant": "found",
-    "kind": "turn",
     "projectId": "proj-1",
     "runId": "run-1",
     "logicalTurn": {
@@ -9,7 +8,15 @@
       "assignmentId": "asg-1",
       "logicalTurnSeq": 7
     },
-    "journalId": "jr-1"
+    "journalId": "jr-1",
+    "fence": {
+      "runId": "run-1",
+      "attemptId": "att-1",
+      "generation": 3
+    },
+    "batchId": "batch-1",
+    "phase": "started",
+    "resumeRef": "native-1"
   },
   "rejectedBy": "schema"
 }

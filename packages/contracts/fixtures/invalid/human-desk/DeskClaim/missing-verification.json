@@ -1,0 +1,8 @@
+{
+  "value": {
+    "text": "Check completed",
+    "status": "unverified",
+    "sourceRefs": ["ev-1"]
+  },
+  "rejectedBy": "desk-claim-basis"
+}

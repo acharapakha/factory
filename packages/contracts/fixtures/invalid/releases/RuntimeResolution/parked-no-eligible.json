@@ -1,0 +1,8 @@
+{
+  "value": {
+    "variant": "parked",
+    "reason": "no_eligible_runtime",
+    "evidenceRef": "ev-1"
+  },
+  "rejectedBy": "schema"
+}

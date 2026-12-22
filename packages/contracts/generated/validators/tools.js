@@ -30764,6 +30764,8 @@ const schema231 = {
     "SETTINGS_VALIDATION_FAILED",
     "EMPTY_ACTIVE_BINDING",
     "UNVERIFIED_CLOSING_EVIDENCE",
+    "validator_pending",
+    "turn_lost",
   ],
 };
 const pattern179 = new RegExp("^(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})$", "u");
@@ -31760,7 +31762,9 @@ function validate145(
               data18 === "PRIVILEGED_KEY_UNCITED" ||
               data18 === "SETTINGS_VALIDATION_FAILED" ||
               data18 === "EMPTY_ACTIVE_BINDING" ||
-              data18 === "UNVERIFIED_CLOSING_EVIDENCE"
+              data18 === "UNVERIFIED_CLOSING_EVIDENCE" ||
+              data18 === "validator_pending" ||
+              data18 === "turn_lost"
             )
           ) {
             const err53 = {

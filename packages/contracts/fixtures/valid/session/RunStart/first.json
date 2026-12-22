@@ -16,6 +16,8 @@
       "selectionRevision": 1,
       "settingsSnapshotRef": "snap-1",
       "compatibilityEvidenceRef": "ce-1"
-    }
+    },
+    "roleMode": "default",
+    "purpose": "standard"
   }
 }

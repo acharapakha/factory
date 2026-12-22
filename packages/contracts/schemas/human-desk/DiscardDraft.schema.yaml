@@ -1,0 +1,9 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:DiscardDraft:1
+title: DiscardDraft
+$comment: "lifecycle: draft."
+description: >-
+  Discard only the draft and revision identified by the route and command.
+type: object
+additionalProperties: false
+properties: {}

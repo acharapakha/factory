@@ -3,6 +3,8 @@
     "variant": "presented",
     "batchId": "batch-1",
     "presentedDeliveryIds": ["dl-1"],
-    "strippedDeliveryIds": ["dl-2"]
+    "strippedDeliveryIds": ["dl-1"],
+    "objectiveStripped": false,
+    "refused": []
   }
 }

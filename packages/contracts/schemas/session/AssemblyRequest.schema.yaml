@@ -1,0 +1,41 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:AssemblyRequest:1
+title: AssemblyRequest
+$comment: "lifecycle: draft."
+description: >-
+  Record once per project and fence. Reject a superseded fence before replay. For an identical retry,
+  return the stored AssemblyReceipt or AssemblyRefusal unchanged, including the order of errors. Changed
+  input conflicts. Verify new selectors against the stored assignment, admission and runtime revision.
+  Control reads the manifests, machine, role, settings, policy, catalogue, revocations and credential
+  evidence, runs assembleSession and stores the result before returning it. A native resume names the
+  original assembly by resumeFromDigest and sessionId. Verify continuity and record the adopting fence
+  separately.
+type: object
+additionalProperties: false
+required:
+  - projectId
+  - itemId
+  - traversalId
+  - assignmentId
+  - fence
+  - runtimeManifestRef
+  - selectionRevision
+  - sessionId
+  - provider
+  - profileId
+  - roleMode
+  - purpose
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  traversalId: { $ref: "urn:factory:common:Id:1" }
+  assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
+  fence: { $ref: "urn:factory:common:Fence:1" }
+  runtimeManifestRef: { $ref: "urn:factory:common:Id:1" }
+  selectionRevision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  sessionId: { $ref: "urn:factory:common:Id:1" }
+  provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  profileId: { $ref: "urn:factory:common:Id:1" }
+  roleMode: { type: string, enum: [default, code, web] }
+  purpose: { type: string, enum: [standard, released_question, check_in_validator] }
+  resumeFromDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }

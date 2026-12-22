@@ -1,0 +1,14 @@
+id: pipeline.checkInAnswered.v1
+kind: signal
+owner: pipeline
+callers:
+  - humanDesk.dispatcher
+receivers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:pipeline:CheckInAnsweredSignal:1
+identity: none
+authority: authenticatedDispatcher
+evidence: []
+failures: []
+lifecycle: draft
+version: 1.0.0

@@ -1,0 +1,8 @@
+{
+  "value": {
+    "operationId": "AnswerAsk",
+    "targetId": "pipe-1",
+    "expectedRevision": "rev-1",
+    "stepUpRequired": false
+  }
+}

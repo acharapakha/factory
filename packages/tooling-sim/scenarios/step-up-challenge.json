@@ -1,66 +1,35 @@
 {
   "id": "step-up-challenge",
   "source": "lifecycle-design",
-  "title": "Step-up challenge: wrong codes, the lock, a late answer, a valid code, expiry and cancellation",
+  "title": "A bound proof verifies once and an owner lock cancels all open challenges",
   "instances": {
-    "locked": { "m": "step_up_challenge" },
+    "a": { "m": "step_up_challenge" },
+    "b": { "m": "step_up_challenge" },
     "ok": { "m": "step_up_challenge" },
+    "timer": { "m": "step_up_challenge" },
     "late": { "m": "step_up_challenge" },
     "gone": { "m": "step_up_challenge" }
   },
   "steps": [
+    { "i": "ok", "e": "proof_received", "g": { "proof_matches": true }, "expect": "verified" },
+    { "i": "ok", "e": "proof_received", "reject": true },
+    { "i": "b", "e": "verification_failed", "g": { "owner_locked_or_challenge_closed": true }, "expect": "cancelled" },
+    { "i": "a", "e": "verification_failed", "g": { "owner_locked_or_challenge_closed": true }, "expect": "cancelled" },
+    { "i": "a", "e": "proof_received", "reject": true },
     {
-      "i": "locked",
-      "e": "code_submitted",
-      "g": { "code_valid_unused_digest_matches": false, "attempts_left": true },
-      "expect": "issued",
-      "note": "a wrong code with attempts left"
+      "i": "late",
+      "e": "verification_failed",
+      "g": { "owner_locked_or_challenge_closed": false, "challenge_expired": true },
+      "expect": "expired"
     },
-    {
-      "i": "locked",
-      "e": "code_submitted",
-      "g": { "code_valid_unused_digest_matches": false, "attempts_left": true },
-      "expect": "issued"
-    },
-    {
-      "i": "locked",
-      "e": "code_submitted",
-      "g": { "code_valid_unused_digest_matches": false, "attempts_left": false },
-      "expect": "locked",
-      "note": "the last allowed failure locks the challenge; the owner gets one notice"
-    },
-    {
-      "i": "locked",
-      "e": "code_submitted",
-      "reject": true,
-      "note": "a code after the lock is a late answer, recorded and applied to nothing"
-    },
-    {
-      "i": "ok",
-      "e": "code_submitted",
-      "g": { "code_valid_unused_digest_matches": true },
-      "expect": "verified",
-      "note": "valid, unused time step, digest matches the approval"
-    },
-    {
-      "i": "ok",
-      "e": "code_submitted",
-      "reject": true,
-      "note": "a replayed code after verification never verifies twice"
-    },
-    { "i": "late", "e": "ttl_elapsed", "expect": "expired" },
+    { "i": "timer", "e": "ttl_elapsed", "expect": "expired" },
     { "i": "gone", "e": "approval_closed", "expect": "cancelled" }
   ],
   "mustHold": [
     {
-      "text": "A challenge verifies at most once",
+      "text": "Neither a verified nor a cancelled challenge can accept another proof",
       "verdict": "holds",
-      "why": "verified is final; a second code is rejected"
-    },
-    {
-      "text": "Failures are bounded",
-      "verdict": "holds",
-      "why": "without attempts left a wrong code ends in locked"
+      "why": "Both states are final and reject proof_received"
     }
   ]
 }

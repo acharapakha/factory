@@ -56,6 +56,7 @@ export {
   type LedgerEntryVisibilityEvent,
   type LedgerEntryVisibilityState,
   ledgerEntryVisibilityTransition,
+  type SecretRemediationEffect,
   type SecretRemediationEvent,
   type SecretRemediationState,
   secretRemediationTransition,

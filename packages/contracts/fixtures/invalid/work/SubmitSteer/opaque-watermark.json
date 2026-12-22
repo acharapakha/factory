@@ -1,0 +1,12 @@
+{
+  "value": {
+    "variant": "direct",
+    "target": {
+      "variant": "run",
+      "runId": "run-1"
+    },
+    "text": "Keep the public API unchanged.",
+    "reviewedThrough": "rev-3"
+  },
+  "rejectedBy": "schema"
+}

@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:pipeline:CheckInTurnClosedSignal:1
+title: CheckInTurnClosedSignal
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  The designated collection turn closed by commit or abandonment.
+type: object
+additionalProperties: false
+required: [triggerId, logicalTurn]
+properties:
+  triggerId: { $ref: "urn:factory:common:Id:1" }
+  logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }

@@ -1,11 +1,16 @@
 import type { ErrorObject } from "ajv";
 import type { ArchitectureOutcome } from "../types/work/ArchitectureOutcome.ts";
 import type { ArchitectureOutcomeRef } from "../types/work/ArchitectureOutcomeRef.ts";
+import type { CancelWork } from "../types/work/CancelWork.ts";
 import type { Dissent } from "../types/work/Dissent.ts";
 import type { ItemLink } from "../types/work/ItemLink.ts";
 import type { LineageGrant } from "../types/work/LineageGrant.ts";
 import type { LinkedOutcome } from "../types/work/LinkedOutcome.ts";
 import type { OutcomeInputs } from "../types/work/OutcomeInputs.ts";
+import type { PauseWork } from "../types/work/PauseWork.ts";
+import type { ResumeWork } from "../types/work/ResumeWork.ts";
+import type { StopWork } from "../types/work/StopWork.ts";
+import type { SubmitSteer } from "../types/work/SubmitSteer.ts";
 import type { WorkDefinition } from "../types/work/WorkDefinition.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
@@ -16,9 +21,14 @@ interface Validator<T> {
 
 export declare const validateArchitectureOutcome: Validator<ArchitectureOutcome>;
 export declare const validateArchitectureOutcomeRef: Validator<ArchitectureOutcomeRef>;
+export declare const validateCancelWork: Validator<CancelWork>;
 export declare const validateDissent: Validator<Dissent>;
 export declare const validateItemLink: Validator<ItemLink>;
 export declare const validateLineageGrant: Validator<LineageGrant>;
 export declare const validateLinkedOutcome: Validator<LinkedOutcome>;
 export declare const validateOutcomeInputs: Validator<OutcomeInputs>;
+export declare const validatePauseWork: Validator<PauseWork>;
+export declare const validateResumeWork: Validator<ResumeWork>;
+export declare const validateStopWork: Validator<StopWork>;
+export declare const validateSubmitSteer: Validator<SubmitSteer>;
 export declare const validateWorkDefinition: Validator<WorkDefinition>;

@@ -1,0 +1,10 @@
+{
+  "value": {
+    "triggerId": "trigger-1",
+    "revision": 1,
+    "offer": {
+      "offerRef": "offer-1",
+      "collectUntil": "2030-01-02T03:04:05.000Z"
+    }
+  }
+}

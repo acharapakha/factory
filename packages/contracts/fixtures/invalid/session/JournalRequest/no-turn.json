@@ -4,9 +4,10 @@
     "runId": "run-1",
     "fence": {
       "runId": "run-1",
-      "attemptId": "att-1",
-      "generation": 3
-    }
+      "attemptId": "att-2",
+      "generation": 4
+    },
+    "originalAttemptId": "att-1"
   },
   "rejectedBy": "schema"
 }

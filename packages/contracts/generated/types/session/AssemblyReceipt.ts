@@ -6,13 +6,14 @@ import type { ProjectId } from "../common/ProjectId.ts";
 import type { RunId } from "../common/RunId.ts";
 
 /**
- * The result of session.recordAssembly.v1 and the input of session.provision.v1: the committed session assembly of one attempt, bound by its digest, with the authority ceiling it runs under.
+ * Provision once per fence (runId, attemptId and generation). Verify the stored receipt against the authenticated launch binding before preparing resources. Retry the same preparation on the granted host. Changed input for this fence conflicts. The ceiling reference identifies stored policy and grants no access.
  */
 export interface AssemblyReceipt {
   projectId: ProjectId;
   assignmentId: AssignmentId;
   runId: RunId;
   attemptId: AttemptId;
+  generation: number;
   sessionId: Id;
   provider: string;
   assemblyDigest: Digest;

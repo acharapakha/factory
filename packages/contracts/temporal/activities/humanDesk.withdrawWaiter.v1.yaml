@@ -1,0 +1,18 @@
+id: humanDesk.withdrawWaiter.v1
+kind: activity
+execution: control
+owner: human-desk
+callers:
+  - humanDesk.HumanStepWorkflow
+input: urn:factory:human-desk:HumanStepWithdrawnSignal:1
+output: urn:factory:human-desk:WithdrawWaiterResult:1
+identity: stepAssignmentId
+authority: workflowControl
+evidence:
+  - HumanStepWaiterWithdrawn
+failures:
+  - invalid_request
+  - access_denied
+  - IDEMPOTENCY_CONFLICT
+lifecycle: draft
+version: 1.0.0

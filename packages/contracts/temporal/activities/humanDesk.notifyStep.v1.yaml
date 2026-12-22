@@ -12,5 +12,7 @@ evidence:
   - HumanStepNotified
 failures:
   - invalid_request
+  - access_denied
+  - IDEMPOTENCY_CONFLICT
 lifecycle: draft
 version: 1.0.0

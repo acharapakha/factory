@@ -12,6 +12,7 @@ export interface RemediationDisposition {
     | "contained"
     | "rotated_verified"
     | "tombstoned"
+    | "nothing_to_tombstone"
     | "derived_rebuilt"
     | "closed"
     | "cleared_false_positive";

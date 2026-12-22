@@ -6,12 +6,13 @@ callers:
   - session.RunWorkflow
 input: urn:factory:session:AttemptRequest:1
 output: urn:factory:common:Fence:1
-identity: none
+identity: requestIdentity
 authority: workflowControl
 evidence:
   - AttemptFenced
 failures:
   - invalid_request
   - attempt_superseded
+  - IDEMPOTENCY_CONFLICT
 lifecycle: draft
 version: 1.0.0

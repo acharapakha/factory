@@ -1,0 +1,30 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:messaging:PublishOwnerDisposition:1
+title: PublishOwnerDisposition
+$comment: >-
+  lifecycle: draft. The owning feature sets the final fields before it moves to published.
+description: >-
+  The recorded result of publishing an owner intent.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, messageId, sequence]
+    properties:
+      variant: { const: posted }
+      messageId: { $ref: "urn:factory:common:Id:1" }
+      sequence: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  - type: object
+    additionalProperties: false
+    required: [variant, conflicts]
+    properties:
+      variant: { const: stale }
+      conflicts:
+        { type: array, minItems: 1, uniqueItems: true, x-factory-set: true, items: { $ref: "urn:factory:common:Id:1" } }
+  - type: object
+    additionalProperties: false
+    required: [variant, rule]
+    properties:
+      variant: { const: refused }
+      rule: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }

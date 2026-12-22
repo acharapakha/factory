@@ -1,24 +1,41 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:releases:RuntimeResolution:1
 title: RuntimeResolution
+$comment: "lifecycle: draft."
 description: >-
-  The result of resolving a runtime. The two parked reasons stay distinct in responses, status and history:
-  runtime_revoked is a lost runtime while a substitute or reassessment is sought; MIGRATION_REQUIRED is an item
-  that cannot go on without changing its pinned semantics.
+  Only resolved supplies a runtime. No eligible set leaves the traversal waiting. A revoked
+  runtime parks the item for substitution, while MIGRATION_REQUIRED parks it for a change
+  to its pinned manifest. Only runtime_revoked can return revocation_not_affecting, which records
+  a fact without a new selection. After stale_revision, resolve again.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
   - type: object
     additionalProperties: false
-    required: [variant, stageRuntimeRef, runtimeManifestRef]
+    required: [variant, stageRuntimeRef, runtimeManifestRef, compatibilityEvidenceRef, selectionRevision]
     properties:
       variant: { const: resolved }
       stageRuntimeRef: { $ref: "urn:factory:common:Id:1" }
       runtimeManifestRef: { $ref: "urn:factory:common:Id:1" }
+      compatibilityEvidenceRef: { $ref: "urn:factory:common:Id:1" }
+      selectionRevision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  - type: object
+    additionalProperties: false
+    required: [variant, reason, evidenceRef]
+    properties:
+      variant: { const: unavailable }
+      reason: { const: no_eligible_runtime }
+      evidenceRef: { $ref: "urn:factory:common:Id:1" }
   - type: object
     additionalProperties: false
     required: [variant, reason, evidenceRef]
     properties:
       variant: { const: parked }
       reason: { type: string, enum: [runtime_revoked, MIGRATION_REQUIRED] }
+      evidenceRef: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, evidenceRef]
+    properties:
+      variant: { const: revocation_not_affecting }
       evidenceRef: { $ref: "urn:factory:common:Id:1" }

@@ -2,7 +2,8 @@
   "value": {
     "variant": "granted",
     "reservationIds": [],
-    "generation": 4
+    "generation": 4,
+    "hostId": "host-1"
   },
   "rejectedBy": "schema"
 }

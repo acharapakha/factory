@@ -1,0 +1,8 @@
+{
+  "value": {
+    "expectedDigest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+    "decision": "deny",
+    "denial": "return"
+  },
+  "rejectedBy": "schema"
+}

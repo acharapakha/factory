@@ -85,7 +85,13 @@
         "stepKey",
         "stepNoticeSeq",
         "stepObservationSeq",
+        "stepAssignmentId",
+        "reportId",
         "workflowEffectSeq",
+        "fence",
+        "fenceAndBatchId",
+        "logicalTurnAndFence",
+        "deliveryId",
         "requestIdentity",
         "none"
       ]

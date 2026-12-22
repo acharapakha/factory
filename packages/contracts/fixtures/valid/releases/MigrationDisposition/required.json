@@ -1,6 +1,7 @@
 {
   "value": {
-    "variant": "migration_required",
+    "variant": "unavailable",
+    "reason": "decision_required",
     "evidenceRef": "ev-1"
   }
 }

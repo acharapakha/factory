@@ -1,4 +1,16 @@
+import {
+  type ActorRef,
+  type ApprovalScope,
+  type Digest,
+  formats,
+  type ProjectId,
+  validateActorRef,
+  validateDigest,
+  validateId,
+  validateProjectId,
+} from "@acharapakha/factory-contracts";
 import { err, ok, type Transition } from "@acharapakha/factory-kernel";
+import { isHumanOwner } from "./authority.ts";
 import {
   type EntryStandingEventType,
   type EntryStandingTag,
@@ -86,22 +98,106 @@ export const ledgerEntryVisibilityTransition: Transition<
   return ok({ state: { tag: hit.to }, effects: [] });
 };
 
-export interface SecretRemediationState {
-  readonly tag: SecretRemediationTag;
+interface VerifiedRotation {
+  readonly projectId: ProjectId;
+  readonly detectionId: string;
+  readonly rotationEvidenceDigest: Digest;
 }
 
-export interface SecretRemediationEvent {
-  readonly type: SecretRemediationEventType;
+export interface SecretRemediationState {
+  readonly tag: SecretRemediationTag;
+  /** Re-read from storage under the case lock before each guarded transition. */
+  readonly lockedCase?: VerifiedRotation & {
+    readonly affectedEntryIds: readonly string[];
+    /** Entries whose per-entry T3 approvals were spent on tombstones for this case and rotation. */
+    readonly tombstonedEntryIds?: readonly string[];
+  };
 }
+
+interface InvocationKey {
+  readonly approvalId: string;
+  readonly stepScopeDigest: Digest;
+}
+
+/** Trusted facts resolved from the stored approval and its bound targets. */
+interface RemediationApproval extends VerifiedRotation, InvocationKey {
+  readonly tag: "approved" | "consumed";
+  readonly approver: ActorRef;
+  readonly riskTier: ApprovalScope["riskTier"];
+  readonly stepUpVerified: boolean;
+  readonly entryIds: readonly string[];
+}
+
+/** The activity emits `tombstone_t3` after completing the case's per-entry approved tombstones. */
+export type SecretRemediationEvent =
+  | { readonly type: Exclude<SecretRemediationEventType, "nothing_to_tombstone"> }
+  | { readonly type: "nothing_to_tombstone"; readonly approval: RemediationApproval };
+
+function emptySetApproved(state: SecretRemediationState, event: SecretRemediationEvent): boolean {
+  const current = state.lockedCase;
+  if (event.type !== "nothing_to_tombstone" || !current) return false;
+  const { approval } = event;
+  return (
+    Array.isArray(current.affectedEntryIds) &&
+    current.affectedEntryIds.length === 0 &&
+    approval?.tag === "approved" &&
+    validateId(approval.approvalId) &&
+    validateDigest(approval.stepScopeDigest) &&
+    approval.riskTier === "T3" &&
+    approval.stepUpVerified === true &&
+    validateActorRef(approval.approver) &&
+    isHumanOwner(approval.approver) &&
+    validateProjectId(current.projectId) &&
+    approval.projectId === current.projectId &&
+    typeof current.detectionId === "string" &&
+    formats.uuid(current.detectionId) &&
+    approval.detectionId === current.detectionId &&
+    validateDigest(current.rotationEvidenceDigest) &&
+    approval.rotationEvidenceDigest === current.rotationEvidenceDigest &&
+    Array.isArray(approval.entryIds) &&
+    approval.entryIds.length === 0
+  );
+}
+
+function hasUntombstonedEntries(lockedCase: SecretRemediationState["lockedCase"]): boolean | undefined {
+  if (!lockedCase || !Array.isArray(lockedCase.affectedEntryIds)) return undefined;
+  const { affectedEntryIds, tombstonedEntryIds = [] } = lockedCase;
+  if (!Array.isArray(tombstonedEntryIds)) return undefined;
+  const tombstoned = new Set(tombstonedEntryIds);
+  return affectedEntryIds.some((id) => !tombstoned.has(id));
+}
+
+/** The interpreter consumes the approval in the same transaction as the decision. */
+export type SecretRemediationEffect = { readonly kind: "consume_invocation"; readonly invocation: InvocationKey };
 
 /** Applies one event to `secret_remediation`. */
 export const secretRemediationTransition: Transition<
   SecretRemediationState,
   SecretRemediationEvent,
-  never,
+  SecretRemediationEffect,
   InvalidTransition
 > = (state, event) => {
-  const hit = secretRemediationStep(state.tag, event.type, () => false);
+  const hit = secretRemediationStep(state.tag, event.type, (guard) => {
+    switch (guard) {
+      case "empty_set_approved":
+        return emptySetApproved(state, event);
+      case "nonempty_set_tombstoned": {
+        const current = state.lockedCase;
+        return (
+          current !== undefined && hasUntombstonedEntries(current) === false && current.affectedEntryIds.length > 0
+        );
+      }
+      case "all_entries_tombstoned":
+        return hasUntombstonedEntries(state.lockedCase) === false;
+      case "untombstoned_entries_found":
+        return hasUntombstonedEntries(state.lockedCase) === true;
+    }
+  });
   if (hit === null) return err({ rejected: "invalid_transition", state, event });
-  return ok({ state: { tag: hit.to }, effects: [] });
+  const effects: SecretRemediationEffect[] = [];
+  if (event.type === "nothing_to_tombstone") {
+    const { approvalId, stepScopeDigest } = event.approval;
+    effects.push({ kind: "consume_invocation", invocation: { approvalId, stepScopeDigest } });
+  }
+  return ok({ state: { tag: hit.to }, effects });
 };
