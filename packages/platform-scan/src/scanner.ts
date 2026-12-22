@@ -9,6 +9,7 @@ import { constants } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { types } from "node:util";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
 import { decodeViews } from "./decode.ts";
 import { type EngineError, runEngine } from "./engine.ts";
@@ -96,7 +97,10 @@ type WriteResult = { readonly ok: boolean };
 type Consume = (secret: Uint8Array) => void | WriteResult | Promise<void> | Promise<WriteResult>;
 
 export interface TrustedScanner extends Scanner {
-  /** For containment only. The bytes are cleared when the consumer settles. */
+  /**
+   * For containment only. The consumer owns its deadline and must not transfer the buffer.
+   * Only the captured bytes remain during the write. They are cleared when the consumer settles.
+   */
   extractSecret(bytes: Uint8Array, finding: Finding, consume: Consume): Promise<Result<void, ScanError>>;
 }
 
@@ -120,7 +124,9 @@ export async function openScanner(options: ScannerOptions): Promise<Result<Trust
         parseReport(report.toString("utf8"), digest),
       ),
     extractSecret: async (bytes, finding, consume) => {
-      if (finding?.kind !== "rule") return err({ kind: "extraction-refused" });
+      if (!types.isUint8Array(bytes) || bytes.byteLength === 0 || finding?.kind !== "rule") {
+        return err({ kind: "extraction-refused" });
+      }
       const { rule, startLine, startColumn, endLine, endColumn, scanDigest } = finding;
       if (
         typeof scanDigest !== "string" ||
@@ -130,9 +136,9 @@ export async function openScanner(options: ScannerOptions): Promise<Result<Trust
         return err({ kind: "extraction-refused" });
       }
       const template = extractionTemplate({ rule, startLine, startColumn, endLine, endColumn });
-      return withReport(binary.value, bytes, limits.value, { scanDigest, template }, (report) =>
-        consumeMatch(report, consume),
-      );
+      const match = await withReport(binary.value, bytes, limits.value, { scanDigest, template }, readMatch);
+      if (!match.ok) return match;
+      return consumeMatch(match.value, consume);
     },
   });
 }
@@ -191,24 +197,26 @@ function extractionTemplate({ rule, startLine, startColumn, endLine, endColumn }
     {{- if $capture -}}{{len $capture}}\n{{$capture}}{{- end -}}`;
 }
 
-async function consumeMatch(report: Buffer, consume: Consume): Promise<Result<void, ScanError>> {
+function readMatch(report: Buffer): Result<Uint8Array<ArrayBuffer>, ScanError> {
   const start = report.indexOf(0x0a) + 1;
   const length = report.length - start;
   if (start === 0 || length === 0 || !report.subarray(0, start).equals(Buffer.from(`${length}\n`))) {
     return err({ kind: "extraction-refused" });
   }
   // Give the consumer its own backing store, with no report or pooled bytes on either side.
-  const secret = new Uint8Array(report.subarray(start));
-  report.fill(0);
+  return ok(new Uint8Array(report.subarray(start)));
+}
+
+async function consumeMatch(secret: Uint8Array<ArrayBuffer>, consume: Consume): Promise<Result<void, ScanError>> {
   try {
     const result = await consume(secret);
     if (result !== undefined && result.ok !== true) return err({ kind: "consume-failed" });
-    return ok(undefined);
   } catch {
     return err({ kind: "consume-failed" });
   } finally {
-    secret.fill(0);
+    if (!secret.buffer.detached) secret.fill(0);
   }
+  return secret.buffer.detached ? err({ kind: "consume-failed" }) : ok(undefined);
 }
 
 async function withReport<T>(
@@ -216,76 +224,76 @@ async function withReport<T>(
   bytes: Uint8Array,
   limits: ScanLimits,
   request: "scan" | { readonly scanDigest: string; readonly template: string },
-  read: (report: Buffer, digest: string) => Result<T, ScanError> | Promise<Result<T, ScanError>>,
+  read: (report: Buffer, digest: string) => Result<T, ScanError>,
 ): Promise<Result<T, ScanError>> {
-  if (!(bytes instanceof Uint8Array) || (request !== "scan" && bytes.byteLength === 0)) {
-    return err({ kind: "extraction-refused" });
-  }
   if (bytes.byteLength > limits.maxInputBytes) {
     return err({ kind: "input-too-large", size: bytes.byteLength, limit: limits.maxInputBytes });
   }
   // The checked bytes must also be the bytes sent to stdin, even if the caller reuses its buffer.
   const input = new Uint8Array(bytes);
   let root: string | undefined;
+  let output: Buffer | undefined;
   try {
-    const digest = createHash("sha256")
-      .update(JSON.stringify([GITLEAKS.version, RULES_TOML, limits.maxDecodeDepth]))
-      .update(input)
-      .digest("hex");
-    if (request === "scan") {
-      const depth = checkDecodeDepth(input, limits.maxDecodeDepth);
-      if (!depth.ok) return depth;
-    } else if (request.scanDigest !== digest) {
-      return err({ kind: "extraction-refused" });
-    }
-    // mkdtemp creates the folder 0700: only this user (or the superuser) can touch what is in it.
-    root = await mkdtemp(join(tmpdir(), "platform-scan-"));
-    const executable = join(root, "gitleaks");
-    // An empty working folder: no .gitleaks.toml or .gitleaksignore can be picked up from it.
-    const cwd = join(root, "work");
-    await chmod(root, 0o700);
-    await writeFile(executable, binary, { flag: "wx", mode: 0o500 });
-    await mkdir(cwd, { mode: 0o700 });
-    const template = join(root, "capture.tmpl");
-    if (request !== "scan") {
-      await writeFile(template, request.template, { flag: "wx", mode: 0o400 });
-    }
-    const report = await runEngine({
-      executable,
-      args: [
-        "stdin",
-        "--no-banner",
-        "--no-color",
-        "--log-level=fatal",
-        ...(request === "scan"
-          ? ["--redact=100", "--report-format=json"]
-          : ["--redact=0", "--report-format=template", `--report-template=${template}`]),
-        "--report-path=-",
-        "--exit-code=0",
-        // Untrusted input must not be able to exempt itself with a `gitleaks:allow` comment.
-        "--ignore-gitleaks-allow",
-        `--gitleaks-ignore-path=${cwd}`,
-        `--max-decode-depth=${limits.maxDecodeDepth}`,
-        "--max-archive-depth=0",
-      ],
-      cwd,
-      // Nothing from the caller's environment (no proxy, no home, no other config).
-      env: { GITLEAKS_CONFIG_TOML: RULES_TOML },
-      input,
-      timeoutMs: limits.timeoutMs,
-      maxOutputBytes: limits.maxReportBytes,
-    });
-    if (!report.ok) return report;
+    let digest: string;
     try {
-      return await read(report.value, digest);
+      digest = createHash("sha256")
+        .update(JSON.stringify([GITLEAKS.version, RULES_TOML, limits.maxDecodeDepth]))
+        .update(input)
+        .digest("hex");
+      if (request === "scan") {
+        const depth = checkDecodeDepth(input, limits.maxDecodeDepth);
+        if (!depth.ok) return depth;
+      } else if (request.scanDigest !== digest) {
+        return err({ kind: "extraction-refused" });
+      }
+      // mkdtemp creates the folder 0700: only this user (or the superuser) can touch what is in it.
+      root = await mkdtemp(join(tmpdir(), "platform-scan-"));
+      const executable = join(root, "gitleaks");
+      // An empty working folder: no .gitleaks.toml or .gitleaksignore can be picked up from it.
+      const cwd = join(root, "work");
+      await chmod(root, 0o700);
+      await writeFile(executable, binary, { flag: "wx", mode: 0o500 });
+      await mkdir(cwd, { mode: 0o700 });
+      const template = join(root, "capture.tmpl");
+      if (request !== "scan") {
+        await writeFile(template, request.template, { flag: "wx", mode: 0o400 });
+      }
+      const report = await runEngine({
+        executable,
+        args: [
+          "stdin",
+          "--no-banner",
+          "--no-color",
+          "--log-level=fatal",
+          ...(request === "scan"
+            ? ["--redact=100", "--report-format=json"]
+            : ["--redact=0", "--report-format=template", `--report-template=${template}`]),
+          "--report-path=-",
+          "--exit-code=0",
+          // Untrusted input must not be able to exempt itself with a `gitleaks:allow` comment.
+          "--ignore-gitleaks-allow",
+          `--gitleaks-ignore-path=${cwd}`,
+          `--max-decode-depth=${limits.maxDecodeDepth}`,
+          "--max-archive-depth=0",
+        ],
+        cwd,
+        // Nothing from the caller's environment (no proxy, no home, no other config).
+        env: { GITLEAKS_CONFIG_TOML: RULES_TOML },
+        input,
+        timeoutMs: limits.timeoutMs,
+        maxOutputBytes: limits.maxReportBytes,
+      });
+      if (!report.ok) return report;
+      output = report.value;
     } finally {
-      report.value.fill(0);
+      input.fill(0);
+      if (root !== undefined) await rm(root, { recursive: true, force: true });
     }
+    return read(output, digest);
   } catch (error) {
     return err({ kind: "workspace-failed", code: errorCode(error) });
   } finally {
-    input.fill(0);
-    if (root !== undefined) await rm(root, { recursive: true, force: true });
+    output?.fill(0);
   }
 }
 

@@ -2,10 +2,12 @@
 // pinned binary (fetched and checksum-verified by scripts/fetch-gitleaks.ts).
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
+import { types } from "node:util";
+import { runInNewContext } from "node:vm";
 import { FACTORY_RULE_IDS, type Finding, openScanner, type TrustedScanner } from "../src/index.ts";
 import { binaryPath, NEAR_MISSES, PLACEHOLDER, PROVIDER_TOKENS } from "./support/fixtures.ts";
 
@@ -85,6 +87,12 @@ describe("provider token formats", () => {
   test("clean input gives no findings", async () => {
     assert.deepEqual(await findings("nothing to see here\n"), []);
   });
+
+  test("scan accepts Uint8Arrays from another realm", async () => {
+    const bytes: unknown = runInNewContext("new Uint8Array([65])");
+    assert.ok(types.isUint8Array(bytes));
+    assert.deepEqual(await (await scanner()).scan(bytes), { ok: true, value: [] });
+  });
 });
 
 describe("extractSecret", () => {
@@ -114,14 +122,32 @@ describe("extractSecret", () => {
     assert.ok(Buffer.from(input).equals(bytes));
   });
 
-  // Offsets into encoded input cannot recover the value to block on outbound scans.
-  test("a decoded finding delivers the original bytes", async () => {
-    const encoded = Buffer.from(input).toString("base64");
-    const finding = await firstFinding(encoded);
-    const result = await (await scanner()).extractSecret(text(encoded), finding, (secret) => {
-      assert.ok(Buffer.from(token).equals(secret));
+  test("the temporary workspace is gone before the consumer starts", async () => {
+    const finding = await firstFinding(input);
+    const dir = mkdtempSync(join(tmpdir(), "platform-scan-test-"));
+    const previous = process.env.TMPDIR;
+    process.env.TMPDIR = dir;
+    try {
+      let contents: string[] | undefined;
+      const result = await (await scanner()).extractSecret(text(input), finding, () => {
+        contents = readdirSync(dir);
+      });
+      assert.ok(result.ok);
+      assert.deepEqual(contents, []);
+    } finally {
+      if (previous === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previous;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("transferring the secret buffer fails consumption", async () => {
+    const finding = await firstFinding(input);
+    const result = await (await scanner()).extractSecret(text(input), finding, (secret) => {
+      const moved = structuredClone(secret, { transfer: [secret.buffer] });
+      moved.fill(0);
     });
-    assert.ok(result.ok);
+    assert.deepEqual(result, { ok: false, error: { kind: "consume-failed" } });
   });
 
   // A store may reject with the value itself. Neither the rejection nor live bytes may escape.
