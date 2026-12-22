@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:attach:AttachInteractivePayload:1
+title: AttachInteractivePayload
+description: >-
+  Request interactive control of an audited read-only attach. Applying the command requires verified
+  action approval resolved from authenticated context.
+type: object
+additionalProperties: false
+required: [auditId]
+properties:
+  auditId: { $ref: "urn:factory:common:Id:1" }

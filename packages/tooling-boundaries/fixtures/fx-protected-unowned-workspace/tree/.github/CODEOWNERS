@@ -16,3 +16,4 @@
 /packages/testkit/src/isolation-manifest.ts @fixture-owner
 /packages/platform-db/tests/postgres.sh @fixture-owner
 /packages/platform-db/tests/postgres.ts @fixture-owner
+/packages/domain-decisions/** @fixture-owner

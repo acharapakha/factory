@@ -17,7 +17,7 @@ external:
 
 # connector-github (module)
 
-Provides GitHub App authentication, branch pushes, remote ref checks and inbound webhook verification for the code-host port.
+Provides GitHub App authentication, branch pushes, pull requests, merges, remote checks and inbound webhook verification for the code-host port.
 
 ## Boundary
 
@@ -31,6 +31,11 @@ Provides GitHub App authentication, branch pushes, remote ref checks and inbound
 - Health checks the live installation and its permissions. With a repository it also checks read access. The connector's `checkAccess(repo, permissionSet)` checks the token's repository scope and returns only its grants or a typed error.
 - `pushBranch` atomically updates a SHA-1 or SHA-256 branch with a lease. It rejects linked or alternate object stores before requesting write access. The caller supplies a stable mirror for the duration of the push.
 - `probeRef` compares the remote branch with an expected commit using read access. Callers can reconcile an uncertain push without retrying it.
+- `openPr` and `updatePr` write only a rendered text whose digest matches the approval. `openPr` adds a hidden marker with a hash of the operation ID, so a lost reply can be found again.
+- `mergePr` reads the PR, base, ancestry and checks twice before sending the merge with the expected head. A required check must succeed. Other checks can be skipped, but none can fail or be pending. An unclear reply is `ambiguous`, never a success.
+- `probePr` and `probeMerge` compare the PR or merged commit with the approval. They never report absence as final.
+- `getPr`, `getChecks`, `listPrReviews` and `listPrComments` return numeric account IDs. Who made a later edit stays unknown.
+- `verifyPocBranchProtection` reports `enforced` only for a required check without bypass and the exact guard workflow on the default branch.
 - Tests can supply `gitExec` of type `GitExec`. The executor receives the scoped environment, arguments, working directory, timeout and abort signal. It must stop on cancellation and resolve only after Git exits.
 - REST uses HTTPS except for local tests. Tests can inject the HTTP transport and clock. Errors omit upstream text and credentials.
 - `liveFacts(target)` reads fresh repository state. A known fact requires evidence for the requested repository and commit. Absence requires access proof with the same installation token.

@@ -1,0 +1,17 @@
+{
+  "value": {
+    "auditId": "audit-1",
+    "runId": "run-1",
+    "attemptId": "attempt-1",
+    "grantToken": "example_grant_token_0123456789abcd",
+    "expiresAt": "2026-01-02T03:04:05.000Z",
+    "runPhase": "idle",
+    "interactiveAllowed": true,
+    "displayCommand": "ssh -t -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no -o ProxyCommand=none -o ProxyJump=none -o BatchMode=yes -o StrictHostKeyChecking=yes -- viewer@worker.example.ts.net example_grant_token_0123456789abcd",
+    "target": {
+      "variant": "ssh_tailscale",
+      "sshUser": "viewer",
+      "tailscaleHost": "worker.example.ts.net"
+    }
+  }
+}

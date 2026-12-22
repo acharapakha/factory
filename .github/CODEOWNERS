@@ -9,6 +9,7 @@
 **/CHARTER.md @acharapakha
 /packages/tooling-boundaries/** @acharapakha
 /packages/domain-policy/** @acharapakha
+/packages/domain-decisions/** @acharapakha
 /.dependency-cruiser.cjs @acharapakha
 /biome.json @acharapakha
 /pnpm-workspace.yaml @acharapakha
