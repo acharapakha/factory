@@ -62,6 +62,9 @@ export const RULES = [
   "lease-status-state",
   "resource-status-state",
   "correction-chain",
+  "quarantine-targets",
+  "remediation-disposition",
+  "summary-run-bound",
   ...WORK_RULES,
 ] as const;
 export type RuleName = (typeof RULES)[number];
@@ -1558,6 +1561,113 @@ function fieldValues(value: unknown, field: string): [string, string][] {
   return out;
 }
 
+/** A quarantine detect request must name at least one stored target or outside copy. */
+function quarantineTargets(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    node.variant !== "detect" ||
+    typeof node.detectionId !== "string" ||
+    !Array.isArray(node.targets) ||
+    !Array.isArray(node.outsideCopies)
+  ) {
+    return [];
+  }
+  if (node.targets.length > 0 || node.outsideCopies.length > 0) return [];
+  return [
+    {
+      rule: "quarantine-targets",
+      path,
+      what: "a quarantine detect request must name at least one target or outside copy",
+    },
+  ];
+}
+
+type RemediationState =
+  | "clean"
+  | "quarantined"
+  | "contained"
+  | "rotated_verified"
+  | "tombstoned"
+  | "derived_rebuilt"
+  | "closed"
+  | "cleared_false_positive";
+
+/**
+ * Per-state compatibility table for RemediationDisposition:
+ * - rotation "verified" only in rotated_verified and its successors;
+ * - rotation "still_active" only in contained;
+ * - non-empty remaining only between detection and tombstoning (quarantined, contained, rotated_verified).
+ */
+const REMEDIATION_STATE_RULES: Readonly<
+  Record<
+    RemediationState,
+    { readonly allowVerified: boolean; readonly allowStillActive: boolean; readonly allowRemaining: boolean }
+  >
+> = {
+  clean: { allowVerified: false, allowStillActive: false, allowRemaining: false },
+  quarantined: { allowVerified: false, allowStillActive: false, allowRemaining: true },
+  contained: { allowVerified: false, allowStillActive: true, allowRemaining: true },
+  rotated_verified: { allowVerified: true, allowStillActive: false, allowRemaining: true },
+  tombstoned: { allowVerified: true, allowStillActive: false, allowRemaining: false },
+  derived_rebuilt: { allowVerified: true, allowStillActive: false, allowRemaining: false },
+  closed: { allowVerified: true, allowStillActive: false, allowRemaining: false },
+  cleared_false_positive: { allowVerified: false, allowStillActive: false, allowRemaining: false },
+};
+
+function isRemediationState(value: unknown): value is RemediationState {
+  return typeof value === "string" && Object.hasOwn(REMEDIATION_STATE_RULES, value);
+}
+
+/** RemediationDisposition must match the secret_remediation state compatibility table. */
+function remediationDisposition(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (
+    typeof node.remediationId !== "string" ||
+    !isRemediationState(node.state) ||
+    !Array.isArray(node.remaining) ||
+    !Array.isArray(node.affectedRunIds)
+  ) {
+    return [];
+  }
+  const rule = REMEDIATION_STATE_RULES[node.state];
+  const out: RuleViolation[] = [];
+  if (node.rotation === "verified" && !rule.allowVerified) {
+    out.push({
+      rule: "remediation-disposition",
+      path: `${path}/rotation`,
+      what: `rotation verified is not valid in state ${node.state}`,
+    });
+  }
+  if (node.rotation === "still_active" && !rule.allowStillActive) {
+    out.push({
+      rule: "remediation-disposition",
+      path: `${path}/rotation`,
+      what: `rotation still_active is not valid in state ${node.state}`,
+    });
+  }
+  if (node.remaining.length > 0 && !rule.allowRemaining) {
+    out.push({
+      rule: "remediation-disposition",
+      path: `${path}/remaining`,
+      what: `remaining must be empty in state ${node.state}`,
+    });
+  }
+  return out;
+}
+
+/** RecordSummaryRequest's runId must equal its outcome's runId. */
+function summaryRunBound(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  if (typeof node.runId !== "string" || !isRecord(node.outcome) || typeof node.outcome.runId !== "string") {
+    return [];
+  }
+  if (node.outcome.runId === node.runId) return [];
+  return [
+    {
+      rule: "summary-run-bound",
+      path: `${path}/outcome/runId`,
+      what: `outcome runId ${node.outcome.runId} does not match summary runId ${node.runId}`,
+    },
+  ];
+}
+
 function pointer(key: string): string {
   return key.replaceAll("~", "~0").replaceAll("/", "~1");
 }
@@ -1635,6 +1745,9 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...leaseQueuePosition(node, path),
       ...leaseStatusState(node, path),
       ...resourceStatusState(node, path),
+      ...quarantineTargets(node, path),
+      ...remediationDisposition(node, path),
+      ...summaryRunBound(node, path),
       ...workRules(node, path, context.meter),
     ]) {
       out.push(violation);

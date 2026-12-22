@@ -4,6 +4,7 @@
 import type { ErrorObject } from "ajv";
 import { validateAssessmentInput } from "../generated/validators/check-in.js";
 import { validateFence, validateLogicalTurn } from "../generated/validators/common.js";
+import { validateRecordSummaryRequest, validateRecordSummaryResult } from "../generated/validators/context.js";
 import {
   validateEffectProposal,
   validateProbeFailure,
@@ -50,6 +51,7 @@ import {
 import {
   validateDivergenceReport,
   validateIngestionDisposition,
+  validateIngestRequest,
   validateReconciliationScope,
 } from "../generated/validators/recovery.js";
 import {
@@ -88,10 +90,13 @@ import {
   validateVerifyDeploymentRequest,
 } from "../generated/validators/releases.js";
 import {
+  validateQuarantineDisposition,
   validateQuarantineRequest,
+  validateRebuildDerivedDisposition,
   validateRebuildDerivedRequest,
-  validateRemediationDisposition,
+  validateRotationVerificationDisposition,
   validateRotationVerificationRequest,
+  validateTombstoneDisposition,
   validateTombstoneRequest,
 } from "../generated/validators/remediation.js";
 import {
@@ -174,6 +179,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   "checkIn.assess.v1": {
     validateInput: (v) => checkOne(validateAssessmentInput, v),
     validateOutput: (v) => checkOne(validateAssessmentOutcome, v),
+  },
+  "context.recordSummary.v1": {
+    validateInput: (v) => checkOne(validateRecordSummaryRequest, v),
+    validateOutput: (v) => checkOne(validateRecordSummaryResult, v),
   },
   "effect.dispatch.v1": {
     validateInput: (v) => checkOne(validateStepDispatchRequest, v),
@@ -260,7 +269,7 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateOutput: (v) => checkOne(validateDivergenceReport, v),
   },
   "recovery.ingestJournal.v1": {
-    validateInput: (v) => checkOne(validateJournalRef, v),
+    validateInput: (v) => checkOne(validateIngestRequest, v),
     validateOutput: (v) => checkOne(validateIngestionDisposition, v),
   },
   "releases.assessImpact.v1": {
@@ -329,19 +338,19 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   },
   "remediation.quarantine.v1": {
     validateInput: (v) => checkOne(validateQuarantineRequest, v),
-    validateOutput: (v) => checkOne(validateRemediationDisposition, v),
+    validateOutput: (v) => checkOne(validateQuarantineDisposition, v),
   },
   "remediation.rebuildDerived.v1": {
     validateInput: (v) => checkOne(validateRebuildDerivedRequest, v),
-    validateOutput: (v) => checkOne(validateRemediationDisposition, v),
+    validateOutput: (v) => checkOne(validateRebuildDerivedDisposition, v),
   },
   "remediation.tombstone.v1": {
     validateInput: (v) => checkOne(validateTombstoneRequest, v),
-    validateOutput: (v) => checkOne(validateRemediationDisposition, v),
+    validateOutput: (v) => checkOne(validateTombstoneDisposition, v),
   },
   "remediation.verifyRotation.v1": {
     validateInput: (v) => checkOne(validateRotationVerificationRequest, v),
-    validateOutput: (v) => checkOne(validateRemediationDisposition, v),
+    validateOutput: (v) => checkOne(validateRotationVerificationDisposition, v),
   },
   "scheduling.admit.v1": {
     validateInput: (v) => checkOne(validateAdmissionRequest, v),
