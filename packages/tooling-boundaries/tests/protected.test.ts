@@ -52,7 +52,7 @@ test("C10 fails when an owner-less line follows a protected line", () => {
     writeFileSync(path, `${readFileSync(path, "utf8")}/packages/\n`);
     const run = boundaries("check", "--only", "C10", "--root", dir);
     assert.equal(run.status, 1, run.stdout);
-    assert.match(run.stdout, /^C10 protected-glob-unowned \.github\/CODEOWNERS: line 9 "\/packages\/" has no owner/m);
+    assert.match(run.stdout, /^C10 protected-glob-unowned \.github\/CODEOWNERS: line 13 "\/packages\/" has no owner/m);
   });
 });
 

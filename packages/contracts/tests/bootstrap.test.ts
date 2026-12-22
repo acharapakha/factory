@@ -136,7 +136,13 @@ function withCopy(body: (dir: string) => void): void {
   try {
     cpSync(join(PACKAGE, "schemas", "bootstrap"), join(dir, "schemas", "bootstrap"), { recursive: true });
     cpSync(join(PACKAGE, "published", "bootstrap"), join(dir, "published", "bootstrap"), { recursive: true });
-    for (const file of ["package.json", "src/formats.ts", "scripts/generate.ts", "scripts/schemas.ts"]) {
+    for (const file of [
+      "package.json",
+      "src/formats.ts",
+      "scripts/generate.ts",
+      "scripts/schemas.ts",
+      "scripts/vocabulary.ts",
+    ]) {
       cpSync(join(PACKAGE, file), join(dir, file));
     }
     body(dir);
@@ -170,7 +176,7 @@ test("the frozen check accepts a new code and changed documentation", () => {
 // it is made: in the schema at any depth (a changed or added field, also one named description, a
 // removed code, a new code outside the code pattern, a reference into a family that moves on its own, a
 // shape gone or new), in the baseline edited along with it or deleted with it, or in the code that
-// turns the text into a validator (format predicates, generator, Ajv version), which the text does not show.
+// turns the text into a validator (format predicates, generator, format and annotation lists, Ajv version), which the text does not show.
 test("the frozen check rejects any other change to the bootstrap family, at each place it can be made", () => {
   const schema = (name: string): string => `schemas/bootstrap/${name}.schema.yaml`;
   const cases: [string, (dir: string) => void, [string, ...string[]]][] = [
@@ -267,6 +273,11 @@ test("the frozen check rejects any other change to the bootstrap family, at each
       (d) =>
         replaceIn(join(d, "scripts", "generate.ts"), "export function expand(", "// changed\nexport function expand("),
       ["scripts/generate.ts"],
+    ],
+    [
+      "format list changed",
+      (d) => replaceIn(join(d, "scripts", "vocabulary.ts"), '"uri", "uuid"]', '"uri", "uuid", "email"]'),
+      ["scripts/vocabulary.ts"],
     ],
     [
       "validator library changed",

@@ -20,10 +20,11 @@ import { _, Ajv2020 } from "ajv/dist/2020.js";
 import standaloneModule from "ajv/dist/standalone/index.js";
 import { compile } from "json-schema-to-typescript";
 import type { Finding } from "./checks.ts";
-import { ANNOTATIONS, FORMATS, isTemplate, lintSchemas } from "./profile.ts";
+import { isTemplate, lintSchemas } from "./profile.ts";
 import { type Authored, isObject, type JsonObject, loadSchemas, mapSchema, parseId } from "./schemas.ts";
 import { loadSettings, settingsBlocked } from "./settings.ts";
 import { KEYS_FILE, settingsIds } from "./settings-ids.ts";
+import { ANNOTATIONS, FORMATS } from "./vocabulary.ts";
 
 // Ajv's standalone module is CommonJS: its module.exports is the function, and `.default` points at it too.
 const standalone = standaloneModule.default;
