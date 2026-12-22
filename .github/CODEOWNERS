@@ -1,6 +1,7 @@
 # Protected paths (C10, spec §10.6): a change here loosens or redefines a boundary, so it
 # needs the owner's review. Each protected glob keeps a line of its own: `pnpm run
 # boundaries` fails if one is missing or loses its owner. Add other owners above these lines.
+**/CHARTER.md @acharapakha
 /packages/tooling-boundaries/** @acharapakha
 /.dependency-cruiser.cjs @acharapakha
 /biome.json @acharapakha
