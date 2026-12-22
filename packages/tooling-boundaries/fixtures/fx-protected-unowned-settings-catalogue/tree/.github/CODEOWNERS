@@ -8,3 +8,4 @@
 /evals/** @fixture-owner
 /packages/contracts/published/** @fixture-owner
 /packages/contracts/scripts/frozen.ts @fixture-owner
+/scripts/public-text.ts @fixture-owner

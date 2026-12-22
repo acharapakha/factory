@@ -8,3 +8,4 @@
 /evals/** @fixture-owner
 /packages/contracts/scripts/frozen.ts @fixture-owner
 /packages/contracts/settings/keys.yaml @fixture-owner
+/scripts/public-text.ts @fixture-owner
