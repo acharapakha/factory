@@ -1,5 +1,5 @@
 ---
-id: ADR-0045
+id: ADR-0038
 feature: work-context
 version: 1
 status: accepted
@@ -11,7 +11,7 @@ related: [ADR-0001, ADR-0010, ADR-0012, ADR-0018, ADR-0032, ADR-0035]
 knowledge_links: []
 ---
 
-# ADR-0045: Depth-tiered work-context briefings with bounded inline evidence, rolling run summaries, and owner-protected omissions
+# ADR-0038: Depth-tiered work-context briefings with bounded inline evidence, rolling run summaries, and owner-protected omissions
 
 Source: ledger design, 2026-12.
 
