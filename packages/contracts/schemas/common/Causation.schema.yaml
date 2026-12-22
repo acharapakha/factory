@@ -1,0 +1,43 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:Causation:1
+title: Causation
+description: >-
+  What caused a record: exactly one primary cause, or the root marker for ingress. Supporting observations
+  are referenced separately.
+type: object
+discriminator: { propertyName: variant }
+oneOf:
+  - type: object
+    additionalProperties: false
+    required: [variant, commandId, correlationId]
+    properties:
+      variant: { const: command }
+      commandId: { $ref: "urn:factory:common:CommandId:1" }
+      correlationId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, eventId, correlationId]
+    properties:
+      variant: { const: event }
+      eventId: { $ref: "urn:factory:common:Id:1" }
+      correlationId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, requestId, correlationId]
+    properties:
+      variant: { const: request }
+      requestId: { $ref: "urn:factory:common:Id:1" }
+      correlationId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, operationId, correlationId]
+    properties:
+      variant: { const: operation }
+      operationId: { $ref: "urn:factory:common:Id:1" }
+      correlationId: { $ref: "urn:factory:common:Id:1" }
+  - type: object
+    additionalProperties: false
+    required: [variant, correlationId]
+    properties:
+      variant: { const: root }
+      correlationId: { $ref: "urn:factory:common:Id:1" }

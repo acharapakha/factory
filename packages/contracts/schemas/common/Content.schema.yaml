@@ -1,0 +1,30 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:Content:1
+title: Content
+description: >-
+  The envelope of every contract that carries content: the value inline or by reference, with its labels,
+  provenance and disclosure scope. A template: a field uses it as x-factory-generic { of: Content, arg: <id> }.
+type: object
+additionalProperties: false
+required: [value, labels, provenanceRef, disclosureScopeRef]
+properties:
+  value:
+    type: object
+    discriminator: { propertyName: variant }
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant, data]
+        properties:
+          variant: { const: inline }
+          data: { x-factory-param: true }
+      - type: object
+        additionalProperties: false
+        required: [variant, ref]
+        properties:
+          variant: { const: ref }
+          ref: { $ref: "urn:factory:common:Ref:1" }
+  labels: { $ref: "urn:factory:common:Labels:1" }
+  provenanceRef: { $ref: "urn:factory:common:Id:1" }
+  disclosureScopeRef: { $ref: "urn:factory:common:Id:1" }
+  released: { $ref: "urn:factory:common:Id:1" }

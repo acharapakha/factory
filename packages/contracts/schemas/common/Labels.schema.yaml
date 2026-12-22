@@ -1,0 +1,24 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:Labels:1
+title: Labels
+description: >-
+  Integrity and confidentiality labels with their sources. A set label names at least one source
+  (rules sensitive-sources and untrusted-sources in src/rules.ts). No operation clears a label.
+type: object
+additionalProperties: false
+required: [untrusted, sensitive, uSources, sSources]
+properties:
+  untrusted: { type: boolean }
+  sensitive: { type: boolean }
+  uSources:
+    description: Provenance references that made the content untrusted.
+    type: array
+    items: { $ref: "urn:factory:common:Id:1" }
+    uniqueItems: true
+    x-factory-set: true
+  sSources:
+    description: Sensitive-source references that made the content sensitive.
+    type: array
+    items: { $ref: "urn:factory:common:Id:1" }
+    uniqueItems: true
+    x-factory-set: true

@@ -1,0 +1,10 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:RequestIdentity:1
+title: RequestIdentity
+description: The identity of a request a turn publishes; the gateway allocates the slot and persists it before acknowledging.
+type: object
+additionalProperties: false
+required: [logicalTurn, publicationSlot]
+properties:
+  logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
+  publicationSlot: { type: integer, minimum: 0, maximum: 9007199254740991 }

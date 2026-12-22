@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:ActorRef:1
+title: ActorRef
+description: >-
+  Who acted, derived from the authenticated context and never supplied by the caller. Delegation records
+  the originating principal (onBehalfOf) and the intermediary (via) separately.
+type: object
+additionalProperties: false
+required: [instanceId, actorId, kind]
+properties:
+  instanceId: { $ref: "urn:factory:common:Id:1" }
+  actorId: { $ref: "urn:factory:common:Id:1" }
+  kind: { type: string, enum: [human, client, run, connector, service, instance] }
+  onBehalfOf: { $ref: "urn:factory:common:Id:1" }
+  via: { $ref: "urn:factory:common:Id:1" }

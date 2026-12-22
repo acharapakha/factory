@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:Digest:1
+title: Digest
+description: >-
+  A SHA-256 digest: "sha256:" and 64 lowercase hex digits, over the RFC 8785 canonical JSON of a value or
+  over raw bytes. A field that holds one says which with x-factory-digest.
+type: string
+pattern: ^sha256:[0-9a-f]{64}$

@@ -1,0 +1,11 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:Fence:1
+title: Fence
+description: An attempt fence. A mutation under a fence that is not the current one is rejected with attempt_superseded.
+type: object
+additionalProperties: false
+required: [runId, attemptId, generation]
+properties:
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  attemptId: { $ref: "urn:factory:common:AttemptId:1" }
+  generation: { type: integer, minimum: 0, maximum: 9007199254740991 }

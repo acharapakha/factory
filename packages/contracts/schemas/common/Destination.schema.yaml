@@ -1,0 +1,19 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:common:Destination:1
+title: Destination
+description: >-
+  The resolved destination of a content-moving operation, as its receipt records it. The reach is a closed
+  set; unknown consequences fail closed, and no client-supplied value classifies a target as safe.
+type: object
+additionalProperties: false
+required: [effectClass, targetRef, audience, reach, shipping, triggersExecutor, factsRevision, checkedAt]
+properties:
+  effectClass: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+  connectorInstanceId: { $ref: "urn:factory:common:Id:1" }
+  targetRef: { $ref: "urn:factory:common:Id:1" }
+  audience: { $ref: "urn:factory:common:Id:1" }
+  reach: { type: string, enum: [local, project_inert, project_active, outside] }
+  shipping: { type: boolean }
+  triggersExecutor: { type: string, enum: ["yes", "no", unknown] }
+  factsRevision: { $ref: "urn:factory:common:Id:1" }
+  checkedAt: { $ref: "urn:factory:common:Instant:1" }
