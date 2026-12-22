@@ -1,5 +1,6 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { parseDocument } from "yaml";
 import { type CharterFrontMatter, contractId, isProvisional, validCharters } from "./charter.ts";
 import type { Finding, Rule } from "./checks.ts";
@@ -144,26 +145,29 @@ function readJson(root: string, file: string): unknown {
   }
 }
 
-function catalogue(root: string, file: string): Map<string, Declaration> {
+function catalogue(root: string, file: string): { declarations: Map<string, Declaration>; pending: string[] } {
   const data = readJson(root, file);
   if (typeof data !== "object" || data === null || Reflect.get(data, "version") !== 1)
     throw new Unreadable(file, "is not a version 1 catalogue");
+  const pending: unknown = Reflect.get(data, "pending");
+  if (!isStrings(pending) || pending.some((name) => !CONTRACT.test(`${name}.v1`) || CONTRACT.test(name)))
+    throw new Unreadable(file, "has no valid list of pending Temporal names");
   const entries: unknown = Reflect.get(data, "declarations");
   if (!Array.isArray(entries) || entries.length === 0) throw new Unreadable(file, "holds no declarations");
   const declarations = new Map<string, Declaration>();
   for (const entry of entries) {
     const declaration = readDeclaration(entry, file);
     if (declarations.has(declaration.id)) throw new Unreadable(file, `declares ${declaration.id} again`);
+    if (pending.includes(declaration.id.replace(/\.v\d+$/, "")))
+      throw new Unreadable(file, `declares ${declaration.id} while its name is pending`);
     declarations.set(declaration.id, declaration);
   }
-  return declarations;
+  return { declarations, pending };
 }
 
 /** The declarations of the contracts unit, by id. A folder that exists but holds none is unreadable. */
-function readDeclarations(root: string, contracts: Unit | undefined): Map<string, Declaration> {
+function readDeclarations(root: string, contracts: Unit): Map<string, Declaration> {
   const declarations = new Map<string, Declaration>();
-  if (contracts === undefined) return declarations;
-  // Source-only workspaces exercise declaration layout before a catalogue is published.
   const dir = `${contracts.dir}/${TEMPORAL_DIR}`;
   if (lstatSync(join(root, dir), { throwIfNoEntry: false }) === undefined) return declarations;
   for (const file of filesUnder(root, dir)) {
@@ -220,16 +224,13 @@ const MAX_DEPTH = 16;
 /** The scalar types of JSON Schema. */
 const SCALARS: ReadonlySet<string> = new Set(["string", "number", "integer", "boolean", "null"]);
 /** Keys of a closed object. */
-const OBJECT_KEYS = new Set(["type", "additionalProperties", "properties", "required"]);
+const OBJECT_KEYS = new Set(["type", "additionalProperties", "properties", "required", "allOf"]);
 /** Keys that change what a schema accepts in ways C6 does not follow. */
 const UNREAD = [
-  "allOf",
   "not",
   "if",
   "then",
   "else",
-  "patternProperties",
-  "propertyNames",
   "dependencies",
   "dependentSchemas",
   "unevaluatedProperties",
@@ -268,16 +269,35 @@ function openness(
   if (typeof schema !== "object" || schema === null || Array.isArray(schema)) return "accepts any value";
   const get = (key: string): unknown => Reflect.get(schema, key);
   const keys = Object.keys(schema).filter((key) => !isAnnotation(key));
+  // These constraints only narrow a shape. Follow the closed base even when a write
+  // command adds proof requirements or a layer limits the keys of a referenced patch.
+  const ref = get("$ref");
+  const map = get("x-factory-map");
+  const names = get("propertyNames");
+  const patterns = get("patternProperties");
+  if (
+    get("allOf") !== undefined &&
+    (get("type") !== "object" || get("additionalProperties") !== false || !Array.isArray(get("allOf")))
+  )
+    return "uses allOf without a closed object";
+  if (patterns !== undefined && map === undefined) return "uses patternProperties outside a declared map";
   const unread = keys.filter((key) => UNREAD.includes(key));
   if (unread.length > 0) return `uses ${unread.join(", ")}, which C6 cannot read`;
-  const ref = get("$ref");
   if (ref !== undefined) {
-    if (typeof ref !== "string" || keys.length !== 1) return "has a $ref beside other keys, which C6 cannot read";
+    const restrictedKeys =
+      get("type") === "object" &&
+      typeof names === "object" &&
+      names !== null &&
+      isStrings(Reflect.get(names, "enum")) &&
+      keys.every((key) => ["$ref", "type", "propertyNames"].includes(key));
+    if (typeof ref !== "string" || (keys.length !== 1 && !restrictedKeys))
+      return "has a $ref beside other keys, which C6 cannot read";
     const target = schemas.get(ref);
     return target === undefined
       ? `refers to ${ref}, which no schema declares`
       : openness(target, schemas, depth + 1, root);
   }
+  if (names !== undefined) return "uses propertyNames without a referenced object";
   for (const union of ["oneOf", "anyOf"]) {
     const branches = get(union);
     if (branches === undefined) continue;
@@ -291,15 +311,27 @@ function openness(
     return undefined;
   }
   const types = schemaTypes(schema);
-  const map = get("x-factory-map");
   if (map !== undefined) {
     if (root) return "is a map, a generic envelope";
     if (types === undefined || types.length !== 1 || types[0] !== "object") return "is a map without type: object";
-    if (keys.some((key) => !["type", "x-factory-map", "additionalProperties"].includes(key)))
-      return "is a map with keys beside type, x-factory-map and additionalProperties, which C6 cannot read";
-    if (typeof map !== "object" || map === null || typeof Reflect.get(map, "key") !== "string")
-      return "is a map without a declared key";
-    const values = openness(get("additionalProperties"), schemas, depth + 1, false);
+    if (keys.some((key) => !["type", "x-factory-map", "additionalProperties", "patternProperties"].includes(key)))
+      return "is a map with unsupported sibling keys";
+    const key: unknown = typeof map === "object" && map !== null ? Reflect.get(map, "key") : undefined;
+    if (typeof key !== "string") return "is a map without a declared key";
+    let value = get("additionalProperties");
+    if (patterns !== undefined) {
+      if (
+        value !== false ||
+        typeof patterns !== "object" ||
+        patterns === null ||
+        Array.isArray(patterns) ||
+        Object.keys(patterns).length !== 1 ||
+        !Object.hasOwn(patterns, key)
+      )
+        return "is a map without exactly one matching key pattern and additionalProperties: false";
+      value = Reflect.get(patterns, key);
+    }
+    const values = openness(value, schemas, depth + 1, false);
     return values === undefined ? undefined : `is a map whose values ${values}`;
   }
   if (types?.includes("object") === true || "properties" in schema || "additionalProperties" in schema) {
@@ -378,15 +410,6 @@ function zone<T>(value: T | "none" | undefined): T | undefined {
 /** The workflow types a charter's zone defines. */
 const typesOf = (charter: CharterFrontMatter): readonly string[] => zone(charter.workflow)?.types ?? [];
 
-const PENDING = [
-  "lease.granted",
-  "pipeline.projectStatus",
-  "recovery.rebuildProjection",
-  "releases.selfTest",
-  "session.probe",
-  "usage.recordSpend",
-];
-
 export interface Conformance {
   readonly features: readonly { readonly name: string; readonly rules: readonly Rule[] }[];
   readonly pending: readonly string[];
@@ -406,20 +429,32 @@ export function checkContracts(
   const charters = validCharters(root, units);
   const contracts = units.find((unit) => unit.placement.ok && unit.placement.kind === "contracts");
   let declarations: Map<string, Declaration>;
-  let published = false;
-  let schemas: Map<string, unknown> = new Map();
+  let pending: readonly string[] | undefined;
+  let schemas: Map<string, unknown>;
   try {
-    if (contracts !== undefined && lstatSync(join(root, contracts.dir, "documents"), { throwIfNoEntry: false })) {
-      const documents = `${contracts.dir}/documents`;
-      refuseLink(root, documents);
-      declarations = catalogue(root, `${documents}/catalogue.json`);
-      published = true;
-    } else {
-      if (contracts !== undefined && lstatSync(join(root, contracts.dir, "scripts"), { throwIfNoEntry: false }))
-        throw new Unreadable(`${contracts.dir}/documents`, "is missing the Temporal catalogue");
+    if (contracts === undefined) throw new Unreadable("packages/contracts", "is missing the contracts unit");
+    const documents = `${contracts.dir}/documents`;
+    const stat = lstatSync(join(root, documents), { throwIfNoEntry: false });
+    if (
+      stat === undefined &&
+      contracts.manifest.name === "@fixture/contracts" &&
+      contracts.manifest.sourceOnlyFixture
+    ) {
       declarations = readDeclarations(root, contracts);
+    } else {
+      if (!stat?.isDirectory()) throw new Unreadable(documents, "is missing or not a real directory");
+      const file = `${documents}/catalogue.json`;
+      ({ declarations, pending } = catalogue(root, file));
+      // Compare just the fields C6 uses when the source is available. Contracts checks full freshness.
+      const source = readDeclarations(root, contracts);
+      if (
+        source.size > 0 &&
+        (source.size !== declarations.size ||
+          [...source].some(([id, entry]) => !isDeepStrictEqual({ ...entry, file }, declarations.get(id))))
+      )
+        throw new Unreadable(file, "is stale against the Temporal declarations");
     }
-    if (contracts !== undefined && declarations.size > 0) schemas = readSchemas(root, contracts);
+    schemas = readSchemas(root, contracts);
   } catch (error) {
     if (!(error instanceof Unreadable)) throw error;
     add("contracts-unreadable", error.file, `${error.message}, so C6 cannot check the contracts. Fix it`);
@@ -441,6 +476,7 @@ export function checkContracts(
         "contracts-unreadable",
         `${feature.unit.dir}/CHARTER.md`,
         `${feature.name} and ${holder.name} both name the family ${feature.family}, so C6 cannot tell their callers apart. Rename one`,
+        [`${feature.unit.dir}/CHARTER.md`, `${holder.unit.dir}/CHARTER.md`],
       );
   }
   const byName = new Map(features.map((f) => [f.name, f] as const));
@@ -606,7 +642,7 @@ export function checkContracts(
         partyFiles(declaration.owner),
       );
   }
-  if (!published) return { findings };
+  if (pending === undefined) return { findings };
   return {
     findings,
     conformance: {
@@ -614,7 +650,7 @@ export function checkContracts(
         name,
         rules: [...(failures.get(`${unit.dir}/CHARTER.md`) ?? [])].sort(),
       })),
-      pending: PENDING.filter((name) => ![...declarations.keys()].some((id) => id.replace(/\.v\d+$/, "") === name)),
+      pending,
     },
   };
 }

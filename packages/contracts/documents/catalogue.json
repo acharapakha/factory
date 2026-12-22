@@ -3101,6 +3101,14 @@
       "version": "1.0.0"
     }
   ],
+  "pending": [
+    "lease.granted",
+    "pipeline.projectStatus",
+    "recovery.rebuildProjection",
+    "releases.selfTest",
+    "session.probe",
+    "usage.recordSpend"
+  ],
   "events": [
     {
       "type": "factory.settings.snapshot_activated.v1",
