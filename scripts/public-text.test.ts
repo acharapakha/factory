@@ -1,0 +1,99 @@
+// Black-box tests of the public-text check: `scan` over a text, and the CLI as CI runs it
+// over a git repo. Leak samples are assembled at run time (the section sign as an escape,
+// IDs joined from parts), so this file passes its own check.
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { type Rule, scan } from "./public-text.ts";
+
+const CLI = join(import.meta.dirname, "public-text.ts");
+const SS = "\u00a7";
+const id = (prefix: string, rest: string): string => `${prefix}-${rest}`;
+
+// Why: each private-reference form must fail the check, or agents keep adding that form
+// to the public repo unseen; the rule name tells the author which form they wrote.
+test("each private-reference form is caught, with its rule and line", () => {
+  const cases: readonly (readonly [string, Rule])[] = [
+    [`checked here (${SS}7)`, "section-sign"],
+    [`see ${SS} 10.2`, "section-sign"],
+    [`the generator (spec ${SS}8.3)`, "spec-section"],
+    [`an extra mount (A8 ${SS}3.5)`, "design-doc"],
+    [`sandbox images (P04 ${SS}7)`, "design-doc"],
+    [`the done-when of ${id("P03", "T04")}`, "spec-ticket"],
+    [`never inherited (${id("SR", "01")})`, "review-id"],
+    [`setuid (${id("AG", "25")})`, "review-id"],
+    [id("SF", "3"), "review-id"],
+    [id("DQ", "12"), "review-id"],
+    [id("G", "7"), "review-id"],
+    [id("D", "40"), "review-id"],
+  ];
+  for (const [text, rule] of cases) {
+    const findings = scan(`clean first line\n${text}\n`);
+    assert.equal(findings.length, 1, text);
+    assert.equal(findings[0]?.rule, rule, text);
+    assert.equal(findings[0]?.line, 2, text);
+  }
+});
+
+// Why: public citations and our own public IDs must pass, or the check blocks honest text
+// and gets switched off.
+test("public standards, Linear tickets and ADR numbers pass", () => {
+  const text = [
+    `the same for every occurrence (RFC 9457 ${SS}3.1.3)`,
+    `reserved (429, RFC 6585 ${SS}4)`,
+    "Contracts: releases (ACH-51)",
+    "decided in ADR-0002",
+    "UTF-8, ES2024, sha-256",
+  ].join("\n");
+  assert.deepEqual(scan(text), []);
+});
+
+function git(dir: string, ...args: string[]): void {
+  const run = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+}
+
+function check(dir: string): { status: number | null; stdout: string } {
+  const run = spawnSync(process.execPath, [CLI], { cwd: dir, encoding: "utf8" });
+  return { status: run.status, stdout: run.stdout + run.stderr };
+}
+
+function withRepo(body: (dir: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "public-text-test-"));
+  try {
+    git(dir, "init", "-q");
+    body(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Why: CI runs the CLI over the checkout. It must fail on a tracked leak and name its
+// file and line, and skip what is not public text: untracked files and binaries.
+test("the CLI fails on a tracked leak, naming file:line, and skips untracked and binary files", () => {
+  withRepo((dir) => {
+    writeFileSync(join(dir, "clean.md"), "nothing private\n");
+    writeFileSync(join(dir, "leak.ts"), `// ok\n// the images (P04 ${SS}7)\n`);
+    writeFileSync(join(dir, "blob.bin"), Buffer.from(`\0${id("SR", "01")}`));
+    writeFileSync(join(dir, "draft.md"), id("SR", "02"));
+    git(dir, "add", "clean.md", "leak.ts", "blob.bin");
+    const run = check(dir);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(run.stdout, /^leak\.ts:2: design-doc: /m);
+    assert.doesNotMatch(run.stdout, /blob\.bin|draft\.md|clean\.md/);
+  });
+});
+
+// Why: a clean tree must pass, or the lint job fails on every PR.
+test("the CLI passes a clean tree", () => {
+  withRepo((dir) => {
+    writeFileSync(join(dir, "clean.md"), "RFC 9457 \u00a73.1.3, ACH-51\n");
+    git(dir, "add", "clean.md");
+    const run = check(dir);
+    assert.equal(run.status, 0, run.stdout);
+  });
+});
