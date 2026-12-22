@@ -1,0 +1,8 @@
+{
+  "value": {
+    "stepId": "hs-1",
+    "scope": { "projectId": "proj-1" },
+    "assignee": { "kind": "human", "actorId": "owner-1", "instanceId": "inst-1" }
+  },
+  "rejectedBy": "schema"
+}

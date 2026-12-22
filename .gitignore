@@ -22,6 +22,7 @@ worktrees/
 
 # --- Local runtime data (databases, brokers, artifacts) ---
 .data/
+deploy/local/.runtime/
 data/local/
 *.sqlite
 *.sqlite3

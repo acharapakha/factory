@@ -1,0 +1,11 @@
+{
+  "rejectedBy": "gate-scope",
+  "value": {
+    "gateKind": "ship",
+    "scope": {
+      "projectId": "proj-1",
+      "itemId": "item-1"
+    },
+    "operationKey": "op-1"
+  }
+}
