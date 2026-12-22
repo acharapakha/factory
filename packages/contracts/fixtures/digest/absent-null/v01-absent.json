@@ -1,0 +1,12 @@
+{
+  "vector": "v01-absent",
+  "description": "An optional field left out",
+  "function": "digest",
+  "input": {
+    "id": "x-1"
+  },
+  "expect": {
+    "canonical": "{\"id\":\"x-1\"}",
+    "digest": "sha256:4845fa238c474d20e7c2c55b252bb411d465148527fb2f3ee20cac4ad7b1652f"
+  }
+}

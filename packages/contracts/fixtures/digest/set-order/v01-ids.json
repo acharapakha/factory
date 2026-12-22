@@ -1,0 +1,10 @@
+{
+  "vector": "v01-ids",
+  "description": "An ID set in source order",
+  "function": "sortSet+digest",
+  "input": ["delivery-3", "delivery-1", "delivery-2"],
+  "expect": {
+    "canonical": "[\"delivery-1\",\"delivery-2\",\"delivery-3\"]",
+    "digest": "sha256:e4a021f96d39a3963f778bbe21f293f16d01fb743bc19b25d5d70c7c2bf98dc7"
+  }
+}

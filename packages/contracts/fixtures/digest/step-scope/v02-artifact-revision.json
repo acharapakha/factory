@@ -1,0 +1,34 @@
+{
+  "vector": "v02-artifact-revision",
+  "description": "v01 plus artifactRevision: the key is present, so the digest differs from v01",
+  "function": "stepScopeDigest",
+  "input": {
+    "operationKey": "op-0001",
+    "stepId": "merge",
+    "action": "vcs.pull_request.merge",
+    "targetRef": {
+      "system": "vcs",
+      "object": "example-org/example-repo#42"
+    },
+    "audience": "sha256:61ce62d8048af5878063323f3d0c278ee88908a7b25248eeedb31f1f9fd5913d",
+    "finalRepresentationDigest": "sha256:dedd592a2b5f571a8c6ce0b5e2c9e0309151f9b57439b52da7ae2cd86340b29e",
+    "evidenceDigest": "sha256:ed8b930cb9a2b84cd723eb6a9bd131daf3a15c5d5fdc05f46e37d3900b251eb0",
+    "conditions": [
+      {
+        "variant": "ci_green",
+        "parameters": {
+          "head": "0123456789abcdef0123456789abcdef01234567"
+        }
+      },
+      {
+        "variant": "approver_is_not_author"
+      }
+    ],
+    "maximumInvocations": 1,
+    "artifactRevision": "rev-2"
+  },
+  "expect": {
+    "canonical": "{\"action\":\"vcs.pull_request.merge\",\"artifactRevision\":\"rev-2\",\"audience\":\"sha256:61ce62d8048af5878063323f3d0c278ee88908a7b25248eeedb31f1f9fd5913d\",\"conditions\":[{\"parameters\":{\"head\":\"0123456789abcdef0123456789abcdef01234567\"},\"variant\":\"ci_green\"},{\"variant\":\"approver_is_not_author\"}],\"evidenceDigest\":\"sha256:ed8b930cb9a2b84cd723eb6a9bd131daf3a15c5d5fdc05f46e37d3900b251eb0\",\"finalRepresentationDigest\":\"sha256:dedd592a2b5f571a8c6ce0b5e2c9e0309151f9b57439b52da7ae2cd86340b29e\",\"maximumInvocations\":1,\"operationKey\":\"op-0001\",\"stepId\":\"merge\",\"targetRef\":{\"object\":\"example-org/example-repo#42\",\"system\":\"vcs\"}}",
+    "digest": "sha256:89603edbc44a171a68a8c46e0a78b3cab6622439310c9a02994adfc5c4e9b05a"
+  }
+}
