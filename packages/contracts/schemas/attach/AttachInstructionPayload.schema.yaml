@@ -1,0 +1,10 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:attach:AttachInstructionPayload:1
+title: AttachInstructionPayload
+description: A verbatim owner instruction for a run under interactive attach control.
+type: object
+additionalProperties: false
+required: [auditId, text]
+properties:
+  auditId: { $ref: "urn:factory:common:Id:1" }
+  text: { type: string, minLength: 1, pattern: '^[^\u0000]+$' }

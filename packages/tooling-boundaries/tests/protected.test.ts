@@ -53,7 +53,7 @@ test("C10 fails when an owner-less line follows a protected line", () => {
     writeFileSync(path, `${readFileSync(path, "utf8")}/packages/\n`);
     const run = boundaries("check", "--only", "C10", "--root", dir);
     assert.equal(run.status, 1, run.stdout);
-    assert.match(run.stdout, /^C10 protected-glob-unowned \.github\/CODEOWNERS: line 17 "\/packages\/" has no owner/m);
+    assert.match(run.stdout, /^C10 protected-glob-unowned \.github\/CODEOWNERS: line 18 "\/packages\/" has no owner/m);
   });
 });
 
@@ -114,7 +114,7 @@ test("C10 accepts @user, @org/team and email owners and rejects bare @ or malfor
     writeFileSync(path, `${base}/packages/ @\n`);
     const run = boundaries("check", "--only", "C10", "--root", dir);
     assert.equal(run.status, 1, run.stdout);
-    assert.match(run.stdout, /^C10 protected-glob-unowned \.github\/CODEOWNERS: line 17 "\/packages\/"/m);
+    assert.match(run.stdout, /^C10 protected-glob-unowned \.github\/CODEOWNERS: line 18 "\/packages\/"/m);
   });
 });
 
@@ -134,6 +134,7 @@ test("protected lists the changed protected paths and the generated diff, and no
     write(dir, "packages/domain-alpha/CHARTER.md", "changed\n");
     write(dir, "packages/domain-alpha/src/index.ts", "export {};\n");
     write(dir, "packages/domain-policy/src/index.ts", "export {};\n");
+    write(dir, "packages/domain-decisions/src/index.ts", "export {};\n");
     write(dir, "packages/pack-core/pack.yaml", "schemaVersion: 1\n");
     write(dir, "packages/contracts/src/rules-pack.ts", "export {};\n");
     // CODEOWNERS' ** crosses dot-folders, so the summary must too.
@@ -147,6 +148,7 @@ test("protected lists the changed protected paths and the generated diff, and no
     assert.match(run.stdout, /^packages\/tooling-boundaries\/pending\.yaml$/m);
     assert.match(run.stdout, /^packages\/domain-alpha\/CHARTER\.md$/m);
     assert.match(run.stdout, /^packages\/domain-policy\/src\/index\.ts$/m);
+    assert.match(run.stdout, /^packages\/domain-decisions\/src\/index\.ts$/m);
     assert.match(run.stdout, /^packages\/pack-core\/pack\.yaml$/m);
     assert.match(run.stdout, /^packages\/contracts\/src\/rules-pack\.ts$/m);
     assert.match(run.stdout, /^packages\/tooling-boundaries\/generated\/biome\.purity\.json$/m);
