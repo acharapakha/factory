@@ -1,0 +1,27 @@
+{
+  "value": {
+    "type": "urn:factory:problem:quarantined",
+    "title": "Quarantined",
+    "status": 403,
+    "code": "quarantined",
+    "retryable": false,
+    "correlationId": "corr-11",
+    "message": {
+      "value": {
+        "variant": "ref",
+        "ref": {
+          "projectId": "proj-1",
+          "kind": "artifact",
+          "id": "art-1",
+          "schemaId": "urn:factory:common:Text:1",
+          "labels": { "untrusted": false, "sensitive": true, "uSources": [], "sSources": ["src-1"] },
+          "provenanceRef": "prov-1"
+        }
+      },
+      "labels": { "untrusted": false, "sensitive": false, "uSources": [], "sSources": [] },
+      "provenanceRef": "prov-1",
+      "disclosureScopeRef": "ds-1"
+    }
+  },
+  "rejectedBy": "content-labels-retained"
+}

@@ -1,0 +1,193 @@
+{
+  "BootstrapProblem": {
+    "accept": [
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "Unauthenticated",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:client_too_old",
+        "title": "Client too old",
+        "status": 410,
+        "code": "client_too_old",
+        "retryable": false,
+        "correlationId": "corr-2",
+        "requestedMajor": 1,
+        "minimumSupportedMajor": 2,
+        "currentMajor": 3,
+        "family": "public",
+        "upgradeHint": "Upgrade the client."
+      },
+      {
+        "type": "urn:factory:problem:unsupported_version",
+        "title": "Unsupported version",
+        "status": 400,
+        "code": "unsupported_version",
+        "retryable": false,
+        "correlationId": "corr-3",
+        "requestedMajor": 9,
+        "currentMajor": 3
+      },
+      {
+        "type": "urn:factory:problem:invalid_request",
+        "title": "Invalid request",
+        "status": 400,
+        "code": "invalid_request",
+        "retryable": false,
+        "correlationId": "corr-4"
+      },
+      {
+        "type": "urn:factory:problem:access_denied",
+        "title": "Access denied",
+        "status": 404,
+        "code": "access_denied",
+        "retryable": false,
+        "correlationId": "corr-5"
+      },
+      {
+        "type": "urn:factory:problem:rate_limited",
+        "title": "Rate limited",
+        "status": 429,
+        "code": "rate_limited",
+        "retryable": true,
+        "correlationId": "corr-6",
+        "retryAfterMs": 0
+      },
+      {
+        "type": "urn:factory:problem:MIGRATION_REQUIRED",
+        "title": "Migration required",
+        "status": 409,
+        "code": "MIGRATION_REQUIRED",
+        "retryable": false,
+        "correlationId": "corr-7"
+      },
+      {
+        "type": "urn:factory:problem:quota_exhausted",
+        "title": "Quota exhausted",
+        "status": 599,
+        "code": "quota_exhausted",
+        "retryable": true,
+        "correlationId": "a.b:c~d-9",
+        "retryAfterMs": 9007199254740991
+      }
+    ],
+    "reject": [
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "Unauthenticated",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1",
+        "detail": "a member major 1 does not have"
+      },
+      {
+        "type": "urn:factory:problem:1nvalid",
+        "title": "Invalid",
+        "status": 400,
+        "code": "1nvalid",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:bad-code",
+        "title": "Bad code",
+        "status": 400,
+        "code": "bad-code",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:teapot",
+        "title": "Teapot",
+        "status": 200,
+        "code": "teapot",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "about:blank",
+        "title": "Unauthenticated",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "Unauthenticated",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": "no",
+        "correlationId": "corr-1"
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "Unauthenticated",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false
+      },
+      {
+        "type": "urn:factory:problem:unauthenticated",
+        "title": "Unauthenticated",
+        "status": 401,
+        "code": "unauthenticated",
+        "retryable": false,
+        "correlationId": "-corr"
+      },
+      {
+        "type": "urn:factory:problem:client_too_old",
+        "title": "Client too old",
+        "status": 410,
+        "code": "client_too_old",
+        "retryable": false,
+        "correlationId": "corr-2",
+        "minimumSupportedMajor": 0
+      },
+      {
+        "type": "urn:factory:problem:rate_limited",
+        "title": "Rate limited",
+        "status": 429,
+        "code": "rate_limited",
+        "retryable": true,
+        "correlationId": "corr-6",
+        "retryAfterMs": -1
+      }
+    ]
+  },
+  "VersionsResponse": {
+    "accept": [
+      { "bootstrap": 1, "families": [] },
+      {
+        "bootstrap": 1,
+        "families": [
+          { "family": "public", "majors": [1, 2], "current": 2, "deprecated": [1] },
+          { "family": "mcp", "majors": [1], "current": 1, "deprecated": [] }
+        ]
+      }
+    ],
+    "reject": [
+      { "bootstrap": 2, "families": [] },
+      { "bootstrap": 1 },
+      { "bootstrap": 1, "families": [], "extra": true },
+      { "bootstrap": 1, "families": [{ "family": "public", "majors": [], "current": 1, "deprecated": [] }] },
+      { "bootstrap": 1, "families": [{ "family": "public", "majors": [1, 1], "current": 1, "deprecated": [] }] },
+      { "bootstrap": 1, "families": [{ "family": "Public", "majors": [1], "current": 1, "deprecated": [] }] },
+      { "bootstrap": 1, "families": [{ "family": "public", "majors": [0], "current": 1, "deprecated": [] }] },
+      { "bootstrap": 1, "families": [{ "family": "public", "majors": [1], "current": 1 }] }
+    ]
+  }
+}

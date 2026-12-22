@@ -2,6 +2,8 @@
 // already passed its schema check; the contracts gate runs them on every fixture, and features run
 // them wherever they accept such a value.
 
+import { HTTP_STATUS, problemType } from "./problems.ts";
+
 /** The rules, by the names findings and the catalogue use. */
 export const RULES = [
   "sensitive-sources",
@@ -16,6 +18,7 @@ export const RULES = [
   "steps-distinct",
   "approval-kind",
   "step-target-bound",
+  "problem-consistent",
 ] as const;
 export type RuleName = (typeof RULES)[number];
 
@@ -269,6 +272,31 @@ function stepTargetBound(node: Readonly<Record<string, unknown>>, path: string):
   ];
 }
 
+const PROBLEM_TYPE = "urn:factory:problem:";
+
+/** The status map, keyed by any string so a code from a later server can be looked up. */
+const STATUS_OF: Readonly<Record<string, number>> = HTTP_STATUS;
+
+/**
+ * A problem (a `type` in the problem namespace beside a `code`, a `status` and `retryable`) says one
+ * thing: its type names its code (RFC 9457 makes the type the authority), and a known code has its
+ * mapped status. An unknown code, from a later server, is checked for its type only.
+ */
+function problemRules(node: Readonly<Record<string, unknown>>, path: string): RuleViolation[] {
+  const { type, code, status, retryable } = node;
+  if (typeof type !== "string" || !type.startsWith(PROBLEM_TYPE) || typeof code !== "string") return [];
+  if (typeof status !== "number" || typeof retryable !== "boolean") return [];
+  const out: RuleViolation[] = [];
+  if (type !== problemType(code)) {
+    out.push({ rule: "problem-consistent", path, what: `type ${type} does not name the code ${code}` });
+  }
+  const mapped = Object.hasOwn(STATUS_OF, code) ? STATUS_OF[code] : undefined;
+  if (mapped !== undefined && status !== mapped) {
+    out.push({ rule: "problem-consistent", path, what: `status ${status} is not ${mapped}, the status of ${code}` });
+  }
+  return out;
+}
+
 /** Every `projectId` string in a value, in document order, with its pointer. */
 function projectIds(value: unknown): [string, string][] {
   const out: [string, string][] = [];
@@ -297,7 +325,8 @@ function pointer(key: string): string {
  * beside a `value` of variant `ref`; an evidence bundle by `labels` beside `items`; an effect operation
  * by `operationState` beside `steps`; an authorization state by `state` beside `stepId` and
  * `policyRevision`; a final check by its `result` and `conditionsSatisfied`; a release receipt by
- * `payloadDigest` beside `destination`; and a project ID by its `projectId` field: one value never spans
+ * `payloadDigest` beside `destination`; a problem by a problem-namespace `type` beside `code`, `status` and
+ * `retryable`; and a project ID by its `projectId` field: one value never spans
  * two projects, wherever in it (ancestor, sibling, array) the project IDs sit.
  */
 export function checkRules(value: unknown, context: RuleContext = {}): RuleViolation[] {
@@ -321,6 +350,7 @@ export function checkRules(value: unknown, context: RuleContext = {}): RuleViola
       ...stepsDistinct(node, path),
       ...approvalKind(node, path),
       ...stepTargetBound(node, path),
+      ...problemRules(node, path),
     );
     for (const [key, child] of Object.entries(node)) visit(child, `${path}/${pointer(key)}`);
   };

@@ -1,0 +1,4 @@
+{
+  "value": { "bootstrap": 1, "families": [{ "family": "public", "majors": [], "current": 1, "deprecated": [] }] },
+  "rejectedBy": "schema"
+}

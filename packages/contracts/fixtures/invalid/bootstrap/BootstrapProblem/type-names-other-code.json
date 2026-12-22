@@ -1,0 +1,11 @@
+{
+  "value": {
+    "type": "urn:factory:problem:client_too_old",
+    "code": "unsupported_version",
+    "status": 400,
+    "correlationId": "corr-14",
+    "title": "Unsupported version",
+    "retryable": false
+  },
+  "rejectedBy": "problem-consistent"
+}

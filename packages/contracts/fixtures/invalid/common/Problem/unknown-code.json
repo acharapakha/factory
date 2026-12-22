@@ -1,0 +1,11 @@
+{
+  "value": {
+    "type": "urn:factory:problem:quota_exhausted",
+    "title": "Quota exhausted",
+    "status": 429,
+    "code": "quota_exhausted",
+    "retryable": true,
+    "correlationId": "corr-9"
+  },
+  "rejectedBy": "schema"
+}

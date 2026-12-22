@@ -1,0 +1,10 @@
+{
+  "value": {
+    "type": "urn:factory:problem:MIGRATION_REQUIRED",
+    "title": "Migration required",
+    "status": 409,
+    "code": "MIGRATION_REQUIRED",
+    "retryable": false,
+    "correlationId": "corr-3"
+  }
+}
