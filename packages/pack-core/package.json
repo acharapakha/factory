@@ -6,6 +6,6 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "scripts": {
-    "test": "pnpm --filter @acharapakha/factory-contracts run check-pack -- \"$PWD\""
+    "test": "pnpm --filter @acharapakha/factory-contracts run check-pack -- \"$PWD\" && pnpm --filter @acharapakha/factory-domain-work run test:packs"
   }
 }
