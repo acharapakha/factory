@@ -125,8 +125,15 @@ export class Lab {
     return this.#env.teardown();
   }
 
-  /** Runs `script` with one new ticket, while the workers of the project's control and host queues run. */
-  async ticket(table: readonly Line[], script: (ticket: Ticket) => Promise<void>): Promise<void> {
+  /**
+   * Runs `script` with one new ticket, while the workers of the project's control and host queues run. `startOf` gives
+   * the item's start where the test builds its own.
+   */
+  async ticket(
+    table: readonly Line[],
+    script: (ticket: Ticket) => Promise<void>,
+    startOf?: (projectId: ProjectId) => Promise<WorkItemStart>,
+  ): Promise<void> {
     this.#count += 1;
     // A project of its own, so a workflow that a failed test leaves behind can't call into the next one's world.
     const id = `11111111-aaaa-4111-8111-${String(this.#count).padStart(12, "0")}`;
@@ -143,7 +150,9 @@ export class Lab {
     });
     const running = workers.run();
     try {
-      await script(new Ticket(this.#env, world, checked(`item-${this.#count}`, validateItemId)));
+      const start =
+        (await startOf?.(projectId)) ?? itemStart(projectId, checked(`item-${this.#count}`, validateItemId));
+      await script(new Ticket(this.#env, world, start));
     } finally {
       workers.shutdown();
       await running;
@@ -154,12 +163,14 @@ export class Lab {
 export class Ticket {
   readonly world: World;
   readonly itemId: ItemId;
+  readonly #start: WorkItemStart;
   readonly #client: ProjectTemporalClient;
   readonly #skipping: TimeSkippingWorkflowClient;
 
-  constructor(env: TestWorkflowEnvironment, world: World, itemId: ItemId) {
+  constructor(env: TestWorkflowEnvironment, world: World, start: WorkItemStart) {
     this.world = world;
-    this.itemId = itemId;
+    this.itemId = start.itemId;
+    this.#start = start;
     this.#client = clientFor(env.connection, world.projectId);
     this.#skipping = new TimeSkippingWorkflowClient({
       connection: env.connection,
@@ -175,23 +186,17 @@ export class Ticket {
   start(): Promise<StartedWorkflow> {
     const intakeId = this.world.id("intake");
     this.world.intakes.set(intakeId, "received");
-    return this.#client.signalWithStart(
-      this.#route,
-      "WorkItemWorkflow",
-      itemStart(this.world.projectId, this.itemId),
-      "pipeline.intakeReceived.v1",
-      {
-        projectId: this.world.projectId,
-        intakeId,
-        bindingRef: "binding-1",
-        sourceEvent: {
-          connectorInstanceId: "tickets-1",
-          sourceEventId: `event-${intakeId}`,
-          observedAt: AT,
-          provenanceRef: "prov-1",
-        },
+    return this.#client.signalWithStart(this.#route, "WorkItemWorkflow", this.#start, "pipeline.intakeReceived.v1", {
+      projectId: this.world.projectId,
+      intakeId,
+      bindingRef: "binding-1",
+      sourceEvent: {
+        connectorInstanceId: "tickets-1",
+        sourceEventId: `event-${intakeId}`,
+        observedAt: AT,
+        provenanceRef: "prov-1",
       },
-    );
+    });
   }
 
   /** The item's end. While this is awaited, the server skips every wait of the workflows. */
