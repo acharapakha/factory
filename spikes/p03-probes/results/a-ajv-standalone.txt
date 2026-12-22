@@ -1,0 +1,32 @@
+$ node a/gen.mjs
+require() calls before rewrite: [
+  'require("./formats.js")',
+  'require("ajv/dist/runtime/ucs2length")',
+  'require("ajv/dist/runtime/equal")'
+]
+rewritten: 3 remaining require(: 0
+exit=0
+
+$ grep -c require( a/generated/validators.js
+0
+exit=1
+
+$ node a/consumer.ts
+OK absent ok: valid=true
+OK absent bad instant spelling: valid=false (pattern)
+OK absent extra field: valid=false (additionalProperties)
+OK present ok: valid=true
+OK present duplicate tags (equal): valid=false (uniqueItems)
+OK present ref too long (ucs2length): valid=false (maxLength)
+OK present journalRef null: valid=false (type)
+OK unknown variant: valid=false (discriminator)
+exit=0
+
+$ npx tsc -p tsconfig.json
+exit=0
+
+$ npx tsc -p tsconfig.json
+a/negative.ts(4,9): error TS2322: Type 'string' is not assignable to type 'number'.
+  Type 'string' is not assignable to type 'number'.
+exit=2
+

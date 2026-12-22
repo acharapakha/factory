@@ -1,0 +1,8 @@
+$ node f/probe.ts
+OK   inputSchema listed unchanged: {"type":"object","properties":{"operationKey":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$","x-factory-brand":"OperationKey"},"note":{"type":"string","maxLength":200}},"required":["operationKey","note"],"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:factory:mcp:RecordEvidenceInput:1","additionalProperties":false}
+OK   outputSchema listed unchanged: {"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:factory:effects:ProbeResult:1","discriminator":{"propertyName":"variant"},"oneOf":[{"type":"object","additionalProperties":false,"required":["variant","authoritative","at"],"properties":{"variant":{"const":"absent"},"authoritative":{"type":"boolean"},"at":{"type":"string"}}}]}
+OK   valid call succeeds: {"variant":"absent","authoritative":true,"at":"2026-12-22T10:00:00.000Z"}
+OK   invalid call rejected by our validator: isError=true [{"type":"text","text":"Input validation error: Invalid arguments for tool record_evidence: invalid against urn:factory:mcp:RecordEvidenceInput:1"}]
+OK   our validator was the one called: urn:factory:mcp:RecordEvidenceInput:1,urn:factory:effects:ProbeResult:1,urn:factory:mcp:RecordEvidenceInput:1
+exit=0
+

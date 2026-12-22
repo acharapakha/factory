@@ -1,0 +1,5 @@
+{
+  "root": false,
+  "extends": "//",
+  "files": { "includes": ["**", "!a/generated", "!b/generated", "!d/docs", "!results"] }
+}

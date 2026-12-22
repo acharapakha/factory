@@ -1,0 +1,6 @@
+import { validateProbeResult } from "./generated/validators.js";
+const x: unknown = {};
+if (validateProbeResult(x)) {
+  const n: number = x.variant; // must fail: variant is a string literal union
+  void n;
+}

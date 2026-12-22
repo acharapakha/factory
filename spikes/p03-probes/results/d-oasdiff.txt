@@ -1,0 +1,145 @@
+$ node d/make.mjs
+8 changes written
+exit=0
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/http.base.json d/docs/http.removed-response-field.json
+No breaking changes to report, but the specs are different. Run 'oasdiff diff' to see structural differences.
+exit=0
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/http.base.json d/docs/http.removed-required-response-field.json
+2 changes: 2 error, 0 warning, 0 info
+error at d/docs/http.base.json, in API POST /v1/runs removed the required property `startedAt` from the response with the `201` status [response-required-property-removed]. 
+
+error at d/docs/http.base.json, in API GET /v1/runs/{runId} removed the required property `startedAt` from the response with the `200` status [response-required-property-removed]. 
+
+
+exit=1
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/http.base.json d/docs/http.new-required-request-field.json
+1 changes: 1 error, 0 warning, 0 info
+error at d/docs/http.new-required-request-field.json, in API POST /v1/runs added the new required request property `priority` [new-required-request-property]. 
+
+
+exit=1
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/http.base.json d/docs/http.response-enum-addition.json
+2 changes: 2 error, 0 warning, 0 info
+error at d/docs/http.response-enum-addition.json, in API POST /v1/runs added the new `paused` enum value to the `state` response property for the response status `201` [response-property-enum-value-added]. The server may now return a value the previous contract excluded, so a client written against it may not handle the response. If the value set is meant to grow, declare it with x-extensible-enum.
+
+error at d/docs/http.response-enum-addition.json, in API GET /v1/runs/{runId} added the new `paused` enum value to the `state` response property for the response status `200` [response-property-enum-value-added]. The server may now return a value the previous contract excluded, so a client written against it may not handle the response. If the value set is meant to grow, declare it with x-extensible-enum.
+
+
+exit=1
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/http.base.json d/docs/http.tightened-request.json
+1 changes: 1 error, 0 warning, 0 info
+error at d/docs/http.tightened-request.json, in API POST /v1/runs the `note` request property's maxLength was decreased to `100` [request-property-max-length-decreased]. 
+
+
+exit=1
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/http.base.json d/docs/http.response-union-variant-added.json
+2 changes: 2 error, 0 warning, 0 info
+error at d/docs/http.response-union-variant-added.json, in API POST /v1/runs added `#/components/schemas/OutcomeWait_v1` to the `outcome` response property `oneOf` list for the response status `201` [response-property-one-of-added]. 
+
+error at d/docs/http.response-union-variant-added.json, in API GET /v1/runs/{runId} added `#/components/schemas/OutcomeWait_v1` to the `outcome` response property `oneOf` list for the response status `200` [response-property-one-of-added]. 
+
+
+exit=1
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/http.base.json d/docs/http.control-no-change.json
+No changes detected
+exit=0
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/http.base.json d/docs/http.control-optional-request-field.json
+No breaking changes to report, but the specs are different. Run 'oasdiff diff' to see structural differences.
+exit=0
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/compat.base.json d/docs/compat.removed-response-field.json
+1 changes: 1 error, 0 warning, 0 info
+error at d/docs/compat.base.json, in API POST /compat/RunView_v1/consume removed the request property `title` [request-property-removed]. The object has `additionalProperties: false`, so a request that still sends the property is rejected.
+
+
+exit=1
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/compat.base.json d/docs/compat.removed-required-response-field.json
+2 changes: 2 error, 0 warning, 0 info
+error at d/docs/compat.base.json, in API POST /compat/RunView_v1/consume removed the request property `startedAt` [request-property-removed]. The object has `additionalProperties: false`, so a request that still sends the property is rejected.
+
+error at d/docs/compat.base.json, in API GET /compat/RunView_v1/produce removed the required property `startedAt` from the response with the `200` status [response-required-property-removed]. 
+
+
+exit=1
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/compat.base.json d/docs/compat.new-required-request-field.json
+2 changes: 2 error, 0 warning, 0 info
+error at d/docs/compat.new-required-request-field.json, in API POST /compat/StartRun_v1/consume added the new required request property `priority` [new-required-request-property]. 
+
+error at d/docs/compat.new-required-request-field.json, in API GET /compat/StartRun_v1/produce added the required property `priority` to the response with the `200` status [response-required-property-added]. The object had `additionalProperties: false`, so a client that validates the response rejects the new property.
+
+
+exit=1
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/compat.base.json d/docs/compat.response-enum-addition.json
+1 changes: 1 error, 0 warning, 0 info
+error at d/docs/compat.response-enum-addition.json, in API GET /compat/RunView_v1/produce added the new `paused` enum value to the `state` response property for the response status `200` [response-property-enum-value-added]. The server may now return a value the previous contract excluded, so a client written against it may not handle the response. If the value set is meant to grow, declare it with x-extensible-enum.
+
+
+exit=1
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/compat.base.json d/docs/compat.tightened-request.json
+1 changes: 1 error, 0 warning, 0 info
+error at d/docs/compat.tightened-request.json, in API POST /compat/StartRun_v1/consume the `note` request property's maxLength was decreased to `100` [request-property-max-length-decreased]. 
+
+
+exit=1
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/compat.base.json d/docs/compat.response-union-variant-added.json
+1 changes: 1 error, 0 warning, 0 info
+error at d/docs/compat.response-union-variant-added.json, in API GET /compat/RunView_v1/produce added `#/components/schemas/OutcomeWait_v1` to the `outcome` response property `oneOf` list for the response status `200` [response-property-one-of-added]. 
+
+
+exit=1
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/compat.base.json d/docs/compat.control-no-change.json
+No changes detected
+exit=0
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/compat.base.json d/docs/compat.control-optional-request-field.json
+1 changes: 1 error, 0 warning, 0 info
+error at d/docs/compat.control-optional-request-field.json, in API GET /compat/StartRun_v1/produce added the optional property `tag` to the response with the `200` status [response-optional-property-added]. The object had `additionalProperties: false`, so a client that validates the response rejects the new property.
+
+
+exit=1
+
+$ /tmp/p03-oasdiff/bin/oasdiff changelog --level INFO -f singleline d/docs/http.base.json d/docs/http.removed-response-field.json
+2 changes: 0 error, 0 warning, 2 info
+info at d/docs/http.base.json, in API POST /v1/runs removed the optional property `title` from the response with the `201` status [response-optional-property-removed]. 
+
+info at d/docs/http.base.json, in API GET /v1/runs/{runId} removed the optional property `title` from the response with the `200` status [response-optional-property-removed]. 
+
+
+exit=0
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN --severity-levels d/severity-levels.txt -f singleline d/docs/http.base.json d/docs/http.removed-response-field.json
+2 changes: 2 error, 0 warning, 0 info
+error at d/docs/http.base.json, in API POST /v1/runs removed the optional property `title` from the response with the `201` status [response-optional-property-removed]. 
+
+error at d/docs/http.base.json, in API GET /v1/runs/{runId} removed the optional property `title` from the response with the `200` status [response-optional-property-removed]. 
+
+
+exit=1
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/http.base.json d/docs/http.instant-pattern.json
+2 changes: 0 error, 2 warning, 0 info
+warning at d/docs/http.instant-pattern.json, in API POST /v1/runs the `startedAt` response's property pattern was changed from `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$` to `^\d{4}-\d{2}-\d{2}$` for the status `201` [response-property-pattern-changed]. 
+
+warning at d/docs/http.instant-pattern.json, in API GET /v1/runs/{runId} the `startedAt` response's property pattern was changed from `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$` to `^\d{4}-\d{2}-\d{2}$` for the status `200` [response-property-pattern-changed]. 
+
+
+exit=1
+
+$ /tmp/p03-oasdiff/bin/oasdiff breaking --fail-on WARN -f singleline d/docs/http.urn-base.json d/docs/http.urn-rev-instant-pattern.json
+Error: failed to load base spec from "d/docs/http.urn-base.json": unsupported URI
+exit=102
+

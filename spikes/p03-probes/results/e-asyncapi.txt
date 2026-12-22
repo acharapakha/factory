@@ -1,0 +1,18 @@
+$ node e/probe.ts strict
+compile (strict) threw: unknown format "uri" ignored in schema at path "#/properties/id"
+exit=2
+
+$ node e/probe.ts strict-formats
+compile (strict-formats) threw: strict mode: missing type "object" for keyword "additionalProperties" at "http://asyncapi.com/definitions/3.0.0/contact.jsonhttp://asyncapi.com/definitions/3.0.0/specificationExtension.json" (strictTypes)
+exit=2
+
+$ node e/probe.ts lax
+OK   valid 3.0 doc, draft-07 payload, no discriminator: valid=true
+OK   valid 3.0 doc, payload with discriminator {propertyName} (OpenAPI form): valid=true
+OK   valid 3.0 doc, payload with discriminator "variant" (AsyncAPI string form): valid=true
+OK   default AsyncAPI-schema payload (no schemaFormat) with discriminator {propertyName}: valid=false first error: /channels/runEvents must have required property '$ref'
+OK   invalid: operation action 'publish' (2.x word): valid=false first error: /operations/x must have required property '$ref'
+OK   invalid: missing info: valid=false first error:  must have required property 'info'
+OK   invalid: unknown top-level field: valid=false first error:  must NOT have additional properties
+exit=0
+

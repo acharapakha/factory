@@ -1,0 +1,183 @@
+{
+  "openapi": "3.1.0",
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "info": {
+    "title": "probe",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/compat/RunView_v1/consume": {
+      "post": {
+        "operationId": "consume_RunView_v1",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunView_v1"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "consumed"
+          }
+        }
+      }
+    },
+    "/compat/RunView_v1/produce": {
+      "get": {
+        "operationId": "produce_RunView_v1",
+        "responses": {
+          "200": {
+            "description": "produced",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunView_v1"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/compat/StartRun_v1/consume": {
+      "post": {
+        "operationId": "consume_StartRun_v1",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartRun_v1"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "consumed"
+          }
+        }
+      }
+    },
+    "/compat/StartRun_v1/produce": {
+      "get": {
+        "operationId": "produce_StartRun_v1",
+        "responses": {
+          "200": {
+            "description": "produced",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartRun_v1"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Instant_v1": {
+        "type": "string",
+        "format": "date-time",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+      },
+      "RunView_v1": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "runId",
+          "state",
+          "startedAt",
+          "outcome"
+        ],
+        "properties": {
+          "runId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "paused"
+            ]
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Instant_v1"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "outcome": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OutcomeContinue_v1"
+              },
+              {
+                "$ref": "#/components/schemas/OutcomeStop_v1"
+              }
+            ],
+            "discriminator": {
+              "propertyName": "variant"
+            }
+          }
+        }
+      },
+      "OutcomeContinue_v1": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "variant"
+        ],
+        "properties": {
+          "variant": {
+            "const": "continue"
+          }
+        }
+      },
+      "OutcomeStop_v1": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "variant",
+          "reason"
+        ],
+        "properties": {
+          "variant": {
+            "const": "stop"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "StartRun_v1": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "projectId"
+        ],
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 500
+          }
+        }
+      }
+    }
+  }
+}

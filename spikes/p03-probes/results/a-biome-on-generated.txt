@@ -1,0 +1,25 @@
+$ biome format --write a/generated && biome lint a/generated (from repo root, repo biome.json)
+Formatted 4 files in 2ms. Fixed 2 files.
+spikes/p03-probes/a/generated/validators.js:141:31 lint/style/useTemplate
+spikes/p03-probes/a/generated/validators.js:158:31 lint/style/useTemplate
+spikes/p03-probes/a/generated/validators.js:177:33 lint/style/useTemplate
+spikes/p03-probes/a/generated/validators.js:192:33 lint/style/useTemplate
+spikes/p03-probes/a/generated/validators.js:207:31 lint/style/useTemplate
+spikes/p03-probes/a/generated/validators.js:304:31 lint/style/useTemplate
+spikes/p03-probes/a/generated/validators.js:323:33 lint/style/useTemplate
+spikes/p03-probes/a/generated/validators.js:338:31 lint/style/useTemplate
+spikes/p03-probes/a/generated/validators.js:361:37 lint/style/useTemplate
+spikes/p03-probes/a/generated/validators.js:377:39 lint/style/useTemplate
+spikes/p03-probes/a/generated/validators.js:394:39 lint/style/useTemplate
+spikes/p03-probes/a/generated/validators.js:410:35 lint/style/useTemplate
+spikes/p03-probes/a/generated/validators.js:431:39 lint/style/useTemplate
+spikes/p03-probes/a/generated/validators.js:435:34 lint/style/useTemplate
+spikes/p03-probes/a/generated/validators.js:71:27 lint/suspicious/noDoubleEquals
+spikes/p03-probes/a/generated/validators.js:73:21 lint/suspicious/noDoubleEquals
+spikes/p03-probes/a/generated/validators.js:75:33 lint/suspicious/noDoubleEquals
+spikes/p03-probes/a/generated/validators.js:236:9 lint/correctness/noInnerDeclarations
+spikes/p03-probes/a/generated/validators.js:238:33 lint/suspicious/noDoubleEquals
+spikes/p03-probes/a/generated/validators.js:358:43 lint/suspicious/noDoubleEquals
+Found 6 errors.
+Found 11 warnings.
+Found 16 infos.

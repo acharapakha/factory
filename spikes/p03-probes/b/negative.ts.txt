@@ -1,0 +1,11 @@
+import type { EffectStep } from "./generated/effects/EffectStep.ts";
+import type { StepId } from "./generated/kernel/ids.ts";
+const id = "s1" as StepId;
+// N1 exactOptionalPropertyTypes: explicit undefined on an optional field must fail
+export const n1: EffectStep = { stepId: id, at: "x", journalRef: undefined, result: { variant: "continue" } };
+// N2 unbranded string for a brand must fail
+export const n2: EffectStep = { stepId: "plain", at: "x", result: { variant: "continue" } };
+// N3 extra property must fail (closed)
+export const n3: EffectStep = { stepId: id, at: "x", result: { variant: "continue" }, extra: 1 };
+// N4 variant missing its field must fail
+export const n4: EffectStep = { stepId: id, at: "x", result: { variant: "stop" } };

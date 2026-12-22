@@ -1,0 +1,34 @@
+$ node b/gen.mjs
+import type { StepId } from "../kernel/ids.ts";
+import type { Instant } from "../common/Instant.ts";
+import type { Fence } from "../common/Fence.ts";
+export interface EffectStep {
+stepId: StepId
+at: Instant
+fence?: Fence
+journalRef?: string
+note?: (string | null)
+result: ({
+variant: "continue"
+} | {
+variant: "stop"
+reason: string
+})
+}
+
+exit=0
+
+$ npx tsc -p tsconfig.json
+b/negative.ts(5,14): error TS2375: Type '{ stepId: StepId; at: string; journalRef: undefined; result: { variant: "continue"; }; }' is not assignable to type 'EffectStep' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.
+  Types of property 'journalRef' are incompatible.
+    Type 'undefined' is not assignable to type 'string'.
+b/negative.ts(7,33): error TS2322: Type 'string' is not assignable to type 'StepId'.
+  Type 'string' is not assignable to type '{ readonly [brand]: "StepId"; }'.
+b/negative.ts(9,87): error TS2353: Object literal may only specify known properties, and 'extra' does not exist in type 'EffectStep'.
+b/negative.ts(11,54): error TS2322: Type '{ variant: "stop"; }' is not assignable to type '{ variant: "continue"; } | { variant: "stop"; reason: string; }'.
+  Property 'reason' is missing in type '{ variant: "stop"; }' but required in type '{ variant: "stop"; reason: string; }'.
+exit=2
+
+$ npx tsc -p tsconfig.json
+exit=0
+
