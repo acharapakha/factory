@@ -1,10 +1,62 @@
 ---
 kind: feature
 name: session
-purpose: Scan complete session output on the host before release.
+purpose: Run agent sessions and scan complete output on the host before release.
 owner: core
-external: []
-entries: ["./activities/host"]
+external:
+  - { name: "@temporalio/workflow", verdict: direct, reason: Temporal workflow runtime and generated calls }
+  - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Time-skipping workflow tests }
+  - { name: "@temporalio/worker", verdict: direct, dev: true, reason: Test workers and history replay }
+entries: ["./activities/host", "./workflows"]
+workflow:
+  imports: [contracts, domain-runs, kernel]
+  types: [RunWorkflow]
+  calls:
+    activities:
+      - checkIn.assess.v1
+      - context.recordSummary.v1
+      - messaging.bindBatch.v1
+      - messaging.present.v1
+      - messaging.redirect.v1
+      - messaging.resolveWait.v1
+      - messaging.scanMailbox.v1
+      - recovery.ingestJournal.v1
+      - releases.resolveRuntime.v1
+      - scheduling.admit.v1
+      - scheduling.chooseProfile.v1
+      - scheduling.release.v1
+      - session.abandonTurn.v1
+      - session.bindRunToken.v1
+      - session.commitTurn.v1
+      - session.fenceAttempt.v1
+      - session.pollQuota.v1
+      - session.prepareCommit.v1
+      - session.provision.v1
+      - session.readJournal.v1
+      - session.readTurn.v1
+      - session.recordAssembly.v1
+      - session.recordTransition.v1
+      - session.reserveTurn.v1
+      - session.runTurn.v1
+      - session.teardown.v1
+      - settings.snapshot.v1
+      - usage.observe.v1
+      - usage.quotaState.v1
+    signals:
+      - pipeline.checkInAdviceAccepted.v1
+      - pipeline.checkInDue.v1
+      - pipeline.checkInTurnClosed.v1
+      - pipeline.spawnRequested.v1
+      - pipeline.successorRequested.v1
+  receives:
+    signals:
+      - session.checkInGate.v1
+      - session.mailboxReady.v1
+      - session.runCommand.v1
+      - session.runFenced.v1
+      - session.snapshotActivated.v1
+      - session.spawnResolved.v1
+      - session.successorStarted.v1
 host_activities:
   imports: [kernel, platform-scan, ports/secret-store, ports/worker-runtime]
 ---
@@ -13,6 +65,8 @@ host_activities:
 
 The session host checks each complete output before any content leaves private staging.
 
+The workflow interprets the run, turn and fence machines. It exchanges references with control and host activities and leaves storage and provider access to them.
+
 ## Boundary
 
 - **Owns** buffering, exact scans, withholding, private quarantine and the content-free result.
@@ -20,6 +74,8 @@ The session host checks each complete output before any content leaves private s
 - **Relies on** trusted host composition to bind the project and run, provide current and rotated credentials, keep content under its original access controls and open a secret incident. The host has no database access.
 
 ## Interface
+
+`./workflows` exports `RunWorkflow` under the child contract name `session.RunWorkflow.v1`. It takes a `RunStart` and returns a final `RunOutcome`. The `runState` query reports the current run state tag. A stopped run waits for a command or successor.
 
 `./activities/host` exports `handleOutput(host, input)` and its host and input types.
 
@@ -30,4 +86,4 @@ The session host checks each complete output before any content leaves private s
 
 ## State
 
-No persistent state. One bounded buffer per call.
+The host keeps one bounded buffer per call. Temporal history carries the run state, effect sequence, check-in counters and pending signals across turns.

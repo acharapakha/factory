@@ -1,0 +1,114 @@
+import type { AllActivities } from "@acharapakha/factory-contracts/temporal";
+import { CONTROL_QUEUE, hostQueue } from "@acharapakha/factory-contracts/temporal";
+import {
+  ActivityCancellationType,
+  ActivityFailure,
+  type ActivityOptions,
+  ApplicationFailure,
+} from "@temporalio/workflow";
+import { type ActivityName, callActivity } from "./generated/calls.ts";
+
+const finalErrors = [
+  "invalid_request",
+  "contract_violation",
+  "attempt_superseded",
+  "IDEMPOTENCY_CONFLICT",
+  "invalid_transition",
+  "stale_revision",
+  "auth_isolation_unsupported",
+  "AUTH_ISOLATION_UNSUPPORTED",
+  "access_denied",
+  "runtime_revoked",
+];
+const control: ActivityOptions = {
+  taskQueue: CONTROL_QUEUE,
+  startToCloseTimeout: "1m",
+  retry: { initialInterval: "1s", maximumInterval: "1m", nonRetryableErrorTypes: finalErrors },
+};
+const write: ActivityOptions = { ...control, startToCloseTimeout: "30s" };
+function host(id: string): ActivityOptions {
+  return {
+    taskQueue: hostQueue(id),
+    startToCloseTimeout: "10m",
+    retry: { maximumAttempts: 5, nonRetryableErrorTypes: finalErrors },
+  };
+}
+function execution(id: string): ActivityOptions {
+  return {
+    taskQueue: hostQueue(id),
+    startToCloseTimeout: "2h",
+    cancellationType: ActivityCancellationType.TRY_CANCEL,
+    heartbeatTimeout: "30s",
+    retry: { maximumAttempts: 1 },
+  };
+}
+export function requireValid(condition: unknown): asserts condition {
+  if (!condition) throw ApplicationFailure.nonRetryable("Invalid run data", "contract_violation");
+}
+export function failure(error: unknown) {
+  return error instanceof ActivityFailure ? error.cause : error;
+}
+
+export function closed(value: object, ...keys: string[]) {
+  return Object.keys(value).every((key) => keys.includes(key));
+}
+
+export function id(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/.test(value);
+}
+
+// The generated SDK shim erases the reply type. The registered activity validates both
+// directions with implementActivity, including the correspondence between request and reply.
+export function declaredCalls(count: () => void) {
+  function activity<N extends ActivityName>(
+    _name: N,
+    invoke: (input: Parameters<AllActivities[N]>[0]) => Promise<unknown>,
+  ) {
+    return (input: Parameters<AllActivities[N]>[0]) => {
+      count();
+      return invoke(input) as ReturnType<AllActivities[N]>;
+    };
+  }
+  return {
+    assess: activity("checkIn.assess.v1", (i) => callActivity("checkIn.assess.v1", control, i)),
+    recordSummary: activity("context.recordSummary.v1", (i) => callActivity("context.recordSummary.v1", control, i)),
+    bindBatch: activity("messaging.bindBatch.v1", (i) => callActivity("messaging.bindBatch.v1", control, i)),
+    present: activity("messaging.present.v1", (i) => callActivity("messaging.present.v1", control, i)),
+    redirect: activity("messaging.redirect.v1", (i) => callActivity("messaging.redirect.v1", control, i)),
+    resolveWait: activity("messaging.resolveWait.v1", (i) => callActivity("messaging.resolveWait.v1", control, i)),
+    scanMailbox: activity("messaging.scanMailbox.v1", (i) => callActivity("messaging.scanMailbox.v1", control, i)),
+    ingestJournal: activity("recovery.ingestJournal.v1", (i) => callActivity("recovery.ingestJournal.v1", control, i)),
+    resolveRuntime: activity("releases.resolveRuntime.v1", (i) =>
+      callActivity("releases.resolveRuntime.v1", control, i),
+    ),
+    admit: activity("scheduling.admit.v1", (i) => callActivity("scheduling.admit.v1", control, i)),
+    chooseProfile: activity("scheduling.chooseProfile.v1", (i) =>
+      callActivity("scheduling.chooseProfile.v1", control, i),
+    ),
+    release: activity("scheduling.release.v1", (i) => callActivity("scheduling.release.v1", control, i)),
+    abandonTurn: activity("session.abandonTurn.v1", (i) => callActivity("session.abandonTurn.v1", write, i)),
+    bindRunToken: activity("session.bindRunToken.v1", (i) => callActivity("session.bindRunToken.v1", write, i)),
+    commitTurn: activity("session.commitTurn.v1", (i) => callActivity("session.commitTurn.v1", write, i)),
+    fenceAttempt: activity("session.fenceAttempt.v1", (i) => callActivity("session.fenceAttempt.v1", write, i)),
+    pollQuota: (hostId: string) =>
+      activity("session.pollQuota.v1", (i) => callActivity("session.pollQuota.v1", host(hostId), i)),
+    prepareCommit: activity("session.prepareCommit.v1", (i) => callActivity("session.prepareCommit.v1", write, i)),
+    provision: (hostId: string) =>
+      activity("session.provision.v1", (i) => callActivity("session.provision.v1", host(hostId), i)),
+    readJournal: (hostId: string) =>
+      activity("session.readJournal.v1", (i) => callActivity("session.readJournal.v1", host(hostId), i)),
+    readTurn: activity("session.readTurn.v1", (i) => callActivity("session.readTurn.v1", control, i)),
+    recordAssembly: activity("session.recordAssembly.v1", (i) => callActivity("session.recordAssembly.v1", write, i)),
+    recordTransition: activity("session.recordTransition.v1", (i) =>
+      callActivity("session.recordTransition.v1", write, i),
+    ),
+    reserveTurn: activity("session.reserveTurn.v1", (i) => callActivity("session.reserveTurn.v1", write, i)),
+    runTurn: (hostId: string) =>
+      activity("session.runTurn.v1", (i) => callActivity("session.runTurn.v1", execution(hostId), i)),
+    teardown: (hostId: string) =>
+      activity("session.teardown.v1", (i) => callActivity("session.teardown.v1", host(hostId), i)),
+    snapshot: activity("settings.snapshot.v1", (i) => callActivity("settings.snapshot.v1", control, i)),
+    observe: activity("usage.observe.v1", (i) => callActivity("usage.observe.v1", control, i)),
+    quotaState: activity("usage.quotaState.v1", (i) => callActivity("usage.quotaState.v1", control, i)),
+  };
+}
