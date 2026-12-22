@@ -143,7 +143,7 @@
           "^packages/kernel/",
           "^packages/ports/",
           "^(\\.|/)",
-          "^(@acharapakha/factory-connector-secrets-file|@acharapakha/factory-contracts|@acharapakha/factory-kernel|@acharapakha/factory-ports|@acharapakha/factory-tooling-boundaries|@acharapakha/factory-tooling-sim)(/|$)"
+          "^(@acharapakha/factory-connector-secrets-file|@acharapakha/factory-contracts|@acharapakha/factory-kernel|@acharapakha/factory-platform-fault-hook|@acharapakha/factory-ports|@acharapakha/factory-testkit|@acharapakha/factory-tooling-boundaries|@acharapakha/factory-tooling-sim)(/|$)"
         ],
         "dependencyTypesNot": [
           "type-only"
@@ -275,6 +275,22 @@
       }
     },
     {
+      "name": "tests-through-entry-points:platform-fault-hook",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^packages/platform-fault-hook/(|.*/)(tests?|__tests__)/",
+          "^packages/platform-fault-hook/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
+      },
+      "to": {
+        "path": "^packages/platform-fault-hook/src/",
+        "pathNot": [
+          "^packages/platform-fault-hook/src/index\\.ts$"
+        ]
+      }
+    },
+    {
       "name": "tests-through-entry-points:ports",
       "severity": "error",
       "from": {
@@ -288,6 +304,22 @@
         "pathNot": [
           "^packages/ports/src/secret-store/index\\.ts$",
           "^packages/ports/src/secret-store/conformance\\.ts$"
+        ]
+      }
+    },
+    {
+      "name": "tests-through-entry-points:testkit",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^packages/testkit/(|.*/)(tests?|__tests__)/",
+          "^packages/testkit/(|.*/)[^/]+\\.(test|spec)\\.[cm]?[jt]s$"
+        ]
+      },
+      "to": {
+        "path": "^packages/testkit/src/",
+        "pathNot": [
+          "^packages/testkit/src/index\\.ts$"
         ]
       }
     },
