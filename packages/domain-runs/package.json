@@ -1,0 +1,19 @@
+{
+  "name": "@acharapakha/factory-domain-runs",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The rules of one agent run, its attempts and its turns, independent of any provider.",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test 'tests/**/*.test.ts'"
+  },
+  "dependencies": {
+    "@acharapakha/factory-contracts": "workspace:*",
+    "@acharapakha/factory-kernel": "workspace:*"
+  }
+}
