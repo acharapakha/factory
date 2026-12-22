@@ -1,5 +1,7 @@
 // Entry ".": the run machines as pure transition functions, their state and event types, and the fence rule.
 
+export type { InvalidTransition } from "@acharapakha/factory-kernel";
+export { type AssemblyError, type AssemblyInput, assembleSession } from "./assemble-session.ts";
 export { type AttachSessionEvent, type AttachSessionState, attachSessionTransition } from "./attach-session.ts";
 export {
   type CredentialProbeEvent,
@@ -14,7 +16,6 @@ export {
   sameProbeTuple,
 } from "./credential-probe.ts";
 export { type LogicalTurnEvent, type LogicalTurnState, logicalTurnTransition } from "./logical-turn.ts";
-export type { InvalidTransition } from "./machine.ts";
 export {
   type ModelProfile,
   nextProfile,

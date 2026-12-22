@@ -6,7 +6,7 @@ name: ci
 #             └── package / <each affected package on a PR, every package on main>:
 #                 typecheck → test → build → smoke
 #   audit (lockfile only, runs at once)
-#   prepare ── local-stack (only when deploy/local, dependabot.yml or this file changed)
+#   prepare ── local-stack (stack, migration or workflow changes)
 #   prepare ── images (only when images/, its toolchain inputs or this file changed): build the sandbox images,
 #              start each with its container profile and check it from inside
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
@@ -56,7 +56,7 @@ jobs:
         # The local stack and images jobs run only when their files (or what drives them) changed.
         run: |
           git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
-          if grep -qE '^(deploy/local/|\.github/dependabot\.yml$|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
+          if grep -qE '^(deploy/local/|apps/migrate/|packages/platform-db/|pnpm-lock\.yaml$|\.github/dependabot\.yml$|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
             echo "local-stack=true" >> "$GITHUB_OUTPUT"
           else
             echo "local-stack=false" >> "$GITHUB_OUTPUT"
@@ -146,7 +146,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          mode: none
+          mode: restore
+      - run: bash packages/platform-db/tests/postgres.sh
       - run: docker compose -f deploy/local/compose.yaml config -q
       - run: shellcheck --severity=info deploy/local/stack.sh deploy/local/check.sh deploy/local/nats/*.sh deploy/local/postgres/*.sh deploy/local/temporal/*.sh deploy/local/jaeger/*.sh deploy/local/test/*.sh
       - run: node --test deploy/local/test/stack.test.ts deploy/local/test/compose-rendered.test.ts deploy/local/test/trace-gate.test.mjs
