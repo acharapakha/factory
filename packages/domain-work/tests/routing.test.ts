@@ -407,16 +407,20 @@ const outcomeCases: readonly {
     outcome: "still_active",
     reason: "still_active",
   },
-  ...(
-    ["closed", "cleared_false_positive", "nothing_to_tombstone"] satisfies readonly NonNullable<
-      TraversalSignals["remediation"]
-    >[]
-  ).map((remediation): (typeof outcomeCases)[number] => ({
-    why: `remediation disposition ${remediation} conflicts with an active finding`,
-    signals: { remediation, findings: [{ ...finding, kind: "still_active" }] },
+  {
+    why: "the pre-rebuild state cannot supply a remediation route",
+    signals: { remediation: "nothing_to_tombstone", findings: [] } as unknown as TraversalSignals,
     outcome: "escalated",
-    reason: "conflicting_findings",
-  })),
+    reason: "remediation_unresolved",
+  },
+  ...(["closed", "cleared_false_positive"] satisfies readonly NonNullable<TraversalSignals["remediation"]>[]).map(
+    (remediation): (typeof outcomeCases)[number] => ({
+      why: `remediation disposition ${remediation} conflicts with an active finding`,
+      signals: { remediation, findings: [{ ...finding, kind: "still_active" }] },
+      outcome: "escalated",
+      reason: "conflicting_findings",
+    }),
+  ),
   {
     why: "a redesign finding dominates a following local fix",
     exitFindings: ["review", "design"],

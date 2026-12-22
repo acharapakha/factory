@@ -7,6 +7,7 @@ import {
   entryStandingTransition,
   evidenceSubmissionTransition,
   ledgerEntryVisibilityTransition,
+  type SecretRemediationState,
   secretRemediationTransition,
 } from "@acharapakha/factory-domain-ledger";
 import { DIGEST_A, DIGEST_B, OTHER_PROJECT_ID, OWNER_ACTOR, PROJECT_ID, RUN_ACTOR } from "./fixtures.ts";
@@ -87,9 +88,12 @@ test("secretRemediationTransition enforces the remediation order", () => {
   assert.ok(rotated.ok);
   const tombstoned = secretRemediationTransition(rotated.value.state, { type: "tombstone_t3" });
   assert.ok(tombstoned.ok);
-  const rebuilt = secretRemediationTransition(tombstoned.value.state, { type: "rebuild_done" });
+  const rebuilt = secretRemediationTransition(
+    { ...tombstoned.value.state, lockedCase: tombstonedCase },
+    { type: "rebuild_done" },
+  );
   assert.ok(rebuilt.ok);
-  const closed = secretRemediationTransition(rebuilt.value.state, { type: "close" });
+  const closed = secretRemediationTransition({ ...rebuilt.value.state, lockedCase: tombstonedCase }, { type: "close" });
   assert.ok(closed.ok);
   assert.equal(closed.value.state.tag, "closed");
 });
@@ -111,6 +115,8 @@ const approval = {
   entryIds: [],
 } as const;
 const empty = { type: "nothing_to_tombstone", approval } as const;
+const markedCase = { ...rotation, affectedEntryIds: ["entry-1"] };
+const tombstonedCase = { ...markedCase, tombstonedEntryIds: ["entry-1"] };
 
 // Why: the owner spends one approval even when there is no entry to erase. Rebuild still gates closure.
 test("secretRemediationTransition consumes one empty-set approval and requires rebuild", () => {
@@ -122,23 +128,88 @@ test("secretRemediationTransition consumes one empty-set approval and requires r
   ]);
   assert.equal(secretRemediationTransition(decision.value.state, empty).ok, false);
   assert.equal(secretRemediationTransition(decision.value.state, { type: "close" }).ok, false);
-  const rebuilt = secretRemediationTransition(decision.value.state, { type: "rebuild_done" });
+  const rebuilt = secretRemediationTransition(
+    { ...decision.value.state, lockedCase: verified.lockedCase },
+    { type: "rebuild_done" },
+  );
   assert.ok(rebuilt.ok);
   assert.equal(rebuilt.value.state.tag, "derived_rebuilt");
-  const closed = secretRemediationTransition(rebuilt.value.state, { type: "close" });
+  const closed = secretRemediationTransition(
+    { ...rebuilt.value.state, lockedCase: verified.lockedCase },
+    { type: "close" },
+  );
   assert.ok(closed.ok);
   assert.equal(closed.value.state.tag, "closed");
 });
 
 // Why: a new mark under the case lock invalidates an earlier empty selection.
 test("secretRemediationTransition refuses an empty decision with affected or unknown entries", () => {
-  const marked = { ...verified, lockedCase: { ...rotation, affectedEntryIds: ["entry-1"] } };
+  const marked = { ...verified, lockedCase: markedCase };
   for (const state of [marked, { tag: "rotated_verified" }] as const) {
     const decision = secretRemediationTransition(state, empty);
     assert.equal(decision.ok, false);
     assert.equal(decision.error.rejected, "invalid_transition");
   }
 });
+
+test("secretRemediationTransition requires verified rotation for an empty decision", () => {
+  for (const tag of ["clean", "quarantined", "contained", "cleared_false_positive"] as const) {
+    assert.equal(secretRemediationTransition({ ...verified, tag }, empty).ok, false, tag);
+  }
+});
+
+for (const path of [
+  { event: empty, before: verified, after: verified.lockedCase, late: markedCase },
+  {
+    event: { type: "tombstone_t3" },
+    before: { ...verified, lockedCase: tombstonedCase },
+    after: tombstonedCase,
+    late: { ...tombstonedCase, affectedEntryIds: ["entry-1", "entry-2"] },
+  },
+] as const) {
+  function step(state: SecretRemediationState, event: Parameters<typeof secretRemediationTransition>[1]) {
+    const result = secretRemediationTransition(state, event);
+    assert.ok(result.ok, `${event.type} from ${state.tag}`);
+    return result.value.state;
+  }
+
+  test(`secretRemediationTransition rechecks the locked case before rebuild and close after ${path.event.type}`, () => {
+    const decided = step(path.before, path.event);
+    const rebuilt = step({ ...decided, lockedCase: path.after }, { type: "rebuild_done" });
+    for (const [state, event] of [
+      [decided, { type: "rebuild_done" }],
+      [rebuilt, { type: "close" }],
+    ] as const) {
+      assert.equal(secretRemediationTransition({ ...state, lockedCase: path.late }, event).ok, false, event.type);
+      assert.equal(secretRemediationTransition(state, event).ok, false, event.type);
+    }
+  });
+
+  test(`secretRemediationTransition returns late marks to tombstoning after ${path.event.type}`, () => {
+    const decided = step(path.before, path.event);
+    const rebuilt = step({ ...decided, lockedCase: path.after }, { type: "rebuild_done" });
+    const found = { type: "affected_entries_found" } as const;
+    for (const state of [decided, rebuilt]) {
+      assert.equal(secretRemediationTransition(state, found).ok, false);
+      assert.equal(secretRemediationTransition({ ...state, lockedCase: path.after }, found).ok, false);
+      const reopened = step({ ...state, lockedCase: path.late }, found);
+      assert.equal(reopened.tag, "rotated_verified");
+      assert.equal(secretRemediationTransition({ ...reopened, lockedCase: path.late }, empty).ok, false);
+
+      const tombstoned = step(reopened, { type: "tombstone_t3" });
+      assert.equal(
+        secretRemediationTransition({ ...tombstoned, lockedCase: path.late }, { type: "rebuild_done" }).ok,
+        false,
+      );
+      // The normal tombstone activity records a freshly approved tombstone for each late entry.
+      const lockedCase = { ...path.late, tombstonedEntryIds: path.late.affectedEntryIds };
+      const repaired = step({ ...tombstoned, lockedCase }, { type: "rebuild_done" });
+      const closed = step({ ...repaired, lockedCase }, { type: "close" });
+      assert.equal(closed.tag, "closed");
+      assert.equal(secretRemediationTransition({ ...closed, lockedCase: path.late }, found).ok, false);
+    }
+  });
+}
 
 // Why: a grant for another target, case or rotation cannot stand in for the owner's live step-up.
 test("secretRemediationTransition checks the approval authority and exact scope", () => {

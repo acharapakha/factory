@@ -97,7 +97,7 @@ jobs:
       - run: pnpm run public-text
       - run: pnpm exec tsc -p scripts
       - run: pnpm exec tsc -p deploy/local
-      - run: node --test scripts/public-text.test.ts
+      - run: node --test 'scripts/*.test.ts'
 
   boundaries:
     # Every unit's charter and the boundaries it declares; no path filter, since every

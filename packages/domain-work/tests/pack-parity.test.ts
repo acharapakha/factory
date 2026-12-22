@@ -153,18 +153,6 @@ function incidentAtRebuild() {
   return flow;
 }
 
-// The empty decision still needs the T3 checkpoint and rebuild record before closure.
-test("core closes an approved incident with nothing to tombstone after rebuild", () => {
-  const flow = incidentAtRebuild();
-  flow.output("tombstone_and_rebuild", "remediation_rebuild_record");
-  const rebuilt = flow.advance("tombstone_and_rebuild", "close", {
-    findings: [],
-    remediation: "nothing_to_tombstone",
-  });
-  assert.equal(rebuilt.edge.onOutcome, "nothing_to_tombstone");
-  flow.finish("close", "resolved", true, { findings: [], remediation: "closed" });
-});
-
 function incidentAtClose() {
   const flow = incidentAtRebuild();
   flow.permits("tombstone");
