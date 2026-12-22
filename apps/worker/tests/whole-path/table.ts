@@ -1,0 +1,84 @@
+// Every activity the item and run workflows call on the whole path, and who answers it: a stand-in or the real one.
+// When a real activity is built, its line changes from `standIn(...)` to `real(...)` and its stand-in goes away.
+// When a workflow calls a new activity, it needs a line here: a call without one fails the test.
+
+import { type ActivityHandler, type ImplementedActivity, implementActivity } from "@acharapakha/factory-contracts";
+import type { ActivityName } from "@acharapakha/factory-contracts/temporal";
+import * as item from "./item-stand-ins.ts";
+import * as run from "./run-stand-ins.ts";
+import type { World } from "./world.ts";
+
+export interface Line {
+  readonly name: ActivityName;
+  readonly by: "stand-in" | "real" | "nobody";
+  bind(world: World): ImplementedActivity;
+}
+
+/** The contract is checked on both sides of the stand-in, by the wrapper that real activities use. */
+function standIn<N extends ActivityName>(name: N, answer: (world: World) => ActivityHandler<N>): Line {
+  return { name, by: "stand-in", bind: (world) => implementActivity(name, answer(world)) };
+}
+
+/** The activity a feature registers, given what it needs from the world. */
+export function real(name: ActivityName, bind: (world: World) => ImplementedActivity): Line {
+  return { name, by: "real", bind };
+}
+
+/** Declared by a workflow, but this path must not reach it. Give it an answer when a test does. */
+function offThePath(name: ActivityName): Line {
+  const refuse = (world: World) => async () => world.refuse(`${name} was called, but is not on this path`);
+  return { name, by: "nobody", bind: (world) => implementActivity(name, refuse(world)) };
+}
+
+export const TABLE: readonly Line[] = [
+  // Called by the item.
+  standIn("intake.prepareAdmission.v1", item.prepareAdmission),
+  standIn("releases.resolveItemManifest.v1", item.resolveItemManifest),
+  standIn("pipeline.recordTransition.v1", item.recordTransition),
+  standIn("pipeline.assessStage.v1", item.assessStage),
+  standIn("lease.release.v1", item.releaseLeases),
+  standIn("effect.propose.v1", item.propose),
+  standIn("gate.assess.v1", item.assessGate),
+  standIn("approval.request.v1", item.requestApproval),
+  standIn("effect.dispatch.v1", item.dispatch),
+  standIn("effect.probe.v1", item.probe),
+  standIn("gate.recordAccepted.v1", item.recordAccepted),
+  offThePath("effect.reconcile.v1"),
+  offThePath("humanDesk.requestStep.v1"),
+  offThePath("releases.checkMigration.v1"),
+
+  // Called by both.
+  standIn("settings.snapshot.v1", run.snapshot),
+  standIn("releases.resolveRuntime.v1", run.resolveRuntime),
+  offThePath("checkIn.assess.v1"),
+
+  // Called by the run, on the control queue.
+  standIn("session.fenceAttempt.v1", run.fenceAttempt),
+  standIn("scheduling.chooseProfile.v1", run.chooseProfile),
+  standIn("usage.quotaState.v1", run.quotaState),
+  standIn("scheduling.admit.v1", run.admit),
+  standIn("scheduling.release.v1", run.release),
+  standIn("session.recordAssembly.v1", run.recordAssembly),
+  standIn("session.bindRunToken.v1", run.bindRunToken),
+  standIn("session.recordTransition.v1", run.recordTransition),
+  standIn("session.reserveTurn.v1", run.reserveTurn),
+  standIn("messaging.scanMailbox.v1", run.scanMailbox),
+  standIn("messaging.bindBatch.v1", run.bindBatch),
+  standIn("messaging.present.v1", run.present),
+  standIn("session.prepareCommit.v1", run.prepareCommit),
+  standIn("session.commitTurn.v1", run.commitTurn),
+  standIn("session.readTurn.v1", run.readTurn),
+  standIn("session.abandonTurn.v1", run.abandonTurn),
+  standIn("context.recordSummary.v1", run.recordSummary),
+  offThePath("messaging.redirect.v1"),
+  offThePath("messaging.resolveWait.v1"),
+  offThePath("recovery.ingestJournal.v1"),
+  offThePath("usage.observe.v1"),
+
+  // Called by the run, on the queue of its host.
+  standIn("session.provision.v1", run.provision),
+  standIn("session.runTurn.v1", run.runTurn),
+  standIn("session.readJournal.v1", run.readJournal),
+  standIn("session.teardown.v1", run.teardown),
+  offThePath("session.pollQuota.v1"),
+];
