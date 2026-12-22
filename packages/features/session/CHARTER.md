@@ -1,7 +1,7 @@
 ---
 kind: feature
 name: session
-purpose: Run agent sessions, and check complete output and proposed pushes on the host before release.
+purpose: Run agent sessions, record their turns once, and check complete output and proposed pushes on the host before release.
 owner: core
 tables:
   owns:
@@ -23,10 +23,23 @@ tables:
     tables: [deliveries, messages, staged_messages, asks, spawn_intents]
     reason: A turn and its publications and acknowledgements must commit together.
 external:
+  - { name: "@temporalio/activity", verdict: direct, reason: Final failures of control activities }
   - { name: "@temporalio/workflow", verdict: direct, reason: Temporal workflow runtime and generated calls }
   - { name: "@temporalio/testing", verdict: direct, dev: true, reason: Time-skipping workflow tests }
   - { name: "@temporalio/worker", verdict: direct, dev: true, reason: Test workers and history replay }
-entries: ["./activities/host", "./workflows"]
+  - { name: pg, verdict: direct, dev: true, reason: Seed projects for the control proof }
+entries: ["./activities", "./activities/host", "./workflows"]
+activities:
+  imports: [contracts, domain-channel, domain-runs, platform-db]
+  implements:
+    - session.abandonTurn.v1
+    - session.bindRunToken.v1
+    - session.commitTurn.v1
+    - session.fenceAttempt.v1
+    - session.prepareCommit.v1
+    - session.readTurn.v1
+    - session.recordTransition.v1
+    - session.reserveTurn.v1
 workflow:
   imports: [contracts, domain-runs, kernel]
   types: [RunWorkflow]
@@ -105,6 +118,20 @@ The workflow interprets the run, turn and fence machines. It exchanges reference
 ## Interface
 
 `./workflows` exports `RunWorkflow` under the child contract name `session.RunWorkflow.v1`. It takes a `RunStart` and returns a final `RunOutcome`. The `runState` query reports the current run state tag. A stopped run waits for a command or successor.
+
+### Control activities
+
+`./activities` exports `sessionActivities(options)`. It takes every dependency as an argument and returns the validated handlers of one project. Each write calls one stored function in one transaction, except that a commit stores the change summary first. The runs and channel domains hold the rules.
+
+- `context` is the project's resolved storage scope. `service` names the worker and build recorded with each fact.
+- `files.readJournal(journalId)` returns the journal file as the host wrote it. `files.readSummary(journalId, digest)` returns the change summary stored under the digest in the seal. Return `undefined` when a file is not there, and the call is repeated. Worker and host must share these files.
+- `tokenLifetimeMs` bounds a run token. A new attempt gets a new token.
+- `interruption(request)` answers what the stored command, cancel or fence named by the request asked for: a stop, a cancel, a fence with its reason or a resume. The request itself doesn't say. Without an answer the transition is refused with `invalid_request`.
+- `session.prepareCommit.v1` checks the live reservation, the batch and the seal, and derives the command from the journal. The checkpoint ID depends only on the turn. `session.commitTurn.v1` reads the seal again.
+- A turn that waits, asks for approval or posts messages is refused before anything is written.
+- A new attempt commits a journal that the lost one sealed, under the same turn number. Nothing runs again.
+
+### Host activities
 
 `./activities/host` exports `handleOutput(host, input)` and its host and input types.
 

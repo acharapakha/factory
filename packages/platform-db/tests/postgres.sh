@@ -39,3 +39,5 @@ NATS_ANONYMOUS_PORT="${address##*:}"
 address="$("${compose[@]}" port nats 4222)"
 export NATS_PORT="${address##*:}"
 node --test --test-reporter=./scripts/isolation-reporter.ts packages/platform-db/tests/postgres.ts packages/platform/bus/tests/nats.ts
+# The session's control activities, on the database the proofs above migrated.
+node --test packages/features/session/tests/control.live.ts
