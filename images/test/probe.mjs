@@ -100,12 +100,48 @@ egress["tcp 1.1.1.1:443"] = await tcp("1.1.1.1", 443);
 // remap_file_pages: Docker's default profile allows it (the kernel answers EINVAL to these
 // arguments); our profile (images/sandbox-base/seccomp.json) adds one marker rule that
 // denies it with EOPNOTSUPP, so that answer proves our file is the loaded policy.
-const SYSCALLS = { x64: { keyctl: 250, remap: 216 }, arm64: { keyctl: 219, remap: 234 } }[process.arch];
+const SYSCALLS = {
+  x64: { keyctl: 250, remap: 216, unshare: 272, clone: 56, mount: 165 },
+  arm64: { keyctl: 219, remap: 234, unshare: 97, clone: 220, mount: 40 },
+}[process.arch];
 const syscall = (number, args) => {
   const run = spawnSync("perl", ["-e", `my $r = syscall(${number}, ${args}); print "$r " . ($! + 0);`], {
     encoding: "utf8",
   });
   return run.status === 0 ? run.stdout : `perl failed: ${run.status} ${run.stderr}`;
+};
+
+// Namespaces: unshare(CLONE_NEWUSER); clone(2) as a plain fork into the namespaces agy's own
+// sandbox creates (CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWUSER | CLONE_NEWPID, with SIGCHLD), whose
+// child exits at once ("ok"); the same plus CLONE_NEWNET; and a tmpfs mount over /tmp in the
+// container's own mount namespace. Each answer is "ok" or "-1 <errno>".
+const AGY_SANDBOX_NAMESPACES = 0x34020000;
+const CLONE_NEWNET = 0x40000000;
+const SIGCHLD = 17;
+const cloneInto = (flags) => {
+  const run = spawnSync(
+    "perl",
+    [
+      "-e",
+      `use POSIX; my $r = syscall(${SYSCALLS.clone}, ${flags | SIGCHLD}, 0, 0, 0, 0); POSIX::_exit(0) if $r == 0; ` +
+        `if ($r > 0) { waitpid($r, 0); print "ok" } else { print "$r " . ($! + 0) }`,
+    ],
+    { encoding: "utf8" },
+  );
+  return run.status === 0 ? run.stdout : `perl failed: ${run.status} ${run.stderr}`;
+};
+const namespaces = {
+  unshareUser: syscall(SYSCALLS.unshare, "0x10000000"),
+  cloneAgySandbox: cloneInto(AGY_SANDBOX_NAMESPACES),
+  cloneWithNet: cloneInto(AGY_SANDBOX_NAMESPACES | CLONE_NEWNET),
+  mountHere: spawnSync(
+    "perl",
+    [
+      "-e",
+      `my @a = ("none", "/tmp", "tmpfs"); my $r = syscall(${SYSCALLS.mount}, $a[0], $a[1], $a[2], 0, 0); print "$r " . ($! + 0);`,
+    ],
+    { encoding: "utf8" },
+  ).stdout,
 };
 
 process.stdout.write(
@@ -117,6 +153,7 @@ process.stdout.write(
     seccomp: status.Seccomp,
     keyctl: syscall(SYSCALLS.keyctl, "0, -3, 0"),
     seccompMarker: syscall(SYSCALLS.remap, "0, 0, 0, 0, 0"),
+    namespaces,
     // Entries in each tmpfs under /proc and /sys (a mask must be empty).
     maskEntries: Object.fromEntries(
       mounts
