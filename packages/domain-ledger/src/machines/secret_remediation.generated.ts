@@ -9,6 +9,7 @@ export const SECRET_REMEDIATION_STATES = [
   "derived_rebuilt",
   "closed",
   "cleared_false_positive",
+  "nothing_to_tombstone",
 ] as const;
 export const SECRET_REMEDIATION_FINAL = [
   "closed",
@@ -22,8 +23,15 @@ export const SECRET_REMEDIATION_EVENTS = [
   "close",
   "owner_clear_t2",
   "rotation_human_step",
+  "nothing_to_tombstone",
+  "affected_entries_found",
 ] as const;
-export const SECRET_REMEDIATION_GUARDS = [] as const;
+export const SECRET_REMEDIATION_GUARDS = [
+  "nonempty_set_tombstoned",
+  "all_entries_tombstoned",
+  "empty_set_approved",
+  "untombstoned_entries_found",
+] as const;
 
 export type SecretRemediationTag = (typeof SECRET_REMEDIATION_STATES)[number];
 export type SecretRemediationEventType = (typeof SECRET_REMEDIATION_EVENTS)[number];
@@ -37,7 +45,12 @@ export type SecretRemediationTransitionId =
   | "derived_rebuilt.close.closed"
   | "quarantined.owner_clear_t2.cleared_false_positive"
   | "cleared_false_positive.detected.quarantined"
-  | "contained.rotation_human_step.contained";
+  | "contained.rotation_human_step.contained"
+  | "rotated_verified.nothing_to_tombstone.nothing_to_tombstone"
+  | "nothing_to_tombstone.rebuild_done.derived_rebuilt"
+  | "nothing_to_tombstone.affected_entries_found.rotated_verified"
+  | "tombstoned.affected_entries_found.rotated_verified"
+  | "derived_rebuilt.affected_entries_found.rotated_verified";
 
 export const SECRET_REMEDIATION_INITIAL = "clean" satisfies SecretRemediationTag;
 
@@ -59,7 +72,7 @@ export type ToOf<Id> = Id extends `${string}.${string}.${infer T}.when_${string}
 export function secretRemediationStep(
   tag: SecretRemediationTag,
   type: SecretRemediationEventType,
-  _guard: (g: SecretRemediationGuard) => boolean,
+  guard: (g: SecretRemediationGuard) => boolean,
 ): { id: SecretRemediationTransitionId; to: SecretRemediationTag } | null {
   switch (tag) {
     case "clean":
@@ -85,22 +98,47 @@ export function secretRemediationStep(
       return null;
     case "rotated_verified":
       if (type === "tombstone_t3") {
-        return { id: "rotated_verified.tombstone_t3.tombstoned", to: "tombstoned" };
+        if (guard("nonempty_set_tombstoned")) return { id: "rotated_verified.tombstone_t3.tombstoned", to: "tombstoned" };
+        return null;
+      }
+      if (type === "nothing_to_tombstone") {
+        if (guard("empty_set_approved")) return { id: "rotated_verified.nothing_to_tombstone.nothing_to_tombstone", to: "nothing_to_tombstone" };
+        return null;
       }
       return null;
     case "tombstoned":
       if (type === "rebuild_done") {
-        return { id: "tombstoned.rebuild_done.derived_rebuilt", to: "derived_rebuilt" };
+        if (guard("nonempty_set_tombstoned")) return { id: "tombstoned.rebuild_done.derived_rebuilt", to: "derived_rebuilt" };
+        return null;
+      }
+      if (type === "affected_entries_found") {
+        if (guard("untombstoned_entries_found")) return { id: "tombstoned.affected_entries_found.rotated_verified", to: "rotated_verified" };
+        return null;
       }
       return null;
     case "derived_rebuilt":
       if (type === "close") {
-        return { id: "derived_rebuilt.close.closed", to: "closed" };
+        if (guard("all_entries_tombstoned")) return { id: "derived_rebuilt.close.closed", to: "closed" };
+        return null;
+      }
+      if (type === "affected_entries_found") {
+        if (guard("untombstoned_entries_found")) return { id: "derived_rebuilt.affected_entries_found.rotated_verified", to: "rotated_verified" };
+        return null;
       }
       return null;
     case "cleared_false_positive":
       if (type === "detected") {
         return { id: "cleared_false_positive.detected.quarantined", to: "quarantined" };
+      }
+      return null;
+    case "nothing_to_tombstone":
+      if (type === "rebuild_done") {
+        if (guard("all_entries_tombstoned")) return { id: "nothing_to_tombstone.rebuild_done.derived_rebuilt", to: "derived_rebuilt" };
+        return null;
+      }
+      if (type === "affected_entries_found") {
+        if (guard("untombstoned_entries_found")) return { id: "nothing_to_tombstone.affected_entries_found.rotated_verified", to: "rotated_verified" };
+        return null;
       }
       return null;
     default:

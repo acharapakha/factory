@@ -510,13 +510,12 @@ test("RemediationDisposition enforces state compatibility derived from secret_re
   const stillActiveStates = new Set(
     machine.transitions.filter((t) => t.event === "rotation_human_step").map((t) => t.to),
   );
-  // States that have already been detected and can still reach tombstone_t3 without a new detection
-  // may hold entries awaiting tombstoning; clean, cleared_false_positive and post-tombstone states may not.
+  // A new detection or late mark changes the state before a disposition can report those entries as remaining.
   const preTombstoneSeeds = machine.transitions.filter((t) => t.event === "tombstone_t3").map((t) => t.from);
-  const reverseNonDetect = machine.transitions
-    .filter((t) => t.event !== "detected")
+  const reverseWithoutNewMarks = machine.transitions
+    .filter((t) => t.event !== "detected" && t.event !== "affected_entries_found")
     .map((t) => ({ from: t.to, to: t.from }));
-  const remainingStates = reachableFrom(preTombstoneSeeds, reverseNonDetect);
+  const remainingStates = reachableFrom(preTombstoneSeeds, reverseWithoutNewMarks);
 
   assert.ok(
     machine.states.length > 0 && verifiedStates.size > 0 && stillActiveStates.size > 0 && remainingStates.size > 0,
