@@ -1,0 +1,13 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:RunCommandSignal:1
+title: RunCommandSignal
+$comment: "lifecycle: draft."
+description: >-
+  An authorized stop, cancel or resume forwarded to the run. The optional reason is a reference to the recorded reason.
+type: object
+additionalProperties: false
+required: [kind, commandId]
+properties:
+  kind: { type: string, enum: [stop, cancel, resume] }
+  commandId: { $ref: "urn:factory:common:CommandId:1" }
+  reason: { $ref: "urn:factory:common:Id:1" }

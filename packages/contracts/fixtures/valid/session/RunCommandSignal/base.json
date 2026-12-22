@@ -1,0 +1,7 @@
+{
+  "value": {
+    "kind": "stop",
+    "commandId": "cmd-1",
+    "reason": "reason-1"
+  }
+}

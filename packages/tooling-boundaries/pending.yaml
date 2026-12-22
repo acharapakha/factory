@@ -109,6 +109,7 @@ promotion:
     - effect.reconcile.v1
     - gate.assess.v1
     - humanDesk.HumanStepWorkflow.v1
+    - pipeline.migrationRequired.v1
     - pipeline.runtimeRevoked.v1
     - projects.create.v1
     - releases.assessImpact.v1
@@ -174,12 +175,13 @@ session:
     - session.provision.v1
     - session.readJournal.v1
     - session.recordAssembly.v1
+    - session.recordTransition.v1
     - session.reserveTurn.v1
-    - session.runCancelled.v1
+    - session.runCommand.v1
     - session.runFenced.v1
     - session.runTurn.v1
     - session.snapshotActivated.v1
-    - session.stopAuthorized.v1
+    - session.teardown.v1
   caller:
     - checkIn.assess.v1
     - context.recordSummary.v1
@@ -199,17 +201,18 @@ session:
     - session.provision.v1
     - session.readJournal.v1
     - session.recordAssembly.v1
+    - session.recordTransition.v1
     - session.reserveTurn.v1
     - session.runTurn.v1
+    - session.teardown.v1
     - settings.snapshot.v1
     - usage.observe.v1
     - usage.quotaState.v1
   receiver:
     - session.mailboxReady.v1
-    - session.runCancelled.v1
+    - session.runCommand.v1
     - session.runFenced.v1
     - session.snapshotActivated.v1
-    - session.stopAuthorized.v1
 settings:
   implementer:
     - settings.recordItemExtension.v1

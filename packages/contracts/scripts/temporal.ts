@@ -38,7 +38,6 @@ const CO_WRITES_OWNER = "session.commitTurn.v1";
 
 const PENDING = [
   "lease.granted",
-  "pipeline.projectStatus",
   "recovery.rebuildProjection",
   "releases.selfTest",
   "session.probe",

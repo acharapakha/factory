@@ -1,0 +1,16 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:TeardownRequest:1
+title: TeardownRequest
+$comment: "lifecycle: draft."
+description: >-
+  Removes only the sandbox of the session identified by projectId, runId, its provisioning fence
+  and sessionId. It is safe to repeat after a stop or a newer fence and preserves the journal
+  and workspace.
+type: object
+additionalProperties: false
+required: [projectId, runId, fence, sessionId]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  fence: { $ref: "urn:factory:common:Fence:1" }
+  sessionId: { $ref: "urn:factory:common:Id:1" }

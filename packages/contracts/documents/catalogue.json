@@ -859,6 +859,12 @@
       "major": 1,
       "digest": "sha256:aacf8c1273acf1fcc3b3f01ed98c2e6efc7690eeec22ebcc89d1ac024a2a68a6"
     },
+    "urn:factory:pipeline:MigrationRequiredSignal:1": {
+      "family": "pipeline",
+      "name": "MigrationRequiredSignal",
+      "major": 1,
+      "digest": "sha256:9810c7cda2eb6f121b9b99a7632ae35535723142f185ba3ac281f67bca9a36c8"
+    },
     "urn:factory:pipeline:OwnerCommand:1": {
       "family": "pipeline",
       "name": "OwnerCommand",
@@ -1597,11 +1603,11 @@
       "major": 1,
       "digest": "sha256:b2b1ed6858b7b621c5cdbdf2fd1ad0cb2aa6ef4df0d8a0e23c6d8c7ed9e86bbd"
     },
-    "urn:factory:session:RunCancelSignal:1": {
+    "urn:factory:session:RunCommandSignal:1": {
       "family": "session",
-      "name": "RunCancelSignal",
+      "name": "RunCommandSignal",
       "major": 1,
-      "digest": "sha256:215cc07deff5d16353deb3e278e7dfbfc0932c9f8638fcff2bf838d9f696922b"
+      "digest": "sha256:5df8a0399170585a60acb543750ed4dfd766a2669031eac724168cb8f4c58af6"
     },
     "urn:factory:session:RunFence:1": {
       "family": "session",
@@ -1621,11 +1627,29 @@
       "major": 1,
       "digest": "sha256:120edfc9b2f92fc3728fd2fd9c22a7a3524c5667ee01eca74fe3ca3da9d7ba63"
     },
-    "urn:factory:session:RunStopSignal:1": {
+    "urn:factory:session:RunTransitionReceipt:1": {
       "family": "session",
-      "name": "RunStopSignal",
+      "name": "RunTransitionReceipt",
       "major": 1,
-      "digest": "sha256:41782953a10324ee1fcbee9a4ced89c5251957ad5fd64dbbd11f6d51ecb3d9da"
+      "digest": "sha256:dcccb4cf0f6aec7483ecb39b3a42d2c9f4a492d378edddd51f59d6ee461cdacb"
+    },
+    "urn:factory:session:RunTransitionRequest:1": {
+      "family": "session",
+      "name": "RunTransitionRequest",
+      "major": 1,
+      "digest": "sha256:d9c56aa9a64efb458582820bf375832a4e4f83e01bf2323c544135c7417a7c97"
+    },
+    "urn:factory:session:TeardownRequest:1": {
+      "family": "session",
+      "name": "TeardownRequest",
+      "major": 1,
+      "digest": "sha256:2a89be2d3e619699fb5651516cd10549ca5583ffdb45ccf4bc58428aa6361b2a"
+    },
+    "urn:factory:session:TeardownResult:1": {
+      "family": "session",
+      "name": "TeardownResult",
+      "major": 1,
+      "digest": "sha256:7afef13b4a224a3131afea6967bd1c91c952a133fd38f2340f8205233aee09f6"
     },
     "urn:factory:session:TurnAbandonDisposition:1": {
       "family": "session",
@@ -2779,6 +2803,23 @@
       "version": "1.0.0"
     },
     {
+      "id": "pipeline.migrationRequired.v1",
+      "kind": "signal",
+      "owner": "pipeline",
+      "callers": ["promotion.dispatcher"],
+      "receivers": ["pipeline.WorkItemWorkflow"],
+      "input": "urn:factory:pipeline:MigrationRequiredSignal:1",
+      "inputDigest": "sha256:9810c7cda2eb6f121b9b99a7632ae35535723142f185ba3ac281f67bca9a36c8",
+      "output": [],
+      "outputDigests": {},
+      "identity": "commandId",
+      "authority": "authenticatedDispatcher",
+      "evidence": [],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "pipeline.ownerCommand.v1",
       "kind": "update",
       "owner": "pipeline",
@@ -3681,6 +3722,26 @@
       "version": "1.0.0"
     },
     {
+      "id": "session.recordTransition.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "session",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:session:RunTransitionRequest:1",
+      "inputDigest": "sha256:d9c56aa9a64efb458582820bf375832a4e4f83e01bf2323c544135c7417a7c97",
+      "output": ["urn:factory:session:RunTransitionReceipt:1"],
+      "outputDigests": {
+        "urn:factory:session:RunTransitionReceipt:1": "sha256:dcccb4cf0f6aec7483ecb39b3a42d2c9f4a492d378edddd51f59d6ee461cdacb"
+      },
+      "identity": "workflowEffectSeq",
+      "authority": "workflowControl",
+      "evidence": ["TransitionRecorded"],
+      "failures": ["invalid_request", "attempt_superseded", "IDEMPOTENCY_CONFLICT", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
       "id": "session.reserveTurn.v1",
       "kind": "activity",
       "execution": "control",
@@ -3701,18 +3762,18 @@
       "version": "1.0.0"
     },
     {
-      "id": "session.runCancelled.v1",
+      "id": "session.runCommand.v1",
       "kind": "signal",
       "owner": "session",
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": ["session.RunWorkflow"],
-      "input": "urn:factory:session:RunCancelSignal:1",
-      "inputDigest": "sha256:215cc07deff5d16353deb3e278e7dfbfc0932c9f8638fcff2bf838d9f696922b",
+      "input": "urn:factory:session:RunCommandSignal:1",
+      "inputDigest": "sha256:5df8a0399170585a60acb543750ed4dfd766a2669031eac724168cb8f4c58af6",
       "output": [],
       "outputDigests": {},
-      "identity": "none",
+      "identity": "commandId",
       "authority": "workflowControl",
-      "evidence": ["RunCancelled"],
+      "evidence": ["RunStopAuthorized", "RunCancelled"],
       "failures": [],
       "lifecycle": "draft",
       "version": "1.0.0"
@@ -3772,19 +3833,22 @@
       "version": "1.0.0"
     },
     {
-      "id": "session.stopAuthorized.v1",
-      "kind": "signal",
+      "id": "session.teardown.v1",
+      "kind": "activity",
+      "execution": "host",
       "owner": "session",
-      "callers": ["pipeline.WorkItemWorkflow"],
-      "receivers": ["session.RunWorkflow"],
-      "input": "urn:factory:session:RunStopSignal:1",
-      "inputDigest": "sha256:41782953a10324ee1fcbee9a4ced89c5251957ad5fd64dbbd11f6d51ecb3d9da",
-      "output": [],
-      "outputDigests": {},
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:session:TeardownRequest:1",
+      "inputDigest": "sha256:2a89be2d3e619699fb5651516cd10549ca5583ffdb45ccf4bc58428aa6361b2a",
+      "output": ["urn:factory:session:TeardownResult:1"],
+      "outputDigests": {
+        "urn:factory:session:TeardownResult:1": "sha256:7afef13b4a224a3131afea6967bd1c91c952a133fd38f2340f8205233aee09f6"
+      },
       "identity": "none",
       "authority": "workflowControl",
-      "evidence": ["RunStopAuthorized"],
-      "failures": [],
+      "evidence": [],
+      "failures": ["invalid_request"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -3869,14 +3933,7 @@
       "version": "1.0.0"
     }
   ],
-  "pending": [
-    "lease.granted",
-    "pipeline.projectStatus",
-    "recovery.rebuildProjection",
-    "releases.selfTest",
-    "session.probe",
-    "usage.recordSpend"
-  ],
+  "pending": ["lease.granted", "recovery.rebuildProjection", "releases.selfTest", "session.probe", "usage.recordSpend"],
   "events": [
     {
       "type": "factory.lease.denied.v1",

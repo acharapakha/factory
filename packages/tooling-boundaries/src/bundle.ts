@@ -137,10 +137,13 @@ function treeFiles(root: string): { readonly rel: string; readonly path: string 
   return files;
 }
 
-/** At most this many candidate strings per expression, this long each, and this many fold steps per file. */
+/**
+ * At most this many candidate strings per expression and this long each. The fold steps per file
+ * grow with its length, so a large generated file is read to its end and work stays linear.
+ */
 const MAX_VALUES = 64;
 const MAX_LENGTH = 4096;
-const MAX_STEPS = 200_000;
+const MIN_STEPS = 200_000;
 
 /** Folds a file's expressions to the strings they may evaluate to; see `folder`. */
 interface Folder {
@@ -158,7 +161,8 @@ interface Folder {
  * are unknown, and past the budget (values, length or steps) a fold is unknown and the file
  * unanalysable.
  */
-function folder(body: readonly unknown[]): Folder {
+function folder(body: readonly unknown[], length: number): Folder {
+  const maxSteps = Math.max(MIN_STEPS, length);
   const consts = new Map<string, unknown[]>();
   const other = new Set<string>();
   const bindAll = (names: readonly string[]): void => {
@@ -223,7 +227,7 @@ function folder(body: readonly unknown[]): Folder {
     return values.every((v): v is readonly string[] => v !== undefined) ? values : undefined;
   };
   function fold(node: unknown): readonly string[] | undefined {
-    if (over || ++steps > MAX_STEPS) return exceed();
+    if (over || ++steps > maxSteps) return exceed();
     const expression = unwrap(node);
     if (typeof expression !== "object" || expression === null) return undefined;
     if (memo.has(expression)) return memo.get(expression);
@@ -350,8 +354,8 @@ type Problem = "names" | "unanalysable";
  * `eval` or `Function`). It is unanalysable when bundler options have a computed key C7 cannot
  * read, or `eval` or `Function` gets code that is not a constant.
  */
-function scan(body: readonly unknown[]): { problem: Problem; detail: string }[] {
-  const { fold, exceeded } = folder(body);
+function scan(body: readonly unknown[], length: number): { problem: Problem; detail: string }[] {
+  const { fold, exceeded } = folder(body, length);
   const problems: { problem: Problem; detail: string }[] = [];
   const add = (problem: Problem, detail: string): void => {
     if (!problems.some((p) => p.detail === detail)) problems.push({ problem, detail });
@@ -430,7 +434,7 @@ function fileProblems(rel: string, text: string): { problem: Problem; detail: st
       return jsonNamesOption(JSON.parse(text)) ? [NAMES] : [];
     } catch {
       try {
-        return scan(parse(`${rel}.js`, `(${text}\n)`));
+        return scan(parse(`${rel}.js`, `(${text}\n)`), text.length);
       } catch {
         return [UNPARSABLE];
       }
@@ -440,7 +444,7 @@ function fileProblems(rel: string, text: string): { problem: Problem; detail: st
   if (extension === "" && !node) return text.includes(OPTION) ? [NAMES] : [];
   if (extension !== "" && !PARSED.some((e) => e === extension)) return [];
   try {
-    return scan(parse(node ? `${rel}.js` : rel, text));
+    return scan(parse(node ? `${rel}.js` : rel, text), text.length);
   } catch {
     return [UNPARSABLE];
   }
