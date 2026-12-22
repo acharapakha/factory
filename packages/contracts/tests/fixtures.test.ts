@@ -139,9 +139,10 @@ test("the generated validators give the gate's schema verdict on every family fi
 });
 
 // Why: Content is a template with no fixtures of its own; a field that instantiates it must accept a
-// value typed with the hand-written Content<T> (so the TS generic and the YAML template agree) and
-// reject a wrong argument or a reference into another project, with or without a context project.
-test("a Content<Instant> field accepts a typed Content value, by value or by reference, and rejects a bad one", () => {
+// value typed with the hand-written Content<T> (so the TS generic and the YAML template agree), and
+// must reject a wrong argument, a reference to another shape or another project (wherever the
+// record's project sits), and an envelope whose labels lose what the referenced object carries.
+test("a Content<Instant> field accepts typed Content and rejects wrong shapes, foreign projects and label loss", () => {
   withCopy((dir) => {
     mkdirSync(join(dir, "schemas", "t"));
     writeFileSync(
@@ -151,55 +152,79 @@ test("a Content<Instant> field accepts a typed Content value, by value or by ref
         "$id: urn:factory:t:Note:1",
         "type: object",
         "additionalProperties: false",
-        "required: [projectId, at]",
+        "required: [scope, at]",
         "properties:",
-        '  projectId: { $ref: "urn:factory:common:ProjectId:1" }',
+        '  scope: { $ref: "urn:factory:common:Scope:1" }',
         '  at: { x-factory-generic: { of: Content, arg: "urn:factory:common:Instant:1" } }',
+        "  more:",
+        "    type: array",
+        '    items: { x-factory-generic: { of: Content, arg: "urn:factory:common:Instant:1" } }',
         "",
       ].join("\n"),
     );
-    const labels = { untrusted: true, sensitive: false, uSources: ["prov-1"], sSources: [] };
+    const clean = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
+    const marked = { untrusted: true, sensitive: true, uSources: ["prov-1"], sSources: ["src-1"] };
     const inline: contracts.Content<contracts.Instant> = {
       value: { variant: "inline", data: "2026-12-22T10:00:00.000Z" },
-      labels,
+      labels: clean,
       provenanceRef: "prov-1",
       disclosureScopeRef: "ds-1",
     };
+    const refTo = (projectId: string, schemaId = "urn:factory:common:Instant:1"): contracts.Ref => ({
+      projectId: projectId as contracts.ProjectId,
+      kind: "artifact",
+      id: "art-1",
+      schemaId,
+      labels: marked,
+      provenanceRef: "prov-1",
+    });
     const byRef: contracts.Content<contracts.Instant> = {
       ...inline,
-      value: {
-        variant: "ref",
-        ref: {
-          projectId: "proj-1" as contracts.ProjectId,
-          kind: "artifact",
-          id: "art-1",
-          schemaId: "urn:factory:common:Instant:1",
-          labels,
-          provenanceRef: "prov-1",
-        },
-      },
+      value: { variant: "ref", ref: refTo("proj-1") },
+      labels: { ...marked, uSources: ["prov-0", "prov-1"] },
       released: "rr-1",
     };
-    const write = (kind: string, file: string, body: object): void => {
+    const at = (content: object, projectId = "proj-1"): object => ({ scope: { projectId }, at: content });
+    const cases: [string, string | undefined, object, string?][] = [
+      ["inline", undefined, at(inline)],
+      ["by-ref", undefined, { ...at(byRef), more: [byRef, inline] }],
+      ["bad-arg", "schema", at({ ...inline, value: { variant: "inline", data: "today" } })],
+      [
+        "ref-to-other-shape",
+        "schema",
+        at({ ...byRef, value: { variant: "ref", ref: refTo("proj-1", "urn:factory:common:Labels:1") } }),
+      ],
+      ["cross-project-context", "ref-in-project", at(byRef, "proj-2"), "proj-2"],
+      ["cross-project-sibling", "ref-in-project", at(byRef, "proj-2")],
+      [
+        "cross-project-in-array",
+        "ref-in-project",
+        { ...at(byRef), more: [{ ...byRef, value: { variant: "ref", ref: refTo("proj-2") } }] },
+      ],
+      [
+        "untrusted-dropped",
+        "content-labels-retained",
+        at({ ...byRef, labels: { ...byRef.labels, untrusted: false, uSources: [] } }),
+      ],
+      [
+        "sensitive-dropped",
+        "content-labels-retained",
+        at({ ...byRef, labels: { ...byRef.labels, sensitive: false, sSources: [] } }),
+      ],
+      ["source-dropped", "content-labels-retained", at({ ...byRef, labels: { ...byRef.labels, sSources: ["src-9"] } })],
+    ];
+    for (const [name, rejectedBy, value, projectId] of cases) {
+      const kind = rejectedBy === undefined ? "valid" : "invalid";
       mkdirSync(join(dir, "fixtures", kind, "t", "Note"), { recursive: true });
-      writeFileSync(join(dir, "fixtures", kind, "t", "Note", file), JSON.stringify(body));
-    };
-    write("valid", "inline.json", { value: { projectId: "proj-1", at: inline } });
-    write("valid", "by-ref.json", { projectId: "proj-1", value: { projectId: "proj-1", at: byRef } });
-    write("invalid", "bad-arg.json", {
-      rejectedBy: "schema",
-      value: { projectId: "proj-1", at: { ...inline, value: { variant: "inline", data: "today" } } },
-    });
-    write("invalid", "cross-project.json", {
-      rejectedBy: "ref-in-project",
-      projectId: "proj-2",
-      value: { projectId: "proj-2", at: byRef },
-    });
-    // No context given: the record's own project encloses the reference inside it.
-    write("invalid", "cross-project-nested.json", {
-      rejectedBy: "ref-in-project",
-      value: { projectId: "proj-2", at: byRef },
-    });
+      writeFileSync(
+        join(dir, "fixtures", kind, "t", "Note", `${name}.json`),
+        JSON.stringify({
+          value,
+          ...(rejectedBy === undefined ? {} : { rejectedBy }),
+          ...(projectId === undefined ? {} : { projectId }),
+        }),
+      );
+    }
     assert.deepEqual(fixtureFindings(dir), { code: 0, findings: [] });
   });
 });

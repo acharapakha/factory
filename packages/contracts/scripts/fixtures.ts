@@ -1,4 +1,4 @@
-// The `fixtures` check (spec §11, §16.3, §21): every schema's valid fixtures pass its validator and the
+// The `fixtures` check: every schema's valid fixtures pass its validator and the
 // cross-field rules, and every invalid fixture is rejected by exactly the one check it names, so a
 // negative fixture proves its rule alone. Dev-only.
 

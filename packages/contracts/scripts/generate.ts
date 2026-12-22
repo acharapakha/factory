@@ -44,8 +44,11 @@ function idOf(s: Authored): string {
   return String(s.schema.$id);
 }
 
-/** The hand-written generic types (§6.3 `x-factory-generic`), relative to generated/types/<family>/. */
+/** The hand-written generic types (`x-factory-generic`), relative to generated/types/<family>/. */
 const GENERICS_MODULE = "../../../src/generics.ts";
+
+/** The common Ref; inside a generic instance its `schemaId` is pinned to the argument. */
+const REF_ID = /^urn:factory:common:Ref:[1-9][0-9]*$/;
 
 /** Name of the template a generic node instantiates, and its argument's schema ID. */
 function genericOf(node: JsonObject): { readonly of: string; readonly arg: string } | undefined {
@@ -63,7 +66,9 @@ function argName(file: string, arg: string): string {
  * Step 3, expand, into the published form:
  * - a generic (`x-factory-generic: { of: <Template>, arg: <id> }`) becomes a `$ref` to the concrete closed
  *   schema `urn:factory:<template family>:<Template>Of<Arg>:<template major>`, which is the template with
- *   its `x-factory-param` node replaced by `$ref: <arg>`. Templates themselves are not published;
+ *   its `x-factory-param` node replaced by `$ref: <arg>`, and each common Ref in it inlined with
+ *   `schemaId` pinned to `<arg>`, so a reference cannot stand in for another shape. Templates themselves
+ *   are not published;
  * - a declared map (`x-factory-map` with `additionalProperties: <value>`) becomes
  *   `patternProperties: { <key>: <value> }` with `additionalProperties: false`;
  * - an open enum (`x-factory-open`) keeps its known members as `x-extensible-enum`, the form oasdiff
@@ -71,6 +76,14 @@ function argName(file: string, arg: string): string {
  * Returns the published schemas followed by the concrete instances, each once.
  */
 export function expand(schemas: readonly Authored[]): Authored[] {
+  const byId = new Map(schemas.map((s) => [idOf(s), s.schema]));
+  /** Inside an instance, a common Ref may point only at the argument's shape. */
+  const refTo = (refId: string, arg: string): JsonObject | undefined => {
+    const ref = REF_ID.test(refId) ? byId.get(refId) : undefined;
+    if (ref === undefined || !isObject(ref.properties)) return undefined;
+    const { $id: _id, $schema: _schema, title: _title, ...rest } = ref;
+    return { ...rest, properties: { ...ref.properties, schemaId: { const: arg } } };
+  };
   const templates = new Map(schemas.filter((s) => isTemplate(s.schema)).map((s) => [s.name, s]));
   const names = new Set(schemas.map((s) => s.name));
   const instances = new Map<string, Authored>();
@@ -86,7 +99,8 @@ export function expand(schemas: readonly Authored[]): Authored[] {
         if (genericOf(node) !== undefined) {
           throw new GenerationError(`${template.file}: a template may not instantiate another template`);
         }
-        return node["x-factory-param"] === true ? { $ref: arg } : node;
+        if (node["x-factory-param"] === true) return { $ref: arg };
+        return (typeof node.$ref === "string" ? refTo(node.$ref, arg) : undefined) ?? node;
       });
       instances.set(id, { ...template, name, schema: { ...body, $id: id, title: name } });
     }
@@ -294,7 +308,7 @@ export function toEsm(source: string): string {
 }
 
 /**
- * The Ajv every validator is built with (§8.3 step 6), holding the published schemas. The generator
+ * The Ajv every validator is built with, holding the published schemas. The generator
  * passes code options and format stubs; the fixtures check passes the real format predicates.
  */
 export function validatorAjv(

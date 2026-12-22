@@ -71,10 +71,25 @@ export const INSTANT_PATTERN = "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d
 /** §6.4: an opaque identifier, ASCII only. */
 export const ID_PATTERN = "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$";
 
-/** §6.4: integers are bounded to ±(2^53−1) (I-JSON). */
+/** Integers are bounded to ±(2^53−1) (I-JSON, RFC 7493). */
 export const MAX_SAFE = 9007199254740991;
 
-/** The common shape a `x-factory-digest` field refers to (§6.3, §9.1). */
+/**
+ * The kernel brands a schema may carry, with the wire shape each brands: an opaque string ID, or a
+ * non-negative safe integer. The kernel's Instant (epoch milliseconds) is not a wire type; instants
+ * travel as the common Instant string.
+ */
+const KERNEL_BRANDS: ReadonlyMap<string, "id" | "count"> = new Map([
+  ["ProjectId", "id"],
+  ["ItemId", "id"],
+  ["AssignmentId", "id"],
+  ["RunId", "id"],
+  ["AttemptId", "id"],
+  ["CommandId", "id"],
+  ["TurnSeq", "count"],
+]);
+
+/** The common shape a `x-factory-digest` field refers to. */
 const DIGEST_REF = /^urn:factory:common:Digest:[1-9][0-9]*$/;
 
 /** Documentation keys any node may carry beside the one keyword that defines it. */
@@ -231,15 +246,30 @@ function lintNode(
     );
   }
 
-  // A branded ID is an opaque string; a branded count (kernel's TurnSeq) is a non-negative safe integer.
-  const brandedId = node.type === "string" && node.pattern === ID_PATTERN;
-  const brandedCount = node.type === "integer" && node.minimum === 0 && node.maximum === MAX_SAFE;
-  if (node["x-factory-brand"] !== undefined && !brandedId && !brandedCount) {
-    report(
-      "brand-pattern",
-      `${where} is a brand without type: string and the ID pattern, or type: integer bounded to [0, 2^53−1]`,
-      `Add type: string and pattern: ${ID_PATTERN}, or type: integer, minimum: 0 and maximum: ${MAX_SAFE}`,
-    );
+  const brand = node["x-factory-brand"];
+  if (typeof brand === "string") {
+    const shape = KERNEL_BRANDS.get(brand);
+    const brandedId = node.type === "string" && node.pattern === ID_PATTERN;
+    const brandedCount = node.type === "integer" && node.minimum === 0 && node.maximum === MAX_SAFE;
+    if (shape === undefined) {
+      report(
+        "brand-pattern",
+        `${where} carries the brand ${brand}, which the kernel does not export for the wire`,
+        `Use one of ${[...KERNEL_BRANDS.keys()].join(", ")}, or add the brand to the kernel and to this table`,
+      );
+    } else if (shape === "id" && !brandedId) {
+      report(
+        "brand-pattern",
+        `${where} carries the string brand ${brand} without type: string and the ID pattern`,
+        `Add type: string and pattern: ${ID_PATTERN}`,
+      );
+    } else if (shape === "count" && !brandedCount) {
+      report(
+        "brand-pattern",
+        `${where} carries the integer brand ${brand} without type: integer bounded to [0, 2^53−1]`,
+        `Add type: integer, minimum: 0 and maximum: ${MAX_SAFE}`,
+      );
+    }
   }
 
   lintPlacement(node, where, report);
