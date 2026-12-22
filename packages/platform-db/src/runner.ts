@@ -1,0 +1,220 @@
+/// <reference path="./pg.d.ts" />
+import { isDeepStrictEqual } from "node:util";
+import { Client } from "pg";
+import { checkCatalog, checkRoles } from "./catalog.ts";
+import { type Service, type Steps, services } from "./schema.ts";
+
+interface Connection {
+  readonly host: string;
+  readonly port: number;
+  readonly database: string;
+}
+interface Secret {
+  revealText(): string;
+}
+type Login = Connection & { readonly password: Secret };
+type Role = Service | "factory_migrator";
+type Credentials = Connection & { password(role: Role): Secret | Promise<Secret> };
+
+function createClient({ host, port, database }: Connection, user: Role, secret: Secret) {
+  const password = secret.revealText();
+  if (
+    typeof host !== "string" ||
+    !host ||
+    /[\s\0]/.test(host) ||
+    typeof database !== "string" ||
+    !database ||
+    database.includes("\0") ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535 ||
+    typeof password !== "string" ||
+    !password ||
+    password.includes("\0")
+  ) {
+    throw new Error("Invalid connection");
+  }
+  return new Client({
+    host,
+    port,
+    database,
+    user,
+    password,
+    connectionTimeoutMillis: 5000,
+    options: "-csearch_path=pg_catalog,pg_temp -crow_security=on -cstatement_timeout=30000 -clock_timeout=10000",
+  });
+}
+
+const history =
+  "select sequence, encode(checksum,'hex') as checksum, phase, reader_min, reader_max, status from public.schema_migrations order by sequence";
+type Row = Record<string, unknown>;
+
+// Only a recorded copy on the last applied step may resume. An unknown phase or
+// quarantined record must never look like an unapplied expansion.
+export function inspect(steps: Steps, rows: readonly Row[]) {
+  if (rows.length > steps.length) return "RECOVERY_PLAN_REQUIRED";
+  for (const [index, row] of rows.entries()) {
+    const step = steps[index];
+    if (!step) return "stopped";
+    const copying = row.phase === 0 && step.batches.length > 0 && index === rows.length - 1;
+    if (
+      !isDeepStrictEqual(row, {
+        sequence: index + 1,
+        checksum: step.checksum,
+        phase: copying ? 0 : 1,
+        reader_min: 1,
+        reader_max: 1,
+        status: 1,
+      })
+    )
+      return "stopped";
+    if (copying) return "copy";
+  }
+  return rows.length === steps.length ? "ready" : "expand";
+}
+
+export function gate(steps: Steps, role: Service) {
+  let generation = 0;
+  let active: Client | undefined;
+  let open = false;
+  async function close() {
+    generation++;
+    open = false;
+    const previous = active;
+    active = undefined;
+    await previous?.end();
+  }
+  return {
+    get open() {
+      return open;
+    },
+    close,
+    async selfCheck(login: Login) {
+      const previous = close();
+      const attempt = generation;
+      let client: Client | undefined;
+      try {
+        await previous;
+        if (generation !== attempt || !services.includes(role)) return false;
+        client = createClient(login, role, login.password);
+        active = client;
+        const lost = () => {
+          if (active === client) {
+            open = false;
+            active = undefined;
+          }
+        };
+        client.on("error", lost).on("end", lost);
+        await client.connect();
+        await client.query("select pg_advisory_lock_shared(761478833)");
+        await client.query("begin isolation level repeatable read read only");
+        await checkRoles(client, role, login.database);
+        await checkCatalog(client, steps);
+        if (inspect(steps, (await client.query(history)).rows) !== "ready") throw new Error("Incompatible history");
+        await client.query("commit");
+        await client.query("select pg_advisory_unlock_shared(761478833)");
+        if (active !== client) return false;
+        open = true;
+        return true;
+      } catch {
+        if (client && active === client) await close().catch(() => {});
+        return false;
+      }
+    },
+  };
+}
+
+async function copy(client: Client, sequence: number, step: Steps[number]) {
+  for (const [index, batch] of step.batches.entries()) {
+    await client.query("begin");
+    await client.query("select set_config('app.project_id',$1,true)", [batch.project]);
+    const key = [batch.project, sequence, index];
+    const { rows } = await client.query(
+      "select revision,expected,copied,mismatches from public.migration_progress where project_id=$1 and sequence=$2 and batch_id=$3",
+      key,
+    );
+    const result = rows.length ? rows : (await client.query({ text: batch.sql, queryMode: "extended" })).rows;
+    const row = result[0];
+    if (
+      result.length !== 1 ||
+      !row ||
+      row.revision !== batch.revision ||
+      row.mismatches !== 0 ||
+      typeof row.expected !== "number" ||
+      !Number.isSafeInteger(row.expected) ||
+      row.expected < 0 ||
+      row.copied !== row.expected
+    )
+      throw new Error("Copy check failed");
+    if (!rows.length)
+      await client.query(
+        "insert into public.migration_progress(project_id,sequence,batch_id,revision,copied,expected,mismatches) values($1,$2,$3,$4,$5,$5,0)",
+        [...key, row.revision, row.copied],
+      );
+    await client.query("commit");
+  }
+  await client.query("begin");
+  const result = await client.query("update public.schema_migrations set phase=1 where sequence=$1 and phase=0", [
+    sequence,
+  ]);
+  if (result.rowCount !== 1) throw new Error("Copy checkpoint missing");
+  await client.query("commit");
+}
+
+async function apply(client: Client, database: string, steps: Steps) {
+  await client.connect();
+  // A session lock spans committed checkpoints. Disconnect rolls back an unfinished
+  // transaction and releases the lock, including on an error path.
+  await client.query("select pg_advisory_lock(761478833)");
+  for (;;) {
+    await client.query("begin");
+    await checkRoles(client, "factory_migrator", database);
+    const state = await client.query("select relkind from pg_class where oid=to_regclass('public.schema_migrations')");
+    if (state.rows.length && state.rows[0]?.relkind !== "r") return "stopped";
+    const rows = state.rows.length ? (await client.query(history)).rows : [];
+    const action = inspect(steps, rows);
+    if (action === "RECOVERY_PLAN_REQUIRED" || action === "stopped") return action;
+    await checkCatalog(client, steps.slice(0, rows.length));
+    if (action === "ready") {
+      await client.query("commit");
+      return action;
+    }
+    const index = action === "copy" ? rows.length - 1 : rows.length;
+    const step = steps[index];
+    if (!step) return "stopped";
+    if (action === "expand") {
+      for (const sql of step.sql) await client.query({ text: sql, queryMode: "extended" });
+      await client.query(
+        "insert into public.schema_migrations(sequence,checksum,phase,reader_min,reader_max,status) values($1,decode($2,'hex'),$3,1,1,1)",
+        [index + 1, step.checksum, step.batches.length ? 0 : 1],
+      );
+      await checkCatalog(client, steps.slice(0, index + 1));
+    }
+    await client.query("commit");
+    if (step.batches.length) await copy(client, index + 1, step);
+  }
+}
+
+export async function run(steps: Steps, config: Credentials) {
+  try {
+    const client = createClient(config, "factory_migrator", await config.password("factory_migrator"));
+    client.on("error", () => {});
+    try {
+      const outcome = await apply(client, config.database, steps);
+      if (outcome !== "ready") return outcome;
+    } finally {
+      await client.end();
+    }
+    for (const role of services) {
+      const check = gate(steps, role);
+      try {
+        if (!(await check.selfCheck({ ...config, password: await config.password(role) }))) return "stopped";
+      } finally {
+        await check.close();
+      }
+    }
+    return "ready";
+  } catch {
+    return "stopped";
+  }
+}

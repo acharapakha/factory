@@ -1,6 +1,14 @@
 // The run of an assignment: provisioning, admitted turns, waits, recovery, interrupts and how it ends.
-import type { RunId, Transition } from "@acharapakha/factory-kernel";
-import { type Builders, type Each, type EachType, type InvalidTransition, machine, type Step } from "./machine.ts";
+import {
+  type Builders,
+  type Each,
+  type EachType,
+  type InvalidTransition,
+  machine,
+  type RunId,
+  type Step,
+  type Transition,
+} from "@acharapakha/factory-kernel";
 import { type RunGuard, type RunTag, type RunTransitionId, runStep } from "./machines/run.generated.ts";
 import type { TurnExecutionState } from "./turn-execution.ts";
 import {
