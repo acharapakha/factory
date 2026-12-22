@@ -1,0 +1,316 @@
+import {
+  ActivityContractError,
+  type ImplementedActivity,
+  type ProjectId,
+  registerActivities,
+} from "@acharapakha/factory-contracts";
+import { CONTROL_QUEUE, activities as declaredActivities, hostQueue } from "@acharapakha/factory-contracts/temporal";
+import { Context } from "@temporalio/activity";
+import { ApplicationFailure } from "@temporalio/common";
+import {
+  type ActivityExecuteInput,
+  type ActivityInboundCallsInterceptor,
+  bundleWorkflowCode,
+  NativeConnection,
+  type Next,
+  Worker,
+  type WorkerOptions,
+  type WorkflowBundleOption,
+} from "@temporalio/worker";
+import { verifyContract } from "./places.ts";
+import {
+  assertNamespaceMode,
+  assertSegment,
+  NAMESPACE_MODE_PER_PROJECT,
+  parseWorkflowId,
+  projectNamespace,
+  RouteMismatchError,
+  WORKFLOW_TYPE,
+} from "./routes.ts";
+
+/** Worker deployment name used for pinned workflow builds. */
+export const DEPLOYMENT_NAME = "factory-worker" as const;
+
+/** The part of Temporal's activity context that the guard checks, and the client it takes away. */
+export interface ActivityContext {
+  readonly info: {
+    readonly workflowNamespace?: string | undefined;
+    readonly taskQueue: string;
+    readonly workflowExecution?: { readonly workflowId: string } | undefined;
+    readonly workflowType?: string | undefined;
+    readonly activityType: string;
+  };
+  readonly client: unknown;
+}
+
+export interface ActivityGuardBinding {
+  readonly projectId: ProjectId;
+  readonly namespace: string;
+  readonly taskQueue: string;
+}
+
+/**
+ * Activity interceptor that runs before our code: it checks namespace, queue, calling workflow and
+ * the payload's IDs against the worker's project, and hides the SDK's client from the activity.
+ * Contract and route refusals become non-retryable {@link ApplicationFailure}s.
+ */
+export function createActivityGuardInterceptor(
+  binding: ActivityGuardBinding,
+  readContext: () => ActivityContext = () => Context.current(),
+): Required<Pick<ActivityInboundCallsInterceptor, "execute">> {
+  return {
+    async execute(
+      input: ActivityExecuteInput,
+      next: Next<ActivityInboundCallsInterceptor, "execute">,
+    ): Promise<unknown> {
+      try {
+        const context = readContext();
+        const { info } = context;
+        if (info.workflowNamespace !== binding.namespace) {
+          throw new RouteMismatchError(
+            `activity namespace "${info.workflowNamespace}" does not match worker namespace "${binding.namespace}"`,
+          );
+        }
+        if (info.taskQueue !== binding.taskQueue) {
+          throw new RouteMismatchError(
+            `activity taskQueue "${info.taskQueue}" does not match worker taskQueue "${binding.taskQueue}"`,
+          );
+        }
+        if (info.workflowExecution === undefined) {
+          throw new RouteMismatchError("activity context is missing workflowExecution identity");
+        }
+        const { kind } = parseWorkflowId(info.workflowExecution.workflowId);
+        if (info.workflowType === undefined || info.workflowType !== WORKFLOW_TYPE[kind]) {
+          throw new RouteMismatchError(
+            `workflow "${info.workflowExecution.workflowId}" can't have type "${info.workflowType}"`,
+          );
+        }
+        verifyContract(
+          "activity",
+          info.activityType,
+          binding.projectId,
+          info.workflowExecution.workflowId,
+          input.args[0],
+        );
+        // A guard against mistakes in our own code, not a security boundary: the SDK still holds the client it
+        // builds on the worker's connection for every activity, and has no option to leave it out.
+        Object.defineProperty(context, "client", {
+          get: () => {
+            throw new RouteMismatchError("activities get no Temporal client");
+          },
+        });
+        return await next(input);
+      } catch (error) {
+        if (error instanceof RouteMismatchError) {
+          throw ApplicationFailure.nonRetryable(error.message, error.code);
+        }
+        if (error instanceof ActivityContractError) {
+          throw ApplicationFailure.nonRetryable(error.message, error.code, ...error.details);
+        }
+        throw error;
+      }
+    },
+  };
+}
+
+export type WorkerRegistration =
+  | {
+      readonly role: "control";
+      readonly projectId: ProjectId;
+      readonly workflowBundle: WorkflowBundleOption;
+      readonly activities: readonly ImplementedActivity[];
+      readonly buildId?: string;
+    }
+  | {
+      readonly role: "host";
+      readonly projectId: ProjectId;
+      readonly hostId: string;
+      readonly activities: readonly ImplementedActivity[];
+    };
+
+export interface ManagedWorker {
+  run(): Promise<void>;
+  shutdown(): void;
+}
+
+export interface WorkerCreateParams {
+  readonly connection?: NativeConnection | undefined;
+  readonly namespace: string;
+  readonly taskQueue: string;
+  readonly workflowBundle?: WorkflowBundleOption | undefined;
+  readonly activities: Readonly<Record<string, (...args: never[]) => unknown>>;
+  readonly buildId?: string | undefined;
+  readonly interceptors: WorkerOptions["interceptors"];
+}
+
+export type WorkerFactory = (params: WorkerCreateParams) => Promise<ManagedWorker>;
+
+const defaultWorkerFactory: WorkerFactory = async (params) => {
+  const options: WorkerOptions = {
+    ...(params.connection !== undefined ? { connection: params.connection } : {}),
+    namespace: params.namespace,
+    taskQueue: params.taskQueue,
+    ...(params.workflowBundle !== undefined ? { workflowBundle: params.workflowBundle } : {}),
+    activities: params.activities,
+    ...(params.interceptors !== undefined ? { interceptors: params.interceptors } : {}),
+    ...(params.buildId !== undefined
+      ? {
+          workerDeploymentOptions: {
+            version: { deploymentName: DEPLOYMENT_NAME, buildId: params.buildId },
+            useWorkerVersioning: true,
+            defaultVersioningBehavior: "PINNED",
+          },
+        }
+      : {}),
+  };
+  return Worker.create(options);
+};
+
+export interface CreateWorkersConfig {
+  readonly connection?: NativeConnection | undefined;
+  readonly namespaceMode?: string | undefined;
+  readonly registrations: readonly WorkerRegistration[];
+  readonly workerFactory?: WorkerFactory | undefined;
+}
+
+export interface WorkerDescriptor {
+  readonly role: "control" | "host";
+  readonly projectId: ProjectId;
+  readonly namespace: string;
+  readonly taskQueue: string;
+  readonly buildId?: string | undefined;
+}
+
+export interface WorkerGroup {
+  readonly descriptors: readonly WorkerDescriptor[];
+  run(): Promise<void>;
+  shutdown(): void;
+}
+
+/** What one registration becomes, checked before anything connects. */
+function planWorker(reg: WorkerRegistration): WorkerDescriptor & Omit<WorkerCreateParams, "connection"> {
+  const { role, projectId } = reg;
+  const namespace = projectNamespace(projectId);
+  const taskQueue = role === "control" ? CONTROL_QUEUE : hostQueue(assertSegment("hostId", reg.hostId));
+  if (reg.activities.length === 0) {
+    throw new RouteMismatchError(`no ${role} activities are registered for ${namespace} on queue "${taskQueue}"`);
+  }
+  for (const { name } of reg.activities) {
+    if (declaredActivities[name].execution !== role) {
+      throw new RouteMismatchError(`${name} is no ${role} activity, so it can't run on queue "${taskQueue}"`);
+    }
+  }
+  const binding: ActivityGuardBinding = { projectId, namespace, taskQueue };
+  return {
+    role,
+    projectId,
+    namespace,
+    taskQueue,
+    activities: registerActivities(reg.activities) as unknown as WorkerCreateParams["activities"],
+    interceptors: { activity: [() => ({ inbound: createActivityGuardInterceptor(binding) })] },
+    ...(role === "control" ? { workflowBundle: reg.workflowBundle, buildId: reg.buildId } : {}),
+  };
+}
+
+function planWorkers(config: CreateWorkersConfig): ReturnType<typeof planWorker>[] {
+  assertNamespaceMode(config.namespaceMode ?? NAMESPACE_MODE_PER_PROJECT);
+  if (config.registrations.length === 0) {
+    throw new RouteMismatchError("createWorkers requires at least one worker registration");
+  }
+  const plans = config.registrations.map(planWorker);
+  const seen = new Set<string>();
+  for (const { namespace, taskQueue } of plans) {
+    const key = `${namespace}::${taskQueue}`;
+    if (seen.has(key)) {
+      throw new RouteMismatchError(`duplicate worker registration for ${namespace} on queue "${taskQueue}"`);
+    }
+    seen.add(key);
+  }
+  return plans;
+}
+
+function groupOf(workers: readonly ManagedWorker[], descriptors: readonly WorkerDescriptor[]): WorkerGroup {
+  const shutdown = (): void => {
+    for (const worker of workers) {
+      try {
+        worker.shutdown();
+      } catch {
+        // The SDK throws when a worker has already stopped, which is what we want.
+      }
+    }
+  };
+  return {
+    descriptors,
+    shutdown,
+    async run() {
+      const failures: unknown[] = [];
+      await Promise.all(
+        workers.map(async (worker) => {
+          try {
+            await worker.run();
+          } catch (error) {
+            failures.push(error);
+            shutdown();
+          }
+        }),
+      );
+      if (failures.length > 0) throw failures[0];
+    },
+  };
+}
+
+/**
+ * Creates verified Temporal workers for control (`control`) and host (`run.<hostId>`) queues.
+ * Refuses `shared` namespace mode, duplicate queues, activities of the other role and empty registrations.
+ * When one worker fails, the group stops the others and `run` rejects with the first error.
+ */
+export async function createWorkers(config: CreateWorkersConfig): Promise<WorkerGroup> {
+  const factory = config.workerFactory ?? defaultWorkerFactory;
+  const plans = planWorkers(config);
+  const workers: ManagedWorker[] = [];
+  try {
+    for (const { role: _role, projectId: _projectId, ...params } of plans) {
+      workers.push(await factory({ connection: config.connection, ...params }));
+    }
+  } catch (error) {
+    // A created worker holds the connection until it has run and stopped.
+    const group = groupOf(workers, []);
+    const stopped = group.run();
+    group.shutdown();
+    await stopped.catch(() => {});
+    throw error;
+  }
+  return groupOf(
+    workers,
+    plans.map(({ role, projectId, namespace, taskQueue, buildId }) => ({
+      role,
+      projectId,
+      namespace,
+      taskQueue,
+      buildId,
+    })),
+  );
+}
+
+/** Bundles the workflows that `workflowsPath` exports, once for every project. */
+export async function bundleWorkflows(workflowsPath: string): Promise<WorkflowBundleOption> {
+  return bundleWorkflowCode({ workflowsPath });
+}
+
+/**
+ * The life of a worker process: check the registrations, connect, run until a shutdown signal or
+ * the first failure, then close the connection. The SDK stops the
+ * workers on SIGINT and SIGTERM, also when the signal comes before they run.
+ */
+export async function runWorkers(address: string, config: Omit<CreateWorkersConfig, "connection">): Promise<void> {
+  planWorkers(config);
+  const connection = await NativeConnection.connect({ address });
+  try {
+    const group = await createWorkers({ ...config, connection });
+    await group.run();
+  } catch (error) {
+    await connection.close().catch(() => {});
+    throw error;
+  }
+  await connection.close();
+}

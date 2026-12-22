@@ -6,6 +6,8 @@ owner: core
 imports: []
 external: []
 entries:
+  - ./artifact-store
+  - ./artifact-store/conformance
   - ./attach-view
   - ./attach-view/conformance
   - ./client-auth
@@ -45,6 +47,8 @@ The typed contracts the factory uses for any product a user might swap: trackers
 
 ## Interface
 
+- `./artifact-store` exposes the `ArtifactStore` port for per-project, content-addressed binary artifacts keyed by `sha256:<64 lowercase hex>` under a lowercase RFC 9562 project UUID. `put` writes privately, checks the digest (and optional expected digest) and publishes atomically; `get` re-verifies the digest on read; `has` checks presence without exposing another project's bytes. Deletion is omitted.
+- `./artifact-store/conformance` exports `artifactStoreConformance(label, open)`, covering capabilities, health, binary and empty round-trips, expected-digest verification, absent reads, cross-project isolation for identical digests, invalid project/digest refusal, and concurrent puts.
 - `./attach-view` exposes `AttachView`. A host starts a private view, appends validated metadata and opens read-only terminals under a continuously verified grant. Handles are local. Close and stop are idempotent.
 - `./attach-view/conformance` registers `attachViewConformance(label, open)` with synthetic grants and real terminals. It checks isolation, bounded display, input rejection, renewal and teardown.
 - `./client-auth` authenticates a request-bound client and returns its verified principal, `unauthenticated`, or `unavailable`. The caller binds the principal type.
