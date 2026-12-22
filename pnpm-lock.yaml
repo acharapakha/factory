@@ -198,6 +198,8 @@ importers:
         specifier: ^7.1.2
         version: 7.1.2
 
+  packages/kernel: {}
+
 packages:
 
   '@biomejs/biome@2.6.11':
