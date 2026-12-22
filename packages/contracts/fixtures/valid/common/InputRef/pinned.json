@@ -1,0 +1,8 @@
+{
+  "value": {
+    "kind": "artifact",
+    "id": "art-1",
+    "revision": "rev-2",
+    "digest": "sha256:abababababababababababababababababababababababababababababababab"
+  }
+}

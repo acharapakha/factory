@@ -41,4 +41,8 @@ export interface SessionAssembly {
   authorityCeilingRef: Id;
   credentialProbeRef: Id;
   credentialIsolationEvidenceRef: Id;
+  /**
+   * Recorded policy exception authorizing native execution when the provider token is readable inside the sandbox.
+   */
+  authException?: "provider_login_readable";
 }
