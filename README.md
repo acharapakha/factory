@@ -47,7 +47,8 @@ The defaults need no setup. Once it is up: Temporal UI at <http://localhost:8080
 - **OrbStack does not.** A container with any normal network can reach published ports, other bridges and every service on the Mac's loopback. So the future runner can open Postgres and NATS sockets, and the proxy can reach Temporal. Database roles, NATS accounts and run tokens are the protection there. Local Temporal and its UI have no login.
 - Trust the machine, everyone with access to the Docker socket and every container on a normal network. The default passwords stop nobody, so override them before using real data.
 - `stack:check` supports these two engines. On another one its network stage fails and says so. That stage also needs working public name resolution, to tell a blocked lookup from an offline machine.
-- On OrbStack it does not probe isolated addresses from the Mac itself, which has routes to only some Docker networks. It reads their gateway mode instead.
+- A connection from the host to an isolated address always fails it. A refusal there is evidence only on Linux: OrbStack routes the host to only some Docker networks, so there the networks' `Internal` flag and gateway modes carry the rule.
+- Its temporary containers and networks are removed when it ends. If it is killed outright, list them with the label `factory.stack-check` and remove them by hand.
 
 **A model server on the host** (for example `llama-server`) is `host.docker.internal:<port>` from a container. Never bind it to `0.0.0.0`, a LAN or a VPN address.
 

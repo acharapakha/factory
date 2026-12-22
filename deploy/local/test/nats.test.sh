@@ -61,15 +61,6 @@ containers() {
   docker ps -aq --filter "label=com.docker.compose.project=$1" |
     xargs docker inspect -f '{{.Id}} {{.State.StartedAt}}' | sort
 }
-# Every container of a project sits only on that project's networks.
-own_networks() {
-  local names
-  # The template is Docker's, not the shell's.
-  # shellcheck disable=SC2016
-  names="$(docker ps -q --filter "label=com.docker.compose.project=$1" |
-    xargs docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}')"
-  [[ -n "$names" ]] && ! grep -v -e "^$1_" -e '^$' <<<"$names"
-}
 # probe <from project> <to project>: which of the second one's internal listeners answer
 # a temporary container on the first one's internal networks.
 probe() {
@@ -103,17 +94,15 @@ else
   wait "$other" || status=1
   (( status == 0 )) || fail "a stack failed its check next to a second one"
   [[ -d "$runtime" && -d "$here/.runtime/$second" ]] || fail "the stacks do not have their own .runtime"
-  for project in "$COMPOSE_PROJECT_NAME" "$second"; do
-    own_networks "$project" || fail "a container of $project is on another project's network"
-  done
-  for pair in "$COMPOSE_PROJECT_NAME $second" "$second $COMPOSE_PROJECT_NAME"; do
-    read -r from to <<<"$pair"
-    # The control: the same listeners answer from their own project.
-    [[ "$(probe "$to" "$to")" == "[true,true,true,true]" ]] || fail "$to does not answer its own networks"
-    [[ "$(probe "$from" "$to")" == "[false,false,false,false]" ]] || fail "$from reaches $to"
-  done
+  # The control: the same listeners answer from their own project. Both projects are one
+  # file, and each check compares its live memberships, so one direction is enough.
+  [[ "$(probe "$second" "$second")" == "[true,true,true,true]" ]] || fail "$second does not answer its own networks"
+  [[ "$(probe "$COMPOSE_PROJECT_NAME" "$second")" == "[false,false,false,false]" ]] ||
+    fail "$COMPOSE_PROJECT_NAME reaches $second"
   COMPOSE_PROJECT_NAME="$second" pnpm stack:reset
-  [[ "$(containers "$COMPOSE_PROJECT_NAME")" == "$before" && -d "$runtime" && ! -e "$here/.runtime/$second" ]] ||
+  removed="$second"
+  second="" # gone: the cleanup must not reset it again
+  [[ "$(containers "$COMPOSE_PROJECT_NAME")" == "$before" && -d "$runtime" && ! -e "$here/.runtime/$removed" ]] ||
     fail "the second stack's run or reset touched the first"
   echo "ok    stack: two checkouts pass side by side, stay apart and reset alone"
 fi
@@ -178,6 +167,7 @@ if (( stack_mode == 1 )); then
   sibling="$here/.runtime/sibling-${COMPOSE_PROJECT_NAME}"
   mkdir -p "$sibling"
   pnpm stack:reset || fail "stack:reset failed"
+  wipe=(true) # gone: the cleanup must not reset it again
   [[ ! -e "$runtime" ]] || fail "stack:reset left project .runtime directory"
   [[ -d "$sibling" ]] || fail "stack:reset touched sibling .runtime directory"
   rmdir "$sibling"
