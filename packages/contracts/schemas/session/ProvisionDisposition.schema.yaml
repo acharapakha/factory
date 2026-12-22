@@ -29,7 +29,7 @@ oneOf:
       credentialIsolationEvidenceRef: { $ref: "urn:factory:common:Id:1" }
       adapterVersion: { $ref: "urn:factory:common:Id:1" }
       cliVersion: { $ref: "urn:factory:common:Id:1" }
-      cliImageDigest: { $ref: "urn:factory:common:Digest:1" }
+      cliImageDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
       nativeResume: { type: boolean }
   - type: object
     additionalProperties: false

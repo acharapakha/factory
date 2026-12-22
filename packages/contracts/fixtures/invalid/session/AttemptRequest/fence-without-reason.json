@@ -1,6 +1,6 @@
 {
   "value": {
-    "variant": "revoke",
+    "variant": "fence",
     "projectId": "proj-1",
     "runId": "run-1"
   },

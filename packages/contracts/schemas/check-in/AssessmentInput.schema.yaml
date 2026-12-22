@@ -18,6 +18,7 @@ properties:
     enum:
       [
         every_turns,
+        stage_boundary,
         every_minutes,
         same_failure_repeats,
         spend_fraction,
@@ -25,6 +26,7 @@ properties:
         box_reached,
         depth_exceeded,
         forbidden_config_write,
+        steer_noncompliance,
       ]
   report: { $ref: "urn:factory:tools:CheckInReport:1" }
   askId: { $ref: "urn:factory:common:Id:1" }

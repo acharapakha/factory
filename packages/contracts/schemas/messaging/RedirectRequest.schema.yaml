@@ -4,7 +4,7 @@ title: RedirectRequest
 $comment: >-
   lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
 description: >-
-  The input of messaging.redirect.v1: apply the dead-addressee policy to one delivery. Its variant is the policy; a redirect to the role names the eligible successor run.
+  The input of messaging.redirect.v1: apply the dead-addressee policy to one delivery. Its variant is the policy, one of the RedirectDisposition values; a redirect to the role names the eligible successor run.
 type: object
 discriminator: { propertyName: variant }
 oneOf:

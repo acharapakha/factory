@@ -70,3 +70,13 @@ oneOf:
       expectedRevision: { $ref: "urn:factory:common:Id:1" }
       extensionKind: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
       amount: { type: integer, minimum: 1, maximum: 1000000 }
+  - type: object
+    additionalProperties: false
+    required: [variant, commandKey, itemId, targetManifestRef, planRef]
+    properties:
+      variant: { const: request_migration }
+      commandKey: { type: string, format: uuid }
+      itemId: { $ref: "urn:factory:common:ItemId:1" }
+      expectedRevision: { $ref: "urn:factory:common:Id:1" }
+      targetManifestRef: { $ref: "urn:factory:common:Id:1" }
+      planRef: { $ref: "urn:factory:common:Id:1" }

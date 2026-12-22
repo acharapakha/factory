@@ -1,0 +1,10 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:TurnAbandonEvent:1
+title: TurnAbandonEvent
+$comment: >-
+  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it
+  moves to published.
+description: >-
+  What ends a reserved turn without a commit.
+type: string
+enum: [nothing_presented, fresh_rehydration, failover_fresh_session, stop_or_cancel]

@@ -15,5 +15,5 @@ properties:
   attemptId: { $ref: "urn:factory:common:AttemptId:1" }
   sessionId: { $ref: "urn:factory:common:Id:1" }
   provider: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
-  assemblyDigest: { $ref: "urn:factory:common:Digest:1" }
+  assemblyDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
   authorityCeilingRef: { $ref: "urn:factory:common:Id:1" }

@@ -1,6 +1,6 @@
 {
   "value": {
-    "variant": "MIGRATION_REQUIRED",
+    "variant": "migration_required",
     "evidenceRef": "ev-1"
   }
 }

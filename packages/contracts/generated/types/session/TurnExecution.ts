@@ -11,6 +11,9 @@ export interface TurnExecution {
   fence: Fence;
   batchId: Id;
   objectiveRef: Id;
+  /**
+   * The bound deliveries in presentation order.
+   */
   deliveryIds: Id[];
   possiblySeen: boolean;
   abandonedStagedRequests?: RequestIdentity[];

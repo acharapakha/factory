@@ -22,5 +22,5 @@ oneOf:
     additionalProperties: false
     required: [variant, evidenceRef]
     properties:
-      variant: { const: MIGRATION_REQUIRED }
+      variant: { const: migration_required }
       evidenceRef: { $ref: "urn:factory:common:Id:1" }

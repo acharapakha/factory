@@ -23,6 +23,7 @@ const schema31 = {
       type: "string",
       enum: [
         "every_turns",
+        "stage_boundary",
         "every_minutes",
         "same_failure_repeats",
         "spend_fraction",
@@ -30,6 +31,7 @@ const schema31 = {
         "box_reached",
         "depth_exceeded",
         "forbidden_config_write",
+        "steer_noncompliance",
       ],
     },
     report: { $ref: "urn:factory:tools:CheckInReport:1" },
@@ -1514,13 +1516,15 @@ function validate20(
       if (
         !(
           data4 === "every_turns" ||
+          data4 === "stage_boundary" ||
           data4 === "every_minutes" ||
           data4 === "same_failure_repeats" ||
           data4 === "spend_fraction" ||
           data4 === "no_answer" ||
           data4 === "box_reached" ||
           data4 === "depth_exceeded" ||
-          data4 === "forbidden_config_write"
+          data4 === "forbidden_config_write" ||
+          data4 === "steer_noncompliance"
         )
       ) {
         const err14 = {

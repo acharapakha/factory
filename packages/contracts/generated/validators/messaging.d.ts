@@ -13,6 +13,7 @@ import type { PresentationDisposition } from "../types/messaging/PresentationDis
 import type { PresentationRequest } from "../types/messaging/PresentationRequest.ts";
 import type { RedirectDisposition } from "../types/messaging/RedirectDisposition.ts";
 import type { RedirectRequest } from "../types/messaging/RedirectRequest.ts";
+import type { RefusedDelivery } from "../types/messaging/RefusedDelivery.ts";
 import type { StagedRequest } from "../types/messaging/StagedRequest.ts";
 import type { SteerResolution } from "../types/messaging/SteerResolution.ts";
 import type { SystemMessageKind } from "../types/messaging/SystemMessageKind.ts";
@@ -41,6 +42,7 @@ export declare const validatePresentationDisposition: Validator<PresentationDisp
 export declare const validatePresentationRequest: Validator<PresentationRequest>;
 export declare const validateRedirectDisposition: Validator<RedirectDisposition>;
 export declare const validateRedirectRequest: Validator<RedirectRequest>;
+export declare const validateRefusedDelivery: Validator<RefusedDelivery>;
 export declare const validateStagedRequest: Validator<StagedRequest>;
 export declare const validateSteerResolution: Validator<SteerResolution>;
 export declare const validateSystemMessageKind: Validator<SystemMessageKind>;

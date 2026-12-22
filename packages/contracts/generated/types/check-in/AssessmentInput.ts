@@ -14,13 +14,15 @@ export interface AssessmentInput {
   triggerId: Id;
   trigger:
     | "every_turns"
+    | "stage_boundary"
     | "every_minutes"
     | "same_failure_repeats"
     | "spend_fraction"
     | "no_answer"
     | "box_reached"
     | "depth_exceeded"
-    | "forbidden_config_write";
+    | "forbidden_config_write"
+    | "steer_noncompliance";
   report?: CheckInReport;
   askId?: Id;
 }

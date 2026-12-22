@@ -14,7 +14,12 @@ oneOf:
     properties:
       variant: { const: presented }
       batchId: { $ref: "urn:factory:common:Id:1" }
-      presentedDeliveryIds: { type: array, minItems: 1, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true }
+      presentedDeliveryIds:
+        description: The presented deliveries in presentation order.
+        type: array
+        minItems: 1
+        uniqueItems: true
+        items: { $ref: "urn:factory:common:Id:1" }
       strippedDeliveryIds:
         { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
   - type: object
@@ -23,12 +28,4 @@ oneOf:
     properties:
       variant: { const: nothing_presented }
       batchId: { $ref: "urn:factory:common:Id:1" }
-      refused:
-        type: array
-        items:
-          type: object
-          additionalProperties: false
-          required: [deliveryId, rule]
-          properties:
-            deliveryId: { $ref: "urn:factory:common:Id:1" }
-            rule: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+      refused: { type: array, items: { $ref: "urn:factory:messaging:RefusedDelivery:1" } }

@@ -893,7 +893,7 @@ const schema39 = {
             properties: {
               variant: { const: "committed" },
               evidenceId: { $ref: "urn:factory:common:Id:1" },
-              digest: { $ref: "urn:factory:common:Digest:1" },
+              digest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
             },
           },
           {
@@ -903,7 +903,7 @@ const schema39 = {
             properties: {
               variant: { const: "conflict" },
               evidenceId: { $ref: "urn:factory:common:Id:1" },
-              digest: { $ref: "urn:factory:common:Digest:1" },
+              digest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
             },
           },
           {
@@ -913,7 +913,7 @@ const schema39 = {
             properties: {
               variant: { const: "rejected" },
               evidenceId: { $ref: "urn:factory:common:Id:1" },
-              digest: { $ref: "urn:factory:common:Digest:1" },
+              digest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
               rule: { type: "string", pattern: "^[a-z][a-z0-9_]{0,63}$" },
             },
           },

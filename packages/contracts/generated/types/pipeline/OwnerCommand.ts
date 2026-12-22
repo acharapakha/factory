@@ -52,4 +52,12 @@ export type OwnerCommand =
       expectedRevision?: Id;
       extensionKind: string;
       amount: number;
+    }
+  | {
+      variant: "request_migration";
+      commandKey: string;
+      itemId: ItemId;
+      expectedRevision?: Id;
+      targetManifestRef: Id;
+      planRef: Id;
     };

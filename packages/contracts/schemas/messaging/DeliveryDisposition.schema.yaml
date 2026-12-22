@@ -16,7 +16,12 @@ oneOf:
       deliveryId: { $ref: "urn:factory:common:Id:1" }
       successorDeliveryId: { $ref: "urn:factory:common:Id:1" }
       resolvedRunId: { $ref: "urn:factory:common:RunId:1" }
-      successorChain: { type: array, minItems: 1, items: { $ref: "urn:factory:common:RunId:1" }, uniqueItems: true }
+      successorChain:
+        description: The runs the delivery passed through, oldest first.
+        type: array
+        minItems: 1
+        uniqueItems: true
+        items: { $ref: "urn:factory:common:RunId:1" }
   - type: object
     additionalProperties: false
     required: [variant, deliveryId]

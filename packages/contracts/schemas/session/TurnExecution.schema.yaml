@@ -13,6 +13,10 @@ properties:
   fence: { $ref: "urn:factory:common:Fence:1" }
   batchId: { $ref: "urn:factory:common:Id:1" }
   objectiveRef: { $ref: "urn:factory:common:Id:1" }
-  deliveryIds: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true }
+  deliveryIds:
+    description: The bound deliveries in presentation order.
+    type: array
+    uniqueItems: true
+    items: { $ref: "urn:factory:common:Id:1" }
   possiblySeen: { type: boolean }
   abandonedStagedRequests: { type: array, items: { $ref: "urn:factory:common:RequestIdentity:1" } }

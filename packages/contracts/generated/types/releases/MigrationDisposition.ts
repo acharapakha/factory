@@ -12,6 +12,6 @@ export type MigrationDisposition =
       evidenceObligationRefs: Id[];
     }
   | {
-      variant: "MIGRATION_REQUIRED";
+      variant: "migration_required";
       evidenceRef: Id;
     };

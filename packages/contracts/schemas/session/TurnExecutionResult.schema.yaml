@@ -29,9 +29,10 @@ oneOf:
       logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
       fence: { $ref: "urn:factory:common:Fence:1" }
       journalRef: { $ref: "urn:factory:common:Id:1" }
-      journalDigest: { $ref: "urn:factory:common:Digest:1" }
+      journalDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
       wipCommit: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
-      consumedDeliveryIds: { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true }
+      consumedDeliveryIds:
+        { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
       stagedRequests: { type: array, items: { $ref: "urn:factory:common:RequestIdentity:1" } }
       stopReason: { type: string, enum: [end, waiting, max_steps] }
       turnOutcome: { type: string, enum: [continue, waiting_for, approval_requested, result] }

@@ -1,5 +1,7 @@
-// Activity I/O shapes: every input and result that the Temporal declarations name resolves to one
-// authored schema, with a generated validator, and no node of it is open or untyped.
+// Activity I/O shapes: every input and result of the activity, child-workflow, signal and Update
+// declarations resolves to one authored schema, with a generated validator, and no node of it (or of
+// what it refers to) admits an arbitrary value. The list below is provisional: it is replaced by the
+// generated declarations once they exist.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -75,21 +77,35 @@ function authored(): ReadonlyMap<string, Readonly<Record<string, unknown>>> {
   return byName;
 }
 
-/** Paths of nodes that admit an arbitrary value: no type, $ref, const, enum or union. */
-function untyped(node: unknown, path: string): string[] {
-  if (Array.isArray(node)) return node.flatMap((n, i) => untyped(n, `${path}/${i}`));
+/** The authored schemas by $id, so a walk can follow a reference. */
+function byId(schemas: ReadonlyMap<string, Readonly<Record<string, unknown>>>): ReadonlyMap<string, unknown> {
+  return new Map([...schemas.values()].map((s) => [String(s.$id), s]));
+}
+
+/**
+ * Paths of nodes that admit an arbitrary value: no type, $ref, const, enum, union or generic, or an
+ * array with no item schema. Follows each $ref once, so a referenced shape is checked too.
+ */
+function untyped(node: unknown, path: string, ids: ReadonlyMap<string, unknown>, seen: Set<string>): string[] {
+  if (Array.isArray(node)) return node.flatMap((n, i) => untyped(n, `${path}/${i}`, ids, seen));
   if (!isRecord(node)) return [];
   const found: string[] = [];
-  const typed = ["type", "$ref", "const", "enum", "oneOf"].some((k) => node[k] !== undefined);
+  const typed = ["type", "$ref", "const", "enum", "oneOf", "x-factory-generic"].some((k) => node[k] !== undefined);
   if (!typed) found.push(path === "" ? "/" : path);
-  for (const key of ["properties"]) {
-    const props = node[key];
-    if (isRecord(props)) for (const [k, v] of Object.entries(props)) found.push(...untyped(v, `${path}/${k}`));
+  if (node.type === "array" && node.items === undefined) found.push(`${path}/items`);
+  const ref = node.$ref;
+  if (typeof ref === "string" && !seen.has(ref)) {
+    seen.add(ref);
+    found.push(...untyped(ids.get(ref), `${path}->${ref}`, ids, seen));
+  }
+  const props = node.properties;
+  if (isRecord(props)) {
+    for (const [k, v] of Object.entries(props)) found.push(...untyped(v, `${path}/${k}`, ids, seen));
   }
   for (const key of ["items", "additionalProperties"]) {
-    if (isRecord(node[key])) found.push(...untyped(node[key], `${path}/${key}`));
+    if (isRecord(node[key])) found.push(...untyped(node[key], `${path}/${key}`, ids, seen));
   }
-  if (Array.isArray(node.oneOf)) found.push(...untyped(node.oneOf, `${path}/oneOf`));
+  if (Array.isArray(node.oneOf)) found.push(...untyped(node.oneOf, `${path}/oneOf`, ids, seen));
   return found;
 }
 
@@ -111,6 +127,7 @@ test("every declared input and result resolves to a schema with a generated vali
 test("no node of an activity input or result admits an arbitrary value", () => {
   const schemas = authored();
   const names = new Set(DECLARATIONS.flatMap(([, input, results]) => [input, ...results]));
-  const open = [...names].flatMap((n) => untyped(schemas.get(n), "").map((p) => `${n}${p}`));
+  const ids = byId(schemas);
+  const open = [...names].flatMap((n) => untyped(schemas.get(n), "", ids, new Set()).map((p) => `${n}${p}`));
   assert.deepEqual(open, []);
 });

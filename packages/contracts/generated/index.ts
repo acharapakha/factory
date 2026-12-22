@@ -86,6 +86,7 @@ export type { PresentationDisposition } from "./types/messaging/PresentationDisp
 export type { PresentationRequest } from "./types/messaging/PresentationRequest.ts";
 export type { RedirectDisposition } from "./types/messaging/RedirectDisposition.ts";
 export type { RedirectRequest } from "./types/messaging/RedirectRequest.ts";
+export type { RefusedDelivery } from "./types/messaging/RefusedDelivery.ts";
 export type { StagedRequest } from "./types/messaging/StagedRequest.ts";
 export type { SteerResolution } from "./types/messaging/SteerResolution.ts";
 export type { SystemMessageKind } from "./types/messaging/SystemMessageKind.ts";
@@ -136,6 +137,7 @@ export type { ReleaseReceipt } from "./types/security/ReleaseReceipt.ts";
 export type { StepTarget } from "./types/security/StepTarget.ts";
 export type { AssemblyReceipt } from "./types/session/AssemblyReceipt.ts";
 export type { AttemptRequest } from "./types/session/AttemptRequest.ts";
+export type { FenceReason } from "./types/session/FenceReason.ts";
 export type { JournalRef } from "./types/session/JournalRef.ts";
 export type { JournalRequest } from "./types/session/JournalRequest.ts";
 export type { MailboxWakeup } from "./types/session/MailboxWakeup.ts";
@@ -145,6 +147,7 @@ export type { RunFence } from "./types/session/RunFence.ts";
 export type { RunOutcome } from "./types/session/RunOutcome.ts";
 export type { RunStart } from "./types/session/RunStart.ts";
 export type { TurnAbandonDisposition } from "./types/session/TurnAbandonDisposition.ts";
+export type { TurnAbandonEvent } from "./types/session/TurnAbandonEvent.ts";
 export type { TurnAbandonRequest } from "./types/session/TurnAbandonRequest.ts";
 export type { TurnExecution } from "./types/session/TurnExecution.ts";
 export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
@@ -183,6 +186,7 @@ export type { ObservationDisposition } from "./types/usage/ObservationDispositio
 export type { QuotaObservation } from "./types/usage/QuotaObservation.ts";
 export type { QuotaQuery } from "./types/usage/QuotaQuery.ts";
 export type { QuotaState } from "./types/usage/QuotaState.ts";
+export type { QuotaWindow } from "./types/usage/QuotaWindow.ts";
 export type { SpendRollup } from "./types/usage/SpendRollup.ts";
 export type { SpendTotal } from "./types/usage/SpendTotal.ts";
 export type { UsageEntry } from "./types/usage/UsageEntry.ts";
@@ -299,6 +303,7 @@ export {
   validatePresentationRequest,
   validateRedirectDisposition,
   validateRedirectRequest,
+  validateRefusedDelivery,
   validateStagedRequest,
   validateSteerResolution,
   validateSystemMessageKind,
@@ -363,6 +368,7 @@ export {
 export {
   validateAssemblyReceipt,
   validateAttemptRequest,
+  validateFenceReason,
   validateJournalRef,
   validateJournalRequest,
   validateMailboxWakeup,
@@ -372,6 +378,7 @@ export {
   validateRunOutcome,
   validateRunStart,
   validateTurnAbandonDisposition,
+  validateTurnAbandonEvent,
   validateTurnAbandonRequest,
   validateTurnExecution,
   validateTurnExecutionResult,
@@ -417,6 +424,7 @@ export {
   validateQuotaObservation,
   validateQuotaQuery,
   validateQuotaState,
+  validateQuotaWindow,
   validateSpendRollup,
   validateSpendTotal,
   validateUsageEntry,

@@ -11,6 +11,8 @@ export type DeliveryDisposition =
       successorDeliveryId: Id;
       resolvedRunId: RunId;
       /**
+       * The runs the delivery passed through, oldest first.
+       *
        * @minItems 1
        */
       successorChain: RunId[];

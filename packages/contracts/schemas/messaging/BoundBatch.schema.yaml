@@ -15,29 +15,18 @@ oneOf:
       variant: { const: bound }
       batchId: { $ref: "urn:factory:common:Id:1" }
       logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
-      deliveryIds: { type: array, minItems: 1, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true }
-      possiblySeen: { type: boolean }
-      refused:
+      deliveryIds:
+        description: The bound deliveries in presentation order.
         type: array
-        items:
-          type: object
-          additionalProperties: false
-          required: [deliveryId, rule]
-          properties:
-            deliveryId: { $ref: "urn:factory:common:Id:1" }
-            rule: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+        minItems: 1
+        uniqueItems: true
+        items: { $ref: "urn:factory:common:Id:1" }
+      possiblySeen: { type: boolean }
+      refused: { type: array, items: { $ref: "urn:factory:messaging:RefusedDelivery:1" } }
   - type: object
     additionalProperties: false
     required: [variant, logicalTurn, refused]
     properties:
       variant: { const: empty }
       logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
-      refused:
-        type: array
-        items:
-          type: object
-          additionalProperties: false
-          required: [deliveryId, rule]
-          properties:
-            deliveryId: { $ref: "urn:factory:common:Id:1" }
-            rule: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+      refused: { type: array, items: { $ref: "urn:factory:messaging:RefusedDelivery:1" } }

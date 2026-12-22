@@ -3459,7 +3459,7 @@ const schema69 = {
       type: "object",
       additionalProperties: false,
       required: ["variant", "evidenceRef"],
-      properties: { variant: { const: "MIGRATION_REQUIRED" }, evidenceRef: { $ref: "urn:factory:common:Id:1" } },
+      properties: { variant: { const: "migration_required" }, evidenceRef: { $ref: "urn:factory:common:Id:1" } },
     },
   ],
 };
@@ -3779,7 +3779,7 @@ function validate29(
           errors++;
         }
         var props0 = true;
-      } else if (tag0 === "MIGRATION_REQUIRED") {
+      } else if (tag0 === "migration_required") {
         if (data && typeof data == "object" && !Array.isArray(data)) {
           if (data.variant === undefined) {
             const err17 = {
@@ -3829,12 +3829,12 @@ function validate29(
             }
           }
           if (data.variant !== undefined) {
-            if ("MIGRATION_REQUIRED" !== data.variant) {
+            if ("migration_required" !== data.variant) {
               const err20 = {
                 instancePath: instancePath + "/variant",
                 schemaPath: "#/oneOf/1/properties/variant/const",
                 keyword: "const",
-                params: { allowedValue: "MIGRATION_REQUIRED" },
+                params: { allowedValue: "migration_required" },
                 message: "must be equal to constant",
               };
               if (vErrors === null) {

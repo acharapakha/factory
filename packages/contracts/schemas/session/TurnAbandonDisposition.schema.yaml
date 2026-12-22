@@ -14,7 +14,7 @@ oneOf:
     properties:
       variant: { const: abandoned }
       logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
-      event: { type: string, enum: [nothing_presented, fresh_rehydration, failover_fresh_session, stop_or_cancel] }
+      event: { $ref: "urn:factory:session:TurnAbandonEvent:1" }
   - type: object
     additionalProperties: false
     required: [variant, logicalTurn]

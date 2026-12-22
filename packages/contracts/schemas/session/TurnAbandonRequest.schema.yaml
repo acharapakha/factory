@@ -11,4 +11,4 @@ required: [logicalTurn, fence, event]
 properties:
   logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
   fence: { $ref: "urn:factory:common:Fence:1" }
-  event: { type: string, enum: [nothing_presented, fresh_rehydration, failover_fresh_session, stop_or_cancel] }
+  event: { $ref: "urn:factory:session:TurnAbandonEvent:1" }

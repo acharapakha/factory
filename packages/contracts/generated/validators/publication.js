@@ -5067,7 +5067,7 @@ const schema93 = {
   properties: {
     planId: { $ref: "urn:factory:common:Id:1" },
     revision: { $ref: "urn:factory:common:Id:1" },
-    digest: { $ref: "urn:factory:common:Digest:1" },
+    digest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
   },
 };
 function validate27(

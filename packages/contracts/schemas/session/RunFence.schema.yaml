@@ -9,5 +9,5 @@ type: object
 additionalProperties: false
 required: [reason]
 properties:
-  reason: { type: string, enum: [revoked, contained, binding_removed] }
+  reason: { $ref: "urn:factory:session:FenceReason:1" }
   causeRef: { $ref: "urn:factory:common:Id:1" }

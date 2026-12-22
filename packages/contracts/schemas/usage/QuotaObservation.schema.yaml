@@ -17,18 +17,7 @@ oneOf:
       providerAccountRef: { $ref: "urn:factory:common:Id:1" }
       observedAt: { $ref: "urn:factory:common:Instant:1" }
       origin: { type: string, enum: [rpc, cli_command, stream] }
-      windows:
-        type: array
-        items:
-          type: object
-          additionalProperties: false
-          required: [kind, unit, limitReached]
-          properties:
-            kind: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$" }
-            remaining: { type: number, minimum: 0 }
-            unit: { type: string, enum: [percent, tokens, requests, unknown] }
-            resetsAt: { $ref: "urn:factory:common:Instant:1" }
-            limitReached: { type: boolean }
+      windows: { type: array, items: { $ref: "urn:factory:usage:QuotaWindow:1" } }
       measurementQuality: { $ref: "urn:factory:usage:MeasurementQuality:1" }
       evidenceRef: { $ref: "urn:factory:common:Id:1" }
   - type: object
