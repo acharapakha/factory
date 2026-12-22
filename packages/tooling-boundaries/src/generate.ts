@@ -11,6 +11,7 @@ import {
 import { dirname, join, relative, sep } from "node:path";
 import { err, ok, type Result } from "@acharapakha/factory-kernel";
 import { validCharters } from "./charter.ts";
+import { renderPurity } from "./purity.ts";
 import type { Unit } from "./workspace.ts";
 
 /** Where every generated file lives, from the workspace root. Nothing else is written there. */
@@ -36,7 +37,7 @@ export function render(root: string, units: readonly Unit[]): ReadonlyMap<string
     generatedBy: "boundaries generate, from every CHARTER.md. Do not edit: run boundaries generate",
     units: index,
   };
-  return new Map([[`${GENERATED_DIR}/units.json`, `${JSON.stringify(document, null, 2)}\n`]]);
+  return new Map([[`${GENERATED_DIR}/units.json`, `${JSON.stringify(document, null, 2)}\n`], ...renderPurity()]);
 }
 
 /** Every path from the root down to `dir` that exists must be a real folder, not a symlink. */
