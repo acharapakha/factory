@@ -1,0 +1,97 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { err, ok, type Result } from "@acharapakha/factory-kernel";
+import { parse } from "yaml";
+
+/** The unit kinds a charter may declare. */
+export const KINDS = [
+  "kernel",
+  "contracts",
+  "domain",
+  "ports",
+  "connector",
+  "platform",
+  "feature",
+  "pack",
+  "app",
+  "tooling",
+  "testkit",
+] as const;
+export type Kind = (typeof KINDS)[number];
+
+/** Kinds that exist only for development and must never ship as a runtime dependency (C9). */
+export const DEV_ONLY_KINDS: ReadonlySet<Kind> = new Set<Kind>(["tooling", "testkit"]);
+
+/** The kind and name a unit's folder implies, or why it implies none. */
+export type Placement = { ok: true; kind: Kind; name: string } | { ok: false; reason: string };
+
+export interface PackageManifest {
+  readonly name?: string;
+  readonly dependencies?: Readonly<Record<string, string>>;
+  readonly optionalDependencies?: Readonly<Record<string, string>>;
+  readonly peerDependencies?: Readonly<Record<string, string>>;
+}
+
+/** One workspace package. */
+export interface Unit {
+  /** Path from the workspace root, with `/` separators, e.g. `packages/domain-work`. */
+  readonly dir: string;
+  /** The last path segment. */
+  readonly folder: string;
+  readonly placement: Placement;
+  readonly manifest: PackageManifest;
+}
+
+const BARE: ReadonlySet<string> = new Set(["kernel", "contracts", "ports", "testkit"]);
+const PREFIXED: ReadonlySet<string> = new Set(["domain", "connector", "platform", "feature", "pack", "tooling"]);
+
+/** `apps/<name>` is an app; `packages/<prefix>-<name>` or a bare `packages/<kind>` carries its kind. */
+export function placementOf(dir: string): Placement {
+  const [area, folder, ...rest] = dir.split("/");
+  if (folder === undefined || rest.length > 0)
+    return { ok: false, reason: `${dir} is not apps/<name> or packages/<name>` };
+  if (area === "apps") return { ok: true, kind: "app", name: folder };
+  if (area !== "packages") return { ok: false, reason: `${dir} is outside apps/ and packages/` };
+  if (BARE.has(folder)) return { ok: true, kind: folder as Kind, name: folder };
+  const dash = folder.indexOf("-");
+  const prefix = folder.slice(0, dash);
+  if (dash > 0 && dash < folder.length - 1 && PREFIXED.has(prefix)) {
+    return { ok: true, kind: prefix as Kind, name: folder.slice(dash + 1) };
+  }
+  return {
+    ok: false,
+    reason: `folder "${folder}" has no kind: use a prefix (${[...PREFIXED].join("-, ")}-) or a bare name (${[...BARE].join(", ")})`,
+  };
+}
+
+/**
+ * Lists the workspace packages the way pnpm does for `<dir>/*` patterns. Any other
+ * pattern form is refused rather than guessed, so the checks never silently skip a package.
+ */
+export function discover(root: string): Result<readonly Unit[], string> {
+  const file = join(root, "pnpm-workspace.yaml");
+  if (!existsSync(file)) return err(`no pnpm-workspace.yaml in ${root}`);
+  const config: unknown = parse(readFileSync(file, "utf8"));
+  const patterns: unknown = typeof config === "object" && config !== null ? Reflect.get(config, "packages") : undefined;
+  if (!Array.isArray(patterns)) return err("pnpm-workspace.yaml has no packages list");
+
+  const units: Unit[] = [];
+  for (const pattern of patterns) {
+    const match = typeof pattern === "string" ? /^([a-z0-9][a-z0-9_-]*)\/\*$/.exec(pattern) : null;
+    const area = match?.[1];
+    if (area === undefined)
+      return err(`unsupported workspace pattern ${JSON.stringify(pattern)}: only <dir>/* is read`);
+    const areaPath = join(root, area);
+    if (!existsSync(areaPath)) continue;
+    for (const entry of readdirSync(areaPath, { withFileTypes: true })) {
+      const manifestPath = join(areaPath, entry.name, "package.json");
+      if (!entry.isDirectory() || !existsSync(manifestPath)) continue;
+      const dir = `${area}/${entry.name}`;
+      const manifest: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
+      if (typeof manifest !== "object" || manifest === null) return err(`${dir}/package.json is not an object`);
+      units.push({ dir, folder: entry.name, placement: placementOf(dir), manifest });
+    }
+  }
+  units.sort((a, b) => a.dir.localeCompare(b.dir));
+  return ok(units);
+}

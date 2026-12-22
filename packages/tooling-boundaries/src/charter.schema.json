@@ -1,0 +1,63 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/acharapakha/factory/packages/tooling-boundaries/src/charter.schema.json",
+  "title": "CHARTER.md front matter",
+  "description": "The YAML front matter of a unit's CHARTER.md. Check C1 validates it; later checks read its fields.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "name", "purpose"],
+  "properties": {
+    "kind": {
+      "enum": [
+        "kernel",
+        "contracts",
+        "domain",
+        "ports",
+        "connector",
+        "platform",
+        "feature",
+        "pack",
+        "app",
+        "tooling",
+        "testkit"
+      ]
+    },
+    "name": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" },
+    "purpose": { "$ref": "#/definitions/text" },
+    "owner": { "$ref": "#/definitions/text" },
+    "imports": { "$ref": "#/definitions/units" },
+    "domains": { "$ref": "#/definitions/units" },
+    "ports": { "$ref": "#/definitions/units" },
+    "external": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "verdict", "reason"],
+        "properties": {
+          "name": { "$ref": "#/definitions/text" },
+          "verdict": { "enum": ["direct", "contract"] },
+          "reason": { "$ref": "#/definitions/text" }
+        }
+      }
+    },
+    "machines": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" } },
+    "implements_port": { "$ref": "#/definitions/text" },
+    "entries": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/text" } },
+    "bin": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/definitions/text" } },
+    "tables": { "type": "object" },
+    "workflow": { "$ref": "#/definitions/zone" },
+    "activities": { "$ref": "#/definitions/zone" },
+    "host_activities": { "$ref": "#/definitions/zone" },
+    "api": { "$ref": "#/definitions/zone" }
+  },
+  "definitions": {
+    "text": { "type": "string", "minLength": 1 },
+    "units": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]*(/[a-z0-9-]+)?$" }
+    },
+    "zone": { "oneOf": [{ "type": "object" }, { "const": "none" }] }
+  }
+}

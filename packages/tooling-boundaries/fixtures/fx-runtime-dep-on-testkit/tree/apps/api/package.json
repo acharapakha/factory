@@ -1,0 +1,8 @@
+{
+  "name": "@fixture/api",
+  "private": true,
+  "dependencies": {
+    "@fixture/domain-alpha": "workspace:*",
+    "@fixture/testkit": "workspace:*"
+  }
+}
