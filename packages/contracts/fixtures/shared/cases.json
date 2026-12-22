@@ -1,0 +1,130 @@
+{
+  "valid": [
+    {
+      "name": "empty-variant-null-absent",
+      "value": {
+        "runId": "run-01",
+        "observedAt": "2026-12-22T12:34:56.789Z",
+        "window": "5m",
+        "timeoutMs": 1500,
+        "cost": {
+          "amount": "12.50",
+          "currency": "USD"
+        },
+        "checksum": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "state": {
+          "variant": "idle"
+        },
+        "tags": ["alpha", "zeta", "€😀"],
+        "attributes": {
+          "k_euro": "€😀",
+          "k_region": "eu-west"
+        },
+        "nested": {
+          "label": "€😀",
+          "count": 3
+        },
+        "nullableTag": null,
+        "priority": "normal",
+        "traceUuid": "550e8400-e29b-41d4-a716-446655440000",
+        "docUri": "https://example.invalid/fixture"
+      }
+    },
+    {
+      "name": "active-variant-present-fields",
+      "value": {
+        "runId": "run-02",
+        "observedAt": "2026-12-22T12:35:00.000Z",
+        "window": "15s",
+        "timeoutMs": 0,
+        "cost": {
+          "amount": "-0.05",
+          "currency": "EUR"
+        },
+        "checksum": "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+        "state": {
+          "variant": "active",
+          "detail": "step €😀",
+          "retries": 2
+        },
+        "tags": ["beta"],
+        "attributes": {
+          "k_mode": "strict"
+        },
+        "nested": {
+          "label": "nested-ok",
+          "count": 0
+        },
+        "nullableTag": "pinned",
+        "optionalNote": "present note €😀",
+        "priority": "high"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "extra-top-level-field",
+      "patch": { "unexpectedExtra": "nope" }
+    },
+    {
+      "name": "extra-nested-field",
+      "patch": { "nested": { "label": "€😀", "count": 3, "extra": 1 } }
+    },
+    {
+      "name": "extra-variant-field",
+      "patch": { "state": { "variant": "idle", "extra": true } }
+    },
+    {
+      "name": "unknown-variant",
+      "patch": { "state": { "variant": "unknown" } }
+    },
+    {
+      "name": "optional-field-null",
+      "patch": { "optionalNote": null }
+    },
+    {
+      "name": "duplicate-set-item",
+      "patch": { "tags": ["alpha", "alpha"] }
+    },
+    {
+      "name": "bad-map-key",
+      "patch": { "attributes": { "badKey": "v" } }
+    },
+    {
+      "name": "bad-instant-spelling",
+      "patch": { "observedAt": "2026-12-22T12:34:56Z" }
+    },
+    {
+      "name": "bad-duration",
+      "patch": { "window": "5w" }
+    },
+    {
+      "name": "bad-money-amount",
+      "patch": { "cost": { "amount": "12.50$", "currency": "USD" } }
+    },
+    {
+      "name": "bad-branded-id",
+      "patch": { "runId": "bad id with spaces" }
+    },
+    {
+      "name": "negative-timeout-ms",
+      "patch": { "timeoutMs": -1 }
+    },
+    {
+      "name": "bad-enum-value",
+      "patch": { "priority": "urgent" }
+    },
+    {
+      "name": "bad-uuid",
+      "patch": { "traceUuid": "not-a-uuid" }
+    },
+    {
+      "name": "bad-uri",
+      "patch": { "docUri": "not a uri" }
+    },
+    {
+      "name": "missing-nullable-tag",
+      "omit": ["nullableTag"]
+    }
+  ]
+}
