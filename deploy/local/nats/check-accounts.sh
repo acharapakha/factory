@@ -22,17 +22,22 @@ denied() {
   esac
 }
 
+# After recreation, authenticate with the original users without pushing claims.
+if [ "$1" = reconnect ]; then
+  for account in blue green; do
+    client --creds "$account/api.creds" pub wake.check.event reconnect >/dev/null 2>&1 || fail "$account could not reconnect"
+  done
+  exit 0
+fi
+
 # A broken network must never pass as an access control.
 denied 'Authorization Violation' pub wake.check.event anonymous
 nc -z -w 2 nats 4222 || fail "peer cannot reach the client port"
 if nc -z -w 2 nats 8222; then fail "monitor reachable from a peer"; fi
 
-# Reconnect without re-pushing to catch loss of the broker's account store.
 for account in blue green; do
-  if [ "$1" = push ]; then
-    reply="$(client --creds sys.creds request --raw '$SYS.REQ.CLAIMS.UPDATE' "$(cat "$account.jwt")")"
-    echo "$reply" | jq -e '.data.code == 200' >/dev/null || fail "claim update refused for $account"
-  fi
+  reply="$(client --creds sys.creds request --raw '$SYS.REQ.CLAIMS.UPDATE' "$(cat "$account.jwt")")"
+  echo "$reply" | jq -e '.data.code == 200' >/dev/null || fail "claim update refused for $account"
   # The server normally answers these even for non-system users in their own account.
   for subject in '$SYS.REQ.ACCOUNT.PING.CONNZ' '$SYS.REQ.USER.INFO'; do
     denied "Permissions Violation for Publish to \"$subject\"" --creds "$account-api.creds" request --raw "$subject" ''

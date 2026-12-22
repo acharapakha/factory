@@ -11,11 +11,21 @@ inconsistent() {
 
 # Check the original store, both exports and both public files as a set.
 # A check of a running broker must never initialize an empty volume.
-if [ "${1:-}" = verify ] || [ -n "$(ls -A .)" ] || [ -n "$(ls -A /resolver)" ]; then
+store="$(ls -A .)" || inconsistent
+resolver="$(ls -A /resolver)" || inconsistent
+if [ "${1:-}" = verify ] || [ -n "$store$resolver" ]; then
   [ -s .complete ] || inconsistent
   sha256sum -c .complete >/dev/null 2>&1 || inconsistent
-  [ "$(ls -A /resolver)" = "$(printf 'operator.jwt\nresolver.conf')" ] || inconsistent
+  [ "$resolver" = "$(printf 'operator.jwt\nresolver.conf')" ] || inconsistent
   exit 0
+fi
+
+# Older JetStream volumes have no account directory. Only initialize when
+# we can establish that no account claims survived the operator.
+[ -d /data ] && [ -x /data ] || inconsistent
+if [ -e /data/jwt ] || [ -L /data/jwt ]; then
+  accounts="$(ls -A /data/jwt)" || inconsistent
+  [ -z "$accounts" ] || inconsistent
 fi
 
 nsc_local() { nsc --all-dirs /provisioning/nsc "$@" 2>/dev/null; }

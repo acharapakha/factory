@@ -11,6 +11,32 @@ broker=("${compose[@]}" exec -T nats)
 fail() { echo "FAIL  nats: $1" >&2; exit 1; }
 [[ "$mode" == push || "$mode" == reconnect ]] || fail "invalid account check"
 
+id="$("${compose[@]}" ps -q nats)"
+project="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$id")"
+[[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || fail "invalid Compose project"
+# The filesystem scan cannot see arbitrary mounts. Match every live mount,
+# including its source and write access, before inspecting any files.
+mounts="$(docker inspect -f '{{range .Mounts}}{{.Destination}} {{.Type}} {{if eq .Type "volume"}}{{.Name}}{{else}}{{.Source}}{{end}} {{println .RW}}{{end}}' "$id" |
+  sed '/^$/d' | LC_ALL=C sort)"
+[[ "$mounts" == "/data volume ${project}_nats-data true
+/etc/nats/nats.conf bind $here/nats.conf false
+/resolver volume ${project}_nats-resolver false" ]] || fail "unexpected broker mounts"
+
+# Send a tar stream from the offline bootstrap to a temporary network peer.
+peer() {
+  local image network
+  image="$("${compose[@]}" config --images nats-bootstrap)"
+  network="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$id")"
+  docker run --rm -i --network "$network" --cap-drop ALL --security-opt no-new-privileges:true \
+    -v "$here/check-accounts.sh:/check-accounts.sh:ro" --entrypoint sh "$image" /check-accounts.sh "$mode"
+}
+
+# Reuse the original users. No fixture generation, claim updates or host exports.
+if [[ "$mode" == reconnect ]]; then
+  "${run[@]}" --entrypoint tar nats-bootstrap -C /provisioning/nsc/creds/local -cf - blue/api.creds green/api.creds | peer
+  exit 0
+fi
+
 "${broker[@]}" wget -qO- 'http://127.0.0.1:8222/healthz?js-enabled-only=true' >/dev/null ||
   fail "JetStream health check failed"
 jsz="$("${broker[@]}" wget -qO- http://127.0.0.1:8222/jsz)"
@@ -26,9 +52,6 @@ jsz="$("${broker[@]}" wget -qO- http://127.0.0.1:8222/jsz)"
 
 # Host tar owns the files even where a capability-free container can't
 # enter a private bind mount. Refuse unsafe paths before extracting.
-id="$("${compose[@]}" ps -q nats)"
-project="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$id")"
-[[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || fail "invalid Compose project"
 runtime="$here/../.runtime"
 out="$runtime/$project/nats/provisioning"
 files=(operator-signing.nk sys.creds)
@@ -57,10 +80,4 @@ for file in "${files[@]}"; do
   private "$out/$file" 600
 done
 
-# The bootstrap has no network. Send only the smoke credentials and public
-# account JWTs to a temporary peer on the broker's network.
-image="$("${compose[@]}" config --images nats-bootstrap)"
-network="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$id")"
-"${run[@]}" --entrypoint sh -v "$here/accounts.sh:/accounts.sh:ro" nats-bootstrap /accounts.sh |
-  docker run --rm -i --network "$network" --cap-drop ALL --security-opt no-new-privileges:true \
-    -v "$here/check-accounts.sh:/check-accounts.sh:ro" --entrypoint sh "$image" /check-accounts.sh "$mode"
+"${run[@]}" --entrypoint sh -v "$here/accounts.sh:/accounts.sh:ro" nats-bootstrap /accounts.sh | peer

@@ -151,6 +151,7 @@ services:
     network_mode: none
     volumes:
       - ./nats/bootstrap.sh:/bootstrap.sh:ro
+      - nats-data:/data:ro
       - nats-resolver:/resolver
       - nats-provisioning:/provisioning
     entrypoint: ["/bin/sh", "/bootstrap.sh"]
