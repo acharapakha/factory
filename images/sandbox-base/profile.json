@@ -1,5 +1,5 @@
 {
-  "$comment": "Container profile for every sandbox image. The container runtime translates it; images/test/sandbox.test.ts checks each image against it. {placeholders} are filled per run. Nothing here is a credential.",
+  "$comment": "Container profile for every sandbox image, with the per-image exceptions at the end. The container runtime translates it; images/test/sandbox.test.ts checks each image against it. {placeholders} are filled per run. Nothing here is a credential.",
   "version": 1,
   "user": "10001:10001",
   "readOnlyRootFilesystem": true,
@@ -146,5 +146,25 @@
       "/sys/firmware"
     ],
     "readOnly": ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"]
+  },
+  "exceptions": {
+    "$comment": "Per-image loosening of everything above; every other image runs the profile unchanged. Only sandbox-agy has any (owner decision; ADR-0015 v2): agy's own terminal sandbox is that image's credential boundary, so it must start, and its wrapper stops agy when it does not. Each entry is the least found by measurement (each syscall, clone flag and path dropped in turn) and says why it is needed. images/test/sandbox.test.ts pins this list exactly.",
+    "sandbox-agy": [
+      {
+        "seccompAllow": {
+          "names": ["clone"],
+          "args": [{ "index": 0, "value": 2114060288, "valueTwo": 872546304, "op": "SCMP_CMP_MASKED_EQ" }]
+        },
+        "reason": "agy starts its sandbox server with clone(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS). Of the namespace flags (mask 0x7e020000) exactly that set (0x34020000) is allowed: dropping any one of the four makes agy log 'cannot create the sandbox's user namespace ... EPERM'; the cgroup, IPC and network flags are not needed and stay denied, and so does unshare."
+      },
+      {
+        "seccompAllow": { "names": ["mount"] },
+        "reason": "Inside its new namespaces the sandbox server makes / private and mounts a tmpfs and a fresh proc; without mount agy logs 'mount / private: operation not permitted'. With every capability dropped, a mount in the container's own namespaces still fails; only one in a namespace the caller owns succeeds. Not narrowed by flags: the flags agy uses per command are not measured without a login."
+      },
+      {
+        "systemPaths": "unconfined",
+        "reason": "The kernel refuses a new proc mount in a user namespace while anything is mounted over the visible /proc (each /proc mask and read-only path alone gives 'mount proc: operation not permitted'), so every masked and read-only /proc path must go. The /sys masks are not needed by agy and could stay through the Engine API's MaskedPaths, but the docker CLI the runtime uses can only drop them all together."
+      }
+    ]
   }
 }

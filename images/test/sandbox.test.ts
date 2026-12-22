@@ -37,6 +37,21 @@ interface Mount {
   readonly readOnly: boolean;
 }
 
+interface SeccompRule {
+  readonly names: readonly string[];
+  readonly args?: readonly {
+    readonly index: number;
+    readonly value: number;
+    readonly valueTwo: number;
+    readonly op: "SCMP_CMP_MASKED_EQ";
+  }[];
+}
+
+/** One loosening of the profile for one image, with the reason it is needed. */
+type Exception =
+  | { readonly seccompAllow: SeccompRule; readonly reason: string }
+  | { readonly systemPaths: "unconfined"; readonly reason: string };
+
 interface Profile {
   readonly user: string;
   readonly readOnlyRootFilesystem: boolean;
@@ -72,6 +87,7 @@ interface Profile {
     readonly masked: readonly string[];
     readonly readOnly: readonly string[];
   };
+  readonly exceptions: Readonly<Partial<Record<ImageName, readonly Exception[]>>>;
 }
 
 interface SeenMount {
@@ -98,6 +114,7 @@ interface ProbeReport {
   readonly seccomp: string;
   readonly keyctl: string;
   readonly seccompMarker: string;
+  readonly namespaces: Readonly<Record<"unshareUser" | "cloneAgySandbox" | "cloneWithNet" | "mountHere", string>>;
   readonly maskEntries: Readonly<Record<string, number | string>>;
   readonly rootWrite: string;
   readonly mounts: readonly SeenMount[];
@@ -141,6 +158,31 @@ const sleep = (ms: number): void => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 };
 
+const exceptionsOf = (image: ImageName): readonly Exception[] => profile.exceptions[image] ?? [];
+const unconfinedSystemPaths = (image: ImageName): boolean => exceptionsOf(image).some((e) => "systemPaths" in e);
+
+/** What the runtime masks or remounts read-only for this image. */
+const runtimeMasks = (
+  image: ImageName,
+): { readonly masked: readonly string[]; readonly readOnly: readonly string[] } =>
+  unconfinedSystemPaths(image) ? { masked: [], readOnly: [] } : profile.runtimeMounts;
+
+const seccompFiles = new Map<ImageName, string>();
+/** The image's seccomp policy: the profile's file, plus the image's own allow rules appended. */
+const seccompFile = (image: ImageName): string => {
+  const base = join(imagesDir, "sandbox-base", profile.seccomp);
+  const rules = exceptionsOf(image).flatMap((e) => ("seccompAllow" in e ? [e.seccompAllow] : []));
+  if (rules.length === 0) return base;
+  const known = seccompFiles.get(image);
+  if (known !== undefined) return known;
+  const policy: { readonly syscalls: unknown[] } = JSON.parse(readFileSync(base, "utf8"));
+  policy.syscalls.push(...rules.map((rule) => ({ ...rule, action: "SCMP_ACT_ALLOW" })));
+  const file = join(root, `seccomp-${image}.json`);
+  writeFileSync(file, JSON.stringify(policy));
+  seccompFiles.set(image, file);
+  return file;
+};
+
 /** The run's environment: exactly the profile's allowlist, never the parent's. */
 const runEnv = (image: ImageName, mode: Mode, values: Env): Env => ({
   ...Object.fromEntries(Object.entries(profile.environment.run).map(([name, v]) => [name, fill(v, values)])),
@@ -149,13 +191,17 @@ const runEnv = (image: ImageName, mode: Mode, values: Env): Env => ({
 
 const PROBE_COMMAND = ["node", "--input-type=module", "-"] as const;
 
-/** `docker run` arguments for the profile (the container runtime's translation). */
+/**
+ * `docker run` arguments for the profile (the container runtime's translation). `exceptionsFrom`
+ * names the image whose exceptions apply; a test passes another to run an image without its own.
+ */
 const runArgs = (
   image: ImageName,
   mode: Mode,
   values: Env,
   command: readonly string[] = PROBE_COMMAND,
   extra: readonly string[] = [],
+  exceptionsFrom: ImageName = image,
 ): string[] => [
   "run",
   "--rm",
@@ -168,7 +214,9 @@ const runArgs = (
   ...(profile.noNewPrivileges ? ["--security-opt", "no-new-privileges"] : []),
   // Always our own policy file, never whatever default the daemon is configured with.
   "--security-opt",
-  `seccomp=${join(imagesDir, "sandbox-base", profile.seccomp)}`,
+  `seccomp=${seccompFile(exceptionsFrom)}`,
+  // The docker CLI can only unmask every masked and read-only path at once.
+  ...(unconfinedSystemPaths(exceptionsFrom) ? ["--security-opt", "systempaths=unconfined"] : []),
   "--pids-limit",
   String(profile.limits.pids),
   "--memory",
@@ -351,6 +399,38 @@ after(() => {
   dockerRun(["network", "rm", network, controlNetwork]);
 });
 
+// Why: every loosening of the profile weakens the boundary for everything in that container, so each
+// one is reviewed. Only sandbox-agy has exceptions (an owner decision: agy's own terminal sandbox
+// is its credential boundary and must start, ADR-0015), and only these: the clone agy's sandbox
+// makes, mount inside it, and the unmasked system paths without which the kernel refuses its
+// new /proc. Any other image, syscall, argument or path fails here until it is reviewed.
+test("the profile's per-image exceptions are exactly the reviewed ones", () => {
+  const CLONE_NAMESPACE_FLAGS = 0x7e020000;
+  const AGY_SANDBOX_NAMESPACES = 0x34020000; // CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWUSER | CLONE_NEWPID
+  const reviewed: Readonly<Record<string, readonly unknown[]>> = {
+    "sandbox-agy": [
+      {
+        seccompAllow: {
+          names: ["clone"],
+          args: [
+            { index: 0, value: CLONE_NAMESPACE_FLAGS, valueTwo: AGY_SANDBOX_NAMESPACES, op: "SCMP_CMP_MASKED_EQ" },
+          ],
+        },
+      },
+      { seccompAllow: { names: ["mount"] } },
+      { systemPaths: "unconfined" },
+    ],
+  };
+  const lists = Object.entries(profile.exceptions).filter(([key]) => key !== "$comment");
+  assert.deepEqual(
+    Object.fromEntries(lists.map(([image, list]) => [image, (list ?? []).map(({ reason: _, ...rest }) => rest)])),
+    reviewed,
+  );
+  for (const exception of lists.flatMap(([, list]) => list ?? [])) {
+    assert.ok(exception.reason.trim().length > 0, `no reason stated for ${JSON.stringify(exception)}`);
+  }
+});
+
 for (const image of IMAGES) {
   describe(image, () => {
     for (const mode of MODES) {
@@ -412,6 +492,15 @@ for (const image of IMAGES) {
         // Docker-default rules deny keyctl with EPERM (1). See probe.mjs.
         assert.equal(report.seccompMarker, "-1 95", "the seccomp marker rule is not in force: not our policy");
         assert.equal(report.keyctl, "-1 1", "keyctl was not denied with EPERM");
+        // No image may create a namespace, except sandbox-agy with exactly the clone its own
+        // sandbox makes (user, mount, PID and UTS namespaces; no network namespace, no unshare).
+        // No image may mount in the container's own namespaces, sandbox-agy included.
+        assert.deepEqual(report.namespaces, {
+          unshareUser: "-1 1",
+          cloneAgySandbox: image === "sandbox-agy" ? "ok" : "-1 1",
+          cloneWithNet: "-1 1",
+          mountHere: "-1 1",
+        });
         assert.equal(report.pidsMax, String(profile.limits.pids));
         assert.equal(report.memoryMax, String(bytes(profile.limits.memory)));
         assert.equal(report.cpuMax, `${profile.limits.cpus * 100_000} 100000`);
@@ -443,7 +532,7 @@ for (const image of IMAGES) {
         const devMount = report.mounts.find((m) => m.mountPoint === "/dev");
         const readOnly = (m: SeenMount) => /^ro(,|$)/.test(m.options);
         const size = (m: SeenMount | undefined) => /(?:^|,)size=(\d+)k(?:,|$)/.exec(m?.superOptions ?? "")?.[1];
-        const { masked, readOnly: readOnlyPaths } = profile.runtimeMounts;
+        const { masked, readOnly: readOnlyPaths } = runtimeMasks(image);
         // A masked directory is an empty read-only tmpfs of at most 4k; a masked file is
         // /dev/null bound over it; a read-only path is proc itself, remounted read-only.
         const isMask = (m: SeenMount) =>
