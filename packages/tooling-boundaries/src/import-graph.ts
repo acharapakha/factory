@@ -235,6 +235,19 @@ export function checkGraph({ units, charters, edges, reported }: GraphContext): 
     }
   }
 
+  const production = runtimeImported(edges);
+  // The cruised files a target names; a `*` target names every file it matches.
+  const files = new Set(edges.flatMap((edge) => [edge.from, edge.to]));
+  const matching = (path: string): string[] => {
+    if (!path.includes("*")) return [path];
+    const pattern = new RegExp(
+      `^${path
+        .split("*")
+        .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+        .join(".+")}$`,
+    );
+    return [...files].filter((file) => pattern.test(file));
+  };
   const flagged = new Set<string>();
   const flag = (rule: Rule, edge: Edge, detail: string): void => {
     if (flagged.has(key(edge))) return;
@@ -251,7 +264,8 @@ export function checkGraph({ units, charters, edges, reported }: GraphContext): 
     const position: Position = {
       from,
       zones: reached.length === 0 ? ZONES : ZONES.filter((zone) => reached.includes(zone)),
-      test: TEST.test(edge.from.slice(from.unit.dir.length + 1)),
+      // A test file keeps its allowance only while no production code imports it.
+      test: TEST.test(edge.from.slice(from.unit.dir.length + 1)) && !production.has(edge.from),
     };
     const rule = verdict(position, to, pkg);
     if (rule !== undefined) {
@@ -303,7 +317,7 @@ export function checkGraph({ units, charters, edges, reported }: GraphContext): 
     const own = (path: string): boolean => path.startsWith(`${unit.dir}/`);
     const queue = Object.entries(unit.manifest.exportTargets ?? {})
       .filter(([key]) => !conformance.test(key))
-      .flatMap(([, targets]) => targets.map((target) => `${unit.dir}/${target.replace(/^\.\//, "")}`));
+      .flatMap(([, targets]) => targets.flatMap((target) => matching(`${unit.dir}/${target.replace(/^\.\//, "")}`)));
     const seen = new Set<string>();
     while (queue.length > 0) {
       const file = queue.pop() ?? "";

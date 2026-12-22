@@ -60,7 +60,7 @@ Reads every `CHARTER.md` and the contract declarations, generates the committed 
       - installed packages;
       - Node built-ins.
     - `connector-own-port-only`: a connector imports only the ports entries of its `implements_port`.
-    - `ports-no-runtime`: ports code imports at run time only kernel and ports, and never a conformance suite. Suites are dev-only code and exempt themselves. Beyond `src/`, every file the unit's runtime entries reach, wherever it sits in the unit, imports at run time only kernel and the unit's own files.
+    - `ports-no-runtime`: ports code imports at run time only kernel and ports, and never a conformance suite. Suites are dev-only code and exempt themselves. Beyond `src/`, every file the unit's runtime entries reach (a `*` entry stands for every file it matches), wherever it sits in the unit, imports at run time only kernel and the unit's own files.
     - `import-matrix`: the matrix cells no rule above covers:
       - kernel and pack import nothing;
       - contracts imports kernel;
@@ -72,7 +72,7 @@ Reads every `CHARTER.md` and the contract declarations, generates the committed 
       - a host zone imports kernel, contracts, its declared domains, ports, platform-otel and platform-scan;
       - an api zone imports kernel, contracts, its declared domains, ports, and platform except platform-temporal;
       - only platform-temporal, server apps, and the activity zones (`@temporalio/activity` only) import `@temporalio/*`;
-      - testkit and tooling are imported only from tests and dev-only units;
+      - testkit and tooling are imported only from tests and dev-only units, and a test file that production code imports loses that allowance;
       - nothing imports an app;
       - a feature file that no zone reaches breaks only what every zone forbids.
     - `entry-points-only`, the ways past a unit's entry points:
