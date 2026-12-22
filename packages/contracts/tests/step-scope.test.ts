@@ -133,7 +133,7 @@ test("the vectors relate as the rule requires", () => {
 test("verifyStepScopeDigest accepts a matching stored digest and refuses a stale one", () => {
   const stored: ApprovalStepScope = { ...entry("v01-base"), stepScopeDigest: expected("v01-base") };
   assert.equal(verifyStepScopeDigest(stored), true);
-  assert.equal(verifyStepScopeDigest({ ...stored, maximumInvocations: 2 }), false);
+  assert.equal(verifyStepScopeDigest({ ...stored, conditions: [] }), false);
   assert.throws(() => verifyStepScopeDigest({ ...stored, stepScopeDigest: "md5:00" }), InvalidStepScope);
 });
 

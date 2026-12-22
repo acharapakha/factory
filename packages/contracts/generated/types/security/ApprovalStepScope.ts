@@ -19,6 +19,9 @@ export interface ApprovalStepScope {
    * Ordered; not a set, so reordering changes the digest.
    */
   conditions: DeterministicCondition[];
-  maximumInvocations: number;
+  /**
+   * Exactly one in this major; the invocation record keyed by (approvalId, stepScopeDigest) holds one use.
+   */
+  maximumInvocations: 1;
   stepScopeDigest: Digest;
 }

@@ -2265,7 +2265,7 @@ const schema61 = {
   $id: "urn:factory:security:ApprovalScope:1",
   title: "ApprovalScope",
   description:
-    "One approval decision over an immutable, ordered, non-empty list of step scopes. scopeDigest covers the whole approval and is never an invocation key: every step of a gate shares it. evidenceDigest is the digest of the whole ApprovalEvidenceBundle shown to the approver.",
+    "One approval decision over an immutable, ordered, non-empty list of step scopes. scopeDigest covers the whole approval and is never an invocation key: every step of a gate shares it. evidenceDigest is the digest of the whole ApprovalEvidenceBundle shown to the approver. An action approval covers one step and expires; a gate has no actionKind and no expiry; no two steps share an identity (rules approval-kind and steps-distinct in src/rules.ts).",
   type: "object",
   additionalProperties: false,
   required: [
@@ -2345,7 +2345,11 @@ const schema68 = {
       type: "array",
       items: { $ref: "urn:factory:security:DeterministicCondition:1" },
     },
-    maximumInvocations: { type: "integer", minimum: 1, maximum: 9007199254740991 },
+    maximumInvocations: {
+      description:
+        "Exactly one in this major; the invocation record keyed by (approvalId, stepScopeDigest) holds one use.",
+      const: 1,
+    },
     stepScopeDigest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
   },
 };
@@ -3192,14 +3196,13 @@ function validate32(
       }
     }
     if (data.maximumInvocations !== undefined) {
-      let data10 = data.maximumInvocations;
-      if (!(typeof data10 == "number" && !(data10 % 1) && !isNaN(data10) && isFinite(data10))) {
+      if (1 !== data.maximumInvocations) {
         const err26 = {
           instancePath: instancePath + "/maximumInvocations",
-          schemaPath: "#/properties/maximumInvocations/type",
-          keyword: "type",
-          params: { type: "integer" },
-          message: "must be integer",
+          schemaPath: "#/properties/maximumInvocations/const",
+          keyword: "const",
+          params: { allowedValue: 1 },
+          message: "must be equal to constant",
         };
         if (vErrors === null) {
           vErrors = [err26];
@@ -3208,14 +3211,17 @@ function validate32(
         }
         errors++;
       }
-      if (typeof data10 == "number" && isFinite(data10)) {
-        if (data10 > 9007199254740991 || isNaN(data10)) {
+    }
+    if (data.stepScopeDigest !== undefined) {
+      let data11 = data.stepScopeDigest;
+      if (typeof data11 === "string") {
+        if (!pattern5.test(data11)) {
           const err27 = {
-            instancePath: instancePath + "/maximumInvocations",
-            schemaPath: "#/properties/maximumInvocations/maximum",
-            keyword: "maximum",
-            params: { comparison: "<=", limit: 9007199254740991 },
-            message: "must be <= 9007199254740991",
+            instancePath: instancePath + "/stepScopeDigest",
+            schemaPath: "urn:factory:common:Digest:1/pattern",
+            keyword: "pattern",
+            params: { pattern: "^sha256:[0-9a-f]{64}$" },
+            message: 'must match pattern "' + "^sha256:[0-9a-f]{64}$" + '"',
           };
           if (vErrors === null) {
             vErrors = [err27];
@@ -3224,43 +3230,8 @@ function validate32(
           }
           errors++;
         }
-        if (data10 < 1 || isNaN(data10)) {
-          const err28 = {
-            instancePath: instancePath + "/maximumInvocations",
-            schemaPath: "#/properties/maximumInvocations/minimum",
-            keyword: "minimum",
-            params: { comparison: ">=", limit: 1 },
-            message: "must be >= 1",
-          };
-          if (vErrors === null) {
-            vErrors = [err28];
-          } else {
-            vErrors.push(err28);
-          }
-          errors++;
-        }
-      }
-    }
-    if (data.stepScopeDigest !== undefined) {
-      let data11 = data.stepScopeDigest;
-      if (typeof data11 === "string") {
-        if (!pattern5.test(data11)) {
-          const err29 = {
-            instancePath: instancePath + "/stepScopeDigest",
-            schemaPath: "urn:factory:common:Digest:1/pattern",
-            keyword: "pattern",
-            params: { pattern: "^sha256:[0-9a-f]{64}$" },
-            message: 'must match pattern "' + "^sha256:[0-9a-f]{64}$" + '"',
-          };
-          if (vErrors === null) {
-            vErrors = [err29];
-          } else {
-            vErrors.push(err29);
-          }
-          errors++;
-        }
       } else {
-        const err30 = {
+        const err28 = {
           instancePath: instancePath + "/stepScopeDigest",
           schemaPath: "urn:factory:common:Digest:1/type",
           keyword: "type",
@@ -3268,15 +3239,15 @@ function validate32(
           message: "must be string",
         };
         if (vErrors === null) {
-          vErrors = [err30];
+          vErrors = [err28];
         } else {
-          vErrors.push(err30);
+          vErrors.push(err28);
         }
         errors++;
       }
     }
   } else {
-    const err31 = {
+    const err29 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -3284,9 +3255,9 @@ function validate32(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err31];
+      vErrors = [err29];
     } else {
-      vErrors.push(err31);
+      vErrors.push(err29);
     }
     errors++;
   }
@@ -7231,7 +7202,7 @@ const schema117 = {
   properties: {
     payloadDigest: { $ref: "urn:factory:common:Digest:1" },
     destination: { $ref: "urn:factory:common:Destination:1" },
-    audience: { $ref: "urn:factory:common:Id:1" },
+    audience: { $ref: "urn:factory:common:Digest:1" },
     approver: { $ref: "urn:factory:common:ActorRef:1" },
     policyRevision: { $ref: "urn:factory:common:Id:1" },
     sourceLabels: { $ref: "urn:factory:common:Labels:1" },
@@ -7419,13 +7390,13 @@ function validate51(
     if (data.audience !== undefined) {
       let data2 = data.audience;
       if (typeof data2 === "string") {
-        if (!pattern4.test(data2)) {
+        if (!pattern5.test(data2)) {
           const err9 = {
             instancePath: instancePath + "/audience",
-            schemaPath: "urn:factory:common:Id:1/pattern",
+            schemaPath: "urn:factory:common:Digest:1/pattern",
             keyword: "pattern",
-            params: { pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
-            message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
+            params: { pattern: "^sha256:[0-9a-f]{64}$" },
+            message: 'must match pattern "' + "^sha256:[0-9a-f]{64}$" + '"',
           };
           if (vErrors === null) {
             vErrors = [err9];
@@ -7437,7 +7408,7 @@ function validate51(
       } else {
         const err10 = {
           instancePath: instancePath + "/audience",
-          schemaPath: "urn:factory:common:Id:1/type",
+          schemaPath: "urn:factory:common:Digest:1/type",
           keyword: "type",
           params: { type: "string" },
           message: "must be string",

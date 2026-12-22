@@ -11,7 +11,7 @@ required: [payloadDigest, destination, audience, approver, policyRevision, sourc
 properties:
   payloadDigest: { $ref: "urn:factory:common:Digest:1" }
   destination: { $ref: "urn:factory:common:Destination:1" }
-  audience: { $ref: "urn:factory:common:Id:1" }
+  audience: { $ref: "urn:factory:common:Digest:1" }
   approver: { $ref: "urn:factory:common:ActorRef:1" }
   policyRevision: { $ref: "urn:factory:common:Id:1" }
   sourceLabels: { $ref: "urn:factory:common:Labels:1" }

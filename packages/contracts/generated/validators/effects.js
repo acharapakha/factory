@@ -12,7 +12,7 @@ const schema31 = {
   $id: "urn:factory:effects:EffectOperation:1",
   title: "EffectOperation",
   description:
-    "A business intent with external effects, identified by operationKey independently of its input digest. partialDisposition is present exactly in needs_owner, compensating, compensated, superseded_by_route and abandoned (rule partial-disposition in src/rules.ts).",
+    "A business intent with external effects, identified by operationKey independently of its input digest. partialDisposition is present exactly in needs_owner, compensating, compensated, superseded_by_route and abandoned, and then partitions the step IDs (rule partial-disposition in src/rules.ts). No two steps share a step ID (rule steps-distinct).",
   type: "object",
   additionalProperties: false,
   required: [
@@ -628,7 +628,7 @@ const schema46 = {
   $id: "urn:factory:effects:EffectStep:1",
   title: "EffectStep",
   description:
-    "One independently observable step of an effect operation, unique under its operation and step ID. Its receipt state follows the effect_step machine.",
+    "One independently observable step of an effect operation, unique under its operation and step ID. Its receipt state follows the effect_step machine. Its targetRef is its destination's (rule step-target-bound in src/rules.ts).",
   type: "object",
   additionalProperties: false,
   required: [

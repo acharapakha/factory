@@ -33,5 +33,7 @@ properties:
     description: Ordered; not a set, so reordering changes the digest.
     type: array
     items: { $ref: "urn:factory:security:DeterministicCondition:1" }
-  maximumInvocations: { type: integer, minimum: 1, maximum: 9007199254740991 }
+  maximumInvocations:
+    description: Exactly one in this major; the invocation record keyed by (approvalId, stepScopeDigest) holds one use.
+    const: 1
   stepScopeDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }

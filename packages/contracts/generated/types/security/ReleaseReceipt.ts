@@ -10,7 +10,7 @@ import type { Labels } from "../common/Labels.ts";
 export interface ReleaseReceipt {
   payloadDigest: Digest;
   destination: Destination;
-  audience: Id;
+  audience: Digest;
   approver: ActorRef;
   policyRevision: Id;
   sourceLabels: Labels;

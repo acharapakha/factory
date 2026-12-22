@@ -7,7 +7,7 @@ import type { OperationState } from "../effects/OperationState.ts";
 import type { PartialDisposition } from "../effects/PartialDisposition.ts";
 
 /**
- * A business intent with external effects, identified by operationKey independently of its input digest. partialDisposition is present exactly in needs_owner, compensating, compensated, superseded_by_route and abandoned (rule partial-disposition in src/rules.ts).
+ * A business intent with external effects, identified by operationKey independently of its input digest. partialDisposition is present exactly in needs_owner, compensating, compensated, superseded_by_route and abandoned, and then partitions the step IDs (rule partial-disposition in src/rules.ts). No two steps share a step ID (rule steps-distinct).
  */
 export interface EffectOperation {
   operationId: Id;

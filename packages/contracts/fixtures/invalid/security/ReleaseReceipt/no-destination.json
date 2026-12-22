@@ -2,7 +2,7 @@
   "rejectedBy": "schema",
   "value": {
     "payloadDigest": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
-    "audience": "aud-1",
+    "audience": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "approver": {
       "instanceId": "inst-1",
       "actorId": "owner-1",

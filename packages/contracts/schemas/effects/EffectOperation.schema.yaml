@@ -4,7 +4,8 @@ title: EffectOperation
 description: >-
   A business intent with external effects, identified by operationKey independently of its input digest.
   partialDisposition is present exactly in needs_owner, compensating, compensated, superseded_by_route and
-  abandoned (rule partial-disposition in src/rules.ts).
+  abandoned, and then partitions the step IDs (rule partial-disposition in src/rules.ts). No two steps share a
+  step ID (rule steps-distinct).
 type: object
 additionalProperties: false
 required:
