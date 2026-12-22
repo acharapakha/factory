@@ -479,7 +479,7 @@ interface StateMachineSpec {
 }
 
 function loadRemediationMachine(): StateMachineSpec {
-  const path = resolve(PACKAGE, "..", "tooling-sim", "machines", "domain-ledger", "secret_remediation.machine.json");
+  const path = resolve(PACKAGE, "..", "domain-ledger", "machines", "secret_remediation.machine.json");
   return JSON.parse(readFileSync(path, "utf8")) as StateMachineSpec;
 }
 

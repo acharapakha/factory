@@ -1,0 +1,33 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:evidence:WorkSummary:1
+title: WorkSummary
+description: >-
+  The stored summary of a finished run on a work item: its committed result for a completed run, or an
+  outline for a failed, superseded or cancelled run. coversThrough records the per-project ledger feed
+  position covered through the run's last turn commit so later entries can be listed after it.
+type: object
+additionalProperties: false
+required:
+  - summaryId
+  - projectId
+  - itemId
+  - runId
+  - role
+  - origin
+  - text
+  - coversThrough
+  - createdAt
+  - labels
+  - provenanceRef
+properties:
+  summaryId: { $ref: "urn:factory:common:Id:1" }
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  role: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
+  origin: { type: string, enum: [run_result, outline] }
+  text: { type: string, minLength: 1, maxLength: 16000 }
+  coversThrough: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  createdAt: { $ref: "urn:factory:common:Instant:1" }
+  labels: { $ref: "urn:factory:common:Labels:1" }
+  provenanceRef: { $ref: "urn:factory:common:Id:1" }

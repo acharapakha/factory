@@ -1,0 +1,12 @@
+{
+  "value": {
+    "variant": "decision",
+    "statement": "Page candidate batches before folding standing.",
+    "basis": {
+      "variant": "unverified",
+      "verifyBy": "Benchmark on 5,000 entries"
+    },
+    "rationale": "Derived standings require folding follow-up entries first.",
+    "evidence": []
+  }
+}
