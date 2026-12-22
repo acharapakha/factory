@@ -2,18 +2,16 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:ship:GateAssessmentInput:1
 title: GateAssessmentInput
 $comment: >-
-  lifecycle: draft. The design names this shape without fields; the owning feature sets the final fields before it moves to published.
+  lifecycle: draft. Final fields set by the ship gate; moves to published when reviewed.
 description: >-
-  The input of gate.assess.v1: which ship or deployment gate to assess, for what scope, against the steer list, the contract amendments and the scope report. The labels of the inputs decide whether a verdict can be more than advisory.
+  The input of gate.assess.v1: identifies the ship or deployment operation to assess. The gate loads all facts,
+  evidence, labels, steers and policy itself rather than trusting caller-supplied references. A ship assessment
+  names its item and traversal (rule gate-scope in src/rules-ship.ts).
 type: object
 additionalProperties: false
-required: [gateId, gateKind, scope, steerListRef, contractAmendmentRefs, scopeReportRef, labels]
+required: [gateKind, scope, operationKey]
 properties:
-  gateId: { $ref: "urn:factory:common:Id:1" }
   gateKind: { type: string, enum: [ship, deploy] }
   scope: { $ref: "urn:factory:common:Scope:1" }
-  steerListRef: { $ref: "urn:factory:common:Id:1" }
-  contractAmendmentRefs:
-    { type: array, items: { $ref: "urn:factory:common:Id:1" }, uniqueItems: true, x-factory-set: true }
-  scopeReportRef: { $ref: "urn:factory:common:Id:1" }
-  labels: { $ref: "urn:factory:common:Labels:1" }
+  operationKey: { $ref: "urn:factory:common:Id:1" }
+  previousApprovalId: { $ref: "urn:factory:common:Id:1" }

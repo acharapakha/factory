@@ -93,6 +93,15 @@
     {
       "i": "ph",
       "e": "ramp_passed",
+      "expect": "rate_limited",
+      "note": "outage recovered, but the open rate limit still requires its own window_reset",
+      "g": {
+        "rate_limited": true
+      }
+    },
+    {
+      "i": "ph",
+      "e": "window_reset",
       "expect": "healthy"
     }
   ],

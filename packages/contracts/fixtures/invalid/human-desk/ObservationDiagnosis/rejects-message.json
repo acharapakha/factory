@@ -1,0 +1,7 @@
+{
+  "value": {
+    "code": "missing_permission",
+    "message": "Raw upstream error body must never be stored."
+  },
+  "rejectedBy": "schema"
+}
