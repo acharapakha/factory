@@ -3,16 +3,23 @@ import type { Id } from "../common/Id.ts";
 import type { AssessmentOutcome } from "../tools/AssessmentOutcome.ts";
 
 /**
- * The result sealed with the validator's producer identity. Resolve the references against the frozen input and verify the producer before acting on the recommendation.
+ * The task identifies the same frozen input even when no validator is available. Verify the sealed producer and resolve the references before acting. Only nudge and switch_approach require and permit adviceRef.
  */
-export interface ValidatorTaskResult {
-  triggerId: Id;
-  inputDigest: Digest;
-  outcome: AssessmentOutcome;
-  rationaleRef: Id;
-  /**
-   * @minItems 1
-   */
-  evidenceRefs: Id[];
-  adviceRef?: Id;
-}
+export type ValidatorTaskResult =
+  | {
+      variant: "sealed";
+      triggerId: Id;
+      inputDigest: Digest;
+      outcome: AssessmentOutcome;
+      rationaleRef: Id;
+      /**
+       * @minItems 1
+       */
+      evidenceRefs: Id[];
+      adviceRef?: Id;
+    }
+  | {
+      variant: "unavailable";
+      triggerId: Id;
+      inputDigest: Digest;
+    };

@@ -41,13 +41,13 @@
       "family": "check-in",
       "name": "ValidatorRequestedSignal",
       "major": 1,
-      "digest": "sha256:96214877f5a6fde17007dad6610322cc5c3b59ed06ddc790551a587a2c413533"
+      "digest": "sha256:fb8d804abbfdb84150a8c748591436dfdc31b8ccae4a68b4df6162acfff16bd8"
     },
     "urn:factory:check-in:ValidatorTaskResult:1": {
       "family": "check-in",
       "name": "ValidatorTaskResult",
       "major": 1,
-      "digest": "sha256:b3379fc19b8586b298bd12c0b8777993b45c973ac602d118a8c108d07728793d"
+      "digest": "sha256:8bab1cd6762afd41734fc15ee67e59cf63637ddc22785f0bcb7c4bd04ea8060d"
     },
     "urn:factory:commands:CommandDecline:1": {
       "family": "commands",
@@ -191,7 +191,7 @@
       "family": "common",
       "name": "ProblemCode",
       "major": 1,
-      "digest": "sha256:6b16b9cb0a5e836d6861bb354776ac48f4ec99c44f3e0bdfd6860305ddc18d61"
+      "digest": "sha256:b6032f68bf85760754e09172633932e15f393940fd489d955f4babe637e36e21"
     },
     "urn:factory:common:ProjectId:1": {
       "family": "common",
@@ -455,7 +455,7 @@
       "family": "human-desk",
       "name": "CheckInQuestionRequest",
       "major": 1,
-      "digest": "sha256:ddf22157977f8212328dbbf268b6a79db4ae52e9d12d96b90b07fac364e57508"
+      "digest": "sha256:931686d47a1e65de54e0fdfd58b312ad516938d40c6807ef47499901d2a2d311"
     },
     "urn:factory:human-desk:ExternalObservation:1": {
       "family": "human-desk",
@@ -785,7 +785,7 @@
       "family": "messaging",
       "name": "PresentationDisposition",
       "major": 1,
-      "digest": "sha256:b991eff8c35284cd03ca494a2c88bfd03f8300a6208fffc8f7ef9d3f9e18be9e"
+      "digest": "sha256:2cdc6f36d89e9ac0cbe5a42f8943c6b6ea36556250ffbd3d7dc3fa52515f9f5c"
     },
     "urn:factory:messaging:PresentationRequest:1": {
       "family": "messaging",
@@ -803,7 +803,7 @@
       "family": "messaging",
       "name": "PublishOwnerRequest",
       "major": 1,
-      "digest": "sha256:ffcd4e239bb2378199e893d9d49b5c35d1315b4a9a25967f3d012092c221ad41"
+      "digest": "sha256:24431c830d6fffb72f50ab12c011ade758bb5190abf88b68adad6d3a4c2780b0"
     },
     "urn:factory:messaging:RedirectDisposition:1": {
       "family": "messaging",
@@ -929,13 +929,13 @@
       "family": "pipeline",
       "name": "CheckInAdviceAcceptedSignal",
       "major": 1,
-      "digest": "sha256:7496dc5d8438f8e7a52c01abb29cfc1aa1bae93b07e34c978d0a249c7dd9fd0d"
+      "digest": "sha256:e4fa54a5a3f2ee08753744d1d708223f3cdfca7a2f6a215f99b29bc065b7f02d"
     },
     "urn:factory:pipeline:CheckInAnsweredSignal:1": {
       "family": "pipeline",
       "name": "CheckInAnsweredSignal",
       "major": 1,
-      "digest": "sha256:c0f60b13fb045c1a86514e761c8aa0ac9d8d6119eb47d06a5366e2c724953165"
+      "digest": "sha256:7af1452f52695e648b7632fd56dd8dda9d280e7680f020653eef08bee8dd5c01"
     },
     "urn:factory:pipeline:CheckInTurnClosedSignal:1": {
       "family": "pipeline",
@@ -1661,7 +1661,7 @@
       "family": "session",
       "name": "CheckInGateSignal",
       "major": 1,
-      "digest": "sha256:ff294f6683373fc4c12ee30d46bba13092b6c41d0d3e19535a5ffb75e3b81d3f"
+      "digest": "sha256:7344b8e1d4875c78735221d041460d69c9ca51582b9123993d07033dc65181c6"
     },
     "urn:factory:session:FenceReason:1": {
       "family": "session",
@@ -1739,7 +1739,7 @@
       "family": "session",
       "name": "SpawnResolvedSignal",
       "major": 1,
-      "digest": "sha256:f19fd35a9074d2dc59974970020f58ec55e0eb03f19b4b427a8bcb9064c0cfdc"
+      "digest": "sha256:f357d347944e869da520495fa51e1ab7ac940a230b688194f10133ad16a9fbbd"
     },
     "urn:factory:session:TeardownRequest:1": {
       "family": "session",
@@ -2361,7 +2361,7 @@
       "identity": "none",
       "authority": "workflowControl",
       "evidence": ["CheckInAssessed"],
-      "failures": ["invalid_request", "access_denied", "POLICY_STORE_UNAVAILABLE"],
+      "failures": ["invalid_request", "access_denied", "POLICY_STORE_UNAVAILABLE", "validator_pending"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -2559,7 +2559,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:human-desk:CheckInQuestionRequest:1",
-      "inputDigest": "sha256:ddf22157977f8212328dbbf268b6a79db4ae52e9d12d96b90b07fac364e57508",
+      "inputDigest": "sha256:931686d47a1e65de54e0fdfd58b312ad516938d40c6807ef47499901d2a2d311",
       "output": ["urn:factory:human-desk:CheckInQuestionReceipt:1"],
       "outputDigests": {
         "urn:factory:human-desk:CheckInQuestionReceipt:1": "sha256:d50830c06d00ab8ec5d365429128188e304f6f1c8a8477edb8a0dc17161be157"
@@ -2839,7 +2839,7 @@
       "identity": "logicalTurn",
       "authority": "activeAttempt",
       "evidence": ["BatchBound"],
-      "failures": ["invalid_request", "attempt_superseded"],
+      "failures": ["invalid_request", "attempt_superseded", "IDEMPOTENCY_CONFLICT"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -2854,7 +2854,7 @@
       "inputDigest": "sha256:a76b827d5dc01c221030129f3a2d90e5e4178ff6c52a638b3a184c7c9f646976",
       "output": ["urn:factory:messaging:PresentationDisposition:1"],
       "outputDigests": {
-        "urn:factory:messaging:PresentationDisposition:1": "sha256:b991eff8c35284cd03ca494a2c88bfd03f8300a6208fffc8f7ef9d3f9e18be9e"
+        "urn:factory:messaging:PresentationDisposition:1": "sha256:2cdc6f36d89e9ac0cbe5a42f8943c6b6ea36556250ffbd3d7dc3fa52515f9f5c"
       },
       "identity": "logicalTurn",
       "authority": "activeAttempt",
@@ -2871,12 +2871,12 @@
       "callers": ["pipeline.WorkItemWorkflow", "humanDesk.HumanStepWorkflow"],
       "receivers": [],
       "input": "urn:factory:messaging:PublishOwnerRequest:1",
-      "inputDigest": "sha256:ffcd4e239bb2378199e893d9d49b5c35d1315b4a9a25967f3d012092c221ad41",
+      "inputDigest": "sha256:24431c830d6fffb72f50ab12c011ade758bb5190abf88b68adad6d3a4c2780b0",
       "output": ["urn:factory:messaging:PublishOwnerDisposition:1"],
       "outputDigests": {
         "urn:factory:messaging:PublishOwnerDisposition:1": "sha256:c9cbf201f52e39173159676f1207bdacc71eee328f437fdee18b600917321457"
       },
-      "identity": "none",
+      "identity": "commandKey",
       "authority": "workflowControl",
       "evidence": [],
       "failures": ["invalid_request", "access_denied", "IDEMPOTENCY_CONFLICT", "POLICY_STORE_UNAVAILABLE"],
@@ -2919,7 +2919,7 @@
       "identity": "none",
       "authority": "workflowControl",
       "evidence": [],
-      "failures": ["invalid_request", "access_denied", "POLICY_STORE_UNAVAILABLE"],
+      "failures": ["invalid_request", "access_denied", "POLICY_STORE_UNAVAILABLE", "IDEMPOTENCY_CONFLICT"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -2967,7 +2967,7 @@
       "callers": ["session.RunWorkflow"],
       "receivers": ["pipeline.WorkItemWorkflow"],
       "input": "urn:factory:pipeline:CheckInAdviceAcceptedSignal:1",
-      "inputDigest": "sha256:7496dc5d8438f8e7a52c01abb29cfc1aa1bae93b07e34c978d0a249c7dd9fd0d",
+      "inputDigest": "sha256:e4fa54a5a3f2ee08753744d1d708223f3cdfca7a2f6a215f99b29bc065b7f02d",
       "output": [],
       "outputDigests": {},
       "identity": "none",
@@ -2984,7 +2984,7 @@
       "callers": ["humanDesk.dispatcher"],
       "receivers": ["pipeline.WorkItemWorkflow"],
       "input": "urn:factory:pipeline:CheckInAnsweredSignal:1",
-      "inputDigest": "sha256:c0f60b13fb045c1a86514e761c8aa0ac9d8d6119eb47d06a5366e2c724953165",
+      "inputDigest": "sha256:7af1452f52695e648b7632fd56dd8dda9d280e7680f020653eef08bee8dd5c01",
       "output": [],
       "outputDigests": {},
       "identity": "none",
@@ -3021,7 +3021,7 @@
       "inputDigest": "sha256:ed68503bbb280920a335321af110d04204d3feb34bbef7b10dda0d77d9dfc468",
       "output": [],
       "outputDigests": {},
-      "identity": "none",
+      "identity": "logicalTurn",
       "authority": "workflowControl",
       "evidence": [],
       "failures": [],
@@ -3230,7 +3230,7 @@
       "inputDigest": "sha256:a78259020ee438767d29a8f9260951a75f1a7b00269a6743fce3a9f6976edf3f",
       "output": [],
       "outputDigests": {},
-      "identity": "none",
+      "identity": "requestIdentity",
       "authority": "workflowControl",
       "evidence": [],
       "failures": [],
@@ -3244,7 +3244,7 @@
       "callers": ["checkIn.dispatcher"],
       "receivers": ["pipeline.WorkItemWorkflow"],
       "input": "urn:factory:check-in:ValidatorRequestedSignal:1",
-      "inputDigest": "sha256:96214877f5a6fde17007dad6610322cc5c3b59ed06ddc790551a587a2c413533",
+      "inputDigest": "sha256:fb8d804abbfdb84150a8c748591436dfdc31b8ccae4a68b4df6162acfff16bd8",
       "output": [],
       "outputDigests": {},
       "identity": "none",
@@ -3952,7 +3952,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": ["session.RunWorkflow"],
       "input": "urn:factory:session:CheckInGateSignal:1",
-      "inputDigest": "sha256:ff294f6683373fc4c12ee30d46bba13092b6c41d0d3e19535a5ffb75e3b81d3f",
+      "inputDigest": "sha256:7344b8e1d4875c78735221d041460d69c9ca51582b9123993d07033dc65181c6",
       "output": [],
       "outputDigests": {},
       "identity": "none",
@@ -4218,7 +4218,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": ["session.RunWorkflow"],
       "input": "urn:factory:session:SpawnResolvedSignal:1",
-      "inputDigest": "sha256:f19fd35a9074d2dc59974970020f58ec55e0eb03f19b4b427a8bcb9064c0cfdc",
+      "inputDigest": "sha256:f357d347944e869da520495fa51e1ab7ac940a230b688194f10133ad16a9fbbd",
       "output": [],
       "outputDigests": {},
       "identity": "none",
@@ -5039,6 +5039,7 @@
     "context-item-bound",
     "context-labels-retained",
     "correction-chain",
+    "delivery-disposition",
     "delivery-state",
     "entry-standing",
     "event-correlation",
@@ -5095,6 +5096,7 @@
     "ref-in-project",
     "release-receipt-bound",
     "remediation-disposition",
+    "reserved-trigger",
     "resource-status-state",
     "retirement-consumers-bound",
     "retirement-decision",
@@ -5117,7 +5119,9 @@
     "transcript-expiry",
     "untrusted-sources",
     "usage-correction",
+    "validator-advice",
     "version-set-changes",
+    "wait-spawn-bound",
     "work-edges",
     "work-graph",
     "work-path-guarded",

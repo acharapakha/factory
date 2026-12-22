@@ -7,8 +7,9 @@ description: >-
   The desk recorded a decision for an escalated check-in. The item verifies the decision before acting.
 type: object
 additionalProperties: false
-required: [itemId, triggerId, decisionRef]
+required: [projectId, itemId, triggerId, decisionRef]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
   itemId: { $ref: "urn:factory:common:ItemId:1" }
   triggerId: { $ref: "urn:factory:common:Id:1" }
   decisionRef: { $ref: "urn:factory:common:Id:1" }

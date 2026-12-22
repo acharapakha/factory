@@ -3654,6 +3654,7 @@ const schema79 = {
     "SETTINGS_VALIDATION_FAILED",
     "EMPTY_ACTIVE_BINDING",
     "UNVERIFIED_CLOSING_EVIDENCE",
+    "validator_pending",
   ],
 };
 const formats4 = req0.uri;
@@ -4932,7 +4933,8 @@ function validate37(
           data3 === "PRIVILEGED_KEY_UNCITED" ||
           data3 === "SETTINGS_VALIDATION_FAILED" ||
           data3 === "EMPTY_ACTIVE_BINDING" ||
-          data3 === "UNVERIFIED_CLOSING_EVIDENCE"
+          data3 === "UNVERIFIED_CLOSING_EVIDENCE" ||
+          data3 === "validator_pending"
         )
       ) {
         const err17 = {
@@ -5326,7 +5328,8 @@ function validate42(
       data === "PRIVILEGED_KEY_UNCITED" ||
       data === "SETTINGS_VALIDATION_FAILED" ||
       data === "EMPTY_ACTIVE_BINDING" ||
-      data === "UNVERIFIED_CLOSING_EVIDENCE"
+      data === "UNVERIFIED_CLOSING_EVIDENCE" ||
+      data === "validator_pending"
     )
   ) {
     const err1 = {

@@ -1,5 +1,6 @@
 {
   "value": {
+    "projectId": "proj-1",
     "variant": "withdraw",
     "assignmentId": "asg-1",
     "triggerId": "trigger-1"

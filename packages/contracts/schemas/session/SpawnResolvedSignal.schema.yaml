@@ -7,8 +7,9 @@ description: >-
   The item's recorded result for the ask and ladder step. A refused spawn carries no assignment.
 type: object
 additionalProperties: false
-required: [askId, ladderStep, decisionRef]
+required: [projectId, askId, ladderStep, decisionRef]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
   askId: { $ref: "urn:factory:common:Id:1" }
   ladderStep: { type: integer, enum: [0, 1, 2, 3] }
   decisionRef: { $ref: "urn:factory:common:Id:1" }

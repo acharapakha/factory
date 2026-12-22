@@ -7,8 +7,9 @@ description: >-
   The continuation durably queued the advice for this trigger or refused it.
 type: object
 additionalProperties: false
-required: [triggerId, assignmentId, accepted]
+required: [projectId, triggerId, assignmentId, accepted]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
   triggerId: { $ref: "urn:factory:common:Id:1" }
   assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
   accepted: { type: boolean }

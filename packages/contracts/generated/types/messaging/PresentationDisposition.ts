@@ -24,6 +24,7 @@ export type PresentationDisposition =
       objectiveRef: Id;
       possiblySeen: boolean;
       stripped: boolean;
+      refused: RefusedDelivery[];
     }
   | {
       variant: "nothing_presented";

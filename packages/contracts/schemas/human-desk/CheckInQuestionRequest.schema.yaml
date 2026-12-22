@@ -7,8 +7,9 @@ description: >-
   Open or withdraw the owner question for the stored escalation, keyed by item and trigger.
 type: object
 additionalProperties: false
-required: [itemId, triggerId, operation]
+required: [projectId, itemId, triggerId, operation]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
   itemId: { $ref: "urn:factory:common:ItemId:1" }
   triggerId: { $ref: "urn:factory:common:Id:1" }
   operation: { type: string, enum: [open, withdraw] }

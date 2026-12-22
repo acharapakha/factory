@@ -6,7 +6,7 @@ callers:
 receivers:
   - pipeline.WorkItemWorkflow
 input: urn:factory:pipeline:CheckInTurnClosedSignal:1
-identity: none
+identity: logicalTurn
 authority: workflowControl
 evidence: []
 failures: []

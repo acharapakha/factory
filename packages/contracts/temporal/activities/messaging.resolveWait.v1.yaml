@@ -14,5 +14,6 @@ failures:
   - invalid_request
   - access_denied
   - POLICY_STORE_UNAVAILABLE
+  - IDEMPOTENCY_CONFLICT
 lifecycle: draft
 version: 1.0.0

@@ -4,6 +4,12 @@
     "batchId": "batch-1",
     "objectiveRef": "objective-1",
     "possiblySeen": false,
-    "stripped": true
+    "stripped": true,
+    "refused": [
+      {
+        "deliveryId": "dl-1",
+        "rule": "reach"
+      }
+    ]
   }
 }

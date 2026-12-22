@@ -10,18 +10,20 @@ discriminator: { propertyName: variant }
 oneOf:
   - type: object
     additionalProperties: false
-    required: [variant, assignmentId, triggerId, offerRef, collectUntil]
+    required: [variant, projectId, assignmentId, triggerId, offerRef, collectUntil]
     properties:
       variant: { const: offer }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
       assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
       triggerId: { $ref: "urn:factory:common:Id:1" }
       offerRef: { $ref: "urn:factory:common:Id:1" }
       collectUntil: { $ref: "urn:factory:common:Instant:1" }
   - type: object
     additionalProperties: false
-    required: [variant, assignmentId, triggerId]
+    required: [variant, projectId, assignmentId, triggerId]
     properties:
       variant: { const: release }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
       assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
       triggerId: { $ref: "urn:factory:common:Id:1" }
       advice:
@@ -32,8 +34,9 @@ oneOf:
           switchApproach: { type: boolean }
   - type: object
     additionalProperties: false
-    required: [variant, assignmentId, triggerId]
+    required: [variant, projectId, assignmentId, triggerId]
     properties:
       variant: { const: withdraw }
+      projectId: { $ref: "urn:factory:common:ProjectId:1" }
       assignmentId: { $ref: "urn:factory:common:AssignmentId:1" }
       triggerId: { $ref: "urn:factory:common:Id:1" }

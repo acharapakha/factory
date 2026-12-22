@@ -18,6 +18,7 @@ import { digest } from "../src/digest.ts";
 import {
   ActivityContractError,
   checkSignal,
+  HTTP_STATUS,
   implementActivity,
   registerActivities,
   SignalContractError,
@@ -109,6 +110,7 @@ interface CatalogueDeclaration {
   readonly input: string;
   readonly inputDigest: string;
   readonly output: readonly string[];
+  readonly failures: readonly string[];
   readonly outputDigests: Readonly<Record<string, string>>;
   readonly identity: string;
 }
@@ -327,7 +329,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     kind: "activity",
     execution: "control",
     callers: ["pipeline.WorkItemWorkflow", "humanDesk.HumanStepWorkflow"],
-    identity: "none",
+    identity: "commandKey",
   },
   {
     id: "messaging.redirect.v1",
@@ -378,7 +380,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     id: "pipeline.checkInTurnClosed.v1",
     kind: "signal",
     callers: ["session.RunWorkflow"],
-    identity: "none",
+    identity: "logicalTurn",
   },
   {
     id: "pipeline.humanStepClosed.v1",
@@ -451,7 +453,7 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     id: "pipeline.spawnRequested.v1",
     kind: "signal",
     callers: ["session.RunWorkflow"],
-    identity: "none",
+    identity: "requestIdentity",
   },
   {
     id: "pipeline.validatorRequested.v1",
@@ -852,6 +854,11 @@ const STATED_REQUEST_IDENTITY_FIELDS: Readonly<
     field: "intakeId",
     reason: "LinkedIntakeRequest carries the caller-allocated intakeId that keeps a repeated admission one admission",
   },
+  "pipeline.spawnRequested.v1": {
+    field: "requestIdentity",
+    ref: "urn:factory:common:RequestIdentity:1",
+    reason: "A spawn retries the same publication slot of the same logical turn at its ladder step",
+  },
 };
 
 /** Strips TypeScript types via Node's TS parser so Acorn can inspect the exact runtime AST. */
@@ -908,6 +915,16 @@ function checkWorkflowSafeAst(sourceText: string, allowedReExports: ReadonlySet<
   visit(ast);
   return violations;
 }
+
+// A pending validator retries the same assessment. Reusing an identity with changed input conflicts.
+test("the catalogue distinguishes a pending assessment from conflicting messaging retries", () => {
+  const { declarations } = JSON.parse(readFileSync(CATALOGUE, "utf8")) as Catalogue;
+  const failures = (id: string) => declarations.find((d) => d.id === id)?.failures;
+  assert.ok(failures("checkIn.assess.v1")?.includes("validator_pending"));
+  assert.equal(HTTP_STATUS.validator_pending, 503);
+  assert.ok(failures("messaging.bindBatch.v1")?.includes("IDEMPOTENCY_CONFLICT"));
+  assert.ok(failures("messaging.resolveWait.v1")?.includes("IDEMPOTENCY_CONFLICT"));
+});
 
 // Why: the pending list is the remaining work, so it must exclude obsolete declarations.
 test("the catalogue lists pending Temporal names separately from declarations", () => {

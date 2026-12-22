@@ -7,7 +7,7 @@ callers:
   - humanDesk.HumanStepWorkflow
 input: urn:factory:messaging:PublishOwnerRequest:1
 output: urn:factory:messaging:PublishOwnerDisposition:1
-identity: none
+identity: commandKey
 authority: workflowControl
 evidence: []
 failures:

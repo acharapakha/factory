@@ -1,5 +1,6 @@
 {
   "value": {
+    "projectId": "proj-1",
     "commandKey": "3e7910a4-6b76-5ebc-b137-eb00e3490b03",
     "intentRef": "intent-1",
     "messageId": "message-1"

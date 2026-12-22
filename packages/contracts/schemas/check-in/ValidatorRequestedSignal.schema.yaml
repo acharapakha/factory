@@ -7,8 +7,9 @@ description: >-
   A request for one read-only validator task against an immutable assessment snapshot, with its absolute deadline.
 type: object
 additionalProperties: false
-required: [itemId, triggerId, inputRef, inputDigest, deadline]
+required: [projectId, itemId, triggerId, inputRef, inputDigest, deadline]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
   itemId: { $ref: "urn:factory:common:ItemId:1" }
   triggerId: { $ref: "urn:factory:common:Id:1" }
   inputRef: { $ref: "urn:factory:common:Id:1" }

@@ -1,5 +1,6 @@
 {
   "value": {
+    "variant": "sealed",
     "triggerId": "trigger-1",
     "inputDigest": "sha256:abababababababababababababababababababababababababababababababab",
     "outcome": "nudge",

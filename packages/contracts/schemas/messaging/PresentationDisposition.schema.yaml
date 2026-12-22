@@ -27,13 +27,14 @@ oneOf:
       refused: { type: array, items: { $ref: "urn:factory:messaging:RefusedDelivery:1" } }
   - type: object
     additionalProperties: false
-    required: [variant, batchId, objectiveRef, possiblySeen, stripped]
+    required: [variant, batchId, objectiveRef, possiblySeen, stripped, refused]
     properties:
       variant: { const: objective_only }
       batchId: { $ref: "urn:factory:common:Id:1" }
       objectiveRef: { $ref: "urn:factory:common:Id:1" }
       possiblySeen: { type: boolean }
       stripped: { type: boolean }
+      refused: { type: array, items: { $ref: "urn:factory:messaging:RefusedDelivery:1" } }
   - type: object
     additionalProperties: false
     required: [variant, batchId, refused]

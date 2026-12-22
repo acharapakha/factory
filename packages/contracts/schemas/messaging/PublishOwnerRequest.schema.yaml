@@ -7,8 +7,9 @@ description: >-
   Publish a stored owner intent after verifying the scoped command receipt and intended message.
 type: object
 additionalProperties: false
-required: [commandKey, intentRef, messageId]
+required: [projectId, commandKey, intentRef, messageId]
 properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
   commandKey: { type: string, format: uuid }
   intentRef: { $ref: "urn:factory:common:Id:1" }
   messageId: { $ref: "urn:factory:common:Id:1" }
