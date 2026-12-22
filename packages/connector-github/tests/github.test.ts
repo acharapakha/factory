@@ -27,13 +27,30 @@ const installation = {
   permissions: { ...read, contents: "write", pull_requests: "write" },
 };
 const token = "ghs_synthetic_canary";
-const minted = { token, expires_at: new Date(start + 3600000).toISOString(), permissions: read };
 const page = { total_count: 1, repositories: [{ full_name: "octo/widget" }] };
+const minted = {
+  token,
+  expires_at: new Date(start + 3600000).toISOString(),
+  permissions: read,
+  repository_selection: "selected",
+  repositories: page.repositories,
+};
 const response = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   Response.json(body, { status, headers });
 const grant = (overrides: Record<string, unknown> = {}) => response({ ...minted, ...overrides }, 201);
 
-function open(replies: (Response | Error)[], options: Partial<GitHubCodeHostOptions> = {}) {
+const refreshed = () => grant({ token: "next", expires_at: new Date(start + 7200000).toISOString() });
+
+function delayed() {
+  const started = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<Response>();
+  return { started, pending };
+}
+
+function open(
+  replies: (Response | Error | ReturnType<typeof delayed>)[],
+  options: Partial<GitHubCodeHostOptions> = {},
+) {
   const calls: Request[] = [];
   const host = githubCodeHost({
     appId: "12",
@@ -42,9 +59,12 @@ function open(replies: (Response | Error)[], options: Partial<GitHubCodeHostOpti
     auth: { getPrivateKey: async () => ({ reveal: () => Buffer.from(pem), revealText: () => pem }) },
     transport: async (request) => {
       calls.push(request);
+      if (request.method === "DELETE") return new Response(null, { status: 204 });
       const reply = replies.shift();
       if (!reply || reply instanceof Error) throw reply ?? new Error("unexpected request");
-      return reply;
+      if (reply instanceof Response) return reply;
+      reply.started.resolve();
+      return reply.pending.promise;
     },
     ...options,
   });
@@ -149,7 +169,11 @@ describe("connector-github", () => {
         calls.push(request.clone());
         if (request.method === "POST") {
           const { permissions, repositories }: { permissions: unknown; repositories: string[] } = await request.json();
-          return grant({ permissions, token: `synthetic-${repositories[0]}` });
+          return grant({
+            permissions,
+            token: `synthetic-${repositories[0]}`,
+            repositories: [{ full_name: `octo/${repositories[0]}` }],
+          });
         }
         const name = request.headers.get("authorization")?.split("-").at(-1);
         return response({ total_count: 1, repositories: [{ full_name: `octo/${name}` }] });
@@ -175,11 +199,11 @@ describe("connector-github", () => {
     let time = start;
     const { host, calls } = open(
       [
-        grant({ expires_at: new Date(start + 300000).toISOString() }),
+        grant({ token: "short", expires_at: new Date(start + 300000).toISOString() }),
         grant(),
         response(page),
         response(page),
-        grant({ expires_at: new Date(start + 7200000).toISOString() }),
+        refreshed(),
         response(page),
       ],
       { now: () => time },
@@ -193,14 +217,29 @@ describe("connector-github", () => {
     assert.ok((await check()).ok);
     assert.deepEqual(
       calls.map((r) => r.method),
-      ["POST", "POST", "GET", "GET", "POST", "GET"],
+      ["POST", "DELETE", "POST", "GET", "GET", "POST", "GET"],
     );
   });
 
+  // Why: the requested name alone does not identify the installation's owner.
+  test("requires a 201 and proof of a single selected repository", async () => {
+    for (const reply of [
+      grant({ repositories: undefined }),
+      grant({ repository_selection: undefined }),
+      response(minted),
+    ]) {
+      const { host, calls } = open([reply, response(page)]);
+      assert.equal((await host.checkAccess(repo, "read")).ok, false);
+      assert.deepEqual(
+        calls.map((r) => r.method),
+        ["POST", "DELETE"],
+      );
+    }
+  });
+
   // Why: a failed mint must never supply a usable credential or poison later attempts.
-  test("rejects malformed, insufficient or overprivileged token responses before use", async () => {
+  test("revokes rejected grants before use", async () => {
     const bad = [
-      { token: "" },
       { expires_at: "invalid" },
       { expires_at: "2099" },
       { repository_selection: "all" },
@@ -210,14 +249,42 @@ describe("connector-github", () => {
       { permissions: { ...read, issues: "read" } },
       { permissions: { ...read, contents: "write" } },
     ];
-    const { host, calls } = open([...bad.map(grant), grant(), response(page)]);
+    const { host, calls } = open([grant({ token: "" }), ...bad.map(grant), grant(), response(page)]);
+    assert.equal(failure(await host.checkAccess(repo, "read")).kind, "auth_failed");
     for (const _ of bad) assert.equal(failure(await host.checkAccess(repo, "read")).kind, "auth_failed");
     assert.ok((await host.checkAccess(repo, "read")).ok);
     assert.equal(calls.filter((r) => r.method === "GET").length, 1);
+    const deletes = calls.filter((r) => r.method === "DELETE");
+    assert.equal(deletes.length, bad.length);
+    assert.ok(deletes.every((r) => r.headers.get("authorization") === `Bearer ${token}`));
+  });
+
+  // Why: a failed DELETE leaves a live credential, but never a reusable one.
+  test("disposal retries failed revocation until expiry", async () => {
+    let time = start;
+    const methods: string[] = [];
+    const { host } = open([], {
+      now: () => time,
+      transport: async ({ method }) => {
+        methods.push(method);
+        if (method === "DELETE") return response({}, 500);
+        return grant({
+          token: `issued-${time}`,
+          repository_selection: "all",
+          expires_at: new Date(time + 3600000).toISOString(),
+        });
+      },
+    });
+    for (let i = 0; i < 2; i++) {
+      assert.equal(failure(await host.checkAccess(repo, "read")).kind, "auth_failed");
+      time += 1800000;
+    }
+    await host.dispose();
+    assert.deepEqual(methods, ["POST", "DELETE", "POST", "DELETE", "DELETE"]);
   });
 
   // Why: a wrong scope cannot be trusted on a subsequent call, even if the bearer still works.
-  test("drops a token whose repository listing contradicts the request", async () => {
+  test("revokes a token on contradictory scope", async () => {
     const { host, calls } = open([
       grant(),
       response({ ...page, repositories: [{ full_name: "other/widget" }] }),
@@ -228,7 +295,7 @@ describe("connector-github", () => {
     assert.ok((await host.checkAccess(repo, "read")).ok);
     assert.deepEqual(
       calls.map((r) => r.method),
-      ["POST", "GET", "POST", "GET"],
+      ["POST", "GET", "DELETE", "POST", "GET"],
     );
   });
 
@@ -246,15 +313,24 @@ describe("connector-github", () => {
       response(page),
     ]);
     assert.equal(failure(await host.checkAccess(repo, "read")).kind, "auth_failed");
-    assert.equal(calls.length, 4);
-    assert.ok(calls[3]?.headers.get("authorization") === "Bearer second");
+    assert.equal(calls.length, 6);
+    assert.ok(calls[4]?.headers.get("authorization") === "Bearer second");
     assert.ok((await host.checkAccess(repo, "read")).ok);
-    assert.equal(calls.length, 8);
+    assert.equal(calls.length, 11);
+  });
+
+  // Why: callers rejected together share the replacement and each get their retry.
+  test("concurrent 401s share one refresh", async () => {
+    const denied = () => response({}, 401);
+    const { host, calls } = open([grant(), denied(), denied(), refreshed(), response(page), response(page)]);
+    const check = () => host.checkAccess(repo, "read");
+    for (const result of await Promise.all([check(), check()])) assert.ok(result.ok);
+    assert.equal(calls.filter((r) => r.method === "DELETE").length, 1);
   });
 
   // Why: a rate limit is retryable after the server deadline, a missing grant is not.
   test("distinguishes throttling from permission denial and preserves retry timing", async () => {
-    const { host } = open([
+    const { host, calls } = open([
       grant(),
       response({}, 429, { "retry-after": "3" }),
       response({}, 403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(start / 1000 + 40) }),
@@ -268,6 +344,7 @@ describe("connector-github", () => {
       resetAtIso: new Date(start + 40000).toISOString(),
     });
     assert.equal((await check()).kind, "permission_denied");
+    assert.equal(calls.at(-1)?.method, "DELETE");
   });
 
   // Why: no bearer can be sent to a different origin, nor may an incomplete scope check succeed.
@@ -293,7 +370,7 @@ describe("connector-github", () => {
     assert.equal(calls[2]?.url, "https://api.github.com/installation/repositories?page=2");
     for (let i = 0; i < 3; i++) assert.equal((await check()).ok, false);
     assert.equal((await check()).ok, false);
-    assert.equal(calls.length, 9);
+    assert.equal(calls.length, 10);
     assert.ok(calls.every((r) => new URL(r.url).origin === "https://api.github.com"));
   });
 
@@ -349,45 +426,48 @@ describe("connector-github", () => {
     for (const value of canaries) assert.ok(!output.includes(value));
   });
 
-  // Why: a successful response for an already revoked token is stale evidence of access.
-  test("disposal invalidates an in-flight access check", async () => {
-    const pending = Promise.withResolvers<Response>();
-    const started = Promise.withResolvers<void>();
-    const { host } = open([], {
-      transport: async (request) => {
-        if (request.method === "POST") return grant();
-        if (request.method === "DELETE") return new Response(null, { status: 204 });
-        started.resolve();
-        return pending.promise;
-      },
-    });
-    const result = host.checkAccess(repo, "read");
-    await started.promise;
+  // Why: the refresh margin leaves both credentials live.
+  test("disposal revokes both live tokens after refresh", async () => {
+    let time = start;
+    const { host, calls } = open([grant(), response(page), refreshed(), response(page)], { now: () => time });
+    assert.ok((await host.checkAccess(repo, "read")).ok);
+    time += 3300000;
+    assert.ok((await host.checkAccess(repo, "read")).ok);
     await host.dispose();
-    pending.resolve(response(page));
-    assert.equal(failure(await result).kind, "auth_failed");
+    const deletes = calls.filter((r) => r.method === "DELETE");
+    for (const value of [token, "next"])
+      assert.ok(deletes.some((r) => r.headers.get("authorization") === `Bearer ${value}`));
   });
+
+  // Why: a successful answer survives refresh but not invalidation of the bearer that obtained it.
+  for (const event of ["refresh", "401", "dispose"]) {
+    test(`in-flight success during ${event}`, async () => {
+      let time = start;
+      const slow = delayed();
+      const replies = event === "401" ? [response({}, 401)] : [];
+      const { host } = open([grant(), slow, ...replies, refreshed(), response(page)], { now: () => time });
+      const first = host.checkAccess(repo, "read");
+      await slow.started.promise;
+      if (event === "dispose") await host.dispose();
+      else {
+        if (event === "refresh") time += 3300000;
+        assert.ok((await host.checkAccess(repo, "read")).ok);
+      }
+      slow.pending.resolve(response(page));
+      if (event === "refresh") assert.deepEqual(await first, { ok: true, value: read });
+      else assert.equal(failure(await first).kind, "auth_failed");
+    });
+  }
 
   // Why: a mint finishing after disposal must not restore access.
   test("disposal revokes active and late tokens and prevents new requests", async () => {
-    const pending = Promise.withResolvers<Response>();
-    const started = Promise.withResolvers<void>();
-    const calls: Request[] = [];
-    const { host } = open([], {
-      transport: async (r) => {
-        calls.push(r);
-        if (r.method === "DELETE") return new Response(null, { status: 204 });
-        if (r.method === "GET") return response(page);
-        if (calls.length === 1) return grant();
-        started.resolve();
-        return pending.promise;
-      },
-    });
+    const slow = delayed();
+    const { host, calls } = open([grant(), response(page), slow]);
     assert.ok((await host.checkAccess(repo, "read")).ok);
     const late = host.checkAccess({ ...repo, name: "other" }, "read");
-    await started.promise;
+    await slow.started.promise;
     const disposed = host.dispose();
-    pending.resolve(grant({ token: "late" }));
+    slow.pending.resolve(grant({ token: "late", repositories: [{ full_name: "octo/other" }] }));
     await disposed;
     assert.equal((await late).ok, false);
     assert.equal((await host.checkAccess(repo, "read")).ok, false);

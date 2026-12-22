@@ -68,6 +68,7 @@ function rejected({ status, headers }: Response, now: number): CodeHostResult<ne
 }
 
 export interface Reply {
+  readonly status: number;
   readonly body: unknown;
   readonly link: string | null;
 }
@@ -99,9 +100,11 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
         void response.body?.cancel().catch(() => undefined);
         return rejected(response, now());
       }
-      if (response.status !== (method === "POST" ? 201 : method === "DELETE" ? 204 : 200))
-        return unavailable("Unexpected GitHub status", response.status);
-      return ok({ body: response.status === 204 ? null : await response.json(), link: response.headers.get("link") });
+      // Minting must inspect even an unexpected success so it can revoke an issued token.
+      const { status } = response;
+      if (method !== "POST" && status !== (method === "DELETE" ? 204 : 200))
+        return unavailable("Unexpected GitHub status", status);
+      return ok({ status, body: status === 204 ? null : await response.json(), link: response.headers.get("link") });
     } catch {
       return unavailable("GitHub request or response failed");
     }

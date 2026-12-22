@@ -74,30 +74,21 @@ interface GitHubCodeHost extends Pick<CodeHost, "capabilities" | "health" | "ver
   dispose(): Promise<void>;
 }
 
-type Active = {
-  readonly state: "active";
-  readonly permissionSet: PermissionSet;
-  readonly expiresAtMs: number;
-  readonly grantedPermissions: CodeHostGrantedPermissions;
+type Issued = {
   readonly token: RedactedToken;
+  readonly expiresAtMs: number;
 };
-type InstallationTokenState =
-  | { readonly state: "absent" }
-  | {
-      readonly state: "minting";
-      readonly permissionSet: PermissionSet;
-      readonly startedAtMs: number;
-      readonly pending: Promise<CodeHostResult<Active>>;
-    }
-  | Active
-  | { readonly state: "invalidated"; readonly reason: "expired" | "http_401" | "revoked" };
-
-function onRequest(current: InstallationTokenState | undefined, nowMs: number): InstallationTokenState {
-  if (!current) return { state: "absent" };
-  if (current.state === "active" && nowMs >= current.expiresAtMs - refreshMarginMs)
-    return { state: "invalidated", reason: "expired" };
-  return current;
-}
+type Token = Issued & {
+  state: "active" | "retired" | "invalidated";
+  readonly key: string;
+  readonly grantedPermissions: CodeHostGrantedPermissions;
+};
+type Rejected = Issued & { state: "invalidated" };
+type Minting = {
+  readonly state: "minting";
+  readonly key: string;
+  readonly pending: Promise<CodeHostResult<Token>>;
+};
 
 class RedactedToken {
   readonly #value: string;
@@ -148,7 +139,7 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
   const { appId, installationId, auth, now = Date.now, maxPages = 20 } = options;
   const base = configuration(options);
   const request = client(options.transport ?? fetch, options.timeoutMs ?? 15000, now);
-  const tokens = new Map<string, InstallationTokenState>();
+  const tokens = new Set<Minting | Token | Rejected>();
   let disposed = false;
 
   async function appRequest(method: "GET" | "POST", body?: unknown): Promise<CodeHostResult<Reply>> {
@@ -175,59 +166,73 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
     }
   }
 
-  async function revoke(active: Active) {
-    if (base.ok) await request(`${base.value}/installation/token`, "DELETE", active.token.reveal());
+  async function revoke(entry: Token | Rejected) {
+    entry.state = "invalidated";
+    if (!base.ok) return;
+    const result = await request(`${base.value}/installation/token`, "DELETE", entry.token.reveal());
+    if (result.ok) tokens.delete(entry);
+    else tokens.add(entry);
   }
 
-  async function mint({ fullName, name, permissionSet }: Scope): Promise<CodeHostResult<Active>> {
+  async function mint({ key, fullName, name, permissionSet }: Scope): Promise<CodeHostResult<Token>> {
     const expected = permissions[permissionSet];
     const response = await appRequest("POST", { repositories: [name], permissions: expected });
     if (!response.ok) return response;
-    const { body } = response.value;
+    const { body, status } = response.value;
+    const refused =
+      status === 201 ? authFailed("Invalid token grant") : unavailable("Unexpected GitHub status", status);
+    if (!record(body) || typeof body.token !== "string" || !body.token) return refused;
+    const expiresAtMs =
+      typeof body.expires_at === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(body.expires_at)
+        ? Date.parse(body.expires_at)
+        : NaN;
+    const issued = { token: new RedactedToken(body.token), expiresAtMs };
     if (
-      !record(body) ||
-      typeof body.token !== "string" ||
+      status !== 201 ||
+      disposed ||
       !/^[A-Za-z0-9._-]+$/.test(body.token) ||
-      typeof body.expires_at !== "string" ||
-      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(body.expires_at) ||
-      (body.repository_selection !== undefined && body.repository_selection !== "selected") ||
-      (body.repositories !== undefined && !matchesRepo(body.repositories, fullName)) ||
+      !(expiresAtMs > now() + refreshMarginMs) ||
+      body.repository_selection !== "selected" ||
+      !matchesRepo(body.repositories, fullName) ||
       !grants(body.permissions, expected)
-    )
-      return authFailed("Invalid token grant");
-    const expiresAtMs = Date.parse(body.expires_at);
-    if (!(expiresAtMs > now() + refreshMarginMs)) return authFailed("Installation token expires too soon");
-    const active: Active = {
+    ) {
+      await revoke({ ...issued, state: "invalidated" });
+      return refused;
+    }
+    const entry: Token = {
+      ...issued,
+      key,
       state: "active",
-      permissionSet,
-      token: new RedactedToken(body.token),
-      expiresAtMs,
       grantedPermissions: Object.freeze({ ...body.permissions }),
     };
-    return ok(active);
+    tokens.add(entry);
+    return ok(entry);
   }
 
-  function acquire(scope: Scope): Promise<CodeHostResult<Active>> {
-    if (disposed) return Promise.resolve(authFailed("Installation disposed"));
-    const { key, permissionSet } = scope;
+  async function acquire(scope: Scope): Promise<CodeHostResult<Token>> {
+    if (disposed) return authFailed("Installation disposed");
     const time = now();
-    const current = onRequest(tokens.get(key), time);
-    if (current.state === "minting") return current.pending;
-    if (current.state === "active") return Promise.resolve(ok(current));
+    for (const entry of tokens) {
+      if (entry.state === "minting") {
+        if (entry.key === scope.key) return entry.pending;
+        continue;
+      }
+      if (entry.expiresAtMs <= time) tokens.delete(entry);
+      if (entry.state !== "active" || entry.key !== scope.key) continue;
+      if (entry.expiresAtMs > time + refreshMarginMs) return ok(entry);
+      // Retire from reuse without invalidating requests already using this token.
+      entry.state = "retired";
+    }
 
     // Publish the in-flight request before calling the credential provider.
-    const pending = Promise.resolve()
-      .then(() => mint(scope))
-      .then(async (result) => {
-        if (disposed) {
-          if (result.ok) await revoke(result.value);
-          return authFailed("Installation disposed");
-        }
-        tokens.set(key, result.ok ? result.value : { state: "absent" });
-        return result;
-      });
-    tokens.set(key, { state: "minting", permissionSet, startedAtMs: time, pending });
-    return pending;
+    const pending = Promise.resolve().then(() => mint(scope));
+    const entry: Minting = { state: "minting", key: scope.key, pending };
+    tokens.add(entry);
+    try {
+      return await pending;
+    } finally {
+      tokens.delete(entry);
+    }
   }
 
   async function checkAccess(
@@ -244,18 +249,20 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
     for (let attempt = 0; attempt < 2; attempt++) {
       const active = await acquire(scope);
       if (!active.ok) return active;
-      const result = await pages(`${base.value}/installation/repositories`, maxPages, (url) =>
-        disposed
-          ? Promise.resolve(authFailed("Installation disposed"))
-          : request(url, "GET", active.value.token.reveal()),
+      const entry = active.value;
+      const result = await pages(`${base.value}/installation/repositories`, maxPages, async (url) =>
+        disposed || entry.state === "invalidated"
+          ? authFailed("Installation token invalidated")
+          : request(url, "GET", entry.token.reveal()),
       );
       if (!result.ok) {
-        if (result.error.kind !== "auth_failed") return result;
-        // A late 401 must not evict another request's replacement.
-        if (tokens.get(key) === active.value) tokens.set(key, { state: "invalidated", reason: "http_401" });
+        const { kind } = result.error;
+        if (entry.state !== "invalidated" && (kind === "auth_failed" || kind === "permission_denied"))
+          await revoke(entry);
+        if (kind !== "auth_failed") return result;
         continue;
       }
-      if (tokens.get(key) !== active.value) return authFailed("Installation token invalidated");
+      if (disposed || entry.state === "invalidated") return authFailed("Installation token invalidated");
       const repositories: unknown[] = [];
       for (const page of result.value) {
         if (
@@ -264,16 +271,16 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
           !Array.isArray(page.repositories) ||
           page.repositories.length > 1
         ) {
-          tokens.set(key, { state: "invalidated", reason: "revoked" });
+          await revoke(entry);
           return unavailable("Incomplete repository scope");
         }
         repositories.push(...page.repositories);
       }
       if (!matchesRepo(repositories, fullName)) {
-        tokens.set(key, { state: "invalidated", reason: "revoked" });
+        await revoke(entry);
         return fail({ kind: "permission_denied", reason: "Repository scope mismatch" });
       }
-      return ok(active.value.grantedPermissions);
+      return ok(entry.grantedPermissions);
     }
     return authFailed("Installation token rejected after refresh");
   }
@@ -303,11 +310,11 @@ export function githubCodeHost(options: GitHubCodeHostOptions): GitHubCodeHost {
   async function dispose() {
     disposed = true;
     const pending: Promise<unknown>[] = [];
-    for (const entry of tokens.values()) {
-      if (entry.state === "active") pending.push(revoke(entry));
+    for (const entry of tokens) {
       if (entry.state === "minting") pending.push(entry.pending);
+      else if (entry.expiresAtMs <= now()) tokens.delete(entry);
+      else pending.push(revoke(entry));
     }
-    tokens.clear();
     await Promise.all(pending);
   }
 
