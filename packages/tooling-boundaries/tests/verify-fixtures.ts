@@ -97,6 +97,8 @@ for (const fixture of [
   "fx-bundle-export-target",
   "fx-bundle-exempt-prefix",
   "fx-bundle-ignore-shadowed",
+  "fx-bundle-ignore-mixed-binding",
+  "fx-bundle-ignore-let",
   "fx-bundle-unknown-key",
   "fx-bundle-unparsable",
   "fx-bundle-dynamic-function",

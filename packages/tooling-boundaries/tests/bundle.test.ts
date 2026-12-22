@@ -1,6 +1,3 @@
-// Unit tests for the C7 worker hand-off, the one seam a fixture tree cannot reach: the
-// worker is real in every fixture run, so a dropped result can only be simulated here.
-
 import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
 import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -76,4 +73,36 @@ test("C7 reads a large generated file to its end", async (t) => {
   const hidden = await runGate(root, ["C7"]);
   assert.equal(hidden.state, "failed");
   assert.match(JSON.stringify(hidden.outcomes), /generated\.js.*names the bundler's ignoreModules/);
+});
+
+test("C7 keeps scanning when incomplete candidate lists exceed the value or length limit", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "boundaries-candidates-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const path of ["pnpm-workspace.yaml", "packages/kernel"])
+    cpSync(join(FIXTURES_DIR, "clean", path), join(root, path), { recursive: true });
+  const file = join(root, "packages/kernel/src/candidates.ts");
+  const cases = {
+    "parameter names shared by nine functions": [
+      `function format(key: string, value: string) { return \`\${key}=\${value}\`; }`,
+      ...Array.from(
+        { length: 9 },
+        (_, i) => `function entry${i}() { const key = "k${i}"; const value = "v${i}"; return format(key, value); }`,
+      ),
+    ],
+    "a name with a late unknown initializer": [
+      ...Array.from({ length: 65 }, (_, i) => `function entry${i}() { const key = "k${i}"; return key; }`),
+      "function last() { const key = readKey(); return key; }",
+    ],
+    "a long candidate with an incomplete join separator": [
+      'function format(value: string) { return ["a", ""].join(value); }',
+      `function entry() { const value = "${"x".repeat(4096)}"; return format(value); }`,
+    ],
+  };
+  for (const [name, lines] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      writeFileSync(file, lines.join("\n"));
+      const run = await runGate(root, ["C7"]);
+      assert.equal(run.state, "passed", JSON.stringify(run.outcomes));
+    });
+  }
 });
