@@ -188,7 +188,12 @@ test("recovery prepares the published command under the replacement fence", asyn
 
 test("reselection gets the manifest and its revision together from runtime resolution", async () => {
   const scope = fixture("releases/ResolutionScope/session");
-  const refs = { variant: "resolved", stageRuntimeRef: "sr-2", runtimeManifestRef: "rm-2" };
+  const refs = {
+    variant: "resolved",
+    stageRuntimeRef: "sr-2",
+    runtimeManifestRef: "rm-2",
+    compatibilityEvidenceRef: "ce-2",
+  };
   const resolved = { ...refs, selectionRevision: 2 };
   assert.deepEqual(await call("releases.resolveRuntime.v1", resolved)(scope), resolved);
   await assert.rejects(call("releases.resolveRuntime.v1", refs)(scope), { code: "contract_violation" });
