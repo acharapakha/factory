@@ -82,12 +82,12 @@ export function renderAllowlists(
   return files;
 }
 
-const SOURCE = new Set([".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx"]);
+const SOURCE = new Set([".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".json"]);
 /** The fixtures set `ignoreModules` on purpose; the scan of a fixture tree runs on its own root. */
 const NOT_SCANNED = "packages/tooling-boundaries/fixtures/";
 
-/** Source files of every unit, by path from the root; no node_modules, dist or symlinks. */
-function sources(root: string, units: readonly Unit[]): string[] {
+/** Source and JSON files of the whole tree, by path from the root; no node_modules, dist, .git or symlinks. */
+function sources(root: string): string[] {
   const files: string[] = [];
   const walk = (path: string): void => {
     const rel = relative(root, path).split(sep).join("/");
@@ -95,10 +95,11 @@ function sources(root: string, units: readonly Unit[]): string[] {
     const stat = lstatSync(path);
     if (stat.isSymbolicLink()) return;
     if (stat.isDirectory()) {
-      for (const entry of readdirSync(path)) if (entry !== "node_modules" && entry !== "dist") walk(join(path, entry));
+      for (const entry of readdirSync(path))
+        if (entry !== "node_modules" && entry !== "dist" && entry !== ".git") walk(join(path, entry));
     } else if (SOURCE.has(extname(path))) files.push(rel);
   };
-  for (const unit of units) walk(join(root, unit.dir));
+  walk(root);
   return files.sort();
 }
 
@@ -113,6 +114,15 @@ function keyName(key: unknown): string | undefined {
     return typeof value === "string" ? value : undefined;
   }
   if (type === "Computed") return keyName(field(key, "expression"));
+  // A template literal with no expressions spells a plain name.
+  if (type === "TemplateLiteral") {
+    const expressions = field(key, "expressions");
+    const quasis = field(key, "quasis");
+    if (Array.isArray(expressions) && expressions.length === 0 && Array.isArray(quasis) && quasis.length === 1) {
+      const cooked = field(quasis[0], "cooked");
+      return typeof cooked === "string" ? cooked : undefined;
+    }
+  }
   return undefined;
 }
 
@@ -137,19 +147,40 @@ function touchesIgnoreModules(node: unknown): boolean {
   return Object.values(node).some(touchesIgnoreModules);
 }
 
-/** Every source outside the fixtures that uses `ignoreModules`, which would switch the bundler's own guard off. */
-function ignoreModulesFindings(root: string, units: readonly Unit[]): Finding[] {
-  return sources(root, units).flatMap((file): Finding[] => {
+/** True when a JSON value has an `ignoreModules` key at any depth. */
+function jsonHasIgnoreModules(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(jsonHasIgnoreModules);
+  if (typeof value !== "object" || value === null) return false;
+  return Object.hasOwn(value, "ignoreModules") || Object.values(value).some(jsonHasIgnoreModules);
+}
+
+/**
+ * Every file outside the fixtures that uses `ignoreModules`, which would switch the bundler's
+ * own guard off. A name built at run time (string concatenation) is out of reach here; the
+ * worker factory in `platform-temporal` never sets the option.
+ */
+function ignoreModulesFindings(root: string): Finding[] {
+  return sources(root).flatMap((file): Finding[] => {
     const text = readFileSync(join(root, file), "utf8");
     if (!text.includes("ignoreModules")) return [];
-    const typescript = /\.[mc]?tsx?$/.test(file);
-    const ast = parseSync(
-      text,
-      typescript
-        ? { syntax: "typescript", tsx: file.endsWith("x") }
-        : { syntax: "ecmascript", jsx: file.endsWith("x") },
-    );
-    if (!touchesIgnoreModules(ast.body)) return [];
+    let uses: boolean;
+    if (file.endsWith(".json")) {
+      try {
+        uses = jsonHasIgnoreModules(JSON.parse(text));
+      } catch {
+        uses = false; // Not plain JSON (a tsconfig with comments); no bundler reads it.
+      }
+    } else {
+      const typescript = /\.[mc]?tsx?$/.test(file);
+      const ast = parseSync(
+        text,
+        typescript
+          ? { syntax: "typescript", tsx: file.endsWith("x") }
+          : { syntax: "ecmascript", jsx: file.endsWith("x") },
+      );
+      uses = touchesIgnoreModules(ast.body);
+    }
+    if (!uses) return [];
     return [
       {
         check: "C7",
@@ -220,11 +251,27 @@ function bundleZones(root: string, units: readonly Unit[], zones: readonly Unit[
 
 /** C7: no source sets `ignoreModules`, and every workflow bundle holds only allowlisted modules. */
 export function checkBundles(root: string, units: readonly Unit[]): Finding[] {
-  const findings = ignoreModulesFindings(root, units);
-  const zones = units.filter((unit) => isFeature(unit) && existsSync(join(root, unit.dir, "src/workflows/index.ts")));
+  const findings = ignoreModulesFindings(root);
+  const charters = validCharters(root, units);
+  // A zone is a feature whose charter declares one, or that has a workflows folder. Its entry
+  // is `src/workflows/index.ts` (the `./workflows` export); a zone without one is never skipped.
+  const declared = units.filter((unit) => {
+    if (!isFeature(unit)) return false;
+    const zone = charters.get(unit.dir)?.workflow;
+    return (zone !== undefined && zone !== "none") || existsSync(join(root, unit.dir, "src/workflows"));
+  });
+  const zones = declared.filter((unit) => existsSync(join(root, unit.dir, "src/workflows/index.ts")));
+  for (const unit of declared.filter((u) => !zones.includes(u))) {
+    findings.push({
+      check: "C7",
+      rule: "zone-without-entry",
+      file: `${unit.dir}/src/workflows`,
+      detail:
+        "the workflow zone has no index.ts, so its real bundle cannot be checked. Put the workflows behind src/workflows/index.ts, the ./workflows export",
+    });
+  }
   if (zones.length === 0) return findings;
 
-  const charters = validCharters(root, units);
   const top = realpathSync(root);
   for (const result of bundleZones(root, units, zones)) {
     const feature = zones.find((unit) => unit.dir === result.zone);
@@ -233,15 +280,23 @@ export function checkBundles(root: string, units: readonly Unit[]): Finding[] {
     const file = `${feature.dir}/src/workflows/index.ts`;
     const outside = new Set<string>();
     for (const module of result.modules) {
-      const name = packageOf(module.split(sep).join("/"));
+      const rel = relative(top, module).split(sep).join("/");
+      // A package is a file in the root's install or outside the tree (this tool's own install,
+      // for a fixture copy). A node_modules folder inside a unit is judged as workspace code.
+      const name =
+        rel.startsWith("node_modules/") || rel.startsWith("../") ? packageOf(module.split(sep).join("/")) : undefined;
       if (name !== undefined) {
         if (!allow.packages.includes(name)) outside.add(`package ${name}`);
         continue;
       }
-      const rel = relative(top, module).split(sep).join("/");
       // The bundler writes its entry point next to the workflows file.
       if (rel.startsWith(zoneDir(feature)) && rel.endsWith("-autogenerated-entrypoint.cjs")) continue;
-      if (rel.startsWith("../") || !allow.workspace.some((prefix) => rel.startsWith(prefix))) outside.add(rel);
+      if (
+        rel.startsWith("../") ||
+        rel.includes("/node_modules/") ||
+        !allow.workspace.some((prefix) => rel.startsWith(prefix))
+      )
+        outside.add(rel);
     }
     for (const module of [...outside].sort()) {
       findings.push({

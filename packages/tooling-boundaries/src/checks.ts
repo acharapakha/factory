@@ -33,7 +33,7 @@ export const RULES = {
     "purity-suppressed",
     "zone-unanalysable",
   ],
-  C7: ["module-not-allowed", "ignore-modules"],
+  C7: ["module-not-allowed", "ignore-modules", "zone-without-entry"],
   C9: ["dev-only-in-runtime-deps"],
   C10: ["protected-glob-unowned"],
 } as const satisfies Record<CheckId, readonly string[]>;
