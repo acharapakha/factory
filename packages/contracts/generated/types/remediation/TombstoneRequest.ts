@@ -1,5 +1,4 @@
 import type { Causation } from "../common/Causation.ts";
-import type { Id } from "../common/Id.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 
 /**
@@ -7,9 +6,9 @@ import type { ProjectId } from "../common/ProjectId.ts";
  */
 export interface TombstoneRequest {
   projectId: ProjectId;
-  detectionId: Id;
-  entryId: Id;
-  approvalId: Id;
+  detectionId: string;
+  entryId: string;
+  approvalId: string;
   reasonCode: string;
   causation: Causation;
 }

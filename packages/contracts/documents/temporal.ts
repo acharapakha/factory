@@ -89,11 +89,13 @@ import type { SlotReservation } from "../generated/types/releases/SlotReservatio
 import type { ValidateOverridesRequest } from "../generated/types/releases/ValidateOverridesRequest.ts";
 import type { VerifyComponentsRequest } from "../generated/types/releases/VerifyComponentsRequest.ts";
 import type { VerifyDeploymentRequest } from "../generated/types/releases/VerifyDeploymentRequest.ts";
+import type { QuarantineDisposition } from "../generated/types/remediation/QuarantineDisposition.ts";
 import type { QuarantineRequest } from "../generated/types/remediation/QuarantineRequest.ts";
+import type { RebuildDerivedDisposition } from "../generated/types/remediation/RebuildDerivedDisposition.ts";
 import type { RebuildDerivedRequest } from "../generated/types/remediation/RebuildDerivedRequest.ts";
-import type { RemediationDisposition } from "../generated/types/remediation/RemediationDisposition.ts";
 import type { RotationVerificationDisposition } from "../generated/types/remediation/RotationVerificationDisposition.ts";
 import type { RotationVerificationRequest } from "../generated/types/remediation/RotationVerificationRequest.ts";
+import type { TombstoneDisposition } from "../generated/types/remediation/TombstoneDisposition.ts";
 import type { TombstoneRequest } from "../generated/types/remediation/TombstoneRequest.ts";
 import type { LeaseReleaseDisposition } from "../generated/types/resources/LeaseReleaseDisposition.ts";
 import type { LeaseReleaseRequest } from "../generated/types/resources/LeaseReleaseRequest.ts";
@@ -385,9 +387,9 @@ export interface AllActivities {
   ) => Promise<OverrideValidationReport>;
   readonly "releases.verifyComponents.v1": (input: VerifyComponentsRequest) => Promise<ComponentVerification>;
   readonly "releases.verifyDeployment.v1": (input: VerifyDeploymentRequest) => Promise<DeploymentVerification>;
-  readonly "remediation.quarantine.v1": (input: QuarantineRequest) => Promise<RemediationDisposition>;
-  readonly "remediation.rebuildDerived.v1": (input: RebuildDerivedRequest) => Promise<RemediationDisposition>;
-  readonly "remediation.tombstone.v1": (input: TombstoneRequest) => Promise<RemediationDisposition>;
+  readonly "remediation.quarantine.v1": (input: QuarantineRequest) => Promise<QuarantineDisposition>;
+  readonly "remediation.rebuildDerived.v1": (input: RebuildDerivedRequest) => Promise<RebuildDerivedDisposition>;
+  readonly "remediation.tombstone.v1": (input: TombstoneRequest) => Promise<TombstoneDisposition>;
   readonly "remediation.verifyRotation.v1": (
     input: RotationVerificationRequest,
   ) => Promise<RotationVerificationDisposition>;

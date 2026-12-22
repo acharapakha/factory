@@ -1015,35 +1015,47 @@
       "major": 1,
       "digest": "sha256:6897937ce5f921604df687ca8d377a83a17bc899f84767624236475e14b39967"
     },
+    "urn:factory:remediation:QuarantineDisposition:1": {
+      "family": "remediation",
+      "name": "QuarantineDisposition",
+      "major": 1,
+      "digest": "sha256:fe1718b27de070a08645f765757c25696f5121991f7d1a618456aacf5467a421"
+    },
     "urn:factory:remediation:QuarantineRequest:1": {
       "family": "remediation",
       "name": "QuarantineRequest",
       "major": 1,
-      "digest": "sha256:27e307e26ceec65e2c59b07fe9addcc99c9f822618614f55e349647624eff90e"
+      "digest": "sha256:3bc421c9863aa1da1faeba367429d4d946e9cb5c98cfb5ea160686ac63e3bdbf"
+    },
+    "urn:factory:remediation:RebuildDerivedDisposition:1": {
+      "family": "remediation",
+      "name": "RebuildDerivedDisposition",
+      "major": 1,
+      "digest": "sha256:19fffa7199a171622d52f49ac30e1ef8000391b8584ecc6b7fa002ab8c1fcef3"
     },
     "urn:factory:remediation:RebuildDerivedRequest:1": {
       "family": "remediation",
       "name": "RebuildDerivedRequest",
       "major": 1,
-      "digest": "sha256:5fd02b75fe7c957842bdc8d7f93baa82f5bc3986b7e4b8437d2fdc37a1ef9470"
+      "digest": "sha256:7384dcf2b561bfdaf0e0216c3ef8be1ee825c6dcaebeb8dff48884edfa2586db"
     },
     "urn:factory:remediation:RemediationDisposition:1": {
       "family": "remediation",
       "name": "RemediationDisposition",
       "major": 1,
-      "digest": "sha256:48bfb9eb4de6a972b35fbc6a665f0350155af7284833c9bc4a1c0c269a596bcd"
+      "digest": "sha256:667a7c4fc202f6a66611a2416d591f5d1cc2357f9e4a81c4a7093889dae583ce"
     },
     "urn:factory:remediation:RotationVerificationDisposition:1": {
       "family": "remediation",
       "name": "RotationVerificationDisposition",
       "major": 1,
-      "digest": "sha256:b463a31387286e77793aa177a0cd8f9b98bcdc8353552f2f5fc5ec21a95ea1d9"
+      "digest": "sha256:f4ed86195adcd9cfeec1d455bd7ab250e00bb0ce20840dd7d0688e6978a5bc2e"
     },
     "urn:factory:remediation:RotationVerificationRequest:1": {
       "family": "remediation",
       "name": "RotationVerificationRequest",
       "major": 1,
-      "digest": "sha256:6cde47b4ef09d05af560a924530082990336a5ae003a2009214883fe2a20409d"
+      "digest": "sha256:e5598ed11b5b80f4b8f71e7af92fed81bf3b9311b7da8be521e5e58acd90dcbb"
     },
     "urn:factory:remediation:ScannerRuleId:1": {
       "family": "remediation",
@@ -1055,13 +1067,19 @@
       "family": "remediation",
       "name": "SecretDetectedEvent",
       "major": 1,
-      "digest": "sha256:83be8333e6707d36a9df7cd297750b6cec51596f90d29c153fe63643445bf08a"
+      "digest": "sha256:0abf3251b7fa9a2aa908d36c25c97351639c5f6a22b61888ca18c38de567ee60"
+    },
+    "urn:factory:remediation:TombstoneDisposition:1": {
+      "family": "remediation",
+      "name": "TombstoneDisposition",
+      "major": 1,
+      "digest": "sha256:611e980c3e65fc8c7c70181700882a56021ef04f1a8f65b23a2cb7245c091c02"
     },
     "urn:factory:remediation:TombstoneRequest:1": {
       "family": "remediation",
       "name": "TombstoneRequest",
       "major": 1,
-      "digest": "sha256:0d9c3738aba4098d40b40e2ca22ae9c86abdaf6fbe97c96a0a7bbab9b7eb3ecf"
+      "digest": "sha256:4d9419bab9879134c9650c44ac444ddca598eefe6435c814599274bb94f97891"
     },
     "urn:factory:resources:LeaseReleaseDisposition:1": {
       "family": "resources",
@@ -2664,10 +2682,10 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:remediation:QuarantineRequest:1",
-      "inputDigest": "sha256:27e307e26ceec65e2c59b07fe9addcc99c9f822618614f55e349647624eff90e",
-      "output": ["urn:factory:remediation:RemediationDisposition:1"],
+      "inputDigest": "sha256:3bc421c9863aa1da1faeba367429d4d946e9cb5c98cfb5ea160686ac63e3bdbf",
+      "output": ["urn:factory:remediation:QuarantineDisposition:1"],
       "outputDigests": {
-        "urn:factory:remediation:RemediationDisposition:1": "sha256:48bfb9eb4de6a972b35fbc6a665f0350155af7284833c9bc4a1c0c269a596bcd"
+        "urn:factory:remediation:QuarantineDisposition:1": "sha256:fe1718b27de070a08645f765757c25696f5121991f7d1a618456aacf5467a421"
       },
       "identity": "commandId",
       "authority": "workflowControl",
@@ -2684,10 +2702,10 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:remediation:RebuildDerivedRequest:1",
-      "inputDigest": "sha256:5fd02b75fe7c957842bdc8d7f93baa82f5bc3986b7e4b8437d2fdc37a1ef9470",
-      "output": ["urn:factory:remediation:RemediationDisposition:1"],
+      "inputDigest": "sha256:7384dcf2b561bfdaf0e0216c3ef8be1ee825c6dcaebeb8dff48884edfa2586db",
+      "output": ["urn:factory:remediation:RebuildDerivedDisposition:1"],
       "outputDigests": {
-        "urn:factory:remediation:RemediationDisposition:1": "sha256:48bfb9eb4de6a972b35fbc6a665f0350155af7284833c9bc4a1c0c269a596bcd"
+        "urn:factory:remediation:RebuildDerivedDisposition:1": "sha256:19fffa7199a171622d52f49ac30e1ef8000391b8584ecc6b7fa002ab8c1fcef3"
       },
       "identity": "commandId",
       "authority": "workflowControl",
@@ -2704,10 +2722,10 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:remediation:TombstoneRequest:1",
-      "inputDigest": "sha256:0d9c3738aba4098d40b40e2ca22ae9c86abdaf6fbe97c96a0a7bbab9b7eb3ecf",
-      "output": ["urn:factory:remediation:RemediationDisposition:1"],
+      "inputDigest": "sha256:4d9419bab9879134c9650c44ac444ddca598eefe6435c814599274bb94f97891",
+      "output": ["urn:factory:remediation:TombstoneDisposition:1"],
       "outputDigests": {
-        "urn:factory:remediation:RemediationDisposition:1": "sha256:48bfb9eb4de6a972b35fbc6a665f0350155af7284833c9bc4a1c0c269a596bcd"
+        "urn:factory:remediation:TombstoneDisposition:1": "sha256:611e980c3e65fc8c7c70181700882a56021ef04f1a8f65b23a2cb7245c091c02"
       },
       "identity": "commandId",
       "authority": "workflowControl",
@@ -2724,10 +2742,10 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:remediation:RotationVerificationRequest:1",
-      "inputDigest": "sha256:6cde47b4ef09d05af560a924530082990336a5ae003a2009214883fe2a20409d",
+      "inputDigest": "sha256:e5598ed11b5b80f4b8f71e7af92fed81bf3b9311b7da8be521e5e58acd90dcbb",
       "output": ["urn:factory:remediation:RotationVerificationDisposition:1"],
       "outputDigests": {
-        "urn:factory:remediation:RotationVerificationDisposition:1": "sha256:b463a31387286e77793aa177a0cd8f9b98bcdc8353552f2f5fc5ec21a95ea1d9"
+        "urn:factory:remediation:RotationVerificationDisposition:1": "sha256:f4ed86195adcd9cfeec1d455bd7ab250e00bb0ce20840dd7d0688e6978a5bc2e"
       },
       "identity": "none",
       "authority": "workflowControl",
@@ -3168,7 +3186,7 @@
       "type": "factory.remediation.secret_detected.v1",
       "version": "1.0.0",
       "data": "urn:factory:remediation:SecretDetectedEvent:1",
-      "dataDigest": "sha256:83be8333e6707d36a9df7cd297750b6cec51596f90d29c153fe63643445bf08a",
+      "dataDigest": "sha256:0abf3251b7fa9a2aa908d36c25c97351639c5f6a22b61888ca18c38de567ee60",
       "aggregate": "remediation",
       "producer": "remediation",
       "consumers": ["human-desk"]

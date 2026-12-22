@@ -5,7 +5,7 @@ owner: remediation
 callers:
   - pipeline.WorkItemWorkflow
 input: urn:factory:remediation:RebuildDerivedRequest:1
-output: urn:factory:remediation:RemediationDisposition:1
+output: urn:factory:remediation:RebuildDerivedDisposition:1
 identity: commandId
 authority: workflowControl
 evidence:

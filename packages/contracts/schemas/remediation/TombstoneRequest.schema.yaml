@@ -8,8 +8,8 @@ additionalProperties: false
 required: [projectId, detectionId, entryId, approvalId, reasonCode, causation]
 properties:
   projectId: { $ref: "urn:factory:common:ProjectId:1" }
-  detectionId: { $ref: "urn:factory:common:Id:1" }
-  entryId: { $ref: "urn:factory:common:Id:1" }
-  approvalId: { $ref: "urn:factory:common:Id:1" }
+  detectionId: { type: string, format: uuid }
+  entryId: { type: string, format: uuid }
+  approvalId: { type: string, format: uuid }
   reasonCode: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
   causation: { $ref: "urn:factory:common:Causation:1" }

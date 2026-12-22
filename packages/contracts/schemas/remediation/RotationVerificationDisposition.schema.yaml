@@ -9,7 +9,7 @@ type: object
 additionalProperties: false
 required: [remediationId, state, completedAt, affectedRunIds, remaining, rotation]
 properties:
-  remediationId: { $ref: "urn:factory:common:Id:1" }
+  remediationId: { type: string, format: uuid }
   state:
     type: string
     enum:
@@ -25,5 +25,5 @@ properties:
     type: array
     uniqueItems: true
     x-factory-set: true
-    items: { $ref: "urn:factory:common:Id:1" }
+    items: { type: string, format: uuid }
   rotation: { type: string, enum: [verified, still_active] }

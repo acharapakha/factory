@@ -514,7 +514,7 @@
           "additionalProperties": false,
           "required": ["detectionId", "ruleId", "targetCount"],
           "properties": {
-            "detectionId": { "$ref": "#/components/schemas/Id_v1/schema" },
+            "detectionId": { "type": "string", "format": "uuid" },
             "ruleId": { "$ref": "#/components/schemas/ScannerRuleId_v1/schema" },
             "targetCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
           }

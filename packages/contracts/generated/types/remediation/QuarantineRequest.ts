@@ -1,5 +1,4 @@
 import type { Causation } from "../common/Causation.ts";
-import type { Id } from "../common/Id.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 import type { ScannerRuleId } from "../remediation/ScannerRuleId.ts";
 
@@ -10,27 +9,27 @@ export type QuarantineRequest =
   | {
       variant: "detect";
       projectId: ProjectId;
-      detectionId: Id;
+      detectionId: string;
       ruleId: ScannerRuleId;
       targets: {
         kind: string;
-        id: Id;
-        version: Id;
+        id: string;
+        version: string;
       }[];
-      outsideCopies: Id[];
+      outsideCopies: string[];
       causation: Causation;
     }
   | {
       variant: "contain";
       projectId: ProjectId;
-      detectionId: Id;
+      detectionId: string;
       causation: Causation;
     }
   | {
       variant: "clear";
       projectId: ProjectId;
-      detectionId: Id;
-      approvalId: Id;
-      reasonRef: Id;
+      detectionId: string;
+      approvalId: string;
+      reasonRef: string;
       causation: Causation;
     };

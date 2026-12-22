@@ -15,7 +15,7 @@ oneOf:
     properties:
       variant: { const: detect }
       projectId: { $ref: "urn:factory:common:ProjectId:1" }
-      detectionId: { $ref: "urn:factory:common:Id:1" }
+      detectionId: { type: string, format: uuid }
       ruleId: { $ref: "urn:factory:remediation:ScannerRuleId:1" }
       targets:
         type: array
@@ -27,13 +27,13 @@ oneOf:
           required: [kind, id, version]
           properties:
             kind: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
-            id: { $ref: "urn:factory:common:Id:1" }
-            version: { $ref: "urn:factory:common:Id:1" }
+            id: { type: string, format: uuid }
+            version: { type: string, pattern: "^[1-9][0-9]{0,18}$" }
       outsideCopies:
         type: array
         uniqueItems: true
         x-factory-set: true
-        items: { $ref: "urn:factory:common:Id:1" }
+        items: { type: string, format: uuid }
       causation: { $ref: "urn:factory:common:Causation:1" }
   - type: object
     additionalProperties: false
@@ -41,7 +41,7 @@ oneOf:
     properties:
       variant: { const: contain }
       projectId: { $ref: "urn:factory:common:ProjectId:1" }
-      detectionId: { $ref: "urn:factory:common:Id:1" }
+      detectionId: { type: string, format: uuid }
       causation: { $ref: "urn:factory:common:Causation:1" }
   - type: object
     additionalProperties: false
@@ -49,7 +49,7 @@ oneOf:
     properties:
       variant: { const: clear }
       projectId: { $ref: "urn:factory:common:ProjectId:1" }
-      detectionId: { $ref: "urn:factory:common:Id:1" }
-      approvalId: { $ref: "urn:factory:common:Id:1" }
-      reasonRef: { $ref: "urn:factory:common:Id:1" }
+      detectionId: { type: string, format: uuid }
+      approvalId: { type: string, format: uuid }
+      reasonRef: { type: string, format: uuid }
       causation: { $ref: "urn:factory:common:Causation:1" }

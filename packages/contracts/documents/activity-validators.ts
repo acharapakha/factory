@@ -90,11 +90,13 @@ import {
   validateVerifyDeploymentRequest,
 } from "../generated/validators/releases.js";
 import {
+  validateQuarantineDisposition,
   validateQuarantineRequest,
+  validateRebuildDerivedDisposition,
   validateRebuildDerivedRequest,
-  validateRemediationDisposition,
   validateRotationVerificationDisposition,
   validateRotationVerificationRequest,
+  validateTombstoneDisposition,
   validateTombstoneRequest,
 } from "../generated/validators/remediation.js";
 import { validateLeaseReleaseDisposition, validateLeaseReleaseRequest } from "../generated/validators/resources.js";
@@ -333,15 +335,15 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
   },
   "remediation.quarantine.v1": {
     validateInput: (v) => checkOne(validateQuarantineRequest, v),
-    validateOutput: (v) => checkOne(validateRemediationDisposition, v),
+    validateOutput: (v) => checkOne(validateQuarantineDisposition, v),
   },
   "remediation.rebuildDerived.v1": {
     validateInput: (v) => checkOne(validateRebuildDerivedRequest, v),
-    validateOutput: (v) => checkOne(validateRemediationDisposition, v),
+    validateOutput: (v) => checkOne(validateRebuildDerivedDisposition, v),
   },
   "remediation.tombstone.v1": {
     validateInput: (v) => checkOne(validateTombstoneRequest, v),
-    validateOutput: (v) => checkOne(validateRemediationDisposition, v),
+    validateOutput: (v) => checkOne(validateTombstoneDisposition, v),
   },
   "remediation.verifyRotation.v1": {
     validateInput: (v) => checkOne(validateRotationVerificationRequest, v),

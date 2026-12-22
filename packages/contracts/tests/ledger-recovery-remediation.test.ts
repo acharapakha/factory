@@ -174,30 +174,40 @@ test("ScannerRuleId matches factory rules, pinned gitleaks default rules, and tr
 const LOWERCASE_ANTHROPIC_TOKEN_SHAPE = `${["sk", "ant", "oat01"].join("-")}-${"a".repeat(20)}`;
 const GOOGLE_TOKEN_SHAPE = `${["ya29"].join("")}.${"a".repeat(20)}`;
 
+const DETECTION_ID = "11111111-1111-4111-8111-111111111111";
+const ENTRY_ID = "22222222-2222-5222-8222-222222222222";
+const OUTSIDE_COPY_ID = "33333333-3333-4333-8333-333333333333";
+const APPROVAL_ID = "44444444-4444-4444-8444-444444444444";
+const REASON_REF = "55555555-5555-5555-8555-555555555555";
+const HUMAN_STEP_ID = "66666666-6666-4666-8666-666666666666";
+const SCOPE_REF = "77777777-7777-4777-8777-777777777777";
+const REMEDIATION_ID = "88888888-8888-4888-8888-888888888888";
+
 // Why: quarantine drives detect, contain and clear transitions; targets identify (kind, id, version)
 // in a closed shape, ruleId accepts only registered scanner identifiers (rejecting token-shaped strings),
-// clear references stored evidence instead of free text, and detect with neither targets nor outside
-// copies is refused.
-test("QuarantineRequest validates versioned targets, registered scanner ruleId, evidence-referenced clear, and non-empty detect", () => {
-  const target = { kind: "ledger_entry", id: "ev-1", version: "1" };
+// remediation identifiers are generated UUIDs (and numeric target revisions) so token-shaped values
+// cannot travel in requests, clear references stored evidence instead of free text, and detect with
+// neither targets nor outside copies is refused.
+test("QuarantineRequest validates versioned targets, registered scanner ruleId, UUID identifiers, evidence-referenced clear, and non-empty detect", () => {
+  const target = { kind: "ledger_entry", id: ENTRY_ID, version: "1" };
   const detectTargets = {
     variant: "detect",
     projectId: "proj-1",
-    detectionId: "det-1",
+    detectionId: DETECTION_ID,
     ruleId: "anthropic-oauth-token",
     targets: [target],
     outsideCopies: [],
     causation: CAUSATION,
   };
-  const detectOutside = { ...detectTargets, targets: [], outsideCopies: ["copy-1"] };
+  const detectOutside = { ...detectTargets, targets: [], outsideCopies: [OUTSIDE_COPY_ID] };
   const detectEmpty = { ...detectTargets, targets: [], outsideCopies: [] };
-  const contain = { variant: "contain", projectId: "proj-1", detectionId: "det-1", causation: CAUSATION };
+  const contain = { variant: "contain", projectId: "proj-1", detectionId: DETECTION_ID, causation: CAUSATION };
   const clear = {
     variant: "clear",
     projectId: "proj-1",
-    detectionId: "det-1",
-    approvalId: "app-1",
-    reasonRef: "ev-clear-1",
+    detectionId: DETECTION_ID,
+    approvalId: APPROVAL_ID,
+    reasonRef: REASON_REF,
     causation: CAUSATION,
   };
 
@@ -213,14 +223,41 @@ test("QuarantineRequest validates versioned targets, registered scanner ruleId, 
     ["quarantine-targets"],
   );
   // Bare IDs, missing version, or open extra fields on targets are rejected.
-  assert.equal(validateQuarantineRequest({ ...detectTargets, targets: ["ev-1"] }), false);
-  assert.equal(validateQuarantineRequest({ ...detectTargets, targets: [{ kind: "artifact", id: "art-1" }] }), false);
+  assert.equal(validateQuarantineRequest({ ...detectTargets, targets: [ENTRY_ID] }), false);
+  assert.equal(validateQuarantineRequest({ ...detectTargets, targets: [{ kind: "artifact", id: ENTRY_ID }] }), false);
   assert.equal(validateQuarantineRequest({ ...detectTargets, targets: [{ ...target, extra: "nope" }] }), false);
   // Token-shaped, unregistered, or malformed ruleId values are rejected.
   assert.equal(validateQuarantineRequest({ ...detectTargets, ruleId: LOWERCASE_ANTHROPIC_TOKEN_SHAPE }), false);
   assert.equal(validateQuarantineRequest({ ...detectTargets, ruleId: GOOGLE_TOKEN_SHAPE }), false);
   assert.equal(validateQuarantineRequest({ ...detectTargets, ruleId: "unknown-rule" }), false);
   assert.equal(validateQuarantineRequest({ ...detectTargets, ruleId: "RuleWithCaps" }), false);
+  // Token-shaped or free-form strings in remediation identifiers are rejected.
+  for (const badId of [LOWERCASE_ANTHROPIC_TOKEN_SHAPE, GOOGLE_TOKEN_SHAPE, "det-1", "copy-1"]) {
+    assert.equal(
+      validateQuarantineRequest({ ...detectTargets, detectionId: badId }),
+      false,
+      `detect.detectionId=${badId}`,
+    );
+    assert.equal(
+      validateQuarantineRequest({ ...detectTargets, targets: [], outsideCopies: [badId] }),
+      false,
+      `detect.outsideCopies=${badId}`,
+    );
+    assert.equal(
+      validateQuarantineRequest({ ...detectTargets, targets: [{ ...target, id: badId }] }),
+      false,
+      `detect.targets[].id=${badId}`,
+    );
+    assert.equal(
+      validateQuarantineRequest({ ...detectTargets, targets: [{ ...target, version: badId }] }),
+      false,
+      `detect.targets[].version=${badId}`,
+    );
+    assert.equal(validateQuarantineRequest({ ...contain, detectionId: badId }), false, `contain.detectionId=${badId}`);
+    assert.equal(validateQuarantineRequest({ ...clear, detectionId: badId }), false, `clear.detectionId=${badId}`);
+    assert.equal(validateQuarantineRequest({ ...clear, approvalId: badId }), false, `clear.approvalId=${badId}`);
+    assert.equal(validateQuarantineRequest({ ...clear, reasonRef: badId }), false, `clear.reasonRef=${badId}`);
+  }
 
   assert.equal(validateQuarantineRequest(contain), true);
   assert.equal(validateQuarantineRequest(clear), true);
@@ -230,8 +267,8 @@ test("QuarantineRequest validates versioned targets, registered scanner ruleId, 
     validateQuarantineRequest({
       variant: "clear",
       projectId: "proj-1",
-      detectionId: "det-1",
-      approvalId: "app-1",
+      detectionId: DETECTION_ID,
+      approvalId: APPROVAL_ID,
       reason: "Confirmed synthetic test fixture",
       causation: CAUSATION,
     }),
@@ -241,19 +278,116 @@ test("QuarantineRequest validates versioned targets, registered scanner ruleId, 
 });
 
 // Why: tombstoning a ledger entry requires a T3 approval bound to the detection and entry;
-// a request without approvalId or using the old citationRef must fail schema validation.
-test("TombstoneRequest requires approvalId and rejects missing approvalId", () => {
+// a request without approvalId or with non-UUID identifiers must fail schema validation.
+test("TombstoneRequest requires approvalId and UUID identifiers", () => {
   const valid = {
     projectId: "proj-1",
-    detectionId: "det-1",
-    entryId: "ev-1",
-    approvalId: "app-1",
+    detectionId: DETECTION_ID,
+    entryId: ENTRY_ID,
+    approvalId: APPROVAL_ID,
     reasonCode: "secret_leak",
     causation: CAUSATION,
   };
   assert.equal(validateTombstoneRequest(valid), true);
   const { approvalId: _omitted, ...withoutApproval } = valid;
   assert.equal(validateTombstoneRequest(withoutApproval), false);
+  for (const badId of [LOWERCASE_ANTHROPIC_TOKEN_SHAPE, "det-1"]) {
+    assert.equal(validateTombstoneRequest({ ...valid, detectionId: badId }), false);
+    assert.equal(validateTombstoneRequest({ ...valid, entryId: badId }), false);
+    assert.equal(validateTombstoneRequest({ ...valid, approvalId: badId }), false);
+  }
+});
+
+// Why: every remediation activity must only return states its own step can reach in
+// secret_remediation.machine.json: quarantine never returns clean or anything past its step,
+// tombstone never returns closed, and only rebuildDerived can reach closed.
+test("remediation activities enforce machine-derived activity x state reachability through implementActivity", async () => {
+  const machine = loadRemediationMachine();
+  const transitionsByEvent = (events: readonly string[]) => machine.transitions.filter((t) => events.includes(t.event));
+
+  const validInputs = {
+    "remediation.quarantine.v1": {
+      variant: "detect",
+      projectId: "proj-1",
+      detectionId: DETECTION_ID,
+      ruleId: "anthropic-oauth-token",
+      targets: [],
+      outsideCopies: [OUTSIDE_COPY_ID],
+      causation: CAUSATION,
+    },
+    "remediation.verifyRotation.v1": {
+      projectId: "proj-1",
+      detectionId: DETECTION_ID,
+      humanStepId: HUMAN_STEP_ID,
+      causation: CAUSATION,
+    },
+    "remediation.tombstone.v1": {
+      projectId: "proj-1",
+      detectionId: DETECTION_ID,
+      entryId: ENTRY_ID,
+      approvalId: APPROVAL_ID,
+      reasonCode: "secret_leak",
+      causation: CAUSATION,
+    },
+    "remediation.rebuildDerived.v1": {
+      projectId: "proj-1",
+      scopeRef: SCOPE_REF,
+      causation: CAUSATION,
+    },
+  } as const;
+
+  const reachableByActivity: Readonly<Record<keyof typeof validInputs, ReadonlySet<string>>> = {
+    "remediation.quarantine.v1": new Set(
+      transitionsByEvent(["detected", "contain", "owner_clear_t2"]).map((t) => t.to),
+    ),
+    "remediation.verifyRotation.v1": new Set(
+      transitionsByEvent(["rotation_human_step", "rotation_verified"]).map((t) => t.to),
+    ),
+    "remediation.tombstone.v1": new Set(transitionsByEvent(["tombstone_t3"]).flatMap((t) => [t.from, t.to])),
+    "remediation.rebuildDerived.v1": new Set(transitionsByEvent(["rebuild_done", "close"]).map((t) => t.to)),
+  };
+
+  // Sanity-check key machine invariants.
+  for (const allowed of Object.values(reachableByActivity)) {
+    assert.equal(allowed.has("clean"), false, "no remediation activity may return clean");
+  }
+  assert.equal(reachableByActivity["remediation.quarantine.v1"].has("closed"), false);
+  assert.equal(reachableByActivity["remediation.verifyRotation.v1"].has("closed"), false);
+  assert.equal(reachableByActivity["remediation.tombstone.v1"].has("closed"), false);
+  assert.equal(reachableByActivity["remediation.rebuildDerived.v1"].has("closed"), true);
+
+  const activityNames = Object.keys(validInputs) as readonly (keyof typeof validInputs)[];
+  for (const activityName of activityNames) {
+    const allowedStates = reachableByActivity[activityName];
+    const input = validInputs[activityName];
+    for (const state of machine.states) {
+      const output: Record<string, unknown> = {
+        remediationId: REMEDIATION_ID,
+        state,
+        completedAt: "2026-12-22T10:00:00.000Z",
+        affectedRunIds: ["run-1"],
+        remaining: [],
+      };
+      if (activityName === "remediation.verifyRotation.v1") {
+        output.rotation = state === "contained" ? "still_active" : "verified";
+      }
+
+      const wrapped = implementActivity(
+        activities[activityName],
+        (async () => output) as unknown as Parameters<typeof implementActivity<typeof activityName>>[1],
+      );
+      const run = wrapped.run as (arg: unknown) => Promise<unknown>;
+      if (allowedStates.has(state)) {
+        assert.deepEqual(await run(input), output, `expected ${activityName} to accept state ${state}`);
+      } else {
+        await assert.rejects(
+          () => run(input),
+          (err: unknown) => err instanceof ActivityContractError && err.code === "contract_violation",
+          `expected ${activityName} to reject state ${state} with contract_violation`,
+        );
+      }
+    }
+  }
 });
 
 // Why: rotation verification checks the verified outcome of a credential rotation human step and may
@@ -262,15 +396,33 @@ test("TombstoneRequest requires approvalId and rejects missing approvalId", () =
 test("remediation.verifyRotation.v1 validates input and restricts output to verification outcomes", async () => {
   const validInput: unknown = {
     projectId: "proj-1",
-    detectionId: "det-1",
-    humanStepId: "step-1",
+    detectionId: DETECTION_ID,
+    humanStepId: HUMAN_STEP_ID,
     causation: CAUSATION,
   };
   assert.equal(validateRotationVerificationRequest(validInput), true);
   assert.equal(
     validateRotationVerificationRequest({
       projectId: "proj-1",
-      detectionId: "det-1",
+      detectionId: DETECTION_ID,
+      causation: CAUSATION,
+    }),
+    false,
+  );
+  assert.equal(
+    validateRotationVerificationRequest({
+      projectId: "proj-1",
+      detectionId: LOWERCASE_ANTHROPIC_TOKEN_SHAPE,
+      humanStepId: HUMAN_STEP_ID,
+      causation: CAUSATION,
+    }),
+    false,
+  );
+  assert.equal(
+    validateRotationVerificationRequest({
+      projectId: "proj-1",
+      detectionId: DETECTION_ID,
+      humanStepId: LOWERCASE_ANTHROPIC_TOKEN_SHAPE,
       causation: CAUSATION,
     }),
     false,
@@ -278,15 +430,15 @@ test("remediation.verifyRotation.v1 validates input and restricts output to veri
   assert.ok(validateRotationVerificationRequest(validInput));
 
   const baseOutput = {
-    remediationId: "rem-1",
+    remediationId: REMEDIATION_ID,
     completedAt: "2026-12-22T10:00:00.000Z",
     affectedRunIds: ["run-1"],
   } as const;
 
   const accepted: readonly Record<string, unknown>[] = [
-    { ...baseOutput, state: "rotated_verified", rotation: "verified", remaining: ["ev-1"] },
+    { ...baseOutput, state: "rotated_verified", rotation: "verified", remaining: [ENTRY_ID] },
     { ...baseOutput, state: "rotated_verified", rotation: "verified", remaining: [] },
-    { ...baseOutput, state: "contained", rotation: "still_active", remaining: ["ev-1"] },
+    { ...baseOutput, state: "contained", rotation: "still_active", remaining: [ENTRY_ID] },
     { ...baseOutput, state: "contained", rotation: "still_active", remaining: [] },
   ];
   for (const out of accepted) {
@@ -297,24 +449,7 @@ test("remediation.verifyRotation.v1 validates input and restricts output to veri
     assert.deepEqual(await wrapped.run(validInput), out);
   }
 
-  const machine = loadRemediationMachine();
-  const verificationTargets = new Set(
-    machine.transitions
-      .filter((t) => t.event === "rotation_verified" || t.event === "rotation_human_step")
-      .map((t) => t.to),
-  );
-  const unreachableStates = machine.states.filter((s) => !verificationTargets.has(s));
-  assert.ok(unreachableStates.includes("closed") && unreachableStates.includes("tombstoned"));
-
   const rejected: readonly Record<string, unknown>[] = [
-    // Exact reproduction: closure returned directly from verification without tombstoning or rebuild.
-    { ...baseOutput, state: "closed", rotation: "verified", remaining: [] },
-    ...unreachableStates.map((state) => ({
-      ...baseOutput,
-      state,
-      remaining: [],
-      ...(state === "tombstoned" || state === "derived_rebuilt" || state === "closed" ? { rotation: "verified" } : {}),
-    })),
     // Reachable states with mismatched or omitted rotation outcome.
     { ...baseOutput, state: "contained", rotation: "verified", remaining: [] },
     { ...baseOutput, state: "rotated_verified", rotation: "still_active", remaining: [] },
@@ -384,13 +519,13 @@ test("RemediationDisposition enforces state compatibility derived from secret_re
   );
 
   const rotations = [undefined, "verified", "still_active"] as const;
-  const remainings = [[], ["ev-1"]] as const;
+  const remainings = [[], [ENTRY_ID]] as const;
 
   for (const state of machine.states) {
     for (const rotation of rotations) {
       for (const remaining of remainings) {
         const value = {
-          remediationId: "rem-1",
+          remediationId: REMEDIATION_ID,
           state,
           completedAt: "2026-12-22T10:00:00.000Z",
           affectedRunIds: ["run-1"],
@@ -415,7 +550,7 @@ test("RemediationDisposition enforces state compatibility derived from secret_re
 
   assert.equal(
     validateRemediationDisposition({
-      remediationId: "rem-1",
+      remediationId: REMEDIATION_ID,
       state: "applied",
       completedAt: "2026-12-22T10:00:00.000Z",
       affectedRunIds: [],
@@ -423,26 +558,65 @@ test("RemediationDisposition enforces state compatibility derived from secret_re
     }),
     false,
   );
+  assert.equal(
+    validateRemediationDisposition({
+      remediationId: LOWERCASE_ANTHROPIC_TOKEN_SHAPE,
+      state: "quarantined",
+      completedAt: "2026-12-22T10:00:00.000Z",
+      affectedRunIds: [],
+      remaining: [],
+    }),
+    false,
+  );
+  assert.equal(
+    validateRemediationDisposition({
+      remediationId: REMEDIATION_ID,
+      state: "quarantined",
+      completedAt: "2026-12-22T10:00:00.000Z",
+      affectedRunIds: [],
+      remaining: [LOWERCASE_ANTHROPIC_TOKEN_SHAPE],
+    }),
+    false,
+  );
 });
 
-// Why: owner leak notification consumes factory.remediation.secret_detected.v1 with no secret content
-// and only a registered scanner ruleId so token-shaped strings can never be emitted as rule names.
-test("SecretDetectedEvent accepts registered scanner ruleIds, rejects token-shaped values, and is published in catalogue.json", () => {
+// Why: owner leak notification consumes factory.remediation.secret_detected.v1 with no secret content,
+// a UUID detectionId, and only a registered scanner ruleId so token-shaped strings can never be emitted.
+test("SecretDetectedEvent accepts UUID detectionId and registered scanner ruleIds, rejects token-shaped values, and is published in catalogue.json", () => {
   for (const ruleId of [...loadFactoryScannerRuleIds(), "jwt", "github-pat", "other"]) {
-    assert.equal(validateSecretDetectedEvent({ detectionId: "det-1", ruleId, targetCount: 2 }), true, ruleId);
+    assert.equal(validateSecretDetectedEvent({ detectionId: DETECTION_ID, ruleId, targetCount: 2 }), true, ruleId);
   }
   assert.equal(
-    validateSecretDetectedEvent({ detectionId: "det-1", ruleId: LOWERCASE_ANTHROPIC_TOKEN_SHAPE, targetCount: 1 }),
+    validateSecretDetectedEvent({
+      detectionId: LOWERCASE_ANTHROPIC_TOKEN_SHAPE,
+      ruleId: "anthropic-oauth-token",
+      targetCount: 1,
+    }),
     false,
   );
   assert.equal(
-    validateSecretDetectedEvent({ detectionId: "det-1", ruleId: GOOGLE_TOKEN_SHAPE, targetCount: 1 }),
+    validateSecretDetectedEvent({ detectionId: GOOGLE_TOKEN_SHAPE, ruleId: "anthropic-oauth-token", targetCount: 1 }),
     false,
   );
-  assert.equal(validateSecretDetectedEvent({ detectionId: "det-1", ruleId: "unknown-rule", targetCount: 1 }), false);
-  assert.equal(validateSecretDetectedEvent({ detectionId: "det-1", ruleId: "UpperCase", targetCount: 1 }), false);
   assert.equal(
-    validateSecretDetectedEvent({ detectionId: "det-1", ruleId: "anthropic-oauth-token", targetCount: -1 }),
+    validateSecretDetectedEvent({ detectionId: "det-1", ruleId: "anthropic-oauth-token", targetCount: 1 }),
+    false,
+  );
+  assert.equal(
+    validateSecretDetectedEvent({ detectionId: DETECTION_ID, ruleId: LOWERCASE_ANTHROPIC_TOKEN_SHAPE, targetCount: 1 }),
+    false,
+  );
+  assert.equal(
+    validateSecretDetectedEvent({ detectionId: DETECTION_ID, ruleId: GOOGLE_TOKEN_SHAPE, targetCount: 1 }),
+    false,
+  );
+  assert.equal(
+    validateSecretDetectedEvent({ detectionId: DETECTION_ID, ruleId: "unknown-rule", targetCount: 1 }),
+    false,
+  );
+  assert.equal(validateSecretDetectedEvent({ detectionId: DETECTION_ID, ruleId: "UpperCase", targetCount: 1 }), false);
+  assert.equal(
+    validateSecretDetectedEvent({ detectionId: DETECTION_ID, ruleId: "anthropic-oauth-token", targetCount: -1 }),
     false,
   );
 
