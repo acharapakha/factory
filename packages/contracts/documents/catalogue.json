@@ -1,0 +1,3188 @@
+{
+  "version": 1,
+  "schemas": {
+    "urn:factory:bootstrap:BootstrapProblem:1": {
+      "family": "bootstrap",
+      "name": "BootstrapProblem",
+      "major": 1,
+      "digest": "sha256:7b99a6f939b464b18c9e522adb03aee34c3265a5b5becc77289435be9753fe19"
+    },
+    "urn:factory:bootstrap:VersionsResponse:1": {
+      "family": "bootstrap",
+      "name": "VersionsResponse",
+      "major": 1,
+      "digest": "sha256:88cb9fa70bea52f2c86c7c5414cf3e62ac00fc870018d73ece105919b82a8963"
+    },
+    "urn:factory:check-in:AssessmentInput:1": {
+      "family": "check-in",
+      "name": "AssessmentInput",
+      "major": 1,
+      "digest": "sha256:c54181093c3654eed6c1df9eeafd476241d0274228d85af08088fe50de63eb4e"
+    },
+    "urn:factory:commands:CommandDecline:1": {
+      "family": "commands",
+      "name": "CommandDecline",
+      "major": 1,
+      "digest": "sha256:aaafdf3a7d4a7e1c6bf5e615f10ca3966858966cffbf00dd2b0eb16fdc5a2dff"
+    },
+    "urn:factory:commands:CommandDisposition:1": {
+      "family": "commands",
+      "name": "CommandDisposition",
+      "major": 1,
+      "digest": "sha256:78f710e3fcbaa51287b7f42026956c19ca19621689ac8f53c06d597e2e7ed7b0"
+    },
+    "urn:factory:commands:CommandReceipt:1": {
+      "family": "commands",
+      "name": "CommandReceipt",
+      "major": 1,
+      "digest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    "urn:factory:commands:CommandReceiptKey:1": {
+      "family": "commands",
+      "name": "CommandReceiptKey",
+      "major": 1,
+      "digest": "sha256:39f40cae747dc33325af3440ec3d4e65e27b76b09946484b0ffa1b7e45de38d8"
+    },
+    "urn:factory:commands:MachineCommandReceipt:1": {
+      "family": "commands",
+      "name": "MachineCommandReceipt",
+      "major": 1,
+      "digest": "sha256:5781709ffdecbd5ad7ac16ed9d91b7649ec6498f3909cec0ac9b65d3be628fa2"
+    },
+    "urn:factory:common:ActorRef:1": {
+      "family": "common",
+      "name": "ActorRef",
+      "major": 1,
+      "digest": "sha256:4ed2cb9471f5fbc55be29fa8f70898e6d60c9d7d71cd216f7cc3545b259c046a"
+    },
+    "urn:factory:common:AssignmentId:1": {
+      "family": "common",
+      "name": "AssignmentId",
+      "major": 1,
+      "digest": "sha256:b0ddef7e195e0d6728585a7a310256a2c3e0d08515c0c7cbca750e009b54dc45"
+    },
+    "urn:factory:common:AttemptId:1": {
+      "family": "common",
+      "name": "AttemptId",
+      "major": 1,
+      "digest": "sha256:73b18e920e4c6ffb06878913cc8693dbf2f49debaf72ce4af2b0d6fdfd4fca5c"
+    },
+    "urn:factory:common:Causation:1": {
+      "family": "common",
+      "name": "Causation",
+      "major": 1,
+      "digest": "sha256:ab752792b5fc00a14853d54e25d130572d9db2b485b7ad10f69e4cd241b85c3b"
+    },
+    "urn:factory:common:CommandId:1": {
+      "family": "common",
+      "name": "CommandId",
+      "major": 1,
+      "digest": "sha256:208b10479190eb103dcfdbeb0f41a738113ab444509f2d24e8b9d33baf5c9c71"
+    },
+    "urn:factory:common:Destination:1": {
+      "family": "common",
+      "name": "Destination",
+      "major": 1,
+      "digest": "sha256:8e9eedb17efd60acca908475acc1ae1ab448aca3255c05a6e4268afd6f37d486"
+    },
+    "urn:factory:common:Digest:1": {
+      "family": "common",
+      "name": "Digest",
+      "major": 1,
+      "digest": "sha256:dcf64f1cabed8449922a8f6d6ecf5228062df2fb988e93327d85ec66f5710932"
+    },
+    "urn:factory:common:Duration:1": {
+      "family": "common",
+      "name": "Duration",
+      "major": 1,
+      "digest": "sha256:f3f041ebba1283a43e614448ffa45ce3afed67c9ae192c26e1884a3a2fea285c"
+    },
+    "urn:factory:common:Fence:1": {
+      "family": "common",
+      "name": "Fence",
+      "major": 1,
+      "digest": "sha256:aebc743b176233c57d9ae055a311352d1204fb8502e0387bf9d8b883b2331007"
+    },
+    "urn:factory:common:Id:1": {
+      "family": "common",
+      "name": "Id",
+      "major": 1,
+      "digest": "sha256:0be45072ada06783add70681d5b9f552d65ae66b4d94708b5d9197d9ea2b868c"
+    },
+    "urn:factory:common:Instant:1": {
+      "family": "common",
+      "name": "Instant",
+      "major": 1,
+      "digest": "sha256:702653df5f7b16e6df715b0afb4d624fe481149c137998f1618386140a354aad"
+    },
+    "urn:factory:common:ItemId:1": {
+      "family": "common",
+      "name": "ItemId",
+      "major": 1,
+      "digest": "sha256:50cfd59a1e59a2c13f280aedb39b6bbf38645de611375c984d2d974bdc1765ab"
+    },
+    "urn:factory:common:Labels:1": {
+      "family": "common",
+      "name": "Labels",
+      "major": 1,
+      "digest": "sha256:d2c9d715092a98c6704ad932232de5fb2b1fc89249dff1976f2e0fc26c4fabaf"
+    },
+    "urn:factory:common:LogicalTurn:1": {
+      "family": "common",
+      "name": "LogicalTurn",
+      "major": 1,
+      "digest": "sha256:9797d4383ae7949460d41330dff92b1360ce16d98528a9b6c2413da2f017a567"
+    },
+    "urn:factory:common:MachineScope:1": {
+      "family": "common",
+      "name": "MachineScope",
+      "major": 1,
+      "digest": "sha256:3552781b2c93e2a3032be9113e5717a3024133d6ba56f6fce6f776e06108d180"
+    },
+    "urn:factory:common:Money:1": {
+      "family": "common",
+      "name": "Money",
+      "major": 1,
+      "digest": "sha256:77cca6808a52a68400ea9cc407a1dd437674d2abee648dbeee84aad27eb6d345"
+    },
+    "urn:factory:common:Problem:1": {
+      "family": "common",
+      "name": "Problem",
+      "major": 1,
+      "digest": "sha256:3416f8616b61901816bf712416cd2418a6afb8befc8b602612e29945603b0cd1"
+    },
+    "urn:factory:common:ProblemCode:1": {
+      "family": "common",
+      "name": "ProblemCode",
+      "major": 1,
+      "digest": "sha256:81d02733506c8f27c7dd952d1071d4c56aad47f0bd7be712d03978e13216c93f"
+    },
+    "urn:factory:common:ProjectId:1": {
+      "family": "common",
+      "name": "ProjectId",
+      "major": 1,
+      "digest": "sha256:79bc4cdab44ae59490b5129dcce8767dcac239add2b1cb9e9beb0edc5e4f8cc1"
+    },
+    "urn:factory:common:Provenance:1": {
+      "family": "common",
+      "name": "Provenance",
+      "major": 1,
+      "digest": "sha256:e2d70ddcd490b39bc93a4baac6e431b79760b682fc59895a2ed153f1eac573a2"
+    },
+    "urn:factory:common:Ref:1": {
+      "family": "common",
+      "name": "Ref",
+      "major": 1,
+      "digest": "sha256:feb9ab75d79d1b245e0d2c6448f228d8cbd4945a8c6070c9f22e0fd64f6d8f77"
+    },
+    "urn:factory:common:RequestIdentity:1": {
+      "family": "common",
+      "name": "RequestIdentity",
+      "major": 1,
+      "digest": "sha256:740b43d1db3ff2f33b7c21daea5b54615552af3407f668b25aef9815245c7db3"
+    },
+    "urn:factory:common:RunId:1": {
+      "family": "common",
+      "name": "RunId",
+      "major": 1,
+      "digest": "sha256:33918c7c5ada5a0597a46c9fa171ad8fbe64db44c6d302459f88b003036fcf5d"
+    },
+    "urn:factory:common:Scope:1": {
+      "family": "common",
+      "name": "Scope",
+      "major": 1,
+      "digest": "sha256:cca7329f140a260f87bf263931aaa4608c3998721ac0b7a3a81c58a00a6b7249"
+    },
+    "urn:factory:common:Text:1": {
+      "family": "common",
+      "name": "Text",
+      "major": 1,
+      "digest": "sha256:109fae8976b9701bfc7a2a3cac0e3e2b18752b59ae3051e89a2c95b2f198ce00"
+    },
+    "urn:factory:common:TurnSeq:1": {
+      "family": "common",
+      "name": "TurnSeq",
+      "major": 1,
+      "digest": "sha256:548b2a3111c2365d8c1f9fad0acf518443f39175b4a4e9b25a60670fb0130b99"
+    },
+    "urn:factory:effects:EffectOperation:1": {
+      "family": "effects",
+      "name": "EffectOperation",
+      "major": 1,
+      "digest": "sha256:907b5ba9acc4cdd8c4d315e5bbdcf6385315722e3724b32958a7927e4cf7d26f"
+    },
+    "urn:factory:effects:EffectProposal:1": {
+      "family": "effects",
+      "name": "EffectProposal",
+      "major": 1,
+      "digest": "sha256:9f446db4162ba6cf2f8aaa6115cbb3ac5a5491e99f727ff20c2cf9ac883a3d1b"
+    },
+    "urn:factory:effects:EffectStep:1": {
+      "family": "effects",
+      "name": "EffectStep",
+      "major": 1,
+      "digest": "sha256:41084b3cbed1c9e3f28259de88d209c498c1f202807ce512fa72de1f6ff2691e"
+    },
+    "urn:factory:effects:EffectStepPlan:1": {
+      "family": "effects",
+      "name": "EffectStepPlan",
+      "major": 1,
+      "digest": "sha256:c1a59adf5ed30b27db536ca66f0572933f2bafd14087d7adc6f5ee07b83cc1ea"
+    },
+    "urn:factory:effects:OperationState:1": {
+      "family": "effects",
+      "name": "OperationState",
+      "major": 1,
+      "digest": "sha256:d5c61183df65c3b03be0a9c95c6f2ca3cd747aaf4172f86afe0a8eb50b9f7fbb"
+    },
+    "urn:factory:effects:PartialDisposition:1": {
+      "family": "effects",
+      "name": "PartialDisposition",
+      "major": 1,
+      "digest": "sha256:6845905f80eb3b69b975870cf6ba890d1ad8abfa283c97ef3dd7666f97891c4a"
+    },
+    "urn:factory:effects:ProbeFailure:1": {
+      "family": "effects",
+      "name": "ProbeFailure",
+      "major": 1,
+      "digest": "sha256:7192bd7ea3e6c3c8eb3025c6a5944433232a7d23ba93e325e5df74eb6ae92d0e"
+    },
+    "urn:factory:effects:ProbeResult:1": {
+      "family": "effects",
+      "name": "ProbeResult",
+      "major": 1,
+      "digest": "sha256:a6007c95714622db9c80dc8408843e4aa223e5f5005d14bd01e8cb58f1736102"
+    },
+    "urn:factory:effects:ReceiptState:1": {
+      "family": "effects",
+      "name": "ReceiptState",
+      "major": 1,
+      "digest": "sha256:3053e68fb88422878a99114936264df3bc3a9580a692f211b11ada16878c9be5"
+    },
+    "urn:factory:effects:StepDispatchRequest:1": {
+      "family": "effects",
+      "name": "StepDispatchRequest",
+      "major": 1,
+      "digest": "sha256:9c4f1b6353ed6ee7d5b38187f2ec330619a4e4cabdc044efbfd9ca2bc166ddea"
+    },
+    "urn:factory:effects:StepDisposition:1": {
+      "family": "effects",
+      "name": "StepDisposition",
+      "major": 1,
+      "digest": "sha256:1f27acf6e73c4c19532b373c07233d9fda939ba05734f78bd3961501de621718"
+    },
+    "urn:factory:effects:StepProbeRequest:1": {
+      "family": "effects",
+      "name": "StepProbeRequest",
+      "major": 1,
+      "digest": "sha256:79a405f43692abf99c87433ed7e78865b418efd319432dbba1f5d46b9e09dabd"
+    },
+    "urn:factory:effects:StepReconciliation:1": {
+      "family": "effects",
+      "name": "StepReconciliation",
+      "major": 1,
+      "digest": "sha256:44daa06f8ba120afa3605d8029ebd95c519b5002bbfae996032991eb5128c55a"
+    },
+    "urn:factory:events:Aggregate:1": {
+      "family": "events",
+      "name": "Aggregate",
+      "major": 1,
+      "digest": "sha256:ea30fc3cdbc54a7527d8677e0d310f1bff96b03d35c3fdc3b88c87b8b36398a8"
+    },
+    "urn:factory:events:StreamCursor:1": {
+      "family": "events",
+      "name": "StreamCursor",
+      "major": 1,
+      "digest": "sha256:a3489eaaf1fbde802ee2a631f245e346f21eadb729b78b5bcf67a0646ceac7f7"
+    },
+    "urn:factory:events:StreamSnapshot:1": {
+      "family": "events",
+      "name": "StreamSnapshot",
+      "major": 1,
+      "digest": "sha256:a6483a83f9634c6e377a4559fea2c55a82f21b814a58c34fb18bc131c17b230c"
+    },
+    "urn:factory:events:WakeMessage:1": {
+      "family": "events",
+      "name": "WakeMessage",
+      "major": 1,
+      "digest": "sha256:5944747a683c8ec9fb396dc8d21871226c65b06c75257c8d1d9c0b4fa25e1027"
+    },
+    "urn:factory:evidence:EvidenceAcceptance:1": {
+      "family": "evidence",
+      "name": "EvidenceAcceptance",
+      "major": 1,
+      "digest": "sha256:3228b6b3b3e3cec8053f5e3a7875e75c32b6df14baa43b2180f2ae4a37809fd6"
+    },
+    "urn:factory:evidence:EvidenceBody:1": {
+      "family": "evidence",
+      "name": "EvidenceBody",
+      "major": 1,
+      "digest": "sha256:6bf3b35cae2435269a0b83744479ff90c7d2005b794fe33ff85499ce0d607cd8"
+    },
+    "urn:factory:evidence:Observation:1": {
+      "family": "evidence",
+      "name": "Observation",
+      "major": 1,
+      "digest": "sha256:29a24cfcf485e384473cd26d5e9d489fefcb453efebc42be35c21c785c9f4342"
+    },
+    "urn:factory:evidence:WorkContext:1": {
+      "family": "evidence",
+      "name": "WorkContext",
+      "major": 1,
+      "digest": "sha256:3b48d25a0f8d07067b79669c5ce968ff29c372264358517103b60c1601fc29d0"
+    },
+    "urn:factory:human-desk:ApprovalRef:1": {
+      "family": "human-desk",
+      "name": "ApprovalRef",
+      "major": 1,
+      "digest": "sha256:7d962435e4e7623d89f4ac15b7313505c22a9cecd519629c94d2e46e88046bfe"
+    },
+    "urn:factory:human-desk:ExternalObservation:1": {
+      "family": "human-desk",
+      "name": "ExternalObservation",
+      "major": 1,
+      "digest": "sha256:95e27c0620a469af2fea2568071a0ee9c42e0f129250652320fd8ed4df6170c2"
+    },
+    "urn:factory:human-desk:HumanReportRef:1": {
+      "family": "human-desk",
+      "name": "HumanReportRef",
+      "major": 1,
+      "digest": "sha256:6867d411bfd4df5f13a9bb7021007c5e5f00c0fbbd77d03e667975db80d8a0ce"
+    },
+    "urn:factory:human-desk:HumanStepObservationRequest:1": {
+      "family": "human-desk",
+      "name": "HumanStepObservationRequest",
+      "major": 1,
+      "digest": "sha256:0bb48de328b8e72fa30a5c6817647486c5255e4505dcfba8010eab1dbcb2617d"
+    },
+    "urn:factory:human-desk:HumanStepStart:1": {
+      "family": "human-desk",
+      "name": "HumanStepStart",
+      "major": 1,
+      "digest": "sha256:fdcd19df848916f0383d45a5a651f2aa94dc3eb314169f646eface007a36601c"
+    },
+    "urn:factory:human-desk:PolicyApprovalRequest:1": {
+      "family": "human-desk",
+      "name": "PolicyApprovalRequest",
+      "major": 1,
+      "digest": "sha256:1c78bf20c56406fd754f88d6cc1d120902390337288561bf9964bf71a77f47ea"
+    },
+    "urn:factory:human-desk:StepNotificationReceipt:1": {
+      "family": "human-desk",
+      "name": "StepNotificationReceipt",
+      "major": 1,
+      "digest": "sha256:b0c8adf92c341ee250e5583e221b574b111d210795b8b33ef653d9ac26c800b9"
+    },
+    "urn:factory:human-desk:StepNotificationRequest:1": {
+      "family": "human-desk",
+      "name": "StepNotificationRequest",
+      "major": 1,
+      "digest": "sha256:aaf1bb081a93c271fc6b9a5854aa1afe2b46de1644038ca1141c34a3c3e0b8d4"
+    },
+    "urn:factory:human-desk:VerifiedHumanOutcome:1": {
+      "family": "human-desk",
+      "name": "VerifiedHumanOutcome",
+      "major": 1,
+      "digest": "sha256:e5a6d686d38b727c66c373683251ef90531466bcc29c5de1270f9c2e0ed48048"
+    },
+    "urn:factory:intake:AdmissionAssessment:1": {
+      "family": "intake",
+      "name": "AdmissionAssessment",
+      "major": 1,
+      "digest": "sha256:36acf7fc520e777c79da470accfa24c6787ff47c9a128bf9dca208951a225de0"
+    },
+    "urn:factory:intake:AdmissionResult:1": {
+      "family": "intake",
+      "name": "AdmissionResult",
+      "major": 1,
+      "digest": "sha256:5b70da098cc4a077a0201455a37c2abee371c0bb4bc66ade3f3f064534001237"
+    },
+    "urn:factory:intake:IngressResult:1": {
+      "family": "intake",
+      "name": "IngressResult",
+      "major": 1,
+      "digest": "sha256:041ea489d02c0176da3796b8fc47bb7caeee8ee40f96cb8ae246db9e168efbd2"
+    },
+    "urn:factory:intake:IntakeRecord:1": {
+      "family": "intake",
+      "name": "IntakeRecord",
+      "major": 1,
+      "digest": "sha256:2203399c3914d135f9e64b88cd64263abd1ced1c3c2047c9776fa4f0ba79db6a"
+    },
+    "urn:factory:intake:IntakeRef:1": {
+      "family": "intake",
+      "name": "IntakeRef",
+      "major": 1,
+      "digest": "sha256:89511206f011642fc2d9087ea4d91793bcfbf51f227b1c8b49524eeebfd1064f"
+    },
+    "urn:factory:intake:LinkedIntakeRequest:1": {
+      "family": "intake",
+      "name": "LinkedIntakeRequest",
+      "major": 1,
+      "digest": "sha256:cde7f11df492d0c36412b21ed87ed47518b164a021462e96124c52d7da00b4fb"
+    },
+    "urn:factory:intake:SourceEvent:1": {
+      "family": "intake",
+      "name": "SourceEvent",
+      "major": 1,
+      "digest": "sha256:0932f9a1d94516426673a7993745ea692fc268f4942a37d2ad37d6cd49422ab1"
+    },
+    "urn:factory:intake:SourceObject:1": {
+      "family": "intake",
+      "name": "SourceObject",
+      "major": 1,
+      "digest": "sha256:211ade4101b072a418db2c167a0ad4b657d9256b57963c54bc75c96123b7d79e"
+    },
+    "urn:factory:inventory:ContractConsumer:1": {
+      "family": "inventory",
+      "name": "ContractConsumer",
+      "major": 1,
+      "digest": "sha256:d1d8f1eb2544f7f7cf5851deaad47281483c17bf5d85b983499ac5474836797d"
+    },
+    "urn:factory:inventory:ContractLifecycleState:1": {
+      "family": "inventory",
+      "name": "ContractLifecycleState",
+      "major": 1,
+      "digest": "sha256:5ffd94f61e8fb3c7ee8d6cd573c9aec38efa1338be5d16a312926fbfe2a0645e"
+    },
+    "urn:factory:inventory:HistoricalRepresentation:1": {
+      "family": "inventory",
+      "name": "HistoricalRepresentation",
+      "major": 1,
+      "digest": "sha256:9fc314a3e4b2f5ac46bc7fb916645e85d9940da5de6d47927b05ee25edc8bcc4"
+    },
+    "urn:factory:inventory:RetirementReport:1": {
+      "family": "inventory",
+      "name": "RetirementReport",
+      "major": 1,
+      "digest": "sha256:a90c7ec546ef494474478c30e775ce5633fdf2ec537c1c2cddc85cfd38215324"
+    },
+    "urn:factory:messaging:BatchRequest:1": {
+      "family": "messaging",
+      "name": "BatchRequest",
+      "major": 1,
+      "digest": "sha256:ce965f20051720311738e61a548fc66a8459b9104a764ace954cb5766f7c40ae"
+    },
+    "urn:factory:messaging:BoundBatch:1": {
+      "family": "messaging",
+      "name": "BoundBatch",
+      "major": 1,
+      "digest": "sha256:af718d4d1321164b6f4f484718e6ad704000022abd9ef40c562838d45305148a"
+    },
+    "urn:factory:messaging:Delivery:1": {
+      "family": "messaging",
+      "name": "Delivery",
+      "major": 1,
+      "digest": "sha256:fc1576ab0ab2b6607400a5e14bb8c9c774e02c1bd9f8febf50f93f48db9ee41f"
+    },
+    "urn:factory:messaging:DeliveryDisposition:1": {
+      "family": "messaging",
+      "name": "DeliveryDisposition",
+      "major": 1,
+      "digest": "sha256:1507fa3983bdda824c93bb9de81d22c36d3a2978b49de610e9b2bd9486f5b38b"
+    },
+    "urn:factory:messaging:DeliveryState:1": {
+      "family": "messaging",
+      "name": "DeliveryState",
+      "major": 1,
+      "digest": "sha256:79cdb6063532ef85919fa822c4e2ff93eee66438f7fc76428a767d27ef0a6cbf"
+    },
+    "urn:factory:messaging:MailboxScanDisposition:1": {
+      "family": "messaging",
+      "name": "MailboxScanDisposition",
+      "major": 1,
+      "digest": "sha256:0b8bef5b40dbb21ba10086a5cbf8ec53996ccec8808d9b058b201a3624e68b91"
+    },
+    "urn:factory:messaging:MailboxScanRequest:1": {
+      "family": "messaging",
+      "name": "MailboxScanRequest",
+      "major": 1,
+      "digest": "sha256:ae2d7c86fb64f977ffc24ea59a20fce015b007551be44cb19416e72cdcc0c114"
+    },
+    "urn:factory:messaging:Message:1": {
+      "family": "messaging",
+      "name": "Message",
+      "major": 1,
+      "digest": "sha256:c2c4cce5a18045d22b0ee9ca49236c83e545487c8d876d2470f7dcba4e0d3833"
+    },
+    "urn:factory:messaging:MessageIdentity:1": {
+      "family": "messaging",
+      "name": "MessageIdentity",
+      "major": 1,
+      "digest": "sha256:56e24d03b11a6adc54f71027436ad6e6ccfd79ea435f4bfa6f8f20f9522def84"
+    },
+    "urn:factory:messaging:MessageKind:1": {
+      "family": "messaging",
+      "name": "MessageKind",
+      "major": 1,
+      "digest": "sha256:f40474fdc9ac480750d38552ecb2b6e6854ea06a8559d2bd145ef23983e78507"
+    },
+    "urn:factory:messaging:PresentationDisposition:1": {
+      "family": "messaging",
+      "name": "PresentationDisposition",
+      "major": 1,
+      "digest": "sha256:69c71d1632df94b354e8395ef31fc75f909a58f5dca28539cb63a918f00a7c57"
+    },
+    "urn:factory:messaging:PresentationRequest:1": {
+      "family": "messaging",
+      "name": "PresentationRequest",
+      "major": 1,
+      "digest": "sha256:a76b827d5dc01c221030129f3a2d90e5e4178ff6c52a638b3a184c7c9f646976"
+    },
+    "urn:factory:messaging:RedirectDisposition:1": {
+      "family": "messaging",
+      "name": "RedirectDisposition",
+      "major": 1,
+      "digest": "sha256:3bafbca6a50367876b685a281cb038e872ec717f7ea808db5823e359ff40bbd1"
+    },
+    "urn:factory:messaging:RedirectRequest:1": {
+      "family": "messaging",
+      "name": "RedirectRequest",
+      "major": 1,
+      "digest": "sha256:cc5d545d36aa05759f855ec8dcc47f44ca7d905014727744322644dd7d2ed570"
+    },
+    "urn:factory:messaging:RefusedDelivery:1": {
+      "family": "messaging",
+      "name": "RefusedDelivery",
+      "major": 1,
+      "digest": "sha256:2e80a0916ff15976934bb24eae9d30aa82cabd29c91f0d92aa4ff1b7d6d5ccf0"
+    },
+    "urn:factory:messaging:StagedRequest:1": {
+      "family": "messaging",
+      "name": "StagedRequest",
+      "major": 1,
+      "digest": "sha256:9fd32ad17760ed1a19a956bc17483838f2be71b4911120b31d917ebe53dd6e18"
+    },
+    "urn:factory:messaging:SteerResolution:1": {
+      "family": "messaging",
+      "name": "SteerResolution",
+      "major": 1,
+      "digest": "sha256:83491ca144ec1d8e3456f250bc2085acdcaf8ea2d965627d57eda584860c3a65"
+    },
+    "urn:factory:messaging:SystemMessageKind:1": {
+      "family": "messaging",
+      "name": "SystemMessageKind",
+      "major": 1,
+      "digest": "sha256:1ae90b2778e860f95168c91fc696fa302988202319abb04c198271a524e4c604"
+    },
+    "urn:factory:messaging:TurnCommit:1": {
+      "family": "messaging",
+      "name": "TurnCommit",
+      "major": 1,
+      "digest": "sha256:f3e32c232fc31d88ac084e9aef6004cfa3b75ef358330a8a54b3acc532f5c5bb"
+    },
+    "urn:factory:messaging:TurnDisposition:1": {
+      "family": "messaging",
+      "name": "TurnDisposition",
+      "major": 1,
+      "digest": "sha256:f0ef4e0397a1aba1ef25a995ea48d0230d0b7fd04bd246d50c05f3f4c37b6bed"
+    },
+    "urn:factory:messaging:TurnState:1": {
+      "family": "messaging",
+      "name": "TurnState",
+      "major": 1,
+      "digest": "sha256:f154c6f94f061edf2a60b114a7db5753f82038c8a2b236cca89dc49d9851446f"
+    },
+    "urn:factory:messaging:TypedMessageBody:1": {
+      "family": "messaging",
+      "name": "TypedMessageBody",
+      "major": 1,
+      "digest": "sha256:fcb10360617654148f606015cd2d35d92214925d4374c817ab1381e6b822230a"
+    },
+    "urn:factory:packs:CommonPackDefaults:1": {
+      "family": "packs",
+      "name": "CommonPackDefaults",
+      "major": 1,
+      "digest": "sha256:e5fb3073b04e4c7ab9528bd2e1877add79f5f15d822281967eaad7384c5f6ad4"
+    },
+    "urn:factory:packs:PackManifest:1": {
+      "family": "packs",
+      "name": "PackManifest",
+      "major": 1,
+      "digest": "sha256:5811bb9106ec15fe64d83bb7a860f09c8d2ac6a1170b3c810068e17a91068bc4"
+    },
+    "urn:factory:packs:PolicyPreset:1": {
+      "family": "packs",
+      "name": "PolicyPreset",
+      "major": 1,
+      "digest": "sha256:d05e4cff457195887010b226d001ed8f01d91dba8995473be9ee7e2e0ff6bdb0"
+    },
+    "urn:factory:packs:RoleDefinition:1": {
+      "family": "packs",
+      "name": "RoleDefinition",
+      "major": 1,
+      "digest": "sha256:1dca7a686301518a828d67add5e1f63b1ac53efecd928eb276e80eb0623bed0e"
+    },
+    "urn:factory:packs:StageBinding:1": {
+      "family": "packs",
+      "name": "StageBinding",
+      "major": 1,
+      "digest": "sha256:5ac3130b3dfa21804091f1f95d957e3062fe998a7b92debd6c9baf2d9e6910af"
+    },
+    "urn:factory:packs:WorkTypeBudget:1": {
+      "family": "packs",
+      "name": "WorkTypeBudget",
+      "major": 1,
+      "digest": "sha256:907d36c955877c837d0ced9a97d911a91267e149582a33176fb00b6eb8fc100e"
+    },
+    "urn:factory:packs:WorkTypePackEntry:1": {
+      "family": "packs",
+      "name": "WorkTypePackEntry",
+      "major": 1,
+      "digest": "sha256:dc346fb28fa2d9b280e41e00c353e1e86b35726f26912b15b88e047762a96638"
+    },
+    "urn:factory:pipeline:BoundIntakeSignal:1": {
+      "family": "pipeline",
+      "name": "BoundIntakeSignal",
+      "major": 1,
+      "digest": "sha256:aacf8c1273acf1fcc3b3f01ed98c2e6efc7690eeec22ebcc89d1ac024a2a68a6"
+    },
+    "urn:factory:pipeline:OwnerCommand:1": {
+      "family": "pipeline",
+      "name": "OwnerCommand",
+      "major": 1,
+      "digest": "sha256:29baa993dea568cd70d032af6029aad427a8e3fd63f5ad59e96d79a1b8786c05"
+    },
+    "urn:factory:pipeline:OwnerCommandDisposition:1": {
+      "family": "pipeline",
+      "name": "OwnerCommandDisposition",
+      "major": 1,
+      "digest": "sha256:027068874aa2a7e30ffdf4e2984e637e597c9e29b62722909dd0761870ed1cfa"
+    },
+    "urn:factory:pipeline:TransitionRecordReceipt:1": {
+      "family": "pipeline",
+      "name": "TransitionRecordReceipt",
+      "major": 1,
+      "digest": "sha256:fbef09b266bf68a252c90c2e0c327bfcbb862f75654cc550a30409f355b94318"
+    },
+    "urn:factory:pipeline:TransitionRecordRequest:1": {
+      "family": "pipeline",
+      "name": "TransitionRecordRequest",
+      "major": 1,
+      "digest": "sha256:6f5a110db07b7708c055d1221617db7d468f25a6364493c15ca14e43e108f00f"
+    },
+    "urn:factory:projects:CreateProjectRequest:1": {
+      "family": "projects",
+      "name": "CreateProjectRequest",
+      "major": 1,
+      "digest": "sha256:83924238504788b96c93e807a66f98001c8f9e42d6c69f998bf53cf39668ff7d"
+    },
+    "urn:factory:projects:ProjectCreated:1": {
+      "family": "projects",
+      "name": "ProjectCreated",
+      "major": 1,
+      "digest": "sha256:3b98ae570a2a592390aa90b5e01b6a9332b39ef7e75f3a07a732060391f5b12c"
+    },
+    "urn:factory:publication:Publication:1": {
+      "family": "publication",
+      "name": "Publication",
+      "major": 1,
+      "digest": "sha256:22209bfa16b572cd01c46de5d1b015b2ffac4a3c79d3a877fd824f04871d73df"
+    },
+    "urn:factory:publication:PublicationDisposition:1": {
+      "family": "publication",
+      "name": "PublicationDisposition",
+      "major": 1,
+      "digest": "sha256:4a1692843e9afebd06a1b5a025085f64ab277407fe085dbc3e5401726b7c7eff"
+    },
+    "urn:factory:publication:PublicationRef:1": {
+      "family": "publication",
+      "name": "PublicationRef",
+      "major": 1,
+      "digest": "sha256:a317d5881bf79a120a7bfa7ee0f9bc6834655b650b4a046b4b37be469d14c30b"
+    },
+    "urn:factory:publication:PublicationStepPlan:1": {
+      "family": "publication",
+      "name": "PublicationStepPlan",
+      "major": 1,
+      "digest": "sha256:9a793e1ff8b972c6fcae42f477d7e0c5e2b0b1191479e860ef1584e818f4b78b"
+    },
+    "urn:factory:publication:ReviewedPlan:1": {
+      "family": "publication",
+      "name": "ReviewedPlan",
+      "major": 1,
+      "digest": "sha256:9ffa4772f89c771171b75c75b81a26dc6268d55b7e083ca3d32f54d4e0cd5d25"
+    },
+    "urn:factory:publication:ReviewedPlanRef:1": {
+      "family": "publication",
+      "name": "ReviewedPlanRef",
+      "major": 1,
+      "digest": "sha256:66a46bdc29c90f23b65921705d3444a3a4aecaa1cc1fd1d86856ceb1a08d6d1e"
+    },
+    "urn:factory:recovery:DivergenceReport:1": {
+      "family": "recovery",
+      "name": "DivergenceReport",
+      "major": 1,
+      "digest": "sha256:f8397108c31eaaea19e0e5030bb1cdd5769b56834091038ff7b2e39bb080d086"
+    },
+    "urn:factory:recovery:IngestionDisposition:1": {
+      "family": "recovery",
+      "name": "IngestionDisposition",
+      "major": 1,
+      "digest": "sha256:345bb826ee7170bc1f64e628808c59fbf6b9c53e30d95a5a2ce93e07057c9d99"
+    },
+    "urn:factory:recovery:ReconciliationScope:1": {
+      "family": "recovery",
+      "name": "ReconciliationScope",
+      "major": 1,
+      "digest": "sha256:022c4d6c5f66d2ebfc700ebad4f3f4bc6aedfd60d1c3878aa4e3c23f615c0189"
+    },
+    "urn:factory:releases:AdmissionScope:1": {
+      "family": "releases",
+      "name": "AdmissionScope",
+      "major": 1,
+      "digest": "sha256:903cb3ab9b48940bd86d0e5c4e41058e7ab0cb7800bc32c8725c051dbfefaace"
+    },
+    "urn:factory:releases:ApprovalResolved:1": {
+      "family": "releases",
+      "name": "ApprovalResolved",
+      "major": 1,
+      "digest": "sha256:a64104e5220af76773137b8762c4b9f1760821ab346103b7993c121aae424c75"
+    },
+    "urn:factory:releases:AssessImpactRequest:1": {
+      "family": "releases",
+      "name": "AssessImpactRequest",
+      "major": 1,
+      "digest": "sha256:10510e0035dafe95e337c6660d74732e5e2474a6abfcd32c5798dd07f81b9c07"
+    },
+    "urn:factory:releases:CheckRetirementRequest:1": {
+      "family": "releases",
+      "name": "CheckRetirementRequest",
+      "major": 1,
+      "digest": "sha256:7752403509db0db0fe9426d9c2d245b10bd0325a4b43ce2a38e396bfa9b601ec"
+    },
+    "urn:factory:releases:Cohort:1": {
+      "family": "releases",
+      "name": "Cohort",
+      "major": 1,
+      "digest": "sha256:89f67568ec7fd8b849cd6edcabcacb82519e24df481924d24113d4cbbe258ca3"
+    },
+    "urn:factory:releases:CommitSelectionRequest:1": {
+      "family": "releases",
+      "name": "CommitSelectionRequest",
+      "major": 1,
+      "digest": "sha256:de09b6e08ca7e720ec92145fb4536e6ea85c2fb92ebec7c9214656c575252f7d"
+    },
+    "urn:factory:releases:CompatibilityEvidence:1": {
+      "family": "releases",
+      "name": "CompatibilityEvidence",
+      "major": 1,
+      "digest": "sha256:d218aa795699ebda39c66248371a54443736347a0cfc3502a127766be78f0610"
+    },
+    "urn:factory:releases:ComponentRef:1": {
+      "family": "releases",
+      "name": "ComponentRef",
+      "major": 1,
+      "digest": "sha256:2c8bd76ee6e04a99871639402faa5c84c67d428da470a5d11a4eb2deb4a2896f"
+    },
+    "urn:factory:releases:ComponentVerification:1": {
+      "family": "releases",
+      "name": "ComponentVerification",
+      "major": 1,
+      "digest": "sha256:6ca47fbbb714400a28387d956391d5d86ba28d94207a8555473fcba42be9a076"
+    },
+    "urn:factory:releases:DeploymentVerification:1": {
+      "family": "releases",
+      "name": "DeploymentVerification",
+      "major": 1,
+      "digest": "sha256:c0f3aa5e85566c76b9852ba4a918783718ffbe883f09d20206ab14af41fa53fa"
+    },
+    "urn:factory:releases:EvaluationReport:1": {
+      "family": "releases",
+      "name": "EvaluationReport",
+      "major": 1,
+      "digest": "sha256:05d10df75354788e62b5436aaa8982888517de293ac446f7e07805471d222daf"
+    },
+    "urn:factory:releases:ExposureChanged:1": {
+      "family": "releases",
+      "name": "ExposureChanged",
+      "major": 1,
+      "digest": "sha256:a237225faca05620a0c9a344efc53bb7c6ebb9399a97b2eec84f423e2a603f57"
+    },
+    "urn:factory:releases:ExposureReport:1": {
+      "family": "releases",
+      "name": "ExposureReport",
+      "major": 1,
+      "digest": "sha256:719d121a83a8a7c130e39bbd25a3962415e769c5338865479982dcb1bb7269ef"
+    },
+    "urn:factory:releases:FreezeRequest:1": {
+      "family": "releases",
+      "name": "FreezeRequest",
+      "major": 1,
+      "digest": "sha256:2f818971785c3f2e8bc0bae443a023f4a1944718573b3c90bedb801362c63af7"
+    },
+    "urn:factory:releases:FrozenCandidate:1": {
+      "family": "releases",
+      "name": "FrozenCandidate",
+      "major": 1,
+      "digest": "sha256:5c611737f25b01931852f6feb4bf5f26a65d2c5f8ff18f2e0d78bb294f1f3d55"
+    },
+    "urn:factory:releases:HaltRecord:1": {
+      "family": "releases",
+      "name": "HaltRecord",
+      "major": 1,
+      "digest": "sha256:aa119146ead44caca5f0be193c3818953270b6d36ac56c7ae819a8d3d6391637"
+    },
+    "urn:factory:releases:HaltSelectionRequest:1": {
+      "family": "releases",
+      "name": "HaltSelectionRequest",
+      "major": 1,
+      "digest": "sha256:404136ac4ad3db54a8417a9b17afe2d74b2bef98e9d9728fabb4aacae31461c2"
+    },
+    "urn:factory:releases:HealthChanged:1": {
+      "family": "releases",
+      "name": "HealthChanged",
+      "major": 1,
+      "digest": "sha256:e631570cd8deb8edcc355de45af72619c262f40ceb997382836e9b29c510791e"
+    },
+    "urn:factory:releases:ImpactAssessment:1": {
+      "family": "releases",
+      "name": "ImpactAssessment",
+      "major": 1,
+      "digest": "sha256:5a165a345d8106fde2adf9e36dbe2dcb2f69b439b07b8a248de91959a62c935b"
+    },
+    "urn:factory:releases:IncidentRecord:1": {
+      "family": "releases",
+      "name": "IncidentRecord",
+      "major": 1,
+      "digest": "sha256:40382b2022e00b7657ea7afb19eeae34dca0a88dee2fb6f1e716df5549893ec2"
+    },
+    "urn:factory:releases:ItemManifest:1": {
+      "family": "releases",
+      "name": "ItemManifest",
+      "major": 1,
+      "digest": "sha256:a840329a88c36d5a8c2772a46809b6e2dec1c307d20d993ca51d2a1f2fe4c925"
+    },
+    "urn:factory:releases:MigrationDisposition:1": {
+      "family": "releases",
+      "name": "MigrationDisposition",
+      "major": 1,
+      "digest": "sha256:78563916ec7fab53f66eeda8fc6b9fe84a44784015600769948c1a8e6b6b6cf0"
+    },
+    "urn:factory:releases:MigrationRequest:1": {
+      "family": "releases",
+      "name": "MigrationRequest",
+      "major": 1,
+      "digest": "sha256:eee3431d84f336ea6d8421b51e52d40696a1de17b7e8356c6a49b6ec3859404f"
+    },
+    "urn:factory:releases:OverrideValidationReport:1": {
+      "family": "releases",
+      "name": "OverrideValidationReport",
+      "major": 1,
+      "digest": "sha256:73ada470946af07e1d380d3738b137a7022cb3fa91b641da17ba55793112238a"
+    },
+    "urn:factory:releases:ReadExposureReportRequest:1": {
+      "family": "releases",
+      "name": "ReadExposureReportRequest",
+      "major": 1,
+      "digest": "sha256:6168576f998c3a9f7c9c84e354242a75a6d1cdd860b39da5a61991c3c1f9eeca"
+    },
+    "urn:factory:releases:RecordIncidentRequest:1": {
+      "family": "releases",
+      "name": "RecordIncidentRequest",
+      "major": 1,
+      "digest": "sha256:0c865ac7219bd8247394e0955749c0c6cc4a31ba37b57a3c2237b1bc0fc77437"
+    },
+    "urn:factory:releases:ReleaseRevoked:1": {
+      "family": "releases",
+      "name": "ReleaseRevoked",
+      "major": 1,
+      "digest": "sha256:27159822abb56319d4030d42c55856696305521164899d5903ac1c6af2a67b78"
+    },
+    "urn:factory:releases:ReserveBuildSlotsRequest:1": {
+      "family": "releases",
+      "name": "ReserveBuildSlotsRequest",
+      "major": 1,
+      "digest": "sha256:0b541404b80a921eb3d2b9615d53f643a830502288f0eb4cd65300951dd628f4"
+    },
+    "urn:factory:releases:ResolutionScope:1": {
+      "family": "releases",
+      "name": "ResolutionScope",
+      "major": 1,
+      "digest": "sha256:705c4beee5723243d64289b357877ed207d4136d5f0a167f72a057041624b70a"
+    },
+    "urn:factory:releases:RetirementCheck:1": {
+      "family": "releases",
+      "name": "RetirementCheck",
+      "major": 1,
+      "digest": "sha256:dd58c4d6e831331149725d521778b74e367a152404861150031349c17ae938bf"
+    },
+    "urn:factory:releases:RollbackRequested:1": {
+      "family": "releases",
+      "name": "RollbackRequested",
+      "major": 1,
+      "digest": "sha256:b9d57c93d7051ebe893b6654b7abec2b9431521b7070448fd2c96e3b71a23f35"
+    },
+    "urn:factory:releases:RunEvaluationsRequest:1": {
+      "family": "releases",
+      "name": "RunEvaluationsRequest",
+      "major": 1,
+      "digest": "sha256:b2cd9717f7c839c570b2cf25c13eb50751a94cf83ad8a279c1cb027ed70bfd41"
+    },
+    "urn:factory:releases:RuntimeManifest:1": {
+      "family": "releases",
+      "name": "RuntimeManifest",
+      "major": 1,
+      "digest": "sha256:8e2b28c1f694c6d2ba405c586568dd50d55fcdf5b62aa937a003b78a881cac41"
+    },
+    "urn:factory:releases:RuntimeResolution:1": {
+      "family": "releases",
+      "name": "RuntimeResolution",
+      "major": 1,
+      "digest": "sha256:e1bfd53542eb600db338350e7946c3574ecd119b247855c21adc6948f215fbfb"
+    },
+    "urn:factory:releases:SelectionCommit:1": {
+      "family": "releases",
+      "name": "SelectionCommit",
+      "major": 1,
+      "digest": "sha256:1e7598ee17888325674f580f51ac1222077a2eb03ec00b5c0e30a0a48a0ae000"
+    },
+    "urn:factory:releases:SelectionPointer:1": {
+      "family": "releases",
+      "name": "SelectionPointer",
+      "major": 1,
+      "digest": "sha256:cf850da7eaf258be40b3d11fd4a230112e75e2b4b2f2affabf02b7ec5a29bae1"
+    },
+    "urn:factory:releases:SessionAssembly:1": {
+      "family": "releases",
+      "name": "SessionAssembly",
+      "major": 1,
+      "digest": "sha256:9caf6982fba73d26331ab9808179cae38a81a39b79b67904446998dec93fe64b"
+    },
+    "urn:factory:releases:SetCanarySelectionRequest:1": {
+      "family": "releases",
+      "name": "SetCanarySelectionRequest",
+      "major": 1,
+      "digest": "sha256:07891ccc8815c93bd80dfa6f730d4d68d0697c6760557fe9a32fd74aa7a5f489"
+    },
+    "urn:factory:releases:SlotReservation:1": {
+      "family": "releases",
+      "name": "SlotReservation",
+      "major": 1,
+      "digest": "sha256:63936a70b6051ffb01d148cd02109544ea2996578ab0635cfc7d64a8d4a8accc"
+    },
+    "urn:factory:releases:StageRuntime:1": {
+      "family": "releases",
+      "name": "StageRuntime",
+      "major": 1,
+      "digest": "sha256:50d7b93de7daea7f68a20367dd35b79a1fbccc65a9226804232092d97b162871"
+    },
+    "urn:factory:releases:ValidateOverridesRequest:1": {
+      "family": "releases",
+      "name": "ValidateOverridesRequest",
+      "major": 1,
+      "digest": "sha256:e626f377b5fed838194a6a800fd5de05fb61d21dbf5d0bf19314cf94b26c14d3"
+    },
+    "urn:factory:releases:VerifyComponentsRequest:1": {
+      "family": "releases",
+      "name": "VerifyComponentsRequest",
+      "major": 1,
+      "digest": "sha256:775b7da420e6bff28502a67ff2f3bdd074d3144fd7a905c94b7ea1960e1337e6"
+    },
+    "urn:factory:releases:VerifyDeploymentRequest:1": {
+      "family": "releases",
+      "name": "VerifyDeploymentRequest",
+      "major": 1,
+      "digest": "sha256:5d2359b35540692893750e0b3b1673a53b6f6a07fa3980f582aa67f43d4200be"
+    },
+    "urn:factory:releases:VersionSetAdvanced:1": {
+      "family": "releases",
+      "name": "VersionSetAdvanced",
+      "major": 1,
+      "digest": "sha256:6897937ce5f921604df687ca8d377a83a17bc899f84767624236475e14b39967"
+    },
+    "urn:factory:remediation:QuarantineRequest:1": {
+      "family": "remediation",
+      "name": "QuarantineRequest",
+      "major": 1,
+      "digest": "sha256:e066ab9012defe0257488a96c0776382c7fa18afa17de3bce247c3a2ddabafdb"
+    },
+    "urn:factory:remediation:RebuildDerivedRequest:1": {
+      "family": "remediation",
+      "name": "RebuildDerivedRequest",
+      "major": 1,
+      "digest": "sha256:5fd02b75fe7c957842bdc8d7f93baa82f5bc3986b7e4b8437d2fdc37a1ef9470"
+    },
+    "urn:factory:remediation:RemediationDisposition:1": {
+      "family": "remediation",
+      "name": "RemediationDisposition",
+      "major": 1,
+      "digest": "sha256:50ec0e71dace7011da3051dbd984ce7ac1d6956a8b7767694b566cfc5d79022c"
+    },
+    "urn:factory:remediation:RotationVerificationRequest:1": {
+      "family": "remediation",
+      "name": "RotationVerificationRequest",
+      "major": 1,
+      "digest": "sha256:42d812b217efb2e1d916ccf10e45f0195bd182096271b0450d6b338044952fcc"
+    },
+    "urn:factory:remediation:TombstoneRequest:1": {
+      "family": "remediation",
+      "name": "TombstoneRequest",
+      "major": 1,
+      "digest": "sha256:b4c0f4b1ae02dfbcb6440c258b4a02da1771fc32a18f6ce4cf99434827c2fe07"
+    },
+    "urn:factory:resources:LeaseReleaseDisposition:1": {
+      "family": "resources",
+      "name": "LeaseReleaseDisposition",
+      "major": 1,
+      "digest": "sha256:5f22ef6cb8c6085ac2dbefb5bf4f4be10a6a340f8d9c93dc7661e5c7f7c4dd67"
+    },
+    "urn:factory:resources:LeaseReleaseRequest:1": {
+      "family": "resources",
+      "name": "LeaseReleaseRequest",
+      "major": 1,
+      "digest": "sha256:89ae9840fb57a0b315901f958c1f17d9d21d08d501bd0b17055d10184afb5d5d"
+    },
+    "urn:factory:scheduling:AdmissionRequest:1": {
+      "family": "scheduling",
+      "name": "AdmissionRequest",
+      "major": 1,
+      "digest": "sha256:689e9556ba96571fca55cb303d4622204dcd1a6687a9ec08e81c31d52c455e9f"
+    },
+    "urn:factory:scheduling:ProfileChoice:1": {
+      "family": "scheduling",
+      "name": "ProfileChoice",
+      "major": 1,
+      "digest": "sha256:7c14e5db597670b7ec9c002fa2582d6b83b9898173944d4a40d4736819ed25c2"
+    },
+    "urn:factory:scheduling:ProfileChoiceRequest:1": {
+      "family": "scheduling",
+      "name": "ProfileChoiceRequest",
+      "major": 1,
+      "digest": "sha256:f6e35b3e001e295a23f82f75c65a310debf40ceec10fcf8b0204d2db33af020a"
+    },
+    "urn:factory:scheduling:ReleaseDisposition:1": {
+      "family": "scheduling",
+      "name": "ReleaseDisposition",
+      "major": 1,
+      "digest": "sha256:f0aa568b09c12d4d11946d656eae5dc167eb4a3ce164de108ccee824e220d581"
+    },
+    "urn:factory:scheduling:SlotDisposition:1": {
+      "family": "scheduling",
+      "name": "SlotDisposition",
+      "major": 1,
+      "digest": "sha256:67ba7161e633fc616becc9fe61c65b13db5683241b388e9aebe4baaf21721a66"
+    },
+    "urn:factory:scheduling:SlotRelease:1": {
+      "family": "scheduling",
+      "name": "SlotRelease",
+      "major": 1,
+      "digest": "sha256:971e5b35de4cf57aef0860b30ca7a8c746ce8fc6695751085e8595adb8698ee3"
+    },
+    "urn:factory:security:AcceptedRevision:1": {
+      "family": "security",
+      "name": "AcceptedRevision",
+      "major": 1,
+      "digest": "sha256:524b48218bc19c7ca606b9b406ae5295f11b8a0a52a7709da27c91f6d9a7f4ff"
+    },
+    "urn:factory:security:ApprovalEvidenceBundle:1": {
+      "family": "security",
+      "name": "ApprovalEvidenceBundle",
+      "major": 1,
+      "digest": "sha256:adf93ca8bdb5bb3dc3197ca1b88bfd8019ef8b3d22cc9abc52fe29d18de00188"
+    },
+    "urn:factory:security:ApprovalResponse:1": {
+      "family": "security",
+      "name": "ApprovalResponse",
+      "major": 1,
+      "digest": "sha256:0cade046b7eb8cb341a3a8d87bcd129f44d535e24f4465ced6544cdf921ed528"
+    },
+    "urn:factory:security:ApprovalScope:1": {
+      "family": "security",
+      "name": "ApprovalScope",
+      "major": 1,
+      "digest": "sha256:3d913a0cf1b65a22175bfb860d79b545b98224e1e0a4f5164c98581425d28690"
+    },
+    "urn:factory:security:ApprovalStepScope:1": {
+      "family": "security",
+      "name": "ApprovalStepScope",
+      "major": 1,
+      "digest": "sha256:808caeb5664b7a02a0d258b246023b9ee875aad9c462452d66b25579f02d471a"
+    },
+    "urn:factory:security:AuthState:1": {
+      "family": "security",
+      "name": "AuthState",
+      "major": 1,
+      "digest": "sha256:d450204b9f53fa3d00405af26dee01db28038854e82a741dd83caf342259b237"
+    },
+    "urn:factory:security:AuthorityContext:1": {
+      "family": "security",
+      "name": "AuthorityContext",
+      "major": 1,
+      "digest": "sha256:1c3c0cb47cc0b351a5fce9d7e385b6f774b05a56d7292c81e6a8a638aae98e70"
+    },
+    "urn:factory:security:DeterministicCondition:1": {
+      "family": "security",
+      "name": "DeterministicCondition",
+      "major": 1,
+      "digest": "sha256:3a3c84d8da780848e47591d3e76d0a078c2b3d2a56e0960b9b05317a3b6e7a21"
+    },
+    "urn:factory:security:EffectDeclaration:1": {
+      "family": "security",
+      "name": "EffectDeclaration",
+      "major": 1,
+      "digest": "sha256:b75ef123f9da34dabffc75da57a5f944837044f707b3621c078dad5b5e0982c2"
+    },
+    "urn:factory:security:FinalCheck:1": {
+      "family": "security",
+      "name": "FinalCheck",
+      "major": 1,
+      "digest": "sha256:5419120d4eb657ee8ad4f40eaf713bcdfc219d220c5c04912a38b59b0f3b517d"
+    },
+    "urn:factory:security:ReleaseReceipt:1": {
+      "family": "security",
+      "name": "ReleaseReceipt",
+      "major": 1,
+      "digest": "sha256:2fd4177203b7e6250c5e04187daee06cff09f5e321c6dd76055a66a0d8ccafd5"
+    },
+    "urn:factory:security:StepTarget:1": {
+      "family": "security",
+      "name": "StepTarget",
+      "major": 1,
+      "digest": "sha256:39c78a8836f00dbe8d60aa68f5a347f703f1bb725cb165db54edae88d227d20b"
+    },
+    "urn:factory:session:AssemblyReceipt:1": {
+      "family": "session",
+      "name": "AssemblyReceipt",
+      "major": 1,
+      "digest": "sha256:d30edbdeef5f1559c4908d3c3c26150ee29bafa5442331b7ef1f2a5b30c44c17"
+    },
+    "urn:factory:session:AttemptRequest:1": {
+      "family": "session",
+      "name": "AttemptRequest",
+      "major": 1,
+      "digest": "sha256:7b2797a67cd90c91f133ea8c3715bd0d7261f1c5c631905caeb56863c7608485"
+    },
+    "urn:factory:session:FenceReason:1": {
+      "family": "session",
+      "name": "FenceReason",
+      "major": 1,
+      "digest": "sha256:76ae2ffa0719d0643c0c7f0b4208ffe43a4ecb09c4c27490f37338d4f4cd1be3"
+    },
+    "urn:factory:session:JournalRef:1": {
+      "family": "session",
+      "name": "JournalRef",
+      "major": 1,
+      "digest": "sha256:8360108eebb6447bd998bca752ed241978434477392df817d6bb68c60625ede1"
+    },
+    "urn:factory:session:JournalRequest:1": {
+      "family": "session",
+      "name": "JournalRequest",
+      "major": 1,
+      "digest": "sha256:94ee1b4d8de43cb3bed3b89c9e86d224275fcb09d964bd26dcb0b3817c67c9b4"
+    },
+    "urn:factory:session:MailboxWakeup:1": {
+      "family": "session",
+      "name": "MailboxWakeup",
+      "major": 1,
+      "digest": "sha256:34bdae243f077546a153c7154beca6a7061f8a424053f26c701f4955c21ecf11"
+    },
+    "urn:factory:session:ProvisionDisposition:1": {
+      "family": "session",
+      "name": "ProvisionDisposition",
+      "major": 1,
+      "digest": "sha256:24c89bacf503c1b026973cf2fa934598c855d1d73a9040eec52f7587b40cc238"
+    },
+    "urn:factory:session:QuotaPollRequest:1": {
+      "family": "session",
+      "name": "QuotaPollRequest",
+      "major": 1,
+      "digest": "sha256:b2b1ed6858b7b621c5cdbdf2fd1ad0cb2aa6ef4df0d8a0e23c6d8c7ed9e86bbd"
+    },
+    "urn:factory:session:RunCancelSignal:1": {
+      "family": "session",
+      "name": "RunCancelSignal",
+      "major": 1,
+      "digest": "sha256:215cc07deff5d16353deb3e278e7dfbfc0932c9f8638fcff2bf838d9f696922b"
+    },
+    "urn:factory:session:RunFence:1": {
+      "family": "session",
+      "name": "RunFence",
+      "major": 1,
+      "digest": "sha256:2dbf6d2625bf7259ee5fe93245806a31835e7465ea1d26cd7269da004a2eaca6"
+    },
+    "urn:factory:session:RunOutcome:1": {
+      "family": "session",
+      "name": "RunOutcome",
+      "major": 1,
+      "digest": "sha256:b9f659498f76e44bdb8861004010f7420770c5767dfe2ce64c05e7db38a6f598"
+    },
+    "urn:factory:session:RunStart:1": {
+      "family": "session",
+      "name": "RunStart",
+      "major": 1,
+      "digest": "sha256:120edfc9b2f92fc3728fd2fd9c22a7a3524c5667ee01eca74fe3ca3da9d7ba63"
+    },
+    "urn:factory:session:RunStopSignal:1": {
+      "family": "session",
+      "name": "RunStopSignal",
+      "major": 1,
+      "digest": "sha256:41782953a10324ee1fcbee9a4ced89c5251957ad5fd64dbbd11f6d51ecb3d9da"
+    },
+    "urn:factory:session:TurnAbandonDisposition:1": {
+      "family": "session",
+      "name": "TurnAbandonDisposition",
+      "major": 1,
+      "digest": "sha256:aac0ad577f31ba2d429b31881300044b5e712b739f14cd1f64b80142dbf00038"
+    },
+    "urn:factory:session:TurnAbandonEvent:1": {
+      "family": "session",
+      "name": "TurnAbandonEvent",
+      "major": 1,
+      "digest": "sha256:cd4e7ba1fb8d2b1f8d1f4376f350ab048baf2791cd59c04b83f142d0fea6031a"
+    },
+    "urn:factory:session:TurnAbandonRequest:1": {
+      "family": "session",
+      "name": "TurnAbandonRequest",
+      "major": 1,
+      "digest": "sha256:dc4d8ffe1aa72d1be5e9be1f6dadd54e5cc76db25c578d3b37da1fbb2628c293"
+    },
+    "urn:factory:session:TurnExecution:1": {
+      "family": "session",
+      "name": "TurnExecution",
+      "major": 1,
+      "digest": "sha256:9919be6ca0c305c821155248c34fa9f64e5aea1c7c6a6b35c2c265d84d0ab8c5"
+    },
+    "urn:factory:session:TurnExecutionResult:1": {
+      "family": "session",
+      "name": "TurnExecutionResult",
+      "major": 1,
+      "digest": "sha256:1e0b76991cf879529b7d20e3c68e75ddfddd73cb65ac14e503a651607a25a516"
+    },
+    "urn:factory:session:TurnReservationRequest:1": {
+      "family": "session",
+      "name": "TurnReservationRequest",
+      "major": 1,
+      "digest": "sha256:e09706a4fcb4e317e742ff2ba7f78046a5602b66f18a9e0dfe94f185f3504c8e"
+    },
+    "urn:factory:settings:ItemExtensionReceipt:1": {
+      "family": "settings",
+      "name": "ItemExtensionReceipt",
+      "major": 1,
+      "digest": "sha256:a76399ac12d18ea9ae208cae0a15844c96b37e8aa4bbcfe59275977bf12b160c"
+    },
+    "urn:factory:settings:ItemExtensionRequest:1": {
+      "family": "settings",
+      "name": "ItemExtensionRequest",
+      "major": 1,
+      "digest": "sha256:50a450990bb9bee0805f838ab0380b9577e7f5c0b7d8bec3287df6b13fb4f8ca"
+    },
+    "urn:factory:settings:PolicyWidenDelta:1": {
+      "family": "settings",
+      "name": "PolicyWidenDelta",
+      "major": 1,
+      "digest": "sha256:a626640f400317d86b667b056a8b8e3e231bfb1ac84e2cb71192e28f349ff7d9"
+    },
+    "urn:factory:settings:SettingsApplyPoint:1": {
+      "family": "settings",
+      "name": "SettingsApplyPoint",
+      "major": 1,
+      "digest": "sha256:77f39c28c9941f40bd580e651b7e119e01a5b5a70cff83331d1fb65e58cfb81f"
+    },
+    "urn:factory:settings:SettingsKey:1": {
+      "family": "settings",
+      "name": "SettingsKey",
+      "major": 1,
+      "digest": "sha256:e27b847cc9a121f3069a32c3c44a607d8a745b239e7c3badde9322d54ccc7397"
+    },
+    "urn:factory:settings:SettingsKeyProvenance:1": {
+      "family": "settings",
+      "name": "SettingsKeyProvenance",
+      "major": 1,
+      "digest": "sha256:3f6fdaaa0bf86b2f80217f0ac26be48e021c0eeb8d4a04b12860d99114ea1975"
+    },
+    "urn:factory:settings:SettingsLayer:1": {
+      "family": "settings",
+      "name": "SettingsLayer",
+      "major": 1,
+      "digest": "sha256:ec1e4b44c53dfeb2df15e911d0cfbb47002375dac65daa8025b686ecf56069e8"
+    },
+    "urn:factory:settings:SettingsPatch:1": {
+      "family": "settings",
+      "name": "SettingsPatch",
+      "major": 1,
+      "digest": "sha256:0b2ec07907d32b9e80c54da4ee6270a88ad88c06aea5ace5e6ff73081b321c8c"
+    },
+    "urn:factory:settings:SettingsPatchForMachine:1": {
+      "family": "settings",
+      "name": "SettingsPatchForMachine",
+      "major": 1,
+      "digest": "sha256:09eb8b57b1680061fda6cda229303c635bc497c39384f69f948a9787c3d43e95"
+    },
+    "urn:factory:settings:SettingsPatchForProject:1": {
+      "family": "settings",
+      "name": "SettingsPatchForProject",
+      "major": 1,
+      "digest": "sha256:13fb184469bf6e821d4a51a6a3fd1758b22eadc950085d21629fa9996c6e21c7"
+    },
+    "urn:factory:settings:SettingsPatchForRole:1": {
+      "family": "settings",
+      "name": "SettingsPatchForRole",
+      "major": 1,
+      "digest": "sha256:63ba79e86cd91d2375a978920c32fd268b70fa4ded1556137a57f8d9a9f1910d"
+    },
+    "urn:factory:settings:SettingsPatchForSession:1": {
+      "family": "settings",
+      "name": "SettingsPatchForSession",
+      "major": 1,
+      "digest": "sha256:c1f07cafc3b05fe99113b7049256550e84088c7d5326ac92541bbf830b535057"
+    },
+    "urn:factory:settings:SettingsPatchForStage:1": {
+      "family": "settings",
+      "name": "SettingsPatchForStage",
+      "major": 1,
+      "digest": "sha256:cf15088c169becc1396785647f136b056f369774430d9e5229d3438ceceaa25b"
+    },
+    "urn:factory:settings:SettingsPatchForUser:1": {
+      "family": "settings",
+      "name": "SettingsPatchForUser",
+      "major": 1,
+      "digest": "sha256:bcfed7d01607ce23073bed56771ddf5156c568212c81f0490058696490d2271e"
+    },
+    "urn:factory:settings:SettingsPatchForWorkType:1": {
+      "family": "settings",
+      "name": "SettingsPatchForWorkType",
+      "major": 1,
+      "digest": "sha256:6ae31afa95ac38f0683f6d1bb95701ab0f7b163ada170dcbca7aa7d5bf0192d8"
+    },
+    "urn:factory:settings:SettingsProvenance:1": {
+      "family": "settings",
+      "name": "SettingsProvenance",
+      "major": 1,
+      "digest": "sha256:678edacabed037a18c6b4a0b52e332d410c13302c16e7ffb026978e6c15ec8dc"
+    },
+    "urn:factory:settings:SettingsSnapshot:1": {
+      "family": "settings",
+      "name": "SettingsSnapshot",
+      "major": 1,
+      "digest": "sha256:6ce9c420aa72198016afc2160538009e2585c0413edd5e3eebf09a9c18660a43"
+    },
+    "urn:factory:settings:SettingsSnapshotActivatedEvent:1": {
+      "family": "settings",
+      "name": "SettingsSnapshotActivatedEvent",
+      "major": 1,
+      "digest": "sha256:5822e644b9d8cb2e079096758880f883ca9a63fa687886b81cfb80006cac5063"
+    },
+    "urn:factory:settings:SettingsSnapshotRequest:1": {
+      "family": "settings",
+      "name": "SettingsSnapshotRequest",
+      "major": 1,
+      "digest": "sha256:1002c29f7a9c41093e35afd197920c3337eb2b3b99eb7f23f50567c1e92ac6a0"
+    },
+    "urn:factory:settings:SettingsSnapshotResult:1": {
+      "family": "settings",
+      "name": "SettingsSnapshotResult",
+      "major": 1,
+      "digest": "sha256:38e0bb76fab0047b1644174537c4c22542f68f4d869b605b3384ffb4ed116ef3"
+    },
+    "urn:factory:settings:SettingsValues:1": {
+      "family": "settings",
+      "name": "SettingsValues",
+      "major": 1,
+      "digest": "sha256:0eda0166d2e78e105e5c5b0e56dfec7005b9d73a39acad58979cdd6f659cf212"
+    },
+    "urn:factory:settings:SettingsWriteCommand:1": {
+      "family": "settings",
+      "name": "SettingsWriteCommand",
+      "major": 1,
+      "digest": "sha256:4e4e2096a46d40ba8dc47c4927e72f67507231b8665c3fe00cea9997c7386264"
+    },
+    "urn:factory:ship:GateAssessmentInput:1": {
+      "family": "ship",
+      "name": "GateAssessmentInput",
+      "major": 1,
+      "digest": "sha256:bc3db4fe2df1fce29ba9bb47853a7bb83dd64938860a423bb73321e7ab73097f"
+    },
+    "urn:factory:ship:GateVerdict:1": {
+      "family": "ship",
+      "name": "GateVerdict",
+      "major": 1,
+      "digest": "sha256:96597e0e439da8e946e6ffd7ff44305c51f2ba6f60c6329a64df700a114359ef"
+    },
+    "urn:factory:tools:AssessmentOutcome:1": {
+      "family": "tools",
+      "name": "AssessmentOutcome",
+      "major": 1,
+      "digest": "sha256:b9c8cece36892d81a0e5189f091906a83bc3c9602b386a050b8d7df9f016c8a4"
+    },
+    "urn:factory:tools:CheckInReport:1": {
+      "family": "tools",
+      "name": "CheckInReport",
+      "major": 1,
+      "digest": "sha256:8364a814b31f1fac8217a67dd4534e0b9dfe83ddee1f9b2860d907ce7d75234c"
+    },
+    "urn:factory:tools:LeaseDisposition:1": {
+      "family": "tools",
+      "name": "LeaseDisposition",
+      "major": 1,
+      "digest": "sha256:23bbaa3673b64a74ec009aa9f251837df4b707bcd427a82ab875859a60a58961"
+    },
+    "urn:factory:tools:LeaseRequest:1": {
+      "family": "tools",
+      "name": "LeaseRequest",
+      "major": 1,
+      "digest": "sha256:49073215c8bdf5370aa43ae442ca3e5c50c0d5d30a859f470179697c8203916d"
+    },
+    "urn:factory:tools:ProposalReceipt:1": {
+      "family": "tools",
+      "name": "ProposalReceipt",
+      "major": 1,
+      "digest": "sha256:3704b9ff516c237ef916e6e3901643a158ceac6dff85677614e3444b31f3b06a"
+    },
+    "urn:factory:tools:StagedReportReceipt:1": {
+      "family": "tools",
+      "name": "StagedReportReceipt",
+      "major": 1,
+      "digest": "sha256:0d9f0a8733661e5b60d9033ecc9eb86ca360794653279970ac519e7843a0dfa3"
+    },
+    "urn:factory:tools:ToolCatalogueEntry:1": {
+      "family": "tools",
+      "name": "ToolCatalogueEntry",
+      "major": 1,
+      "digest": "sha256:9161d0f26b039881e4849de2a5961fffe11147365d8722005f678326b7e1d8a0"
+    },
+    "urn:factory:usage:MeasurementQuality:1": {
+      "family": "usage",
+      "name": "MeasurementQuality",
+      "major": 1,
+      "digest": "sha256:c92f575e41717c4dce3484706eed0580cca6a62acb06fb4bc948137cf3104df7"
+    },
+    "urn:factory:usage:ObservationDisposition:1": {
+      "family": "usage",
+      "name": "ObservationDisposition",
+      "major": 1,
+      "digest": "sha256:65791a63b0091c1522dc1404b2ab0e5a1cb53df1485c985822966a847827f20e"
+    },
+    "urn:factory:usage:QuotaObservation:1": {
+      "family": "usage",
+      "name": "QuotaObservation",
+      "major": 1,
+      "digest": "sha256:324d0d4bd4adedf1f7122fc6c7c5574e8c0d96e0fc0e28ee38b5fecc652008a9"
+    },
+    "urn:factory:usage:QuotaQuery:1": {
+      "family": "usage",
+      "name": "QuotaQuery",
+      "major": 1,
+      "digest": "sha256:01d4c7e4afbfb69ef65f0f3a1a5d75ffc6d653c4e0725c3c9fc29e8ec21d6718"
+    },
+    "urn:factory:usage:QuotaState:1": {
+      "family": "usage",
+      "name": "QuotaState",
+      "major": 1,
+      "digest": "sha256:a76a45b17232d779fa7572193aaba89f5aee348b104220673205d31b2a8b0c2c"
+    },
+    "urn:factory:usage:QuotaWindow:1": {
+      "family": "usage",
+      "name": "QuotaWindow",
+      "major": 1,
+      "digest": "sha256:d2c62465f27ead1b6fc23129762a7bf26b8a5855698e6c0c9274f962f0036a60"
+    },
+    "urn:factory:usage:SpendRollup:1": {
+      "family": "usage",
+      "name": "SpendRollup",
+      "major": 1,
+      "digest": "sha256:f21980eed9d63367fa78fc991b13ae1054a5975a1f9c5ddb714a0a95585e6944"
+    },
+    "urn:factory:usage:SpendTotal:1": {
+      "family": "usage",
+      "name": "SpendTotal",
+      "major": 1,
+      "digest": "sha256:7a8eaaa6b1bc1616f358a47d84ee800ae08cee12082724b488593ef55845bdf6"
+    },
+    "urn:factory:usage:UsageEntry:1": {
+      "family": "usage",
+      "name": "UsageEntry",
+      "major": 1,
+      "digest": "sha256:2f5d0027906dbfbeb8412c49613e1ee536651cbe10540c745ce360bfcd6520c6"
+    },
+    "urn:factory:usage:UsageQuantity:1": {
+      "family": "usage",
+      "name": "UsageQuantity",
+      "major": 1,
+      "digest": "sha256:47db849fe7db091a8268fc62d9c8d61b8e1ac3f125cc0142fda5fb2eb475ddba"
+    },
+    "urn:factory:work:ArchitectureOutcome:1": {
+      "family": "work",
+      "name": "ArchitectureOutcome",
+      "major": 1,
+      "digest": "sha256:0311abfc2ea28d7b2dcdb20d9b6c3369973bc40237d76d9d2ad7464db7477206"
+    },
+    "urn:factory:work:ArchitectureOutcomeRef:1": {
+      "family": "work",
+      "name": "ArchitectureOutcomeRef",
+      "major": 1,
+      "digest": "sha256:0470c959db5aa4763bcd5f87970469c95a8d4a2b6cb262ff117e2e6eb9568190"
+    },
+    "urn:factory:work:Dissent:1": {
+      "family": "work",
+      "name": "Dissent",
+      "major": 1,
+      "digest": "sha256:c2c974357718044e29e681b34616a0268565bdc4bb744a43ac34a9e81c5e7494"
+    },
+    "urn:factory:work:ItemLink:1": {
+      "family": "work",
+      "name": "ItemLink",
+      "major": 1,
+      "digest": "sha256:25cc16fecc299d35e2ac724c47fb1f284f2e3aaeecff557c828ff00ddc219334"
+    },
+    "urn:factory:work:LineageGrant:1": {
+      "family": "work",
+      "name": "LineageGrant",
+      "major": 1,
+      "digest": "sha256:50522dd62ea152dbb1862d217dd79570e9e53f38b4138379f42545beba1864a8"
+    },
+    "urn:factory:work:LinkedOutcome:1": {
+      "family": "work",
+      "name": "LinkedOutcome",
+      "major": 1,
+      "digest": "sha256:8c91581585ba767b0fa7e5fded2f07159033b49f154ebd72a2a077e9b990d469"
+    },
+    "urn:factory:work:OutcomeInputs:1": {
+      "family": "work",
+      "name": "OutcomeInputs",
+      "major": 1,
+      "digest": "sha256:09a9a1157e8c1899f8f1410cc71b3799979e6e33941d65f7d2787ea2eaf7cf99"
+    },
+    "urn:factory:work:WorkDefinition:1": {
+      "family": "work",
+      "name": "WorkDefinition",
+      "major": 1,
+      "digest": "sha256:473750c8496426f760546c981026d037e9f4b1b213afd3ecf81de54c57abfb73"
+    }
+  },
+  "declarations": [
+    {
+      "id": "approval.request.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "human-desk",
+      "callers": ["pipeline.WorkItemWorkflow", "promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:human-desk:PolicyApprovalRequest:1",
+      "inputDigest": "sha256:1c78bf20c56406fd754f88d6cc1d120902390337288561bf9964bf71a77f47ea",
+      "output": ["urn:factory:human-desk:ApprovalRef:1"],
+      "outputDigests": {
+        "urn:factory:human-desk:ApprovalRef:1": "sha256:7d962435e4e7623d89f4ac15b7313505c22a9cecd519629c94d2e46e88046bfe"
+      },
+      "identity": "operationKey",
+      "authority": "policyDecision",
+      "evidence": ["ApprovalRequested"],
+      "failures": ["invalid_request", "POLICY_STORE_UNAVAILABLE"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "checkIn.assess.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "check-in",
+      "callers": ["session.RunWorkflow", "pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:check-in:AssessmentInput:1",
+      "inputDigest": "sha256:c54181093c3654eed6c1df9eeafd476241d0274228d85af08088fe50de63eb4e",
+      "output": ["urn:factory:tools:AssessmentOutcome:1"],
+      "outputDigests": {
+        "urn:factory:tools:AssessmentOutcome:1": "sha256:b9c8cece36892d81a0e5189f091906a83bc3c9602b386a050b8d7df9f016c8a4"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["CheckInAssessed"],
+      "failures": ["invalid_request", "POLICY_STORE_UNAVAILABLE"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "effect.dispatch.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "broker",
+      "callers": ["pipeline.WorkItemWorkflow", "humanDesk.HumanStepWorkflow", "promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:effects:StepDispatchRequest:1",
+      "inputDigest": "sha256:9c4f1b6353ed6ee7d5b38187f2ec330619a4e4cabdc044efbfd9ca2bc166ddea",
+      "output": ["urn:factory:effects:StepDisposition:1"],
+      "outputDigests": {
+        "urn:factory:effects:StepDisposition:1": "sha256:1f27acf6e73c4c19532b373c07233d9fda939ba05734f78bd3961501de621718"
+      },
+      "identity": "stepKey",
+      "authority": "policyDecision",
+      "evidence": ["StepDispatched"],
+      "failures": ["invalid_request", "attempt_superseded", "access_denied", "POLICY_STORE_UNAVAILABLE"],
+      "lifecycle": "published",
+      "version": "1.0.0"
+    },
+    {
+      "id": "effect.probe.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "broker",
+      "callers": [
+        "pipeline.WorkItemWorkflow",
+        "humanDesk.HumanStepWorkflow",
+        "promotion.PromotionWorkflow",
+        "recovery.ReconcileWorkflow"
+      ],
+      "receivers": [],
+      "input": "urn:factory:effects:StepProbeRequest:1",
+      "inputDigest": "sha256:79a405f43692abf99c87433ed7e78865b418efd319432dbba1f5d46b9e09dabd",
+      "output": ["urn:factory:effects:ProbeResult:1", "urn:factory:effects:ProbeFailure:1"],
+      "outputDigests": {
+        "urn:factory:effects:ProbeResult:1": "sha256:a6007c95714622db9c80dc8408843e4aa223e5f5005d14bd01e8cb58f1736102",
+        "urn:factory:effects:ProbeFailure:1": "sha256:7192bd7ea3e6c3c8eb3025c6a5944433232a7d23ba93e325e5df74eb6ae92d0e"
+      },
+      "identity": "stepKey",
+      "authority": "policyDecision",
+      "evidence": ["StepProbed"],
+      "failures": ["invalid_request", "access_denied"],
+      "lifecycle": "published",
+      "version": "1.0.0"
+    },
+    {
+      "id": "effect.propose.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "broker",
+      "callers": ["pipeline.WorkItemWorkflow", "humanDesk.HumanStepWorkflow", "promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:effects:EffectProposal:1",
+      "inputDigest": "sha256:9f446db4162ba6cf2f8aaa6115cbb3ac5a5491e99f727ff20c2cf9ac883a3d1b",
+      "output": ["urn:factory:tools:ProposalReceipt:1"],
+      "outputDigests": {
+        "urn:factory:tools:ProposalReceipt:1": "sha256:3704b9ff516c237ef916e6e3901643a158ceac6dff85677614e3444b31f3b06a"
+      },
+      "identity": "operationKey",
+      "authority": "policyDecision",
+      "evidence": ["EffectProposed"],
+      "failures": ["invalid_request", "IDEMPOTENCY_CONFLICT", "POLICY_STORE_UNAVAILABLE"],
+      "lifecycle": "published",
+      "version": "1.0.0"
+    },
+    {
+      "id": "effect.reconcile.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "broker",
+      "callers": [
+        "pipeline.WorkItemWorkflow",
+        "humanDesk.HumanStepWorkflow",
+        "promotion.PromotionWorkflow",
+        "recovery.ReconcileWorkflow"
+      ],
+      "receivers": [],
+      "input": "urn:factory:effects:StepReconciliation:1",
+      "inputDigest": "sha256:44daa06f8ba120afa3605d8029ebd95c519b5002bbfae996032991eb5128c55a",
+      "output": ["urn:factory:effects:StepDisposition:1"],
+      "outputDigests": {
+        "urn:factory:effects:StepDisposition:1": "sha256:1f27acf6e73c4c19532b373c07233d9fda939ba05734f78bd3961501de621718"
+      },
+      "identity": "stepKey",
+      "authority": "policyDecision",
+      "evidence": ["StepReconciled"],
+      "failures": ["invalid_request", "access_denied", "POLICY_STORE_UNAVAILABLE"],
+      "lifecycle": "published",
+      "version": "1.0.0"
+    },
+    {
+      "id": "gate.assess.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "ship",
+      "callers": ["pipeline.WorkItemWorkflow", "promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:ship:GateAssessmentInput:1",
+      "inputDigest": "sha256:bc3db4fe2df1fce29ba9bb47853a7bb83dd64938860a423bb73321e7ab73097f",
+      "output": ["urn:factory:ship:GateVerdict:1"],
+      "outputDigests": {
+        "urn:factory:ship:GateVerdict:1": "sha256:96597e0e439da8e946e6ffd7ff44305c51f2ba6f60c6329a64df700a114359ef"
+      },
+      "identity": "operationKey",
+      "authority": "policyDecision",
+      "evidence": ["GateAssessed"],
+      "failures": ["invalid_request", "POLICY_STORE_UNAVAILABLE"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "humanDesk.HumanStepWorkflow.v1",
+      "kind": "child",
+      "execution": "workflow",
+      "owner": "human-desk",
+      "callers": ["pipeline.WorkItemWorkflow", "promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:human-desk:HumanStepStart:1",
+      "inputDigest": "sha256:fdcd19df848916f0383d45a5a651f2aa94dc3eb314169f646eface007a36601c",
+      "output": ["urn:factory:human-desk:VerifiedHumanOutcome:1"],
+      "outputDigests": {
+        "urn:factory:human-desk:VerifiedHumanOutcome:1": "sha256:e5a6d686d38b727c66c373683251ef90531466bcc29c5de1270f9c2e0ed48048"
+      },
+      "identity": "stepKey",
+      "authority": "workflowControl",
+      "evidence": ["HumanStepStarted", "HumanStepCompleted"],
+      "failures": ["invalid_request", "access_denied"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "humanDesk.notifyStep.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "human-desk",
+      "callers": ["humanDesk.HumanStepWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:human-desk:StepNotificationRequest:1",
+      "inputDigest": "sha256:aaf1bb081a93c271fc6b9a5854aa1afe2b46de1644038ca1141c34a3c3e0b8d4",
+      "output": ["urn:factory:human-desk:StepNotificationReceipt:1"],
+      "outputDigests": {
+        "urn:factory:human-desk:StepNotificationReceipt:1": "sha256:b0c8adf92c341ee250e5583e221b574b111d210795b8b33ef653d9ac26c800b9"
+      },
+      "identity": "stepKey",
+      "authority": "workflowControl",
+      "evidence": ["HumanStepNotified"],
+      "failures": ["invalid_request"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "humanDesk.observeStep.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "human-desk",
+      "callers": ["humanDesk.HumanStepWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:human-desk:HumanStepObservationRequest:1",
+      "inputDigest": "sha256:0bb48de328b8e72fa30a5c6817647486c5255e4505dcfba8010eab1dbcb2617d",
+      "output": ["urn:factory:human-desk:ExternalObservation:1"],
+      "outputDigests": {
+        "urn:factory:human-desk:ExternalObservation:1": "sha256:95e27c0620a469af2fea2568071a0ee9c42e0f129250652320fd8ed4df6170c2"
+      },
+      "identity": "stepKey",
+      "authority": "workflowControl",
+      "evidence": ["ExternalObserved"],
+      "failures": ["invalid_request", "access_denied"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "humanDesk.reportReceived.v1",
+      "kind": "signal",
+      "owner": "human-desk",
+      "callers": ["humanDesk.dispatcher"],
+      "receivers": ["humanDesk.HumanStepWorkflow"],
+      "input": "urn:factory:human-desk:HumanReportRef:1",
+      "inputDigest": "sha256:6867d411bfd4df5f13a9bb7021007c5e5f00c0fbbd77d03e667975db80d8a0ce",
+      "output": [],
+      "outputDigests": {},
+      "identity": "stepKey",
+      "authority": "authenticatedDispatcher",
+      "evidence": ["HumanReportReceived"],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "intake.admitLinked.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "intake",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:intake:LinkedIntakeRequest:1",
+      "inputDigest": "sha256:cde7f11df492d0c36412b21ed87ed47518b164a021462e96124c52d7da00b4fb",
+      "output": ["urn:factory:intake:AdmissionResult:1"],
+      "outputDigests": {
+        "urn:factory:intake:AdmissionResult:1": "sha256:5b70da098cc4a077a0201455a37c2abee371c0bb4bc66ade3f3f064534001237"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["LinkedItemAdmitted"],
+      "failures": ["invalid_request", "IDEMPOTENCY_CONFLICT", "access_denied"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "intake.prepareAdmission.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "intake",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:intake:IntakeRef:1",
+      "inputDigest": "sha256:89511206f011642fc2d9087ea4d91793bcfbf51f227b1c8b49524eeebfd1064f",
+      "output": ["urn:factory:intake:AdmissionAssessment:1"],
+      "outputDigests": {
+        "urn:factory:intake:AdmissionAssessment:1": "sha256:36acf7fc520e777c79da470accfa24c6787ff47c9a128bf9dca208951a225de0"
+      },
+      "identity": "commandId",
+      "authority": "workflowControl",
+      "evidence": ["IntakePrepared"],
+      "failures": ["invalid_request", "access_denied", "project_required", "unroutable"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "knowledge.recordAdr.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "context",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:work:OutcomeInputs:1",
+      "inputDigest": "sha256:09a9a1157e8c1899f8f1410cc71b3799979e6e33941d65f7d2787ea2eaf7cf99",
+      "output": ["urn:factory:work:ArchitectureOutcomeRef:1"],
+      "outputDigests": {
+        "urn:factory:work:ArchitectureOutcomeRef:1": "sha256:0470c959db5aa4763bcd5f87970469c95a8d4a2b6cb262ff117e2e6eb9568190"
+      },
+      "identity": "commandId",
+      "authority": "workflowControl",
+      "evidence": ["AdrRecorded"],
+      "failures": ["invalid_request", "IDEMPOTENCY_CONFLICT"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "lease.acquire.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "resources",
+      "callers": ["session.RunWorkflow", "humanDesk.HumanStepWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:tools:LeaseRequest:1",
+      "inputDigest": "sha256:49073215c8bdf5370aa43ae442ca3e5c50c0d5d30a859f470179697c8203916d",
+      "output": ["urn:factory:tools:LeaseDisposition:1"],
+      "outputDigests": {
+        "urn:factory:tools:LeaseDisposition:1": "sha256:23bbaa3673b64a74ec009aa9f251837df4b707bcd427a82ab875859a60a58961"
+      },
+      "identity": "requestIdentity",
+      "authority": "activeAttempt",
+      "evidence": ["LeaseAcquired"],
+      "failures": ["invalid_request", "attempt_superseded", "IDEMPOTENCY_CONFLICT"],
+      "lifecycle": "published",
+      "version": "1.0.0"
+    },
+    {
+      "id": "lease.release.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "resources",
+      "callers": ["session.RunWorkflow", "humanDesk.HumanStepWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:resources:LeaseReleaseRequest:1",
+      "inputDigest": "sha256:89ae9840fb57a0b315901f958c1f17d9d21d08d501bd0b17055d10184afb5d5d",
+      "output": ["urn:factory:resources:LeaseReleaseDisposition:1"],
+      "outputDigests": {
+        "urn:factory:resources:LeaseReleaseDisposition:1": "sha256:5f22ef6cb8c6085ac2dbefb5bf4f4be10a6a340f8d9c93dc7661e5c7f7c4dd67"
+      },
+      "identity": "none",
+      "authority": "activeAttempt",
+      "evidence": ["LeaseReleased"],
+      "failures": ["invalid_request", "attempt_superseded"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "messaging.bindBatch.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "messaging",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:messaging:BatchRequest:1",
+      "inputDigest": "sha256:ce965f20051720311738e61a548fc66a8459b9104a764ace954cb5766f7c40ae",
+      "output": ["urn:factory:messaging:BoundBatch:1"],
+      "outputDigests": {
+        "urn:factory:messaging:BoundBatch:1": "sha256:af718d4d1321164b6f4f484718e6ad704000022abd9ef40c562838d45305148a"
+      },
+      "identity": "logicalTurn",
+      "authority": "activeAttempt",
+      "evidence": ["BatchBound"],
+      "failures": ["invalid_request", "attempt_superseded"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "messaging.present.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "messaging",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:messaging:PresentationRequest:1",
+      "inputDigest": "sha256:a76b827d5dc01c221030129f3a2d90e5e4178ff6c52a638b3a184c7c9f646976",
+      "output": ["urn:factory:messaging:PresentationDisposition:1"],
+      "outputDigests": {
+        "urn:factory:messaging:PresentationDisposition:1": "sha256:69c71d1632df94b354e8395ef31fc75f909a58f5dca28539cb63a918f00a7c57"
+      },
+      "identity": "logicalTurn",
+      "authority": "activeAttempt",
+      "evidence": ["MessagePresented"],
+      "failures": ["invalid_request", "attempt_superseded", "access_denied", "quarantined", "redacted"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "messaging.redirect.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "messaging",
+      "callers": ["session.RunWorkflow", "pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:messaging:RedirectRequest:1",
+      "inputDigest": "sha256:cc5d545d36aa05759f855ec8dcc47f44ca7d905014727744322644dd7d2ed570",
+      "output": ["urn:factory:messaging:DeliveryDisposition:1"],
+      "outputDigests": {
+        "urn:factory:messaging:DeliveryDisposition:1": "sha256:1507fa3983bdda824c93bb9de81d22c36d3a2978b49de610e9b2bd9486f5b38b"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["DeliveryRedirected"],
+      "failures": ["invalid_request", "access_denied"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "messaging.scanMailbox.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "messaging",
+      "callers": ["session.RunWorkflow", "recovery.ReconcileWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:messaging:MailboxScanRequest:1",
+      "inputDigest": "sha256:ae2d7c86fb64f977ffc24ea59a20fce015b007551be44cb19416e72cdcc0c114",
+      "output": ["urn:factory:messaging:MailboxScanDisposition:1"],
+      "outputDigests": {
+        "urn:factory:messaging:MailboxScanDisposition:1": "sha256:0b8bef5b40dbb21ba10086a5cbf8ec53996ccec8808d9b058b201a3624e68b91"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": ["invalid_request", "attempt_superseded"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.approvalResolved.v1",
+      "kind": "signal",
+      "owner": "pipeline",
+      "callers": ["humanDesk.dispatcher"],
+      "receivers": ["pipeline.WorkItemWorkflow"],
+      "input": "urn:factory:releases:ApprovalResolved:1",
+      "inputDigest": "sha256:a64104e5220af76773137b8762c4b9f1760821ab346103b7993c121aae424c75",
+      "output": [],
+      "outputDigests": {},
+      "identity": "operationKey",
+      "authority": "authenticatedDispatcher",
+      "evidence": ["ApprovalResolved"],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.intakeReceived.v1",
+      "kind": "signal",
+      "owner": "pipeline",
+      "callers": ["intake.dispatcher"],
+      "receivers": ["pipeline.WorkItemWorkflow"],
+      "input": "urn:factory:pipeline:BoundIntakeSignal:1",
+      "inputDigest": "sha256:aacf8c1273acf1fcc3b3f01ed98c2e6efc7690eeec22ebcc89d1ac024a2a68a6",
+      "output": [],
+      "outputDigests": {},
+      "identity": "commandId",
+      "authority": "authenticatedDispatcher",
+      "evidence": ["IntakeReceived"],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.linkedOutcome.v1",
+      "kind": "signal",
+      "owner": "pipeline",
+      "callers": ["pipeline.dispatcher"],
+      "receivers": ["pipeline.WorkItemWorkflow"],
+      "input": "urn:factory:work:LinkedOutcome:1",
+      "inputDigest": "sha256:8c91581585ba767b0fa7e5fded2f07159033b49f154ebd72a2a077e9b990d469",
+      "output": [],
+      "outputDigests": {},
+      "identity": "none",
+      "authority": "authenticatedDispatcher",
+      "evidence": ["LinkedOutcomeReceived"],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.ownerCommand.v1",
+      "kind": "update",
+      "owner": "pipeline",
+      "callers": ["pipeline.dispatcher"],
+      "receivers": ["pipeline.WorkItemWorkflow"],
+      "input": "urn:factory:pipeline:OwnerCommand:1",
+      "inputDigest": "sha256:29baa993dea568cd70d032af6029aad427a8e3fd63f5ad59e96d79a1b8786c05",
+      "output": ["urn:factory:pipeline:OwnerCommandDisposition:1"],
+      "outputDigests": {
+        "urn:factory:pipeline:OwnerCommandDisposition:1": "sha256:027068874aa2a7e30ffdf4e2984e637e597c9e29b62722909dd0761870ed1cfa"
+      },
+      "identity": "commandId",
+      "authority": "authenticatedDispatcher",
+      "evidence": ["OwnerCommandApplied"],
+      "failures": ["invalid_request", "IDEMPOTENCY_CONFLICT", "stale_revision", "access_denied"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.recordTransition.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "pipeline",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:pipeline:TransitionRecordRequest:1",
+      "inputDigest": "sha256:6f5a110db07b7708c055d1221617db7d468f25a6364493c15ca14e43e108f00f",
+      "output": ["urn:factory:pipeline:TransitionRecordReceipt:1"],
+      "outputDigests": {
+        "urn:factory:pipeline:TransitionRecordReceipt:1": "sha256:fbef09b266bf68a252c90c2e0c327bfcbb862f75654cc550a30409f355b94318"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["TransitionRecorded"],
+      "failures": ["invalid_request", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.runtimeRevoked.v1",
+      "kind": "signal",
+      "owner": "pipeline",
+      "callers": ["promotion.dispatcher"],
+      "receivers": ["pipeline.WorkItemWorkflow"],
+      "input": "urn:factory:releases:ReleaseRevoked:1",
+      "inputDigest": "sha256:27159822abb56319d4030d42c55856696305521164899d5903ac1c6af2a67b78",
+      "output": [],
+      "outputDigests": {},
+      "identity": "commandId",
+      "authority": "authenticatedDispatcher",
+      "evidence": ["RuntimeRevoked"],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "pipeline.snapshotActivated.v1",
+      "kind": "signal",
+      "owner": "pipeline",
+      "callers": ["settings.dispatcher"],
+      "receivers": ["pipeline.WorkItemWorkflow"],
+      "input": "urn:factory:settings:SettingsSnapshotActivatedEvent:1",
+      "inputDigest": "sha256:5822e644b9d8cb2e079096758880f883ca9a63fa687886b81cfb80006cac5063",
+      "output": [],
+      "outputDigests": {},
+      "identity": "none",
+      "authority": "authenticatedDispatcher",
+      "evidence": [],
+      "failures": [],
+      "lifecycle": "published",
+      "version": "1.0.0"
+    },
+    {
+      "id": "projects.create.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "projects",
+      "callers": ["promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:projects:CreateProjectRequest:1",
+      "inputDigest": "sha256:83924238504788b96c93e807a66f98001c8f9e42d6c69f998bf53cf39668ff7d",
+      "output": ["urn:factory:projects:ProjectCreated:1"],
+      "outputDigests": {
+        "urn:factory:projects:ProjectCreated:1": "sha256:3b98ae570a2a592390aa90b5e01b6a9332b39ef7e75f3a07a732060391f5b12c"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["ProjectCreated"],
+      "failures": ["invalid_request", "IDEMPOTENCY_CONFLICT"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "publication.plan.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "intake",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:publication:ReviewedPlanRef:1",
+      "inputDigest": "sha256:66a46bdc29c90f23b65921705d3444a3a4aecaa1cc1fd1d86856ceb1a08d6d1e",
+      "output": ["urn:factory:publication:PublicationStepPlan:1"],
+      "outputDigests": {
+        "urn:factory:publication:PublicationStepPlan:1": "sha256:9a793e1ff8b972c6fcae42f477d7e0c5e2b0b1191479e860ef1584e818f4b78b"
+      },
+      "identity": "operationKey",
+      "authority": "workflowControl",
+      "evidence": ["PublicationPlanned"],
+      "failures": ["invalid_request", "access_denied"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "publication.readBack.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "intake",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:publication:PublicationRef:1",
+      "inputDigest": "sha256:a317d5881bf79a120a7bfa7ee0f9bc6834655b650b4a046b4b37be469d14c30b",
+      "output": ["urn:factory:publication:PublicationDisposition:1"],
+      "outputDigests": {
+        "urn:factory:publication:PublicationDisposition:1": "sha256:4a1692843e9afebd06a1b5a025085f64ab277407fe085dbc3e5401726b7c7eff"
+      },
+      "identity": "operationKey",
+      "authority": "workflowControl",
+      "evidence": ["PublicationReadBack"],
+      "failures": ["invalid_request", "access_denied"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "recovery.checkDivergence.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "recovery",
+      "callers": ["recovery.ReconcileWorkflow", "pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:recovery:ReconciliationScope:1",
+      "inputDigest": "sha256:022c4d6c5f66d2ebfc700ebad4f3f4bc6aedfd60d1c3878aa4e3c23f615c0189",
+      "output": ["urn:factory:recovery:DivergenceReport:1"],
+      "outputDigests": {
+        "urn:factory:recovery:DivergenceReport:1": "sha256:f8397108c31eaaea19e0e5030bb1cdd5769b56834091038ff7b2e39bb080d086"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["DivergenceChecked"],
+      "failures": ["invalid_request"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "recovery.ingestJournal.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "recovery",
+      "callers": ["recovery.ReconcileWorkflow", "session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:session:JournalRef:1",
+      "inputDigest": "sha256:8360108eebb6447bd998bca752ed241978434477392df817d6bb68c60625ede1",
+      "output": ["urn:factory:recovery:IngestionDisposition:1"],
+      "outputDigests": {
+        "urn:factory:recovery:IngestionDisposition:1": "sha256:345bb826ee7170bc1f64e628808c59fbf6b9c53e30d95a5a2ce93e07057c9d99"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["JournalIngested"],
+      "failures": ["invalid_request", "IDEMPOTENCY_CONFLICT", "transcript_expired"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.approvalResolved.v1",
+      "kind": "signal",
+      "owner": "promotion",
+      "callers": ["humanDesk.dispatcher"],
+      "receivers": ["promotion.PromotionWorkflow"],
+      "input": "urn:factory:releases:ApprovalResolved:1",
+      "inputDigest": "sha256:a64104e5220af76773137b8762c4b9f1760821ab346103b7993c121aae424c75",
+      "output": [],
+      "outputDigests": {},
+      "identity": "operationKey",
+      "authority": "authenticatedDispatcher",
+      "evidence": ["ApprovalResolved"],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.assessImpact.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:AssessImpactRequest:1",
+      "inputDigest": "sha256:10510e0035dafe95e337c6660d74732e5e2474a6abfcd32c5798dd07f81b9c07",
+      "output": ["urn:factory:releases:ImpactAssessment:1"],
+      "outputDigests": {
+        "urn:factory:releases:ImpactAssessment:1": "sha256:5a165a345d8106fde2adf9e36dbe2dcb2f69b439b07b8a248de91959a62c935b"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["ImpactAssessed"],
+      "failures": ["invalid_request"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.checkMigration.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:MigrationRequest:1",
+      "inputDigest": "sha256:eee3431d84f336ea6d8421b51e52d40696a1de17b7e8356c6a49b6ec3859404f",
+      "output": ["urn:factory:releases:MigrationDisposition:1"],
+      "outputDigests": {
+        "urn:factory:releases:MigrationDisposition:1": "sha256:78563916ec7fab53f66eeda8fc6b9fe84a44784015600769948c1a8e6b6b6cf0"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["MigrationChecked"],
+      "failures": ["invalid_request", "MIGRATION_REQUIRED"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.checkRetirement.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:CheckRetirementRequest:1",
+      "inputDigest": "sha256:7752403509db0db0fe9426d9c2d245b10bd0325a4b43ce2a38e396bfa9b601ec",
+      "output": ["urn:factory:releases:RetirementCheck:1"],
+      "outputDigests": {
+        "urn:factory:releases:RetirementCheck:1": "sha256:dd58c4d6e831331149725d521778b74e367a152404861150031349c17ae938bf"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["RetirementChecked"],
+      "failures": ["invalid_request"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.commitSelection.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:CommitSelectionRequest:1",
+      "inputDigest": "sha256:de09b6e08ca7e720ec92145fb4536e6ea85c2fb92ebec7c9214656c575252f7d",
+      "output": ["urn:factory:releases:SelectionCommit:1"],
+      "outputDigests": {
+        "urn:factory:releases:SelectionCommit:1": "sha256:1e7598ee17888325674f580f51ac1222077a2eb03ec00b5c0e30a0a48a0ae000"
+      },
+      "identity": "commandId",
+      "authority": "workflowControl",
+      "evidence": ["SelectionCommitted"],
+      "failures": ["invalid_request", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.exposureChanged.v1",
+      "kind": "signal",
+      "owner": "promotion",
+      "callers": ["promotion.dispatcher"],
+      "receivers": ["promotion.PromotionWorkflow"],
+      "input": "urn:factory:releases:ExposureChanged:1",
+      "inputDigest": "sha256:a237225faca05620a0c9a344efc53bb7c6ebb9399a97b2eec84f423e2a603f57",
+      "output": [],
+      "outputDigests": {},
+      "identity": "none",
+      "authority": "authenticatedDispatcher",
+      "evidence": [],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.freeze.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:FreezeRequest:1",
+      "inputDigest": "sha256:2f818971785c3f2e8bc0bae443a023f4a1944718573b3c90bedb801362c63af7",
+      "output": ["urn:factory:releases:FrozenCandidate:1"],
+      "outputDigests": {
+        "urn:factory:releases:FrozenCandidate:1": "sha256:5c611737f25b01931852f6feb4bf5f26a65d2c5f8ff18f2e0d78bb294f1f3d55"
+      },
+      "identity": "commandId",
+      "authority": "workflowControl",
+      "evidence": ["CandidateFrozen"],
+      "failures": ["invalid_request", "IDEMPOTENCY_CONFLICT"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.haltSelection.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:HaltSelectionRequest:1",
+      "inputDigest": "sha256:404136ac4ad3db54a8417a9b17afe2d74b2bef98e9d9728fabb4aacae31461c2",
+      "output": ["urn:factory:releases:HaltRecord:1"],
+      "outputDigests": {
+        "urn:factory:releases:HaltRecord:1": "sha256:aa119146ead44caca5f0be193c3818953270b6d36ac56c7ae819a8d3d6391637"
+      },
+      "identity": "commandId",
+      "authority": "workflowControl",
+      "evidence": ["SelectionHalted"],
+      "failures": ["invalid_request"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.healthChanged.v1",
+      "kind": "signal",
+      "owner": "promotion",
+      "callers": ["promotion.dispatcher"],
+      "receivers": ["promotion.PromotionWorkflow"],
+      "input": "urn:factory:releases:HealthChanged:1",
+      "inputDigest": "sha256:e631570cd8deb8edcc355de45af72619c262f40ceb997382836e9b29c510791e",
+      "output": [],
+      "outputDigests": {},
+      "identity": "none",
+      "authority": "authenticatedDispatcher",
+      "evidence": [],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.readExposureReport.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:ReadExposureReportRequest:1",
+      "inputDigest": "sha256:6168576f998c3a9f7c9c84e354242a75a6d1cdd860b39da5a61991c3c1f9eeca",
+      "output": ["urn:factory:releases:ExposureReport:1"],
+      "outputDigests": {
+        "urn:factory:releases:ExposureReport:1": "sha256:719d121a83a8a7c130e39bbd25a3962415e769c5338865479982dcb1bb7269ef"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": ["invalid_request"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.recordIncident.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:RecordIncidentRequest:1",
+      "inputDigest": "sha256:0c865ac7219bd8247394e0955749c0c6cc4a31ba37b57a3c2237b1bc0fc77437",
+      "output": ["urn:factory:releases:IncidentRecord:1"],
+      "outputDigests": {
+        "urn:factory:releases:IncidentRecord:1": "sha256:40382b2022e00b7657ea7afb19eeae34dca0a88dee2fb6f1e716df5549893ec2"
+      },
+      "identity": "commandId",
+      "authority": "workflowControl",
+      "evidence": ["IncidentRecorded"],
+      "failures": ["invalid_request", "IDEMPOTENCY_CONFLICT"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.reserveBuildSlots.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:ReserveBuildSlotsRequest:1",
+      "inputDigest": "sha256:0b541404b80a921eb3d2b9615d53f643a830502288f0eb4cd65300951dd628f4",
+      "output": ["urn:factory:releases:SlotReservation:1"],
+      "outputDigests": {
+        "urn:factory:releases:SlotReservation:1": "sha256:63936a70b6051ffb01d148cd02109544ea2996578ab0635cfc7d64a8d4a8accc"
+      },
+      "identity": "operationKey",
+      "authority": "workflowControl",
+      "evidence": ["BuildSlotsReserved"],
+      "failures": ["invalid_request"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.resolveItemManifest.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:AdmissionScope:1",
+      "inputDigest": "sha256:903cb3ab9b48940bd86d0e5c4e41058e7ab0cb7800bc32c8725c051dbfefaace",
+      "output": ["urn:factory:releases:ItemManifest:1"],
+      "outputDigests": {
+        "urn:factory:releases:ItemManifest:1": "sha256:a840329a88c36d5a8c2772a46809b6e2dec1c307d20d993ca51d2a1f2fe4c925"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["ItemManifestResolved"],
+      "failures": ["invalid_request", "runtime_revoked"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.resolveRuntime.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["pipeline.WorkItemWorkflow", "session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:ResolutionScope:1",
+      "inputDigest": "sha256:705c4beee5723243d64289b357877ed207d4136d5f0a167f72a057041624b70a",
+      "output": ["urn:factory:releases:RuntimeResolution:1"],
+      "outputDigests": {
+        "urn:factory:releases:RuntimeResolution:1": "sha256:e1bfd53542eb600db338350e7946c3574ecd119b247855c21adc6948f215fbfb"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["RuntimeResolved"],
+      "failures": [
+        "invalid_request",
+        "runtime_revoked",
+        "MIGRATION_REQUIRED",
+        "AUTH_ISOLATION_UNSUPPORTED",
+        "EMPTY_ACTIVE_BINDING"
+      ],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.revoked.v1",
+      "kind": "signal",
+      "owner": "promotion",
+      "callers": ["promotion.dispatcher"],
+      "receivers": ["promotion.PromotionWorkflow"],
+      "input": "urn:factory:releases:ReleaseRevoked:1",
+      "inputDigest": "sha256:27159822abb56319d4030d42c55856696305521164899d5903ac1c6af2a67b78",
+      "output": [],
+      "outputDigests": {},
+      "identity": "commandId",
+      "authority": "authenticatedDispatcher",
+      "evidence": ["ReleaseRevoked"],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.rollbackRequested.v1",
+      "kind": "signal",
+      "owner": "promotion",
+      "callers": ["promotion.dispatcher"],
+      "receivers": ["promotion.PromotionWorkflow"],
+      "input": "urn:factory:releases:RollbackRequested:1",
+      "inputDigest": "sha256:b9d57c93d7051ebe893b6654b7abec2b9431521b7070448fd2c96e3b71a23f35",
+      "output": [],
+      "outputDigests": {},
+      "identity": "commandId",
+      "authority": "authenticatedDispatcher",
+      "evidence": ["RollbackRequested"],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.runEvaluations.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:RunEvaluationsRequest:1",
+      "inputDigest": "sha256:b2cd9717f7c839c570b2cf25c13eb50751a94cf83ad8a279c1cb027ed70bfd41",
+      "output": ["urn:factory:releases:EvaluationReport:1"],
+      "outputDigests": {
+        "urn:factory:releases:EvaluationReport:1": "sha256:05d10df75354788e62b5436aaa8982888517de293ac446f7e07805471d222daf"
+      },
+      "identity": "operationKey",
+      "authority": "workflowControl",
+      "evidence": ["EvaluationsCompleted"],
+      "failures": ["invalid_request"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.setCanarySelection.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:SetCanarySelectionRequest:1",
+      "inputDigest": "sha256:07891ccc8815c93bd80dfa6f730d4d68d0697c6760557fe9a32fd74aa7a5f489",
+      "output": ["urn:factory:releases:SelectionPointer:1"],
+      "outputDigests": {
+        "urn:factory:releases:SelectionPointer:1": "sha256:cf850da7eaf258be40b3d11fd4a230112e75e2b4b2f2affabf02b7ec5a29bae1"
+      },
+      "identity": "commandId",
+      "authority": "workflowControl",
+      "evidence": ["CanarySelectionSet"],
+      "failures": ["invalid_request", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.validateProjectOverrides.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:ValidateOverridesRequest:1",
+      "inputDigest": "sha256:e626f377b5fed838194a6a800fd5de05fb61d21dbf5d0bf19314cf94b26c14d3",
+      "output": ["urn:factory:releases:OverrideValidationReport:1"],
+      "outputDigests": {
+        "urn:factory:releases:OverrideValidationReport:1": "sha256:73ada470946af07e1d380d3738b137a7022cb3fa91b641da17ba55793112238a"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["OverridesValidated"],
+      "failures": ["invalid_request"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.verifyComponents.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:VerifyComponentsRequest:1",
+      "inputDigest": "sha256:775b7da420e6bff28502a67ff2f3bdd074d3144fd7a905c94b7ea1960e1337e6",
+      "output": ["urn:factory:releases:ComponentVerification:1"],
+      "outputDigests": {
+        "urn:factory:releases:ComponentVerification:1": "sha256:6ca47fbbb714400a28387d956391d5d86ba28d94207a8555473fcba42be9a076"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["ComponentsVerified"],
+      "failures": ["invalid_request"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "releases.verifyDeployment.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "promotion",
+      "callers": ["promotion.PromotionWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:VerifyDeploymentRequest:1",
+      "inputDigest": "sha256:5d2359b35540692893750e0b3b1673a53b6f6a07fa3980f582aa67f43d4200be",
+      "output": ["urn:factory:releases:DeploymentVerification:1"],
+      "outputDigests": {
+        "urn:factory:releases:DeploymentVerification:1": "sha256:c0f3aa5e85566c76b9852ba4a918783718ffbe883f09d20206ab14af41fa53fa"
+      },
+      "identity": "operationKey",
+      "authority": "workflowControl",
+      "evidence": ["DeploymentVerified"],
+      "failures": ["invalid_request"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "remediation.quarantine.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "remediation",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:remediation:QuarantineRequest:1",
+      "inputDigest": "sha256:e066ab9012defe0257488a96c0776382c7fa18afa17de3bce247c3a2ddabafdb",
+      "output": ["urn:factory:remediation:RemediationDisposition:1"],
+      "outputDigests": {
+        "urn:factory:remediation:RemediationDisposition:1": "sha256:50ec0e71dace7011da3051dbd984ce7ac1d6956a8b7767694b566cfc5d79022c"
+      },
+      "identity": "commandId",
+      "authority": "workflowControl",
+      "evidence": ["ContentQuarantined"],
+      "failures": ["invalid_request", "access_denied"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "remediation.rebuildDerived.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "remediation",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:remediation:RebuildDerivedRequest:1",
+      "inputDigest": "sha256:5fd02b75fe7c957842bdc8d7f93baa82f5bc3986b7e4b8437d2fdc37a1ef9470",
+      "output": ["urn:factory:remediation:RemediationDisposition:1"],
+      "outputDigests": {
+        "urn:factory:remediation:RemediationDisposition:1": "sha256:50ec0e71dace7011da3051dbd984ce7ac1d6956a8b7767694b566cfc5d79022c"
+      },
+      "identity": "commandId",
+      "authority": "workflowControl",
+      "evidence": ["DerivedRebuilt"],
+      "failures": ["invalid_request"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "remediation.tombstone.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "remediation",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:remediation:TombstoneRequest:1",
+      "inputDigest": "sha256:b4c0f4b1ae02dfbcb6440c258b4a02da1771fc32a18f6ce4cf99434827c2fe07",
+      "output": ["urn:factory:remediation:RemediationDisposition:1"],
+      "outputDigests": {
+        "urn:factory:remediation:RemediationDisposition:1": "sha256:50ec0e71dace7011da3051dbd984ce7ac1d6956a8b7767694b566cfc5d79022c"
+      },
+      "identity": "commandId",
+      "authority": "workflowControl",
+      "evidence": ["RecordTombstoned"],
+      "failures": ["invalid_request", "access_denied"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "remediation.verifyRotation.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "remediation",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:remediation:RotationVerificationRequest:1",
+      "inputDigest": "sha256:42d812b217efb2e1d916ccf10e45f0195bd182096271b0450d6b338044952fcc",
+      "output": ["urn:factory:remediation:RemediationDisposition:1"],
+      "outputDigests": {
+        "urn:factory:remediation:RemediationDisposition:1": "sha256:50ec0e71dace7011da3051dbd984ce7ac1d6956a8b7767694b566cfc5d79022c"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["RotationVerified"],
+      "failures": ["invalid_request"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "scheduling.admit.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "scheduling",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:scheduling:AdmissionRequest:1",
+      "inputDigest": "sha256:689e9556ba96571fca55cb303d4622204dcd1a6687a9ec08e81c31d52c455e9f",
+      "output": ["urn:factory:scheduling:SlotDisposition:1"],
+      "outputDigests": {
+        "urn:factory:scheduling:SlotDisposition:1": "sha256:67ba7161e633fc616becc9fe61c65b13db5683241b388e9aebe4baaf21721a66"
+      },
+      "identity": "none",
+      "authority": "activeAttempt",
+      "evidence": ["SlotAdmitted"],
+      "failures": ["invalid_request", "attempt_superseded"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "scheduling.chooseProfile.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "scheduling",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:scheduling:ProfileChoiceRequest:1",
+      "inputDigest": "sha256:f6e35b3e001e295a23f82f75c65a310debf40ceec10fcf8b0204d2db33af020a",
+      "output": ["urn:factory:scheduling:ProfileChoice:1"],
+      "outputDigests": {
+        "urn:factory:scheduling:ProfileChoice:1": "sha256:7c14e5db597670b7ec9c002fa2582d6b83b9898173944d4a40d4736819ed25c2"
+      },
+      "identity": "none",
+      "authority": "activeAttempt",
+      "evidence": [],
+      "failures": ["invalid_request", "EMPTY_ACTIVE_BINDING"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "scheduling.release.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "scheduling",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:scheduling:SlotRelease:1",
+      "inputDigest": "sha256:971e5b35de4cf57aef0860b30ca7a8c746ce8fc6695751085e8595adb8698ee3",
+      "output": ["urn:factory:scheduling:ReleaseDisposition:1"],
+      "outputDigests": {
+        "urn:factory:scheduling:ReleaseDisposition:1": "sha256:f0aa568b09c12d4d11946d656eae5dc167eb4a3ce164de108ccee824e220d581"
+      },
+      "identity": "none",
+      "authority": "activeAttempt",
+      "evidence": ["SlotReleased"],
+      "failures": ["invalid_request"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "session.RunWorkflow.v1",
+      "kind": "child",
+      "execution": "workflow",
+      "owner": "session",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:session:RunStart:1",
+      "inputDigest": "sha256:120edfc9b2f92fc3728fd2fd9c22a7a3524c5667ee01eca74fe3ca3da9d7ba63",
+      "output": ["urn:factory:session:RunOutcome:1"],
+      "outputDigests": {
+        "urn:factory:session:RunOutcome:1": "sha256:b9f659498f76e44bdb8861004010f7420770c5767dfe2ce64c05e7db38a6f598"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["RunStarted", "RunCompleted"],
+      "failures": ["invalid_request", "runtime_revoked"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "session.abandonTurn.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "session",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:session:TurnAbandonRequest:1",
+      "inputDigest": "sha256:dc4d8ffe1aa72d1be5e9be1f6dadd54e5cc76db25c578d3b37da1fbb2628c293",
+      "output": ["urn:factory:session:TurnAbandonDisposition:1"],
+      "outputDigests": {
+        "urn:factory:session:TurnAbandonDisposition:1": "sha256:aac0ad577f31ba2d429b31881300044b5e712b739f14cd1f64b80142dbf00038"
+      },
+      "identity": "logicalTurn",
+      "authority": "activeAttempt",
+      "evidence": ["TurnAbandoned"],
+      "failures": ["invalid_request", "attempt_superseded"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "session.commitTurn.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "session",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:messaging:TurnCommit:1",
+      "inputDigest": "sha256:f3e32c232fc31d88ac084e9aef6004cfa3b75ef358330a8a54b3acc532f5c5bb",
+      "output": ["urn:factory:messaging:TurnDisposition:1"],
+      "outputDigests": {
+        "urn:factory:messaging:TurnDisposition:1": "sha256:f0ef4e0397a1aba1ef25a995ea48d0230d0b7fd04bd246d50c05f3f4c37b6bed"
+      },
+      "identity": "logicalTurn",
+      "authority": "activeAttempt",
+      "evidence": ["TurnCommitted", "MessagePosted"],
+      "failures": ["attempt_superseded", "IDEMPOTENCY_CONFLICT"],
+      "lifecycle": "published",
+      "version": "1.0.0",
+      "co_writes": { "tables": ["deliveries", "messages", "staged_messages", "asks", "spawn_intents"] }
+    },
+    {
+      "id": "session.fenceAttempt.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "session",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:session:AttemptRequest:1",
+      "inputDigest": "sha256:7b2797a67cd90c91f133ea8c3715bd0d7261f1c5c631905caeb56863c7608485",
+      "output": ["urn:factory:common:Fence:1"],
+      "outputDigests": {
+        "urn:factory:common:Fence:1": "sha256:aebc743b176233c57d9ae055a311352d1204fb8502e0387bf9d8b883b2331007"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["AttemptFenced"],
+      "failures": ["invalid_request", "attempt_superseded"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "session.mailboxReady.v1",
+      "kind": "signal",
+      "owner": "session",
+      "callers": ["messaging.dispatcher"],
+      "receivers": ["session.RunWorkflow"],
+      "input": "urn:factory:session:MailboxWakeup:1",
+      "inputDigest": "sha256:34bdae243f077546a153c7154beca6a7061f8a424053f26c701f4955c21ecf11",
+      "output": [],
+      "outputDigests": {},
+      "identity": "none",
+      "authority": "authenticatedDispatcher",
+      "evidence": [],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "session.pollQuota.v1",
+      "kind": "activity",
+      "execution": "host",
+      "owner": "session",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:session:QuotaPollRequest:1",
+      "inputDigest": "sha256:b2b1ed6858b7b621c5cdbdf2fd1ad0cb2aa6ef4df0d8a0e23c6d8c7ed9e86bbd",
+      "output": ["urn:factory:usage:QuotaObservation:1"],
+      "outputDigests": {
+        "urn:factory:usage:QuotaObservation:1": "sha256:324d0d4bd4adedf1f7122fc6c7c5574e8c0d96e0fc0e28ee38b5fecc652008a9"
+      },
+      "identity": "none",
+      "authority": "activeAttempt",
+      "evidence": [],
+      "failures": ["invalid_request"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "session.provision.v1",
+      "kind": "activity",
+      "execution": "host",
+      "owner": "session",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:session:AssemblyReceipt:1",
+      "inputDigest": "sha256:d30edbdeef5f1559c4908d3c3c26150ee29bafa5442331b7ef1f2a5b30c44c17",
+      "output": ["urn:factory:session:ProvisionDisposition:1"],
+      "outputDigests": {
+        "urn:factory:session:ProvisionDisposition:1": "sha256:24c89bacf503c1b026973cf2fa934598c855d1d73a9040eec52f7587b40cc238"
+      },
+      "identity": "none",
+      "authority": "activeAttempt",
+      "evidence": ["SessionProvisioned"],
+      "failures": ["invalid_request", "attempt_superseded", "runtime_revoked", "AUTH_ISOLATION_UNSUPPORTED"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "session.readJournal.v1",
+      "kind": "activity",
+      "execution": "host",
+      "owner": "session",
+      "callers": ["session.RunWorkflow", "recovery.ReconcileWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:session:JournalRequest:1",
+      "inputDigest": "sha256:94ee1b4d8de43cb3bed3b89c9e86d224275fcb09d964bd26dcb0b3817c67c9b4",
+      "output": ["urn:factory:session:JournalRef:1"],
+      "outputDigests": {
+        "urn:factory:session:JournalRef:1": "sha256:8360108eebb6447bd998bca752ed241978434477392df817d6bb68c60625ede1"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": ["invalid_request", "transcript_expired"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "session.recordAssembly.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "session",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:releases:SessionAssembly:1",
+      "inputDigest": "sha256:9caf6982fba73d26331ab9808179cae38a81a39b79b67904446998dec93fe64b",
+      "output": ["urn:factory:session:AssemblyReceipt:1"],
+      "outputDigests": {
+        "urn:factory:session:AssemblyReceipt:1": "sha256:d30edbdeef5f1559c4908d3c3c26150ee29bafa5442331b7ef1f2a5b30c44c17"
+      },
+      "identity": "none",
+      "authority": "activeAttempt",
+      "evidence": ["SessionAssembled"],
+      "failures": ["invalid_request", "attempt_superseded", "runtime_revoked"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "session.reserveTurn.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "session",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:session:TurnReservationRequest:1",
+      "inputDigest": "sha256:e09706a4fcb4e317e742ff2ba7f78046a5602b66f18a9e0dfe94f185f3504c8e",
+      "output": ["urn:factory:common:LogicalTurn:1"],
+      "outputDigests": {
+        "urn:factory:common:LogicalTurn:1": "sha256:9797d4383ae7949460d41330dff92b1360ce16d98528a9b6c2413da2f017a567"
+      },
+      "identity": "logicalTurn",
+      "authority": "activeAttempt",
+      "evidence": ["TurnReserved"],
+      "failures": ["invalid_request", "attempt_superseded", "IDEMPOTENCY_CONFLICT"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "session.runCancelled.v1",
+      "kind": "signal",
+      "owner": "session",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": ["session.RunWorkflow"],
+      "input": "urn:factory:session:RunCancelSignal:1",
+      "inputDigest": "sha256:215cc07deff5d16353deb3e278e7dfbfc0932c9f8638fcff2bf838d9f696922b",
+      "output": [],
+      "outputDigests": {},
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["RunCancelled"],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "session.runFenced.v1",
+      "kind": "signal",
+      "owner": "session",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": ["session.RunWorkflow"],
+      "input": "urn:factory:session:RunFence:1",
+      "inputDigest": "sha256:2dbf6d2625bf7259ee5fe93245806a31835e7465ea1d26cd7269da004a2eaca6",
+      "output": [],
+      "outputDigests": {},
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["RunFenced"],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "session.runTurn.v1",
+      "kind": "activity",
+      "execution": "host",
+      "owner": "session",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:session:TurnExecution:1",
+      "inputDigest": "sha256:9919be6ca0c305c821155248c34fa9f64e5aea1c7c6a6b35c2c265d84d0ab8c5",
+      "output": ["urn:factory:session:TurnExecutionResult:1"],
+      "outputDigests": {
+        "urn:factory:session:TurnExecutionResult:1": "sha256:1e0b76991cf879529b7d20e3c68e75ddfddd73cb65ac14e503a651607a25a516"
+      },
+      "identity": "logicalTurn",
+      "authority": "activeAttempt",
+      "evidence": ["TurnExecuted"],
+      "failures": ["invalid_request", "attempt_superseded"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "session.snapshotActivated.v1",
+      "kind": "signal",
+      "owner": "session",
+      "callers": ["settings.dispatcher"],
+      "receivers": ["session.RunWorkflow"],
+      "input": "urn:factory:settings:SettingsSnapshotActivatedEvent:1",
+      "inputDigest": "sha256:5822e644b9d8cb2e079096758880f883ca9a63fa687886b81cfb80006cac5063",
+      "output": [],
+      "outputDigests": {},
+      "identity": "none",
+      "authority": "authenticatedDispatcher",
+      "evidence": [],
+      "failures": [],
+      "lifecycle": "published",
+      "version": "1.0.0"
+    },
+    {
+      "id": "session.stopAuthorized.v1",
+      "kind": "signal",
+      "owner": "session",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": ["session.RunWorkflow"],
+      "input": "urn:factory:session:RunStopSignal:1",
+      "inputDigest": "sha256:41782953a10324ee1fcbee9a4ced89c5251957ad5fd64dbbd11f6d51ecb3d9da",
+      "output": [],
+      "outputDigests": {},
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": ["RunStopAuthorized"],
+      "failures": [],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "settings.recordItemExtension.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "settings",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:settings:ItemExtensionRequest:1",
+      "inputDigest": "sha256:50a450990bb9bee0805f838ab0380b9577e7f5c0b7d8bec3287df6b13fb4f8ca",
+      "output": ["urn:factory:settings:ItemExtensionReceipt:1"],
+      "outputDigests": {
+        "urn:factory:settings:ItemExtensionReceipt:1": "sha256:a76399ac12d18ea9ae208cae0a15844c96b37e8aa4bbcfe59275977bf12b160c"
+      },
+      "identity": "requestIdentity",
+      "authority": "workflowControl",
+      "evidence": ["ItemExtensionRecorded"],
+      "failures": ["invalid_request", "SETTINGS_VALIDATION_FAILED", "PRIVILEGED_KEY_UNCITED"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "settings.snapshot.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "settings",
+      "callers": ["pipeline.WorkItemWorkflow", "session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:settings:SettingsSnapshotRequest:1",
+      "inputDigest": "sha256:1002c29f7a9c41093e35afd197920c3337eb2b3b99eb7f23f50567c1e92ac6a0",
+      "output": ["urn:factory:settings:SettingsSnapshotResult:1"],
+      "outputDigests": {
+        "urn:factory:settings:SettingsSnapshotResult:1": "sha256:38e0bb76fab0047b1644174537c4c22542f68f4d869b605b3384ffb4ed116ef3"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": ["invalid_request", "POLICY_STORE_UNAVAILABLE", "stale_revision"],
+      "lifecycle": "published",
+      "version": "1.0.0"
+    },
+    {
+      "id": "usage.observe.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "accounting",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:usage:QuotaObservation:1",
+      "inputDigest": "sha256:324d0d4bd4adedf1f7122fc6c7c5574e8c0d96e0fc0e28ee38b5fecc652008a9",
+      "output": ["urn:factory:usage:ObservationDisposition:1"],
+      "outputDigests": {
+        "urn:factory:usage:ObservationDisposition:1": "sha256:65791a63b0091c1522dc1404b2ab0e5a1cb53df1485c985822966a847827f20e"
+      },
+      "identity": "none",
+      "authority": "activeAttempt",
+      "evidence": ["QuotaObserved"],
+      "failures": ["invalid_request", "stale_revision"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "usage.quotaState.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "accounting",
+      "callers": ["session.RunWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:usage:QuotaQuery:1",
+      "inputDigest": "sha256:01d4c7e4afbfb69ef65f0f3a1a5d75ffc6d653c4e0725c3c9fc29e8ec21d6718",
+      "output": ["urn:factory:usage:QuotaState:1"],
+      "outputDigests": {
+        "urn:factory:usage:QuotaState:1": "sha256:a76a45b17232d779fa7572193aaba89f5aee348b104220673205d31b2a8b0c2c"
+      },
+      "identity": "none",
+      "authority": "workflowControl",
+      "evidence": [],
+      "failures": ["invalid_request"],
+      "lifecycle": "published",
+      "version": "1.0.0"
+    }
+  ],
+  "events": [
+    {
+      "type": "factory.settings.snapshot_activated.v1",
+      "version": "1.0.0",
+      "data": "urn:factory:settings:SettingsSnapshotActivatedEvent:1",
+      "dataDigest": "sha256:5822e644b9d8cb2e079096758880f883ca9a63fa687886b81cfb80006cac5063",
+      "aggregate": "settings",
+      "producer": "settings",
+      "consumers": ["pipeline", "session", "gateway", "proxy", "scheduling"]
+    }
+  ],
+  "tools": [],
+  "operations": [],
+  "rules": [
+    "adoption-from-staged",
+    "adoption-keeps-request",
+    "approval-kind",
+    "ask-deadline",
+    "assembly-closure",
+    "command-supersedes-other",
+    "compatibility-evidence",
+    "component-kind",
+    "components-distinct",
+    "consumers-distinct",
+    "content-labels-retained",
+    "context-item-bound",
+    "context-labels-retained",
+    "correction-chain",
+    "delivery-state",
+    "event-correlation",
+    "event-labels-retained",
+    "event-version-consistent",
+    "evidence-labels-retained",
+    "fence-advances",
+    "final-check-result",
+    "ids-distinct",
+    "instance-consistent",
+    "intake-disposition",
+    "intake-source-bound",
+    "keys-distinct",
+    "lineage-grant-bound",
+    "link-not-self",
+    "linked-outcome",
+    "live-consumer-state",
+    "message-body-kind",
+    "message-identity",
+    "message-labels-retained",
+    "observation-origin",
+    "pack-manifest-kind",
+    "pack-preset-widening",
+    "partial-disposition",
+    "plan-graph",
+    "problem-consistent",
+    "proposal-approval",
+    "publication-mapping-bound",
+    "publication-readiness",
+    "quorum-consistent",
+    "quota-window",
+    "receipt-disposition",
+    "ref-in-project",
+    "release-receipt-bound",
+    "retirement-consumers-bound",
+    "retirement-decision",
+    "retirement-representations-bound",
+    "runtime-closure",
+    "sensitive-sources",
+    "spend-completeness",
+    "spend-members",
+    "staged-in-turn",
+    "step-invocation-key",
+    "step-target-bound",
+    "steps-distinct",
+    "tool-audience",
+    "tool-outage-safe",
+    "tool-privileged",
+    "untrusted-sources",
+    "usage-correction",
+    "version-set-changes",
+    "work-edges",
+    "work-graph",
+    "work-path-guarded",
+    "work-predicates-cover",
+    "work-refs-resolve"
+  ]
+}

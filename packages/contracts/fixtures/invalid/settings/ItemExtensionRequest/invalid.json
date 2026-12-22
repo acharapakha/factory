@@ -1,0 +1,11 @@
+{
+  "value": {
+    "requestId": "req-1",
+    "projectId": "proj-1",
+    "itemId": "item-1",
+    "extensionKey": "not.a.key",
+    "valueRef": "val-1",
+    "citationRef": "cit-1"
+  },
+  "rejectedBy": "schema"
+}

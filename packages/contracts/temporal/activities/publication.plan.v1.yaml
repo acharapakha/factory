@@ -1,0 +1,17 @@
+id: publication.plan.v1
+kind: activity
+execution: control
+owner: intake
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:publication:ReviewedPlanRef:1
+output: urn:factory:publication:PublicationStepPlan:1
+identity: operationKey
+authority: workflowControl
+evidence:
+  - PublicationPlanned
+failures:
+  - invalid_request
+  - access_denied
+lifecycle: draft
+version: 1.0.0

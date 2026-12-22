@@ -1,0 +1,17 @@
+id: releases.resolveItemManifest.v1
+kind: activity
+execution: control
+owner: promotion
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:releases:AdmissionScope:1
+output: urn:factory:releases:ItemManifest:1
+identity: none
+authority: workflowControl
+evidence:
+  - ItemManifestResolved
+failures:
+  - invalid_request
+  - runtime_revoked
+lifecycle: draft
+version: 1.0.0
