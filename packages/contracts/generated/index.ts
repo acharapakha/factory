@@ -35,6 +35,7 @@ export type { TurnSeq } from "./types/common/TurnSeq.ts";
 export type { EffectOperation } from "./types/effects/EffectOperation.ts";
 export type { EffectProposal } from "./types/effects/EffectProposal.ts";
 export type { EffectStep } from "./types/effects/EffectStep.ts";
+export type { EffectStepPlan } from "./types/effects/EffectStepPlan.ts";
 export type { OperationState } from "./types/effects/OperationState.ts";
 export type { PartialDisposition } from "./types/effects/PartialDisposition.ts";
 export type { ProbeFailure } from "./types/effects/ProbeFailure.ts";
@@ -235,6 +236,7 @@ export {
   validateEffectOperation,
   validateEffectProposal,
   validateEffectStep,
+  validateEffectStepPlan,
   validateOperationState,
   validatePartialDisposition,
   validateProbeFailure,
