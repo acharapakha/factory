@@ -127,8 +127,10 @@ export function buildWorkItemStart(project: Project, workType: WorkTypePackEntry
     return err("invalid_work_type");
   const { definition, stageBindings } = workType;
   if (project.workType !== definition.typeId) return err("work_type_mismatch");
+  const cannotRun = (why: string) =>
+    err(`unsupported_work_type: the first version can't run work type ${definition.typeId}: ${why}`);
   if (definition.requiredOutputs.length || definition.humanCheckpoints.length || definition.completionPredicates.length)
-    return err("unsupported_completion");
+    return cannotRun("it requires outputs or checkpoints, which are not recorded yet");
   const digest = createHash("sha256")
     .update(JSON.stringify([projectId, connectorInstanceId, ticket.id, tryNumber]))
     .digest("hex");
@@ -140,7 +142,10 @@ export function buildWorkItemStart(project: Project, workType: WorkTypePackEntry
     const binding = stageBindings.find((b) => b.stageId === stageId);
     if (!binding) return err("invalid_bindings");
     const { gates, parallelism } = binding;
-    if (parallelism !== "single" || gates.some((g) => g !== "ship_gate")) return err("unsupported_stage");
+    if (parallelism !== "single") return cannotRun(`stage ${stageId} runs more than one agent`);
+    const unsupported = gates.filter((g) => g !== "ship_gate");
+    if (unsupported.length)
+      return cannotRun(`stage ${stageId} needs gates that are not carried yet: ${unsupported.join(", ")}`);
     const taskId: string = `task-${digest}-${plans.length}`;
     if (!validateAssignmentId(taskId)) return err("invalid_assignment");
     const tasks = gates.includes("ship_gate") ? [] : [{ taskId, provider, profileId, roleMode: "default" as const }];

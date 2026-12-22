@@ -41,7 +41,6 @@
   "devDependencies": {
     "@modelcontextprotocol/client": "2.6.0",
     "@temporalio/testing": "^1.28.0",
-    "@temporalio/worker": "^1.28.0",
-    "yaml": "2.9.1"
+    "@temporalio/worker": "^1.28.0"
   }
 }

@@ -192,7 +192,11 @@ test("refuse incompatible starts", async () => {
     ...entry,
     stageBindings: entry.stageBindings.map((b) => ({ ...b, gates: ["validator"] })),
   };
-  assert(!buildWorkItemStart(project, gated, ticket.value).ok);
+  assert.deepEqual(buildWorkItemStart(project, gated, ticket.value), {
+    ok: false,
+    error:
+      "unsupported_work_type: the first version can't run work type change: stage implement needs gates that are not carried yet: validator",
+  });
 });
 
 // Shipping waits for the actual head before planning effects and runs no extra agent.
