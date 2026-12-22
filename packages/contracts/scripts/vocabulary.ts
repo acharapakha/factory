@@ -2,10 +2,10 @@
 // the frozen check pins this file by digest (scripts/frozen.ts); the rest of the profile lint may change
 // without re-pinning. Dev-only.
 
-/** The closed format list (§6.5). */
+/** The closed format list. */
 export const FORMATS = ["date-time", "uri", "uuid"] as const;
 
-/** The x-factory annotations (§6.3); Ajv registers each as annotation-only. */
+/** The x-factory annotations; Ajv registers each as annotation-only. */
 export const ANNOTATIONS = [
   "x-factory-brand",
   "x-factory-generic",
