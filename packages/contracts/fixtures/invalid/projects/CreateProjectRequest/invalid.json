@@ -1,0 +1,8 @@
+{
+  "value": {
+    "requestId": "req-1",
+    "name": "INVALID NAME",
+    "kind": "ordinary"
+  },
+  "rejectedBy": "schema"
+}

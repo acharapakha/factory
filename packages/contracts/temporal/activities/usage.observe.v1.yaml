@@ -1,0 +1,17 @@
+id: usage.observe.v1
+kind: activity
+execution: control
+owner: accounting
+callers:
+  - session.RunWorkflow
+input: urn:factory:usage:QuotaObservation:1
+output: urn:factory:usage:ObservationDisposition:1
+identity: none
+authority: activeAttempt
+evidence:
+  - QuotaObserved
+failures:
+  - invalid_request
+  - stale_revision
+lifecycle: draft
+version: 1.0.0

@@ -1,0 +1,17 @@
+id: remediation.tombstone.v1
+kind: activity
+execution: control
+owner: remediation
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:remediation:TombstoneRequest:1
+output: urn:factory:remediation:RemediationDisposition:1
+identity: commandId
+authority: workflowControl
+evidence:
+  - RecordTombstoned
+failures:
+  - invalid_request
+  - access_denied
+lifecycle: draft
+version: 1.0.0
