@@ -12,21 +12,15 @@ export {
   type StepReport,
   stepTransition,
   type UnavailableCause,
-  type VerificationObservation,
 } from "./human-step.ts";
 export {
   BINDING_NAME_PATTERN,
-  COMMAND_LINE_PATTERN,
-  CONNECTOR_NAME_PATTERN,
   describeDiagnosis,
   HTTPS_HOST_PATTERN,
   type InstructionRejection,
   instructionsText,
-  OWNER_NAME_PATTERN,
   type ParameterField,
-  REPOSITORY_NAME_PATTERN,
   type RenderInstructionsOptions,
   renderInstructions,
-  SAFE_PROSE_PATTERN,
   validateBindingParameters,
 } from "./instructions.ts";

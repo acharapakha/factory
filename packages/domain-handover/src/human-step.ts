@@ -7,11 +7,13 @@ import {
   type ExternalObservation,
   type Id,
   type ObservationDiagnosis,
-  validateDigest,
+  type StepObservationRef,
+  validateExternalObservation,
   validateId,
-  validateObservationDiagnosis,
+  validateStepObservationRef,
 } from "@acharapakha/factory-contracts";
 import { err, type Instant, ok, type Transition } from "@acharapakha/factory-kernel";
+import { isValidDiagnosis } from "./instructions.ts";
 import {
   type EventOf,
   type FromOf,
@@ -22,7 +24,7 @@ import {
 
 /** What a step is, fixed when it is opened. */
 export interface HumanStep {
-  readonly stepId: string;
+  readonly stepId: Id;
   /**
    * Reminder schedule in milliseconds: a non-empty list of positive safe integers.
    * The last value repeats once reached; the schedule restarts from index 0 after a failed verification.
@@ -47,7 +49,12 @@ export type HumanStepState =
     }
   | { readonly tag: "reported"; readonly step: HumanStep; readonly report: StepReport }
   | { readonly tag: "verifying"; readonly step: HumanStep; readonly report?: StepReport }
-  | { readonly tag: "done"; readonly step: HumanStep; readonly evidenceRef: string; readonly report?: StepReport }
+  | {
+      readonly tag: "done";
+      readonly step: HumanStep;
+      readonly observationRef: StepObservationRef;
+      readonly report?: StepReport;
+    }
   | { readonly tag: "cancelled"; readonly step: HumanStep };
 
 export type HumanStepEvent =
@@ -57,17 +64,17 @@ export type HumanStepEvent =
   | { readonly type: "external_observed" }
   | { readonly type: "verify_started" }
   | { readonly type: "recheck_due" }
-  | { readonly type: "verify_ok"; readonly evidenceRef: string }
+  | { readonly type: "verify_ok"; readonly observationRef: StepObservationRef }
   | { readonly type: "verify_not_ok"; readonly at: Instant }
   | { readonly type: "cancel" };
 
 /** What the caller does after a transition; the domain does none of it. */
 export type HandoverEffect =
-  | { readonly kind: "send_instructions"; readonly stepId: string }
-  | { readonly kind: "send_reminder"; readonly stepId: string }
-  | { readonly kind: "send_diagnosis"; readonly stepId: string }
-  | { readonly kind: "send_outcome"; readonly stepId: string }
-  | { readonly kind: "verify"; readonly stepId: string };
+  | { readonly kind: "send_instructions"; readonly stepId: Id }
+  | { readonly kind: "send_reminder"; readonly stepId: Id }
+  | { readonly kind: "send_diagnosis"; readonly stepId: Id }
+  | { readonly kind: "send_outcome"; readonly stepId: Id }
+  | { readonly kind: "verify"; readonly stepId: Id };
 
 /**
  * `late_report`: a report for a step already closed, to be recorded as evidence and applied to nothing.
@@ -77,19 +84,9 @@ export type HumanStepRejection = "late_report" | "report_while_checking" | "inva
 
 export type UnavailableCause = Extract<ExternalObservation, { readonly variant: "unavailable" }>["cause"];
 
-export type VerificationObservation =
-  | { readonly variant: "met"; readonly evidenceRef: Id }
-  | {
-      readonly variant: "unmet";
-      readonly evidenceRef: Id;
-      readonly diagnosis: readonly ObservationDiagnosis[];
-      readonly digest: Digest;
-    }
-  | { readonly variant: "not_found"; readonly evidenceRef: Id }
-  | { readonly variant: "unavailable"; readonly cause: UnavailableCause };
-
 export interface NextCheckInput {
-  readonly observation: VerificationObservation;
+  readonly stepId: Id;
+  readonly observation: ExternalObservation;
   readonly recheckAfterMs: readonly number[];
   readonly reconcileIntervalMs: number;
   readonly checkIndex: number;
@@ -97,7 +94,7 @@ export interface NextCheckInput {
 }
 
 export type NextCheckDecision =
-  | { readonly action: "verify_ok"; readonly evidenceRef: Id }
+  | { readonly action: "verify_ok"; readonly observationRef: StepObservationRef }
   | {
       readonly action: "recheck";
       readonly delayMs: number;
@@ -107,38 +104,35 @@ export type NextCheckDecision =
     }
   | {
       readonly action: "verify_not_ok";
-      readonly evidenceRef: Id;
+      readonly observationRef: StepObservationRef;
       readonly diagnosis: readonly ObservationDiagnosis[];
       readonly failedDigest?: Digest;
     };
 
-const UNAVAILABLE_CAUSES: ReadonlySet<string> = new Set([
-  "timeout",
-  "upstream_error",
-  "malformed_response",
-  "access_denied",
-  "unsafe_response",
-  "unknown",
-]);
-
-const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 const isNonNegInt = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const isPosInt = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 const isInstant = (value: unknown): value is Instant => isNonNegInt(value);
 
+function isPosIntSchedule(values: unknown): values is readonly [number, ...number[]] {
+  if (!Array.isArray(values) || values.length === 0) return false;
+  for (let i = 0; i < values.length; i += 1) {
+    if (!(i in values) || !isPosInt(values[i])) return false;
+  }
+  return true;
+}
+
 function copyStep(step: HumanStep): HumanStep {
-  if (!isText(step.stepId)) throw new RangeError("human step requires a non-empty stepId");
-  if (!Array.isArray(step.remindAfterMs) || step.remindAfterMs.length === 0 || !step.remindAfterMs.every(isPosInt)) {
-    throw new RangeError("human step remindAfterMs must be a non-empty list of positive safe integers");
+  if (!validateId(step.stepId)) throw new RangeError("human step requires a valid stepId");
+  if (!isPosIntSchedule(step.remindAfterMs)) {
+    throw new RangeError("human step remindAfterMs must be a dense non-empty list of positive safe integers");
   }
   const [first, ...rest] = step.remindAfterMs;
-  if (first === undefined) throw new RangeError("human step remindAfterMs must be non-empty");
   return { stepId: step.stepId, remindAfterMs: [first, ...rest] };
 }
 
-function assertValidEvent(event: HumanStepEvent): void {
+function assertValidEvent(state: HumanStepState, event: HumanStepEvent): void {
   switch (event.type) {
     case "handed_over":
     case "reminder_due":
@@ -146,7 +140,13 @@ function assertValidEvent(event: HumanStepEvent): void {
       if (!isInstant(event.at)) throw new RangeError(`${event.type} instant must be a non-negative safe integer`);
       return;
     case "verify_ok":
-      if (!isText(event.evidenceRef)) throw new RangeError("verify_ok requires a non-empty evidenceRef");
+      if (
+        !validateStepObservationRef(event.observationRef) ||
+        event.observationRef.result !== "met" ||
+        event.observationRef.stepId !== state.step.stepId
+      ) {
+        throw new RangeError("verify_ok requires a valid met StepObservationRef for this step");
+      }
       return;
     case "report_received": {
       const report = event.report;
@@ -212,10 +212,22 @@ const build: Builders = {
     effects: verify(step),
   }),
   "verifying.recheck_due.verifying": (state) => ({ state, effects: verify(state.step) }),
-  "verifying.verify_ok.done": ({ step, report }, { evidenceRef }) => ({
-    state: report === undefined ? { tag: "done", step, evidenceRef } : { tag: "done", step, evidenceRef, report },
-    effects: sendOutcome(step),
-  }),
+  "verifying.verify_ok.done": ({ step, report }, { observationRef }) => {
+    const ref: StepObservationRef = {
+      kind: "observation",
+      stepId: observationRef.stepId,
+      evidenceRef: observationRef.evidenceRef,
+      result: "met",
+      observedAt: observationRef.observedAt,
+    };
+    return {
+      state:
+        report === undefined
+          ? { tag: "done", step, observationRef: ref }
+          : { tag: "done", step, observationRef: ref, report },
+      effects: sendOutcome(step),
+    };
+  },
   "verifying.verify_not_ok.with_human": ({ step }, { at }) => ({
     state: { tag: "with_human", step, remindFrom: at, reminderIndex: 0 },
     effects: [{ kind: "send_diagnosis", stepId: step.stepId }],
@@ -247,7 +259,7 @@ export const stepTransition: Transition<HumanStepState, HumanStepEvent, Handover
   event,
 ) => {
   copyStep(state.step);
-  assertValidEvent(event);
+  assertValidEvent(state, event);
   const hit = humanStepStep(state.tag, event.type, () => false);
   if (hit === null) {
     const rejected: HumanStepRejection =
@@ -281,9 +293,10 @@ export function reminderDue(state: HumanStepState, now: Instant): boolean {
  * `reconcileIntervalMs`, asking for one `verification_delayed` notice once the schedule is exhausted.
  */
 export function nextCheck(input: NextCheckInput): NextCheckDecision {
-  const { observation, recheckAfterMs, reconcileIntervalMs, checkIndex, delayedNoticeSent } = input;
-  if (!Array.isArray(recheckAfterMs) || recheckAfterMs.length === 0 || !recheckAfterMs.every(isPosInt)) {
-    throw new RangeError("recheckAfterMs must be a non-empty list of positive safe integers");
+  const { stepId, observation, recheckAfterMs, reconcileIntervalMs, checkIndex, delayedNoticeSent } = input;
+  if (!validateId(stepId)) throw new RangeError("nextCheck requires a valid stepId");
+  if (!isPosIntSchedule(recheckAfterMs)) {
+    throw new RangeError("recheckAfterMs must be a dense non-empty list of positive safe integers");
   }
   if (!isPosInt(reconcileIntervalMs)) {
     throw new RangeError("reconcileIntervalMs must be a positive safe integer");
@@ -291,28 +304,32 @@ export function nextCheck(input: NextCheckInput): NextCheckDecision {
   if (!isNonNegInt(checkIndex) || typeof delayedNoticeSent !== "boolean") {
     throw new RangeError("checkIndex must be a non-negative safe integer and delayedNoticeSent a boolean");
   }
-  if (typeof observation !== "object" || observation === null) {
-    throw new RangeError("observation is required");
+  if (!validateExternalObservation(observation)) {
+    throw new RangeError("nextCheck requires a valid ExternalObservation");
+  }
+  if (observation.stepId !== stepId) {
+    throw new RangeError("observation belongs to a different step");
   }
 
   const scheduledDelay = checkIndex < recheckAfterMs.length ? recheckAfterMs[checkIndex] : undefined;
 
   switch (observation.variant) {
     case "met":
-      if (!validateId(observation.evidenceRef)) throw new RangeError("met observation requires a valid evidenceRef");
-      return { action: "verify_ok", evidenceRef: observation.evidenceRef };
+      return {
+        action: "verify_ok",
+        observationRef: {
+          kind: "observation",
+          stepId: observation.stepId,
+          evidenceRef: observation.evidenceRef,
+          result: "met",
+          observedAt: observation.observedAt,
+        },
+      };
 
     case "unmet": {
-      if (!validateId(observation.evidenceRef)) throw new RangeError("unmet observation requires a valid evidenceRef");
-      if (
-        !Array.isArray(observation.diagnosis) ||
-        observation.diagnosis.length === 0 ||
-        observation.diagnosis.length > 32 ||
-        !observation.diagnosis.every((item) => validateObservationDiagnosis(item))
-      ) {
-        throw new RangeError("unmet observation requires 1 to 32 valid diagnosis items");
+      if (!observation.diagnosis.every(isValidDiagnosis)) {
+        throw new RangeError("unmet observation contains an invalid diagnosis target");
       }
-      if (!validateDigest(observation.digest)) throw new RangeError("unmet observation requires a valid digest");
       if (scheduledDelay !== undefined) {
         return {
           action: "recheck",
@@ -324,7 +341,13 @@ export function nextCheck(input: NextCheckInput): NextCheckDecision {
       }
       return {
         action: "verify_not_ok",
-        evidenceRef: observation.evidenceRef,
+        observationRef: {
+          kind: "observation",
+          stepId: observation.stepId,
+          evidenceRef: observation.evidenceRef,
+          result: "unmet",
+          observedAt: observation.observedAt,
+        },
         diagnosis: observation.diagnosis.map((item) =>
           item.target === undefined ? { code: item.code } : { code: item.code, target: item.target },
         ),
@@ -333,9 +356,6 @@ export function nextCheck(input: NextCheckInput): NextCheckDecision {
     }
 
     case "not_found":
-      if (!validateId(observation.evidenceRef)) {
-        throw new RangeError("not_found observation requires a valid evidenceRef");
-      }
       if (scheduledDelay !== undefined) {
         return {
           action: "recheck",
@@ -347,14 +367,17 @@ export function nextCheck(input: NextCheckInput): NextCheckDecision {
       }
       return {
         action: "verify_not_ok",
-        evidenceRef: observation.evidenceRef,
+        observationRef: {
+          kind: "observation",
+          stepId: observation.stepId,
+          evidenceRef: observation.evidenceRef,
+          result: "not_found",
+          observedAt: observation.observedAt,
+        },
         diagnosis: [],
       };
 
     case "unavailable":
-      if (!UNAVAILABLE_CAUSES.has(observation.cause)) {
-        throw new RangeError("unavailable observation carries an unknown cause");
-      }
       if (scheduledDelay !== undefined) {
         return {
           action: "recheck",
@@ -371,5 +394,8 @@ export function nextCheck(input: NextCheckInput): NextCheckDecision {
         delayedNoticeSent: true,
         sendDelayedNotice: !delayedNoticeSent,
       };
+
+    default:
+      throw new RangeError("unknown observation variant");
   }
 }
